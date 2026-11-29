@@ -10,6 +10,7 @@
 #include <editor/system/project_manager.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
+#include <engine/foliage/foliage_type.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <serialization/serialization.h>
 #include <version/version.h>
@@ -186,6 +187,10 @@ auto list_audit_documents(const audit::input& in) -> std::vector<audit_document>
         else if(ex::is_format<animation_controller>(extension))
         {
             documents.push_back({asset.key, audit_document::kind::controller});
+        }
+        else if(ex::is_format<foliage_type>(extension))
+        {
+            documents.push_back({asset.key, audit_document::kind::foliage_type});
         }
     }
     return documents;

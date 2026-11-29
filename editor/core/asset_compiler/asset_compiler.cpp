@@ -38,6 +38,7 @@
 #include <engine/meta/audio/audio_clip.hpp>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/physics/physics_material.hpp>
+#include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/meta/ui/ui_tree.hpp>
 #include <engine/meta/ui/style_sheet.hpp>
 #include <engine/meta/rendering/font.hpp>
@@ -2203,9 +2204,20 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
         if(!lod_configs.empty())
         {
             APP_SCOPE_PERF("Generate LODs for Load Data");
-            mesh::generate_lods_for_load_data(data, lod_configs);
+            lod_options options;
+            options.preserve_area = importer->model.lod_preserve_area;
+            mesh::generate_lods_for_load_data(data, lod_configs, options);
         }
     }
+    // Preserve Area grows the leaf cards of every generated level, so the GI reads those submeshes at full detail: their
+    // distance fields and surface cards follow the plant as it is drawn near, not its far stand-in.
+    const auto full_detail_submeshes = importer->model.generate_lods && importer->model.lod_preserve_area
+                                           ? mesh::find_card_submeshes(data)
+                                           : std::vector<bool>{};
+    const auto get_gi_lod = [&full_detail_submeshes](size_t submesh, uint32_t lod) -> uint32_t
+    {
+        return submesh < full_detail_submeshes.size() && full_detail_submeshes[submesh] ? 0u : lod;
+    };
     // Bake the GI distance field from the final LOD0 topology. This runs after skinning and
     // LOD generation because both can rewrite the vertex and index buffers; baking earlier
     // would produce a field that no longer matches the geometry that ships.
@@ -2316,7 +2328,7 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
             mesh_sdf_bake_settings submesh_settings = sdf_settings;
             submesh_settings.two_sided = submesh_settings.two_sided || get_material_traits(i).is_two_sided;
             bake_costs[i] = estimate_mesh_sdf_bake_cost(data.submeshes[i].bbox,
-                                                        get_submesh_face_count(data, lod_index, i),
+                                                        get_submesh_face_count(data, get_gi_lod(i, lod_index), i),
                                                         submesh_settings);
         }
         poolstl::for_each_costliest_first_par_if(
@@ -2349,7 +2361,7 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
                     return;
                 }
                 sdf_source_geometry sdf_geometry;
-                const bool extracted = extract_sdf_source_geometry(data, lod_index, i, sdf_geometry);
+                const bool extracted = extract_sdf_source_geometry(data, get_gi_lod(i, lod_index), i, sdf_geometry);
                 discarded_triangles += sdf_geometry.discarded_triangles;
                 if(!extracted)
                 {
@@ -2729,7 +2741,11 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
     }
     else if(!data.submesh_sdfs.empty())
     {
-        build_submesh_gi_cards(data, materials, importer->cards.max_cards, importer->cards.lod_index, str_input);
+        // The cards are captured from one level of the whole mesh: full detail when it has leaf cards that grow.
+        const bool has_full_detail_cards = std::find(full_detail_submeshes.begin(), full_detail_submeshes.end(), true) !=
+                                           full_detail_submeshes.end();
+        const uint32_t cards_lod = has_full_detail_cards ? 0u : importer->cards.lod_index;
+        build_submesh_gi_cards(data, materials, importer->cards.max_cards, cards_lod, str_input);
     }
     // Every write is checked on its own: atomic_write_file clears the error it is given, so one
     // error_code shared by all writes only remembered the last of them.
@@ -3062,6 +3078,60 @@ auto compile<physics_material>(asset_manager& am, const fs::path& key, const fs:
         return false;
     }
 
+    return true;
+}
+
+template<>
+auto compile<foliage_type>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+{
+    APP_SCOPE_PERF("Compile Foliage Type");
+    auto absolute_path = resolve_input_file(key);
+    std::string str_input = absolute_path.string();
+    fs::error_code err;
+    auto type = std::make_shared<foliage_type>();
+    load_from_file(str_input, type);
+    asset_writer::atomic_write_file(output, [&](const fs::path& temp) -> void
+    {
+        save_to_file_bin(temp.string(), type);
+    }, err);
+    if(err)
+    {
+        APPLOG_ERROR("Failed compilation of {0} -> {1} with error: {2}", str_input, output.filename().string(), err.message());
+        return false;
+    }
+    if(!write_manifest_file<foliage_type>(absolute_path, output))
+    {
+        APPLOG_ERROR("Failed to write manifest for compiled foliage_type: {0}", output.string());
+        return false;
+    }
+    return true;
+}
+
+template<>
+auto compile<foliage_store>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+{
+    APP_SCOPE_PERF("Compile Foliage Instances");
+    auto absolute_path = resolve_input_file(key);
+    std::string str_input = absolute_path.string();
+    fs::error_code err;
+    // The source is the binary document the foliage tools write; the compile reads it whole and writes it at this
+    // build's format version.
+    auto store = std::make_shared<foliage_store>();
+    load_from_file(str_input, store);
+    asset_writer::atomic_write_file(output, [&](const fs::path& temp) -> void
+    {
+        save_to_file_bin(temp.string(), store);
+    }, err);
+    if(err)
+    {
+        APPLOG_ERROR("Failed compilation of {0} -> {1} with error: {2}", str_input, output.filename().string(), err.message());
+        return false;
+    }
+    if(!write_manifest_file<foliage_store>(absolute_path, output))
+    {
+        APPLOG_ERROR("Failed to write manifest for compiled foliage_store: {0}", output.string());
+        return false;
+    }
     return true;
 }
 

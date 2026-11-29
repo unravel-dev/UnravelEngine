@@ -24,6 +24,7 @@
 #include <engine/meta/assets/asset_importer_meta.hpp>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/physics/physics_material.hpp>
+#include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/meta/rendering/material.hpp>
 #include <engine/meta/rendering/texture.hpp>
 #include <engine/meta/ui/style_sheet.hpp>
@@ -2384,6 +2385,78 @@ auto inspector_asset_handle_physics_material::inspect(rtti::context& ctx,
     }
 
     return result;
+}
+
+auto inspector_asset_handle_foliage_type::inspect_as_property(rtti::context& ctx, asset_handle<foliage_type>& data) -> inspect_result
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    auto& tm = ctx.get_cached<thumbnail_manager>();
+    auto& em = ctx.get_cached<editing_manager>();
+    inspect_result result{};
+    result |= pick_asset(em, tm, am, data, ex::get_type<foliage_type>());
+    return result;
+}
+
+auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
+                                                  entt::meta_any& var,
+                                                  const meta_any_proxy& var_proxy,
+                                                  const var_info& info,
+                                                  const entt::meta_custom& custom) -> inspect_result
+{
+    auto& data = var.cast<asset_handle<foliage_type>&>();
+    if(info.is_property)
+    {
+        return inspect_as_property(ctx, data);
+    }
+    inspect_result result{};
+    {
+        auto data_var_proxy = make_mutable_asset_proxy<foliage_type>(var, var_proxy);
+        entt::meta_any data_var;
+        if(data_var_proxy.impl->getter(data_var))
+        {
+            result |= ::unravel::inspect_var(ctx, data_var, data_var_proxy);
+        }
+    }
+    if(result.edit_finished && asset_actions::is_project_asset(data.id()))
+    {
+        asset_actions::save_foliage_type(ctx, data);
+    }
+    return result;
+}
+
+auto inspector_asset_handle_foliage_store::inspect_as_property(rtti::context& ctx, asset_handle<foliage_store>& data) -> inspect_result
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    auto& tm = ctx.get_cached<thumbnail_manager>();
+    auto& em = ctx.get_cached<editing_manager>();
+    inspect_result result{};
+    result |= pick_asset(em, tm, am, data, ex::get_type<foliage_store>());
+    return result;
+}
+
+auto inspector_asset_handle_foliage_store::inspect(rtti::context& ctx,
+                                                   entt::meta_any& var,
+                                                   const meta_any_proxy& /*var_proxy*/,
+                                                   const var_info& info,
+                                                   const entt::meta_custom& /*custom*/) -> inspect_result
+{
+    auto& data = var.cast<asset_handle<foliage_store>&>();
+    if(info.is_property)
+    {
+        return inspect_as_property(ctx, data);
+    }
+    // The foliage tools write the instances: the store shows what it holds.
+    if(const auto store = data.try_get())
+    {
+        size_t used = 0;
+        for(const auto& cell : store->get_cells())
+        {
+            used += cell.instances.empty() ? 0 : 1;
+        }
+        ImGui::TextWrapped("%zu instances in %zu cells of %.0f m.", store->get_instance_count(), used, double(store->get_cell_size()));
+        ImGui::TextDisabled("%s", "Paint and erase them with the foliage tool in the Scene view.");
+    }
+    return {};
 }
 
 auto inspector_asset_handle_animation_controller::inspect_as_property(rtti::context& ctx,

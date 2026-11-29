@@ -241,6 +241,19 @@ Pipeline, targets and draws:
 - A transient vertex or index buffer lives for one `gfx::frame`, and a run can submit a frame part-way
   (`render_pass` flushes when views run out): a copy kept for several draws records `gfx::get_render_frame()` and is
   made again when the number moved (`deferred::dynamic_shadow_caster::bind_shadow_geometry`).
+- Foliage (`engine/engine/foliage/`, `pipeline_foliage.cpp`) draws plants with the FOLIAGE variants of
+  `vs_deferred_geom`, `vs_shadowmaps_packdepth` and every graph's own vertex shader: an instance is i_data0 = (the
+  plant's index in its component's store, its LOD dither), and the vertex shader reads the plant's 24 bytes and its
+  cell's box from the store (`foliage/foliage_instance.sh`, a shader buffer at stage 7, the skinning palette's,
+  which a plant's draw never binds). A change to the record layout changes `foliage_instance` in `foliage_store.h`
+  and that file together. The CPU picks each plant's level and fade per view (`select_foliage`); its shadows go
+  through `shadow_geometry_source::submit_own_shadow`, whose `shadow_own_draw` names the face and every face's
+  frustum, so one selection serves every cascade of a light (`select_foliage_shadows`). A plant's mesh builds its
+  LODs with `lod_options::preserve_area` (import option Preserve Area, set by `asset_actions::save_foliage_type`):
+  LODs keep open edges where they are, and dropping pieces below a level's error is refused when it would empty a
+  submesh, so a canopy of leaf cards (every vertex on an open edge) keeps every card without it. Preserve Area drops
+  whole cards in a weighted random order and grows the kept ones to keep the area; the grown cards are vertex copies
+  appended after the mesh's own vertices, which only the LOD index buffers reach.
 - Particle sprites, trails and ribbons are shaded by materials alone (skill `unravel-materials`): the particle pass
   owns the quads, the sort and the particle data on stages 0-4 and 7, and a material's graph the rest. The overdraw
   view is the one fixed particle program left (`fs_particle_overdraw.eshader`).

@@ -24,6 +24,8 @@ struct scene_prefab;
 struct animation_clip;
 struct animation_controller;
 struct physics_material;
+struct foliage_type;
+class foliage_store;
 struct audio_clip;
 struct script;
 struct font;
@@ -150,6 +152,22 @@ inline auto get_suported_formats<unravel::physics_material>() -> const std::vect
     return formats;
 }
 
+/// Deliberately sharing no substring with another format: is_format matches by substring.
+template<>
+inline auto get_suported_formats<unravel::foliage_type>() -> const std::vector<std::string>&
+{
+    static std::vector<std::string> formats = {".foliage"};
+    return formats;
+}
+
+/// A Foliage component's placed instances, written by the editor's foliage tools.
+template<>
+inline auto get_suported_formats<unravel::foliage_store>() -> const std::vector<std::string>&
+{
+    static std::vector<std::string> formats = {".finst"};
+    return formats;
+}
+
 template<>
 inline auto get_suported_formats<unravel::script>() -> const std::vector<std::string>&
 {
@@ -184,6 +202,8 @@ inline auto get_all_formats() -> const std::vector<std::vector<std::string>>&
                                                                 ex::get_suported_formats<unravel::prefab>(),
                                                                 ex::get_suported_formats<unravel::scene_prefab>(),
                                                                 ex::get_suported_formats<unravel::physics_material>(),
+                                                                ex::get_suported_formats<unravel::foliage_type>(),
+                                                                ex::get_suported_formats<unravel::foliage_store>(),
                                                                 ex::get_suported_formats<unravel::script>(),
                                                                 ex::get_suported_formats<unravel::ui_tree>(),
                                                                 ex::get_suported_formats<unravel::style_sheet>()};
@@ -307,11 +327,15 @@ inline auto get_format_version<unravel::mesh>() -> uint64_t
     //     deltas of the vertices they move, which the skin split copies with their vertices.
     // 32: every imported mesh's bitangent points along growing v. The tangents Assimp computes for a mesh without
     //     its own pointed against it, which read a normal map's green channel the other way round on that mesh.
+    // 35: generated LODs drop separate pieces smaller than a level's error unless that empties most of a submesh, a
+    //     level that is not smaller is left out instead of ending the chain, a submesh split at nearly every vertex
+    //     that stalls on its seams is simplified again across them, and Preserve Area thins and grows leaf cards with
+    //     vertex copies after the mesh's own vertices; the GI bakes those leaf cards from full detail.
     //
     // NOTE: the compiled asset is a function of the BAKE ALGORITHM, not only of the source
     // mesh. Any change to mesh_sdf_baker that alters its output needs a bump here, or existing
     // projects silently keep the field produced by the previous code. The same holds for the card builder.
-    return 32;
+    return 35;
 }
 
 template<>
@@ -334,7 +358,9 @@ inline auto get_format_version<unravel::material>() -> uint64_t
     // 19: a binding keeps whether its shader has the particle variants (Particle Use).
     // 20: and whether it reads a terrain's layers (Terrain Layers).
     // 21: and whether a mesh's reads the terrain under it (Terrain Surface, Height Above Terrain).
-    return 21;
+    // 22: a graph's own vertex shader has the foliage variants.
+    // 23: the foliage variants read a plant's index as two 16-bit halves (foliage_gpu_record).
+    return 23;
 }
 
 template<>
@@ -362,6 +388,18 @@ inline auto get_format_version<unravel::physics_material>() -> uint64_t
     // 2: rolling resistance.
     // 4: a binary document starting with 32 zero bytes: vectors, quaternions and colors are single values.
     return 4;
+}
+
+template<>
+inline auto get_format_version<unravel::foliage_type>() -> uint64_t
+{
+    return 1;
+}
+
+template<>
+inline auto get_format_version<unravel::foliage_store>() -> uint64_t
+{
+    return 1;
 }
 
 template<>
@@ -441,6 +479,16 @@ inline auto get_format_version(const std::string& extension) -> uint64_t
     if(is_format<unravel::physics_material>(extension))
     {
         return get_format_version<unravel::physics_material>();
+    }
+
+    if(is_format<unravel::foliage_type>(extension))
+    {
+        return get_format_version<unravel::foliage_type>();
+    }
+
+    if(is_format<unravel::foliage_store>(extension))
+    {
+        return get_format_version<unravel::foliage_store>();
     }
     
     if(is_format<unravel::audio_clip>(extension))
@@ -730,6 +778,16 @@ inline auto get_type(const std::string& ex, bool is_directory = false) -> const 
         static const std::string result = "Physics Material";
         return result;
     }
+    if(is_format<unravel::foliage_type>(ex))
+    {
+        static const std::string result = "Foliage Type";
+        return result;
+    }
+    if(is_format<unravel::foliage_store>(ex))
+    {
+        static const std::string result = "Foliage Instances";
+        return result;
+    }
     if(is_format<unravel::script>(ex))
     {
         static const std::string result = "Script";
@@ -816,6 +874,16 @@ inline auto is_binary(const std::string& ex) -> bool
         // Physics material files are typically text-based
         return false;
     }
+    if(is_format<unravel::foliage_type>(ex))
+    {
+        // .foliage files are text (associative archive)
+        return false;
+    }
+    if(is_format<unravel::foliage_store>(ex))
+    {
+        // .finst files are binary documents
+        return true;
+    }
     if(is_format<unravel::script>(ex))
     {
         // .cs script files are text-based
@@ -892,6 +960,16 @@ inline auto get_type() -> const std::string&
     if constexpr(std::is_same_v<T, unravel::physics_material>)
     {
         static const std::string result = "Physics Material";
+        return result;
+    }
+    if constexpr(std::is_same_v<T, unravel::foliage_type>)
+    {
+        static const std::string result = "Foliage Type";
+        return result;
+    }
+    if constexpr(std::is_same_v<T, unravel::foliage_store>)
+    {
+        static const std::string result = "Foliage Instances";
         return result;
     }
     if constexpr(std::is_same_v<T, unravel::script>)

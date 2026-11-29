@@ -128,6 +128,10 @@ auto get_component_icon() -> std::string
     {
         return ICON_MDI_CHART_BELL_CURVE;
     }
+    else if constexpr(std::is_same<T, foliage_component>::value)
+    {
+        return ICON_MDI_PINE_TREE;
+    }
     // Terrain
     else if constexpr(std::is_same<T, terrain_component>::value)
     {

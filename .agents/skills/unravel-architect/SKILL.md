@@ -36,6 +36,8 @@ AGENTS.md ("Changing a shared contract").
 - A feature has one system, used for the simple case and the advanced one alike. A better
   approach replaces the old one and upgrades old scenes, prefabs and assets on load (every
   material became a graph, with the Standard graph as the default); it never ships beside it.
+- An improvement that suits every asset goes into the standard path. A setting names what it does
+  (Preserve Area), never the use it was made for (no "Foliage LODs" mode); a use case turns it on.
 - Work that takes longer than a frame is computed when an asset compiles or a deploy runs and
   is loaded like an imported asset; deferring it to first use moves the stall into play.
 - A format change keeps old files loading (a version or a backward-compatible LOAD) and keeps

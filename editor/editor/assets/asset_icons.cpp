@@ -13,6 +13,8 @@ auto get_asset_icon_for_extension(const std::string& extension) -> const char*
                        scene_prefab,
                        material,
                        physics_material,
+                       foliage_type,
+                       foliage_store,
                        style_sheet,
                        audio_clip,
                        mesh,

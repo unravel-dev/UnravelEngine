@@ -153,7 +153,8 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
 {
     return fmt::format(
         R"({{"models":{},"submeshes":{},"skinned_models":{},"skinned_submeshes":{},"translucent_models":{},)"
-        R"("translucent_submeshes":{},"lines_trails":{{"drawn":{},"draws":{}}},"shadow_models":{},)"
+        R"("translucent_submeshes":{},"lines_trails":{{"drawn":{},"draws":{}}},)"
+        R"("foliage":{{"drawn":{},"draws":{},"cells":{}}},"shadow_models":{},)"
         R"("shadow_submeshes":{},"lights":{},"shadow_lights":{},"shadow_maps":{{"rendered":{},"reused":{},"restored":{}}},)"
         R"("gi":{{"cards":{},"captures":{},"material_changes":{},"direct_dirty_pages":{},"pages_used":{},)"
         R"("direct_invalidated":{}}},)"
@@ -169,6 +170,9 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
         stats.drawn_translucent_submeshes,
         stats.drawn_dynamic_renderers,
         stats.drawn_dynamic_batches,
+        stats.drawn_foliage_instances,
+        stats.foliage_draws,
+        stats.visible_foliage_cells,
         stats.drawn_models_for_shadows + stats.drawn_skinned_models_for_shadows,
         stats.drawn_submeshes_for_shadows + stats.drawn_skinned_submeshes_for_shadows,
         stats.drawn_lights,
@@ -1275,7 +1279,7 @@ void register_editor_tools(mcp_tool_registry& registry)
              "draw calls without the editor UI, GPU memory, the shaders, programs and textures alive (bgfx holds at "
              "most max_programs and max_textures), GPU paging (budget, resources resident, reduced to their mip "
              "tails or evicted, and the textures waiting to sharpen), live entities, and per view (scene_view, game) the "
-             "models, lights, shadow casters, particles, decals and lines_trails (the ones in view and the draws "
+             "models, lights, shadow casters, particles, decals, lines_trails and foliage (the ones in view and the draws "
              "they took) drawn and the post-process material passes run. Last frame's values; with vsync on, times "
              "include waiting for the display.",
          .input_schema_json = empty_object_schema(),

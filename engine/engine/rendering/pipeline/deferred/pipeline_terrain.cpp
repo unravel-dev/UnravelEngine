@@ -106,10 +106,9 @@ auto deferred::terrain_shadow_caster::draws_own_shadow() const -> bool
     return true;
 }
 
-auto deferred::terrain_shadow_caster::submit_own_shadow(bgfx::ViewId view, uint64_t state, uint32_t stencil, bool linear, bool vsm) const
-    -> bool
+auto deferred::terrain_shadow_caster::submit_own_shadow(const shadow_own_draw& own) const -> bool
 {
-    return renderer->submit_shadow(view, *draw, tile, terrain_shadow_pack{linear, vsm}, state, stencil) > 0;
+    return renderer->submit_shadow(own.view, *draw, tile, terrain_shadow_pack{own.linear, own.vsm}, own.state, own.stencil) > 0;
 }
 
 void deferred::collect_terrain(const run_context& run)
@@ -196,12 +195,12 @@ void deferred::bind_terrain_blend()
 {
     if(current_run_ == nullptr)
     {
-        terrain_renderer_.bind_blend(nullptr);
+        terrain_renderer_.bind_blend(nullptr, math::vec3(0.0f));
         return;
     }
     auto& registry = *current_run_->scn.registry;
     const uint32_t frame = gfx::get_render_frame();
-    // The terrain under the mesh a capture draws, else under the camera.
+    // The terrain under the mesh being drawn, else under the camera.
     const math::vec3 at = terrain_blend_point_ ? *terrain_blend_point_ : current_run_->cam.get_position();
     const terrain_component* chosen = terrain_system::find_terrain_near(registry, at);
     const bool is_stale = terrain_blend_registry_ != &registry || terrain_blend_frame_ != frame || terrain_blend_terrain_ != chosen;
@@ -218,7 +217,7 @@ void deferred::bind_terrain_blend()
             terrain_renderer_.set_layers(terrain_blend_draw_, chosen->get_layers());
         }
     }
-    terrain_renderer_.bind_blend(terrain_blend_draw_.data ? &terrain_blend_draw_ : nullptr);
+    terrain_renderer_.bind_blend(terrain_blend_draw_.data ? &terrain_blend_draw_ : nullptr, at);
 }
 
 void deferred::gather_terrain_shadow_casters(const run_context& run)

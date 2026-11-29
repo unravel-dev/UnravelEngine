@@ -1,0 +1,217 @@
+#pragma once
+
+#include <context/context.hpp>
+#include <engine/assets/asset_handle.h>
+#include <engine/foliage/foliage_store.h>
+
+#include <entt/entity/registry.hpp>
+#include <entt/entity/handle.hpp>
+#include <math/math.h>
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <random>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace unravel
+{
+
+class foliage_component;
+struct foliage_type;
+
+/// What a foliage brush does where it is dragged.
+enum class foliage_brush_mode : uint8_t
+{
+    /// Places plants of the chosen types up to their density, keeping their spacing.
+    paint,
+    /// Removes plants: of the chosen types, or of every type.
+    erase,
+};
+
+/// A foliage brush: what it does, how big it is and how densely it paints.
+struct foliage_brush_settings
+{
+    foliage_brush_mode mode = foliage_brush_mode::paint;
+    /// Metres.
+    float radius = 8.0f;
+    /// 0 to 2: the share of each type's Density the brush paints to.
+    float density = 1.0f;
+    /// The palette entries the brush paints with, and an erase of the chosen types removes.
+    std::vector<uint16_t> types{0};
+    /// An erase removes only the chosen types; otherwise every type.
+    bool erase_chosen_only = false;
+    /// The brush works the other way while held: a paint brush erases the chosen types.
+    bool invert = false;
+};
+
+/// The space a foliage query looks in around its centre.
+enum class foliage_query_shape : uint8_t
+{
+    /// Within the radius of the centre.
+    sphere,
+    /// Within the radius of the centre across x and z, at any height, as a brush reaches.
+    column,
+};
+
+/// A plant placed or found, in world space.
+struct foliage_world_instance
+{
+    uint32_t id = 0;
+    uint16_t type = 0;
+    math::vec3 position{0.0f};
+    math::vec3 up{0.0f, 1.0f, 0.0f};
+    /// Radians about the up axis.
+    float yaw = 0.0f;
+    float scale = 1.0f;
+};
+
+/// What a Foliage component holds.
+struct foliage_component_stats
+{
+    size_t instances = 0;
+    size_t cells = 0;
+    size_t used_cells = 0;
+    float cell_size = 0.0f;
+    /// Instances by palette entry.
+    std::vector<size_t> per_type;
+    /// The GPU copy of the store: bytes, and cells uploaded since it was made.
+    uint64_t gpu_bytes = 0;
+    uint64_t uploaded_cells = 0;
+};
+
+/**
+ * @class foliage_brush_service
+ * @brief Paints, erases and converts the instances of Foliage components, in edit mode only. A component's instances
+ * live in a store the first stroke makes in the project's data folder (Foliage/<entity id> Instances.finst).
+ *
+ * A stroke changes the store in memory cell by cell, so the renderer uploads only the cells it touched; the stroke's
+ * end writes the store's file and takes one undo step holding the touched cells before and after. The MCP tools and
+ * the Scene view's foliage tool call these same functions.
+ */
+class foliage_brush_service
+{
+public:
+    auto init(rtti::context& ctx) -> bool;
+    auto deinit(rtti::context& ctx) -> bool;
+
+    /**
+     * @brief Works @p brush at world @p point on the ground for one dab of a held stroke; the first call of a stroke
+     * starts it. A paint dab places plants of the chosen types on the terrain under the brush up to their density.
+     * @return How many plants it placed or removed; nothing while playing.
+     */
+    auto apply(rtti::context& ctx, entt::handle foliage, const foliage_brush_settings& brush, const math::vec3& point) -> size_t;
+
+    /// Ends the stroke: writes the store and takes its undo step.
+    void end_stroke(rtti::context& ctx);
+
+    auto is_in_stroke() const -> bool
+    {
+        return in_stroke_;
+    }
+
+    /// A whole stroke at once: a dab at each of @p points, then its end. One undo step.
+    auto stroke(rtti::context& ctx, entt::handle foliage, const foliage_brush_settings& brush, const std::vector<math::vec3>& points)
+        -> size_t;
+
+    /**
+     * @brief Adds @p items (world space; their ids are given) to @p foliage's store as one undo step, making the
+     * store when it has none.
+     * @return How many it added; 0 with @p error set when the store cannot be made or written.
+     */
+    auto add_instances(rtti::context& ctx, entt::handle foliage, std::vector<foliage_world_instance>& items, std::string* error = nullptr)
+        -> size_t;
+
+    /// Removes the plants whose ids are @p ids from @p foliage's store as one undo step; how many it removed.
+    auto erase_instances(rtti::context& ctx, entt::handle foliage, const std::vector<uint32_t>& ids) -> size_t;
+
+    /**
+     * @brief Converts the model entities among @p entities into instances of @p foliage (a Foliage component on its
+     * entity), one type per mesh (found in the palette or made beside the mesh), and deletes them: one undo step. With
+     * no @p foliage, the first Foliage component of the scene takes them, or a new "Foliage" entity.
+     * @return The component's entity; empty with @p error set when nothing was converted.
+     */
+    auto convert_entities(rtti::context& ctx, entt::handle foliage, const std::vector<entt::handle>& entities, std::string* error = nullptr)
+        -> entt::handle;
+
+    /// The plants of @p foliage within @p radius metres of world @p centre (every plant for a radius below 0), in
+    /// @p shape, at most @p limit of them. Only the cells the radius reaches are read.
+    static auto query(entt::handle foliage,
+                      const math::vec3& centre,
+                      float radius,
+                      size_t limit,
+                      foliage_query_shape shape = foliage_query_shape::sphere) -> std::vector<foliage_world_instance>;
+
+    /// What @p foliage holds.
+    static auto get_stats(rtti::context& ctx, entt::handle foliage) -> foliage_component_stats;
+
+    /**
+     * @brief The store @p handle names, as the brush last left it. Each write of a store's file is read back by the
+     * watcher a moment later, and a read of an older write can land after a newer edit: a store whose content is one
+     * the brush wrote before its last write takes the last write's content back. Content the brush never wrote (the
+     * file changed outside the editor) is kept. Null while the store has not loaded.
+     */
+    auto resolve_store(const asset_handle<foliage_store>& handle) -> std::shared_ptr<foliage_store>;
+
+    /// Writes the store @p handle names to its file, and remembers what it wrote (resolve_store).
+    auto write_store(const asset_handle<foliage_store>& handle) -> bool;
+
+    /// Puts back the newest content of every store whose file was read back stale since; once a frame.
+    void check_reloads();
+
+    /// The ground under world @p at (the nearest terrain's surface): its point and normal; false off every terrain.
+    static auto find_ground(entt::registry& registry, const math::vec3& at, math::vec3& point, math::vec3& normal) -> bool;
+
+    /// The key of the store the first stroke on @p foliage makes.
+    static auto get_store_key(entt::handle foliage) -> std::string;
+
+    /// The brush the Scene view's foliage tool uses.
+    foliage_brush_settings settings;
+    /// The Scene view's foliage tool is on: dragging over the ground paints or erases with the selected component.
+    bool is_tool_active = false;
+
+private:
+    /// The store of @p foliage, made with its file when it has none and @p create is set; @p made says whether it was.
+    auto get_store(rtti::context& ctx, entt::handle foliage, bool create, std::string* error, bool* made = nullptr)
+        -> std::shared_ptr<foliage_store>;
+    /// Starts a stroke on @p foliage, or carries on with it.
+    auto begin(rtti::context& ctx, entt::handle foliage, std::string* error) -> std::shared_ptr<foliage_store>;
+    /// Records the cells at @p cells before the stroke first changes them.
+    void remember(const foliage_store& store, const std::vector<std::pair<int32_t, int32_t>>& cells);
+    /// Records every remembered cell's state now.
+    void record_after(const foliage_store& store);
+    auto paint_dab(entt::handle foliage, foliage_store& store, const foliage_brush_settings& brush, const math::vec3& point) -> size_t;
+    auto erase_dab(entt::handle foliage, foliage_store& store, const foliage_brush_settings& brush, const math::vec3& point, bool chosen_only)
+        -> size_t;
+
+    /// What the brush last wrote of a store: the object it edited, the content hash of that write, and the hashes of
+    /// its earlier writes.
+    struct written_store
+    {
+        asset_handle<foliage_store> handle;
+        std::shared_ptr<foliage_store> live;
+        uint64_t last_hash = 0;
+        std::vector<uint64_t> earlier_hashes;
+    };
+    std::map<hpp::uuid, written_store> written_;
+
+    struct cell_change
+    {
+        std::vector<foliage_placement> before;
+        std::vector<foliage_placement> after;
+    };
+    std::map<std::pair<int32_t, int32_t>, cell_change> changes_;
+    entt::handle stroke_entity_;
+    asset_handle<foliage_store> stroke_store_;
+    /// The store object the stroke edits; another object takes the stroke's cells as the stroke left them.
+    std::shared_ptr<foliage_store> stroke_object_;
+    /// Whether the stroke made its component's store: its undo step takes the store off the component again.
+    bool stroke_made_store_ = false;
+    bool in_stroke_ = false;
+    std::string stroke_name_;
+    std::mt19937 random_{0x5eedu};
+};
+
+} // namespace unravel

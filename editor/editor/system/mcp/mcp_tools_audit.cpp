@@ -714,7 +714,7 @@ void register_audit_tools(mcp_tool_registry& registry)
              "a run is going. scan_documents false skips loading scenes and prefabs (missing references, joints, "
              "components); analyze_scripts false skips the script analysis. Then audit_get lists the issues.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"scan_documents":{"type":"boolean","description":"Load scenes, prefabs, materials and controllers; default true"},"analyze_scripts":{"type":"boolean","description":"Analyze the compiled scripts' update methods; default true"},"wait":{"type":"boolean","description":"Wait for the run to finish; default true"},"wait_ms":{"type":"integer","minimum":0,"maximum":600000,"description":"How long to wait; default 120000"}}})json",
+             R"json({"type":"object","properties":{"scan_documents":{"type":"boolean","description":"Load scenes, prefabs, materials, controllers and Foliage Types; default true"},"analyze_scripts":{"type":"boolean","description":"Analyze the compiled scripts' update methods; default true"},"wait":{"type":"boolean","description":"Wait for the run to finish; default true"},"wait_ms":{"type":"integer","minimum":0,"maximum":600000,"description":"How long to wait; default 120000"}}})json",
          .handler = &handle_audit_run,
          .requires_main_thread = false,
          .effect = tool_effect::read_only});

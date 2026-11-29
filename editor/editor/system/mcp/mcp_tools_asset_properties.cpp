@@ -16,6 +16,7 @@
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/physics/physics_material.h>
+#include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_instance.h>
 #include <filesystem/filesystem.h>
@@ -137,6 +138,63 @@ struct physics_material_kind
     }
 };
 
+/// Foliage types: plain values and asset references, written whole once checked; the components drawing the type
+/// take the reload.
+struct foliage_type_kind
+{
+    using asset_type = foliage_type;
+    static constexpr const char* type = "foliage_type";
+
+    static auto schema() -> std::string
+    {
+        return "{" + meta_object_schema(entt::resolve<foliage_type>()) + "}";
+    }
+
+    static auto read(rtti::context& ctx, const asset_handle<foliage_type>& handle) -> std::string
+    {
+        auto object = entt::forward_as_meta(*handle.get());
+        return meta_properties_to_json(ctx, object);
+    }
+
+    static void check(rtti::context& ctx,
+                      const asset_handle<foliage_type>& handle,
+                      const simdjson::dom::object& properties,
+                      component_apply_result& result)
+    {
+        auto candidate = handle ? *handle.get() : foliage_type{};
+        auto object = entt::forward_as_meta(candidate);
+        apply_meta_properties(ctx, object, properties, result);
+    }
+
+    static void write(rtti::context& ctx,
+                      const asset_handle<foliage_type>& handle,
+                      const simdjson::dom::object& properties,
+                      bool save,
+                      component_apply_result& result)
+    {
+        auto candidate = *handle.get();
+        auto object = entt::forward_as_meta(candidate);
+        apply_meta_properties(ctx, object, properties, result);
+        if(!result.ok)
+        {
+            return;
+        }
+        const auto previous = *handle.get();
+        *handle.get() = candidate;
+        if(save && !asset_actions::save_foliage_type(ctx, handle))
+        {
+            *handle.get() = previous;
+            result.ok = false;
+            result.errors.push_back("Failed to save " + handle.id());
+        }
+    }
+
+    static auto create(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<foliage_type>
+    {
+        return asset_actions::create_foliage_type(ctx, absolute_path);
+    }
+};
+
 /// Animation controllers: written whole once checked; running instances rebuild on the bumped
 /// revision, keeping parameter values and current states by name.
 struct animation_controller_kind
@@ -213,7 +271,7 @@ struct kind_list
 {
 };
 
-using editable_kinds = kind_list<material_kind, physics_material_kind, animation_controller_kind>;
+using editable_kinds = kind_list<material_kind, physics_material_kind, foliage_type_kind, animation_controller_kind>;
 
 /// Whether the asset at @p key is of @p Kind: by its extension, or - for a key without one, such as an
 /// embedded asset - by whether the database knows it as that type.
@@ -274,7 +332,8 @@ auto visit_kind_of(rtti::context& ctx, const std::string& key, Visitor&& visit) 
 
 auto kind_names() -> std::string
 {
-    return std::string(material_kind::type) + ", " + physics_material_kind::type + ", " + animation_controller_kind::type;
+    return std::string(material_kind::type) + ", " + physics_material_kind::type + ", " + foliage_type_kind::type + ", " +
+           animation_controller_kind::type;
 }
 
 /// The asset key an argument names: a uid is looked up, a key or relative path is spelled as a key.
@@ -314,7 +373,7 @@ void register_asset_property_tools(mcp_tool_registry& registry)
              "physics_material, animation_controller), or with type, that type's properties from its reflection: names, types, "
              "enum values, ranges.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","animation_controller"]}}})json",
+             R"json({"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","foliage_type","animation_controller"]}}})json",
          .handler =
              [](rtti::context&, const simdjson::dom::object& args) -> tool_result
          {
@@ -322,7 +381,7 @@ void register_asset_property_tools(mcp_tool_registry& registry)
              read_string(args, "type", type);
              if(type.empty())
              {
-                 return {.text = R"({"types":["material","physics_material","animation_controller"]})", .is_error = false};
+                 return {.text = R"({"types":["material","physics_material","foliage_type","animation_controller"]})", .is_error = false};
              }
              std::string schema;
              if(!visit_kind_named(type,
@@ -496,13 +555,13 @@ void register_asset_property_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "assets_create_batch",
          .description =
-             "Create material, physics material or animation controller assets in the project's data folder. Each item: type, path (the "
+             "Create material, physics material, foliage type or animation controller assets in the project's data folder. Each item: type, path (the "
              "extension is added) or folder + name, optional properties - checked first: a rejected value "
              "creates nothing. Waits up to wait_ms (default 15000; 0: no wait) for them to load, each with a "
              "state. Assign a material with scene_set_model_materials_batch, a physics material with the Physics "
-             "property material.",
+             "property material, a foliage type to a Foliage component's types.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","animation_controller"]},"path":{"type":"string"},"folder":{"type":"string"},"name":{"type":"string"},"properties":{"type":"object"}},"required":["type"]}},"wait_ms":{"type":"integer","minimum":0,"maximum":15000}},"required":["items"]})json",
+             R"json({"type":"object","properties":{"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","foliage_type","animation_controller"]},"path":{"type":"string"},"folder":{"type":"string"},"name":{"type":"string"},"properties":{"type":"object"}},"required":["type"]}},"wait_ms":{"type":"integer","minimum":0,"maximum":15000}},"required":["items"]})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {

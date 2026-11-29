@@ -12,7 +12,7 @@
  * variant has its base's: the velocity pass draws these meshes again with an EQUAL depth test.
  */
 
-#if !(INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED)
+#if !(INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED || FOLIAGE)
 uniform vec4 u_lod_params;
 #endif
 
@@ -31,6 +31,9 @@ void main()
     mat4 model = skin_palette_matrix(i_data0.x, a_indices, a_weight);
 #elif SKINNED_BAKED_INSTANCED
     mat4 model = baked_skin_matrix(i_data0, i_data1, i_data2, i_data3.x, a_indices, a_weight);
+#elif FOLIAGE
+    // A plant of a Foliage component: its index in the store (foliage/foliage_instance.sh).
+    mat4 model = foliage_instance_matrix(i_data0);
 #elif INSTANCED
     // i_data0..3 are the world matrix, which instances store row by row, with the LOD parameter in its [3][3] slot.
     vec4 matrix_row3 = vec4(i_data3.xyz, 1.0);
@@ -75,6 +78,8 @@ void main()
     v_lod_params = vec2(i_data0.z, 0.0);
 #elif SKINNED_BAKED_INSTANCED
     v_lod_params = vec2(i_data3.z, 0.0);
+#elif FOLIAGE
+    v_lod_params = vec2(i_data0.y, 0.0);
 #elif INSTANCED
     v_lod_params = vec2(i_data3.w, 0.0);
 #else

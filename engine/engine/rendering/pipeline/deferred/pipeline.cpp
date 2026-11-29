@@ -441,6 +441,7 @@ void deferred::begin_camera_frame(const run_context& run)
     gather_instance_sources(run.scn, run.cam, run.render_mask);
     gather_dynamic_shadow_casters(run);
     gather_terrain_shadow_casters(run);
+    gather_foliage_shadow_casters(run);
 }
 
 void deferred::capture_reflection_probes(const run_context& run)
@@ -476,6 +477,7 @@ void deferred::render_geometry(const run_context& run)
     auto visibility_set = collect_visible_models(run.scn, run.cam, run.params, run.render_mask, run.dt);
     collect_dynamic_geometry(run);
     collect_terrain(run);
+    collect_foliage(run);
     decal_pass_.collect(run.scn, run.cam, run.params.limits, run.render_mask);
     const hpp::span<const visibility_data> visible(visibility_set.data(), visibility_set.size());
     if(!decal_pass_.has_decals())
@@ -781,6 +783,8 @@ auto deferred::init(rtti::context& ctx) -> bool
     pre_exposure_sampler_ = std::make_shared<gfx::uniform>("s_pre_exposure", bgfx::UniformType::Sampler);
     // A mesh's graph reading the terrain under it binds the terrain's uniforms, whether a terrain was ever drawn or not.
     terrain_renderer_.create_uniforms();
+    // The FOLIAGE variants' uniforms, before any program that draws a plant.
+    foliage_uniforms_.create();
 
     constexpr auto default_variant = gfx::shader::DEFAULT_VARIANT;
 
@@ -843,6 +847,10 @@ auto deferred::init(rtti::context& ctx) -> bool
     geom_program_skinned_baked_instanced_.cache_uniforms();
     geom_program_skinned_baked_instanced_.program = load_geom_program("skinned_baked_instanced", default_variant);
     geom_program_skinned_baked_instanced_.vertex_variant = "skinned_baked_instanced";
+
+    geom_program_foliage_.cache_uniforms();
+    geom_program_foliage_.program = load_geom_program("foliage", default_variant);
+    geom_program_foliage_.vertex_variant = "foliage";
 
     card_capture_program_.cache_uniforms();
     // The default surface keeps every texel anyway: the default fragment variant.

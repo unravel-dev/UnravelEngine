@@ -24,6 +24,11 @@ skinned_textures                      SKINNED SHADER_BUFFER_TEXTURES
 skinned_instanced_textures            SKINNED_INSTANCED SHADER_BUFFER_TEXTURES
 skinned_instanced_material_textures   SKINNED_INSTANCED INSTANCE_MATERIAL SHADER_BUFFER_TEXTURES
 skinned_baked_instanced_textures      SKINNED_BAKED_INSTANCED SHADER_BUFFER_TEXTURES
+// foliage: for Foliage components (foliage_gpu_store.h): i_data0 = (the plant's index in the store, low 16 bits, its LOD
+// parameter, the index's high 16 bits);
+// the plant comes from the store (foliage/foliage_instance.sh), its texture twin for WebGL 2.
+foliage                               FOLIAGE
+foliage_textures                      FOLIAGE SHADER_BUFFER_TEXTURES
 
 [inputs]
 vec3 a_position
@@ -35,7 +40,7 @@ vec2 a_texcoord0
 vec4 a_weight
 vec4 a_indices
 #endif
-#if INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED
+#if INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED || FOLIAGE
 vec4 i_data0
 #endif
 #if INSTANCED || SKINNED_BAKED_INSTANCED || INSTANCE_MATERIAL
@@ -71,6 +76,9 @@ flat vec4 v_material3
 #include "../common.sh"
 #if SKINNED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED
 #include "../skinning_palette.sh"
+#endif
+#if FOLIAGE
+#include "../foliage/foliage_instance.sh"
 #endif
 #include "normal_basis.sh"
 #include "vs_deferred_geom.sh"

@@ -23,6 +23,8 @@ class mesh;
 class material;
 class graph_material;
 struct physics_material;
+struct foliage_type;
+class foliage_store;
 struct animation_clip;
 struct animation_controller;
 struct audio_clip;
@@ -172,6 +174,21 @@ struct inspector_asset_handle_physics_material : public crtp_meta_type<inspector
     auto inspect(rtti::context& ctx, entt::meta_any& var, const meta_any_proxy& var_proxy, const var_info& info, const entt::meta_custom& custom) -> inspect_result override;
 };
 REFLECT_INSPECTOR_INLINE(inspector_asset_handle_physics_material, asset_handle<physics_material>)
+
+struct inspector_asset_handle_foliage_type : public crtp_meta_type<inspector_asset_handle_foliage_type, inspector_asset_handle>
+{
+    auto inspect_as_property(rtti::context& ctx, asset_handle<foliage_type>& data) -> inspect_result;
+    auto inspect(rtti::context& ctx, entt::meta_any& var, const meta_any_proxy& var_proxy, const var_info& info, const entt::meta_custom& custom) -> inspect_result override;
+};
+REFLECT_INSPECTOR_INLINE(inspector_asset_handle_foliage_type, asset_handle<foliage_type>)
+
+/// A Foliage component's instances: picked as a field; selected, a summary of what it holds.
+struct inspector_asset_handle_foliage_store : public crtp_meta_type<inspector_asset_handle_foliage_store, inspector_asset_handle>
+{
+    auto inspect_as_property(rtti::context& ctx, asset_handle<foliage_store>& data) -> inspect_result;
+    auto inspect(rtti::context& ctx, entt::meta_any& var, const meta_any_proxy& var_proxy, const var_info& info, const entt::meta_custom& custom) -> inspect_result override;
+};
+REFLECT_INSPECTOR_INLINE(inspector_asset_handle_foliage_store, asset_handle<foliage_store>)
 
 struct inspector_asset_handle_animation_controller
     : public crtp_meta_type<inspector_asset_handle_animation_controller, inspector_asset_handle>

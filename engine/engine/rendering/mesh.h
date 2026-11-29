@@ -286,6 +286,14 @@ enum class primitive_sdf : uint8_t
     baked,
 };
 
+/// How mesh::generate_lods_for_load_data builds the levels of a mesh.
+struct lod_options
+{
+    /// A submesh made of many small separate pieces (leaf cards, needles, twigs) drops whole pieces and grows the ones
+    /// that stay, so it keeps its area: a tree keeps its canopy. The model import option Preserve Area.
+    bool preserve_area = false;
+};
+
 /**
  * @brief Main class representing a 3D mesh with support for different LODs, submeshes, and skinning.
  */
@@ -1241,12 +1249,31 @@ public:
 
     /**
      * @brief Generates LOD levels directly in load_data without creating GPU buffers.
+     *
+     * Each submesh collapses edges with its open edges kept where they are, so a piece that meets another mesh keeps
+     * meeting it, and drops separate pieces smaller than the level's error unless that would empty most of the
+     * submesh. A submesh split at nearly every vertex (a scan whose triangles carry UVs of their own) that stalls well
+     * over its budget on the vertices its attribute seams lock is simplified again with collapses across the seams
+     * allowed, which the error weighs by the attributes they change. A level that is not smaller than the one before
+     * is left out, and the next, coarser one is tried.
+     * With lod_options::preserve_area, the pieces a level keeps and grows are copies of their vertices appended to
+     * the vertex data, which only that level's indices reach.
+     *
      * @param data The load_data to generate LODs for (will be modified)
      * @param lod_configs Vector of LOD configurations: {target_triangle_count, target_error}
-     * @param options meshoptimizer simplification options (default: 0)
+     * @param options How the levels are built.
      * @return true if LODs were generated successfully
      */
-    static auto generate_lods_for_load_data(load_data& data, const std::vector<std::pair<size_t, float>>& lod_configs) -> bool;
+    static auto generate_lods_for_load_data(load_data& data,
+                                            const std::vector<std::pair<size_t, float>>& lod_configs,
+                                            const lod_options& options = {}) -> bool;
+
+    /**
+     * @brief For each submesh of @p data, whether it is made of many small separate pieces, as leaf cards and needles
+     * are: the submeshes whose generated levels lod_options::preserve_area drops and grows pieces of. Read from the
+     * full-detail triangles, so a compiled mesh answers as its source did.
+     */
+    static auto find_card_submeshes(const load_data& data) -> std::vector<bool>;
 
     /**
      * @brief Restores LOD levels from load_data into the mesh.

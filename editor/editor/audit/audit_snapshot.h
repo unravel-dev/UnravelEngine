@@ -19,6 +19,7 @@ struct audit_document
         prefab,
         material,
         controller,
+        foliage_type,
     };
 
     std::string key;
@@ -33,7 +34,7 @@ struct audit_document
  */
 auto make_audit_input(rtti::context& ctx, bool analyze_code) -> audit::input;
 
-/// The scenes, prefabs, materials and controllers of the project, by key.
+/// The scenes, prefabs, materials, controllers and Foliage Types of the project, by key.
 auto list_audit_documents(const audit::input& in) -> std::vector<audit_document>;
 
 } // namespace unravel

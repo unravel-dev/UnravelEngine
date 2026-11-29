@@ -2564,15 +2564,16 @@ constexpr size_t PREVIEW_VARIANT_COUNT = 1;
 /// A decal material's shader: the colour path and the decal buffers' path; a post-process material's: one.
 constexpr size_t DECAL_VARIANT_COUNT = 2;
 constexpr size_t POST_PROCESS_VARIANT_COUNT = 1;
-/// A vertex stage's shader: the G-buffer variants, the velocity ones (with a morphed model's three) and the
-/// position-only ones.
-constexpr size_t VERTEX_VARIANT_COUNT = 26;
+/// A vertex stage's shader: the G-buffer variants (the foliage pair among them), the velocity ones (with a morphed
+/// model's three) and the position-only ones.
+constexpr size_t VERTEX_VARIANT_COUNT = 28;
 
-/// A variant WebGL 2 leaves without code: it reads the skinning palettes from storage buffers, which need OpenGL ES
-/// 3.1, and its *_textures twin draws there instead (compile_eshader_variants).
+/// A variant WebGL 2 leaves without code: it reads the skinning palettes or a foliage store from storage buffers, which
+/// need OpenGL ES 3.1, and its *_textures twin draws there instead (compile_eshader_variants).
 auto is_storage_buffer_variant(const std::string& name) -> bool
 {
-    const bool is_skinned_buffer = name.find("skinned") != std::string::npos && !name.ends_with("_textures");
+    const bool is_skinned_buffer = (name.find("skinned") != std::string::npos || name.find("foliage") != std::string::npos) &&
+                                   !name.ends_with("_textures");
     // The GI variants of the translucency pass read the radiance cache's buffers: never drawn where the GI does not run.
     const bool is_gi = name == "gi" || name == "oit_gi" || name == "gi_reflect" || name == "oit_gi_reflect";
     return is_skinned_buffer || is_gi;

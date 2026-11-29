@@ -49,6 +49,8 @@
 #include <engine/animation/animation.h>
 #include <engine/audio/audio_clip.h>
 #include <engine/physics/physics_material.h>
+#include <engine/foliage/foliage_store.h>
+#include <engine/foliage/foliage_type.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/ui/style_sheet.h>
 #include <engine/scripting/ecs/systems/script_system.h>
@@ -1820,6 +1822,8 @@ void for_each_browser_asset_type(Visitor&& visit)
                        scene_prefab,
                        material,
                        physics_material,
+                       foliage_type,
+                       foliage_store,
                        ui_tree,
                        style_sheet,
                        audio_clip,

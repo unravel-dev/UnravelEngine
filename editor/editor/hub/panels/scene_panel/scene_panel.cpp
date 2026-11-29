@@ -2569,6 +2569,8 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
 
     update_line_point_edit(line_point_edit_, em, camera);
     terrain_tool_has_mouse_ = terrain_tool_.update(ctx, em, camera, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
+    terrain_tool_has_mouse_ = foliage_tool_.update(ctx, em, camera, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax())) ||
+                              terrain_tool_has_mouse_;
     handle_viewport_interaction(ctx, camera, em);
     handle_keyboard_shortcuts(em);
 
@@ -2578,6 +2580,7 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
     draw_camera_fly_speed_hint(size, pos);
     draw_selected_camera(ctx, camera_entity, ImRect(pos, pos + size));
     terrain_tool_.draw_panel(ctx, em, ImRect(pos, pos + size));
+    foliage_tool_.draw_panel(ctx, em, ImRect(pos, pos + size));
 
     // {
 

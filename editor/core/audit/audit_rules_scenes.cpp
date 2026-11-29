@@ -173,6 +173,121 @@ void check_controllers(rule_context& context, const document_scan& scan)
     }
 }
 
+/// Whether @p asset's compiled mesh has a submesh of leaf cards, which Preserve Area keeps the area of.
+auto has_card_submeshes(const asset_record& asset) -> bool
+{
+    return asset.facts.mesh && asset.facts.mesh->card_submeshes > 0;
+}
+
+/// The meshes of leaf cards Foliage Types draw without generated LODs that preserve their area: one issue per mesh,
+/// naming each type that draws it. A mesh without such a submesh (a rock) is not changed by Preserve Area and is not
+/// reported.
+void check_foliage_meshes(rule_context& context, const document_scan& scan)
+{
+    std::map<std::string, std::vector<std::string>> types_by_mesh;
+    for(const auto& use : scan.foliage_types)
+    {
+        types_by_mesh[hpp::to_string(use.mesh)].push_back(use.type);
+    }
+    for(const auto& asset : context.get_input().assets)
+    {
+        const auto* importer = asset.importer ? asset.importer->safe_cast<mesh_importer_meta>() : nullptr;
+        const auto types = types_by_mesh.find(hpp::to_string(asset.uid));
+        const bool preserves_area = importer != nullptr && importer->model.generate_lods && importer->model.lod_preserve_area;
+        if(importer == nullptr || preserves_area || types == types_by_mesh.end())
+        {
+            continue;
+        }
+        if(!asset.facts.mesh)
+        {
+            context.count_unread();
+            continue;
+        }
+        if(!has_card_submeshes(asset))
+        {
+            continue;
+        }
+        const char* gap = importer->model.generate_lods ? "without Preserve Area, so its lower levels keep every leaf card"
+                                                        : "without LODs, so it draws every leaf card at every distance";
+        auto item = context.make(rules::MESH_FOLIAGE_AREA,
+                                 make_document_subject(asset.key, {}, {}),
+                                 fmt::format("The Foliage Type {} draws this mesh {}.", types->second.front(), gap));
+        for(std::size_t index = 1; index < types->second.size(); ++index)
+        {
+            item.details.push_back(fmt::format("The Foliage Type {} draws it too.", types->second[index]));
+        }
+        item.fix = fixes::USE_PRESERVE_AREA;
+        context.add(std::move(item));
+    }
+}
+
+/// @p value in hundredths, as a setting typed in shows it: a float 1.1 is 110, not 110.00000238.
+auto get_hundredths(float value) -> double
+{
+    return std::round(double(value) * 1.0e4) / 100.0;
+}
+
+/// @p value in thousandths, as a setting typed in shows it: a float 0.01 is 10, not 9.9999998.
+auto get_thousandths(float value) -> double
+{
+    return std::round(double(value) * 1.0e6) / 1000.0;
+}
+
+/// The Foliage components that draw their plants farther than the platforms of the profiles shipping them allow.
+void check_foliage_distance_scales(rule_context& context, const document_scan& scan)
+{
+    for(const auto& use : scan.foliage_components)
+    {
+        auto item = context.make(rules::FOLIAGE_DISTANCE_SCALE,
+                                 make_document_subject(use.document, use.entity_id, use.entity),
+                                 fmt::format("The Foliage component draws its plants {:g} times as far as their types ask.",
+                                             use.distance_scale));
+        item.discriminator = use.entity_id;
+        for(const auto& profile : context.get_input().profiles)
+        {
+            const auto limit = context.get_threshold(rules::FOLIAGE_DISTANCE_SCALE, thresholds::MAX_DISTANCE_SCALE, profile.platform);
+            if(limit > 0 && get_hundredths(use.distance_scale) > double(limit) && is_shipped_by(profile, use.document))
+            {
+                item.profiles.push_back(profile.name);
+            }
+        }
+        if(!item.profiles.empty())
+        {
+            context.add(std::move(item));
+        }
+    }
+}
+
+/// The Foliage Types without a Max Distance that draw their plants smaller than the platforms of the profiles shipping
+/// them allow.
+void check_foliage_cull_sizes(rule_context& context, const document_scan& scan)
+{
+    for(const auto& type : scan.foliage_types)
+    {
+        if(type.max_distance > 0.0f)
+        {
+            continue;
+        }
+        auto item = context.make(rules::FOLIAGE_CULL_SIZE,
+                                 make_document_subject(type.type, {}, {}),
+                                 fmt::format("The Foliage Type has no Max Distance and draws its plants until they cover "
+                                             "{:g} of the screen's height.",
+                                             type.cull_screen_size));
+        for(const auto& profile : context.get_input().profiles)
+        {
+            const auto limit = context.get_threshold(rules::FOLIAGE_CULL_SIZE, thresholds::MIN_CULL_SIZE, profile.platform);
+            if(limit > 0 && get_thousandths(type.cull_screen_size) < double(limit) && is_shipped_by(profile, type.type))
+            {
+                item.profiles.push_back(profile.name);
+            }
+        }
+        if(!item.profiles.empty())
+        {
+            context.add(std::move(item));
+        }
+    }
+}
+
 void check_joints(rule_context& context, const document_scan& scan)
 {
     for(const auto& joint : scan.joints)
@@ -569,8 +684,11 @@ void check_scenes(rule_context& context)
     check_missing_references(context, scan);
     check_unreadable(context, scan);
     check_controllers(context, scan);
+    check_foliage_meshes(context, scan);
+    check_foliage_distance_scales(context, scan);
+    check_foliage_cull_sizes(context, scan);
     check_joints(context, scan);
-    check_features(context, scan);
+check_features(context, scan);
     check_scene_color_reads(context, scan);
     check_emitter_materials(context, scan);
     check_local_space_collisions(context, scan);

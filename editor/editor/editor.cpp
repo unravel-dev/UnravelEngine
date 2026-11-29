@@ -31,6 +31,7 @@
 #include "system/version_manager.h"
 #include "terrain/terrain_bake_service.h"
 #include "terrain/terrain_brush.h"
+#include "foliage/foliage_brush.h"
 #include <filedialog/filedialog.h>
 
 
@@ -97,6 +98,7 @@ auto editor::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     ctx.add<picking_manager>();
     ctx.add<terrain_bake_service>();
     ctx.add<terrain_brush_service>();
+    ctx.add<foliage_brush_service>();
     ctx.add<thumbnail_manager>();
     ctx.add<project_thumbnail>();
     ctx.add<asset_watcher>();
@@ -230,6 +232,10 @@ auto editor::init(const cmd_line::parser& parser) -> bool
     {
         return false;
     }
+    if(!ls.check(ctx.get_cached<foliage_brush_service>().init(ctx)))
+    {
+        return false;
+    }
 
     ls.begin_module("Thumbnails");
     if(!ls.check(ctx.get_cached<thumbnail_manager>().init(ctx)))
@@ -340,6 +346,10 @@ auto editor::deinit() -> bool
         return false;
     }
 
+    if(!ctx.get_cached<foliage_brush_service>().deinit(ctx))
+    {
+        return false;
+    }
     if(!ctx.get_cached<terrain_brush_service>().deinit(ctx))
     {
         return false;
@@ -411,6 +421,7 @@ auto editor::destroy() -> bool
     ctx.remove<asset_watcher>();
     ctx.remove<project_thumbnail>();
     ctx.remove<thumbnail_manager>();
+    ctx.remove<foliage_brush_service>();
     ctx.remove<terrain_brush_service>();
     ctx.remove<terrain_bake_service>();
     ctx.remove<picking_manager>();

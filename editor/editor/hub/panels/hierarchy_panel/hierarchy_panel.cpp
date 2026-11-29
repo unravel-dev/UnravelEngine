@@ -30,6 +30,7 @@
 #include <engine/scripting/ecs/components/script_component.h>
 
 #include <editor/terrain/terrain_brush.h>
+#include <editor/foliage/foliage_brush.h>
 #include <editor/terrain/terrain_starter.h>
 #include <filesystem/filesystem.h>
 #include <hpp/utility.hpp>
@@ -817,6 +818,24 @@ void draw_entity_context_menu(rtti::context& ctx, imgui_panels* panels, entt::ha
             {
                 panels->get_scene_panel().focus_entities(panels->get_scene_panel().get_camera(), {entity});
             }
+
+            const bool has_models = std::any_of(targets.begin(),
+                                                targets.end(),
+                                                [](const entt::handle& target)
+                                                {
+                                                    return target && target.all_of<model_component>();
+                                                });
+            if(has_models && ImGui::MenuItemIcon(ICON_MDI_PINE_TREE, "Convert to Foliage"))
+            {
+                std::string error;
+                if(!ctx.get_cached<foliage_brush_service>().convert_entities(ctx, {}, targets, &error))
+                {
+                    APPLOG_WARNING("{}", error);
+                }
+            }
+            ImGui::SetItemTooltipEx("Turns the selected models into instances of the scene's Foliage component, one Foliage "
+                                    "Type per mesh, and deletes their entities. Thousands of plants then draw without an "
+                                    "entity each.");
 
             ImGui::Separator();
 

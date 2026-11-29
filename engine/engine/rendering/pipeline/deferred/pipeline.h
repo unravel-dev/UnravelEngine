@@ -14,6 +14,7 @@
 #include <engine/rendering/instanced_mesh_source.h>
 #include <engine/rendering/material_graph/graph_material_programs.h>
 #include <engine/terrain/terrain_renderer.h>
+#include <engine/foliage/foliage_renderer.h>
 #include <hpp/optional.hpp>
 #include <hpp/span.hpp>
 
@@ -693,8 +694,7 @@ private:
         [[nodiscard]] auto get_shadow_material() const -> const material& override;
         [[nodiscard]] auto get_shadow_key() const -> uint64_t override;
         [[nodiscard]] auto draws_own_shadow() const -> bool override;
-        [[nodiscard]] auto submit_own_shadow(bgfx::ViewId view, uint64_t state, uint32_t stencil, bool linear, bool vsm) const
-            -> bool override;
+        [[nodiscard]] auto submit_own_shadow(const shadow_own_draw& draw) const -> bool override;
 
         terrain_renderer* renderer = nullptr;
         /// An entry of terrain_shadow_draws_.
@@ -710,11 +710,48 @@ private:
     /// Draws terrain_draws_ into the G-buffer @p pass binds.
     void submit_terrain(gfx::render_pass& pass, const camera& camera);
     /// Binds the terrain a mesh whose graph reads the terrain under it blends into, for its next draw: of the run's
-    /// scene, the active terrain under the run's camera, else the nearest. Chosen once a frame and scene.
+    /// scene, the active terrain under terrain_blend_point_ (the run's camera without one), else the nearest, and the
+    /// page of its tiles there.
     void bind_terrain_blend();
+    /// Sets terrain_blend_point_ to where @p batch's first instance stands.
+    void set_terrain_blend_point(const batch_group& batch);
     /// The camera frame's casting terrains, as one caster a tile in instance_source_casters_; after
     /// gather_instance_sources, which empties that list.
     void gather_terrain_shadow_casters(const run_context& run);
+    /// A Foliage component as a caster of the camera frame's shadow maps: its plants, chosen once per light for every
+    /// face of it (select_foliage_shadows) at the first face that draws, then drawn face by face.
+    struct foliage_shadow_caster final : shadow_geometry_source
+    {
+        [[nodiscard]] auto bind_shadow_geometry() const -> bool override;
+        [[nodiscard]] auto get_shadow_material() const -> const material& override;
+        [[nodiscard]] auto get_shadow_key() const -> uint64_t override;
+        [[nodiscard]] auto draws_own_shadow() const -> bool override;
+        [[nodiscard]] auto submit_own_shadow(const shadow_own_draw& draw) const -> bool override;
+
+        deferred* owner = nullptr;
+        /// The component's draw input (an entry of foliage_shadow_draws_) and its selection for the last light drawn.
+        foliage_view_draw* draw = nullptr;
+        /// The camera whose view decides each plant's level and fade-out.
+        foliage_select_view camera;
+        /// The material the interface asks for: the first one the plants draw.
+        std::shared_ptr<material> shadow_material;
+        uint64_t key = 0;
+        /// The light and render frame the selection in draw was made for, and the frame's records.
+        mutable const void* selected_light = nullptr;
+        mutable uint32_t selected_frame = 0;
+        mutable bgfx::InstanceDataBuffer instances{};
+        /// The records of the selection that went into instances: fewer than it holds when the frame's memory ran out.
+        mutable uint32_t copied_records = 0;
+    };
+    /// The run's Foliage components in view and their plants this view draws (foliage_draws_).
+    void collect_foliage(const run_context& run);
+    /// Draws foliage_draws_ into the G-buffer @p pass binds.
+    void submit_foliage(gfx::render_pass& pass, const camera& camera);
+    /// The camera frame's casting Foliage components, as one caster each in instance_source_casters_; after
+    /// gather_instance_sources, which empties that list.
+    void gather_foliage_shadow_casters(const run_context& run);
+    /// Fills @p draw with @p entity's foliage for this frame; false when it has nothing to draw yet.
+    auto prepare_foliage_draw(entt::registry& registry, entt::entity entity, foliage_view_draw& draw) -> bool;
     /// A camera run's lit scene into its output: post-processing, overlays, the upscale of a scaled run, and the depth
     /// next frame reads.
     void finish_camera_image(const run_context& run, const lit_scene& lit);
@@ -1402,6 +1439,16 @@ private:
     std::unordered_map<uint64_t, size_t> dynamic_shadow_lookup_;
     /// Draws terrains: their programs, grid patches and quadtree selection.
     terrain_renderer terrain_renderer_;
+    /// The FOLIAGE variants' uniforms, and the G-buffer program of foliage drawn as the default surface.
+    foliage_draw_uniforms foliage_uniforms_;
+    geom_program geom_program_foliage_;
+    /// The run's Foliage components in view (collect_foliage) and the camera frame's casting ones: the lists keep
+    /// their entries' memory (and their selections' scratch lists) between frames, the counts say how many are used.
+    std::vector<std::unique_ptr<foliage_view_draw>> foliage_draws_;
+    size_t foliage_draw_count_ = 0;
+    std::vector<std::unique_ptr<foliage_view_draw>> foliage_shadow_draws_;
+    std::vector<std::unique_ptr<foliage_shadow_caster>> foliage_shadow_casters_;
+    size_t foliage_shadow_caster_count_ = 0;
     /// The run's terrains in view (collect_terrain) and the camera frame's casting terrains: the lists keep their
     /// entries' memory between frames, and the counts say how many this run or frame uses.
     std::vector<terrain_draw> terrain_draws_;
@@ -1417,8 +1464,8 @@ private:
     const terrain_component* terrain_blend_terrain_ = nullptr;
     const entt::registry* terrain_blend_registry_ = nullptr;
     uint32_t terrain_blend_frame_ = 0;
-    /// Where the mesh a card capture draws stands: its terrain is the one the blend nodes read. None outside a capture:
-    /// the camera's.
+    /// Where the mesh being drawn stands: its terrain, and the page of its tiles there, are the ones the blend nodes
+    /// read. A batch takes its first instance's place. None for a draw without one: the camera's.
     hpp::optional<math::vec3> terrain_blend_point_;
     /// collect_translucent_gi_points' points, kept for the GI's frame; which of translucent_models_ they mark (1); and
     /// its scratch lists.

@@ -9,6 +9,8 @@
 #include <engine/audio/audio_clip.h>
 #include <engine/ecs/prefab.h>
 #include <engine/physics/physics_material.h>
+#include <engine/foliage/foliage_store.h>
+#include <engine/foliage/foliage_type.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
@@ -104,6 +106,8 @@ using loadable_asset_types = asset_type_list<material,
                                              animation_clip,
                                              animation_controller,
                                              physics_material,
+                                             foliage_type,
+                                             foliage_store,
                                              font,
                                              script,
                                              ui_tree,

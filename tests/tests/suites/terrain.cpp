@@ -1041,6 +1041,7 @@ void test_patches_meet_on_cliffs()
             for(const math::vec3 camera : {math::vec3(195.0f, 2.0f, 80.0f),
                                            math::vec3(170.0f, 302.0f, 80.0f),
                                            math::vec3(120.0f, 30.0f, 140.0f),
+                                           math::vec3(120.0f, 290.0f, 80.0f),
                                            math::vec3(-60.0f, 500.0f, 300.0f)})
             {
                 renderer.select(draw, camera, nullptr);
@@ -1053,6 +1054,18 @@ void test_patches_meet_on_cliffs()
         }
     }
     check(edges > 0, "the cameras see levels meet");
+
+    // A camera 290 m above the flat ground, 30 m from the pad's 300 m top: the top is as near as it is, not as far as
+    // the ground under the camera is below.
+    terrain_draw draw;
+    draw.data = data;
+    renderer.select(draw, math::vec3(120.0f, 290.0f, 80.0f), nullptr);
+    const float to_top = terrain_renderer::get_lod_distance(draw, math::vec2(150.0f, 80.0f));
+    check(to_top <= 30.5f, "a pad rising to a high camera is measured at its own distance, " + std::to_string(to_top) + " m");
+    // Far from anything taller, a high camera's distances still count its height.
+    renderer.select(draw, math::vec3(20.0f, 50.0f, 20.0f), nullptr);
+    const float below = terrain_renderer::get_lod_distance(draw, math::vec2(20.0f, 20.0f));
+    check(below >= 49.0f, "ground under a high camera is measured from its height, " + std::to_string(below) + " m");
 }
 
 void test_selection_covers_the_terrain_once()

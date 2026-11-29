@@ -152,6 +152,11 @@ struct pipeline_stats
     /// holes).
     uint32_t drawn_terrain_patches = 0;
     uint32_t terrain_draws = 0;
+    /// Foliage: the plants the views drew (a plant dithering between two levels counts twice, once a submesh), their
+    /// draws, and the cells that passed the cell tests.
+    uint32_t drawn_foliage_instances = 0;
+    uint32_t foliage_draws = 0;
+    uint32_t visible_foliage_cells = 0;
 
     // Static mesh batching statistics
     batch_stats batching_stats;

@@ -17,6 +17,8 @@
 #include <engine/ecs/prefab.h>
 #include <engine/events.h>
 #include <engine/physics/physics_material.h>
+#include <engine/foliage/foliage_store.h>
+#include <engine/foliage/foliage_type.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/rendering/font.h>
 #include <engine/rendering/material.h>
@@ -990,6 +992,8 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
     add_to_syncer<prefab>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<scene_prefab>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<physics_material>(ctx, syncer, compile_gate_, on_removed, on_renamed);
+    add_to_syncer<foliage_type>(ctx, syncer, compile_gate_, on_removed, on_renamed);
+    add_to_syncer<foliage_store>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<animation_controller>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<audio_clip>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<font>(ctx, syncer, compile_gate_, on_removed, on_renamed);
@@ -1029,6 +1033,8 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
     watch_synced<prefab>(ctx, watchers, cache_dir);
     watch_synced<scene_prefab>(ctx, watchers, cache_dir);
     watch_synced<physics_material>(ctx, watchers, cache_dir);
+    watch_synced<foliage_type>(ctx, watchers, cache_dir);
+    watch_synced<foliage_store>(ctx, watchers, cache_dir);
     watch_synced<animation_controller>(ctx, watchers, cache_dir);
     watch_synced<audio_clip>(ctx, watchers, cache_dir);
     watch_synced<font>(ctx, watchers, cache_dir);

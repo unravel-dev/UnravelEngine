@@ -3,6 +3,7 @@
 #include <engine/engine_export.h>
 
 #include <engine/ecs/ecs.h>
+#include <engine/foliage/foliage_renderer.h>
 #include <engine/rendering/camera.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/batch_collector.h>
@@ -555,6 +556,7 @@ struct Programs
                 m_packDepthSkinned[ii][jj].reset();
                 m_packDepthSkinnedInstanced[ii][jj].reset();
                 m_packDepthSkinnedBakedInstanced[ii][jj].reset();
+                m_packDepthFoliage[ii][jj].reset();
             }
         }
 
@@ -596,6 +598,10 @@ struct Programs
     /// Baked animation casters, the bones from the baked animation store (vs_shadowmaps_packdepth.eshader#*skinned_baked_instanced*). Reached
     /// from the settings table's skinned program like the instanced skinned ones.
     gpu_program::ptr m_packDepthSkinnedBakedInstanced[DepthImpl::Count][PackDepth::Count];
+    /// Foliage casters, each plant read from its component's store (vs_shadowmaps_packdepth.eshader#*foliage*).
+    gpu_program::ptr m_packDepthFoliage[DepthImpl::Count][PackDepth::Count];
+    /// The FOLIAGE variants' uniforms, made before the programs that read them.
+    foliage_draw_uniforms foliage_uniforms;
 
 private:
     /// What runs wish for (request).
@@ -1080,9 +1086,16 @@ private:
     /// no room for its geometry): the view's cached map must not be kept.
     auto submit_geometry_caster(const geometry_caster& caster,
                                 bgfx::ViewId view_id,
+                                uint8_t face,
+                                const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
                                 ShadowMapSettings* currentSmSettings,
                                 const RenderState& render_state,
                                 ::unravel::rendering::pipeline_stats* stats) -> bool;
+
+    /// The program a source that draws its own shadow draws @p mat with, its vertex shader's @p vertex_variant: the
+    /// graph's shadow caster when it clips or moves its shadow, else the pack-depth program of foliage casters. Null
+    /// while neither can draw.
+    auto begin_own_caster_program(const material& mat, const std::string& vertex_variant) -> gpu_program*;
 
     /// Draws a view's runs of packed instances (cascade_runs_) and empties the list: static parts with the instanced
     /// program, baked parts with the baked program when the device draws baked animation.

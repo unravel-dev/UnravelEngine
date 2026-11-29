@@ -417,6 +417,7 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
             // Render individually (skinned meshes, complex transforms, etc.). With skinned batching on, only the
             // model's other submeshes are left: no palettes = no skinned submeshes.
             const auto& individual_skinning = batch_skinned ? model::get_empty_skinning() : skinning_matrices;
+            terrain_blend_point_ = math::vec3(world_transform.get_position());
             model.submit(world_transform,
                          submesh_transforms,
                          bone_transforms,
@@ -445,6 +446,7 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
                              &camera,
                              extras);
             }
+            terrain_blend_point_.reset();
         }
         if(has_forward)
         {
@@ -479,10 +481,11 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
         submit_batched_skinned_geometry(pass, camera);
     }
     submit_source_runs(pass, camera);
-    // Lines and trails draw after the decals, which they keep none of.
+    // Lines and trails draw after the decals, which they keep none of, and so do plants.
     if(phase == g_buffer_phase::after_decals || !decal_pass_.has_decals())
     {
         submit_dynamic_geometry(pass, camera);
+        submit_foliage(pass, camera);
     }
     // Terrains take decals: they draw with the receivers, after the models, which hide much of them from the depth test.
     if(phase != g_buffer_phase::after_decals)
@@ -590,6 +593,19 @@ void submit_prepared_batches_instanced(const BatchList& prepared_batches,
 }
 } // namespace
 
+void deferred::set_terrain_blend_point(const batch_group& batch)
+{
+    const auto* world = batch.instances.empty() ? nullptr : batch.instances[0].world_transform_ptr;
+    if(world != nullptr)
+    {
+        terrain_blend_point_ = math::vec3((*world)[3]);
+    }
+    else
+    {
+        terrain_blend_point_.reset();
+    }
+}
+
 template<typename PlainLayout, typename MaterialLayout, typename OnDraw>
 void deferred::submit_prepared_geometry(batch_collector& collector,
                                         gfx::render_pass& pass,
@@ -635,12 +651,14 @@ void deferred::submit_prepared_geometry(batch_collector& collector,
         submit_prepared_batches_instanced<instance_data>(
             batches,
             [](const batch_instance&) { return true; },
-            [&](const auto& /*batch*/, const material& mat, uint32_t instance_count)
+            [&](const auto& batch, const material& mat, uint32_t instance_count)
             {
+                set_terrain_blend_point(batch);
                 const auto program_handle = submit_geometry_material(program, mat);
                 on_draw(program, instance_count);
                 bgfx::submit(pass.id, program_handle, 0, BGFX_DISCARD_ALL);
             });
+        terrain_blend_point_.reset();
         program.program->end();
     };
     draw_batches(plain_program, plain_batches_, PlainLayout{});

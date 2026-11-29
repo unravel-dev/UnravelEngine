@@ -3220,7 +3220,7 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
         {
             const bool is_drawn_here = (caster.view_mask & view_mask & (1u << ii)) != 0u;
             if(is_drawn_here &&
-               !submit_geometry_caster(caster, shadowmap_1_id + ii, currentSmSettings, get_face_render_state(ii, writes_color), stats))
+               !submit_geometry_caster(caster, shadowmap_1_id + ii, ii, lightFrustums, currentSmSettings, get_face_render_state(ii, writes_color), stats))
             {
                 missed_geometry_views_ |= uint8_t(1u << ii);
             }
@@ -3258,6 +3258,8 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
 
 auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
                                                  bgfx::ViewId view_id,
+                                                 uint8_t face,
+                                                 const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
                                                  ShadowMapSettings* currentSmSettings,
                                                  const RenderState& render_state,
                                                  ::unravel::rendering::pipeline_stats* stats) -> bool
@@ -3265,10 +3267,22 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
     if(caster.source->draws_own_shadow())
     {
         uniforms_.submitPerDrawUniforms();
-        const bool linear = settings_.m_depthImpl == DepthImpl::Linear;
-        const bool vsm = settings_.m_smImpl == SmImpl::VSM;
-        const uint64_t state = apply_shadow_cull(render_state.m_state, cull_type::none);
-        const bool is_drawn = caster.source->submit_own_shadow(view_id, state, render_state.m_fstencil, linear, vsm);
+        shadow_own_draw draw;
+        draw.view = view_id;
+        draw.state = apply_shadow_cull(render_state.m_state, cull_type::none);
+        draw.stencil = render_state.m_fstencil;
+        draw.linear = settings_.m_depthImpl == DepthImpl::Linear;
+        draw.vsm = settings_.m_smImpl == SmImpl::VSM;
+        draw.face = face;
+        draw.face_count = get_view_count();
+        draw.faces = lightFrustums;
+        draw.nested = LightType::DirectionalLight == settings_.m_lightType;
+        draw.light = this;
+        draw.begin_program = [this](const material& mat, const std::string& vertex_variant)
+        {
+            return begin_own_caster_program(mat, vertex_variant);
+        };
+        const bool is_drawn = caster.source->submit_own_shadow(draw);
         if(is_drawn && stats != nullptr)
         {
             stats->drawn_submeshes_for_shadows++;
@@ -3616,6 +3630,27 @@ void shadowmap_generator::submit_shadow_instances(gpu_program& prog,
     bgfx::submit(viewId, prog.native_handle(), 0, BGFX_DISCARD_ALL);
 }
 
+auto shadowmap_generator::begin_own_caster_program(const material& mat, const std::string& vertex_variant) -> gpu_program*
+{
+    if(auto* program = begin_graph_shadow_program(&mat, vertex_variant))
+    {
+        return program;
+    }
+    // A material that clips or moves its shadow waits for its shaders: the plain program would cast the whole sheet.
+    const auto* graph = mat.safe_cast<graph_material>();
+    if(graph != nullptr && graph->draws_own_shadow() && !graph->is_ready_to_draw())
+    {
+        return nullptr;
+    }
+    auto* program = programs_.m_packDepthFoliage[settings_.m_depthImpl][get_depth_type()].get();
+    if(program == nullptr)
+    {
+        return nullptr;
+    }
+    program->set_wanted(true);
+    return program->begin() ? program : nullptr;
+}
+
 auto shadowmap_generator::get_graph_shadow_variant() const -> std::string
 {
     const bool is_linear = settings_.m_depthImpl == DepthImpl::Linear;
@@ -3688,6 +3723,8 @@ void Programs::init(rtti::context& ctx)
 
     // Their programs are made at a caster's first draw, after these uniforms.
     graph_materials.init(am.get_asset<gfx::shader>("engine:/data/shaders/deferred_geom/vs_deferred_geom.eshader"));
+    // Before the foliage programs: the GL renderer wires a program's uniforms when it links it.
+    foliage_uniforms.create();
 
     constexpr auto defaultVariant = gfx::shader::DEFAULT_VARIANT;
 
@@ -3697,7 +3734,9 @@ void Programs::init(rtti::context& ctx)
     last_frame_ = {};
     const auto is_built_at_init = [](const std::string& vsVariant, const std::string& fsVariant)
     {
-        return fsVariant.find("vsm") == std::string::npos && vsVariant.find("skinned_instanced") == std::string::npos;
+        // Foliage programs build at a foliage caster's first draw (begin_own_caster_program).
+        return fsVariant.find("vsm") == std::string::npos && vsVariant.find("skinned_instanced") == std::string::npos &&
+               vsVariant.find("foliage") == std::string::npos;
     };
 
     auto loadProgram = [&](const std::string& vs, const std::string& fs, const std::string& fsVariant = gfx::shader::DEFAULT_VARIANT)
@@ -3764,6 +3803,13 @@ void Programs::init(rtti::context& ctx)
 
     m_packDepthSkinnedBakedInstanced[DepthImpl::Linear][PackDepth::RGBA] = loadPackDepth("linear_skinned_baked_instanced", "linear");
     m_packDepthSkinnedBakedInstanced[DepthImpl::Linear][PackDepth::VSM]  = loadPackDepth("linear_skinned_baked_instanced", "vsm_linear");
+
+    // Pack depth foliage (Foliage components' plants, read from their stores).
+    m_packDepthFoliage[DepthImpl::InvZ][PackDepth::RGBA] = loadPackDepth("foliage", defaultVariant);
+    m_packDepthFoliage[DepthImpl::InvZ][PackDepth::VSM]  = loadPackDepth("foliage", "vsm");
+
+    m_packDepthFoliage[DepthImpl::Linear][PackDepth::RGBA] = loadPackDepth("linear_foliage", "linear");
+    m_packDepthFoliage[DepthImpl::Linear][PackDepth::VSM]  = loadPackDepth("linear_foliage", "vsm_linear");
 
 }
 

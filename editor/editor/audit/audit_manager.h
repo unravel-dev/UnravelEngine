@@ -49,7 +49,7 @@ public:
     /// What a run checks.
     struct run_request
     {
-        /// Load scenes, prefabs, materials and controllers: missing references, joints, components.
+        /// Load scenes, prefabs, materials, controllers and Foliage Types: missing references, joints, components.
         bool scan_documents{true};
         /// Run the script analysis over the compiled scripts.
         bool analyze_code{true};

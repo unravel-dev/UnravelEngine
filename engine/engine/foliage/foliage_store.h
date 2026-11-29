@@ -1,0 +1,228 @@
+#pragma once
+#include <engine/engine_export.h>
+
+#include <math/math.h>
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace unravel
+{
+
+/**
+ * @struct foliage_instance
+ * @brief One placed plant as the store keeps it on disk and on the GPU: 24 bytes, six 32-bit words
+ * (foliage/foliage_instance.sh reads the same words).
+ *
+ * - position: three 16-bit steps across its cell's box (cell_box_min + step / 65535 * cell_box_size);
+ * - yaw: 16 bits of a turn about the plant's up axis;
+ * - up: the plant's up axis as a hemi-octahedral vector of two signed bytes (straight up is (0, 0) exactly);
+ * - scale: a 16-bit half float;
+ * - id: stable for the plant's life: its random seed and its thinning rank;
+ * - cell: the index of its cell in the store, so a shader finds the box;
+ * - type: its type's index in the component's palette;
+ * - flags: foliage_instance_flags.
+ */
+struct foliage_instance
+{
+    uint16_t position[3]{};
+    uint16_t yaw = 0;
+    int8_t up[2]{};
+    uint16_t scale = 0;
+    uint32_t id = 0;
+    uint32_t cell = 0;
+    uint16_t type = 0;
+    uint16_t flags = 0;
+};
+static_assert(sizeof(foliage_instance) == 24, "foliage_instance is the 24-byte record foliage_instance.sh reads");
+
+/// What placed a plant.
+enum foliage_instance_flags : uint16_t
+{
+    /// A brush or a conversion placed it.
+    foliage_flag_painted = 1u << 0u,
+};
+
+/**
+ * @brief A plant in the component's space, decoded: where it stands, its up axis, its turn about that axis, its
+ * uniform scale, its type, its flags and its id.
+ */
+struct foliage_placement
+{
+    math::vec3 position{0.0f};
+    math::vec3 up{0.0f, 1.0f, 0.0f};
+    /// Radians about the up axis.
+    float yaw = 0.0f;
+    float scale = 1.0f;
+    uint16_t type = 0;
+    uint16_t flags = 0;
+    uint32_t id = 0;
+};
+
+/**
+ * @brief A square of the component's ground, cell_size a side, and the plants standing in it: the unit the renderer
+ * culls and uploads, and an edit rewrites.
+ */
+struct foliage_cell
+{
+    /// The cell's place on the grid: it covers x * cell_size to (x + 1) * cell_size, and likewise z.
+    int32_t x = 0;
+    int32_t z = 0;
+    /// The box the positions are stored across (component space): the cell's square and its plants' height range.
+    math::vec3 box_min{0.0f};
+    math::vec3 box_size{1.0f};
+    std::vector<foliage_instance> instances;
+};
+
+/**
+ * @class foliage_store
+ * @brief The plants of a Foliage component (a .finst asset, written by the editor's foliage tools): cells of
+ * cell_size metres holding 24-byte instances. Positions are in the component's space.
+ *
+ * Edits go cell by cell: an edit rebuilds the cells it touches and leaves the others' bytes alone, so the renderer
+ * uploads those cells alone (get_cell_hash tells it which changed).
+ */
+class ENGINE_EXPORT foliage_store
+{
+public:
+    using sptr = std::shared_ptr<foliage_store>;
+
+    /// The side of a cell, in metres, when a store is made.
+    static constexpr float DEFAULT_CELL_SIZE = 32.0f;
+
+    auto get_cell_size() const -> float
+    {
+        return cell_size_;
+    }
+    /// Sets the cell size of an empty store; a store that holds plants keeps its own.
+    void set_cell_size(float size);
+
+    auto get_cells() const -> const std::vector<foliage_cell>&
+    {
+        return cells_;
+    }
+    /// How many plants the store holds.
+    auto get_instance_count() const -> size_t;
+
+    /// The id the next plant gets.
+    auto get_next_id() const -> uint32_t
+    {
+        return next_id_;
+    }
+
+    /// Changes whenever any cell changes, to a number no store had before: a store given another's content by
+    /// assignment takes that content's revision, so whoever synced the old content sees the change.
+    auto get_revision() const -> uint64_t
+    {
+        return revision_;
+    }
+
+    /// The content hash of cell @p index: its place, box and instances.
+    auto get_cell_hash(size_t index) const -> uint64_t;
+
+    /// The cell at grid place (x, z); -1 when there is none.
+    auto find_cell(int32_t x, int32_t z) const -> int;
+
+    /// The grid place of the cell holding component-space @p position.
+    auto get_cell_coords(const math::vec3& position) const -> std::pair<int32_t, int32_t>;
+
+    /// Decodes instance @p instance of cell @p cell.
+    auto decode(const foliage_cell& cell, const foliage_instance& instance) const -> foliage_placement;
+
+    /// Every plant of cell @p index, decoded.
+    auto decode_cell(size_t index) const -> std::vector<foliage_placement>;
+
+    /**
+     * @brief Adds @p placements, each to the cell under it (made when missing). Placements whose id is 0 get the
+     * store's next ids, written back into @p placements. The plants already in a cell keep their bytes unless the
+     * cell's box must grow to hold a new plant's height.
+     * @return The indices of the cells it changed.
+     */
+    auto add(std::vector<foliage_placement>& placements) -> std::vector<size_t>;
+
+    /**
+     * @brief Removes the plants @p remove returns true for, looking only in the cells whose square meets the circle
+     * of @p radius around component-space @p centre (x and z); a radius below 0 looks in every cell. The plants that
+     * stay keep their bytes and their cell its box.
+     * @param removed Takes the removed plants, when given.
+     * @return The indices of the cells it changed.
+     */
+    auto remove(const math::vec3& centre,
+                float radius,
+                const std::function<bool(const foliage_placement&)>& remove,
+                std::vector<foliage_placement>* removed = nullptr) -> std::vector<size_t>;
+
+    /**
+     * @brief Makes the cell at (x, z) hold @p placements alone, encoded across a box fitted to them; an empty list
+     * removes the cell's plants (the cell stays, empty).
+     * @return The cell's index.
+     */
+    auto set_cell(int32_t x, int32_t z, const std::vector<foliage_placement>& placements) -> size_t;
+
+    /// Drops empty cells. Indices of later cells change: callers hold none across it.
+    void remove_empty_cells();
+
+    /// Raises the next id to at least @p id.
+    void reserve_id(uint32_t id);
+
+    /// Rebuilds the lookup of cells by place and every cell's index in its instances, after a load.
+    void rebuild_index();
+
+    /// The cells as loaded or saved (meta/foliage/foliage_store.cpp).
+    auto get_cells_for_serialization() -> std::vector<foliage_cell>&
+    {
+        return cells_;
+    }
+    void set_next_id(uint32_t id)
+    {
+        next_id_ = id;
+    }
+    void set_loaded_cell_size(float size)
+    {
+        cell_size_ = size;
+    }
+
+private:
+    auto get_or_add_cell(int32_t x, int32_t z) -> size_t;
+    static auto make_key(int32_t x, int32_t z) -> uint64_t;
+
+    float cell_size_ = DEFAULT_CELL_SIZE;
+    uint32_t next_id_ = 1;
+    uint64_t revision_ = 1;
+    std::vector<foliage_cell> cells_;
+    std::unordered_map<uint64_t, uint32_t> lookup_;
+};
+
+/// The 16-bit half float of @p value.
+ENGINE_EXPORT auto foliage_pack_half(float value) -> uint16_t;
+/// The float of half @p bits.
+ENGINE_EXPORT auto foliage_unpack_half(uint16_t bits) -> float;
+/// @p up (unit, its y not below 0) as two signed bytes of a hemi-octahedral vector.
+ENGINE_EXPORT void foliage_pack_up(const math::vec3& up, int8_t out[2]);
+/// The unit up axis of two signed bytes of a hemi-octahedral vector.
+ENGINE_EXPORT auto foliage_unpack_up(const int8_t packed[2]) -> math::vec3;
+
+/// The rotation of a plant: a turn of @p yaw radians about +Y, then +Y carried to @p up along the shortest arc
+/// (foliage_instance.sh builds the same matrix).
+ENGINE_EXPORT auto foliage_rotation(const math::vec3& up, float yaw) -> math::mat3;
+
+/**
+ * @brief The up axis and yaw of a plant turned by @p rotation: up is where it takes +Y (folded into the upper half),
+ * yaw the turn left once +Y is carried back. foliage_rotation(up, yaw) gives @p rotation back for any rotation that
+ * keeps +Y in the upper half.
+ */
+ENGINE_EXPORT void foliage_decompose_rotation(const math::quat& rotation, math::vec3& up, float& yaw);
+
+/**
+ * @brief A plant's thinning rank, 0 to 1, from its id: a density of d keeps the plants whose rank is below d, so a
+ * lower density keeps exactly a part of what a higher one keeps.
+ */
+ENGINE_EXPORT auto foliage_thinning_rank(uint32_t id) -> float;
+
+/// A plant's random seed, from its id.
+ENGINE_EXPORT auto foliage_instance_seed(uint32_t id) -> uint32_t;
+
+} // namespace unravel

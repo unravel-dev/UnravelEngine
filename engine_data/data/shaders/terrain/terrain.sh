@@ -21,7 +21,7 @@ SAMPLER2DARRAY(s_terrain_heights, 7);
 /// x = quads along a patch's edge, y = the world height of stored height 0, z = metres per stored step.
 uniform vec4 u_terrain_params;
 /// Where the LOD distances are measured from, so a shadow view draws what the camera sees: x and z the camera's in world
-/// space, y its height above the ground under it (terrain_renderer::select).
+/// space, y its height above the highest ground near it (terrain_renderer::select).
 uniform vec4 u_terrain_camera;
 
 /// The world height of the atlas texel @p texel in layer @p layer.

@@ -792,10 +792,42 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   stay behind (the Content tab says "Used by terrain modifiers"), and a
   profile with GI off ships no terrain GI data.
 - scene_raycast hits terrains, so cast down to put things on the ground.
-- Plants and stones scattered over a terrain: raise each Model's
-  model.cull_screen_size (the share of the view's height under which it is not
-  drawn and casts no shadow; 0.005 by default, 0 never) so the far small ones
-  cost nothing: about 0.01 hides a 20 m tree past 1.8 km.
+- Plants and stones scattered over a terrain belong in a Foliage component
+  (next section), not one Model entity each.
+
+## Foliage
+
+- A Foliage component (on any entity, usually a child of the terrain) draws
+  thousands of plants and rocks without an entity each: types (the palette, a
+  list of Foliage Types), instances (the store of placed plants, made at the
+  first paint in app:/data/Foliage), density_scale (0 to 1: the share drawn,
+  thinned by each plant's fixed rank, so a lower value keeps a part of what a
+  higher one keeps), distance_scale (how much farther every type is drawn),
+  casts_shadows. The plants are in the entity's space: moving it moves them.
+- A Foliage Type (.foliage, assets_create_batch with type foliage_type; edit
+  with assets_set_properties_batch) is one kind of plant: mesh (any imported model, its
+  levels of detail from its import), materials (one per slot; empty slots
+  draw the mesh's own), lod_screen_sizes (empty: the models' steps), cull_screen_size,
+  fade_width (the share of a size over which levels dither into each other and
+  a plant dithers out, so nothing pops), max_distance, casts_shadows,
+  shadow_distance, and how a brush places it: scale_range, random_yaw,
+  align_to_normal, sink, min_spacing, density (plants per 100 square metres),
+  max_slope.
+- foliage_paint {entity_id, points [[x, z], ...], radius, density, types} paints
+  one brush stroke on the terrain under the points, as the Scene view's foliage
+  tool does; foliage_paint {entity_id, instances [{type, position, yaw_degrees,
+  scale, up}]} places plants exactly. foliage_erase {entity_id, points, radius,
+  types, ids} removes them (while playing it hides them until play stops).
+  Each call is one undo step. foliage_query {entity_id, center, radius, limit}
+  lists plants with their ids; foliage_stats {entity_id} counts them by type and
+  says what they take on the GPU.
+- foliage_convert {entity_ids, foliage_entity_id} turns Model entities into
+  instances (one type per mesh, made beside the mesh with the model's materials
+  and Cull Screen Size) and deletes them, as the Hierarchy's Convert to Foliage
+  does.
+- stats_get counts each view's foliage {drawn, draws, cells}: plants drawn
+  (once a submesh), draws, and cells that passed the cell tests. A forest's
+  cost follows the plants in view, not the plants placed.
 
 ## Do
 

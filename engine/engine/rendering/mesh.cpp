@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <unordered_map>
 
@@ -2244,7 +2245,731 @@ auto mesh::apply_skin_to_load_data(load_data& data) -> bool
     return true;
 }
 
-auto mesh::generate_lods_for_load_data(load_data& data, const std::vector<std::pair<size_t, float>>& lod_configs) -> bool
+namespace
+{
+/// A submesh with fewer separate pieces than this reduces by collapsing edges.
+constexpr size_t LOD_CARD_MIN_PIECES = 16;
+/// A submesh whose pieces average more triangles than this reduces by collapsing edges.
+constexpr size_t LOD_CARD_MAX_PIECE_FACES = 32;
+/// How many times longer a kept piece grows at most, to make up for the area of the pieces a level drops.
+constexpr float LOD_CARD_MAX_GROWTH = 3.0f;
+/// The share of a submesh's area that dropping pieces below a level's error may take. Past it the pieces stay: together
+/// they make the submesh's shape, as the cards of a canopy do.
+constexpr float LOD_MAX_PRUNED_AREA = 0.1f;
+/// How far over its triangle budget a level may stay before it is simplified again across attribute seams.
+constexpr float LOD_STALL_RATIO = 1.1f;
+/// A submesh with at least this many vertices for each of its positions is split at nearly every vertex, as a scan
+/// whose triangles carry UVs of their own is: only such a submesh is simplified again across its seams when it stalls.
+constexpr float LOD_SEAM_SPLIT_RATIO = 1.5f;
+/// A level is left out unless it has at least this share fewer faces than the level before it; the next, coarser one
+/// may simplify further at its larger error.
+constexpr float LOD_MIN_FACE_DROP = 0.02f;
+
+/// What meshoptimizer reads of a mesh: its positions and the attributes that weigh in the error.
+struct lod_simplify_source
+{
+    const float* positions = nullptr;
+    size_t vertex_count = 0;
+    size_t vertex_stride = 0;
+    const float* attributes = nullptr;
+    size_t attribute_stride = 0;
+    const float* attribute_weights = nullptr;
+    size_t attribute_count = 0;
+};
+
+/// A piece of a submesh that shares no vertex position with the rest of it: a leaf card, a needle, a twig.
+struct lod_piece
+{
+    /// Corners of the piece's triangles, as vertex indices.
+    std::vector<uint32_t> corners;
+    /// Centre of the piece's area, which the piece grows about.
+    math::vec3 centre{0.0f};
+    /// Surface area of the piece.
+    float area = 0.0f;
+    /// The piece's first position, which seeds its rank so a piece keeps its place in every level.
+    uint32_t first_position = 0;
+    /// Order in which the levels keep pieces: higher stays longer.
+    float keep_rank = 0.0f;
+};
+
+/// What the levels know of the mesh's area before they are built.
+struct lod_area_context
+{
+    /// For each vertex, the first vertex at the same position.
+    std::vector<uint32_t> position_remap;
+    /// For each submesh, whether it has at least LOD_SEAM_SPLIT_RATIO vertices for each of its positions.
+    std::vector<bool> split_submeshes;
+    /// For each submesh, whether it is made of many small pieces, the way leaf cards and needles are, and keeps its
+    /// area by dropping and growing them (Preserve Area).
+    std::vector<bool> card_submeshes;
+    /// For each submesh, the area of its faces at full detail.
+    std::vector<float> submesh_areas;
+    /// Scratch for joining positions into pieces, one entry per vertex.
+    std::vector<uint32_t> piece_parents;
+    /// Whether kept pieces may grow. Grown pieces are copies of their vertices, which morph targets and skins do not
+    /// list.
+    bool can_grow = true;
+};
+
+/// Copies of the vertices of grown pieces. They follow the mesh's own vertices, so their indices start at its count.
+struct lod_vertex_copies
+{
+    const mesh::load_data* data = nullptr;
+    std::vector<uint8_t> vertices;
+    uint32_t count = 0;
+
+    /// Takes back the copies made after the first @p kept, those of a level that is turned down.
+    void keep_first(uint32_t kept)
+    {
+        vertices.resize(size_t(kept) * data->vertex_format.getStride());
+        count = kept;
+    }
+};
+
+auto read_lod_position(const mesh::load_data& data, const lod_vertex_copies& copies, uint32_t vertex) -> math::vec3
+{
+    const uint16_t stride = data.vertex_format.getStride();
+    const uint16_t offset = data.vertex_format.getOffset(bgfx::Attrib::Position);
+    const uint8_t* source = vertex < data.vertex_count
+                                ? data.vertex_data.data() + size_t(vertex) * stride
+                                : copies.vertices.data() + size_t(vertex - data.vertex_count) * stride;
+    float position[3];
+    std::memcpy(position, source + offset, sizeof(position));
+    return {position[0], position[1], position[2]};
+}
+
+/// Simplifies a list of triangles with meshoptimizer and returns the corners left.
+auto simplify_lod(const lod_simplify_source& source,
+                  const std::vector<uint32_t>& corners,
+                  size_t target_corner_count,
+                  float target_error,
+                  unsigned int options,
+                  const unsigned char* locks,
+                  float& out_error) -> std::vector<uint32_t>
+{
+    std::vector<uint32_t> result(corners.size());
+    const size_t count = meshopt_simplifyWithAttributes(result.data(),
+                                                        corners.data(),
+                                                        corners.size(),
+                                                        source.positions,
+                                                        source.vertex_count,
+                                                        source.vertex_stride,
+                                                        source.attributes,
+                                                        source.attribute_stride,
+                                                        source.attribute_weights,
+                                                        source.attribute_count,
+                                                        locks,
+                                                        target_corner_count,
+                                                        target_error,
+                                                        options,
+                                                        &out_error);
+    result.resize(count);
+    return result;
+}
+
+auto find_lod_piece_root(std::vector<uint32_t>& parents, uint32_t position) -> uint32_t
+{
+    while(parents[position] != position)
+    {
+        parents[position] = parents[parents[position]];
+        position = parents[position];
+    }
+    return position;
+}
+
+/// A number in (0, 1] that a position always draws.
+auto get_lod_piece_draw(uint32_t position) -> float
+{
+    uint32_t x = position * 0x9E3779B9u;
+    x ^= x >> 16;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    return (float(x >> 8) + 1.0f) / 16777216.0f;
+}
+
+/// Ranks pieces in a weighted random order where a larger piece tends to stay longer, so a level keeps the pieces
+/// that carry the shape and drops a spread of the rest.
+void rank_lod_pieces(std::vector<lod_piece>& pieces)
+{
+    float total_area = 0.0f;
+    for(const auto& piece : pieces)
+    {
+        total_area += piece.area;
+    }
+    const float mean_area = pieces.empty() ? 0.0f : total_area / float(pieces.size());
+    for(auto& piece : pieces)
+    {
+        const float weight = mean_area > 0.0f ? std::max(piece.area / mean_area, 1e-6f) : 1.0f;
+        piece.keep_rank = std::log(get_lod_piece_draw(piece.first_position)) / weight;
+    }
+    std::sort(pieces.begin(),
+              pieces.end(),
+              [](const lod_piece& a, const lod_piece& b)
+              {
+                  return a.keep_rank != b.keep_rank ? a.keep_rank > b.keep_rank : a.first_position < b.first_position;
+              });
+}
+
+/// Splits triangles into the pieces that share no position, in the order the levels keep them.
+auto find_lod_pieces(const mesh::load_data& data, const std::vector<uint32_t>& corners, lod_area_context& context)
+    -> std::vector<lod_piece>
+{
+    const lod_vertex_copies no_copies{};
+    auto& parents = context.piece_parents;
+    const auto& remap = context.position_remap;
+    for(const uint32_t corner : corners)
+    {
+        parents[remap[corner]] = remap[corner];
+    }
+    for(size_t i = 0; i + 2 < corners.size(); i += 3)
+    {
+        const uint32_t a = find_lod_piece_root(parents, remap[corners[i]]);
+        const uint32_t b = find_lod_piece_root(parents, remap[corners[i + 1]]);
+        parents[b] = a;
+        const uint32_t c = find_lod_piece_root(parents, remap[corners[i + 2]]);
+        parents[c] = a;
+    }
+
+    std::vector<lod_piece> pieces;
+    std::unordered_map<uint32_t, size_t> piece_of_root;
+    for(size_t i = 0; i + 2 < corners.size(); i += 3)
+    {
+        const uint32_t root = find_lod_piece_root(parents, remap[corners[i]]);
+        const auto [it, is_new] = piece_of_root.emplace(root, pieces.size());
+        if(is_new)
+        {
+            pieces.emplace_back();
+            pieces.back().first_position = std::numeric_limits<uint32_t>::max();
+        }
+        auto& piece = pieces[it->second];
+        const math::vec3 a = read_lod_position(data, no_copies, corners[i]);
+        const math::vec3 b = read_lod_position(data, no_copies, corners[i + 1]);
+        const math::vec3 c = read_lod_position(data, no_copies, corners[i + 2]);
+        const float area = 0.5f * math::length(math::cross(b - a, c - a));
+        piece.area += area;
+        // Weighted by area, with a sliver of weight so a piece of degenerate triangles still has a centre.
+        piece.centre += (a + b + c) * ((area + 1e-12f) / 3.0f);
+        for(size_t k = 0; k < 3; ++k)
+        {
+            piece.corners.push_back(corners[i + k]);
+            piece.first_position = std::min(piece.first_position, remap[corners[i + k]]);
+        }
+    }
+    for(auto& piece : pieces)
+    {
+        const float faces = float(piece.corners.size() / 3);
+        piece.centre /= piece.area + faces * 1e-12f;
+    }
+    rank_lod_pieces(pieces);
+    return pieces;
+}
+
+auto get_lod_submesh_corners(const mesh::submesh& submesh, const std::vector<uint32_t>& base_indices)
+    -> std::vector<uint32_t>
+{
+    const auto first = base_indices.begin() + ptrdiff_t(submesh.face_start) * 3;
+    return std::vector<uint32_t>(first, first + ptrdiff_t(submesh.face_count) * 3);
+}
+
+/// Surface area of a list of triangles.
+auto get_lod_area(const mesh::load_data& data, const lod_vertex_copies& copies, const std::vector<uint32_t>& corners)
+    -> float
+{
+    float area = 0.0f;
+    for(size_t i = 0; i + 2 < corners.size(); i += 3)
+    {
+        const math::vec3 a = read_lod_position(data, copies, corners[i]);
+        const math::vec3 b = read_lod_position(data, copies, corners[i + 1]);
+        const math::vec3 c = read_lod_position(data, copies, corners[i + 2]);
+        area += 0.5f * math::length(math::cross(b - a, c - a));
+    }
+    return area;
+}
+
+/// Simplifies a submesh and drops its separate pieces smaller than the error, unless together they hold so much of
+/// its area that dropping them would empty it: then they stay.
+auto simplify_lod_pruned(const lod_simplify_source& source,
+                         const mesh::load_data& data,
+                         const std::vector<uint32_t>& corners,
+                         size_t target_corner_count,
+                         float target_error,
+                         unsigned int options,
+                         float full_area,
+                         float& out_error) -> std::vector<uint32_t>
+{
+    auto pruned =
+        simplify_lod(source, corners, target_corner_count, target_error, options | meshopt_SimplifyPrune, nullptr, out_error);
+    const lod_vertex_copies no_copies{};
+    if(get_lod_area(data, no_copies, pruned) >= full_area * (1.0f - LOD_MAX_PRUNED_AREA))
+    {
+        return pruned;
+    }
+    return simplify_lod(source, corners, target_corner_count, target_error, options, nullptr, out_error);
+}
+
+/// Whether a level kept well over its triangle budget.
+auto is_lod_stalled(size_t corner_count, size_t target_corner_count) -> bool
+{
+    return float(corner_count) > float(target_corner_count) * LOD_STALL_RATIO;
+}
+
+/// Simplifies a submesh with simplify_lod_pruned. When a submesh split at nearly every vertex (@p may_cross_seams, a
+/// scan) stalls well over its budget on the vertices its seams lock, the level is simplified again with collapses
+/// across attribute seams allowed, which the error still weighs by the attributes they change, and the smaller of the
+/// two is kept. Other submeshes keep their seams, so their UV islands keep their outlines.
+auto simplify_lod_submesh(const lod_simplify_source& source,
+                          const mesh::load_data& data,
+                          const std::vector<uint32_t>& corners,
+                          size_t target_corner_count,
+                          float target_error,
+                          unsigned int options,
+                          float full_area,
+                          bool may_cross_seams,
+                          float& out_error) -> std::vector<uint32_t>
+{
+    auto kept = simplify_lod_pruned(source, data, corners, target_corner_count, target_error, options, full_area, out_error);
+    if(!may_cross_seams || !is_lod_stalled(kept.size(), target_corner_count))
+    {
+        return kept;
+    }
+    float across_error = 0.0f;
+    auto across = simplify_lod_pruned(source,
+                                      data,
+                                      corners,
+                                      target_corner_count,
+                                      target_error,
+                                      options | meshopt_SimplifyPermissive,
+                                      full_area,
+                                      across_error);
+    if(across.empty() || across.size() >= kept.size())
+    {
+        return kept;
+    }
+    out_error = across_error;
+    return across;
+}
+
+/// For each submesh of @p data, whether it has at least LOD_SEAM_SPLIT_RATIO vertices for each position its triangles
+/// reach, with @p position_remap giving each vertex's first vertex at its position.
+auto find_split_lod_submeshes(const mesh::load_data& data,
+                              const std::vector<uint32_t>& base_indices,
+                              const std::vector<uint32_t>& position_remap) -> std::vector<bool>
+{
+    std::vector<bool> split(data.submeshes.size(), false);
+    // The last submesh that counted each vertex and each position, so no list is cleared between submeshes.
+    std::vector<uint32_t> vertex_seen(data.vertex_count, 0);
+    std::vector<uint32_t> position_seen(data.vertex_count, 0);
+    for(size_t s = 0; s < data.submeshes.size(); ++s)
+    {
+        const auto stamp = uint32_t(s + 1);
+        size_t vertices = 0;
+        size_t positions = 0;
+        for(const uint32_t corner : get_lod_submesh_corners(data.submeshes[s], base_indices))
+        {
+            if(vertex_seen[corner] != stamp)
+            {
+                vertex_seen[corner] = stamp;
+                ++vertices;
+            }
+            const uint32_t position = position_remap[corner];
+            if(position_seen[position] != stamp)
+            {
+                position_seen[position] = stamp;
+                ++positions;
+            }
+        }
+        split[s] = positions > 0 && float(vertices) >= float(positions) * LOD_SEAM_SPLIT_RATIO;
+    }
+    return split;
+}
+
+auto is_lod_card_submesh(const mesh::submesh& submesh, const std::vector<lod_piece>& pieces) -> bool
+{
+    return pieces.size() >= LOD_CARD_MIN_PIECES && submesh.face_count <= pieces.size() * LOD_CARD_MAX_PIECE_FACES;
+}
+
+auto make_lod_area_context(const mesh::load_data& data,
+                           const std::vector<uint32_t>& base_indices,
+                           const lod_simplify_source& source,
+                           const lod_options& options) -> lod_area_context
+{
+    lod_area_context context;
+    const lod_vertex_copies no_copies{};
+    for(const auto& submesh : data.submeshes)
+    {
+        context.submesh_areas.push_back(get_lod_area(data, no_copies, get_lod_submesh_corners(submesh, base_indices)));
+    }
+    context.position_remap.resize(data.vertex_count);
+    meshopt_generatePositionRemap(context.position_remap.data(),
+                                  source.positions,
+                                  source.vertex_count,
+                                  source.vertex_stride);
+    context.split_submeshes = find_split_lod_submeshes(data, base_indices, context.position_remap);
+    context.card_submeshes.assign(data.submeshes.size(), false);
+    if(!options.preserve_area)
+    {
+        return context;
+    }
+    context.piece_parents.resize(data.vertex_count);
+    context.can_grow = data.morph_targets.empty() && !data.skin_data.has_bones();
+    for(size_t s = 0; s < data.submeshes.size(); ++s)
+    {
+        const auto& submesh = data.submeshes[s];
+        const auto pieces = find_lod_pieces(data, get_lod_submesh_corners(submesh, base_indices), context);
+        context.card_submeshes[s] = is_lod_card_submesh(submesh, pieces);
+    }
+    return context;
+}
+
+/// The ranked pieces a level keeps to hold its triangle budget, in rank order and at least the first: a piece larger
+/// than what is left of the budget is passed over for the smaller ones after it.
+auto choose_kept_lod_pieces(const std::vector<lod_piece>& pieces, size_t target_faces) -> std::vector<size_t>
+{
+    std::vector<size_t> kept;
+    size_t faces = 0;
+    for(size_t i = 0; i < pieces.size() && faces < target_faces; ++i)
+    {
+        const size_t piece_faces = pieces[i].corners.size() / 3;
+        if(kept.empty() || faces + piece_faces <= target_faces)
+        {
+            kept.push_back(i);
+            faces += piece_faces;
+        }
+    }
+    return kept;
+}
+
+/// Index of a copy of @p vertex moved away from @p centre by @p growth, made once per level.
+auto grow_lod_vertex(lod_vertex_copies& copies,
+                     std::vector<uint32_t>& copy_of,
+                     uint32_t vertex,
+                     const math::vec3& centre,
+                     float growth) -> uint32_t
+{
+    if(copy_of[vertex] != std::numeric_limits<uint32_t>::max())
+    {
+        return copy_of[vertex];
+    }
+    const auto& data = *copies.data;
+    const uint16_t stride = data.vertex_format.getStride();
+    const uint16_t offset = data.vertex_format.getOffset(bgfx::Attrib::Position);
+    const size_t at = copies.vertices.size();
+    copies.vertices.insert(copies.vertices.end(),
+                           data.vertex_data.begin() + ptrdiff_t(vertex) * stride,
+                           data.vertex_data.begin() + ptrdiff_t(vertex + 1) * stride);
+    const math::vec3 grown = centre + (read_lod_position(data, copies, vertex) - centre) * growth;
+    const float position[3] = {grown.x, grown.y, grown.z};
+    std::memcpy(copies.vertices.data() + at + offset, position, sizeof(position));
+    copy_of[vertex] = data.vertex_count + copies.count++;
+    return copy_of[vertex];
+}
+
+/// One level of a submesh made of many small pieces. Each piece simplifies inside its outline, the level keeps the
+/// ranked pieces its triangle budget holds and grows them about their centres to keep the submesh's area.
+auto reduce_lod_cards(const lod_simplify_source& source,
+                      const std::vector<uint32_t>& corners,
+                      size_t target_faces,
+                      float target_error,
+                      unsigned int sparse,
+                      size_t submesh_index,
+                      lod_area_context& context,
+                      lod_vertex_copies& copies,
+                      float& out_error) -> std::vector<uint32_t>
+{
+    const auto& data = *copies.data;
+    const auto simplified = simplify_lod(source,
+                                         corners,
+                                         target_faces * 3,
+                                         target_error,
+                                         meshopt_SimplifyLockBorder | sparse,
+                                         nullptr,
+                                         out_error);
+    const auto pieces = find_lod_pieces(data, simplified, context);
+    const auto kept = choose_kept_lod_pieces(pieces, target_faces);
+    if(kept.size() < pieces.size())
+    {
+        out_error = std::max(out_error, target_error);
+    }
+
+    float kept_area = 0.0f;
+    for(const size_t i : kept)
+    {
+        kept_area += pieces[i].area;
+    }
+    const float full_area = context.submesh_areas[submesh_index];
+    const float growth = context.can_grow && kept_area > 0.0f
+                             ? math::clamp(std::sqrt(full_area / kept_area), 1.0f, LOD_CARD_MAX_GROWTH)
+                             : 1.0f;
+
+    std::vector<uint32_t> result;
+    std::vector<uint32_t> copy_of;
+    if(growth > 1.001f)
+    {
+        copy_of.assign(data.vertex_count, std::numeric_limits<uint32_t>::max());
+    }
+    for(const size_t i : kept)
+    {
+        for(const uint32_t corner : pieces[i].corners)
+        {
+            result.push_back(copy_of.empty() ? corner
+                                             : grow_lod_vertex(copies, copy_of, corner, pieces[i].centre, growth));
+        }
+    }
+    return result;
+}
+
+/// Adds the grown copies to the mesh's vertices and bounds.
+void append_lod_vertex_copies(mesh::load_data& data, const lod_vertex_copies& copies)
+{
+    for(uint32_t i = 0; i < copies.count; ++i)
+    {
+        data.bbox.add_point(read_lod_position(data, copies, data.vertex_count + i));
+    }
+    data.vertex_data.insert(data.vertex_data.end(), copies.vertices.begin(), copies.vertices.end());
+    data.vertex_count += copies.count;
+}
+
+/// The vertex attributes the simplifier weighs beside the positions, interleaved one vertex after another.
+struct lod_attributes
+{
+    std::vector<float> values;
+    std::vector<float> weights;
+    uint32_t component_count = 0;
+};
+
+/// A vertex attribute the simplifier weighs: its stream, how many of its components and how much each weighs.
+struct lod_attribute_channel
+{
+    bgfx::Attrib::Enum attrib = bgfx::Attrib::Count;
+    uint32_t components = 0;
+    float weight = 0.0f;
+};
+
+/// How far its morph targets move each vertex of @p data, as a share of the farthest; empty without morph targets.
+auto get_lod_morph_shares(const mesh::load_data& data) -> std::vector<float>
+{
+    if(data.morph_targets.empty())
+    {
+        return {};
+    }
+    auto shares = get_morph_vertex_displacements(data.morph_targets, data.vertex_count);
+    const float farthest = shares.empty() ? 0.0f : *std::max_element(shares.begin(), shares.end());
+    for(auto& share : shares)
+    {
+        share = farthest > 0.0f ? share / farthest : 0.0f;
+    }
+    return shares;
+}
+
+/**
+ * @brief The attributes of @p data the simplifier weighs: normals, UVs and tangents, the colours and the second UV set
+ * where the file had them, and how far morph targets move each vertex, so vertices that sit together at rest but part
+ * in a target (closed lips, eyelids) stay apart in every level.
+ */
+auto pack_lod_attributes(const mesh::load_data& data) -> lod_attributes
+{
+    const auto& format = data.vertex_format;
+    std::vector<lod_attribute_channel> channels;
+    const auto add_channel = [&](bool is_weighed, bgfx::Attrib::Enum attrib, uint32_t components, float weight)
+    {
+        if(is_weighed && format.has(attrib))
+        {
+            channels.push_back({attrib, components, weight});
+        }
+    };
+    add_channel(true, bgfx::Attrib::Normal, 3, 1.5f);
+    add_channel(true, bgfx::Attrib::TexCoord0, 2, 1.0f);
+    add_channel(true, bgfx::Attrib::Tangent, 3, 0.75f);
+    // The colour and the second UV set count only where the file had them: white and a copy of the first set carry
+    // no seam of their own.
+    add_channel(data.has_vertex_colors, bgfx::Attrib::Color0, 4, 0.5f);
+    add_channel(data.uv_set_count > 1, bgfx::Attrib::TexCoord1, 2, 1.0f);
+    const auto morph_shares = get_lod_morph_shares(data);
+
+    lod_attributes result;
+    for(const auto& channel : channels)
+    {
+        result.weights.insert(result.weights.end(), channel.components, channel.weight);
+    }
+    if(!morph_shares.empty())
+    {
+        result.weights.push_back(1.0f);
+    }
+    result.component_count = uint32_t(result.weights.size());
+    result.values.resize(size_t(data.vertex_count) * result.component_count);
+    for(uint32_t vertex = 0; vertex < data.vertex_count && result.component_count > 0; ++vertex)
+    {
+        float* out = result.values.data() + size_t(vertex) * result.component_count;
+        for(const auto& channel : channels)
+        {
+            float value[4];
+            bgfx::vertexUnpack(value, channel.attrib, format, data.vertex_data.data(), vertex);
+            std::copy_n(value, channel.components, out);
+            out += channel.components;
+        }
+        if(!morph_shares.empty())
+        {
+            *out = morph_shares[vertex];
+        }
+    }
+    return result;
+}
+
+/// What meshoptimizer reads of @p data: its positions, and @p attributes when it has any.
+auto make_lod_simplify_source(const mesh::load_data& data, const lod_attributes& attributes) -> lod_simplify_source
+{
+    lod_simplify_source source;
+    source.positions = reinterpret_cast<const float*>(data.vertex_data.data() + data.vertex_format.getOffset(bgfx::Attrib::Position));
+    source.vertex_count = data.vertex_count;
+    source.vertex_stride = data.vertex_format.getStride();
+    if(attributes.component_count > 0)
+    {
+        source.attributes = attributes.values.data();
+        source.attribute_stride = attributes.component_count * sizeof(float);
+        source.attribute_weights = attributes.weights.data();
+        source.attribute_count = attributes.component_count;
+    }
+    return source;
+}
+
+/// The corners of @p data's full-detail triangles, three a face.
+auto get_lod_base_indices(const mesh::load_data& data) -> std::vector<uint32_t>
+{
+    std::vector<uint32_t> indices(size_t(data.triangle_count) * 3);
+    for(uint32_t face = 0; face < data.triangle_count; ++face)
+    {
+        for(uint32_t corner = 0; corner < 3; ++corner)
+        {
+            indices[size_t(face) * 3 + corner] = data.triangle_data[face].indices[corner];
+        }
+    }
+    return indices;
+}
+
+/// What every level of a mesh is built from.
+struct lod_build_context
+{
+    const mesh::load_data& data;
+    const std::vector<uint32_t>& base_indices;
+    const lod_simplify_source& source;
+    lod_area_context& areas;
+    lod_vertex_copies& copies;
+};
+
+/**
+ * @brief The corners of submesh @p index in a level of @p target_faces faces in all at @p target_error: its share of
+ * the faces, as leaf cards dropped and grown under Preserve Area, else with its edges collapsed and the pieces below
+ * the error dropped.
+ */
+auto simplify_lod_level_submesh(lod_build_context& build, size_t index, size_t target_faces, float target_error, float& out_error)
+    -> std::vector<uint32_t>
+{
+    const auto& data = build.data;
+    const auto& submesh = data.submeshes[index];
+    const float share = float(submesh.face_count) / float(data.triangle_count);
+    const size_t submesh_target = std::min(size_t(std::max(1.0f, float(target_faces) * share)), size_t(submesh.face_count));
+    const auto corners = get_lod_submesh_corners(submesh, build.base_indices);
+    // Open edges stay where they are, so pieces that meet other meshes keep meeting them.
+    const unsigned int sparse = data.submeshes.size() > 1 ? meshopt_SimplifySparse : 0;
+    if(build.areas.card_submeshes[index])
+    {
+        return reduce_lod_cards(build.source, corners, submesh_target, target_error, sparse, index, build.areas, build.copies, out_error);
+    }
+    return simplify_lod_submesh(build.source,
+                                data,
+                                corners,
+                                submesh_target * 3,
+                                target_error,
+                                meshopt_SimplifyLockBorder | sparse,
+                                build.areas.submesh_areas[index],
+                                build.areas.split_submeshes[index],
+                                out_error);
+}
+
+/// Adds @p corners to @p level as its next submesh: a copy of @p base with their faces, and with their bounds when
+/// @p is_reduced (a submesh kept whole keeps its own).
+void add_lod_level_submesh(mesh::lod_load_data& level,
+                           const lod_build_context& build,
+                           const mesh::submesh& base,
+                           const std::vector<uint32_t>& corners,
+                           bool is_reduced)
+{
+    mesh::submesh range = base;
+    range.face_start = int32_t(level.face_count);
+    range.face_count = uint32_t(corners.size() / 3);
+    if(is_reduced)
+    {
+        math::bbox bounds{};
+        for(const uint32_t corner : corners)
+        {
+            bounds.add_point(read_lod_position(build.data, build.copies, corner));
+        }
+        if(bounds.is_populated())
+        {
+            range.bbox = bounds;
+        }
+    }
+    level.submeshes.push_back(range);
+    level.index_data.insert(level.index_data.end(), corners.begin(), corners.end());
+    level.face_count += range.face_count;
+}
+
+/// One level of @p build's mesh at @p target_faces faces and @p target_error: each submesh simplified on its own, and
+/// one that simplifies to nothing kept whole.
+auto build_lod_level(lod_build_context& build, size_t target_faces, float target_error) -> mesh::lod_load_data
+{
+    mesh::lod_load_data level;
+    for(size_t index = 0; index < build.data.submeshes.size(); ++index)
+    {
+        const auto& base = build.data.submeshes[index];
+        if(base.face_count == 0)
+        {
+            add_lod_level_submesh(level, build, base, {}, false);
+            continue;
+        }
+        float error = 0.0f;
+        const auto corners = simplify_lod_level_submesh(build, index, target_faces, target_error, error);
+        if(corners.size() < 3)
+        {
+            APPLOG_WARNING("Submesh {} could not be simplified at an error of {}, so it keeps its full detail in this LOD.",
+                           index,
+                           target_error);
+            add_lod_level_submesh(level, build, base, get_lod_submesh_corners(base, build.base_indices), false);
+            continue;
+        }
+        add_lod_level_submesh(level, build, base, corners, true);
+        level.simplification_error = std::max(level.simplification_error, error);
+    }
+    return level;
+}
+
+/// Whether a level of @p faces is kept after one of @p previous_faces (the full mesh's for the first level).
+auto is_lod_level_kept(uint32_t faces, uint32_t previous_faces) -> bool
+{
+    return float(faces) <= float(previous_faces) * (1.0f - LOD_MIN_FACE_DROP);
+}
+} // namespace
+
+auto mesh::find_card_submeshes(const load_data& data) -> std::vector<bool>
+{
+    const bool can_read = data.vertex_count > 0 && data.triangle_count > 0 && data.triangle_data.size() >= data.triangle_count &&
+                          data.vertex_format.has(bgfx::Attrib::Position);
+    if(!can_read)
+    {
+        return std::vector<bool>(data.submeshes.size(), false);
+    }
+    const auto base_indices = get_lod_base_indices(data);
+    const auto source = make_lod_simplify_source(data, lod_attributes{});
+    lod_options options;
+    options.preserve_area = true;
+    return make_lod_area_context(data, base_indices, source, options).card_submeshes;
+}
+
+auto mesh::generate_lods_for_load_data(load_data& data,
+                                       const std::vector<std::pair<size_t, float>>& lod_configs,
+                                       const lod_options& options) -> bool
 {
     if(data.vertex_data.empty() || data.triangle_count == 0 || data.vertex_count == 0)
     {
@@ -2264,380 +2989,41 @@ auto mesh::generate_lods_for_load_data(load_data& data, const std::vector<std::p
         return false;
     }
 
-    // Get position offset and stride for meshoptimizer
-    uint16_t position_offset = data.vertex_format.getOffset(bgfx::Attrib::Position);
-    uint16_t vertex_stride = data.vertex_format.getStride();
-    const uint8_t* vertex_data_ptr = data.vertex_data.data();
-    
-    // Point directly to position data in vertex buffer (cast to float*)
-    const float* vertex_positions = reinterpret_cast<const float*>(vertex_data_ptr + position_offset);
+    const auto base_indices = get_lod_base_indices(data);
+    const auto attributes = pack_lod_attributes(data);
+    const auto source = make_lod_simplify_source(data, attributes);
+    auto areas = make_lod_area_context(data, base_indices, source, options);
+    lod_vertex_copies copies;
+    copies.data = &data;
+    lod_build_context build{data, base_indices, source, areas, copies};
 
-    // Build index buffer from triangle data
-    std::vector<uint32_t> base_indices(data.triangle_count * 3);
-    for(uint32_t i = 0; i < data.triangle_count; ++i)
-    {
-        base_indices[i * 3 + 0] = data.triangle_data[i].indices[0];
-        base_indices[i * 3 + 1] = data.triangle_data[i].indices[1];
-        base_indices[i * 3 + 2] = data.triangle_data[i].indices[2];
-    }
-
-    // Clear existing LODs
     data.lods.clear();
-
-    // Track previous LOD face count to detect when simplification stops making progress
-    uint32_t previous_face_count = data.triangle_count;
-    constexpr float MIN_FACE_COUNT_DIFFERENCE_RATIO = 0.02f; //minimum difference
-
-    // Prepare attribute packing data (shared across all submeshes and LODs)
-    bool use_attribute_simplify = false;
-    std::vector<float> packed_attributes;
-    const float* attribute_ptr = nullptr;
-    size_t attribute_stride = 0;
-    std::vector<float> attribute_weights;
-    uint32_t attribute_component_count = 0;
-    uint32_t total_components = 0;
-    
-    // Check for available attributes and pack them into a single interleaved buffer
-    bool has_normal = data.vertex_format.has(bgfx::Attrib::Normal);
-    bool has_texcoord = data.vertex_format.has(bgfx::Attrib::TexCoord0);
-    bool has_tangent = data.vertex_format.has(bgfx::Attrib::Tangent);
-    // The colour and the second UV set count only where the file had them: white and a copy of the first set carry
-    // no seam of their own.
-    bool has_color = data.has_vertex_colors && data.vertex_format.has(bgfx::Attrib::Color0);
-    bool has_texcoord1 = data.uv_set_count > 1 && data.vertex_format.has(bgfx::Attrib::TexCoord1);
-    // How far its morph targets move a vertex, as a share of the farthest: vertices that sit together at rest but part
-    // in a target (closed lips, eyelids) stay apart in every level.
-    std::vector<float> morph_displacements;
-    if(!data.morph_targets.empty())
+    uint32_t previous_faces = data.triangle_count;
+    for(const auto& [target_faces, target_error] : lod_configs)
     {
-        morph_displacements = get_morph_vertex_displacements(data.morph_targets, data.vertex_count);
-        const float farthest = *std::max_element(morph_displacements.begin(), morph_displacements.end());
-        for(auto& displacement : morph_displacements)
-        {
-            displacement = farthest > 0.0f ? displacement / farthest : 0.0f;
-        }
-    }
-    bool has_morph = !morph_displacements.empty();
-
-    if(has_normal || has_texcoord || has_tangent || has_color || has_texcoord1 || has_morph)
-    {
-        // Components: normal(3) + uv(2) + tangent(3) + colour(4) + uv1(2) + morph displacement(1) = 15 max.
-        if(has_normal) total_components += 3;
-        if(has_texcoord) total_components += 2;
-        if(has_tangent) total_components += 3;
-        if(has_color) total_components += 4;
-        if(has_texcoord1) total_components += 2;
-        if(has_morph) total_components += 1;
-        
-        packed_attributes.resize(data.vertex_count * total_components);
-        attribute_weights.resize(total_components);
-        
-        // Setup attribute weights
-        uint32_t weight_offset = 0;
-        if(has_normal)
-        {
-            attribute_weights[weight_offset + 0] = 1.5f;
-            attribute_weights[weight_offset + 1] = 1.5f;
-            attribute_weights[weight_offset + 2] = 1.5f;
-            weight_offset += 3;
-        }
-        if(has_texcoord)
-        {
-            attribute_weights[weight_offset + 0] = 1.0f;
-            attribute_weights[weight_offset + 1] = 1.0f;
-            weight_offset += 2;
-        }
-        if(has_tangent)
-        {
-            attribute_weights[weight_offset + 0] = 0.75f;
-            attribute_weights[weight_offset + 1] = 0.75f;
-            attribute_weights[weight_offset + 2] = 0.75f;
-            weight_offset += 3;
-        }
-        if(has_color)
-        {
-            for(uint32_t c = 0; c < 4; ++c)
-            {
-                attribute_weights[weight_offset + c] = 0.5f;
-            }
-            weight_offset += 4;
-        }
-        if(has_texcoord1)
-        {
-            attribute_weights[weight_offset + 0] = 1.0f;
-            attribute_weights[weight_offset + 1] = 1.0f;
-            weight_offset += 2;
-        }
-        if(has_morph)
-        {
-            attribute_weights[weight_offset] = 1.0f;
-            weight_offset += 1;
-        }
-
-
-        // Extract and pack all attributes in a single pass over vertices
-        for(uint32_t i = 0; i < data.vertex_count; ++i)
-        {
-            float* dst = &packed_attributes[i * total_components];
-            uint32_t component_offset = 0;
-            
-            if(has_normal)
-            {
-                float attr[4];
-                bgfx::vertexUnpack(attr, bgfx::Attrib::Normal, data.vertex_format, vertex_data_ptr, i);
-                dst[component_offset + 0] = attr[0];
-                dst[component_offset + 1] = attr[1];
-                dst[component_offset + 2] = attr[2];
-                component_offset += 3;
-            }
-            
-            if(has_texcoord)
-            {
-                float attr[4];
-                bgfx::vertexUnpack(attr, bgfx::Attrib::TexCoord0, data.vertex_format, vertex_data_ptr, i);
-                dst[component_offset + 0] = attr[0];
-                dst[component_offset + 1] = attr[1];
-                component_offset += 2;
-            }
-            
-            if(has_tangent)
-            {
-                float attr[4];
-                bgfx::vertexUnpack(attr, bgfx::Attrib::Tangent, data.vertex_format, vertex_data_ptr, i);
-                dst[component_offset + 0] = attr[0];
-                dst[component_offset + 1] = attr[1];
-                dst[component_offset + 2] = attr[2];
-                component_offset += 3;
-            }
-
-            if(has_color)
-            {
-                float attr[4];
-                bgfx::vertexUnpack(attr, bgfx::Attrib::Color0, data.vertex_format, vertex_data_ptr, i);
-                for(uint32_t c = 0; c < 4; ++c)
-                {
-                    dst[component_offset + c] = attr[c];
-                }
-                component_offset += 4;
-            }
-
-            if(has_texcoord1)
-            {
-                float attr[4];
-                bgfx::vertexUnpack(attr, bgfx::Attrib::TexCoord1, data.vertex_format, vertex_data_ptr, i);
-                dst[component_offset + 0] = attr[0];
-                dst[component_offset + 1] = attr[1];
-                component_offset += 2;
-            }
-
-            if(has_morph)
-            {
-                dst[component_offset] = morph_displacements[i];
-                component_offset += 1;
-            }
-
-            
-        }
-        
-        if(total_components > 0)
-        {
-            attribute_ptr = packed_attributes.data();
-            attribute_stride = total_components * sizeof(float);
-            attribute_component_count = total_components;
-            use_attribute_simplify = true;
-        }
-    }
-    
-
-    // Computes a tight bounding box for a simplified index set so per-LOD submeshes carry
-    // accurate bounds instead of inheriting the (potentially much larger) base LOD box.
-    auto compute_bbox_from_indices = [&](const uint32_t* indices, size_t index_count) -> math::bbox
-    {
-        math::bbox box{};
-        for(size_t i = 0; i < index_count; ++i)
-        {
-            const auto* pos =
-                reinterpret_cast<const float*>(vertex_data_ptr + indices[i] * vertex_stride + position_offset);
-            box.add_point(math::vec3(pos[0], pos[1], pos[2]));
-        }
-        return box;
-    };
-
-    // Generate each LOD level
-    for(const auto& config : lod_configs)
-    {
-        size_t target_tri_count = config.first;
-        float target_error = config.second;
-
-        // Clamp target triangle count
-        target_tri_count = std::min(target_tri_count, static_cast<size_t>(data.triangle_count));
-        if(target_tri_count < 1)
+        const size_t clamped_faces = std::min(target_faces, size_t(data.triangle_count));
+        if(clamped_faces < 1)
         {
             continue;
         }
-
-        // Create LOD load data for this level
-        lod_load_data lod_data;
-        lod_data.face_count = 0;
-        lod_data.simplification_error = 0.0f;
-        
-        uint32_t current_face_start = 0;
-
-            
-        unsigned int options = meshopt_SimplifyLockBorder;
-
-        if(data.submeshes.size() > 1)
+        // The vertex copies of a level that is turned down go with it.
+        const uint32_t copies_before = copies.count;
+        auto level = build_lod_level(build, clamped_faces, target_error);
+        if(level.face_count == 0)
         {
-            options |= meshopt_SimplifySparse;
-        }
-
-        
-        // Process each submesh independently
-        for(const auto& base_submesh : data.submeshes)
-        {
-            // Skip empty submeshes
-            if(base_submesh.face_count == 0)
-            {
-                submesh lod_submesh = base_submesh;
-                lod_submesh.face_start = static_cast<int32_t>(current_face_start);
-                lod_data.submeshes.push_back(lod_submesh);
-                continue;
-            }
-            
-            // Calculate target triangle count for this submesh based on ratio
-            float submesh_ratio = static_cast<float>(base_submesh.face_count) / static_cast<float>(data.triangle_count);
-            size_t submesh_target_tri_count = static_cast<size_t>(std::max(1.0f, static_cast<float>(target_tri_count) * submesh_ratio));
-            submesh_target_tri_count = std::min(submesh_target_tri_count, static_cast<size_t>(base_submesh.face_count));
-            
-            // Extract indices for this submesh
-            std::vector<uint32_t> submesh_indices(base_submesh.face_count * 3);
-            for(uint32_t i = 0; i < base_submesh.face_count; ++i)
-            {
-                uint32_t tri_idx = base_submesh.face_start + i;
-                submesh_indices[i * 3 + 0] = base_indices[tri_idx * 3 + 0];
-                submesh_indices[i * 3 + 1] = base_indices[tri_idx * 3 + 1];
-                submesh_indices[i * 3 + 2] = base_indices[tri_idx * 3 + 2];
-            }
-            
-            // Convert triangle count to index count
-            size_t submesh_target_index_count = submesh_target_tri_count * 3;
-            
-            // Allocate destination index buffer
-            std::vector<uint32_t> submesh_lod_indices(base_submesh.face_count * 3);
-            
-            // Simplify this submesh
-            float submesh_result_error = 0.0f;
-            size_t submesh_lod_index_count = 0;
-        
-            
-            // Use attribute-preserving simplification if available, otherwise fall back to position-only
-            if(use_attribute_simplify)
-            {
-                submesh_lod_index_count = meshopt_simplifyWithAttributes(
-                    submesh_lod_indices.data(),
-                    submesh_indices.data(),
-                    base_submesh.face_count * 3,
-                    vertex_positions,
-                    data.vertex_count,
-                    vertex_stride,
-                    attribute_ptr,
-                    attribute_stride,
-                    attribute_weights.data(),
-                    attribute_component_count,
-                    nullptr,
-                    submesh_target_index_count,
-                    target_error,
-                    options,
-                    &submesh_result_error);
-            }
-            else
-            {
-                submesh_lod_index_count = meshopt_simplify(
-                    submesh_lod_indices.data(),
-                    submesh_indices.data(),
-                    base_submesh.face_count * 3,
-                    vertex_positions,
-                    data.vertex_count,
-                    vertex_stride,
-                    submesh_target_index_count,
-                    target_error,
-                    options,
-                    &submesh_result_error);
-            }
-            
-            // Convert index count back to triangle count
-            size_t submesh_lod_tri_count = submesh_lod_index_count / 3;
-            if(submesh_lod_tri_count == 0)
-            {
-                APPLOG_WARNING("Failed to generate LOD for submesh with target {} triangles (error: {})\n", submesh_target_tri_count, target_error);
-                // Use original submesh as fallback
-                submesh lod_submesh = base_submesh;
-                lod_submesh.face_start = static_cast<int32_t>(current_face_start);
-                lod_data.submeshes.push_back(lod_submesh);
-                
-                // Append original indices
-                for(uint32_t i = 0; i < base_submesh.face_count * 3; ++i)
-                {
-                    lod_data.index_data.push_back(submesh_indices[i]);
-                }
-                current_face_start += base_submesh.face_count;
-                lod_data.face_count += base_submesh.face_count;
-                continue;
-            }
-            
-            // Create submesh descriptor for this LOD
-            submesh lod_submesh = base_submesh;
-            lod_submesh.face_count = static_cast<uint32_t>(submesh_lod_tri_count);
-            lod_submesh.face_start = static_cast<int32_t>(current_face_start);
-            const math::bbox lod_bbox = compute_bbox_from_indices(submesh_lod_indices.data(), submesh_lod_index_count);
-            if(lod_bbox.is_populated())
-            {
-                lod_submesh.bbox = lod_bbox;
-            }
-            lod_data.submeshes.push_back(lod_submesh);
-            
-            // Append simplified indices to LOD index buffer
-            for(size_t i = 0; i < submesh_lod_index_count; ++i)
-            {
-                lod_data.index_data.push_back(submesh_lod_indices[i]);
-            }
-            
-            // Update counters
-            current_face_start += static_cast<uint32_t>(submesh_lod_tri_count);
-            lod_data.face_count += static_cast<uint32_t>(submesh_lod_tri_count);
-            lod_data.simplification_error = std::max(lod_data.simplification_error, submesh_result_error);
-        }
-        
-        // Check if LOD generation was successful
-        if(lod_data.face_count == 0)
-        {
-            APPLOG_WARNING("Failed to generate LOD with target {} triangles (error: {})\n", target_tri_count, target_error);
+            APPLOG_WARNING("A LOD of {} triangles could not be generated (error: {}).", target_faces, target_error);
+            copies.keep_first(copies_before);
             break;
         }
-        
-        if(lod_data.face_count >= data.triangle_count)
+        if(!is_lod_level_kept(level.face_count, previous_faces))
         {
-            APPLOG_WARNING("Could not simplify mesh. Not enough triangles to simplify.\n");
-            break;
+            copies.keep_first(copies_before);
+            continue;
         }
-        
-        // Check if this LOD has significant difference from previous LOD
-        if(previous_face_count > 0)
-        {
-            float face_count_difference = static_cast<float>(previous_face_count - lod_data.face_count);
-            float difference_ratio = face_count_difference / static_cast<float>(previous_face_count);
-            
-            if(difference_ratio < MIN_FACE_COUNT_DIFFERENCE_RATIO)
-            {
-                APPLOG_INFO("Stopping LOD generation: new LOD face count ({}) is not significantly different from previous ({}, {:.2f}% difference)\n",
-                           lod_data.face_count, previous_face_count, difference_ratio * 100.0f);
-                break;
-            }
-        }
-        
-        data.lods.push_back(std::move(lod_data));
-        previous_face_count = lod_data.face_count;
+        previous_faces = level.face_count;
+        data.lods.push_back(std::move(level));
     }
+    append_lod_vertex_copies(data, copies);
 
     APPLOG_INFO("Generated {} LOD levels\n", data.lods.size());
     return true;

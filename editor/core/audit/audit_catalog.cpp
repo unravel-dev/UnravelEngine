@@ -433,8 +433,52 @@ auto make_rules() -> std::vector<rule>
                       "Meshes with more triangles than this and no LODs are reported.",
                       {100000, 20000, 20000}}},
                     true});
+    list.push_back({rules::MESH_FOLIAGE_AREA,
+                    "Foliage Mesh Without Preserve Area",
+                    severity::info,
+                    to_mask(area::gpu),
+                    rule_source::scenes,
+                    "A mesh that a Foliage Type draws, imported without Preserve Area. Its lower levels keep every "
+                    "leaf card and needle, since dropping them would thin the canopy out, so distant plants draw "
+                    "nearly all their triangles.",
+                    "Turn on Preserve Area in the model's import settings, so lower levels thin out the leaf cards and "
+                    "grow the ones that stay.",
+                    {},
+                    false});
+    list.push_back({rules::FOLIAGE_DISTANCE_SCALE,
+                    "Foliage Drawn Farther Than Its Types Ask",
+                    severity::info,
+                    to_mask(area::gpu),
+                    rule_source::scenes,
+                    "A Foliage component's Distance Scale draws its plants farther than their types ask: every level "
+                    "of detail and the Cull Screen Size move out with it, so the far field holds more plants at finer "
+                    "levels. A phone or a browser has less time for each plant than a desktop.",
+                    "Bring the component's Distance Scale down to 1, and let the Foliage Types whose plants must "
+                    "reach farther say so with a smaller Cull Screen Size of their own.",
+                    {{thresholds::MAX_DISTANCE_SCALE,
+                      "Largest Distance Scale",
+                      "percent",
+                      "Foliage components whose Distance Scale is above this share of 1 are reported; 0 reports none.",
+                      {0, 100, 100}}},
+                    true});
+    list.push_back({rules::FOLIAGE_CULL_SIZE,
+                    "Foliage Type Drawn Down to a Small Size",
+                    severity::info,
+                    to_mask(area::gpu),
+                    rule_source::scenes,
+                    "A Foliage Type has no Max Distance and a Cull Screen Size below what the platform allows, so its "
+                    "plants are drawn until they cover very little of the screen. Each far plant costs an instance, "
+                    "its vertices and its shadow while it shows as a few pixels.",
+                    "Raise the type's Cull Screen Size, or give it a Max Distance.",
+                    {{thresholds::MIN_CULL_SIZE,
+                      "Smallest Cull Screen Size",
+                      "thousandths of the screen's height",
+                      "Foliage Types without a Max Distance whose Cull Screen Size is below this are reported; 0 "
+                      "reports none.",
+                      {0, 10, 5}}},
+                    true});
     list.push_back({rules::MESH_HEAVY_MORPHS,
-                    "Heavy Morph Targets",
+"Heavy Morph Targets",
                     severity::info,
                     to_mask(area::memory) | to_mask(area::cpu),
                     rule_source::assets,
@@ -740,7 +784,11 @@ auto get_fix_label(const std::string& fix_id) -> const char*
     {
         return "Generate LODs";
     }
-    if(fix_id == fixes::USE_PLATFORM_START)
+    if(fix_id == fixes::USE_PRESERVE_AREA)
+    {
+        return "Turn on Preserve Area";
+    }
+if(fix_id == fixes::USE_PLATFORM_START)
     {
         return "Use the platform's starting value";
     }

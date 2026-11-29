@@ -1,0 +1,202 @@
+#include "foliage_renderer.h"
+
+#include <engine/foliage/foliage_gpu_store.h>
+#include <engine/rendering/material.h>
+#include <engine/rendering/mesh.h>
+
+#include <logging/logging.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace unravel
+{
+
+void foliage_draw_uniforms::create()
+{
+    if(u_foliage_params)
+    {
+        return;
+    }
+    uniforms_cache cache;
+    cache.cache_uniform(nullptr, u_foliage_params, "u_foliage_params", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_foliage_world, "u_foliage_world", bgfx::UniformType::Mat4);
+    cache.cache_uniform(nullptr, u_foliage_node, "u_foliage_node", bgfx::UniformType::Mat4);
+    // The texture storage's sampler (shader_buffer); a storage buffer needs none, and the name costs nothing there.
+    cache.cache_uniform(nullptr, s_foliage_instances, "s_foliage_instances", bgfx::UniformType::Sampler);
+}
+
+void foliage_draw_uniforms::submit(uint32_t instance_base, const math::mat4& world, const math::mat4& node) const
+{
+    gfx::set_uniform(u_foliage_params, math::vec4(float(instance_base), 0.0f, 0.0f, 0.0f));
+    gfx::set_uniform(u_foliage_world, world);
+    gfx::set_uniform(u_foliage_node, node);
+}
+
+void for_each_foliage_submesh(const foliage_type_draw& type,
+                              uint32_t lod,
+                              const std::function<void(const material&, const void* submesh, uint32_t submesh_index, const math::mat4& node)>& draw)
+{
+    if(!type.mesh_ptr)
+    {
+        return;
+    }
+    const auto& mesh_ref = *type.mesh_ptr;
+    const math::mat4 identity(1.0f);
+    for(uint32_t slot = 0; slot < uint32_t(type.materials.size()); ++slot)
+    {
+        const auto& mat = type.materials[slot];
+        if(!mat)
+        {
+            continue;
+        }
+        for(const size_t index : mesh_ref.get_non_skinned_submeshes_indices(slot, lod))
+        {
+            const auto* submesh = mesh_ref.get_submesh(uint32_t(index), lod);
+            if(submesh == nullptr)
+            {
+                continue;
+            }
+            const math::mat4* node = &identity;
+            if(type.node_transforms != nullptr && lod < type.node_transforms->size() && index < (*type.node_transforms)[lod].size())
+            {
+                node = &(*type.node_transforms)[lod][index];
+            }
+            draw(*mat, submesh, uint32_t(index), *node);
+        }
+    }
+}
+
+namespace
+{
+/// Says once that a frame's instance buffers held no room for all of a selection's plants.
+void report_dropped_foliage(uint32_t wanted, uint32_t room)
+{
+    static bool is_reported = false;
+    if(!is_reported)
+    {
+        is_reported = true;
+        APPLOG_WARNING("A frame had room for {} of {} plants: the rest were left out. Lower the Foliage components' "
+                       "Density Scale or Distance Scale, or raise the frame's transient memory.",
+                       room,
+                       wanted);
+    }
+}
+} // namespace
+
+auto alloc_foliage_instances(const foliage_selection& selection, bgfx::InstanceDataBuffer& instances) -> uint32_t
+{
+    instances = {};
+    const auto wanted = uint32_t(selection.records.size());
+    if(wanted == 0)
+    {
+        return 0;
+    }
+    const uint16_t stride = uint16_t(sizeof(foliage_gpu_record));
+    const uint32_t room = std::min(bgfx::getAvailInstanceDataBuffer(wanted, stride), wanted);
+    if(room < wanted)
+    {
+        report_dropped_foliage(wanted, room);
+    }
+    if(room == 0)
+    {
+        return 0;
+    }
+    bgfx::allocInstanceDataBuffer(&instances, room, stride);
+    if(instances.data == nullptr || instances.num == 0)
+    {
+        instances = {};
+        return 0;
+    }
+    const uint32_t copied = std::min(room, instances.num);
+    std::memcpy(instances.data, selection.records.data(), size_t(copied) * sizeof(foliage_gpu_record));
+    return copied;
+}
+
+auto submit_foliage_buckets(const foliage_view_draw& draw,
+                            const foliage_draw_uniforms& uniforms,
+                            const bgfx::InstanceDataBuffer& instances,
+                            int face,
+                            const std::function<bool(const material&)>& submit,
+                            uint32_t* draw_count) -> uint32_t
+{
+    if(draw.gpu == nullptr || !draw.gpu->is_ready() || instances.data == nullptr)
+    {
+        return 0;
+    }
+    uint32_t drawn = 0;
+    const uint32_t base = draw.gpu->get_instance_base();
+    for(const auto& bucket : draw.selection.buckets)
+    {
+        // A frame with too little room holds a prefix of the records: buckets past it are cut to it.
+        if((face >= 0 && bucket.face != uint8_t(face)) || bucket.type >= draw.types.size() || bucket.first >= instances.num)
+        {
+            continue;
+        }
+        const uint32_t count = std::min(bucket.count, instances.num - bucket.first);
+        const auto& type = draw.types[bucket.type];
+        if(!type.mesh_ptr)
+        {
+            continue;
+        }
+        auto& mesh_ref = *type.mesh_ptr;
+        for_each_foliage_submesh(type,
+                                 bucket.lod,
+                                 [&](const material& mat, const void* submesh, uint32_t /*submesh_index*/, const math::mat4& node)
+                                 {
+                                     uniforms.submit(base, draw.world, node);
+                                     draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
+                                     mesh_ref.bind_render_buffers_for_submesh(static_cast<const mesh::submesh*>(submesh), bucket.lod);
+                                     bgfx::setInstanceDataBuffer(&instances, bucket.first, count);
+                                     if(submit(mat))
+                                     {
+                                         drawn += count;
+                                         if(draw_count != nullptr)
+                                         {
+                                             ++(*draw_count);
+                                         }
+                                     }
+                                     else
+                                     {
+                                         bgfx::discard();
+                                     }
+                                 });
+    }
+    return drawn;
+}
+
+auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
+{
+    math::bbox bounds;
+    if(input.store == nullptr || input.cells == nullptr || input.cells->size() != input.store->get_cells().size())
+    {
+        return bounds;
+    }
+    const auto& cells = input.store->get_cells();
+    for(size_t c = 0; c < cells.size(); ++c)
+    {
+        const auto& cell = cells[c];
+        if(cell.instances.empty())
+        {
+            continue;
+        }
+        float reach = 0.0f;
+        for(const auto& [type, scale] : (*input.cells)[c].max_scales)
+        {
+            if(type < input.types.size())
+            {
+                reach = std::max(reach, (input.types[type].radius + math::length(input.types[type].center)) * scale);
+            }
+        }
+        const math::vec3 low = cell.box_min - math::vec3(reach);
+        const math::vec3 high = cell.box_min + cell.box_size + math::vec3(reach);
+        for(int corner = 0; corner < 8; ++corner)
+        {
+            const math::vec3 local((corner & 1) ? high.x : low.x, (corner & 2) ? high.y : low.y, (corner & 4) ? high.z : low.z);
+            bounds.add_point(math::vec3(input.world * math::vec4(local, 1.0f)));
+        }
+    }
+    return bounds;
+}
+
+} // namespace unravel

@@ -122,8 +122,9 @@ namespace
  *
  * @p get_corner returns the source vertex index of a triangle corner, which is the only thing
  * the two paths differ in: the base LOD stores triangles as structs carrying a data group, while
- * a generated LOD stores a flat index array. Both index the SAME vertex buffer -- simplification
- * removes and reindexes triangles, it does not create vertices.
+ * a generated LOD stores a flat index array. Both index the SAME vertex buffer: simplification
+ * removes and reindexes triangles, and the vertices a Preserve Area level grows are copies appended
+ * to that buffer.
  */
 template<typename CornerFn>
 auto compact_submesh_geometry(const mesh::load_data& data,

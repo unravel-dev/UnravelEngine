@@ -6,6 +6,7 @@
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/physics/physics_material.hpp>
+#include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/meta/rendering/material.hpp>
 #include <engine/meta/rendering/mesh.hpp>
 #include <engine/meta/rendering/font.hpp>
@@ -507,6 +508,32 @@ auto load_from_file<physics_material>(tpp::thread_pool& pool, asset_handle<physi
             auto mat = std::make_shared<physics_material>();
             load_from_file_bin(path, mat);
             return mat;
+        }, mode);
+}
+
+template<>
+auto load_from_file<foliage_type>(tpp::thread_pool& pool, asset_handle<foliage_type>& output,
+                                   const std::string& key, load_mode mode) -> bool
+{
+    return detail::schedule_load<foliage_type>(pool, output, key, {}, source_fallback::none,
+        [](const std::string& path)
+        {
+            auto type = std::make_shared<foliage_type>();
+            load_from_file_bin(path, type);
+            return type;
+        }, mode);
+}
+
+template<>
+auto load_from_file<foliage_store>(tpp::thread_pool& pool, asset_handle<foliage_store>& output,
+                                    const std::string& key, load_mode mode) -> bool
+{
+    return detail::schedule_load<foliage_store>(pool, output, key, {}, source_fallback::none,
+        [](const std::string& path)
+        {
+            auto store = std::make_shared<foliage_store>();
+            load_from_file_bin(path, store);
+            return store;
         }, mode);
 }
 

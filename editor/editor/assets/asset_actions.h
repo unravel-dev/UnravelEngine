@@ -11,6 +11,9 @@
 namespace unravel
 {
 struct physics_material;
+class mesh;
+struct foliage_type;
+class foliage_store;
 struct animation_controller;
 struct material_graph;
 enum class material_domain : uint8_t;
@@ -57,6 +60,31 @@ auto copy_asset_into_project(rtti::context& ctx,
  * @return The new asset's handle; empty when it could not be saved.
  */
 auto create_physics_material(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<physics_material>;
+/**
+ * @brief Creates a Foliage Type with default values at `absolute_path` and saves it, drawing @p mesh when given.
+ *        The content browser's Create menu, the foliage tools and MCP create types through this. It saves through
+ *        save_foliage_type.
+ * @return The new asset's handle; empty when it could not be saved.
+ */
+auto create_foliage_type(rtti::context& ctx, const fs::path& absolute_path, const asset_handle<mesh>& mesh = {}) -> asset_handle<foliage_type>;
+/**
+ * @brief Creates an empty store of foliage instances at `absolute_path` and saves it: what a Foliage component's
+ *        first stroke paints into.
+ * @return The new asset's handle; empty when it could not be saved.
+ */
+auto create_foliage_store(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<foliage_store>;
+/**
+ * @brief Turns on Generate LODs and Preserve Area in the import settings of a mesh that foliage draws, so its lower
+ *        LODs thin out the leaf cards and grow the ones that stay; the mesh compiles again.
+ * @return Whether the settings changed. A mesh outside the project, or one that already has them, keeps its own.
+ */
+auto use_preserve_area(rtti::context& ctx, const asset_handle<mesh>& mesh) -> bool;
+/**
+ * @brief Saves a Foliage Type and turns on Preserve Area for the mesh it draws (use_preserve_area). The inspector, MCP
+ *        and the foliage tools save types through this.
+ * @return Whether the type was saved.
+ */
+auto save_foliage_type(rtti::context& ctx, const asset_handle<foliage_type>& type) -> bool;
 /**
  * @brief Creates an animation controller with one Base layer holding an empty Idle state, saved at
  * @p absolute_path.

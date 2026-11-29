@@ -8,6 +8,8 @@
 #include <engine/engine.h>
 #include <engine/events.h>
 #include <engine/physics/physics_material.h>
+#include <engine/foliage/foliage_store.h>
+#include <engine/foliage/foliage_type.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
@@ -359,6 +361,27 @@ auto thumbnail_manager::get_thumbnail<physics_material>(const asset_handle<physi
 }
 
 template<>
+auto thumbnail_manager::get_thumbnail<foliage_type>(const asset_handle<foliage_type>& asset) -> gfx::texture::ptr
+{
+    if(!asset.is_valid())
+    {
+        return thumbnails_.transparent.get();
+    }
+    asset.get(false);
+    return !asset.is_ready() ? thumbnails_.loading.get() : thumbnails_.foliage.get();
+}
+
+template<>
+auto thumbnail_manager::get_thumbnail<foliage_store>(const asset_handle<foliage_store>& asset) -> gfx::texture::ptr
+{
+    if(!asset.is_valid())
+    {
+        return thumbnails_.transparent.get();
+    }
+    return thumbnails_.foliage.get();
+}
+
+template<>
 auto thumbnail_manager::get_thumbnail<animation_controller>(const asset_handle<animation_controller>& asset)
     -> gfx::texture::ptr
 {
@@ -631,6 +654,7 @@ auto thumbnail_manager::init(rtti::context& ctx) -> bool
     thumbnails_.shader = am.get_asset<gfx::texture>("editor:/data/icons/shader.png");
     thumbnails_.material = am.get_asset<gfx::texture>("editor:/data/icons/material.png");
     thumbnails_.physics_material = am.get_asset<gfx::texture>("editor:/data/icons/material.png");
+    thumbnails_.foliage = am.get_asset<gfx::texture>("editor:/data/icons/mesh.png");
     thumbnails_.mesh = am.get_asset<gfx::texture>("editor:/data/icons/mesh.png");
     thumbnails_.animation = am.get_asset<gfx::texture>("editor:/data/icons/animation.png");
     thumbnails_.animation_controller = am.get_asset<gfx::texture>("editor:/data/icons/animation.png");

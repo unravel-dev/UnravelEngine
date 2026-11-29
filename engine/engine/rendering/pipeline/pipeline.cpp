@@ -2489,6 +2489,9 @@ void pipeline_stats::add_stats(const pipeline_stats& stats)
     drawn_dynamic_batches += stats.drawn_dynamic_batches;
     drawn_terrain_patches += stats.drawn_terrain_patches;
     terrain_draws += stats.terrain_draws;
+    drawn_foliage_instances += stats.drawn_foliage_instances;
+    foliage_draws += stats.foliage_draws;
+    visible_foliage_cells += stats.visible_foliage_cells;
 
     add_batch_stats(stats.batching_stats);
 }

@@ -1,0 +1,180 @@
+#pragma once
+#include <engine/engine_export.h>
+
+#include <engine/foliage/foliage_store.h>
+#include <engine/foliage/foliage_type.h>
+
+#include <math/math.h>
+
+#include <cstdint>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace unravel
+{
+
+/// The most levels of detail a foliage type draws.
+constexpr uint32_t FOLIAGE_MAX_LODS = 8;
+
+/**
+ * @brief What the culling needs of a cell beyond its box: the largest scale of each type standing in it, which bounds
+ * how far its plants reach past the box and how far away they are still drawn.
+ */
+struct foliage_cell_info
+{
+    /// foliage_store::get_cell_hash of the cell this was made from.
+    uint64_t hash = 0;
+    /// (type, largest scale) for each type in the cell.
+    std::vector<std::pair<uint16_t, float>> max_scales;
+};
+
+/// The info of cell @p cell of @p store.
+ENGINE_EXPORT auto make_foliage_cell_info(const foliage_store& store, size_t cell) -> foliage_cell_info;
+
+/// A type as the culling sees it, prepared once a frame from its asset and mesh.
+struct foliage_select_type
+{
+    /// Its mesh is loaded: plants of a type that is not are skipped.
+    bool is_drawn = false;
+    foliage_lod_table lods;
+    /// The centre of the mesh's bounds and the length of their half extents: the sphere a model's LOD measures.
+    math::vec3 center{0.0f};
+    float radius = 0.0f;
+    float max_distance = 0.0f;
+    bool casts_shadows = false;
+    float shadow_distance = 0.0f;
+};
+
+/// One component's plants as the culling reads them.
+struct foliage_select_input
+{
+    const foliage_store* store = nullptr;
+    /// make_foliage_cell_info of every cell of the store, in its order.
+    const std::vector<foliage_cell_info>* cells = nullptr;
+    /// Component space to world.
+    math::mat4 world{1.0f};
+    /// The palette, by type index.
+    std::vector<foliage_select_type> types;
+    /// foliage_component::get_density_scale: plants whose thinning rank is not below it are left out.
+    float density = 1.0f;
+    /// foliage_component::get_distance_scale.
+    float distance_scale = 1.0f;
+    /// Ids hidden at run time; null for none.
+    const std::unordered_set<uint32_t>* hidden = nullptr;
+    /// The index of each cell's first instance in the GPU store; null counts the instances of the cells in order.
+    const std::vector<uint32_t>* cell_first = nullptr;
+};
+
+/// The camera a selection is made for.
+struct foliage_select_view
+{
+    /// World position of the eye.
+    math::vec3 eye{0.0f};
+    /// The larger of the projection's |P[0][0]| and |P[1][1]|.
+    float focal = 1.0f;
+    /// The view's world frustum; null tests no frustum.
+    const math::frustum* frustum = nullptr;
+};
+
+/// The light's faces a shadow selection draws into: their world frustums, nested as a directional light's cascades
+/// are (a plant wholly inside a nearer cascade is left out of the farther ones, as the receivers read the smallest).
+struct foliage_shadow_faces
+{
+    const math::frustum* frustums = nullptr;
+    uint8_t count = 0;
+    bool nested = false;
+    /// Levels coarser than the camera's view that a shadow draws, as models' shadows do (the shadow LOD bias).
+    uint8_t lod_bias = 0;
+};
+
+/// What a FOLIAGE vertex shader reads of a drawn plant (i_data0): its index in the GPU store and its dither, 16 bytes
+/// (bgfx's smallest instance stride). The index travels as two 16-bit halves (x low, z high): a float holds whole
+/// numbers exactly only up to 2^24, and a store's indices, its slack included, go past that.
+struct foliage_gpu_record
+{
+    float index_low = 0.0f;
+    float param = 0.0f;
+    float index_high = 0.0f;
+    float unused = 0.0f;
+};
+static_assert(sizeof(foliage_gpu_record) == 16, "an instance of bgfx's instance data buffers is 16 bytes or more");
+
+/// The record of the plant at @p index of the GPU store, drawn with dither @p param.
+inline auto make_foliage_gpu_record(uint32_t index, float param) -> foliage_gpu_record
+{
+    foliage_gpu_record record;
+    record.index_low = float(index & 0xFFFFu);
+    record.param = param;
+    record.index_high = float(index >> 16u);
+    return record;
+}
+
+/// The GPU store index @p record names (foliage_instance.sh reads it the same way).
+inline auto get_foliage_record_index(const foliage_gpu_record& record) -> uint32_t
+{
+    return uint32_t(record.index_low) + (uint32_t(record.index_high) << 16u);
+}
+
+/// A run of records drawn together: one type at one level (and, for shadows, one face of the light).
+struct foliage_bucket
+{
+    uint16_t type = 0;
+    uint8_t lod = 0;
+    uint8_t face = 0;
+    uint32_t first = 0;
+    uint32_t count = 0;
+};
+
+/**
+ * @class foliage_selection
+ * @brief The plants a view draws, records grouped into buckets, with the scratch lists the selection reuses frame to
+ * frame.
+ */
+class ENGINE_EXPORT foliage_selection
+{
+public:
+    std::vector<foliage_gpu_record> records;
+    std::vector<foliage_bucket> buckets;
+    /// Cells that passed the cell tests.
+    uint32_t visible_cells = 0;
+    /// Plants tested one by one: the plants of the visible cells.
+    uint32_t tested_instances = 0;
+
+    void clear();
+
+    /// A record before grouping: its bucket key with it.
+    struct scratch_record
+    {
+        uint32_t key = 0;
+        uint32_t index = 0;
+        float param = 0.0f;
+    };
+    /// One list a visible cell, written by that cell's job alone.
+    std::vector<std::vector<scratch_record>> cell_records;
+    /// The visible cells, and for shadows each one's face mask.
+    std::vector<uint32_t> visible;
+    std::vector<uint8_t> face_masks;
+    std::vector<uint32_t> key_counts;
+};
+
+/**
+ * @brief The plants of @p input that @p view draws: cells against the frustum and the farthest any of their plants is
+ * drawn, then each plant of a visible cell, in parallel jobs over the cells when @p parallel: thinning, the run-time
+ * overlay, its distance, its level by its screen size with the dithered transitions and fade-out of
+ * foliage_lod_table::choose, and its sphere against the frustum.
+ */
+ENGINE_EXPORT void select_foliage(const foliage_select_input& input, const foliage_select_view& view, foliage_selection& out, bool parallel);
+
+/**
+ * @brief The plants of @p input that cast a shadow into @p faces, each at the one level the camera @p view draws it
+ * at (foliage_lod_table::choose_single) plus the faces' LOD bias, and within its type's shadow distance of the camera: one pass over the cells
+ * for every face, a face mask per cell, then per plant, as select_foliage. Buckets carry their face.
+ */
+ENGINE_EXPORT void select_foliage_shadows(const foliage_select_input& input,
+                                          const foliage_select_view& view,
+                                          const foliage_shadow_faces& faces,
+                                          foliage_selection& out,
+                                          bool parallel);
+
+} // namespace unravel

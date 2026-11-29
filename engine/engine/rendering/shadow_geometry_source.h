@@ -1,17 +1,50 @@
 #pragma once
 
 #include <bgfx/bgfx.h>
+#include <math/math.h>
 
 #include <cstdint>
+#include <functional>
+#include <string>
 
 namespace unravel
 {
 class material;
+class gpu_program;
+
+/**
+ * @brief One shadow view a source that draws its own shadow draws into (shadow_geometry_source::submit_own_shadow).
+ */
+struct shadow_own_draw
+{
+    bgfx::ViewId view = 0;
+    /// The render state and stencil the shadow map gives.
+    uint64_t state = 0;
+    uint32_t stencil = 0;
+    /// The depth is stored linear, and as variance (VSM).
+    bool linear = false;
+    bool vsm = false;
+    /// The light's face the view renders (a directional light's cascade), and every face's world frustum.
+    uint8_t face = 0;
+    uint8_t face_count = 0;
+    const math::frustum* faces = nullptr;
+    /// The faces are a directional light's cascades: a caster wholly inside a nearer one is left out of the farther
+    /// ones, as the receivers read the smallest cascade that holds them.
+    bool nested = false;
+    /// The light whose faces these are, the same for each of its faces in a frame.
+    const void* light = nullptr;
+    /**
+     * @brief Begins the program a caster drawn with vs_deferred_geom's @p vertex_variant draws @p mat with in this
+     * view: the material's own shadow caster when it clips or moves its shadow, else the pack-depth program of that
+     * variant. Null while neither can draw yet.
+     */
+    std::function<gpu_program*(const material& mat, const std::string& vertex_variant)> begin_program;
+};
 
 /**
  * @class shadow_geometry_source
  * @brief Geometry that casts a shadow without a model or a mesh: the Lines and Trails one material draws, a tile of
- * a terrain.
+ * a terrain, a Foliage component's plants.
  *
  * The shadow generator culls it by the world box of its caster entry and draws it once into each shadow view it
  * reaches: with the material's own shadow program when the material clips or moves its shadow, or, for a source that
@@ -40,18 +73,12 @@ public:
     }
 
     /**
-     * @brief Draws the shadow into @p view with the source's own programs, under the render @p state and @p stencil
-     * the shadow map gives, its depth stored linear when @p linear is set and as variance (VSM) when @p vsm is.
+     * @brief Draws the shadow into @p draw's view with the source's own programs.
      * @return Whether it drew: false while its programs are not ready, so the shadow map draws again.
      */
-    [[nodiscard]] virtual auto submit_own_shadow(bgfx::ViewId view, uint64_t state, uint32_t stencil, bool linear, bool vsm) const
-        -> bool
+    [[nodiscard]] virtual auto submit_own_shadow(const shadow_own_draw& draw) const -> bool
     {
-        (void)view;
-        (void)state;
-        (void)stencil;
-        (void)linear;
-        (void)vsm;
+        (void)draw;
         return false;
     }
 };

@@ -270,12 +270,22 @@ auto make_terrain_bake_request(entt::registry& registry, entt::entity terrain, c
                                               {
                                                   made_modifier made;
                                                   made.op = std::make_shared<terrain_noise_op>(area, noise.noise);
-                                                  const float values[5] = {noise.noise.amplitude,
-                                                                           noise.noise.wavelength,
-                                                                           float(noise.noise.octaves),
-                                                                           float(noise.noise.seed),
-                                                                           noise.noise.falloff};
-                                                  made.signature = hash_modifier_inputs("noise", {}, {}, area, values, sizeof(values), images);
+                                                  // Whole numbers keep their own bits: a float holds every seed exactly
+                                                  // only up to 2^24.
+                                                  struct noise_values
+                                                  {
+                                                      float amplitude;
+                                                      float wavelength;
+                                                      float falloff;
+                                                      uint32_t octaves;
+                                                      uint32_t seed;
+                                                  };
+                                                  const noise_values values{noise.noise.amplitude,
+                                                                            noise.noise.wavelength,
+                                                                            noise.noise.falloff,
+                                                                            noise.noise.octaves,
+                                                                            noise.noise.seed};
+                                                  made.signature = hash_modifier_inputs("noise", {}, {}, area, &values, sizeof(values), images);
                                                   return made;
                                               });
     gather_modifiers<terrain_hole_component>(registry,

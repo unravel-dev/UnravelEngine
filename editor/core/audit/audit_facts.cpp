@@ -8,6 +8,7 @@
 #include <graphics/utils/bgfx_utils.h>
 #include <logging/logging.h>
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
 #include <fstream>
@@ -134,6 +135,8 @@ auto read_mesh_facts(const fs::path& file) -> hpp::optional<mesh_facts>
     facts.morphed_vertices = static_cast<std::uint32_t>(data.morph_targets.morphed_vertices.size());
     facts.morph_bytes = data.morph_targets.deltas.size() * sizeof(morph_delta) +
                         data.morph_targets.morphed_vertices.size() * sizeof(std::uint32_t);
+    const auto cards = mesh::find_card_submeshes(data);
+    facts.card_submeshes = static_cast<std::uint32_t>(std::count(cards.begin(), cards.end(), true));
     return facts;
 }
 

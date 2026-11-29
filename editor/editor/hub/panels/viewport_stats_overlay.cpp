@@ -702,6 +702,12 @@ void draw_pipeline_section(const rendering::pipeline_stats& pstats)
                    pstats.terrain_draws,
                    "Terrain patches in view, and the draws they took: one for the patches of each\n"
                    "height page and patch size, and one for each patch with holes."});
+    draw_pair_row({"Foliage",
+                   pstats.drawn_foliage_instances,
+                   pstats.foliage_draws,
+                   "Plants of Foliage components drawn, counted once for each submesh drawn and twice\n"
+                   "while one dithers between two levels, and the draws they took, shadow maps included:\n"
+                   "one for each type, level and submesh in view."});
     draw_pair_row({"Shadow Casters",
                    pstats.drawn_models_for_shadows + pstats.drawn_skinned_models_for_shadows,
                    pstats.drawn_submeshes_for_shadows + pstats.drawn_skinned_submeshes_for_shadows,

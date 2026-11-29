@@ -137,6 +137,7 @@ void register_ui_inspect_tools(mcp_tool_registry& registry);
 void register_prefab_tools(mcp_tool_registry& registry);
 void register_prefab_instance_tools(mcp_tool_registry& registry);
 void register_spatial_tools(mcp_tool_registry& registry);
+void register_foliage_tools(mcp_tool_registry& registry);
 void register_wait_tools(mcp_tool_registry& registry);
 void register_script_tools(mcp_tool_registry& registry);
 void register_editor_tools(mcp_tool_registry& registry);

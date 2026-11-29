@@ -46,6 +46,8 @@ public:
     /// Whether the pages have their control maps (terrain_renderer::make_control_pages), or could not get them.
     bool has_control = false;
     bool control_failed = false;
+    /// Whether the heights could not get their pages: the terrain_data is then not drawn, and not tried again.
+    bool heights_failed = false;
     /// Tiles per page.
     uint32_t tiles_per_page = 1;
 
@@ -91,7 +93,7 @@ struct terrain_draw
     /// The world position of the terrain's first sample at height 0.
     math::vec3 origin{0.0f};
     /// Where the view's LOD distances are measured from (terrain_renderer::select): the camera's x and z, and in y its
-    /// height above the ground under it.
+    /// height above the highest ground near it.
     math::vec3 lod_camera{0.0f};
     terrain_draw_settings settings;
     /// The terrain's surface material, held for the run.
@@ -137,10 +139,12 @@ public:
      * @brief Chooses the patches of @p draw for a view whose LOD ranges are measured from @p camera_position, culled by
      * @p frustum (none for shadow maps, which take what the camera sees from wherever the light is).
      *
-     * A LOD distance runs across the ground from the camera and up the camera's height above the ground under it, the
-     * same for every point at one place whatever its own height (get_lod_distance): neighbouring patches then agree on
-     * the vertices they share however tall the ground between them, where distances to the points themselves would let
-     * a cliff's top and foot morph apart and open cracks down its face.
+     * A LOD distance runs across the ground from the camera and up the camera's height above the highest ground near
+     * it, the same for every point at one place whatever its own height (get_lod_distance): neighbouring patches then
+     * agree on the vertices they share however tall the ground between them, where distances to the points themselves
+     * would let a cliff's top and foot morph apart and open cracks down its face. Measuring above the highest ground
+     * near the camera, not the ground under it, keeps a slope that rises to a high camera at the detail its distance
+     * asks for.
      */
     void select(terrain_draw& draw, const math::vec3& camera_position, const math::frustum* frustum) const;
 
@@ -169,10 +173,11 @@ public:
 
     /**
      * @brief Binds what a mesh material with Terrain Surface or Height Above Terrain reads (MATERIAL_TERRAIN_BLEND):
-     * @p draw's heights, control maps, layer arrays and table, of its first page. With no @p draw, or one whose data
-     * cannot be bound, it binds flat stand-ins that say no terrain is there: the shader reads every texture it declares.
+     * @p draw's heights, control maps, layer arrays and table, of the page that holds the tile under world point @p at
+     * (or the nearest tile). With no @p draw, or one whose data cannot be bound, it binds flat stand-ins that say no
+     * terrain is there: the shader reads every texture it declares.
      */
-    void bind_blend(const terrain_draw* draw);
+    void bind_blend(const terrain_draw* draw, const math::vec3& at);
 
     /**
      * @brief Draws @p draw's patches into the G-buffer view @p view with @p mat (the default surface while its shader

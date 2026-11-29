@@ -1,6 +1,7 @@
 #include "terrain_brush.h"
 #include "terrain_bake_service.h"
 
+#include <editor/editing/stroke_step.h>
 #include <editor/editing/editing_manager.h>
 
 #include <engine/assets/asset_manager.h>
@@ -1001,19 +1002,7 @@ void terrain_brush_service::end_stroke(rtti::context& ctx)
         bakes.request_check();
         pinned_check_ = bakes.get_check_count();
     };
-    // The Scene view strokes outside any action: the step is recorded for undo here.
-    auto& em = ctx.get_cached<editing_manager>();
-    editing_manager::undo_scope scope(&em);
-    em.do_action(
-        name,
-        [set_images]()
-        {
-            set_images(true);
-        },
-        [set_images]()
-        {
-            set_images(false);
-        });
+    record_stroke_step(ctx, name, set_images);
 }
 
 } // namespace unravel

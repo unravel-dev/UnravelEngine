@@ -45,6 +45,14 @@ REFLECT(mesh_importer_meta)
             entt::attribute{"pretty_name", "None"},
         });
 
+    // The LOD settings only matter while LODs are generated.
+    const auto generates_lods = entt::property_predicate<bool>(
+        [](const entt::meta_any& object)
+        {
+            const auto* model = object.try_cast<mesh_importer_meta::model_meta>();
+            return model != nullptr && model->generate_lods;
+        });
+
     // Register mesh_importer_meta::model_meta with entt
     entt::meta_factory<mesh_importer_meta::model_meta>{}
         .type("model_meta"_hs)
@@ -157,6 +165,18 @@ REFLECT(mesh_importer_meta)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.001f},
+            entt::attribute{"predicate", generates_lods},
+        })
+        .data<&mesh_importer_meta::model_meta::lod_preserve_area>("lod_preserve_area"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "lod_preserve_area"},
+            entt::attribute{"pretty_name", "Preserve Area"},
+            entt::attribute{"tooltip",
+                            "Lower LODs keep the area of a submesh made of many small separate pieces, such as leaf "
+                            "cards and needles. Each level drops part of the pieces and grows the ones that stay, so "
+                            "a tree keeps its canopy at a distance instead of thinning out. A Foliage Type turns it "
+                            "on for the mesh it draws."},
+            entt::attribute{"predicate", generates_lods},
         });
 
     // Register mesh_importer_meta::sdf_meta with entt
@@ -441,6 +461,7 @@ SAVE(mesh_importer_meta::model_meta)
     try_save(ar, ser20::make_nvp("morph_threshold", obj.morph_threshold));
     try_save(ar, ser20::make_nvp("generate_lods", obj.generate_lods));
     try_save(ar, ser20::make_nvp("lod_target_error", obj.lod_target_error));
+    try_save(ar, ser20::make_nvp("lod_preserve_area", obj.lod_preserve_area));
     try_save(ar, ser20::make_nvp("import_meshes", obj.import_meshes));
 }
 SAVE_INSTANTIATE(mesh_importer_meta::model_meta, ser20::oarchive_associative_t);
@@ -459,6 +480,7 @@ LOAD(mesh_importer_meta::model_meta)
     try_load(ar, ser20::make_nvp("morph_threshold", obj.morph_threshold));
     try_load(ar, ser20::make_nvp("generate_lods", obj.generate_lods));
     try_load(ar, ser20::make_nvp("lod_target_error", obj.lod_target_error));
+    try_load(ar, ser20::make_nvp("lod_preserve_area", obj.lod_preserve_area));
     try_load(ar, ser20::make_nvp("import_meshes", obj.import_meshes));
 }
 LOAD_INSTANTIATE(mesh_importer_meta::model_meta, ser20::iarchive_associative_t);

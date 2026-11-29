@@ -31,6 +31,8 @@
 #include <graphics/shader.h>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/physics/physics_material.h>
+#include <engine/foliage/foliage_store.h>
+#include <engine/foliage/foliage_type.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/audio/audio_clip.h>
 #include <engine/animation/animation.h>
@@ -56,7 +58,7 @@ struct asset_type_entry
     const std::vector<std::string>& (*formats)();
 };
 
-const std::array<asset_type_entry, 14> k_asset_types{{
+const std::array<asset_type_entry, 16> k_asset_types{{
     {"texture", &ex::get_suported_formats<gfx::texture>},
     {"mesh", &ex::get_suported_formats<mesh>},
     {"material", &ex::get_suported_formats<material>},
@@ -66,6 +68,8 @@ const std::array<asset_type_entry, 14> k_asset_types{{
     {"animation_clip", &ex::get_suported_formats<animation_clip>},
     {"animation_controller", &ex::get_suported_formats<animation_controller>},
     {"physics_material", &ex::get_suported_formats<physics_material>},
+    {"foliage_type", &ex::get_suported_formats<foliage_type>},
+    {"foliage_instances", &ex::get_suported_formats<foliage_store>},
     {"script", &ex::get_suported_formats<script>},
     {"ui_document", &ex::get_suported_formats<ui_tree>},
     {"style_sheet", &ex::get_suported_formats<style_sheet>},

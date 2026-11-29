@@ -115,6 +115,8 @@ constexpr const char* VERTEX_SHADER_VARIANTS = "[variants]\n"
                                                "skinned_instanced_textures                SKINNED_INSTANCED SHADER_BUFFER_TEXTURES\n"
                                                "skinned_instanced_material_textures       SKINNED_INSTANCED INSTANCE_MATERIAL SHADER_BUFFER_TEXTURES\n"
                                                "skinned_baked_instanced_textures          SKINNED_BAKED_INSTANCED SHADER_BUFFER_TEXTURES\n"
+                                               "foliage                                   FOLIAGE\n"
+                                               "foliage_textures                          FOLIAGE SHADER_BUFFER_TEXTURES\n"
                                                "velocity                                  VELOCITY\n"
                                                "velocity_skinned                          VELOCITY SKINNED\n"
                                                "velocity_instanced                        VELOCITY INSTANCED\n"
@@ -146,7 +148,7 @@ constexpr const char* VERTEX_SHADER_INPUTS = "[inputs]\n"
                                                 "vec4 a_weight\n"
                                                 "vec4 a_indices\n"
                                                 "#endif\n"
-                                                "#if INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED\n"
+                                                "#if INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED || FOLIAGE\n"
                                                 "vec4 i_data0\n"
                                                 "#endif\n"
                                                 "#if INSTANCED || SKINNED_BAKED_INSTANCED || INSTANCE_MATERIAL\n"
@@ -190,6 +192,8 @@ constexpr const char* VERTEX_SHADER_OUTPUTS = "[outputs]\n"
 /// palettes for its skinned variants; then the file defining the offset's call, and the main() of each kind of variant.
 constexpr std::array<const char*, 3> VERTEX_HEADER_INCLUDES = {"common.sh", "deferred_geom/normal_basis.sh", "material_graph/material_graph.sh"};
 constexpr const char* VERTEX_SKINNING_INCLUDE = "skinning_palette.sh";
+/// The foliage store the FOLIAGE variants read their plants from.
+constexpr const char* VERTEX_FOLIAGE_INCLUDE = "foliage/foliage_instance.sh";
 constexpr const char* VERTEX_OFFSET_INCLUDE = "material_graph/vs_material_graph.sh";
 constexpr const char* VERTEX_MAIN_INCLUDE = "deferred_geom/vs_deferred_geom.sh";
 constexpr const char* VERTEX_VELOCITY_MAIN_INCLUDE = "velocity/vs_velocity.sh";
@@ -4544,6 +4548,9 @@ private:
         lines.emplace_back("#if SKINNED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED");
         lines.push_back(make_include_line(VERTEX_SKINNING_INCLUDE));
         lines.emplace_back("#endif");
+        lines.emplace_back("#if FOLIAGE");
+        lines.push_back(make_include_line(VERTEX_FOLIAGE_INCLUDE));
+        lines.emplace_back("#endif");
         for(size_t i = 1; i < VERTEX_HEADER_INCLUDES.size(); ++i)
         {
             lines.push_back(make_include_line(VERTEX_HEADER_INCLUDES[i]));
@@ -5076,6 +5083,7 @@ auto get_material_graph_shader_includes() -> std::vector<std::string>
     includes.emplace_back(SHADER_SHADOW_MAIN_INCLUDE);
     includes.emplace_back(VERTEX_HEADER_INCLUDES[1]);
     includes.emplace_back(VERTEX_SKINNING_INCLUDE);
+    includes.emplace_back(VERTEX_FOLIAGE_INCLUDE);
     includes.emplace_back(VERTEX_OFFSET_INCLUDE);
     includes.emplace_back(VERTEX_MAIN_INCLUDE);
     includes.emplace_back(VERTEX_VELOCITY_MAIN_INCLUDE);

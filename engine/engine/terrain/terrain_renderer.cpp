@@ -138,17 +138,6 @@ auto get_box_lod_distance(const math::vec3& lod_camera, const math::bbox& box) -
     return std::sqrt(dx * dx + dz * dz + lod_camera.y * lod_camera.y);
 }
 
-/// Where @p draw's LOD distances are measured from for a camera at @p camera_position: its x and z, and its height
-/// above the ground under it (or under the terrain's nearest point), never less than 0.
-auto make_lod_camera(const terrain_draw& draw, const math::vec3& camera_position) -> math::vec3
-{
-    const math::vec2 size = draw.data->layout.get_size();
-    const math::vec2 local(std::clamp(camera_position.x - draw.origin.x, 0.0f, size.x),
-                           std::clamp(camera_position.z - draw.origin.z, 0.0f, size.y));
-    const float ground = draw.origin.y + draw.data->sample_height(local).value_or(0.0f);
-    return {camera_position.x, std::max(camera_position.y - ground, 0.0f), camera_position.z};
-}
-
 /// The world box of quads [first_x, first_x + quads) x [first_z, first_z + quads) of @p tile, between the heights of
 /// the node bounds entry @p node.
 auto make_node_box(const terrain_draw& draw, uint32_t tile, uint32_t first_x, uint32_t first_z, uint32_t quads, size_t node)
@@ -166,6 +155,78 @@ auto make_node_box(const terrain_draw& draw, uint32_t tile, uint32_t first_x, ui
     const float low = draw.origin.y + layout.decode_height(bounds[node * 2]);
     const float high = draw.origin.y + layout.decode_height(bounds[node * 2 + 1]);
     return math::bbox(x0, low, z0, x0 + size, high, z0 + size);
+}
+
+/**
+ * @brief The highest ground of a terrain over a square of the world (x and z), read from the min/max tree: a node
+ * inside the square, or one no wider than the finest size asked for, gives its highest point, so ground a little
+ * beyond the square can count too.
+ */
+struct highest_ground_search
+{
+    const terrain_draw& draw;
+    math::vec2 low{0.0f};
+    math::vec2 high{0.0f};
+    float finest = 0.0f;
+    float best = 0.0f;
+
+    void visit(uint32_t tile, uint32_t level, uint32_t node_x, uint32_t node_z)
+    {
+        const terrain_layout& layout = draw.data->layout;
+        const uint32_t quads = terrain_layout::MIN_PATCH_QUADS << level;
+        const size_t node = layout.get_node_level_offset(level) + size_t(node_z) * layout.get_nodes_per_edge(level) + node_x;
+        const math::bbox box = make_node_box(draw, tile, node_x * quads, node_z * quads, quads, node);
+        const bool overlaps = box.max.x >= low.x && box.min.x <= high.x && box.max.z >= low.y && box.min.z <= high.y;
+        if(!overlaps || box.max.y <= best)
+        {
+            return;
+        }
+        const bool is_inside = box.min.x >= low.x && box.max.x <= high.x && box.min.z >= low.y && box.max.z <= high.y;
+        if(is_inside || level == 0 || box.max.x - box.min.x <= finest)
+        {
+            best = box.max.y;
+            return;
+        }
+        for(uint32_t child = 0; child < 4; ++child)
+        {
+            visit(tile, level - 1, node_x * 2 + (child & 1u), node_z * 2 + (child >> 1u));
+        }
+    }
+};
+
+/// How far around the camera, in multiples of its height above the ground under it, the ground it is measured above
+/// is looked for (make_lod_camera).
+constexpr float LOD_GROUND_REACH = 2.0f;
+
+/**
+ * @brief Where @p draw's LOD distances are measured from for a camera at @p camera_position: its x and z, and in y
+ * its height above the highest ground near it, never less than 0.
+ *
+ * Near reaches LOD_GROUND_REACH times the camera's height above the ground under it (or under the terrain's nearest
+ * point): ground within the reach is measured no farther than it is, so a slope rising to a high camera keeps its
+ * detail, and ground beyond it at most sqrt(1 + 1 / LOD_GROUND_REACH^2) times as far (12% for a reach of 2).
+ */
+auto make_lod_camera(const terrain_draw& draw, const math::vec3& camera_position) -> math::vec3
+{
+    const terrain_layout& layout = draw.data->layout;
+    const math::vec2 size = layout.get_size();
+    const math::vec2 local(std::clamp(camera_position.x - draw.origin.x, 0.0f, size.x),
+                           std::clamp(camera_position.z - draw.origin.z, 0.0f, size.y));
+    const float ground = draw.origin.y + draw.data->sample_height(local).value_or(0.0f);
+    const float reach = LOD_GROUND_REACH * std::max(camera_position.y - ground, 0.0f);
+    highest_ground_search search{draw};
+    search.low = math::vec2(camera_position.x - reach, camera_position.z - reach);
+    search.high = math::vec2(camera_position.x + reach, camera_position.z + reach);
+    search.finest = reach * 0.25f;
+    search.best = ground;
+    if(reach > 0.0f)
+    {
+        for(uint32_t tile = 0; tile < layout.get_tile_count(); ++tile)
+        {
+            search.visit(tile, layout.get_node_level_count() - 1, 0, 0);
+        }
+    }
+    return {camera_position.x, std::max(camera_position.y - search.best, 0.0f), camera_position.z};
 }
 
 /// Where the quadtree selection of one tile stands: what a node's selection answers its parent.
@@ -271,6 +332,19 @@ struct terrain_selector
         return node_selection::selected;
     }
 };
+
+/// The page of @p gpu holding the tile of @p draw under world point @p at, or under the terrain's nearest point.
+auto get_page_at(const terrain_draw& draw, const terrain_gpu_data& gpu, const math::vec3& at) -> uint32_t
+{
+    const terrain_layout& layout = draw.data->layout;
+    const float tile_size = layout.get_tile_size();
+    const auto tile_along = [tile_size](float local, uint32_t tiles)
+    {
+        return uint32_t(std::clamp(std::floor(local / tile_size), 0.0f, float(tiles - 1)));
+    };
+    const uint32_t tile = tile_along(at.z - draw.origin.z, layout.tiles_z) * layout.tiles_x + tile_along(at.x - draw.origin.x, layout.tiles_x);
+    return std::min(tile / gpu.tiles_per_page, uint32_t(gpu.pages.size() - 1));
+}
 
 /// Says once that a frame's instance buffers held no room for the terrain's patches.
 void report_dropped_terrain_draw()
@@ -429,14 +503,16 @@ void terrain_renderer::set_layers(terrain_draw& draw, const std::vector<terrain_
 void terrain_renderer::select(terrain_draw& draw, const math::vec3& camera_position, const math::frustum* frustum) const
 {
     draw.patches.clear();
-    if(!draw.data || draw.data->tiles.empty())
+    const auto* gpu = draw.data ? draw.data->get_gpu_data() : nullptr;
+    // A terrain whose heights did not fit in GPU memory draws nothing and casts no shadow.
+    if(!draw.data || draw.data->tiles.empty() || (gpu != nullptr && gpu->heights_failed))
     {
         return;
     }
     const terrain_layout& layout = draw.data->layout;
     const terrain_ranges ranges = compute_ranges(draw);
     draw.lod_camera = make_lod_camera(draw, camera_position);
-    terrain_selector selector{draw, ranges, frustum, draw.data->get_gpu_data()};
+    terrain_selector selector{draw, ranges, frustum, gpu};
     selector.node_level_base = log2_of(ranges.patch_quads / terrain_layout::MIN_PATCH_QUADS);
     for(uint32_t tile = 0; tile < layout.get_tile_count(); ++tile)
     {
@@ -472,7 +548,7 @@ auto terrain_renderer::get_gpu_data(const terrain_data& data) -> terrain_gpu_dat
 {
     if(auto* existing = data.get_gpu_data())
     {
-        return existing;
+        return existing->heights_failed ? nullptr : existing;
     }
     const terrain_layout& layout = data.layout;
     const auto& caps = gfx::get_device_caps();
@@ -496,7 +572,10 @@ auto terrain_renderer::get_gpu_data(const terrain_data& data) -> terrain_gpu_dat
         page.heights = std::make_shared<gfx::texture>(desc);
         if(!page.heights->is_valid())
         {
-            APPLOG_ERROR("The terrain's heights did not fit in GPU memory.");
+            APPLOG_ERROR("The terrain's heights did not fit in GPU memory, so it is not drawn.");
+            auto failed = std::make_unique<terrain_gpu_data>();
+            failed->heights_failed = true;
+            data.set_gpu_data(std::move(failed));
             return nullptr;
         }
         for(uint32_t layer = 0; layer < page.tile_count; ++layer)
@@ -710,7 +789,7 @@ void terrain_renderer::bind_layers(const terrain_draw& draw, const terrain_gpu_d
     gfx::set_texture(s_terrain_normal_, TERRAIN_NORMAL_STAGE, draw.layers->get_array(terrain_layer_arrays::kind::normal));
 }
 
-void terrain_renderer::bind_blend(const terrain_draw* draw)
+void terrain_renderer::bind_blend(const terrain_draw* draw, const math::vec3& at)
 {
     if(!u_terrain_blend_)
     {
@@ -720,8 +799,9 @@ void terrain_renderer::bind_blend(const terrain_draw* draw)
     if(gpu != nullptr && !gpu->pages.empty() && make_control_pages(*draw->data, *gpu))
     {
         const terrain_layout& layout = draw->data->layout;
-        const auto& page = gpu->pages.front();
-        bind_layers(*draw, *gpu, 0);
+        const uint32_t page_index = get_page_at(*draw, *gpu, at);
+        const auto& page = gpu->pages[page_index];
+        bind_layers(*draw, *gpu, page_index);
         gfx::set_texture(s_terrain_blend_heights_, TERRAIN_BLEND_HEIGHTS_STAGE, page.heights);
         // Level 0's first sample, past the atlas border of one sample (write_patch_instance).
         const float first_sample = float(layout.get_atlas_level_origin(0).x + 1);

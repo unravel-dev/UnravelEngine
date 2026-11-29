@@ -61,6 +61,9 @@ struct mesh_facts
     std::uint32_t morph_targets{};
     std::uint32_t morphed_vertices{};
     std::uint64_t morph_bytes{};
+    /// Submeshes made of many small separate pieces, as leaf cards are (mesh::find_card_submeshes): what Preserve
+    /// Area changes.
+    std::uint32_t card_submeshes{};
 };
 
 /// What the run read from an asset's compiled file.
@@ -278,6 +281,30 @@ struct document_problem
     std::string message;
 };
 
+/// A Foliage Type: the mesh it draws and the settings that decide how far its plants are drawn.
+struct foliage_type_use
+{
+    /// The Foliage Type's key.
+    std::string type;
+    /// The uid of the mesh it draws.
+    hpp::uuid mesh{};
+    /// The share of the screen's height below which its plants are not drawn.
+    float cull_screen_size{0.01f};
+    /// Metres past which its plants are not drawn; 0 for no limit.
+    float max_distance{};
+};
+
+/// A Foliage component that draws its plants farther than their types ask.
+struct foliage_component_use
+{
+    std::string document;
+    /// The entity's uid in the document.
+    std::string entity_id;
+    /// The entity's path, as names from its root.
+    std::string entity;
+    float distance_scale{1.0f};
+};
+
 /// What loading the project's scenes, prefabs, materials and controllers found. Taken on the main thread.
 struct document_scan
 {
@@ -294,7 +321,11 @@ struct document_scan
     std::vector<document_problem> unreadable;
     /// Each invalid controller's key and its problems.
     std::vector<std::pair<std::string, std::vector<std::string>>> controllers;
-    /// The keys of the materials whose surface reads the lit scene behind it (Refraction, or Scene Texture's Scene
+    /// Each Foliage Type, the mesh it draws and how far it draws its plants.
+    std::vector<foliage_type_use> foliage_types;
+    /// The Foliage components whose Distance Scale is above 1.
+    std::vector<foliage_component_use> foliage_components;
+/// The keys of the materials whose surface reads the lit scene behind it (Refraction, or Scene Texture's Scene
     /// Color), in document order.
     std::vector<std::string> scene_color_materials;
     /// The particle emitters whose sprites, trails and ribbons cannot draw their Material; each message is the

@@ -21,6 +21,12 @@ skinned_instanced_textures                      SKINNED_INSTANCED SHADER_BUFFER_
 linear_skinned_instanced_textures               LINEAR SKINNED_INSTANCED SHADER_BUFFER_TEXTURES
 skinned_baked_instanced_textures                SKINNED_BAKED_INSTANCED SHADER_BUFFER_TEXTURES
 linear_skinned_baked_instanced_textures         LINEAR SKINNED_BAKED_INSTANCED SHADER_BUFFER_TEXTURES
+// foliage: for Foliage components (foliage_gpu_store.h): the plant comes from the store at its index (i_data0.x)
+// (foliage/foliage_instance.sh); its texture twins for WebGL 2.
+foliage                                         FOLIAGE
+linear_foliage                                  LINEAR FOLIAGE
+foliage_textures                                FOLIAGE SHADER_BUFFER_TEXTURES
+linear_foliage_textures                         LINEAR FOLIAGE SHADER_BUFFER_TEXTURES
 
 [inputs]
 vec3 a_position
@@ -28,7 +34,7 @@ vec3 a_position
 vec4 a_weight
 vec4 a_indices
 #endif
-#if INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED
+#if INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED || FOLIAGE
 vec4 i_data0
 #endif
 #if INSTANCED || SKINNED_BAKED_INSTANCED
@@ -54,6 +60,9 @@ vec4 v_position
 #if SKINNED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED
 #include "../../skinning_palette.sh"
 #endif
+#if FOLIAGE
+#include "../../foliage/foliage_instance.sh"
+#endif
 
 void main()
 {
@@ -63,6 +72,8 @@ void main()
     mat4 model = skin_palette_matrix(i_data0.x, a_indices, a_weight);
 #elif SKINNED_BAKED_INSTANCED
     mat4 model = baked_skin_matrix(i_data0, i_data1, i_data2, i_data3.x, a_indices, a_weight);
+#elif FOLIAGE
+    mat4 model = foliage_instance_matrix(i_data0);
 #elif INSTANCED
     // i_data3.w contains the LOD parameter, i_data3.xyz is the 4th row translation.
     vec4 matrix_row3 = vec4(i_data3.xyz, 1.0);

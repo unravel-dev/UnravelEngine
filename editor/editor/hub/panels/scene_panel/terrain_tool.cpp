@@ -1,4 +1,5 @@
 #include "terrain_tool.h"
+#include "brush_view.h"
 
 #include <editor/editing/editing_manager.h>
 #include <editor/shortcuts.h>
@@ -22,12 +23,6 @@ namespace unravel
 
 namespace
 {
-/// Points around the brush's ring.
-constexpr int RING_POINTS = 48;
-/// The farthest the brush finds the ground under the mouse, in metres.
-constexpr float MAX_BRUSH_DISTANCE = 100000.0f;
-/// The radius a press of [ or ] scales the brush's by.
-constexpr float RADIUS_STEP = 1.25f;
 constexpr float MIN_RADIUS = 0.5f;
 constexpr float MAX_RADIUS = 200.0f;
 /// The edge of a layer's swatch in the paint palette, in font heights.
@@ -78,14 +73,6 @@ auto get_mode_hint(const terrain_brush_settings& brush) -> const char*
     }
 }
 
-/// @p point of @p camera's viewport as the point of the image showing it, which a forced render size can scale.
-auto viewport_to_image(const camera& camera, const ImRect& image, const math::vec3& point) -> ImVec2
-{
-    const auto& viewport = camera.get_viewport_size();
-    return {image.Min.x + (point.x - image.Min.x) * image.GetWidth() / float(viewport.width),
-            image.Min.y + (point.y - image.Min.y) * image.GetHeight() / float(viewport.height)};
-}
-
 /// Whether @p texture has its compiled file: a swatch loads it then, and not before, when it would load the source.
 auto has_compiled_file(const asset_handle<gfx::texture>& texture) -> bool
 {
@@ -131,44 +118,23 @@ void export_heights(const terrain_component& terrain)
 
 auto terrain_tool::find_terrain(editing_manager& em) -> entt::handle
 {
-    const auto selections = em.try_get_selections_as<entt::handle>();
-    const bool is_one_entity = selections.size() == 1 && selections.front() != nullptr && selections.front()->valid();
-    if(!is_one_entity || !selections.front()->all_of<terrain_component>())
-    {
-        return {};
-    }
-    return *selections.front();
+    return brush_view::find_selected<terrain_component>(em);
 }
 
 auto terrain_tool::find_point(const camera& camera, const ImRect& image, entt::handle terrain, math::vec3& point) const -> bool
 {
-    const ImVec2 mouse = ImGui::GetMousePos();
-    if(!image.Contains(mouse) || image.GetWidth() <= 0.0f || image.GetHeight() <= 0.0f)
-    {
-        return false;
-    }
-    const auto& viewport = camera.get_viewport_size();
-    const math::vec2 viewport_point(image.Min.x + (mouse.x - image.Min.x) * float(viewport.width) / image.GetWidth(),
-                                    image.Min.y + (mouse.y - image.Min.y) * float(viewport.height) / image.GetHeight());
     math::vec3 start;
     math::vec3 direction;
-    if(!camera.viewport_to_ray(viewport_point, start, direction))
+    if(!brush_view::get_mouse_ray(camera, image, start, direction))
     {
         return false;
     }
-    const auto& component = terrain.get<terrain_component>();
-    const auto& data = component.get_data();
-    if(!data)
-    {
-        return false;
-    }
-    const math::vec3 origin = component.get_origin();
-    const auto hit = data->raycast(start - origin, math::normalize(direction), MAX_BRUSH_DISTANCE);
+    const auto hit = brush_view::raycast_terrain(terrain.get<terrain_component>(), start, direction);
     if(!hit)
     {
         return false;
     }
-    point = hit->position + origin;
+    point = *hit;
     return true;
 }
 
@@ -177,23 +143,6 @@ void terrain_tool::draw_ring(const camera& camera, const ImRect& image, entt::ha
     const auto& brushes = engine::context().get_cached<terrain_brush_service>();
     const auto& brush = brushes.settings;
     const auto& component = terrain.get<terrain_component>();
-    std::array<ImVec2, RING_POINTS> ring{};
-    int count = 0;
-    for(int i = 0; i < RING_POINTS; ++i)
-    {
-        const float angle = float(i) / float(RING_POINTS) * math::two_pi<float>();
-        math::vec3 around = point + math::vec3(std::cos(angle), 0.0f, std::sin(angle)) * brush.radius;
-        around.y = component.sample_height(around).value_or(point.y);
-        if(camera.world_to_view_depth(around) <= 0.0f)
-        {
-            continue;
-        }
-        ring[size_t(count++)] = viewport_to_image(camera, image, camera.world_to_viewport(around));
-    }
-    if(count < 3)
-    {
-        return;
-    }
     auto* draw_list = ImGui::GetWindowDrawList();
     const bool turns_around = brush.mode == terrain_brush_mode::raise || brush.mode == terrain_brush_mode::lower ||
                               brush.mode == terrain_brush_mode::noise || brush.mode == terrain_brush_mode::hole;
@@ -201,13 +150,21 @@ void terrain_tool::draw_ring(const camera& camera, const ImRect& image, entt::ha
     const ImU32 color = brush.mode == terrain_brush_mode::paint ? IM_COL32(120, 200, 255, 230)
                         : is_inverted                           ? IM_COL32(255, 140, 110, 230)
                                                                 : IM_COL32(255, 220, 120, 230);
-    draw_list->AddPolyline(ring.data(), count, color, ImDrawFlags_Closed, 2.0f);
-    const ImVec2 centre = viewport_to_image(camera, image, camera.world_to_viewport(point));
-    draw_list->AddCircleFilled(centre, 3.0f, color);
+    brush_view::draw_ring(
+        camera,
+        image,
+        [&component](const math::vec3& around)
+        {
+            return component.sample_height(around);
+        },
+        point,
+        brush.radius,
+        color);
+    const ImVec2 centre = brush_view::viewport_to_image(camera, image, camera.world_to_viewport(point));
     // A ramp under way shows the line it lays.
     if(const auto start = brushes.get_ramp_start(); start && camera.world_to_view_depth(*start) > 0.0f)
     {
-        draw_list->AddLine(viewport_to_image(camera, image, camera.world_to_viewport(*start)), centre, color, 2.0f);
+        draw_list->AddLine(brush_view::viewport_to_image(camera, image, camera.world_to_viewport(*start)), centre, color, 2.0f);
     }
 }
 
@@ -259,14 +216,7 @@ auto terrain_tool::update(rtti::context& ctx, editing_manager& em, const camera&
 
 void terrain_tool::resize_with_keys(terrain_brush_settings& brush)
 {
-    if(ImGui::IsKeyPressed(ImGuiKey_LeftBracket))
-    {
-        brush.radius = std::max(brush.radius / RADIUS_STEP, MIN_RADIUS);
-    }
-    if(ImGui::IsKeyPressed(ImGuiKey_RightBracket))
-    {
-        brush.radius = std::min(brush.radius * RADIUS_STEP, MAX_RADIUS);
-    }
+    brush_view::resize_with_keys(brush.radius, MIN_RADIUS, MAX_RADIUS);
 }
 
 void terrain_tool::draw_mode_buttons(terrain_brush_service& brushes)

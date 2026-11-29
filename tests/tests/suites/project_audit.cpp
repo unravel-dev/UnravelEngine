@@ -10,6 +10,7 @@
  *   - settings rules: a phone or browser profile costlier than its platform's start, a high physics rate; one issue
  *     for profiles that find the same, profiles joined;
  *   - scene rules: missing references named by entity, components a profile's limits turn off;
+ *   - a mesh a Foliage Type draws without Preserve Area, one issue naming every type that draws it;
  *   - code rules: the analysis tool on a compiled script finds every rule's pattern on the update method's path, a
  *     cached lambda is no allocation, and findings of one method and target make one issue;
  *   - deploy reports: files listed with their categories, two reports compared.
@@ -894,6 +895,112 @@ void test_scene_rules()
     check(check_with(in, &audit::detail::check_scenes).empty(), "without a scan the scene rules report nothing");
 }
 
+void test_foliage_mesh_rule()
+{
+    audit::input in;
+    in.scan.ran = true;
+    audit::asset_record tree;
+    tree.key = "app:/data/Vegetation/fir.gltf";
+    tree.uid = unravel::generate_uuid();
+    tree.importer = std::make_shared<unravel::mesh_importer_meta>();
+    tree.facts.mesh = audit::mesh_facts{};
+    tree.facts.mesh->card_submeshes = 1;
+    in.assets.push_back(tree);
+    // A boulder has no leaf cards: Preserve Area would change nothing in it.
+    audit::asset_record boulder;
+    boulder.key = "app:/data/Vegetation/boulder.gltf";
+    boulder.uid = unravel::generate_uuid();
+    boulder.importer = std::make_shared<unravel::mesh_importer_meta>();
+    boulder.facts.mesh = audit::mesh_facts{};
+    in.assets.push_back(boulder);
+    audit::asset_record rock;
+    rock.key = "app:/data/Vegetation/rock.gltf";
+    rock.uid = unravel::generate_uuid();
+    auto rock_importer = std::make_shared<unravel::mesh_importer_meta>();
+    rock_importer->model.lod_preserve_area = true;
+    rock.importer = rock_importer;
+    in.assets.push_back(rock);
+    in.scan.foliage_types.push_back({"app:/data/Vegetation/fir.foliage", tree.uid});
+    in.scan.foliage_types.push_back({"app:/data/Vegetation/fir tall.foliage", tree.uid});
+    in.scan.foliage_types.push_back({"app:/data/Vegetation/rock.foliage", rock.uid});
+    in.scan.foliage_types.push_back({"app:/data/Vegetation/boulder.foliage", boulder.uid});
+    in.profiles.push_back(make_profile("Desktop", target_platform::desktop, {tree.key, rock.key, boulder.key}));
+    const auto issues = check_with(in, &audit::detail::check_scenes);
+
+    const auto* plain = find_rule_issue(issues, audit::rules::MESH_FOLIAGE_AREA);
+    require(plain != nullptr, "a mesh a Foliage Type draws without Preserve Area is reported");
+    check(count_rule(issues, audit::rules::MESH_FOLIAGE_AREA) == 1 && plain->where.key == tree.key,
+          "the mesh of leaf cards without Preserve Area is reported once; the one with it and the one without cards are not");
+    check(contains(plain->message, "fir.foliage") && plain->details.size() == 1 &&
+              contains(plain->details[0], "fir tall.foliage"),
+          "the issue names each Foliage Type that draws the mesh: " + plain->message);
+    check(plain->fix == audit::fixes::USE_PRESERVE_AREA &&
+              std::string(audit::get_fix_label(audit::fixes::USE_PRESERVE_AREA)) == "Turn on Preserve Area",
+          "the issue offers to turn on Preserve Area");
+
+    // A mesh whose LODs are off draws every card at every distance, whatever its Preserve Area says.
+    audit::asset_record fern;
+    fern.key = "app:/data/Vegetation/fern.gltf";
+    fern.uid = unravel::generate_uuid();
+    auto fern_importer = std::make_shared<unravel::mesh_importer_meta>();
+    fern_importer->model.generate_lods = false;
+    fern_importer->model.lod_preserve_area = true;
+    fern.importer = fern_importer;
+    fern.facts.mesh = audit::mesh_facts{};
+    fern.facts.mesh->card_submeshes = 1;
+    in.assets.push_back(fern);
+    in.scan.foliage_types.push_back({"app:/data/Vegetation/fern.foliage", fern.uid});
+    const auto with_fern = check_with(in, &audit::detail::check_scenes);
+    const audit::issue* no_lods = nullptr;
+    for(const auto& item : with_fern)
+    {
+        no_lods = item.rule == audit::rules::MESH_FOLIAGE_AREA && item.where.key == fern.key ? &item : no_lods;
+    }
+    require(no_lods != nullptr, "a foliage mesh without LODs is reported though Preserve Area is on");
+    check(contains(no_lods->message, "without LODs") && no_lods->fix == audit::fixes::USE_PRESERVE_AREA,
+          "the issue says the mesh has no LODs and offers the fix that turns them on: " + no_lods->message);
+
+    in.scan.foliage_types.clear();
+    check(count_rule(check_with(in, &audit::detail::check_scenes), audit::rules::MESH_FOLIAGE_AREA) == 0,
+          "a mesh no Foliage Type draws is not reported");
+}
+
+void test_foliage_cost_rules()
+{
+    audit::input in;
+    in.scan.ran = true;
+    const std::string valley = "app:/data/Valley.spfb";
+    const std::string grass = "app:/data/Vegetation/grass.foliage";
+    const std::string far_trees = "app:/data/Vegetation/far trees.foliage";
+    const std::string capped = "app:/data/Vegetation/capped.foliage";
+    in.scan.foliage_components.push_back({valley, "7", "Foliage", 2.0f});
+    in.scan.foliage_types.push_back({grass, {}, 0.01f, 0.0f});
+    in.scan.foliage_types.push_back({far_trees, {}, 0.002f, 0.0f});
+    in.scan.foliage_types.push_back({capped, {}, 0.001f, 400.0f});
+    const std::vector<std::string> shipped = {valley, grass, far_trees, capped};
+    in.profiles.push_back(make_profile("Desktop", target_platform::desktop, shipped));
+    in.profiles.push_back(make_profile("Android", target_platform::android, shipped));
+    in.profiles.push_back(make_profile("Web", target_platform::web, shipped));
+    const auto issues = check_with(in, &audit::detail::check_scenes);
+
+    const auto* scaled = find_rule_issue(issues, audit::rules::FOLIAGE_DISTANCE_SCALE);
+    require(scaled != nullptr, "a Foliage component with a Distance Scale of 2 is reported");
+    check(scaled->where.key == valley && contains(scaled->message, "2 times"), "the issue names the scale: " + scaled->message);
+    check(scaled->profiles == std::vector<std::string>{"Android", "Web"}, "the desktop draws the far plants; phones and the web are told");
+
+    const auto* far_drawn = find_rule_issue(issues, audit::rules::FOLIAGE_CULL_SIZE);
+    require(far_drawn != nullptr, "a Foliage Type drawn down to a small size is reported");
+    check(count_rule(issues, audit::rules::FOLIAGE_CULL_SIZE) == 1 && far_drawn->where.key == far_trees,
+          "only the type below the limit without a Max Distance is reported");
+    check(far_drawn->profiles == std::vector<std::string>{"Android", "Web"}, "the desktop has no limit for the Cull Screen Size");
+
+    in.scan.foliage_components.front().distance_scale = 1.0f;
+    in.scan.foliage_types[1].cull_screen_size = 0.01f;
+    const auto settled = check_with(in, &audit::detail::check_scenes);
+    check(count_rule(settled, audit::rules::FOLIAGE_DISTANCE_SCALE) == 0 && count_rule(settled, audit::rules::FOLIAGE_CULL_SIZE) == 0,
+          "a Distance Scale of 1 and the default Cull Screen Size are not reported");
+}
+
 void test_code_grouping()
 {
     audit::input in;
@@ -1454,6 +1561,8 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_duplicate_files(temp / "duplicates"));
         RUN_CASE(test_settings_rules());
         RUN_CASE(test_scene_rules());
+        RUN_CASE(test_foliage_mesh_rule());
+        RUN_CASE(test_foliage_cost_rules());
         RUN_CASE(test_code_grouping());
         RUN_CASE(test_code_tool(temp / "code"));
         RUN_CASE(test_deploy_reports(temp / "deploy"));

@@ -197,12 +197,15 @@ auto fix_audio(rtti::context& ctx, const audit::issue& item, std::string& error)
 
 auto fix_mesh(rtti::context& ctx, const audit::issue& item, std::string& error) -> bool
 {
+    const bool preserves_area = item.fix == audit::fixes::USE_PRESERVE_AREA;
     return edit_import_settings<mesh_importer_meta>(ctx,
                                                     item.where.key,
                                                     error,
-                                                    [](mesh_importer_meta& importer)
+                                                    [preserves_area](mesh_importer_meta& importer)
                                                     {
                                                         importer.model.generate_lods = true;
+                                                        importer.model.lod_preserve_area =
+                                                            importer.model.lod_preserve_area || preserves_area;
                                                     });
 }
 
@@ -271,7 +274,7 @@ auto apply_audit_fix(rtti::context& ctx, const audit::issue& item, const audit::
     {
         return fix_audio(ctx, item, error);
     }
-    if(fix == audit::fixes::GENERATE_LODS)
+    if(fix == audit::fixes::GENERATE_LODS || fix == audit::fixes::USE_PRESERVE_AREA)
     {
         return fix_mesh(ctx, item, error);
     }

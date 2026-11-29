@@ -28,6 +28,8 @@
 #include <engine/meta/ui/ui_tree.hpp>
 #include <engine/meta/ui/style_sheet.hpp>
 #include <engine/physics/physics_material.h>
+#include <engine/foliage/foliage_store.h>
+#include <engine/foliage/foliage_type.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/rendering/material_graph/material_graph.h>
 #include <engine/rendering/material_graph/particle_material.h>
@@ -944,6 +946,8 @@ auto content_browser_panel::setup_known_asset_item(rtti::context& ctx, content_b
                        scene_prefab,
                        material,
                        physics_material,
+                       foliage_type,
+                       foliage_store,
                        ui_tree,
                        style_sheet,
                        audio_clip,
@@ -1164,6 +1168,16 @@ void content_browser_panel::context_create_menu(rtti::context& ctx, const fs::pa
         }
         ImGui::SetItemTooltipEx("Nodes that material graphs use through Material Function nodes. Double-click it to "
                                 "edit it in the Material Graph window.");
+
+        if(ImGui::MenuItem(ex::get_type<foliage_type>().c_str()))
+        {
+            auto new_name = fmt::format("New {}", ex::get_type<foliage_type>());
+            const auto available = asset_actions::get_free_copy_path(target_path, new_name, ex::get_format<foliage_type>());
+            asset_actions::create_foliage_type(ctx, available);
+            pending_rename = available;
+        }
+        ImGui::SetItemTooltipEx("A kind of plant or rock that a Foliage component places many of: its mesh, materials, "
+                                "draw distances and how the foliage tool places it.");
 
         if(ImGui::MenuItem(ex::get_type<physics_material>().c_str()))
         {

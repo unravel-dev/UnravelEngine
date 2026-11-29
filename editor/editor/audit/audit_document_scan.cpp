@@ -11,6 +11,8 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/prefab.h>
 #include <engine/ecs/scene.h>
+#include <engine/foliage/ecs/components/foliage_component.h>
+#include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/rendering/material.hpp>
@@ -340,6 +342,20 @@ void add_terrain_holes(entt::registry& registry, const std::string& document, au
     }
 }
 
+/// The Foliage components of @p registry (a document's entities) that draw their plants farther than their types ask.
+void add_foliage_components(entt::registry& registry, const std::string& document, audit::document_scan& out)
+{
+    for(const auto entity : registry.view<foliage_component>())
+    {
+        const entt::handle handle(registry, entity);
+        const float scale = handle.get<foliage_component>().get_distance_scale();
+        if(scale > 1.0f)
+        {
+            out.foliage_components.push_back({document, audit_entity_uid(handle), make_audit_entity_path(handle), scale});
+        }
+    }
+}
+
 /// The terrains of @p registry (a document's entities) whose layers read their textures twice.
 void add_terrain_layer_reads(entt::registry& registry, const std::string& document, audit::document_scan& out)
 {
@@ -660,6 +676,9 @@ void audit_document_scanner::scan(rtti::context& ctx,
         case audit_document::kind::controller:
             scan_controller(document, project_root, out);
             break;
+        case audit_document::kind::foliage_type:
+            scan_foliage_type(document, project_root, out);
+            break;
     }
 }
 
@@ -697,6 +716,7 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     add_emitter_collisions(registry, document.key, out);
     add_terrain_holes(registry, document.key, out);
     add_terrain_layer_reads(registry, document.key, out);
+    add_foliage_components(registry, document.key, out);
     add_strip_material_problems(registry, document.key, shown_vertex_colors_, out);
     add_feature_uses(registry, document.key, out);
     add_audio_sources(registry, document.key, out);
@@ -761,6 +781,35 @@ void audit_document_scanner::scan_controller(const audit_document& document,
     {
         out.controllers.emplace_back(document.key, std::move(problems));
     }
+}
+
+void audit_document_scanner::scan_foliage_type(const audit_document& document,
+                                               const fs::path& project_root,
+                                               audit::document_scan& out)
+{
+    const auto file = get_compiled_file(document.key, project_root);
+    if(file.empty())
+    {
+        return;
+    }
+    missing_asset_recorder recorder;
+    auto type = std::make_shared<foliage_type>();
+    try
+    {
+        load_from_file_bin(file.string(), type);
+    }
+    catch(const std::exception& e)
+    {
+        out.unreadable.push_back({document.key, std::string("The Foliage Type did not load: ") + e.what()});
+        return;
+    }
+    add_missing(document.key, recorder.get_missing(), {}, out);
+    audit::foliage_type_use use;
+    use.type = document.key;
+    use.mesh = type->mesh_asset ? type->mesh_asset.uid() : hpp::uuid{};
+    use.cull_screen_size = type->cull_screen_size;
+    use.max_distance = type->max_distance;
+    out.foliage_types.push_back(use);
 }
 
 } // namespace unravel

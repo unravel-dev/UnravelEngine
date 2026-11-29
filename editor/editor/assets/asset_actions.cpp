@@ -11,10 +11,13 @@
 #include <engine/meta/rendering/material.hpp>
 #include <engine/meta/rendering/material_graph.hpp>
 #include <engine/physics/physics_material.h>
+#include <engine/meta/foliage/foliage_type.hpp>
+#include <engine/rendering/mesh.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/material_graph/standard_material.h>
 #include <engine/scripting/script.h>
+#include <editor/editing/editor_actions.h>
 #include <editor/editing/thumbnail_manager.h>
 
 #include <filesystem/watcher.h>
@@ -117,6 +120,63 @@ auto create_physics_material(rtti::context& ctx, const fs::path& absolute_path) 
     auto& am = ctx.get_cached<asset_manager>();
     const auto key = fs::convert_to_protocol(absolute_path).generic_string();
     auto handle = am.get_asset_from_instance<physics_material>(key, std::make_shared<physics_material>());
+    if(!handle || !asset_writer::atomic_save_to_file(handle.id(), handle))
+    {
+        return {};
+    }
+    return handle;
+}
+
+auto create_foliage_type(rtti::context& ctx, const fs::path& absolute_path, const asset_handle<mesh>& mesh) -> asset_handle<foliage_type>
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto key = fs::convert_to_protocol(absolute_path).generic_string();
+    auto type = std::make_shared<foliage_type>();
+    type->mesh_asset = mesh;
+    auto handle = am.get_asset_from_instance<foliage_type>(key, type);
+    if(!handle || !save_foliage_type(ctx, handle))
+    {
+        return {};
+    }
+    return handle;
+}
+
+auto save_foliage_type(rtti::context& ctx, const asset_handle<foliage_type>& type) -> bool
+{
+    if(!type || !asset_writer::atomic_save_to_file(type.id(), type))
+    {
+        return false;
+    }
+    if(type.get()->mesh_asset)
+    {
+        use_preserve_area(ctx, type.get()->mesh_asset);
+    }
+    return true;
+}
+
+auto use_preserve_area(rtti::context& ctx, const asset_handle<mesh>& mesh) -> bool
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto entry = am.get_metadata(mesh.uid());
+    const auto* importer = entry.meta.importer ? entry.meta.importer->safe_cast<mesh_importer_meta>() : nullptr;
+    const bool is_set = importer != nullptr && importer->model.generate_lods && importer->model.lod_preserve_area;
+    if(importer == nullptr || is_set || !is_project_asset(entry.location))
+    {
+        return false;
+    }
+    auto edited = std::make_shared<mesh_importer_meta>(*importer);
+    edited->model.generate_lods = true;
+    edited->model.lod_preserve_area = true;
+    auto meta = entry.meta;
+    meta.importer = edited;
+    return editor_actions::save_import_settings(entry.location, meta);
+}
+
+auto create_foliage_store(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<foliage_store>
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto key = fs::convert_to_protocol(absolute_path).generic_string();
+    auto handle = am.get_asset_from_instance<foliage_store>(key, std::make_shared<foliage_store>());
     if(!handle || !asset_writer::atomic_save_to_file(handle.id(), handle))
     {
         return {};

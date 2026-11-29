@@ -211,6 +211,7 @@ auto mcp_manager::init(rtti::context& ctx, const cmd_line::parser& parser) -> bo
     mcp::register_prefab_tools(registry_);
     mcp::register_prefab_instance_tools(registry_);
     mcp::register_spatial_tools(registry_);
+    mcp::register_foliage_tools(registry_);
     mcp::register_wait_tools(registry_);
     mcp::register_script_tools(registry_);
     mcp::register_editor_tools(registry_);
