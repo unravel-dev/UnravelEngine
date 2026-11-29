@@ -1,4 +1,5 @@
 #include "rendering_system.h"
+#include <engine/terrain/ecs/systems/terrain_system.h>
 #include "particle_system.h"
 
 #include <engine/ui/ecs/systems/ui_system.h>
@@ -270,6 +271,7 @@ void rendering_system::on_frame_update(scene& scn, const frame_times& times)
     ctx.get_cached<skylight_system>().on_frame_update(scn, times);
     update_decal_lifetimes(ctx, scn, times);
     update_dynamic_renderers(scn, times);
+    ctx.get_cached<terrain_system>().on_frame_update(scn, times);
 }
 
 void rendering_system::on_frame_before_render(scene& scn, const frame_times& times)

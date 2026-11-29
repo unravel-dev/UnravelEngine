@@ -187,6 +187,13 @@ public:
     /// The graph has a vertex shader of its own (an offset, or pixels that read its outputs): geometry draws take it.
     auto has_vertex_stage() const -> bool;
 
+    /// The graph reads a terrain's layers (Terrain Layers): terrains draw it, meshes draw the default surface.
+    auto uses_terrain_layers() const -> bool;
+
+    /// A mesh's graph reads the terrain under it (Terrain Surface, Height Above Terrain): its draws bind a terrain
+    /// (terrain_renderer::bind_blend).
+    auto uses_terrain_blend() const -> bool;
+
     /// The vertex shader computes values from the material's parameters (an offset, interpolators): an instance's own
     /// values would not reach it, so instances overriding parameters draw on their own.
     auto computes_vertex_values() const -> bool;

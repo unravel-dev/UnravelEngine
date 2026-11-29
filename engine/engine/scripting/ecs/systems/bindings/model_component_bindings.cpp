@@ -165,6 +165,25 @@ void internal_m2n_model_set_lod_selection_bias(entt::entity id, float bias)
     }
 }
 
+auto internal_m2n_model_get_cull_screen_size(entt::entity id) -> float
+{
+    if(auto comp = safe_get_component<model_component>(id))
+    {
+        return comp->get_model().get_cull_screen_size();
+    }
+    return model::DEFAULT_CULL_SCREEN_SIZE;
+}
+
+void internal_m2n_model_set_cull_screen_size(entt::entity id, float size)
+{
+    if(auto comp = safe_get_component<model_component>(id))
+    {
+        auto model = comp->get_model();
+        model.set_cull_screen_size(size);
+        comp->set_model(model);
+    }
+}
+
 auto internal_m2n_model_get_shared_material(entt::entity id, uint32_t index) -> hpp::uuid
 {
     if(auto comp = safe_get_component<model_component>(id))
@@ -756,6 +775,10 @@ void register_model_component_script_bindings()
                           script_internal_call(internal_m2n_model_get_lod_selection_bias));
     reg.add_internal_call("internal_m2n_model_set_lod_selection_bias",
                           script_internal_call(internal_m2n_model_set_lod_selection_bias));
+    reg.add_internal_call("internal_m2n_model_get_cull_screen_size",
+                          script_internal_call(internal_m2n_model_get_cull_screen_size));
+    reg.add_internal_call("internal_m2n_model_set_cull_screen_size",
+                          script_internal_call(internal_m2n_model_set_cull_screen_size));
     reg.add_internal_call("internal_m2n_model_get_shared_material",
                             script_internal_call(internal_m2n_model_get_shared_material));
     reg.add_internal_call("internal_m2n_model_get_shared_material_count",

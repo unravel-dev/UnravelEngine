@@ -220,6 +220,13 @@ constexpr std::array<const char*, 4> OBJECT_DATA_CODES = {"i.object_", "mg_objec
 /// What code reads of the mesh's second UV set and vertex colour (MaterialInputs::uv1, color0).
 constexpr const char* UV1_CODE = "i.uv1";
 constexpr const char* VERTEX_COLOR_CODE = "i.color0";
+/// The nodes that read a terrain's own layers (Terrain Layers, Terrain Layer Weight, Terrain Coordinates): their types,
+/// and the calls their code makes (mg_terrain.sh). A graph using one is a terrain material.
+constexpr std::array<const char*, 3> TERRAIN_LAYERS_NODE_TYPES = {"terrain_layers", "terrain_layer_weight", "terrain_coordinates"};
+constexpr std::array<const char*, 3> TERRAIN_LAYERS_CODES = {"mg_terrain_layers(", "mg_terrain_layer_weight(", "mg_terrain_coordinates("};
+/// The nodes a mesh blends into a terrain with (Terrain Surface, Height Above Terrain): their types and calls.
+constexpr std::array<const char*, 2> TERRAIN_BLEND_NODE_TYPES = {"terrain_surface", "height_above_terrain"};
+constexpr std::array<const char*, 2> TERRAIN_BLEND_CODES = {"mg_terrain_surface_at(", "mg_height_above_terrain("};
 
 /// Whether @p body or @p functions hold @p code.
 auto has_code(const std::vector<std::string>& body, const std::vector<std::string>& functions, const char* code) -> bool
@@ -1926,11 +1933,39 @@ private:
         }
     }
 
-    /// The authored value of input @p pin, or its default.
+    /// The value unlinked input @p pin reads when it has none of its own, at the quality the material compiles for.
+    auto get_default_value(const node_state& state, size_t pin) const -> math::vec4
+    {
+        const auto& pin_def = state.def->inputs[pin];
+        const bool reads_low = pin_def.has_low_quality_default && options_.quality == material_graph_quality::low;
+        return reads_low ? pin_def.low_quality_default : pin_def.default_value;
+    }
+
+    /// Whether @p value equals @p pin_def's default in the components the pin's type has.
+    static auto is_pin_default(const material_pin_def& pin_def, const math::vec4& value) -> bool
+    {
+        const uint32_t width = std::min(std::max(get_material_value_width(pin_def.type), 1u), 4u);
+        for(uint32_t component = 0; component < width; ++component)
+        {
+            if(value[int(component)] != pin_def.default_value[int(component)])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// The authored value of input @p pin, or its default. A pin with a Low quality default reads it when the value is
+    /// left at the pin's default.
     auto get_value(const node_state& state, size_t pin) const -> math::vec4
     {
         const auto* authored = state.authored.empty() ? nullptr : state.authored[pin];
-        return authored ? authored->value : state.def->inputs[pin].default_value;
+        const auto& pin_def = state.def->inputs[pin];
+        if(authored == nullptr || (pin_def.has_low_quality_default && is_pin_default(pin_def, authored->value)))
+        {
+            return get_default_value(state, pin);
+        }
+        return authored->value;
     }
 
     // -----------------------------------------------------------------------------------------
@@ -3277,10 +3312,11 @@ private:
         }
         const auto& pin_def = state.def->inputs[pin];
         const math::vec4 value = get_value(state, pin);
+        const math::vec4 default_value = get_default_value(state, pin);
         const uint32_t width = std::max(get_material_value_width(pin_def.type), 1u);
         for(uint32_t component = 0; component < std::min(width, 4u); ++component)
         {
-            if(value[int(component)] != pin_def.default_value[int(component)])
+            if(value[int(component)] != default_value[int(component)])
             {
                 return true;
             }
@@ -3471,6 +3507,33 @@ private:
         result_.max_world_position_offset = std::max(0.0f, parse_number(index, max_offset, get_setting(state, max_offset.name)));
     }
 
+    /// Whether the graph has a node reading a terrain's own layers: its terrain textures take stages a graph texture
+    /// could.
+    auto has_terrain_layers_node() const -> bool
+    {
+        return std::any_of(states_.begin(),
+                           states_.end(),
+                           [](const auto& state)
+                           {
+                               return state.def != nullptr && std::find(TERRAIN_LAYERS_NODE_TYPES.begin(),
+                                                                        TERRAIN_LAYERS_NODE_TYPES.end(),
+                                                                        state.def->type) != TERRAIN_LAYERS_NODE_TYPES.end();
+                           });
+    }
+
+    /// Whether the graph has a node a mesh blends into a terrain with: the terrain's heights take a stage more.
+    auto has_terrain_blend_node() const -> bool
+    {
+        return std::any_of(states_.begin(),
+                           states_.end(),
+                           [](const auto& state)
+                           {
+                               return state.def != nullptr && std::find(TERRAIN_BLEND_NODE_TYPES.begin(),
+                                                                        TERRAIN_BLEND_NODE_TYPES.end(),
+                                                                        state.def->type) != TERRAIN_BLEND_NODE_TYPES.end();
+                           });
+    }
+
     /// The most textures the graph reads: its domain's, and for a surface its Blend Mode's and Shading Model's.
     auto get_texture_limit() const -> uint32_t
     {
@@ -3480,7 +3543,15 @@ private:
         }
         const auto& output = *states_[size_t(output_)].node;
         const uint32_t scene_textures = result_.scene_textures | get_output_refraction_reads();
-        const uint32_t limit = get_material_graph_max_textures(get_material_blend_mode(output), get_material_shading_model(output), scene_textures);
+        uint32_t limit = get_material_graph_max_textures(get_material_blend_mode(output), get_material_shading_model(output), scene_textures);
+        if(has_terrain_layers_node())
+        {
+            limit = std::min(limit, MATERIAL_GRAPH_MAX_TERRAIN_TEXTURES);
+        }
+        if(has_terrain_blend_node())
+        {
+            limit = std::min(limit, MATERIAL_GRAPH_MAX_TERRAIN_BLEND_TEXTURES);
+        }
         if(!is_material_particle_use(output))
         {
             return limit;
@@ -3724,6 +3795,33 @@ private:
         result_.interpolator_count = uint32_t(interpolator_slots_.size());
         result_.reads_uv1 = has_code(body_, functions_, UV1_CODE);
         result_.reads_vertex_color = has_code(body_, functions_, VERTEX_COLOR_CODE);
+        // A terrain draws its layers into the G-buffer: a surface of the translucency pass or a particle's reads the
+        // default surface there.
+        const bool reads_terrain_layers = std::any_of(TERRAIN_LAYERS_CODES.begin(),
+                                                      TERRAIN_LAYERS_CODES.end(),
+                                                      [&](const char* code)
+                                                      {
+                                                          return has_code(body_, functions_, code);
+                                                      });
+        result_.uses_terrain_layers = reads_terrain_layers && !is_material_blend_mode_forward(result_.blend_mode) &&
+                                      !result_.particle_use;
+        if(result_.uses_terrain_layers)
+        {
+            defines_.push_back("#define MATERIAL_TERRAIN_LAYERS 1");
+        }
+        // A mesh's: a terrain's own material reads its own layers, and the nodes read no ground there.
+        const bool reads_terrain_blend = std::any_of(TERRAIN_BLEND_CODES.begin(),
+                                                     TERRAIN_BLEND_CODES.end(),
+                                                     [&](const char* code)
+                                                     {
+                                                         return has_code(body_, functions_, code);
+                                                     });
+        result_.uses_terrain_blend = reads_terrain_blend && !result_.uses_terrain_layers &&
+                                     !is_material_blend_mode_forward(result_.blend_mode) && !result_.particle_use;
+        if(result_.uses_terrain_blend)
+        {
+            defines_.push_back("#define MATERIAL_TERRAIN_BLEND 1");
+        }
         if(result_.reads_object_data)
         {
             defines_.push_back("#define MATERIAL_OBJECT_DATA 1");
@@ -4853,6 +4951,8 @@ auto make_material_graph_binding(const material_graph_compile_result& result) ->
     binding.scene_textures = result.scene_textures;
     binding.samples_scene_neighbours = result.samples_scene_neighbours;
     binding.particle_use = result.particle_use;
+    binding.uses_terrain_layers = result.uses_terrain_layers;
+    binding.uses_terrain_blend = result.uses_terrain_blend;
     return binding;
 }
 

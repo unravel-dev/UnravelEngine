@@ -54,6 +54,8 @@ struct device_caps
     /// the page's WebGPU device.
     std::uint8_t max_storage_textures_per_stage{};
     std::uint32_t max_texture_size{};
+    /// The layers a 2D texture array holds.
+    std::uint32_t max_texture_layers{};
     std::uint8_t max_frame_buffer_attachments{};
     /// BGFX_CAPS_FORMAT_TEXTURE_* per texture format.
     std::array<std::uint32_t, bgfx::TextureFormat::Count> formats{};

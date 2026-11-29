@@ -1,4 +1,5 @@
 #include "prefab_bake.h"
+#include <editor/terrain/terrain_cook.h>
 
 #include <engine/assets/asset_dependency_graph.h>
 #include <engine/assets/asset_manager.h>
@@ -270,6 +271,11 @@ auto bake_prefab_asset(rtti::context& ctx, scene& scratch, const hpp::uuid& uid,
     // load_from_prefab_out refreshed what was nested inside the root; this catches instances that are
     // roots in their own right, the scene case.
     const size_t synced = sync_all_prefab_instances(*scratch.registry);
+    if(!in_place)
+    {
+        // A cooked copy ships its terrains baked (terrain_cook.h).
+        strip_terrain_modifiers(*scratch.registry);
+    }
     const auto text = save_for_bake(scratch, root, uid, is_prefab, in_place);
     const size_t roots_after = count_roots_after_round_trip(text, is_scene);
     if(roots_after != roots_loaded)

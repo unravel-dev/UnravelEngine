@@ -2660,6 +2660,12 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         // rule: the mask ENDS at the first cascade that fully contains the model, so the loops that walk its bits
         // need no break of their own.
         facts.view_mask = compute_shadow_view_mask(lightFrustums, drawNum, element.world_bounds, nested_cascades, reach);
+        // A model too small in the camera's view to be drawn casts no shadow either.
+        if(facts.view_mask != 0u && cam != nullptr && element.instances == nullptr && element.geometry == nullptr &&
+           element.entity.get<model_component>().get_model().is_too_small_on_screen(element.world_bounds, *cam))
+        {
+            facts.view_mask = 0u;
+        }
         facts.lod_index = 0;
         facts.content_hash = 0;
         facts.is_mover = true;
@@ -3256,6 +3262,19 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
                                                  const RenderState& render_state,
                                                  ::unravel::rendering::pipeline_stats* stats) -> bool
 {
+    if(caster.source->draws_own_shadow())
+    {
+        uniforms_.submitPerDrawUniforms();
+        const bool linear = settings_.m_depthImpl == DepthImpl::Linear;
+        const bool vsm = settings_.m_smImpl == SmImpl::VSM;
+        const uint64_t state = apply_shadow_cull(render_state.m_state, cull_type::none);
+        const bool is_drawn = caster.source->submit_own_shadow(view_id, state, render_state.m_fstencil, linear, vsm);
+        if(is_drawn && stats != nullptr)
+        {
+            stats->drawn_submeshes_for_shadows++;
+        }
+        return is_drawn;
+    }
     const material& mat = caster.source->get_shadow_material();
     const auto* graph = mat.safe_cast<graph_material>();
     const bool draws_own = graph != nullptr && graph->draws_own_shadow();

@@ -4,6 +4,7 @@
 
 #include <deploy/shader_cook.h>
 #include <engine/assets/impl/asset_extensions.h>
+#include <engine/physics/physics_types.h>
 #include <graphics/graphics.h>
 #include <hpp/uuid.hpp>
 #include <logging/logging.h>
@@ -240,6 +241,60 @@ void check_local_space_collisions(rule_context& context, const document_scan& sc
                                  make_document_subject(emitter.document, emitter.entity_id, emitter.entity),
                                  "The Particle Emitter's Collision does nothing, because its particles simulate in Local "
                                  "space."));
+    }
+}
+
+void check_terrain_holes(rule_context& context, const document_scan& scan)
+{
+    for(const auto& hole : scan.terrain_holes)
+    {
+        for(const auto& profile : context.get_input().profiles)
+        {
+            if(resolve_physics_backend(profile.resolved.physics.backend) != physics_backend_type::bullet ||
+               !is_shipped_by(profile, hole.document))
+            {
+                continue;
+            }
+            auto item = context.make(rules::TERRAIN_HOLES_BULLET,
+                                     make_document_subject(hole.document, hole.entity_id, hole.entity),
+                                     "The Terrain Hole opens the ground for the eye only: the profile's physics is "
+                                     "Bullet, whose terrain collides over holes.");
+            item.profiles.push_back(profile.name);
+            context.add(std::move(item));
+        }
+    }
+}
+
+void check_terrain_layer_reads(rule_context& context, const document_scan& scan)
+{
+    for(const auto& terrain : scan.terrain_layer_reads)
+    {
+        if(terrain.layers.empty())
+        {
+            continue;
+        }
+        const bool is_one = terrain.layers.size() == 1;
+        for(const auto& profile : context.get_input().profiles)
+        {
+            if(profile.resolved.graphics.material_quality != material_graph_quality::low || !is_shipped_by(profile, terrain.document))
+            {
+                continue;
+            }
+            auto item = context.make(rules::TERRAIN_LAYER_READS,
+                                     make_document_subject(terrain.document, terrain.entity_id, terrain.entity),
+                                     fmt::format("{} of the terrain's layers {} {} textures twice where {} painted, and the "
+                                                 "profile's Material Quality is Low.",
+                                                 terrain.layers.size(),
+                                                 is_one ? "reads" : "read",
+                                                 is_one ? "its" : "their",
+                                                 is_one ? "it is" : "they are"));
+            for(const auto& layer : terrain.layers)
+            {
+                item.details.push_back("Layer " + layer);
+            }
+            item.profiles.push_back(profile.name);
+            context.add(std::move(item));
+        }
     }
 }
 
@@ -519,6 +574,8 @@ void check_scenes(rule_context& context)
     check_scene_color_reads(context, scan);
     check_emitter_materials(context, scan);
     check_local_space_collisions(context, scan);
+    check_terrain_holes(context, scan);
+    check_terrain_layer_reads(context, scan);
     check_collision_casts(context, scan);
     check_unreported_scene_contacts(context, scan);
     check_scene_collision_profiles(context, scan);

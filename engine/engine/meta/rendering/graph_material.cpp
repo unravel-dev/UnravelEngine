@@ -152,6 +152,8 @@ void save_binding(Archive& ar, const material_graph_binding& binding)
     try_save(ar, ser20::make_nvp("has_gi_variant", binding.has_gi_variant));
     try_save(ar, ser20::make_nvp("has_gi_reflection_variant", binding.has_gi_reflection_variant));
     try_save(ar, ser20::make_nvp("particle_use", binding.particle_use));
+    try_save(ar, ser20::make_nvp("uses_terrain_layers", binding.uses_terrain_layers));
+    try_save(ar, ser20::make_nvp("uses_terrain_blend", binding.uses_terrain_blend));
 }
 
 template<typename Archive>
@@ -200,6 +202,8 @@ void load_binding(Archive& ar, material_graph_binding& binding)
     try_load(ar, ser20::make_nvp("has_gi_variant", binding.has_gi_variant));
     try_load(ar, ser20::make_nvp("has_gi_reflection_variant", binding.has_gi_reflection_variant));
     try_load(ar, ser20::make_nvp("particle_use", binding.particle_use));
+    try_load(ar, ser20::make_nvp("uses_terrain_layers", binding.uses_terrain_layers));
+    try_load(ar, ser20::make_nvp("uses_terrain_blend", binding.uses_terrain_blend));
 }
 
 constexpr const char* FUNCTIONS_KEY = "functions";

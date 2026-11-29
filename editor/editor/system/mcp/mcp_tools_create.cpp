@@ -15,6 +15,8 @@
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/reflection_probe.h>
 
+#include <editor/terrain/terrain_starter.h>
+
 #include <array>
 #include <string>
 #include <vector>
@@ -76,7 +78,7 @@ auto enum_pretty_name(const entt::meta_any& value) -> std::string
     return {};
 }
 
-const std::array<create_kind, 14> k_create_kinds{{
+const std::array<create_kind, 15> k_create_kinds{{
     {"empty",
      create_input::none,
      [](rtti::context&, scene& scn, const create_item&)
@@ -163,6 +165,12 @@ const std::array<create_kind, 14> k_create_kinds{{
      [](rtti::context& ctx, scene& scn, const create_item&)
      {
          return defaults::create_ui_document_entity(ctx, scn, "UI Document");
+     }},
+    {"terrain",
+     create_input::none,
+     [](rtti::context& ctx, scene& scn, const create_item&)
+     {
+         return create_starter_terrain(ctx, scn, math::vec3(0.0f));
      }},
 }};
 

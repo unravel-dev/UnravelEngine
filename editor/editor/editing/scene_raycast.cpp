@@ -1,4 +1,5 @@
 #include "scene_raycast.h"
+#include <engine/terrain/ecs/components/terrain_component.h>
 
 #include <engine/ecs/components/transform_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
@@ -294,6 +295,27 @@ auto raycast_scene_models(scene& scn, const scene_ray& ray, const std::vector<en
             if(auto hit = raycast_model(handle, transform, model_comp, ray, cache))
             {
                 hits.push_back(*hit);
+            }
+        });
+    // Terrains, by the triangles of their bake, holes and all.
+    scn.registry->view<transform_component, terrain_component>().each(
+        [&](auto entity, const transform_component& transform, const terrain_component& terrain)
+        {
+            auto handle = scn.create_handle(entity);
+            if(!transform.is_active_global() || !terrain.get_data() || is_skipped(handle, skip))
+            {
+                return;
+            }
+            const math::vec3 origin = terrain.get_origin();
+            const auto hit = terrain.get_data()->raycast(ray.origin - origin, ray.direction, ray.max_distance);
+            if(hit)
+            {
+                scene_ray_hit result;
+                result.entity = handle;
+                result.point = hit->position + origin;
+                result.normal = math::dot(hit->normal, ray.direction) > 0.0f ? -hit->normal : hit->normal;
+                result.distance = hit->distance;
+                hits.push_back(result);
             }
         });
     std::sort(hits.begin(),

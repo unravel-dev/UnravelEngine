@@ -18,6 +18,8 @@ constexpr const char* TIME_CODE = "i.time";
 constexpr const char* VERTEX_NORMAL_CODE = "i.vertex_normal";
 constexpr const char* WORLD_POSITION_CODE = "i.world_position";
 constexpr float DEFAULT_TRIPLANAR_SHARPNESS = 4.0f;
+/// How far a terrain's layers fade into each other by height, 0 to 1 (Terrain Layers).
+constexpr float DEFAULT_TERRAIN_HEIGHT_BLEND = 0.2f;
 constexpr float DEFAULT_GREY = 0.8f;
 constexpr float DEFAULT_ROUGHNESS = 0.5f;
 constexpr float DEFAULT_CHECKER_SCALE = 8.0f;
@@ -60,6 +62,14 @@ auto in_color(const char* name, const char* label, vt type, const math::vec4& va
 auto with_tooltip(material_pin_def pin, const char* tooltip) -> material_pin_def
 {
     pin.tooltip = tooltip;
+    return pin;
+}
+
+/// @p pin reading @p value when unlinked in a material compiled at Low quality.
+auto with_low_quality_default(material_pin_def pin, const math::vec4& value) -> material_pin_def
+{
+    pin.has_low_quality_default = true;
+    pin.low_quality_default = value;
     return pin;
 }
 
@@ -1291,6 +1301,92 @@ void add_attribute_nodes(std::vector<material_node_def>& nodes)
         split.outputs.push_back(output);
     }
     nodes.push_back(with_keywords(split, "material attributes break split channels struct"));
+    auto terrain = make_fixed("terrain_layers",
+                              "Terrain Layers",
+                              category::texture,
+                              "The surface a terrain's painted layers give it: each layer's color, normal map and "
+                              "roughness where the terrain's control map puts it, the two layers of a place blended by "
+                              "their heights. Only terrains draw a material using it; meshes draw the default surface.",
+                              {with_tooltip(in_unit("height_blend", "Height Blend", vt::float1, math::vec4(DEFAULT_TERRAIN_HEIGHT_BLEND)),
+                                            "How far layers fade into each other, by the height in their colors' alpha: "
+                                            "0 a hard edge where the higher one wins, 1 a smooth fade."),
+                               with_tooltip(with_low_quality_default(in_unit("side_projection", "Side Projection", vt::float1, math::vec4(1.0f)),
+                                                                     math::vec4(0.0f)),
+                                            "Whether steep slopes take the layers' textures from the side, so they do not "
+                                            "stretch down the slope: 1 on, 0 off. Slopes under about 35 degrees read them "
+                                            "from above at no extra cost either way; steeper ones read up to twice as many "
+                                            "textures. Left at 1, it is off where the profile's Material Quality is Low: link a constant to keep "
+                                            "it on there.")},
+                              {out("attributes", "Attributes", vt::attributes)},
+                              vt::attributes,
+                              "mg_terrain_layers(i, {height_blend}, {side_projection})");
+    terrain.is_pixel_only = true;
+    nodes.push_back(with_keywords(in_domains(terrain, {material_domain::surface}), "terrain landscape splat layers paint ground"));
+    material_pin_def weight_layer = in("layer", "Layer", vt::float1);
+    weight_layer.drag_speed = 0.05f;
+    auto layer_weight = make_fixed("terrain_layer_weight",
+                                   "Terrain Layer Weight",
+                                   category::texture,
+                                   "How much of one layer is painted at the pixel, 0 to 1, blending smoothly between the "
+                                   "terrain's paint samples: a mask for textures, colors and effects of the terrain's own "
+                                   "material, such as wet sand along a shore layer. Only terrains draw a material using it.",
+                                   {with_tooltip(weight_layer,
+                                                 "The layer's place in the terrain's list of layers, counting from 0.")},
+                                   {out("weight", "Weight", vt::float1)},
+                                   vt::float1,
+                                   "mg_terrain_layer_weight(i, {layer})");
+    layer_weight.is_pixel_only = true;
+    nodes.push_back(with_keywords(in_domains(layer_weight, {material_domain::surface}),
+                                  "terrain layer weight mask paint splat blend"));
+    auto terrain_coordinates = make_fixed("terrain_coordinates",
+                                          "Terrain Coordinates",
+                                          category::texture,
+                                          "Where the pixel lies on its terrain: metres from the terrain's first corner "
+                                          "along x and z, which move with the terrain. Read textures of the terrain's own "
+                                          "material by it, or divide it by the terrain's size for a map over the whole "
+                                          "terrain. Only terrains draw a material using it.",
+                                          {},
+                                          {out("coordinates", "Coordinates", vt::float2)},
+                                          vt::float2,
+                                          "mg_terrain_coordinates(i)");
+    terrain_coordinates.is_pixel_only = true;
+    nodes.push_back(with_keywords(in_domains(terrain_coordinates, {material_domain::surface}),
+                                  "terrain coordinates uv position place map"));
+    auto terrain_surface = make_fixed(
+        "terrain_surface",
+        "Terrain Surface",
+        category::texture,
+        "The surface the terrain under the pixel has there, as Terrain Layers draws it: blend a mesh's own surface into it "
+        "(Blend Material Attributes) by Height Above Terrain, so a rock placed on the terrain grows out of its ground. "
+        "Reads the default surface where no terrain is under the pixel, in translucent and particle materials and on a "
+        "terrain's own material.",
+        {with_tooltip(in_unit("height_blend", "Height Blend", vt::float1, math::vec4(DEFAULT_TERRAIN_HEIGHT_BLEND)),
+                      "How far layers fade into each other, by the height in their colors' alpha: 0 a hard edge where "
+                      "the higher one wins, 1 a smooth fade. Match the terrain material's."),
+         with_tooltip(with_low_quality_default(in_unit("side_projection", "Side Projection", vt::float1, math::vec4(1.0f)),
+                                               math::vec4(0.0f)),
+                      "Whether the mesh's steep faces take the layers' textures from the side, so they do not stretch: "
+                      "1 on, 0 off. Left at 1, it is off where the profile's Material Quality is Low: link a constant to keep it "
+                      "on there.")},
+        {out("attributes", "Attributes", vt::attributes)},
+        vt::attributes,
+        "mg_terrain_surface_at(i, {height_blend}, {side_projection})");
+    terrain_surface.is_pixel_only = true;
+    nodes.push_back(with_keywords(in_domains(terrain_surface, {material_domain::surface}),
+                                  "terrain blend ground rock cliff landscape layers"));
+    auto height_above = make_fixed("height_above_terrain",
+                                   "Height Above Terrain",
+                                   category::utility,
+                                   "How far the pixel is above the ground of the terrain under it, in metres; negative "
+                                   "below it. Reads 10000 where no terrain is under the pixel, in translucent and "
+                                   "particle materials and on a terrain's own material. One minus it over a blend "
+                                   "height, saturated, is the mask a mesh blends into the terrain's surface by.",
+                                   {},
+                                   {out("out", "", vt::float1)},
+                                   vt::float1,
+                                   "mg_height_above_terrain(i)");
+    height_above.is_pixel_only = true;
+    nodes.push_back(with_keywords(in_domains(height_above, {material_domain::surface}), "terrain blend ground mask height distance"));
 }
 
 /// Trigonometry, exponents, rounding, derivatives and the small conveniences shader code writes in a line.

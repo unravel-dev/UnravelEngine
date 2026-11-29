@@ -163,6 +163,19 @@ struct entity_problem
     std::string message;
 };
 
+/// A terrain of one document whose layers read their textures twice where they are painted (Break Up Tiling, Far
+/// Size).
+struct terrain_layer_reads
+{
+    std::string document;
+    /// The terrain entity's uid in the document.
+    std::string entity_id;
+    /// The terrain entity's path, as names from its root.
+    std::string entity;
+    /// The names of the layers that read twice, in the terrain's order.
+    std::vector<std::string> layers;
+};
+
 /// A Line or a Trail of one document and the material it names, which does not draw what the component asks of it.
 struct strip_material_problem
 {
@@ -289,6 +302,10 @@ struct document_scan
     std::vector<entity_problem> emitter_materials;
     /// The particle emitters that collide while they simulate in Local space, where nothing collides.
     std::vector<entity_problem> local_space_collisions;
+    /// The enabled Terrain Hole modifiers, which Bullet's height fields cannot cut.
+    std::vector<entity_problem> terrain_holes;
+    /// The terrains whose layers read their textures twice.
+    std::vector<terrain_layer_reads> terrain_layer_reads;
     /// Each scene's and prefab's particle emitters that collide with physics colliders.
     std::vector<collider_emitter_use> collider_emitters;
     /// Each scene's and prefab's particle emitters whose particles collide with scene surfaces.

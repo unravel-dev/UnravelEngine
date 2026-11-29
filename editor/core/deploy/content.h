@@ -41,6 +41,8 @@ enum class content_reason : std::uint8_t
     included,
     /// An exclude rule, on it or on a folder holding it.
     excluded,
+    /// Only terrain modifiers reference it: the game's terrains ship baked, so nothing the game loads reads it.
+    edit_only,
 };
 
 /// The rule a folder or asset key is under: its own, or the closest folder's above it.
@@ -119,6 +121,9 @@ struct content_source
     asset_database::database_t engine_database;
     /// The folder of the engine protocol.
     fs::path engine_root;
+    /// The components a deploy cooks out of the scenes and prefabs it ships (the terrain modifiers), by their
+    /// document names: the assets only they reference do not ship.
+    std::vector<std::string> edit_only_components;
 };
 
 /// The open project's source, with `shipped_settings`, the settings its deploy ships (a profile's); main
@@ -129,13 +134,17 @@ auto make_project_content_source(asset_manager& am, const settings& shipped_sett
  * @brief Walks from the deploy's scenes - `startup_scene` and params.deploy_scenes - and the engine's assets
  * that always ship through what they reference: quoted uids and app:/ and engine:/ paths in text asset
  * files, the files UI documents and style sheets link, the assets an import generates beside its source,
- * the project settings' handles, and the paths the project's and the engine's scripts name.
+ * the project settings' handles, and the paths the project's and the engine's scripts name. When the deploy cooks its
+ * documents, what only their edit-only components reference is not followed, and is marked content_reason::edit_only.
  */
 auto detect_content(const content_source& source, const deploy_settings& params, const std::string& startup_scene)
     -> content;
 
-/// Every asset that can ship, without the walk: what a deploy needs when only exclude rules apply.
+/// Every asset that can ship, without the walk.
 auto list_content(const content_source& source) -> content;
+/// Every asset that can ship, without the walk, for a deploy with `params` that no walk decides: when it cooks its
+/// documents, the assets only their edit-only components reference are marked content_reason::edit_only.
+auto list_content(const content_source& source, const deploy_settings& params) -> content;
 
 /// One reference the walk follows: `from` names `to`, or the import of `from` writes `to` beside it.
 struct content_reference
@@ -171,7 +180,8 @@ void set_shipped(deploy_settings& params, const content& content, const std::str
 /// Drops the rules on `key` and under it, so use alone decides again.
 void reset_rules(deploy_settings& params, const std::string& key);
 
-/// Whether a deploy can leave assets out: only used assets ship, or a rule excludes something.
+/// Whether the deploy's settings leave assets out: only used assets ship, or a rule excludes something. The assets only
+/// terrain modifiers reference stay out either way.
 auto is_filtered(const deploy_settings& params) -> bool;
 /// Whether what ships depends on the walk (only used assets ship), not just on the rules.
 auto needs_walk(const deploy_settings& params) -> bool;

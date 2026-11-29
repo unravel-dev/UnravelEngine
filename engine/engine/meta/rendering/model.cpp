@@ -185,6 +185,15 @@ REFLECT(model)
             entt::attribute{"tooltip", "Duration of LOD transitions in seconds (0 = instant switch, >0 = smooth dithered crossfade)."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 2.0f},
+        })
+        .data<&model::set_cull_screen_size, &model::get_cull_screen_size>("cull_screen_size"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "cull_screen_size"},
+            entt::attribute{"pretty_name", "Cull Screen Size"},
+            entt::attribute{"tooltip", "The share of the view's height the model must cover to be drawn and to cast a shadow: at 0.005 it disappears once it is smaller than half a percent of the view. Raise it for small, numerous objects such as plants and stones, so the far ones cost nothing. At 0 the model is never hidden for its size."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.001f},
         });
 }
 
@@ -205,6 +214,7 @@ SAVE(model)
     try_save(ar, ser20::make_nvp("lod_override_level", obj.lod_override_level_));
     try_save(ar, ser20::make_nvp("lod_selection_bias", obj.lod_selection_bias_));
     try_save(ar, ser20::make_nvp("lod_transition_time", obj.lod_transition_time_));
+    try_save(ar, ser20::make_nvp("cull_screen_size", obj.cull_screen_size_));
 }
 SAVE_INSTANTIATE(model, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(model, ser20::oarchive_binary_t);
@@ -223,6 +233,9 @@ LOAD(model)
     try_load(ar, ser20::make_nvp("lod_override_level", obj.lod_override_level_));
     try_load(ar, ser20::make_nvp("lod_selection_bias", obj.lod_selection_bias_));
     try_load(ar, ser20::make_nvp("lod_transition_time", obj.lod_transition_time_));
+    float cull_screen_size = obj.cull_screen_size_;
+    try_load(ar, ser20::make_nvp("cull_screen_size", cull_screen_size));
+    obj.set_cull_screen_size(cull_screen_size);
 }
 LOAD_INSTANTIATE(model, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(model, ser20::iarchive_binary_t);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <hpp/optional.hpp>
+
 #include <engine/engine_export.h>
 #include <engine/rendering/gi/gi_card_library.h>
 #include <engine/rendering/gi/gi_constants.h>
@@ -30,6 +32,8 @@ class scene;
 class mesh;
 class model;
 class model_component;
+class terrain_component;
+struct terrain_draw;
 
 /**
  * @brief World state for surface cache global illumination.
@@ -91,6 +95,14 @@ public:
         math::mat4 local_to_world{1.0f};
         ///< Null until the submesh's cards are built.
         std::shared_ptr<const gi_mesh_cards> cards;
+        ///< A terrain tile's source whose material has Terrain Layers (the submesh is the tile): the terrain and its
+        ///< layer arrays, which the capture binds (terrain_renderer::bind_tile_layers). Null for every other source,
+        ///< and while the layers' textures are read.
+        std::shared_ptr<const terrain_draw> terrain_layers;
+        ///< What the capture reads besides the material and the mesh, as a key: for a terrain tile with layers its
+        ///< layers' textures and table and whether they are read; for a model whose material reads the terrain under
+        ///< it (Terrain Surface, Height Above Terrain) the scene's terrains (get_terrain_blend_key). 0 for other models.
+        uint64_t surface_key = 0;
     };
 
     auto init(rtti::context& ctx) -> bool;
@@ -413,6 +425,8 @@ private:
         float emissive_luminance = 0.0f;
         /// The material culls no face (instance::is_two_sided).
         bool is_two_sided = false;
+        /// The material reads the terrain under the mesh (graph_material::uses_terrain_blend).
+        bool reads_terrain = false;
     };
 
     /// The summary of @p mat for this frame, decoded on first sight (see material_summary).
@@ -421,6 +435,18 @@ private:
     /// The scene walk of @ref update_world: every drawn submesh of every active model places its field, when it has
     /// one.
     void walk_scene(scene& scn);
+
+    /// The terrains' part of the scene walk: each tile of each active terrain places the field and cards baked with it
+    /// (terrain_gi.h), through the terrain's GI mesh.
+    void walk_terrains(scene& scn);
+    /// What the captures of @p terrain's tiles bind for its @p surface when it has Terrain Layers, once the layers'
+    /// textures are read; null otherwise. @p surface_key takes gi_source::surface_key.
+    static auto make_terrain_gi_layers(const terrain_component& terrain, const material::sptr& surface, uint64_t& surface_key)
+        -> std::shared_ptr<const terrain_draw>;
+    /// What the capture of a mesh at @p at reading the terrain under it sees of that terrain, as a key: its bake,
+    /// place and layers, and whether the layers' textures are read (terrain_system::find_terrain_near picks it, as the
+    /// capture does). 0 without a terrain. Worked out once a walk per terrain.
+    auto get_terrain_blend_key(scene& scn, const math::vec3& at) -> uint64_t;
 
     /// A placement's resident field: the level traced and, when finer than its chain's coarsest, that coarsest
     /// level too (null / invalid otherwise).
@@ -500,6 +526,8 @@ private:
     std::unordered_map<uint64_t, tracked_placement> tracked_placements_;
     /// Per-frame memo behind summarize_material, keyed by material pointer; cleared each walk.
     std::unordered_map<const material*, material_summary> material_summaries_;
+    /// This walk's get_terrain_blend_key of each terrain, once worked out.
+    std::unordered_map<const terrain_component*, uint64_t> terrain_blend_keys_;
     /// Keeps every mesh referenced by @ref clipmap_instances_ alive for the duration of
     /// composition. The composer borrows raw mesh_sdf pointers, so an asset unloading
     /// mid-compose would otherwise dangle.

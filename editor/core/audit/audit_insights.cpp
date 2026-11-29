@@ -223,6 +223,11 @@ auto make_unused_table(const input& in) -> insight_table
             // Not an asset a deploy can ship (a script).
             continue;
         }
+        if(entry->use == deployment::content_reason::edit_only)
+        {
+            // Terrain modifiers read it in the editor: the game's terrains ship baked from it.
+            continue;
+        }
         unused.push_back(&asset);
     }
     std::sort(unused.begin(),

@@ -1,0 +1,60 @@
+[variants]
+// default: the G-buffer, with the varyings of vs_deferred_geom.eshader, so a surface graph's G-buffer shader draws it.
+default
+// shadow, shadow_linear: a shadow map, with the varyings of shadowmaps/packdepth/vs_shadowmaps_packdepth.eshader's
+// default and linear variants.
+shadow                  TERRAIN_SHADOW
+shadow_linear           TERRAIN_SHADOW TERRAIN_SHADOW_LINEAR
+// position: the position alone, for fragment shaders that read nothing (the editor's picking).
+position                TERRAIN_POSITION_ONLY
+
+[inputs]
+vec2 a_position
+vec4 i_data0
+vec4 i_data1
+vec4 i_data2
+
+[outputs]
+#if TERRAIN_SHADOW
+#if TERRAIN_SHADOW_LINEAR
+float v_depth
+#else
+vec4 v_position
+#endif
+#elif !TERRAIN_POSITION_ONLY
+vec3 v_wpos
+vec3 v_pos
+vec3 v_wnormal = vec3(0.0, 0.0, 1.0)
+vec3 v_wtangent = vec3(1.0, 0.0, 0.0)
+vec3 v_wbitangent = vec3(0.0, 1.0, 0.0)
+vec2 v_texcoord0
+vec2 v_lod_params
+#endif
+
+[code]
+#include "../common.sh"
+#include "terrain.sh"
+
+void main()
+{
+    TerrainVertex vertex = terrain_vertex(a_position, i_data0, i_data1, i_data2);
+    // The vertex as an offset from the view origin (view_origin.sh): the view's matrices take offsets.
+    vec4 wpos = vec4(worldToViewOffset(vertex.world), 1.0);
+    gl_Position = mul(u_viewProj, wpos);
+#if TERRAIN_SHADOW
+#if TERRAIN_SHADOW_LINEAR
+    v_depth = gl_Position.z * 0.5 + 0.5;
+#else
+    v_position = gl_Position;
+#endif
+#elif !TERRAIN_POSITION_ONLY
+    v_wpos = wpos.xyz;
+    v_pos = gl_Position.xyz / gl_Position.w;
+    v_wnormal = vertex.normal;
+    v_wtangent = vertex.tangent;
+    v_wbitangent = vertex.bitangent;
+    v_texcoord0 = vertex.tile_position;
+    // No LOD transition dithers it: the morph joins the levels.
+    v_lod_params = vec2(0.0, -1.0);
+#endif
+}

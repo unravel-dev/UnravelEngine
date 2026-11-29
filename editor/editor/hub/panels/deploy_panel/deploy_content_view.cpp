@@ -947,6 +947,11 @@ void deploy_content_view::draw_status_cell(const deployment::tree_node& node, co
                 ImGui::EndTooltip();
             }
             break;
+        case deployment::content_reason::edit_only:
+            draw_cell_label(ICON_MDI_TERRAIN, widgets::get_accent_u32(), "Used by terrain modifiers", text);
+            draw_tooltip_text("Only terrain modifiers read it. The game's terrains ship baked, so it stays behind. "
+                              "Right click > Ship to ship it anyway.");
+            break;
         case deployment::content_reason::unused:
         default:
             draw_cell_label(nullptr, 0, params.deploy_only_used_assets ? "Not used" : "Not used by the scenes", muted);

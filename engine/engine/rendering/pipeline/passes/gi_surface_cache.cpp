@@ -785,6 +785,10 @@ void gi_surface_cache::update(const surface_cache_system& gi_scene,
                                    state_revision_multiplier) ^
                                   (gated.direct * instance_values_revision_multiplier);
         }
+        // What else the capture reads (a terrain's layers) changes both: the colour and the normals the direct lighting
+        // reads.
+        material_key ^= src.surface_key;
+        material_direct_key ^= src.surface_key;
         sources_.push_back({src.identity,
                             src.instance_index,
                             src.cards,

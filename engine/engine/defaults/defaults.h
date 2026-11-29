@@ -139,10 +139,11 @@ struct defaults
                                       math::vec3 pos = {0.0f, 0.0f, 0.0f}) -> entt::handle;
 
     /**
-     * @brief Creates a test heightfield terrain entity (embedded procedural mesh).
+     * @brief Creates a terrain entity: a flat terrain of the default layout on the engine's Standard material, centred
+     * on @p pos. Terrain modifiers (Terrain Heightmap and the others) shape it.
      * @param ctx The context for creation.
      * @param scn The scene to create the entity in.
-     * @param pos World position of the terrain origin.
+     * @param pos World position of the terrain's centre.
      * @return A handle to the created entity.
      */
     static auto create_terrain(rtti::context& ctx, scene& scn, math::vec3 pos = {0.0f, 0.0f, 0.0f}) -> entt::handle;

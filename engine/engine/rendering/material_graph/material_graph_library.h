@@ -183,6 +183,10 @@ struct material_pin_def
     material_value_type type{material_value_type::dynamic};
     /// The value of an unlinked input that has none of its own.
     math::vec4 default_value{};
+    /// Whether a material compiled at Low quality (a profile's Material Quality) reads low_quality_default there instead,
+    /// for an input that turns on a cost phones and the web skip unless the graph asks for it.
+    bool has_low_quality_default{};
+    math::vec4 low_quality_default{};
     /// Code an unlinked input reads instead of its value, for an input with a natural source (a uv input reads
     /// the mesh's first texture coordinates). Empty: the value.
     std::string default_code;

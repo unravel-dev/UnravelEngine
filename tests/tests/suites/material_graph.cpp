@@ -426,6 +426,104 @@ void test_vector_into_float()
     check(has_diagnostic(result, material_graph_severity::error, "output", "roughness"), "a vector reaching a float is an error in a file too");
 }
 
+void test_terrain_layers()
+{
+    std::printf("test_terrain_layers\n");
+    auto graph = make_graph_with_output();
+    add_node(graph, "ground", "terrain_layers");
+    link(graph, "output", MATERIAL_ATTRIBUTES_PIN, "ground");
+    const auto result = compile_material_graph(graph);
+    check(!result.has_errors(), "a surface of a terrain's layers compiles" + describe(result));
+    check(result.uses_terrain_layers && make_material_graph_binding(result).uses_terrain_layers,
+          "it reads the terrain's layers, and its binding says so");
+    check(contains(result.shader, "#define MATERIAL_TERRAIN_LAYERS 1"), "its shader declares the terrain's textures");
+    check(contains(result.shader, "mg_terrain_layers(i, 0.2, 1.0)"), "steep slopes take the textures from the side at High");
+    material_graph_compile_options low;
+    low.quality = material_graph_quality::low;
+    check(contains(compile_material_graph(graph, low).shader, "mg_terrain_layers(i, 0.2, 0.0)"),
+          "a Low build leaves the side projection off when the graph leaves it at its default");
+    set_value(graph, "ground", "side_projection", math::vec4(0.25f));
+    check(contains(compile_material_graph(graph, low).shader, "mg_terrain_layers(i, 0.2, 0.25)"),
+          "a value of the graph's own is kept at Low");
+    set_material_graph_setting(graph.nodes[0], MATERIAL_BLEND_MODE_SETTING, "translucent");
+    const auto translucent = compile_material_graph(graph);
+    check(!translucent.uses_terrain_layers && !contains(translucent.shader, "#define MATERIAL_TERRAIN_LAYERS 1"),
+          "a surface of the translucency pass reads the default surface: its main takes the stages the layers would");
+    auto plain = make_graph_with_output();
+    check(!compile_material_graph(plain).uses_terrain_layers, "a graph without the node reads no layers");
+}
+
+auto make_summed_graph(const std::string& type, const std::string& output, uint32_t count, const std::string& prefix) -> material_graph;
+
+void test_terrain_layer_nodes()
+{
+    std::printf("test_terrain_layer_nodes\n");
+    auto weight = make_graph_with_output();
+    add_node(weight, "shore", "terrain_layer_weight");
+    set_value(weight, "shore", "layer", math::vec4(3.0f));
+    link(weight, "output", "roughness", "shore");
+    const auto weighted = compile_material_graph(weight);
+    check(!weighted.has_errors(), "a layer's weight compiles" + describe(weighted));
+    check(weighted.uses_terrain_layers && contains(weighted.shader, "#define MATERIAL_TERRAIN_LAYERS 1"),
+          "a graph reading a layer's weight is a terrain material: the control map is bound for it");
+    check(contains(weighted.shader, "mg_terrain_layer_weight(i, 3.0)"), "it reads the layer it names");
+    auto place = make_graph_with_output();
+    add_node(place, "coords", "terrain_coordinates");
+    add_node(place, "map", "texture_sample");
+    link(place, "map", "uv", "coords");
+    link(place, "output", "base_color", make_material_graph_link("map", "rgb"));
+    const auto placed = compile_material_graph(place);
+    check(!placed.has_errors(), "a texture read by the place on the terrain compiles" + describe(placed));
+    check(placed.uses_terrain_layers && contains(placed.shader, "mg_terrain_coordinates(i)"),
+          "a graph reading the place on the terrain is a terrain material too");
+    auto limited = make_summed_graph("texture_sample", "rgb", MATERIAL_GRAPH_MAX_TERRAIN_TEXTURES + 1, "tex_");
+    add_node(limited, "shore", "terrain_layer_weight");
+    link(limited, "output", "roughness", "shore");
+    const auto textures = compile_material_graph(limited);
+    check(textures.textures.size() == MATERIAL_GRAPH_MAX_TERRAIN_TEXTURES &&
+              has_diagnostic(textures, material_graph_severity::error, "tex_" + std::to_string(MATERIAL_GRAPH_MAX_TERRAIN_TEXTURES)),
+          "a graph reading a layer's weight keeps to the textures a terrain material leaves");
+    set_material_graph_setting(weight.nodes[0], MATERIAL_BLEND_MODE_SETTING, "translucent");
+    check(!compile_material_graph(weight).uses_terrain_layers, "a translucent surface reads no layer weight");
+}
+
+void test_terrain_blend()
+{
+    std::printf("test_terrain_blend\n");
+    auto graph = make_graph_with_output();
+    add_node(graph, "ground", "terrain_surface");
+    add_node(graph, "height", "height_above_terrain");
+    link(graph, "output", MATERIAL_ATTRIBUTES_PIN, "ground");
+    const auto result = compile_material_graph(graph);
+    check(!result.has_errors(), "a mesh surface of the terrain under it compiles" + describe(result));
+    check(result.uses_terrain_blend && make_material_graph_binding(result).uses_terrain_blend && !result.uses_terrain_layers,
+          "it reads the terrain under the mesh, and its binding says so");
+    check(contains(result.shader, "#define MATERIAL_TERRAIN_BLEND 1"), "its shader declares the terrain's heights and layers");
+    auto height = make_graph_with_output();
+    add_node(height, "height", "height_above_terrain");
+    link(height, "output", "roughness", "height");
+    check(compile_material_graph(height).uses_terrain_blend, "the height over the ground alone reads the terrain too");
+    set_material_graph_setting(graph.nodes[0], MATERIAL_BLEND_MODE_SETTING, "translucent");
+    const auto translucent = compile_material_graph(graph);
+    check(!translucent.uses_terrain_blend && !contains(translucent.shader, "#define MATERIAL_TERRAIN_BLEND 1"),
+          "a surface of the translucency pass reads no terrain");
+    auto own = make_graph_with_output();
+    add_node(own, "layers", "terrain_layers");
+    add_node(own, "height", "height_above_terrain");
+    link(own, "output", MATERIAL_ATTRIBUTES_PIN, "layers");
+    link(own, "output", "roughness", "height");
+    const auto terrain = compile_material_graph(own);
+    check(terrain.uses_terrain_layers && !terrain.uses_terrain_blend && !contains(terrain.shader, "#define MATERIAL_TERRAIN_BLEND 1"),
+          "on a terrain's own material the nodes read no ground: it draws its own layers");
+    auto limited = make_summed_graph("texture_sample", "rgb", MATERIAL_GRAPH_MAX_TERRAIN_BLEND_TEXTURES + 1, "tex_");
+    add_node(limited, "height", "height_above_terrain");
+    link(limited, "output", "roughness", "height");
+    const auto textures = compile_material_graph(limited);
+    check(textures.textures.size() == MATERIAL_GRAPH_MAX_TERRAIN_BLEND_TEXTURES &&
+              has_diagnostic(textures, material_graph_severity::error, "tex_" + std::to_string(MATERIAL_GRAPH_MAX_TERRAIN_BLEND_TEXTURES)),
+          "a mesh reading the terrain binds one texture less: the heights take its stage");
+}
+
 void test_textures()
 {
     std::printf("test_textures\n");
@@ -4084,6 +4182,9 @@ void run_material_graph_suite(rtti::context& ctx)
     RUN_CASE(test_types());
     RUN_CASE(test_components());
     RUN_CASE(test_vector_into_float());
+    RUN_CASE(test_terrain_layers());
+    RUN_CASE(test_terrain_layer_nodes());
+    RUN_CASE(test_terrain_blend());
     RUN_CASE(test_textures());
     RUN_CASE(test_conversions());
     RUN_CASE(test_errors());

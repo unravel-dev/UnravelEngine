@@ -1,4 +1,10 @@
 #include "surface_cache_system.h"
+#include <engine/rendering/material_graph/graph_material.h>
+#include <engine/terrain/ecs/components/terrain_component.h>
+#include <engine/terrain/ecs/systems/terrain_system.h>
+#include <engine/terrain/terrain_gi.h>
+#include <engine/terrain/terrain_renderer.h>
+#include <uuid/uuid.h>
 
 #include <engine/rendering/gi/gi_constants.h>
 #include <engine/rendering/gi/gi_hash.h>
@@ -10,6 +16,7 @@
 
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/ecs.h>
+#include <engine/engine.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/components/light_component.h>
@@ -20,6 +27,8 @@
 #include <engine/rendering/render_feature_support.h>
 
 #include <concurrency/parallel.h>
+#define XXH_INLINE_ALL
+#include <filesystem/xxhash.h>
 #include <logging/logging.h>
 
 namespace
@@ -831,6 +840,7 @@ auto surface_cache_system::summarize_material(const material::sptr& mat) -> cons
         return summary;
     }
     summary.is_translucent = graph->is_translucent();
+    summary.reads_terrain = graph->uses_terrain_blend();
     const math::vec3 emissive = graph->get_emissive_estimate();
     summary.emissive_luminance = 0.2126f * emissive.x + 0.7152f * emissive.y + 0.0722f * emissive.z;
     return summary;
@@ -840,6 +850,7 @@ void surface_cache_system::walk_scene(scene& scn)
 {
     APP_SCOPE_PERF("GI/SurfaceCache/Walk Scene");
     material_summaries_.clear();
+    terrain_blend_keys_.clear();
     scn.registry->view<transform_component, model_component, active_component>().each(
         [&](auto entity, auto&& transform_comp, auto&& model_comp, auto&& /*active*/)
         {
@@ -952,13 +963,21 @@ void surface_cache_system::walk_scene(scene& scn)
                 // Called right after add_instance, so the placement's GI instance is the last one.
                 const auto add_gi_source = [&](uint64_t identity, const math::mat4& local_to_world)
                 {
+                    // A material reading the terrain under the mesh is captured again when that terrain changes: the
+                    // one under this placement, which the capture binds (deferred::bind_terrain_blend).
+                    const uint64_t surface_key =
+                        material.reads_terrain
+                            ? get_terrain_blend_key(scn, math::vec3(local_to_world * math::vec4(submesh->bbox.get_center(), 1.0f)))
+                            : 0;
                     gi_sources_.push_back({identity,
                                            uint32_t(instances_.size() - 1u),
                                            mesh_ptr,
                                            submesh_index,
                                            submesh_material,
                                            local_to_world,
-                                           cards});
+                                           cards,
+                                           nullptr,
+                                           surface_key});
                 };
                 if(!submesh_transforms.has_transforms(submesh_index))
                 {
@@ -987,6 +1006,131 @@ void surface_cache_system::walk_scene(scene& scn)
                 }
             }
         });
+    walk_terrains(scn);
+}
+
+void surface_cache_system::walk_terrains(scene& scn)
+{
+    if(scn.registry->storage<terrain_component>().empty())
+    {
+        return;
+    }
+    scn.registry->view<transform_component, terrain_component, active_component>().each(
+        [&](auto entity, auto&& /*transform*/, auto&& terrain, auto&& /*active*/)
+        {
+            const auto& data = terrain.get_data();
+            if(!data)
+            {
+                return;
+            }
+            // The tiles' fields and cards came with the bake; the mesh placing them is made the first time GI asks.
+            auto gi_mesh = data->get_gi_mesh();
+            if(!gi_mesh)
+            {
+                gi_mesh = make_terrain_gi_mesh(*data);
+                if(!gi_mesh)
+                {
+                    return;
+                }
+                data->set_gi_mesh(gi_mesh);
+            }
+            const material::sptr surface = terrain.get_material().get();
+            const material_summary& material = summarize_material(surface);
+            if(material.is_translucent)
+            {
+                return;
+            }
+            uint64_t surface_key = 0;
+            const auto layers = make_terrain_gi_layers(terrain, surface, surface_key);
+            const math::mat4 world_transform = math::translate(math::mat4(1.0f), terrain.get_origin());
+            const hpp::uuid uid = generate_uuid(fmt::format("terrain_gi/{:016x}", data->key));
+            // Bit 15 tells a terrain tile's identity from a model submesh's on the same entity.
+            const uint64_t entity_key = (uint64_t(static_cast<uint32_t>(entity)) << 32u) | 0x8000u;
+            for(uint32_t submesh_index = 0; submesh_index < gi_mesh->get_sdf_count(); ++submesh_index)
+            {
+                const auto* submesh = gi_mesh->get_submesh(submesh_index);
+                if(submesh == nullptr)
+                {
+                    continue;
+                }
+                const math::bbox world_bounds = math::bbox::mul(submesh->bbox, world_transform);
+                const auto acquired = acquire_field(uid, *gi_mesh, submesh_index, compute_wanted_mip(world_bounds));
+                if(acquired.header_index == sdf_atlas::invalid_index)
+                {
+                    continue;
+                }
+                const placed_field field{acquired.header_index,
+                                         &gi_mesh->get_sdf(submesh_index, acquired.mip_level),
+                                         acquired.coarse_header_index,
+                                         acquired.coarse_header_index != sdf_atlas::invalid_index
+                                             ? &gi_mesh->get_sdf(submesh_index, acquired.coarse_mip_level)
+                                             : nullptr};
+                const uint64_t key = entity_key | (uint64_t(submesh_index) << 16u);
+                add_instance(key, field, world_transform, gi_mesh, material);
+                gi_sources_.push_back({key,
+                                       uint32_t(instances_.size() - 1u),
+                                       gi_mesh,
+                                       submesh_index,
+                                       surface,
+                                       world_transform,
+                                       gi_cards_.acquire(gi_mesh, uid, submesh_index, false),
+                                       layers,
+                                       surface_key});
+            }
+        });
+}
+
+auto surface_cache_system::get_terrain_blend_key(scene& scn, const math::vec3& at) -> uint64_t
+{
+    const terrain_component* terrain = terrain_system::find_terrain_near(*scn.registry, at);
+    if(terrain == nullptr)
+    {
+        return 0;
+    }
+    auto [found, inserted] = terrain_blend_keys_.try_emplace(terrain, 0);
+    if(!inserted)
+    {
+        return found->second;
+    }
+    // The capture binds this terrain's layer arrays (terrain_renderer::set_layers) for the mesh: the key reads the same.
+    const auto arrays = engine::context().get_cached<terrain_system>().get_layer_arrays(terrain->get_layers());
+    const auto params = make_terrain_layer_params(terrain->get_layers());
+    const math::vec3 origin = terrain->get_origin();
+    const uint64_t parts[] = {terrain->get_data()->key,
+                              arrays->get_source_key(),
+                              arrays->prepare() ? 1u : 0u,
+                              XXH3_64bits(params.data(), sizeof(params)),
+                              XXH3_64bits(&origin, sizeof(origin))};
+    found->second = XXH3_64bits(parts, sizeof(parts));
+    return found->second;
+}
+
+auto surface_cache_system::make_terrain_gi_layers(const terrain_component& terrain,
+                                                  const material::sptr& surface,
+                                                  uint64_t& surface_key) -> std::shared_ptr<const terrain_draw>
+{
+    const auto* graph = surface ? surface->safe_cast<graph_material>() : nullptr;
+    if(graph == nullptr || graph->is_forward() || !graph->uses_terrain_layers())
+    {
+        return nullptr;
+    }
+    auto arrays = engine::context().get_cached<terrain_system>().get_layer_arrays(terrain.get_layers());
+    const auto params = make_terrain_layer_params(terrain.get_layers());
+    const bool is_ready = arrays->prepare();
+    const uint64_t source_key = arrays->get_source_key();
+    // The layers as read and as a stand-in capture apart: the capture is taken again once they are read.
+    surface_key = XXH3_64bits_withSeed(params.data(), sizeof(params), source_key + (is_ready ? 1u : 0u));
+    if(!is_ready)
+    {
+        return nullptr;
+    }
+    auto layers = std::make_shared<terrain_draw>();
+    layers->data = terrain.get_data();
+    layers->origin = terrain.get_origin();
+    layers->surface = surface;
+    layers->layers = std::move(arrays);
+    layers->layer_params = params;
+    return layers;
 }
 
 void surface_cache_system::bind_sdf_instances(const gfx::program::uniform_ptr& s_sdf_atlas,

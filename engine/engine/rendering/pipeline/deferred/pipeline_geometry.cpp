@@ -73,6 +73,13 @@ auto create_or_resize_v_buffer(gfx::render_view& rview, const usize32_t& render_
 auto deferred::get_g_buffer_graph(const material& mat) -> const graph_material*
 {
     const auto* graph = mat.safe_cast<graph_material>();
+    // A terrain's layers exist only on a terrain (get_terrain_graph).
+    return graph != nullptr && !graph->is_forward() && !graph->uses_terrain_layers() ? graph : nullptr;
+}
+
+auto deferred::get_terrain_graph(const material& mat) -> const graph_material*
+{
+    const auto* graph = mat.safe_cast<graph_material>();
     return graph != nullptr && !graph->is_forward() ? graph : nullptr;
 }
 
@@ -101,6 +108,10 @@ auto deferred::draws_instance_values(geom_program& program, const material& mat)
 void deferred::submit_graph_material(geom_program& program, const graph_material& mat)
 {
     graph_material_programs_.submit_values(mat);
+    if(mat.uses_terrain_blend())
+    {
+        bind_terrain_blend();
+    }
     bgfx::setState(mat.get_render_states(true, true, true));
 }
 
@@ -472,6 +483,11 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
     if(phase == g_buffer_phase::after_decals || !decal_pass_.has_decals())
     {
         submit_dynamic_geometry(pass, camera);
+    }
+    // Terrains take decals: they draw with the receivers, after the models, which hide much of them from the depth test.
+    if(phase != g_buffer_phase::after_decals)
+    {
+        submit_terrain(pass, camera);
     }
     bgfx::discard();
 }
@@ -1411,18 +1427,21 @@ auto deferred::add_particle_gi_points(const math::bbox& bounds, const math::vec3
 
 auto deferred::add_translucent_gi_points(const math::bbox& bounds, const math::vec3& eye) -> bool
 {
-    // A cell apart, else two cells apart for a model too large for its share; past that it is left out.
+    // A cell apart, else two or four cells apart for a model too large for its share. A model larger still (a lake)
+    // keeps the points of the widest spacing that fit, the finest clipmap's first: the radiance cache lights its part
+    // near the camera, the rest takes the sky's light, and it still draws its GI variants with their traced
+    // reflections. Left out, it would draw without them.
     const size_t budget = std::min(gi_radiance_cache::max_surface_points - translucent_gi_points_.size(), max_gi_points_per_model);
-    for(const float spacing : {1.0f, 2.0f})
+    for(const float spacing : {1.0f, 2.0f, 4.0f})
     {
         translucent_gi_model_points_.clear();
         if(gi_radiance_cache::make_surface_points(bounds, eye, budget, spacing, translucent_gi_model_points_))
         {
-            translucent_gi_points_.insert(translucent_gi_points_.end(), translucent_gi_model_points_.begin(), translucent_gi_model_points_.end());
-            return true;
+            break;
         }
     }
-    return false;
+    translucent_gi_points_.insert(translucent_gi_points_.end(), translucent_gi_model_points_.begin(), translucent_gi_model_points_.end());
+    return !translucent_gi_model_points_.empty();
 }
 
 auto deferred::get_order_independent_key(const math::vec3& eye) const -> translucent_mesh_list::key

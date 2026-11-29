@@ -19,6 +19,8 @@
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
 #include <engine/rendering/ecs/components/line_component.h>
 #include <engine/rendering/ecs/components/trail_component.h>
+#include <engine/terrain/ecs/components/terrain_component.h>
+#include <engine/terrain/ecs/systems/terrain_system.h>
 #include <engine/audio/ecs/components/audio_listener_component.h>
 
 #include <engine/animation/ecs/components/animation_component.h>
@@ -484,6 +486,20 @@ scene::scene(const std::string& tag_name)
     on_construct<particle_emitter_component>(*registry).connect<&particle_emitter_component::on_create_component>();
     on_construct<line_component>(*registry).connect<&line_component::on_create_component>();
     on_construct<trail_component>(*registry).connect<&trail_component::on_create_component>();
+    // A replaced terrain or modifier keeps its owner, as a replaced prefab component does.
+    on_construct<terrain_component>(*registry).connect<&owned_component::on_create_component<terrain_component>>();
+    on_update<terrain_component>(*registry).connect<&owned_component::on_create_component<terrain_component>>();
+    on_destroy<terrain_component>(*registry).connect<&terrain_system::on_destroy_component>();
+    on_construct<terrain_heightmap_component>(*registry).connect<&owned_component::on_create_component<terrain_heightmap_component>>();
+    on_update<terrain_heightmap_component>(*registry).connect<&owned_component::on_create_component<terrain_heightmap_component>>();
+    on_construct<terrain_paint_component>(*registry).connect<&owned_component::on_create_component<terrain_paint_component>>();
+    on_update<terrain_paint_component>(*registry).connect<&owned_component::on_create_component<terrain_paint_component>>();
+    on_construct<terrain_flatten_component>(*registry).connect<&owned_component::on_create_component<terrain_flatten_component>>();
+    on_update<terrain_flatten_component>(*registry).connect<&owned_component::on_create_component<terrain_flatten_component>>();
+    on_construct<terrain_noise_component>(*registry).connect<&owned_component::on_create_component<terrain_noise_component>>();
+    on_update<terrain_noise_component>(*registry).connect<&owned_component::on_create_component<terrain_noise_component>>();
+    on_construct<terrain_hole_component>(*registry).connect<&owned_component::on_create_component<terrain_hole_component>>();
+    on_update<terrain_hole_component>(*registry).connect<&owned_component::on_create_component<terrain_hole_component>>();
     on_destroy<particle_emitter_component>(*registry).connect<&particle_emitter_component::on_destroy_component>();
 
     // Activation must refresh a probe whose product cubemaps were released while inactive.

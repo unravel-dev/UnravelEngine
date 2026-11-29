@@ -12,6 +12,8 @@
 #include <editor/editing/actions/entity_actions.h>
 #include <editor/editing/editing_manager.h>
 #include <editor/editing/scene_raycast.h>
+#include <editor/terrain/terrain_brush.h>
+#include <engine/terrain/ecs/components/terrain_component.h>
 
 #include <algorithm>
 #include <string>
@@ -317,7 +319,7 @@ void register_spatial_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "scene_raycast",
          .description =
-             "Cast a ray against the models' triangles and return the hits nearest first (one per entity: "
+             "Cast a ray against the models' and terrains' triangles and return the hits nearest first (one per entity: "
              "entity_id, point, normal facing the ray, distance) - in edit mode too, no physics needed. The ray "
              "is origin + direction, or screen: a Scene view pixel as viewport_capture_scene shows it at scale 1. "
              "Use it to place things on surfaces (cast down) or to find what is under a pixel of a capture.",
@@ -365,6 +367,144 @@ void register_spatial_tools(mcp_tool_registry& registry)
          },
          .mutates_scene = false,
          .effect = tool_effect::read_only});
+
+    registry.add(
+        {.name = "terrain_brush",
+         .description =
+             "Sculpt or paint a terrain with the Scene view's terrain brush, as one stroke along points: each point is a "
+             "dab of seconds_per_point held there. Modes: raise, lower, smooth, flatten (to the height at the first "
+             "point, or terraces terrace_step metres apart), erode (ground steeper than talus_angle slides down), "
+             "ramp (a straight slope from the first point to the last), noise (bumps noise_size metres across), "
+             "hole (cuts holes), paint (layer: the terrain's layer index). invert works the brush the other way: "
+             "lowers, fills holes, takes paint away. The first stroke makes the terrain's Sculpt Layer, Paint or Hole "
+             "Layer modifier with its image in app:/data/Terrain Layers; the stroke is one undo step. The terrain "
+             "bakes again on its own (poll scene_raycast or capture after a moment).",
+         .input_schema_json =
+             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The terrain"},"mode":{"type":"string","enum":["raise","lower","smooth","flatten","erode","ramp","noise","hole","paint"]},"points":{"type":"array","minItems":1,"maxItems":1024,"items":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":3},"description":"World [x, z] or [x, y, z]; y is not read"},"radius":{"type":"number","exclusiveMinimum":0,"description":"Metres, default 8"},"strength":{"type":"number","minimum":0,"maximum":1,"description":"Default 0.5"},"hardness":{"type":"number","minimum":0,"maximum":1,"description":"Default 0.5"},"layer":{"type":"integer","minimum":0,"maximum":31,"description":"mode paint: the layer painted"},"seconds_per_point":{"type":"number","exclusiveMinimum":0,"maximum":10,"description":"How long each dab is held, default 0.1"},"terrace_step":{"type":"number","minimum":0,"description":"mode flatten: metres between terraces, 0 levels at the start height"},"talus_angle":{"type":"number","minimum":1,"maximum":89,"description":"mode erode: the steepest slope kept, degrees, default 35"},"noise_size":{"type":"number","exclusiveMinimum":0,"description":"mode noise: metres, default 8"},"invert":{"type":"boolean","description":"Work the brush the other way, as Shift does"}},"required":["entity_id","mode","points"]})json",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             std::string error;
+             scene* scn = nullptr;
+             if(!require_edit_scene(ctx, scn, error))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             std::string id;
+             read_string(args, "entity_id", id);
+             const auto terrain = resolve_entity(*scn, id, error);
+             if(!terrain)
+             {
+                 return {.text = error, .is_error = true};
+             }
+             if(!terrain.all_of<terrain_component>())
+             {
+                 return {.text = "The entity has no Terrain component.", .is_error = true};
+             }
+             if(!terrain.get<terrain_component>().get_data())
+             {
+                 return {.text = "The terrain is not baked yet. Try again in a moment.", .is_error = true};
+             }
+             terrain_brush_settings brush;
+             std::string mode;
+             read_string(args, "mode", mode);
+             static const std::pair<const char*, terrain_brush_mode> modes[] = {{"raise", terrain_brush_mode::raise},
+                                                                                 {"lower", terrain_brush_mode::lower},
+                                                                                 {"smooth", terrain_brush_mode::smooth},
+                                                                                 {"flatten", terrain_brush_mode::flatten},
+                                                                                 {"erode", terrain_brush_mode::erode},
+                                                                                 {"ramp", terrain_brush_mode::ramp},
+                                                                                 {"noise", terrain_brush_mode::noise},
+                                                                                 {"hole", terrain_brush_mode::hole},
+                                                                                 {"paint", terrain_brush_mode::paint}};
+             const auto found_mode = std::find_if(std::begin(modes),
+                                                  std::end(modes),
+                                                  [&](const auto& entry)
+                                                  {
+                                                      return mode == entry.first;
+                                                  });
+             if(found_mode == std::end(modes))
+             {
+                 return {.text = "mode: \"" + mode + "\" is not one of raise, lower, smooth, flatten, erode, ramp, noise, hole, paint",
+                         .is_error = true};
+             }
+             brush.mode = found_mode->second;
+             double value = 0.0;
+             if(read_double(args, "radius", value))
+             {
+                 brush.radius = float(std::max(value, 0.01));
+             }
+             if(read_double(args, "strength", value))
+             {
+                 brush.strength = float(std::clamp(value, 0.0, 1.0));
+             }
+             if(read_double(args, "hardness", value))
+             {
+                 brush.hardness = float(std::clamp(value, 0.0, 1.0));
+             }
+             if(read_double(args, "terrace_step", value))
+             {
+                 brush.terrace_step = float(std::max(value, 0.0));
+             }
+             if(read_double(args, "talus_angle", value))
+             {
+                 brush.talus_angle = float(std::clamp(value, 1.0, 89.0));
+             }
+             if(read_double(args, "noise_size", value))
+             {
+                 brush.noise_size = float(std::max(value, 0.1));
+             }
+             bool invert = false;
+             if(read_bool(args, "invert", invert))
+             {
+                 brush.invert = invert;
+             }
+             brush.layer = uint32_t(std::clamp(read_int64_or(args, "layer", 1), int64_t{0}, int64_t{MAX_TERRAIN_LAYERS - 1}));
+             double seconds = 0.1;
+             read_double(args, "seconds_per_point", seconds);
+             simdjson::dom::array points;
+             if(args["points"].get(points))
+             {
+                 return {.text = "points: expected an array of [x, z] or [x, y, z]", .is_error = true};
+             }
+             auto& brushes = ctx.get_cached<terrain_brush_service>();
+             if(!brushes.is_ready_for_stroke(ctx))
+             {
+                 return {.text = "The terrain is still baking its last change. Try again in a moment.", .is_error = true};
+             }
+             const auto& component = terrain.get<terrain_component>();
+             size_t applied = 0;
+             size_t index = 0;
+             for(auto point : points)
+             {
+                 std::vector<float> values;
+                 simdjson::dom::array coordinates;
+                 if(point.get(coordinates))
+                 {
+                     brushes.end_stroke(ctx);
+                     return {.text = fmt::format("points[{}]: expected [x, z] or [x, y, z]", index), .is_error = true};
+                 }
+                 for(auto coordinate : coordinates)
+                 {
+                     float number = 0.0f;
+                     if(!parse_number(coordinate, number, error))
+                     {
+                         brushes.end_stroke(ctx);
+                         return {.text = fmt::format("points[{}]: {}", index, error), .is_error = true};
+                     }
+                     values.push_back(number);
+                 }
+                 const float x = values.front();
+                 const float z = values.back();
+                 math::vec3 world(x, 0.0f, z);
+                 world.y = component.sample_height(world).value_or(0.0f);
+                 applied += brushes.apply(ctx, terrain, brush, world, float(seconds)) ? 1 : 0;
+                 ++index;
+             }
+             brushes.end_stroke(ctx);
+             return {.text = fmt::format(R"({{"ok":true,"points":{},"applied":{}}})", index, applied), .is_error = false};
+         },
+         .mutates_scene = true});
 
     registry.add(
         {.name = "viewport_world_to_screen",

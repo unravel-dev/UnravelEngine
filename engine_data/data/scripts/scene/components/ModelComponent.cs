@@ -199,6 +199,16 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// The share of the view's height the model must cover to be drawn and to cast a shadow, 0 to 1: at 0.005 it
+        /// disappears once it is smaller than half a percent of the view; at 0 it is never hidden for its size.
+        /// </summary>
+        public float cullScreenSize
+        {
+            get => internal_m2n_model_get_cull_screen_size(owner);
+            set => internal_m2n_model_set_cull_screen_size(owner, value);
+        }
+
+        /// <summary>
         /// Gets the number of material slots of the model: each slot has a shared material and a material instance.
         /// </summary>
         public int GetSharedMaterialsCount()
@@ -316,6 +326,12 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_model_set_lod_selection_bias(Entity eid, float bias);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float internal_m2n_model_get_cull_screen_size(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_model_set_cull_screen_size(Entity eid, float size);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         internal static extern Guid internal_m2n_model_get_shared_material(Entity eid, uint index);

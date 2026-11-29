@@ -13,6 +13,7 @@
 #include <engine/rendering/dynamic_geometry/dynamic_renderer.h>
 #include <engine/rendering/instanced_mesh_source.h>
 #include <engine/rendering/material_graph/graph_material_programs.h>
+#include <engine/terrain/terrain_renderer.h>
 #include <hpp/optional.hpp>
 #include <hpp/span.hpp>
 
@@ -562,8 +563,9 @@ private:
                                         const run_context& run,
                                         const gfx::texture::ptr& opaque_depth,
                                         const math::vec4& layer_target) -> bool;
-    /// Adds the points of a model with @p bounds to translucent_gi_points_, coarser when it is too large for its share:
-    /// false, adding none, when they do not fit.
+    /// Adds the points of a model with @p bounds to translucent_gi_points_, coarser when it is too large for its share,
+    /// and only those that fit when even the coarsest does not (the finest clipmap's, nearest the camera, first): false,
+    /// adding none, when no share is left.
     auto add_translucent_gi_points(const math::bbox& bounds, const math::vec3& eye) -> bool;
     /// Adds the points of an emitter whose particles fill @p bounds (gi_radiance_cache::make_volume_points), leaving
     /// out the ones whose probes the run's other emitters mark already: false, adding none, when the box has none, has
@@ -683,6 +685,36 @@ private:
     void submit_dynamic_geometry(gfx::render_pass& pass, const camera& camera);
     /// Draws entry @p index of dynamic_forward_ into @p view of the translucency pass.
     void draw_translucent_dynamic(bgfx::ViewId view, size_t index, const run_context& run);
+    /// One tile of a terrain as a caster of the camera frame's shadow maps: the patches the camera's selection chose
+    /// there, drawn with the terrain's own shadow programs.
+    struct terrain_shadow_caster final : shadow_geometry_source
+    {
+        [[nodiscard]] auto bind_shadow_geometry() const -> bool override;
+        [[nodiscard]] auto get_shadow_material() const -> const material& override;
+        [[nodiscard]] auto get_shadow_key() const -> uint64_t override;
+        [[nodiscard]] auto draws_own_shadow() const -> bool override;
+        [[nodiscard]] auto submit_own_shadow(bgfx::ViewId view, uint64_t state, uint32_t stencil, bool linear, bool vsm) const
+            -> bool override;
+
+        terrain_renderer* renderer = nullptr;
+        /// An entry of terrain_shadow_draws_.
+        const terrain_draw* draw = nullptr;
+        uint32_t tile = 0;
+        /// The terrain's material, for the interface: the caster draws with its own programs.
+        std::shared_ptr<material> shadow_material;
+        uint64_t key = 0;
+    };
+    /// Chooses the patches of the run's terrains in view: terrain_draws_. The renderer's programs are wanted while a
+    /// scene draws a terrain, and released some frames after none does.
+    void collect_terrain(const run_context& run);
+    /// Draws terrain_draws_ into the G-buffer @p pass binds.
+    void submit_terrain(gfx::render_pass& pass, const camera& camera);
+    /// Binds the terrain a mesh whose graph reads the terrain under it blends into, for its next draw: of the run's
+    /// scene, the active terrain under the run's camera, else the nearest. Chosen once a frame and scene.
+    void bind_terrain_blend();
+    /// The camera frame's casting terrains, as one caster a tile in instance_source_casters_; after
+    /// gather_instance_sources, which empties that list.
+    void gather_terrain_shadow_casters(const run_context& run);
     /// A camera run's lit scene into its output: post-processing, overlays, the upscale of a scaled run, and the depth
     /// next frame reads.
     void finish_camera_image(const run_context& run, const lit_scene& lit);
@@ -1183,6 +1215,15 @@ private:
     /// surface of the translucency pass, which has no G-buffer program (an instanced source bringing one draws the
     /// stand-in).
     static auto get_g_buffer_graph(const material& mat) -> const graph_material*;
+    /// The graph a terrain draws @p mat with: get_g_buffer_graph's, and one reading the terrain's layers.
+    static auto get_terrain_graph(const material& mat) -> const graph_material*;
+    /**
+     * @brief submit_geometry_material for a GI card capture with @p program. Tile @p tile of a terrain whose material
+     * has Terrain Layers (@p terrain_layers, surface_cache_system::gi_source::terrain_layers; null for any other source)
+     * draws its proxy with the graph and the tile's layers bound, as the terrain's patches draw.
+     */
+    auto submit_card_capture_material(geom_program& program, const material& mat, const terrain_draw* terrain_layers, uint32_t tile)
+        -> gfx::program::handle_type_t;
     /**
      * @brief The program drawing the velocity of @p mat's draws with @p vertex_variant when its World Position Offset
      * moves the vertices, begun with the graph's values and @p camera_position (the G-buffer's) bound; null for every
@@ -1359,6 +1400,26 @@ private:
     std::vector<std::unique_ptr<dynamic_shadow_caster>> dynamic_shadow_casters_;
     size_t dynamic_shadow_caster_count_ = 0;
     std::unordered_map<uint64_t, size_t> dynamic_shadow_lookup_;
+    /// Draws terrains: their programs, grid patches and quadtree selection.
+    terrain_renderer terrain_renderer_;
+    /// The run's terrains in view (collect_terrain) and the camera frame's casting terrains: the lists keep their
+    /// entries' memory between frames, and the counts say how many this run or frame uses.
+    std::vector<terrain_draw> terrain_draws_;
+    size_t terrain_draw_count_ = 0;
+    std::vector<terrain_draw> terrain_shadow_draws_;
+    size_t terrain_shadow_draw_count_ = 0;
+    std::vector<std::unique_ptr<terrain_shadow_caster>> terrain_shadow_casters_;
+    size_t terrain_shadow_caster_count_ = 0;
+    /// The render frame a scene last had a terrain in: the renderer lets its programs go when none had for a while.
+    uint32_t terrain_seen_frame_ = 0;
+    /// The terrain meshes blend into (bind_terrain_blend), and the terrain, registry and render frame it was made for.
+    terrain_draw terrain_blend_draw_;
+    const terrain_component* terrain_blend_terrain_ = nullptr;
+    const entt::registry* terrain_blend_registry_ = nullptr;
+    uint32_t terrain_blend_frame_ = 0;
+    /// Where the mesh a card capture draws stands: its terrain is the one the blend nodes read. None outside a capture:
+    /// the camera's.
+    hpp::optional<math::vec3> terrain_blend_point_;
     /// collect_translucent_gi_points' points, kept for the GI's frame; which of translucent_models_ they mark (1); and
     /// its scratch lists.
     std::vector<math::vec4> translucent_gi_points_;

@@ -2487,6 +2487,8 @@ void pipeline_stats::add_stats(const pipeline_stats& stats)
     drawn_translucent_submeshes += stats.drawn_translucent_submeshes;
     drawn_dynamic_renderers += stats.drawn_dynamic_renderers;
     drawn_dynamic_batches += stats.drawn_dynamic_batches;
+    drawn_terrain_patches += stats.drawn_terrain_patches;
+    terrain_draws += stats.terrain_draws;
 
     add_batch_stats(stats.batching_stats);
 }

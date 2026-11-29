@@ -169,6 +169,11 @@ draws them: skill `unravel-rendering`. Driving materials through the editor's MC
   `dFdx`): it flattens every such return, at any optimization level, and hundreds of them take it minutes. Generated
   code keeps early returns out of FXC's path: the swatch preview selects its colour there (`PREVIEW_SELECTION` in
   `material_graph_compiler.cpp`, `BGFX_SHADER_LANGUAGE_HLSL && !BGFX_SHADER_LANGUAGE_DXIL`) and returns elsewhere.
+- WebGL 2 on ANGLE (Direct3D 11) crashes the browser's GPU process at link ("GPU process exited unexpectedly",
+  context lost) on an early return before a loop of texture reads: SPIR-V Cross writes it as a
+  `do { ... break; } while(false)` block. Node code branches around its reads (an if with no return, derivatives taken
+  before it, explicit-gradient reads inside) instead of returning early (`mg_terrain_surface_at`). Reproduce outside the
+  game by linking the cooked `.essl` variant in a WebGL 2 page.
 - Tint (WGSL) asserts on a constant that folds to infinity or NaN: a node's defaults never divide by zero or take
   the log of 0.
 - A compiled material keeps its binding (`material_graph_binding`: parameters and registers, textures, the traits
@@ -196,6 +201,19 @@ draws them: skill `unravel-rendering`. Driving materials through the editor's MC
   not run).
 - Run Where Mask and Scene Texture Custom Mask / Custom Depth set the `material_scene_texture_custom_*` bits; the
   pipeline draws the post-process mask only while a run's materials have them (`run_post_process_mask_pass`).
+- Terrain nodes (`mg_terrain.sh`): Terrain Layers, Terrain Layer Weight and Terrain Coordinates are drawn only by a
+  terrain (MATERIAL_TERRAIN_LAYERS, stages 13-15, 12 graph textures; the compiler's `TERRAIN_LAYERS_CODES` decide it);
+  a layer's tiling (rotation, break up, far size) is two vec4 per layer in `u_terrain_layer_params`
+  (`make_terrain_layer_params`), read in `mg_terrain_layer_read`; Terrain Surface and Height Above Terrain are a mesh's (MATERIAL_TERRAIN_BLEND, the heights at
+  stage 12 as well, 11 graph textures), bound by `deferred::submit_graph_material` through
+  `terrain_renderer::bind_blend` (stand-ins without a terrain: every declared texture is bound). Neither define reaches
+  a translucent, particle or preview shader, nor the vertex stage (the code reads derivatives). Their uniforms are
+  made at pipeline init, before any graph program (OpenGL links only uniforms that exist), and a graph with either
+  casts the default shadow: the shadow passes bind no terrain. Texture-array reads with explicit derivatives live in
+  `mg_terrain.sh` (`mg_terrain_texture_grad`): `bgfx_shader.sh` is overwritten from bgfx on every build.
+- A pin with a Low quality default (`material_pin_def::has_low_quality_default`, Side Projection) reads it at Low
+  Material Quality while the graph leaves it at its default value (compared over the pin's width): a graph keeps the
+  cost on phones and the web only by linking a constant.
 
 ## How it works
 

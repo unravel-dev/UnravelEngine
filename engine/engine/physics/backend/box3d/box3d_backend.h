@@ -111,6 +111,9 @@ public:
     void on_create_ragdoll_component(entt::registry& r, entt::entity e) override;
     void on_destroy_ragdoll_component(entt::registry& r, entt::entity e) override;
 
+    void set_terrain_colliders(entt::handle entity, const physical_terrain& terrain) override;
+    void remove_terrain_colliders(entt::handle entity) override;
+
     void move_character(character_controller_component& comp, const math::vec3& displacement) override;
     void jump_character(character_controller_component& comp, const math::vec3& direction) override;
     void apply_impulse_character(character_controller_component& comp, const math::vec3& impulse) override;

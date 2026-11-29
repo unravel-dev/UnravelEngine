@@ -7,6 +7,9 @@
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/assets/impl/asset_references.h>
 #include <engine/defaults/engine_asset_keys.h>
+#include <engine/terrain/ecs/components/terrain_component.h>
+#include <hpp/utility/for_each.hpp>
+#include <reflection/reflection.h>
 #include <logging/logging.h>
 
 #include <algorithm>
@@ -15,6 +18,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <tuple>
 
 namespace unravel::deployment
@@ -103,6 +107,140 @@ auto read_scannable_text_file(const fs::path& file, std::string& text) -> bool
     text.assign(head.data(), head_size);
     text.append(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
     return true;
+}
+
+/// A document's text in two parts: the sections of its edit-only components, and the rest.
+struct document_parts
+{
+    std::string kept;
+    std::string edit_only;
+};
+
+/// The end of the JSON object starting at `open` (a '{') in `text`, past its closing brace; npos when it does not
+/// close. Braces inside strings do not count.
+auto find_object_end(hpp::string_view text, std::size_t open) -> std::size_t
+{
+    int depth = 0;
+    bool in_string = false;
+    for(std::size_t i = open; i < text.size(); ++i)
+    {
+        const char c = text[i];
+        if(in_string)
+        {
+            if(c == '\\')
+            {
+                ++i;
+            }
+            else if(c == '"')
+            {
+                in_string = false;
+            }
+            continue;
+        }
+        if(c == '"')
+        {
+            in_string = true;
+        }
+        else if(c == '{')
+        {
+            ++depth;
+        }
+        else if(c == '}' && --depth == 0)
+        {
+            return i + 1;
+        }
+    }
+    return hpp::string_view::npos;
+}
+
+/// The range from the '{' past the '}' of the object the quoted key of `name_size` characters at `at` holds; an empty
+/// range when it holds no object.
+auto find_keyed_object(hpp::string_view text, std::size_t at, std::size_t name_size) -> std::pair<std::size_t, std::size_t>
+{
+    std::size_t i = at + name_size;
+    const auto skip_space = [&]()
+    {
+        while(i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n'))
+        {
+            ++i;
+        }
+    };
+    skip_space();
+    if(i >= text.size() || text[i] != ':')
+    {
+        return {0, 0};
+    }
+    ++i;
+    skip_space();
+    if(i >= text.size() || text[i] != '{')
+    {
+        return {0, 0};
+    }
+    const auto end = find_object_end(text, i);
+    if(end == hpp::string_view::npos)
+    {
+        return {0, 0};
+    }
+    return {i, end};
+}
+
+/// Splits a scene or prefab document's `text` into the sections of the components named `names` and the rest.
+auto split_edit_only_sections(hpp::string_view text, const std::vector<std::string>& names) -> document_parts
+{
+    std::vector<std::pair<std::size_t, std::size_t>> sections;
+    for(const auto& name : names)
+    {
+        const std::string quoted = "\"" + name + "\"";
+        for(auto at = text.find(quoted); at != hpp::string_view::npos; at = text.find(quoted, at + quoted.size()))
+        {
+            const auto section = find_keyed_object(text, at, quoted.size());
+            if(section.second > section.first)
+            {
+                sections.push_back(section);
+            }
+        }
+    }
+    document_parts parts;
+    if(sections.empty())
+    {
+        parts.kept.assign(text.data(), text.size());
+        return parts;
+    }
+    std::sort(sections.begin(), sections.end());
+    std::size_t kept_from = 0;
+    for(const auto& [begin, end] : sections)
+    {
+        if(begin < kept_from)
+        {
+            continue;
+        }
+        parts.kept.append(text.data() + kept_from, begin - kept_from);
+        parts.edit_only.append(text.data() + begin, end - begin);
+        parts.edit_only.push_back('\n');
+        kept_from = end;
+    }
+    parts.kept.append(text.data() + kept_from, text.size() - kept_from);
+    return parts;
+}
+
+/// Whether the asset `key` is a scene or prefab document, whose components a deploy cooks.
+auto is_component_document(const std::string& key) -> bool
+{
+    const auto extension = fs::path(key).extension().generic_string();
+    return ex::is_format<scene_prefab>(extension) || ex::is_format<prefab>(extension);
+}
+
+/// The document names of the terrain modifier components.
+auto get_terrain_modifier_names() -> std::vector<std::string>
+{
+    std::vector<std::string> names;
+    hpp::for_each_tuple_type<terrain_modifier_components>(
+        [&](auto index)
+        {
+            using modifier = std::tuple_element_t<decltype(index)::value, terrain_modifier_components>;
+            names.push_back(entt::get_name(entt::resolve<modifier>()));
+        });
+    return names;
 }
 
 /// The size of an asset's compiled files under `protocol_root`, the project's or the engine's folder.
@@ -251,6 +389,110 @@ public:
             scan(i);
         }
         queue_.clear();
+    }
+
+    /// From here on, the sections of `components` in the scenes and prefabs scanned are set aside: what they
+    /// reference is recorded as edit-only, not followed. Off, every reference is followed (the reference list, a
+    /// deploy that ships its documents as they are).
+    void set_aside_edit_only(const std::vector<std::string>& components)
+    {
+        edit_only_components_ = components.empty() ? nullptr : &components;
+    }
+
+    /// Whether some scene or prefab holds an edit-only component: one scanned did, or one not scanned does. When none
+    /// does, nothing is edit-only and no other asset needs reading for it.
+    auto has_edit_only_components() const -> bool
+    {
+        if(edit_only_components_ == nullptr)
+        {
+            return false;
+        }
+        if(!edit_only_referenced_.empty())
+        {
+            return true;
+        }
+        for(std::size_t i = 0; i < content_.entries.size(); ++i)
+        {
+            std::string text;
+            const auto& key = content_.entries[i].key;
+            if(is_scanned(i) || !is_component_document(key) || !read_scannable_text_file(get_file(key), text))
+            {
+                continue;
+            }
+            for(const auto& name : *edit_only_components_)
+            {
+                if(text.find("\"" + name + "\"") != std::string::npos)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// Records what the assets the walk did not scan reference, without reaching it: what keeps an asset when
+    /// everything ships.
+    void collect_unscanned_references()
+    {
+        for(std::size_t i = 0; i < content_.entries.size(); ++i)
+        {
+            if(is_scanned(i))
+            {
+                continue;
+            }
+            const std::string key = content_.entries[i].key;
+            std::string text;
+            if(read_scannable_text_file(get_file(key), text))
+            {
+                set_aside_edit_only_sections(key, text);
+                for(const auto& uid : asset_references::find_quoted_uids(text))
+                {
+                    const auto found = key_by_uid_.find(uid);
+                    if(found != key_by_uid_.end())
+                    {
+                        record_index(content_.find(found->second), referenced_elsewhere_);
+                    }
+                }
+                for(const auto& path : find_quoted_paths(text))
+                {
+                    record_index(content_.find(path), referenced_elsewhere_);
+                }
+                if(is_ui_file(key))
+                {
+                    for(const auto& link : asset_references::find_ui_linked_paths(text))
+                    {
+                        const auto linked_key = resolve_link(key, link);
+                        record_index(linked_key.empty() ? nullptr : content_.find(linked_key), referenced_elsewhere_);
+                    }
+                }
+            }
+            const auto uid = uid_by_key_.find(fs::make_path_key(key));
+            if(uid != uid_by_key_.end())
+            {
+                const auto [first, last] = generated_by_source_.equal_range(uid->second);
+                for(auto it = first; it != last; ++it)
+                {
+                    record_index(content_.find(it->second), referenced_elsewhere_);
+                }
+            }
+        }
+    }
+
+    /// The project assets the edit-only sections reference and nothing else does: neither what the walk reached nor
+    /// what collect_unscanned_references found. An engine asset is never one: the engine decides what of it ships.
+    auto get_edit_only() const -> std::vector<std::size_t>
+    {
+        std::vector<std::size_t> found;
+        for(const auto index : edit_only_referenced_)
+        {
+            const auto& entry = content_.entries[index];
+            const bool is_kept = entry.is_used || referenced_elsewhere_.count(index) != 0;
+            if(!is_kept && get_key_protocol(entry.key) == CONTENT_PROTOCOL)
+            {
+                found.push_back(index);
+            }
+        }
+        return found;
     }
 
 private:
@@ -411,10 +653,16 @@ private:
     /// or style sheet links, and the assets its import writes beside it.
     void scan(std::size_t index)
     {
+        if(scanned_.size() != content_.entries.size())
+        {
+            scanned_.assign(content_.entries.size(), false);
+        }
+        scanned_[index] = true;
         const std::string key = content_.entries[index].key;
         std::string text;
         if(read_scannable_text_file(get_file(key), text))
         {
+            set_aside_edit_only_sections(key, text);
             reach_uids(text, key);
             for(const auto& path : find_quoted_paths(text))
             {
@@ -435,6 +683,48 @@ private:
         {
             reach(it->second, content_reason::referenced, key);
         }
+    }
+
+    /// Takes the edit-only components' sections out of a scene or prefab's `text`: what they reference is recorded,
+    /// not followed.
+    void set_aside_edit_only_sections(const std::string& key, std::string& text)
+    {
+        if(edit_only_components_ == nullptr || !is_component_document(key))
+        {
+            return;
+        }
+        auto parts = split_edit_only_sections(text, *edit_only_components_);
+        if(parts.edit_only.empty())
+        {
+            return;
+        }
+        for(const auto& uid : asset_references::find_quoted_uids(parts.edit_only))
+        {
+            const auto found = key_by_uid_.find(uid);
+            if(found != key_by_uid_.end())
+            {
+                record_index(content_.find(found->second), edit_only_referenced_);
+            }
+        }
+        for(const auto& path : find_quoted_paths(parts.edit_only))
+        {
+            record_index(content_.find(path), edit_only_referenced_);
+        }
+        text = std::move(parts.kept);
+    }
+
+    /// Adds @p entry's index to @p indices; nothing for null.
+    void record_index(const content_entry* entry, std::set<std::size_t>& indices) const
+    {
+        if(entry != nullptr)
+        {
+            indices.insert(std::size_t(entry - content_.entries.data()));
+        }
+    }
+
+    auto is_scanned(std::size_t index) const -> bool
+    {
+        return index < scanned_.size() && scanned_[index];
     }
 
     static auto is_ui_file(const std::string& key) -> bool
@@ -477,7 +767,38 @@ private:
     std::vector<std::string> script_keys_;
     std::deque<std::size_t> queue_;
     std::vector<content_reference>* references_{};
+    /// The components whose sections are set aside; null while none are.
+    const std::vector<std::string>* edit_only_components_{};
+    /// The assets the edit-only sections of the documents scanned reference.
+    std::set<std::size_t> edit_only_referenced_;
+    /// The assets the documents the walk did not scan reference outside their edit-only sections.
+    std::set<std::size_t> referenced_elsewhere_;
+    /// Per entry, whether it was scanned.
+    std::vector<bool> scanned_;
 };
+
+/**
+ * @brief Marks content_reason::edit_only what only edit-only components reference, after `walker` walked `result`.
+ * When everything ships (`everything_ships`), what the assets the walk did not reach reference keeps an asset too, so
+ * they are read as well, once some scene or prefab holds an edit-only component.
+ */
+void mark_edit_only(content_walker& walker, content& result, bool everything_ships)
+{
+    if(!walker.has_edit_only_components())
+    {
+        return;
+    }
+    if(everything_ships)
+    {
+        walker.collect_unscanned_references();
+    }
+    for(const auto index : walker.get_edit_only())
+    {
+        auto& entry = result.entries[index];
+        entry.use = content_reason::edit_only;
+        entry.used_by.clear();
+    }
+}
 
 /// The length of the longest rule in `rules` that covers `key`; 0 when none does.
 auto find_closest_rule_length(const std::vector<std::string>& rules, const std::string& key) -> std::size_t
@@ -604,7 +925,8 @@ auto make_project_content_source(asset_manager& am, const settings& shipped_sett
             fs::resolve_protocol(root),
             serialization::save_to_document(shipped_settings, SETTINGS_DOCUMENT_ROOT),
             am.get_database_snapshot(engine_root),
-            fs::resolve_protocol(engine_root)};
+            fs::resolve_protocol(engine_root),
+            get_terrain_modifier_names()};
 }
 
 auto detect_content(const content_source& source, const deploy_settings& params, const std::string& startup_scene)
@@ -612,6 +934,12 @@ auto detect_content(const content_source& source, const deploy_settings& params,
 {
     content result;
     content_walker walker(source, result);
+    // A cooked deploy strips the edit-only components from the documents it ships; an uncooked one ships them as they
+    // are, with everything they reference.
+    if(params.deploy_cooked_assets)
+    {
+        walker.set_aside_edit_only(source.edit_only_components);
+    }
     if(!startup_scene.empty())
     {
         walker.reach_scene(startup_scene);
@@ -624,12 +952,45 @@ auto detect_content(const content_source& source, const deploy_settings& params,
     walker.reach_engine();
     walker.reach_script_paths();
     walker.walk();
+    mark_edit_only(walker, result, !params.deploy_only_used_assets);
     return result;
 }
 
 auto list_content(const content_source& source) -> content
 {
     return make_content(source);
+}
+
+auto list_content(const content_source& source, const deploy_settings& params) -> content
+{
+    content result;
+    content_walker walker(source, result);
+    if(!params.deploy_cooked_assets)
+    {
+        return result;
+    }
+    walker.set_aside_edit_only(source.edit_only_components);
+    if(!walker.has_edit_only_components())
+    {
+        return result;
+    }
+    // What the settings and scripts name keeps an asset as much as what any asset references; the listing itself
+    // reports no use.
+    walker.reach_settings();
+    walker.reach_script_paths();
+    walker.collect_unscanned_references();
+    const auto edit_only = walker.get_edit_only();
+    for(auto& entry : result.entries)
+    {
+        entry.is_used = false;
+        entry.use = content_reason::unused;
+        entry.used_by.clear();
+    }
+    for(const auto index : edit_only)
+    {
+        result.entries[index].use = content_reason::edit_only;
+    }
+    return result;
 }
 
 auto find_content_references(const content_source& source) -> std::vector<content_reference>
@@ -683,7 +1044,7 @@ auto is_shipped(const deploy_settings& params, const content_entry& entry) -> bo
             return false;
         case content_rule::none:
         default:
-            return !params.deploy_only_used_assets || entry.is_used;
+            return entry.use != content_reason::edit_only && (!params.deploy_only_used_assets || entry.is_used);
     }
 }
 
@@ -796,6 +1157,8 @@ auto get_reason_name(content_reason reason) -> const char*
             return "included";
         case content_reason::excluded:
             return "excluded";
+        case content_reason::edit_only:
+            return "edit_only";
         case content_reason::unused:
         default:
             return "unused";

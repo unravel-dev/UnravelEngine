@@ -26,6 +26,7 @@
 #include <engine/rendering/gi/surface_cache_system.h>
 #include <engine/rendering/ecs/systems/skylight_system.h>
 #include <engine/rendering/ecs/systems/particle_system.h>
+#include <engine/terrain/ecs/systems/terrain_system.h>
 #include <ospp/event.h>
 #include <ospp/mouse.h>
 #include <ospp/paths.h>
@@ -350,6 +351,7 @@ auto engine::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     ctx.add<rig_system>();
     ctx.add<particle_system>();
     ctx.add<physics_system>();
+    ctx.add<terrain_system>();
     ctx.add<input_system>();
     ctx.add<script_system>(ctx, parser);
     ctx.add<ui_system>();
@@ -536,6 +538,12 @@ auto engine::init_systems(const cmd_line::parser& parser) -> bool
         return false;
     }
 
+    ls.begin_module("Terrain");
+    if(!ls.check(ctx.get_cached<terrain_system>().init(ctx)))
+    {
+        return false;
+    }
+
     ls.begin_module("Input");
     if(!ls.check(ctx.get_cached<input_system>().init(ctx)))
     {
@@ -661,6 +669,11 @@ auto engine::deinit() -> bool
         return false;
     }
 
+    if(!ctx.get_cached<terrain_system>().deinit(ctx))
+    {
+        return false;
+    }
+
     if(!ctx.get_cached<particle_system>().deinit(ctx))
     {
         return false;
@@ -696,6 +709,7 @@ auto engine::destroy() -> bool
     ctx.remove<defaults>();
     ctx.remove<ui_system>();
     ctx.remove<script_system>();
+    ctx.remove<terrain_system>();
     ctx.remove<particle_system>();
     ctx.remove<input_system>();
     ctx.remove<physics_system>();

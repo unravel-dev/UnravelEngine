@@ -29,6 +29,8 @@
 #include <engine/meta/ecs/components/all_components.h>
 #include <engine/scripting/ecs/components/script_component.h>
 
+#include <editor/terrain/terrain_brush.h>
+#include <editor/terrain/terrain_starter.h>
 #include <filesystem/filesystem.h>
 #include <hpp/utility.hpp>
 
@@ -388,11 +390,20 @@ void create_ui_document_entity(rtti::context& ctx, entt::handle parent_entity)
 
 void create_terrain_entity(rtti::context& ctx, entt::handle parent_entity)
 {
-    queue_create_with_parent(ctx, parent_entity, "Create Terrain Entity",
+    // Selected with the Raise brush on, so a drag in the Scene view sculpts it at once.
+    queue_create_with_parent(
+        ctx,
+        parent_entity,
+        "Create Terrain Entity",
         [](rtti::context& ctx, scene& scn) -> entt::handle
         {
-            return defaults::create_terrain(ctx, scn);
-        });
+            auto terrain = create_starter_terrain(ctx, scn, math::vec3(0.0f));
+            auto& brushes = ctx.get_cached<terrain_brush_service>();
+            brushes.is_tool_active = true;
+            brushes.settings.mode = terrain_brush_mode::raise;
+            return terrain;
+        },
+        false);
 }
 
 // ============================================================================

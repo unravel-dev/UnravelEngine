@@ -24,6 +24,7 @@
 #include <audit/audit_code.h>
 #include <audit/audit_config.h>
 #include <audit/audit_facts.h>
+#include <engine/physics/physics_types.h>
 #include <audit/audit_report_io.h>
 #include <audit/audit_rules.h>
 #include <audit/audit_run.h>
@@ -709,6 +710,31 @@ void test_scene_rules()
                           contains(item.message, "1 Particle Emitter component leaves no decals where its particles land"));
     }
     check(reports_splats, "an emitter whose contacts leave decals is reported where the profile turns decals off");
+
+    // A terrain hole: only the profile whose physics is Bullet reports it.
+    in.scan.terrain_holes.push_back({"app:/data/Main.spfb", "uid-well", "Root/Well", {}});
+    in.profiles[0].resolved.physics.backend = unravel::physics_backend_type::box3d;
+    in.profiles[1].resolved.physics.backend = unravel::physics_backend_type::bullet;
+    const auto hole_issues = check_with(in, &audit::detail::check_scenes);
+    const auto* hole = find_rule_issue(hole_issues, audit::rules::TERRAIN_HOLES_BULLET);
+    require(hole != nullptr, "a terrain hole on Bullet is reported");
+    check(count_rule(hole_issues, audit::rules::TERRAIN_HOLES_BULLET) == 1 && hole->profiles == std::vector<std::string>{in.profiles[1].name} &&
+              hole->where.detail == "uid-well" && contains(hole->message, "Bullet"),
+          "for the Bullet profile alone, naming the hole's entity");
+    in.scan.terrain_holes.clear();
+
+    // Terrain layers that read twice: only the profile at Low Material Quality reports them.
+    in.scan.terrain_layer_reads.push_back({"app:/data/Main.spfb", "uid-valley", "Root/Valley", {"Meadow", "Cliff"}});
+    in.profiles[0].resolved.graphics.material_quality = unravel::material_graph_quality::high;
+    in.profiles[1].resolved.graphics.material_quality = unravel::material_graph_quality::low;
+    const auto read_issues = check_with(in, &audit::detail::check_scenes);
+    const auto* reads = find_rule_issue(read_issues, audit::rules::TERRAIN_LAYER_READS);
+    require(reads != nullptr, "terrain layers that read twice are reported at Low Material Quality");
+    check(count_rule(read_issues, audit::rules::TERRAIN_LAYER_READS) == 1 && reads->profiles == std::vector<std::string>{in.profiles[1].name} &&
+              reads->where.detail == "uid-valley" && contains(reads->message, "2 of the terrain's layers read") &&
+              reads->details == std::vector<std::string>{"Layer Meadow", "Layer Cliff"},
+          "for the Low profile alone, naming the terrain and its layers");
+    in.scan.terrain_layer_reads.clear();
 
     in.scan.local_space_collisions.push_back({"app:/data/Main.spfb", "uid-rain", "Root/Rain", {}});
     in.scan.collider_emitters.push_back({"app:/data/Main.spfb", {"Root/Sparks", "Root/Debris"}, 60.0 * 1500.0});

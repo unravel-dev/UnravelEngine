@@ -39,6 +39,7 @@
 #include "particle_emitter_component.hpp"
 #include "line_component.hpp"
 #include "trail_component.hpp"
+#include "terrain_component.hpp"
 #include "../../ui/ecs/components/ui_document_component.hpp"
 #include <tuple>
 
@@ -91,6 +92,12 @@ using all_serializeable_components = std::tuple<
     particle_emitter_component,
     line_component,
     trail_component,
+    terrain_component,
+    terrain_heightmap_component,
+    terrain_paint_component,
+    terrain_flatten_component,
+    terrain_noise_component,
+    terrain_hole_component,
     ui_document_component,
     script_component
     >;
@@ -141,6 +148,12 @@ using all_inspectable_components = std::tuple<
     particle_emitter_component,
     line_component,
     trail_component,
+    terrain_component,
+    terrain_heightmap_component,
+    terrain_paint_component,
+    terrain_flatten_component,
+    terrain_noise_component,
+    terrain_hole_component,
     ui_document_component
     >;
 
@@ -182,6 +195,12 @@ using all_addable_components = std::tuple<
     particle_emitter_component,
     line_component,
     trail_component,
+    terrain_component,
+    terrain_heightmap_component,
+    terrain_paint_component,
+    terrain_flatten_component,
+    terrain_noise_component,
+    terrain_hole_component,
     ui_document_component
     >;
 

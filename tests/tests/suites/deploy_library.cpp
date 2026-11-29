@@ -447,6 +447,90 @@ void test_walk(const deployment::content& found)
     check(wall != nullptr && wall->size == COMPILED_WALL_SIZE, "an asset's size is its compiled file's");
 }
 
+auto has_reference(const std::vector<deployment::content_reference>& references, const std::string& from, const std::string& to)
+    -> bool;
+
+/// What only terrain modifiers reference stays behind: the game's terrains ship baked.
+void test_edit_only_assets(const fs::path& root)
+{
+    std::printf("test_edit_only_assets\n");
+    using reason = deployment::content_reason;
+    deployment::content_source source;
+    source.project_root = root;
+    source.edit_only_components = {"terrain_heightmap_component", "terrain_paint_component"};
+    const auto sculpt = make_uid("30000000-0000-4000-8000-000000000001");
+    const auto paint = make_uid("30000000-0000-4000-8000-000000000002");
+    const auto shared = make_uid("30000000-0000-4000-8000-000000000003");
+    const auto prefab_used = make_uid("30000000-0000-4000-8000-000000000004");
+    add_asset(source.database, make_uid("30000000-0000-4000-8000-000000000005"), "app:/data/levels/world.spfb");
+    add_asset(source.database, make_uid("30000000-0000-4000-8000-000000000006"), "app:/data/prefabs/rock.pfb");
+    add_asset(source.database, sculpt, "app:/data/terrain/sculpt.exr");
+    add_asset(source.database, paint, "app:/data/terrain/paint.png");
+    add_asset(source.database, shared, "app:/data/textures/shared.png");
+    add_asset(source.database, prefab_used, "app:/data/textures/prefab_used.png");
+    // A brace in a string inside a modifier's section must not end the section early.
+    write_text(root / "data/levels/world.spfb",
+               "{\"entities\": [{\"terrain_component\": {\"layers\": [{\"name\": \"Rock}\"}]},\n"
+               " \"terrain_heightmap_component\": {\"modifier\": {\"order\": 1.0}, \"note\": \"}\", \"heightmap\": {\"uid\": " +
+                   quote(sculpt) + "}},\n" + " \"terrain_paint_component\": {\"weight_map\": {\"uid\": " + quote(paint) +
+                   "}, \"extra\": {\"uid\": " + quote(shared) + "}, \"more\": {\"uid\": " + quote(prefab_used) +
+                   "}}},\n" + " {\"model_component\": {\"material\": {\"uid\": " + quote(shared) + "}}}]}");
+    write_text(root / "data/prefabs/rock.pfb", "{\"model_component\": {\"texture\": {\"uid\": " + quote(prefab_used) + "}}}");
+
+    const auto check_shipped = [](const deployment::content& found, const deploy_settings& params, const char* key, bool shipped)
+    {
+        const auto* entry = found.find(key);
+        return entry != nullptr && deployment::is_shipped(params, *entry) == shipped;
+    };
+    const auto is_edit_only = [](const deployment::content& found, const char* key)
+    {
+        const auto* entry = found.find(key);
+        return entry != nullptr && entry->use == reason::edit_only && !entry->is_used;
+    };
+
+    deploy_settings used_only;
+    used_only.deploy_only_used_assets = true;
+    const auto walked = deployment::detect_content(source, used_only, "app:/data/levels/world.spfb");
+    check(is_edit_only(walked, "app:/data/terrain/sculpt.exr") && is_edit_only(walked, "app:/data/terrain/paint.png"),
+          "a walk does not follow what only terrain modifiers reference");
+    check(!check_shipped(walked, used_only, "app:/data/terrain/sculpt.exr", true) &&
+              check_shipped(walked, used_only, "app:/data/textures/shared.png", true),
+          "an asset a modifier and a model both use ships, one only modifiers use does not");
+
+    deploy_settings everything;
+    const auto all_walked = deployment::detect_content(source, everything, "app:/data/levels/world.spfb");
+    const auto listed = deployment::list_content(source, everything);
+    for(const auto* found : {&all_walked, &listed})
+    {
+        check(check_shipped(*found, everything, "app:/data/terrain/sculpt.exr", false) &&
+                  check_shipped(*found, everything, "app:/data/terrain/paint.png", false),
+              "a deploy that ships everything leaves out what only terrain modifiers reference");
+        check(check_shipped(*found, everything, "app:/data/textures/shared.png", true) &&
+                  check_shipped(*found, everything, "app:/data/textures/prefab_used.png", true),
+              "and ships what anything else references, a prefab no scene reaches too");
+        check(check_shipped(*found, everything, "app:/data/levels/world.spfb", true), "the scene itself ships");
+    }
+    deploy_settings included;
+    included.deploy_included = {"app:/data/terrain/sculpt.exr"};
+    check(check_shipped(listed, included, "app:/data/terrain/sculpt.exr", true), "an include rule ships it anyway");
+
+    deployment::content_source plain = source;
+    plain.edit_only_components.clear();
+    const auto unmarked = deployment::list_content(plain, everything);
+    check(check_shipped(unmarked, everything, "app:/data/terrain/sculpt.exr", true),
+          "without edit-only components nothing is held back");
+    deploy_settings uncooked;
+    uncooked.deploy_cooked_assets = false;
+    const auto uncooked_walk = deployment::detect_content(source, uncooked, "app:/data/levels/world.spfb");
+    const auto uncooked_list = deployment::list_content(source, uncooked);
+    check(check_shipped(uncooked_walk, uncooked, "app:/data/terrain/sculpt.exr", true) &&
+              check_shipped(uncooked_list, uncooked, "app:/data/terrain/paint.png", true),
+          "a deploy that ships its scenes uncooked keeps their modifiers, and the images they read");
+    const auto references = deployment::find_content_references(source);
+    check(has_reference(references, "app:/data/levels/world.spfb", "app:/data/terrain/sculpt.exr"),
+          "the reference list still names what a modifier references");
+}
+
 /// A profile's deploy walks the settings it ships, not the project's file.
 void test_walk_shipped_settings(walk_project project)
 {
@@ -3213,6 +3297,7 @@ void run_deploy_library_suite(rtti::context&)
         const auto walked = deployment::detect_content(project.source, params, project.startup_scene);
         RUN_CASE(test_walk(walked));
         RUN_CASE(test_walk_shipped_settings(project));
+        RUN_CASE(test_edit_only_assets(temp / "edit_only"));
         RUN_CASE(test_content_references(project));
         RUN_CASE(test_walk_engine(temp / "walk_engine"));
         RUN_CASE(test_walk_engine_edges(temp / "walk_engine_edges"));

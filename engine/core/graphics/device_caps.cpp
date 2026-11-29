@@ -370,6 +370,7 @@ auto make_device_caps(const bgfx::Caps& caps) -> device_caps
         static_cast<std::uint8_t>(std::min<std::uint32_t>(caps.limits.maxComputeBindings, UINT8_MAX));
     result.max_storage_textures_per_stage = result.max_compute_bindings;
     result.max_texture_size = caps.limits.maxTextureSize;
+    result.max_texture_layers = caps.limits.maxTextureLayers;
     result.max_frame_buffer_attachments = caps.limits.maxFBAttachments;
     std::copy(std::begin(caps.formats), std::end(caps.formats), result.formats.begin());
     return result;

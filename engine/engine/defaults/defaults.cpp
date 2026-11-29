@@ -37,6 +37,7 @@
 #include <engine/rendering/ecs/components/volume_component.h>
 #include <engine/ui/ecs/components/ui_document_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
+#include <engine/terrain/ecs/components/terrain_component.h>
 
 #include <logging/logging.h>
 #include <string_utils/utils.h>
@@ -784,9 +785,6 @@ void defaults::focus_camera_on_bounds(entt::handle camera, const math::bbox& bou
 }
 namespace
 {
-/// The built-in shape the editor's Terrain entry creates.
-constexpr const char* TERRAIN_MESH_NAME = "terrain_test";
-
 /// The key of the built-in shape a menu or a tool calls `name` ("Capsule 2m" -> the file capsule_2m.emesh).
 auto get_built_in_mesh_key_of_name(const std::string& name) -> std::string
 {
@@ -912,11 +910,13 @@ auto defaults::create_mesh_entity_at(rtti::context& ctx,
 
 auto defaults::create_terrain(rtti::context& ctx, scene& scn, math::vec3 pos) -> entt::handle
 {
-    auto object = create_mesh_entity_at(ctx, scn, get_built_in_mesh_key(TERRAIN_MESH_NAME), pos);
-    if(object)
-    {
-        object.get<tag_component>().name = "Terrain";
-    }
+    (void)ctx;
+    auto object = scn.create_entity("Terrain");
+    auto& terrain = object.emplace<terrain_component>();
+    terrain.set_material(model::default_material());
+    // Centred on @p pos: the entity holds the terrain's first sample, at its corner.
+    const math::vec2 size = terrain.get_layout().get_size();
+    object.get<transform_component>().set_position_global(pos - math::vec3(size.x * 0.5f, 0.0f, size.y * 0.5f));
     return object;
 }
 

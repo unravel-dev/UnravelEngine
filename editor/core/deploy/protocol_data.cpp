@@ -87,10 +87,20 @@ void write_shader_set_packs(const protocol_job& job, const compiled_file_filter&
     }
 }
 
+/// Whether @p relative (to the compiled cache) is a terrain bake: .terrain/<key>.tdata.
+auto is_terrain_bake_file(const fs::path& relative) -> bool
+{
+    return relative.extension() == ".tdata" && !relative.empty() && relative.begin()->generic_string() == ".terrain";
+}
+
 auto make_shipped_filter(const protocol_job& job) -> compiled_file_filter
 {
     return [&job](const fs::path& file, const fs::path& relative)
     {
+        if(is_terrain_bake_file(relative))
+        {
+            return job.terrain_files.count(relative.generic_string()) != 0;
+        }
         return is_shipped_compiled_file(file, job.with_debug_symbols) && !is_other_shader_variant(file, job.shader_variants) &&
                !job.left_out.contains(get_source_key(job.protocol, relative));
     };

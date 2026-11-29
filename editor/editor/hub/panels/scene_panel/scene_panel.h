@@ -9,6 +9,7 @@
 #include "gizmos/gizmos_renderer.h"
 #include "../viewport_stats_overlay.h"
 #include "../panel_toolbar.h"
+#include "terrain_tool.h"
 #include "../view_render_scale.h"
 #include "../viewport_device_frame.h"
 #include "../visualization_menu.h"
@@ -205,6 +206,10 @@ private:
     ImVec2 drag_current_pos_{};
     bool was_using_gizmo_{false};
     line_point_edit line_point_edit_{};
+    /// The terrain brushes, while a terrain is selected.
+    terrain_tool terrain_tool_{};
+    /// The terrain tool took the mouse this frame: clicks neither select nor drag a selection.
+    bool terrain_tool_has_mouse_ = false;
 
     std::string fullscreen_name_{};
 

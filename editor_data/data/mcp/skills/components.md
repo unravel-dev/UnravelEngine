@@ -736,6 +736,67 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   scene_set_post_process_materials_batch and
   scene_remove_post_process_materials_batch edit them, one undo step a call.
 
+## Terrain
+
+- scene_create_batch kind "terrain" makes a flat 512 m terrain centred on the
+  origin, ready to sculpt and paint: the project's starter material (a Terrain
+  Layers graph) and layers Grass, Dirt, Rock and Snow, copied into
+  app:/data/Terrain/Starter the first time. Its first sample (its corner) is
+  at the entity's position; it lies along X and Z and ignores rotation and
+  scale. Terrain: layout {sample_spacing, tile_quads (32-1024, a
+  power of two), tiles_x, tiles_z, height_min, height_max} (rows Sample
+  Spacing ... Highest Height), material, layers, patch_quads, detail_distance,
+  casts_shadows, collision, physics_material. bake_key is saved, never set.
+- Modifier components shape the terrain above them in the hierarchy, else the
+  smallest terrain whose extent holds their entity (parent them to their
+  terrain where terrains overlap), each a rectangle of size [x, z] metres
+  centred on it, applied by modifier.order (lower first): Terrain Heightmap (heightmap image, height_offset,
+  height_scale, blend replace / add / max / min, falloff), Terrain Flatten
+  (to the entity's height; mode flatten / raise / lower, falloff), Terrain
+  Noise (noise {amplitude, wavelength, octaves, seed, falloff}), Terrain Hole
+  (mask, optional), Terrain Paint (layer index, weight_map, strength,
+  falloff). The editor bakes after each change; the terrain follows a moment
+  later. Holes do not collide on Bullet.
+- layers: [{name, albedo, normal, size, roughness, normal_strength, physics,
+  rotation, break_up_tiling, far_size, far_distance}], at most 32; albedo's
+  alpha is the height the layers blend by. size is metres a repeat; rotation
+  (degrees) turns the textures; break_up_tiling hides the repeat with a second
+  read at shifting offsets; far_size (0 off) is metres a repeat from
+  far_distance on, blending in from half that. physics is a
+  physics material: where the layer is painted most, the ground has its grip
+  and bounce (per cell on Box3D, per tile on Bullet); TerrainComponent.
+  TryGetLayer in C# names the layer under a point, such as a cast's hit. Only a material with
+  a Terrain Layers node (its Material Attributes into the Surface Output)
+  draws them; every layer's textures take the first layer's size and format.
+  The node's Side Projection (1, the default) reads steep slopes from the
+  side so their textures do not stretch; left at 1 it is off at Low Material
+  Quality (phone and web starting profiles). A layer whose texture does not fit
+  draws flat and says why at its Albedo or Normal row in the Inspector.
+  Terrain Layer Weight (layer index; 0 to 1 painted, before the height blend)
+  and Terrain Coordinates (metres from the terrain's first corner, x and z)
+  give a terrain's own graph masks and places for textures of its own; a
+  graph with any of the three is a terrain material, which meshes do not draw.
+- A mesh blends into the terrain under it with the Terrain Surface node (the
+  terrain's surface there) and Height Above Terrain (metres over the ground;
+  10000 where there is none): Blend Material Attributes of the mesh's own
+  surface and Terrain Surface, by saturate(1 - height / blend height). Such a
+  graph keeps to 11 textures, and the mesh casts the default shadow.
+- terrain_brush {entity_id, mode raise / lower / smooth / flatten / erode /
+  ramp / noise / hole / paint, points [[x, z], ...], radius, strength,
+  hardness, layer, terrace_step, talus_angle, noise_size, invert,
+  seconds_per_point} sculpts, cuts or paints as one stroke and one undo step,
+  as the Scene view's terrain tool does; its images go to
+  app:/data/Terrain Layers. ramp lays a slope from the first point to the
+  last; invert works the brush the other way (Shift in the Scene view).
+- A deploy ships terrains baked: the modifiers and the images only they read
+  stay behind (the Content tab says "Used by terrain modifiers"), and a
+  profile with GI off ships no terrain GI data.
+- scene_raycast hits terrains, so cast down to put things on the ground.
+- Plants and stones scattered over a terrain: raise each Model's
+  model.cull_screen_size (the share of the view's height under which it is not
+  drawn and casts no shadow; 0.005 by default, 0 never) so the far small ones
+  cost nothing: about 0.01 hides a 20 m tree past 1.8 km.
+
 ## Do
 
 - Read the schema (scene_list_components {component}) before writing values;

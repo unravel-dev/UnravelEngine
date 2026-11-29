@@ -128,6 +128,31 @@ auto get_component_icon() -> std::string
     {
         return ICON_MDI_CHART_BELL_CURVE;
     }
+    // Terrain
+    else if constexpr(std::is_same<T, terrain_component>::value)
+    {
+        return ICON_MDI_TERRAIN;
+    }
+    else if constexpr(std::is_same<T, terrain_heightmap_component>::value)
+    {
+        return ICON_MDI_IMAGE_FILTER_HDR;
+    }
+    else if constexpr(std::is_same<T, terrain_paint_component>::value)
+    {
+        return ICON_MDI_BRUSH;
+    }
+    else if constexpr(std::is_same<T, terrain_flatten_component>::value)
+    {
+        return ICON_MDI_ARROW_COLLAPSE_VERTICAL;
+    }
+    else if constexpr(std::is_same<T, terrain_noise_component>::value)
+    {
+        return ICON_MDI_WAVES;
+    }
+    else if constexpr(std::is_same<T, terrain_hole_component>::value)
+    {
+        return ICON_MDI_CIRCLE_OUTLINE;
+    }
     // Animation
     else if constexpr(std::is_same<T, animation_component>::value)
     {

@@ -11,12 +11,31 @@
 #include <engine/physics/ecs/components/ragdoll_component.h>
 #include <engine/physics/physics_types.h>
 #include <engine/rendering/camera.h>
+#include <engine/terrain/terrain_data.h>
 #include <graphics/debugdraw.h>
 
 #include <memory>
+#include <vector>
 
 namespace unravel
 {
+
+/// A terrain's collision: its baked tiles, placed with their first sample at origin, and its surfaces.
+struct physical_terrain
+{
+    std::shared_ptr<const terrain_data> data;
+    math::vec3 origin{0.0f};
+    /// The surface where no layer has one of its own.
+    physics_material material;
+    /// Per terrain layer, the surface where that layer is painted most. Empty when no layer has one of its own.
+    std::vector<physics_material> layer_materials;
+
+    /// The surface where terrain layer @p layer is painted most: its own, else material.
+    auto get_layer_material(uint32_t layer) const -> const physics_material&
+    {
+        return layer < layer_materials.size() ? layer_materials[layer] : material;
+    }
+};
 
 /**
  * @class physics_backend
@@ -161,6 +180,14 @@ public:
     /// Ragdoll bodies are made in the next sync, from the animated pose physics_system captured.
     virtual void on_create_ragdoll_component(entt::registry& r, entt::entity e) = 0;
     virtual void on_destroy_ragdoll_component(entt::registry& r, entt::entity e) = 0;
+
+    /**
+     * @brief Gives @p entity static height-field colliders for @p terrain, one per tile, in place of any it had.
+     * While playing only. Holes let bodies through where the backend has them (Box3D); elsewhere they collide.
+     */
+    virtual void set_terrain_colliders(entt::handle entity, const physical_terrain& terrain) = 0;
+    /// Removes the colliders set_terrain_colliders gave @p entity.
+    virtual void remove_terrain_colliders(entt::handle entity) = 0;
 
     virtual void move_character(character_controller_component& comp, const math::vec3& displacement) = 0;
     virtual void jump_character(character_controller_component& comp, const math::vec3& direction) = 0;

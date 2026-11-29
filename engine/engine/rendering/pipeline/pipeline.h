@@ -148,6 +148,10 @@ struct pipeline_stats
     /// G-buffer, one per renderer with a see-through material in the translucency pass).
     uint32_t drawn_dynamic_renderers = 0;
     uint32_t drawn_dynamic_batches = 0;
+    /// Terrains: the patches the views drew, and the draws they took (one per page and patch size, one per patch with
+    /// holes).
+    uint32_t drawn_terrain_patches = 0;
+    uint32_t terrain_draws = 0;
 
     // Static mesh batching statistics
     batch_stats batching_stats;

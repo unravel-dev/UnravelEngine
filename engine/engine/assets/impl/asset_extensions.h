@@ -332,7 +332,9 @@ inline auto get_format_version<unravel::material>() -> uint64_t
     //     lists, the material function copies one object keyed by function, vectors, quaternions and colors single
     //     values.
     // 19: a binding keeps whether its shader has the particle variants (Particle Use).
-    return 19;
+    // 20: and whether it reads a terrain's layers (Terrain Layers).
+    // 21: and whether a mesh's reads the terrain under it (Terrain Surface, Height Above Terrain).
+    return 21;
 }
 
 template<>

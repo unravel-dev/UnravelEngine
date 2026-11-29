@@ -12,6 +12,7 @@
 #include <engine/events.h>
 #include <engine/meta/ecs/components/all_components.h>
 #include <engine/rendering/dynamic_geometry/dynamic_geometry_draw.h>
+#include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
@@ -631,6 +632,8 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
             {
                 anything_picked |= pick_dynamic_renderers(target_scene->create_handle(e), original_camera, pick_camera, pass.id);
             });
+        // Terrains are picked by what they draw.
+        anything_picked |= pick_terrains(*target_scene->registry, original_camera, pick_camera, pass.id);
 
         bgfx::discard();
 
@@ -842,6 +845,46 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
         // Clear the callback after processing
         pick_callback_ = {};
     }
+}
+
+auto picking_manager::pick_terrains(entt::registry& registry, const camera& original_camera, const camera& pick_camera, bgfx::ViewId view)
+    -> bool
+{
+    if(registry.storage<terrain_component>().empty())
+    {
+        terrain_picking_.set_wanted(false);
+        return false;
+    }
+    terrain_picking_.set_wanted(true);
+    bool is_picked = false;
+    terrain_draw draw;
+    registry.view<terrain_component, active_component>().each(
+        [&](auto e, auto&& terrain, auto&& /*active*/)
+        {
+            if(!terrain.get_data() || !pick_camera.test_aabb(terrain.get_world_bounds()))
+            {
+                return;
+            }
+            draw.data = terrain.get_data();
+            draw.origin = terrain.get_origin();
+            draw.settings = terrain.get_draw_settings();
+            // The patches the view draws, in the pick camera's narrow frustum.
+            terrain_picking_.select(draw, original_camera.get_position(), &pick_camera.get_frustum());
+            const math::vec4 color_id = get_pick_id_color(e);
+            const uint64_t state =
+                BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | gfx::depth_test_nearer | BGFX_STATE_CULL_CCW;
+            const uint32_t draws = terrain_picking_.submit_position_only(view,
+                                                                        draw,
+                                                                        id_fragment_shader_,
+                                                                        gfx::shader::DEFAULT_VARIANT,
+                                                                        state,
+                                                                        [&]()
+                                                                        {
+                                                                            program_->set_uniform("u_id", math::value_ptr(color_id));
+                                                                        });
+            is_picked = is_picked || draws > 0;
+        });
+    return is_picked;
 }
 
 auto picking_manager::pick_dynamic_renderers(entt::handle entity, const camera& original_camera, const camera& pick_camera, bgfx::ViewId view)

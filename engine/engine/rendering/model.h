@@ -599,6 +599,26 @@ public:
      */
     void set_lod_transition_time(seconds_t time);
 
+    /// The share of a view's height a model's bounds cover, as a diameter, below which it is not drawn, by default.
+    static constexpr float DEFAULT_CULL_SCREEN_SIZE = 0.005f;
+
+    /**
+     * @brief Gets the cull screen size: the share of a view's height (as a diameter) the model's bounds must cover to
+     * be drawn and to cast a shadow in it, 0 to 1. 0 never hides it for its size.
+     */
+    auto get_cull_screen_size() const -> float;
+
+    /**
+     * @brief Sets the cull screen size (see get_cull_screen_size); kept between 0 and 1.
+     */
+    void set_cull_screen_size(float size);
+
+    /**
+     * @brief Whether @p world_bounds cover less of @p cam's view height than the cull screen size: the model is not
+     * drawn in that view and casts no shadow into it.
+     */
+    auto is_too_small_on_screen(const math::bbox& world_bounds, const camera& cam) const -> bool;
+
     /**
      * @brief Calculates the LOD data for the model using distance-based hysteresis with time-based transitions.
      * Hysteresis prevents rapid LOD switching; transitions smooth the actual switch when it occurs.
@@ -613,7 +633,7 @@ public:
      * @param cam The camera.
      * @param dt Delta time for updating transition progress.
      * @return True if the LOD data was calculated successfully, false when the model is not
-     *         loaded, has unpopulated bounds, or is below the minimum screen size (culled).
+     *         loaded, has unpopulated bounds, or is below its cull screen size (culled).
      */
     auto calculate_lod_data(lod_data& data, const math::bbox& world_bounds, const camera& cam, float dt) const -> bool;
 
@@ -1023,6 +1043,8 @@ private:
     float lod_hysteresis_{0.02f};
     /// LOD transition duration in seconds (0 = instant switching, >0 = smooth dithered crossfade).
     seconds_t lod_transition_time_{0.0f};
+    /// The share of a view's height the model must cover to be drawn there (get_cull_screen_size).
+    float cull_screen_size_{DEFAULT_CULL_SCREEN_SIZE};
 
     std::vector<float> lod_screen_sizes_;
 };

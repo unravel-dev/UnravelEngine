@@ -73,6 +73,9 @@ public:
     void on_create_ragdoll_component(entt::registry& r, entt::entity e) override;
     void on_destroy_ragdoll_component(entt::registry& r, entt::entity e) override;
 
+    void set_terrain_colliders(entt::handle entity, const physical_terrain& terrain) override;
+    void remove_terrain_colliders(entt::handle entity) override;
+
     auto get_world_stats() const -> world_stats override;
     void clear_kinematic_velocities(physics_component& comp) override;
 

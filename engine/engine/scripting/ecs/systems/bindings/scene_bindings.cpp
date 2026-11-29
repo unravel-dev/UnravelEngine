@@ -1,5 +1,6 @@
 // Scene + Entity bindings share one TU: Entity component helpers are used by Scene find APIs.
 #include "script_glue_common.h"
+#include <engine/terrain/ecs/components/terrain_component.h>
 #include "script_bindings.h"
 
 #include "../script_interop.h"
@@ -518,6 +519,7 @@ int register_componetns = []()
     native_comp_lut::register_native_component<id_component>("Unravel.Core.IdComponent");
     native_comp_lut::register_native_component<model_component>("Unravel.Core.ModelComponent");
     native_comp_lut::register_native_component<camera_component>("Unravel.Core.CameraComponent");
+    native_comp_lut::register_native_component<terrain_component>("Unravel.Core.TerrainComponent");
     native_comp_lut::register_native_component<light_component>("Unravel.Core.LightComponent");
     native_comp_lut::register_native_component<skylight_component>("Unravel.Core.SkylightComponent");
     native_comp_lut::register_native_component<reflection_probe_component>("Unravel.Core.ReflectionProbeComponent");

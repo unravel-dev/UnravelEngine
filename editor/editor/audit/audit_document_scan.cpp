@@ -29,6 +29,7 @@
 #include <engine/rendering/ecs/components/ssr_component.h>
 #include <engine/rendering/ecs/components/taa_component.h>
 #include <engine/rendering/ecs/components/trail_component.h>
+#include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/material_graph/material_graph_compiler.h>
@@ -324,6 +325,40 @@ auto get_scene_contact_needs(const particle_emitter_component& emitter) -> audit
     needs.sends_death_events = emitter.get_send_death_events();
     needs.lights_scene = emitter.get_light_count() > 0;
     return needs;
+}
+
+/// The enabled Terrain Hole modifiers of @p registry (a document's entities).
+void add_terrain_holes(entt::registry& registry, const std::string& document, audit::document_scan& out)
+{
+    for(const auto entity : registry.view<terrain_hole_component>())
+    {
+        const entt::handle handle(registry, entity);
+        if(handle.get<terrain_hole_component>().modifier.enabled)
+        {
+            out.terrain_holes.push_back({document, audit_entity_uid(handle), make_audit_entity_path(handle), {}});
+        }
+    }
+}
+
+/// The terrains of @p registry (a document's entities) whose layers read their textures twice.
+void add_terrain_layer_reads(entt::registry& registry, const std::string& document, audit::document_scan& out)
+{
+    for(const auto entity : registry.view<terrain_component>())
+    {
+        const entt::handle handle(registry, entity);
+        audit::terrain_layer_reads reads{document, audit_entity_uid(handle), make_audit_entity_path(handle), {}};
+        for(const auto& layer : handle.get<terrain_component>().get_layers())
+        {
+            if(is_read_twice(layer))
+            {
+                reads.layers.push_back(layer.name);
+            }
+        }
+        if(!reads.layers.empty())
+        {
+            out.terrain_layer_reads.push_back(std::move(reads));
+        }
+    }
 }
 
 /// The emitters whose collision cannot work, costs casts or runs on the graphics processor: the ones that collide
@@ -660,6 +695,8 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     add_joint_problems(registry, document.key, out);
     add_emitter_material_problems(registry, document.key, out);
     add_emitter_collisions(registry, document.key, out);
+    add_terrain_holes(registry, document.key, out);
+    add_terrain_layer_reads(registry, document.key, out);
     add_strip_material_problems(registry, document.key, shown_vertex_colors_, out);
     add_feature_uses(registry, document.key, out);
     add_audio_sources(registry, document.key, out);

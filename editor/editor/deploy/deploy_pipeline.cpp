@@ -24,6 +24,9 @@
 #include <deploy/web.h>
 #include <deploy/windows_resources.h>
 #include <editor/editing/prefab_bake.h>
+#include <editor/terrain/terrain_cook.h>
+#include <engine/physics/physics_types.h>
+#include <engine/settings/settings.h>
 #include <editor/system/project_manager.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
@@ -298,19 +301,44 @@ auto make_cook_staging() -> fs::path
 auto find_left_out_assets(asset_manager& am, const deploy_settings& params, const settings& shipped_settings)
     -> left_out_assets
 {
-    if(!is_filtered(params))
-    {
-        return {};
-    }
     const auto source = make_project_content_source(am, shipped_settings);
     const auto found = needs_walk(params) ? detect_content(source, params, shipped_settings.standalone.startup_scene.id())
-                                          : list_content(source);
+                                          : list_content(source, params);
     auto left_out = get_left_out_keys(params, found);
     APPLOG_INFO("Deploy: shipping {} of {} project and engine assets; {} left out (see the Deploy window's Content tab).",
                 found.entries.size() - left_out.size(),
                 found.entries.size(),
                 left_out.size());
     return left_out;
+}
+
+/// The terrain's vertex shader: a deploy whose scenes hold no terrain leaves it out.
+constexpr const char* TERRAIN_VERTEX_SHADER_KEY = "engine:/data/shaders/terrain/vs_terrain.eshader";
+
+/// Bakes the project's terrains into `staging`, with what the profile's physics and renderer read.
+auto cook_terrains(rtti::context& ctx,
+                   const fs::path& staging,
+                   const settings& shipped_settings,
+                   const left_out_assets& left_out) -> terrain_cook_result
+{
+    terrain_contents contents;
+    contents.box3d_height_fields = resolve_physics_backend(shipped_settings.physics.backend) == physics_backend_type::box3d;
+    contents.gi = shipped_settings.graphics.limits.global_illumination;
+    return cook_project_terrains(ctx, staging, contents, left_out);
+}
+
+/// What keeps a terrain cook from shipping, one sentence a line.
+auto describe_terrain_cook_problems(const terrain_cook_result& result) -> std::string
+{
+    std::string text;
+    for(const auto& lines : {result.stale, result.failed})
+    {
+        for(const auto& line : lines)
+        {
+            text += text.empty() ? line : "\n" + line;
+        }
+    }
+    return text;
 }
 
 /// Cooks the prefabs into `staging`; why it could not, or empty.
@@ -440,8 +468,11 @@ auto make_framework_trim(const deploy_plan& plan) -> framework_trim
     return trim;
 }
 
-auto make_plan(rtti::context& ctx, const deploy_settings& params, const fs::path& staging, left_out_assets left_out)
-    -> deploy_plan
+auto make_plan(rtti::context& ctx,
+               const deploy_settings& params,
+               const fs::path& staging,
+               left_out_assets left_out,
+               std::set<std::string> terrain_files) -> deploy_plan
 {
     auto& am = ctx.get_cached<asset_manager>();
     deploy_plan plan;
@@ -500,6 +531,7 @@ auto make_plan(rtti::context& ctx, const deploy_settings& params, const fs::path
                                     ENGINE_PROTOCOL,
                                     {staging / ENGINE_PROTOCOL, plan.engine_textures.front().variants, engine_shaders},
                                     std::move(left_out));
+    plan.app.terrain_files = std::move(terrain_files);
     add_texture_sets(plan);
     plan.app.shader_sets = get_web_shader_sets(params);
     plan.engine.shader_sets = plan.app.shader_sets;
@@ -1026,6 +1058,18 @@ auto deploy_project(rtti::context& ctx, const deploy_settings& params) -> deploy
         fs::remove_all(staging, ec);
         return make_failed_step(th, STEP_COOK, cook_error);
     }
+    auto terrain_cook = cook_terrains(ctx, staging, shipped_settings, left_out);
+    if(!terrain_cook.stale.empty() || !terrain_cook.failed.empty())
+    {
+        fs::error_code ec;
+        fs::remove_all(staging, ec);
+        return make_failed_step(th, STEP_COOK, describe_terrain_cook_problems(terrain_cook));
+    }
+    if(terrain_cook.files.empty())
+    {
+        // A game without a terrain ships none of its shaders.
+        left_out.insert(TERRAIN_VERTEX_SHADER_KEY);
+    }
     fs::error_code ec;
     const auto output = get_output_location(params);
     fs::create_directories(output, ec);
@@ -1036,7 +1080,8 @@ auto deploy_project(rtti::context& ctx, const deploy_settings& params) -> deploy
         return make_failed_step(th, STEP_FOLDER, fmt::format("The deploy folder {} cannot be written.", output.generic_string()));
     }
     fs::create_directories(get_data_root(params), ec);
-    const auto plan = std::make_shared<const deploy_plan>(make_plan(ctx, params, staging, std::move(left_out)));
+    const auto plan =
+        std::make_shared<const deploy_plan>(make_plan(ctx, params, staging, std::move(left_out), std::move(terrain_cook.files)));
     if(const auto removal_error = remove_earlier_extra_files(*plan); !removal_error.empty())
     {
         fs::remove_all(staging, ec);

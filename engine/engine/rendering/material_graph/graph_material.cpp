@@ -539,6 +539,16 @@ auto graph_material::reads_vertex_outputs() const -> bool
     return binding_.reads_vertex_outputs;
 }
 
+auto graph_material::uses_terrain_layers() const -> bool
+{
+    return binding_.uses_terrain_layers;
+}
+
+auto graph_material::uses_terrain_blend() const -> bool
+{
+    return binding_.uses_terrain_blend;
+}
+
 auto graph_material::has_vertex_stage() const -> bool
 {
     return binding_.uses_world_position_offset || binding_.reads_vertex_outputs;
@@ -561,6 +571,12 @@ auto graph_material::get_max_world_position_offset() const -> float
 
 auto graph_material::draws_own_shadow() const -> bool
 {
+    // A terrain's layers exist only on a terrain, which casts its own shadow: a mesh casts the default one. A mesh
+    // reading the terrain under it does too: the shadow passes bind no terrain.
+    if(binding_.uses_terrain_layers || binding_.uses_terrain_blend)
+    {
+        return false;
+    }
     return binding_.uses_opacity_mask || binding_.uses_world_position_offset || binding_.casts_forward_shadow;
 }
 

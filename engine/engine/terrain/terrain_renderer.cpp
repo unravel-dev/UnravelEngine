@@ -1,0 +1,985 @@
+#include "terrain_renderer.h"
+
+#include <engine/assets/asset_manager.h>
+#include <engine/engine.h>
+#include <engine/rendering/material_graph/graph_material.h>
+#include <engine/terrain/ecs/systems/terrain_system.h>
+
+#include <graphics/device_caps.h>
+#include <graphics/graphics.h>
+#include <logging/logging.h>
+
+#define XXH_INLINE_ALL
+#include <filesystem/xxhash.h>
+
+#include <algorithm>
+#include <cmath>
+
+namespace unravel
+{
+
+namespace
+{
+/// Bytes of one instance: three vec4 (vs_terrain.eshader's i_data0..2).
+constexpr uint16_t TERRAIN_INSTANCE_STRIDE = 48;
+/// A morph distance no camera reaches: the coarsest level never morphs.
+constexpr float NEVER_MORPHS = 1.0e30f;
+/// The share of a level's distance band, from its far end, where its vertices morph toward the coarser level. At most
+/// 1 - sqrt(2) / 2: a patch reaches at most its level's reach plus its diagonal (half the reach) from the camera, and
+/// the coarser patch beside its far corner must not have begun to morph there.
+constexpr float MORPH_SHARE = 0.25f;
+/// The most layers one height page holds: a texture array of more is slow to create on some drivers, and WebGL 2
+/// guarantees 256.
+constexpr uint32_t MAX_PAGE_LAYERS = 256;
+
+/// The stages of the Terrain Layers textures (mg_terrain.sh).
+constexpr uint8_t TERRAIN_CONTROL_STAGE = 13;
+constexpr uint8_t TERRAIN_ALBEDO_STAGE = 14;
+constexpr uint8_t TERRAIN_NORMAL_STAGE = 15;
+/// The stage of the heights a mesh blending into a terrain reads (mg_terrain.sh, MATERIAL_TERRAIN_BLEND).
+constexpr uint8_t TERRAIN_BLEND_HEIGHTS_STAGE = 12;
+
+/// A one-texel, one-layer array of @p format holding @p bytes: what bind_blend binds without a terrain.
+auto make_stand_in_array(bgfx::TextureFormat::Enum format, const std::vector<uint8_t>& bytes) -> gfx::texture::ptr
+{
+    gfx::texture_desc desc;
+    desc.size = {1, 1};
+    desc.format = format;
+    desc.flags = BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP;
+    desc.layers = 1;
+    auto texture = std::make_shared<gfx::texture>(desc);
+    if(texture->is_valid())
+    {
+        bgfx::updateTexture2D(texture->native_handle(), 0, 0, 0, 0, 1, 1, bgfx::copy(bytes.data(), uint32_t(bytes.size())));
+    }
+    return texture;
+}
+
+/// The vertex of a patch grid: its x and z in grid points.
+auto get_patch_layout() -> const bgfx::VertexLayout&
+{
+    static const bgfx::VertexLayout layout = []
+    {
+        bgfx::VertexLayout result;
+        result.begin().add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float).end();
+        return result;
+    }();
+    return layout;
+}
+
+/// The base-2 logarithm of a power of two.
+auto log2_of(uint32_t value) -> uint32_t
+{
+    uint32_t log = 0;
+    while(value > 1)
+    {
+        value >>= 1;
+        ++log;
+    }
+    return log;
+}
+
+/// @p settings' patch quads as a power of two from 16 to 64 that fits a tile of @p tile_quads.
+auto get_patch_quads(const terrain_draw_settings& settings, uint32_t tile_quads) -> uint32_t
+{
+    uint32_t patch = terrain_layout::MIN_PATCH_QUADS;
+    while(patch < 64 && patch * 2 <= settings.patch_quads)
+    {
+        patch *= 2;
+    }
+    return std::min(patch, tile_quads);
+}
+
+/// How far from the camera each level reaches, and where its morph starts and ends.
+struct terrain_ranges
+{
+    uint32_t patch_quads = 32;
+    uint32_t top_level = 0;
+    std::vector<float> reach;
+    std::vector<float> morph_start;
+    std::vector<float> morph_end;
+};
+
+auto compute_ranges(const terrain_draw& draw) -> terrain_ranges
+{
+    const terrain_layout& layout = draw.data->layout;
+    terrain_ranges ranges;
+    ranges.patch_quads = get_patch_quads(draw.settings, layout.tile_quads);
+    ranges.top_level = log2_of(layout.tile_quads / ranges.patch_quads);
+    // A level must reach past twice its node's size, or a node could meet one two levels coarser.
+    const float patch_size = float(ranges.patch_quads) * layout.sample_spacing;
+    const float finest = std::max(draw.settings.detail_distance, patch_size * 2.0f);
+    const uint32_t levels = ranges.top_level + 1;
+    ranges.reach.resize(levels);
+    ranges.morph_start.resize(levels);
+    ranges.morph_end.resize(levels);
+    for(uint32_t level = 0; level < levels; ++level)
+    {
+        ranges.reach[level] = finest * float(1u << level);
+        if(level == ranges.top_level)
+        {
+            ranges.morph_start[level] = NEVER_MORPHS;
+            ranges.morph_end[level] = NEVER_MORPHS;
+            continue;
+        }
+        const float previous = level > 0 ? ranges.reach[level - 1] : 0.0f;
+        ranges.morph_end[level] = ranges.reach[level];
+        ranges.morph_start[level] = ranges.reach[level] - (ranges.reach[level] - previous) * MORPH_SHARE;
+    }
+    return ranges;
+}
+
+/// The LOD distance of the footprint of @p box (its x and z) from @p lod_camera (terrain_draw::lod_camera): the
+/// least of its points'.
+auto get_box_lod_distance(const math::vec3& lod_camera, const math::bbox& box) -> float
+{
+    const float dx = std::max({box.min.x - lod_camera.x, 0.0f, lod_camera.x - box.max.x});
+    const float dz = std::max({box.min.z - lod_camera.z, 0.0f, lod_camera.z - box.max.z});
+    return std::sqrt(dx * dx + dz * dz + lod_camera.y * lod_camera.y);
+}
+
+/// Where @p draw's LOD distances are measured from for a camera at @p camera_position: its x and z, and its height
+/// above the ground under it (or under the terrain's nearest point), never less than 0.
+auto make_lod_camera(const terrain_draw& draw, const math::vec3& camera_position) -> math::vec3
+{
+    const math::vec2 size = draw.data->layout.get_size();
+    const math::vec2 local(std::clamp(camera_position.x - draw.origin.x, 0.0f, size.x),
+                           std::clamp(camera_position.z - draw.origin.z, 0.0f, size.y));
+    const float ground = draw.origin.y + draw.data->sample_height(local).value_or(0.0f);
+    return {camera_position.x, std::max(camera_position.y - ground, 0.0f), camera_position.z};
+}
+
+/// The world box of quads [first_x, first_x + quads) x [first_z, first_z + quads) of @p tile, between the heights of
+/// the node bounds entry @p node.
+auto make_node_box(const terrain_draw& draw, uint32_t tile, uint32_t first_x, uint32_t first_z, uint32_t quads, size_t node)
+    -> math::bbox
+{
+    const terrain_data& data = *draw.data;
+    const terrain_layout& layout = data.layout;
+    const uint32_t tile_x = tile % layout.tiles_x;
+    const uint32_t tile_z = tile / layout.tiles_x;
+    const float spacing = layout.sample_spacing;
+    const float x0 = draw.origin.x + float(tile_x * layout.tile_quads + first_x) * spacing;
+    const float z0 = draw.origin.z + float(tile_z * layout.tile_quads + first_z) * spacing;
+    const float size = float(quads) * spacing;
+    const auto& bounds = data.tiles[tile].node_bounds;
+    const float low = draw.origin.y + layout.decode_height(bounds[node * 2]);
+    const float high = draw.origin.y + layout.decode_height(bounds[node * 2 + 1]);
+    return math::bbox(x0, low, z0, x0 + size, high, z0 + size);
+}
+
+/// Where the quadtree selection of one tile stands: what a node's selection answers its parent.
+enum class node_selection
+{
+    culled,
+    out_of_range,
+    selected,
+};
+
+/// The quadtree selection of one view (Strugar's CDLOD): a node in reach of its level and not of the next finer one is
+/// drawn whole; one that has children in their reach hands them down and draws the quarters whose children are out of
+/// it.
+struct terrain_selector
+{
+    terrain_draw& draw;
+    const terrain_ranges& ranges;
+    const math::frustum* frustum;
+    const terrain_gpu_data* gpu;
+    /// The node level (terrain_layout's, nodes of MIN_PATCH_QUADS << level quads) of a level-0 patch.
+    uint32_t node_level_base = 0;
+
+    auto has_holes(uint32_t tile, uint32_t first_x, uint32_t first_z, uint32_t quads) const -> bool
+    {
+        if(gpu == nullptr)
+        {
+            // Before the first draw made the blocks: every patch of a tile with holes draws through its hole list,
+            // which leaves out exactly its holes.
+            return draw.data->tiles[tile].has_holes();
+        }
+        if(gpu->hole_blocks.empty() || gpu->hole_blocks[tile].empty())
+        {
+            return false;
+        }
+        const auto& blocks = gpu->hole_blocks[tile];
+        const uint32_t block = terrain_layout::MIN_PATCH_QUADS;
+        const uint32_t per_edge = draw.data->layout.tile_quads / block;
+        const uint32_t bx0 = first_x / block;
+        const uint32_t bz0 = first_z / block;
+        const uint32_t bx1 = std::min((first_x + quads + block - 1) / block, per_edge);
+        const uint32_t bz1 = std::min((first_z + quads + block - 1) / block, per_edge);
+        for(uint32_t bz = bz0; bz < bz1; ++bz)
+        {
+            for(uint32_t bx = bx0; bx < bx1; ++bx)
+            {
+                if(blocks[bz * per_edge + bx] != 0)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void add(uint32_t tile, uint32_t level, uint32_t first_x, uint32_t first_z, uint32_t grid_quads)
+    {
+        terrain_patch patch;
+        patch.tile = tile;
+        patch.level = level;
+        patch.first_x = first_x;
+        patch.first_z = first_z;
+        patch.grid_quads = grid_quads;
+        patch.has_holes = has_holes(tile, first_x, first_z, grid_quads << level);
+        draw.patches.push_back(patch);
+    }
+
+    auto select(uint32_t tile, uint32_t level, uint32_t node_x, uint32_t node_z) -> node_selection
+    {
+        const terrain_layout& layout = draw.data->layout;
+        const uint32_t node_quads = ranges.patch_quads << level;
+        const uint32_t first_x = node_x * node_quads;
+        const uint32_t first_z = node_z * node_quads;
+        const uint32_t node_level = node_level_base + level;
+        const size_t node = layout.get_node_level_offset(node_level) + size_t(node_z) * layout.get_nodes_per_edge(node_level) + node_x;
+        const math::bbox box = make_node_box(draw, tile, first_x, first_z, node_quads, node);
+        if(frustum != nullptr && !frustum->test_aabb(box))
+        {
+            return node_selection::culled;
+        }
+        const float distance = get_box_lod_distance(draw.lod_camera, box);
+        if(level < ranges.top_level && distance > ranges.reach[level])
+        {
+            return node_selection::out_of_range;
+        }
+        if(level == 0 || distance > ranges.reach[level - 1])
+        {
+            add(tile, level, first_x, first_z, ranges.patch_quads);
+            return node_selection::selected;
+        }
+        const uint32_t half = ranges.patch_quads / 2;
+        for(uint32_t child = 0; child < 4; ++child)
+        {
+            const uint32_t cx = node_x * 2 + (child & 1u);
+            const uint32_t cz = node_z * 2 + (child >> 1u);
+            if(select(tile, level - 1, cx, cz) == node_selection::out_of_range)
+            {
+                // The child is too far for its own level: this node's quarter over it draws at this level.
+                const uint32_t quarter_x = first_x + (((child & 1u) * half) << level);
+                const uint32_t quarter_z = first_z + (((child >> 1u) * half) << level);
+                add(tile, level, quarter_x, quarter_z, half);
+            }
+        }
+        return node_selection::selected;
+    }
+};
+
+/// Says once that a frame's instance buffers held no room for the terrain's patches.
+void report_dropped_terrain_draw()
+{
+    static bool is_reported = false;
+    if(!is_reported)
+    {
+        is_reported = true;
+        APPLOG_WARNING("The terrain was left out of a frame. Its patches did not fit the frame's instance buffers.");
+    }
+}
+
+/// The key of the hole index list of @p patch.
+auto get_hole_key(const terrain_patch& patch) -> uint64_t
+{
+    const uint32_t values[5] = {patch.tile, patch.level, patch.first_x, patch.first_z, patch.grid_quads};
+    return XXH3_64bits(values, sizeof(values));
+}
+
+/// The world position of @p patch's first sample, x and z.
+auto get_patch_origin(const terrain_draw& draw, const terrain_patch& patch) -> math::vec2
+{
+    const terrain_layout& layout = draw.data->layout;
+    const uint32_t tile_x = patch.tile % layout.tiles_x;
+    const uint32_t tile_z = patch.tile / layout.tiles_x;
+    return {draw.origin.x + float(tile_x * layout.tile_quads + patch.first_x) * layout.sample_spacing,
+            draw.origin.z + float(tile_z * layout.tile_quads + patch.first_z) * layout.sample_spacing};
+}
+
+/// Writes @p patch's instance (vs_terrain.eshader's i_data0..2) to @p out.
+void write_patch_instance(const terrain_draw& draw,
+                          const terrain_ranges& ranges,
+                          const terrain_gpu_data& gpu,
+                          const terrain_patch& patch,
+                          float* out)
+{
+    const terrain_layout& layout = draw.data->layout;
+    const math::vec2 origin = get_patch_origin(draw, patch);
+    const math::uvec2 level_origin = layout.get_atlas_level_origin(patch.level);
+    out[0] = origin.x;
+    out[1] = origin.y;
+    out[2] = float(patch.grid_quads << patch.level) * layout.sample_spacing;
+    out[3] = float(patch.tile % gpu.tiles_per_page);
+    // Past the level's border of one sample.
+    out[4] = float(level_origin.x + 1 + (patch.first_x >> patch.level));
+    out[5] = float(level_origin.y + 1 + (patch.first_z >> patch.level));
+    out[6] = ranges.morph_start[patch.level];
+    out[7] = ranges.morph_end[patch.level];
+    out[8] = float(patch.first_x) * layout.sample_spacing;
+    out[9] = float(patch.first_z) * layout.sample_spacing;
+    // The next coarser level, which the patch's vertices morph toward; the coarsest level does not morph and reads its
+    // own.
+    const uint32_t coarser = std::min(patch.level + 1, layout.get_atlas_level_count() - 1);
+    const math::uvec2 coarser_origin = layout.get_atlas_level_origin(coarser);
+    out[10] = float(coarser_origin.x + 1 + (patch.first_x >> coarser));
+    out[11] = float(coarser_origin.y + 1 + (patch.first_z >> coarser));
+}
+} // namespace
+
+terrain_renderer::terrain_renderer() = default;
+terrain_renderer::~terrain_renderer() = default;
+
+void terrain_renderer::set_wanted(bool is_wanted)
+{
+    if(is_wanted == is_wanted_)
+    {
+        return;
+    }
+    is_wanted_ = is_wanted;
+    if(is_wanted && !vertex_shader_)
+    {
+        auto& am = engine::context().get_cached<asset_manager>();
+        vertex_shader_ = am.get_asset<gfx::shader>("engine:/data/shaders/terrain/vs_terrain.eshader");
+        fallback_fragment_ = am.get_asset<gfx::shader>("engine:/data/shaders/deferred_geom/fs_deferred_geom.eshader");
+        shadow_fragment_ = am.get_asset<gfx::shader>("engine:/data/shaders/shadowmaps/packdepth/fs_shadowmaps_packdepth.eshader");
+        // Uniforms before programs (the OpenGL order contract).
+        create_uniforms();
+        graph_programs_.init(vertex_shader_, material_domain::surface, false);
+        fallback_program_ = std::make_unique<gpu_program>(vertex_shader_, gfx::shader::DEFAULT_VARIANT, fallback_fragment_);
+        static const char* const pack_variants[2][2] = {{"default", "vsm"}, {"linear", "vsm_linear"}};
+        for(int linear = 0; linear < 2; ++linear)
+        {
+            for(int vsm = 0; vsm < 2; ++vsm)
+            {
+                shadow_programs_[linear][vsm] = std::make_unique<gpu_program>(vertex_shader_,
+                                                                              linear ? "shadow_linear" : "shadow",
+                                                                              shadow_fragment_,
+                                                                              pack_variants[linear][vsm]);
+            }
+        }
+        return;
+    }
+    if(fallback_program_)
+    {
+        fallback_program_->set_wanted(is_wanted);
+    }
+    for(auto& row : shadow_programs_)
+    {
+        for(auto& program : row)
+        {
+            if(program)
+            {
+                program->set_wanted(is_wanted);
+            }
+        }
+    }
+    for(auto& entry : position_programs_)
+    {
+        entry.second->set_wanted(is_wanted);
+    }
+    if(!is_wanted)
+    {
+        graph_programs_.release_unused();
+        patch_meshes_.clear();
+    }
+}
+
+void terrain_renderer::create_uniforms()
+{
+    if(u_terrain_params_)
+    {
+        return;
+    }
+    uniforms_cache cache;
+    cache.cache_uniform(nullptr, u_terrain_params_, "u_terrain_params", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_terrain_camera_, "u_terrain_camera", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, s_terrain_heights_, "s_terrain_heights", bgfx::UniformType::Sampler);
+    cache.cache_uniform(nullptr, u_terrain_layout_, "u_terrain_layout", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_terrain_tiles_, "u_terrain_tiles", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_terrain_layer_params_, "u_terrain_layer_params", bgfx::UniformType::Vec4, uint16_t(MAX_TERRAIN_LAYERS * 2));
+    cache.cache_uniform(nullptr, s_terrain_control_, "s_terrain_control", bgfx::UniformType::Sampler);
+    cache.cache_uniform(nullptr, s_terrain_albedo_, "s_terrain_albedo", bgfx::UniformType::Sampler);
+    cache.cache_uniform(nullptr, s_terrain_normal_, "s_terrain_normal", bgfx::UniformType::Sampler);
+    cache.cache_uniform(nullptr, u_terrain_blend_, "u_terrain_blend", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_terrain_blend_tiles_, "u_terrain_blend_tiles", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, s_terrain_blend_heights_, "s_terrain_blend_heights", bgfx::UniformType::Sampler);
+}
+
+void terrain_renderer::set_layers(terrain_draw& draw, const std::vector<terrain_layer>& layers)
+{
+    draw.layer_params = make_terrain_layer_params(layers);
+    auto arrays = engine::context().get_cached<terrain_system>().get_layer_arrays(layers);
+    if(arrays->prepare())
+    {
+        draw.layers = std::move(arrays);
+        return;
+    }
+    if(!stand_in_layers_)
+    {
+        stand_in_layers_ = std::make_shared<terrain_layer_arrays>(std::vector<terrain_layer>{});
+    }
+    stand_in_layers_->prepare();
+    draw.layers = stand_in_layers_;
+}
+
+void terrain_renderer::select(terrain_draw& draw, const math::vec3& camera_position, const math::frustum* frustum) const
+{
+    draw.patches.clear();
+    if(!draw.data || draw.data->tiles.empty())
+    {
+        return;
+    }
+    const terrain_layout& layout = draw.data->layout;
+    const terrain_ranges ranges = compute_ranges(draw);
+    draw.lod_camera = make_lod_camera(draw, camera_position);
+    terrain_selector selector{draw, ranges, frustum, draw.data->get_gpu_data()};
+    selector.node_level_base = log2_of(ranges.patch_quads / terrain_layout::MIN_PATCH_QUADS);
+    for(uint32_t tile = 0; tile < layout.get_tile_count(); ++tile)
+    {
+        selector.select(tile, ranges.top_level, 0, 0);
+    }
+}
+
+auto terrain_renderer::get_lod_distance(const terrain_draw& draw, const math::vec2& world_xz) -> float
+{
+    const math::vec3 offset(world_xz.x - draw.lod_camera.x, draw.lod_camera.y, world_xz.y - draw.lod_camera.z);
+    return math::length(offset);
+}
+
+auto terrain_renderer::get_morph_band(const terrain_draw& draw, uint32_t level) -> math::vec2
+{
+    const terrain_ranges ranges = compute_ranges(draw);
+    return level < ranges.morph_start.size() ? math::vec2(ranges.morph_start[level], ranges.morph_end[level])
+                                             : math::vec2(NEVER_MORPHS);
+}
+
+auto terrain_renderer::get_patch_bounds(const terrain_draw& draw, const terrain_patch& patch) -> math::bbox
+{
+    const terrain_layout& layout = draw.data->layout;
+    const uint32_t quads = patch.grid_quads << patch.level;
+    // The smallest node of the tree that holds the patch: a quarter lies in its parent's child node.
+    const uint32_t node_level = log2_of(quads / terrain_layout::MIN_PATCH_QUADS);
+    const uint32_t per_edge = layout.get_nodes_per_edge(node_level);
+    const size_t node = layout.get_node_level_offset(node_level) + size_t(patch.first_z / quads) * per_edge + patch.first_x / quads;
+    return make_node_box(draw, patch.tile, patch.first_x, patch.first_z, quads, node);
+}
+
+auto terrain_renderer::get_gpu_data(const terrain_data& data) -> terrain_gpu_data*
+{
+    if(auto* existing = data.get_gpu_data())
+    {
+        return existing;
+    }
+    const terrain_layout& layout = data.layout;
+    const auto& caps = gfx::get_device_caps();
+    auto gpu = std::make_unique<terrain_gpu_data>();
+    gpu->tiles_per_page = std::clamp(caps.max_texture_layers, 1u, MAX_PAGE_LAYERS);
+    const uint32_t width = layout.get_atlas_width();
+    const uint32_t height = layout.get_atlas_height();
+    const uint32_t tile_count = layout.get_tile_count();
+    for(uint32_t first = 0; first < tile_count; first += gpu->tiles_per_page)
+    {
+        terrain_gpu_data::page page;
+        page.first_tile = first;
+        page.tile_count = std::min(gpu->tiles_per_page, tile_count - first);
+        gfx::texture_desc desc;
+        desc.size = {width, height};
+        desc.format = bgfx::TextureFormat::RG8;
+        desc.flags = BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP;
+        desc.layers = uint16_t(page.tile_count);
+        // Made without contents and filled layer by layer: the terrain_data keeps the heights, so no second copy
+        // stays on the CPU for a restore.
+        page.heights = std::make_shared<gfx::texture>(desc);
+        if(!page.heights->is_valid())
+        {
+            APPLOG_ERROR("The terrain's heights did not fit in GPU memory.");
+            return nullptr;
+        }
+        for(uint32_t layer = 0; layer < page.tile_count; ++layer)
+        {
+            const auto& atlas = data.tiles[first + layer].atlas;
+            const bgfx::Memory* mem = bgfx::alloc(uint32_t(atlas.size() * 2));
+            for(size_t i = 0; i < atlas.size(); ++i)
+            {
+                mem->data[i * 2] = uint8_t(atlas[i] >> 8);
+                mem->data[i * 2 + 1] = uint8_t(atlas[i] & 0xffu);
+            }
+            bgfx::updateTexture2D(page.heights->native_handle(), uint16_t(layer), 0, 0, 0, uint16_t(width), uint16_t(height), mem);
+        }
+        gpu->pages.push_back(std::move(page));
+    }
+    if(data.has_holes())
+    {
+        const uint32_t block = terrain_layout::MIN_PATCH_QUADS;
+        const uint32_t per_edge = layout.tile_quads / block;
+        gpu->hole_blocks.resize(tile_count);
+        for(uint32_t tile = 0; tile < tile_count; ++tile)
+        {
+            const terrain_tile& source = data.tiles[tile];
+            if(!source.has_holes())
+            {
+                continue;
+            }
+            auto& blocks = gpu->hole_blocks[tile];
+            blocks.assign(size_t(per_edge) * per_edge, 0);
+            for(uint32_t z = 0; z < layout.tile_quads; ++z)
+            {
+                for(uint32_t x = 0; x < layout.tile_quads; ++x)
+                {
+                    if(source.is_hole(layout, x, z))
+                    {
+                        blocks[(z / block) * per_edge + x / block] = 1;
+                    }
+                }
+            }
+        }
+    }
+    data.set_gpu_data(std::move(gpu));
+    return data.get_gpu_data();
+}
+
+auto terrain_renderer::make_control_pages(const terrain_data& data, terrain_gpu_data& gpu) -> bool
+{
+    if(gpu.has_control || gpu.control_failed)
+    {
+        return gpu.has_control;
+    }
+    // The control maps: a texel per level-0 sample, the first layer where nothing is painted. Made at the first draw
+    // of a material that reads them, so a terrain drawn without Terrain Layers keeps none.
+    const terrain_layout& layout = data.layout;
+    const uint32_t samples = layout.tile_quads + 1;
+    for(auto& page : gpu.pages)
+    {
+        gfx::texture_desc desc;
+        desc.size = {samples, samples};
+        desc.format = bgfx::TextureFormat::RGBA8;
+        desc.flags = BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP;
+        desc.layers = uint16_t(page.tile_count);
+        page.control = std::make_shared<gfx::texture>(desc);
+        if(!page.control->is_valid())
+        {
+            APPLOG_ERROR("The terrain's control maps did not fit in GPU memory.");
+            gpu.control_failed = true;
+            return false;
+        }
+        for(uint32_t layer = 0; layer < page.tile_count; ++layer)
+        {
+            const auto& control = data.tiles[page.first_tile + layer].control;
+            const bgfx::Memory* mem = bgfx::alloc(samples * samples * 4u);
+            for(size_t i = 0; i < size_t(samples) * samples; ++i)
+            {
+                const uint32_t value = control.empty() ? 0u : control[i];
+                mem->data[i * 4] = uint8_t(value & 0xffu);
+                mem->data[i * 4 + 1] = uint8_t((value >> 8u) & 0xffu);
+                mem->data[i * 4 + 2] = uint8_t((value >> 16u) & 0xffu);
+                mem->data[i * 4 + 3] = 0;
+            }
+            bgfx::updateTexture2D(page.control->native_handle(), uint16_t(layer), 0, 0, 0, uint16_t(samples), uint16_t(samples), mem);
+        }
+    }
+    gpu.has_control = true;
+    return true;
+}
+
+auto terrain_renderer::get_patch_mesh(uint32_t grid_quads) -> const patch_mesh&
+{
+    auto found = patch_meshes_.find(grid_quads);
+    if(found != patch_meshes_.end())
+    {
+        return found->second;
+    }
+    const uint32_t row = grid_quads + 1;
+    const bgfx::Memory* vertices = bgfx::alloc(row * row * sizeof(float) * 2);
+    auto* positions = reinterpret_cast<float*>(vertices->data);
+    for(uint32_t z = 0; z < row; ++z)
+    {
+        for(uint32_t x = 0; x < row; ++x)
+        {
+            positions[(z * row + x) * 2] = float(x);
+            positions[(z * row + x) * 2 + 1] = float(z);
+        }
+    }
+    // Each quad splits along its diagonal from (1, 0) to (0, 1), as the physics height fields do, and winds clockwise
+    // seen from above: the engine's front faces.
+    const bgfx::Memory* indices = bgfx::alloc(grid_quads * grid_quads * 6 * sizeof(uint16_t));
+    auto* out = reinterpret_cast<uint16_t*>(indices->data);
+    for(uint32_t z = 0; z < grid_quads; ++z)
+    {
+        for(uint32_t x = 0; x < grid_quads; ++x)
+        {
+            const uint16_t v00 = uint16_t(z * row + x);
+            const uint16_t v10 = uint16_t(v00 + 1);
+            const uint16_t v01 = uint16_t(v00 + row);
+            const uint16_t v11 = uint16_t(v01 + 1);
+            *out++ = v00;
+            *out++ = v01;
+            *out++ = v10;
+            *out++ = v11;
+            *out++ = v10;
+            *out++ = v01;
+        }
+    }
+    patch_mesh mesh;
+    mesh.vertices = std::make_shared<gfx::vertex_buffer>(vertices, get_patch_layout());
+    mesh.indices = std::make_shared<gfx::index_buffer>(indices);
+    mesh.index_count = grid_quads * grid_quads * 6;
+    return patch_meshes_.emplace(grid_quads, std::move(mesh)).first->second;
+}
+
+auto terrain_renderer::get_hole_indices(const terrain_draw& draw, terrain_gpu_data& gpu, const terrain_patch& patch)
+    -> std::shared_ptr<gfx::index_buffer>
+{
+    const uint64_t key = get_hole_key(patch);
+    auto found = gpu.hole_indices.find(key);
+    if(found != gpu.hole_indices.end())
+    {
+        return found->second;
+    }
+    const terrain_layout& layout = draw.data->layout;
+    const terrain_tile& tile = draw.data->tiles[patch.tile];
+    const uint32_t row = patch.grid_quads + 1;
+    const uint32_t step = 1u << patch.level;
+    std::vector<uint16_t> indices;
+    indices.reserve(size_t(patch.grid_quads) * patch.grid_quads * 6);
+    for(uint32_t z = 0; z < patch.grid_quads; ++z)
+    {
+        for(uint32_t x = 0; x < patch.grid_quads; ++x)
+        {
+            // A quad of a coarse level is a hole only where every level-0 quad under it is: from afar the ground
+            // stays closed rather than open past what a mesh over the hole covers.
+            bool is_hole = true;
+            for(uint32_t fz = 0; fz < step && is_hole; ++fz)
+            {
+                for(uint32_t fx = 0; fx < step && is_hole; ++fx)
+                {
+                    is_hole = tile.is_hole(layout, patch.first_x + x * step + fx, patch.first_z + z * step + fz);
+                }
+            }
+            if(is_hole)
+            {
+                continue;
+            }
+            const uint16_t v00 = uint16_t(z * row + x);
+            const uint16_t v10 = uint16_t(v00 + 1);
+            const uint16_t v01 = uint16_t(v00 + row);
+            const uint16_t v11 = uint16_t(v01 + 1);
+            indices.insert(indices.end(), {v00, v01, v10, v11, v10, v01});
+        }
+    }
+    std::shared_ptr<gfx::index_buffer> buffer;
+    if(!indices.empty())
+    {
+        buffer = std::make_shared<gfx::index_buffer>(bgfx::copy(indices.data(), uint32_t(indices.size() * sizeof(uint16_t))));
+    }
+    gpu.hole_indices.emplace(key, buffer);
+    return buffer;
+}
+
+void terrain_renderer::bind_terrain(const terrain_draw& draw, const terrain_gpu_data& gpu, uint32_t page, uint32_t grid_quads, bool with_layers)
+{
+    const terrain_layout& layout = draw.data->layout;
+    const math::vec4 params(float(grid_quads), draw.origin.y + layout.height_min, layout.get_height_step(), 0.0f);
+    gfx::set_uniform(u_terrain_params_, params);
+    gfx::set_uniform(u_terrain_camera_, math::vec4(draw.lod_camera, 0.0f));
+    gfx::set_texture(s_terrain_heights_, 7, gpu.pages[page].heights);
+    if(with_layers)
+    {
+        bind_layers(draw, gpu, page);
+    }
+}
+
+void terrain_renderer::bind_layers(const terrain_draw& draw, const terrain_gpu_data& gpu, uint32_t page)
+{
+    // mg_terrain.sh's Terrain Layers: the page's control maps and the layer arrays, on the stages a graph using it
+    // leaves (MATERIAL_GRAPH_MAX_TERRAIN_TEXTURES).
+    const terrain_layout& layout = draw.data->layout;
+    const math::vec4 placement(draw.origin.x, draw.origin.z, layout.get_tile_size(), 1.0f / layout.sample_spacing);
+    const math::vec4 tiles(float(layout.tiles_x),
+                           float(layout.tile_quads),
+                           float(gpu.pages[page].first_tile),
+                           draw.layers->get_normal_channels());
+    gfx::set_uniform(u_terrain_layout_, placement);
+    gfx::set_uniform(u_terrain_tiles_, tiles);
+    u_terrain_layer_params_->set_uniform(draw.layer_params.data(), uint16_t(draw.layer_params.size()));
+    gfx::set_texture(s_terrain_control_, TERRAIN_CONTROL_STAGE, gpu.pages[page].control);
+    gfx::set_texture(s_terrain_albedo_, TERRAIN_ALBEDO_STAGE, draw.layers->get_array(terrain_layer_arrays::kind::albedo));
+    gfx::set_texture(s_terrain_normal_, TERRAIN_NORMAL_STAGE, draw.layers->get_array(terrain_layer_arrays::kind::normal));
+}
+
+void terrain_renderer::bind_blend(const terrain_draw* draw)
+{
+    if(!u_terrain_blend_)
+    {
+        return;
+    }
+    auto* gpu = draw != nullptr && draw->data && draw->layers ? get_gpu_data(*draw->data) : nullptr;
+    if(gpu != nullptr && !gpu->pages.empty() && make_control_pages(*draw->data, *gpu))
+    {
+        const terrain_layout& layout = draw->data->layout;
+        const auto& page = gpu->pages.front();
+        bind_layers(*draw, *gpu, 0);
+        gfx::set_texture(s_terrain_blend_heights_, TERRAIN_BLEND_HEIGHTS_STAGE, page.heights);
+        // Level 0's first sample, past the atlas border of one sample (write_patch_instance).
+        const float first_sample = float(layout.get_atlas_level_origin(0).x + 1);
+        gfx::set_uniform(u_terrain_blend_,
+                         math::vec4(1.0f, draw->origin.y + layout.height_min, layout.get_height_step(), first_sample));
+        gfx::set_uniform(u_terrain_blend_tiles_, math::vec4(float(layout.tiles_z), float(page.tile_count), 0.0f, 0.0f));
+        return;
+    }
+    if(!stand_in_layers_)
+    {
+        stand_in_layers_ = std::make_shared<terrain_layer_arrays>(std::vector<terrain_layer>{});
+    }
+    if(!stand_in_heights_)
+    {
+        stand_in_heights_ = make_stand_in_array(bgfx::TextureFormat::RG8, {0, 0});
+        stand_in_control_ = make_stand_in_array(bgfx::TextureFormat::RGBA8, {0, 0, 0, 0});
+    }
+    stand_in_layers_->prepare();
+    const terrain_layer_params params = make_terrain_layer_params({});
+    gfx::set_uniform(u_terrain_layout_, math::vec4(0.0f, 0.0f, 1.0f, 1.0f));
+    gfx::set_uniform(u_terrain_tiles_, math::vec4(1.0f, 1.0f, 0.0f, stand_in_layers_->get_normal_channels()));
+    u_terrain_layer_params_->set_uniform(params.data(), uint16_t(params.size()));
+    gfx::set_texture(s_terrain_control_, TERRAIN_CONTROL_STAGE, stand_in_control_);
+    gfx::set_texture(s_terrain_albedo_, TERRAIN_ALBEDO_STAGE, stand_in_layers_->get_array(terrain_layer_arrays::kind::albedo));
+    gfx::set_texture(s_terrain_normal_, TERRAIN_NORMAL_STAGE, stand_in_layers_->get_array(terrain_layer_arrays::kind::normal));
+    gfx::set_texture(s_terrain_blend_heights_, TERRAIN_BLEND_HEIGHTS_STAGE, stand_in_heights_);
+    gfx::set_uniform(u_terrain_blend_, math::vec4(0.0f));
+    gfx::set_uniform(u_terrain_blend_tiles_, math::vec4(1.0f, 1.0f, 0.0f, 0.0f));
+}
+
+auto terrain_renderer::bind_tile_layers(const terrain_draw& draw, uint32_t tile) -> bool
+{
+    if(!is_wanted_ || !draw.data || !draw.layers || tile >= draw.data->tiles.size())
+    {
+        return false;
+    }
+    auto* gpu = get_gpu_data(*draw.data);
+    if(gpu == nullptr || !make_control_pages(*draw.data, *gpu))
+    {
+        return false;
+    }
+    const auto page = uint32_t(tile / gpu->tiles_per_page);
+    if(page >= gpu->pages.size())
+    {
+        return false;
+    }
+    bind_layers(draw, *gpu, page);
+    return true;
+}
+
+template<typename Include>
+auto terrain_renderer::submit_patches(bgfx::ViewId view,
+                                      const terrain_draw& draw,
+                                      gfx::program::handle_type_t program,
+                                      uint64_t state,
+                                      uint32_t stencil,
+                                      const std::function<void()>& set_values,
+                                      bool with_layers,
+                                      Include include) -> uint32_t
+{
+    auto* gpu = get_gpu_data(*draw.data);
+    if(gpu == nullptr || draw.patches.empty())
+    {
+        return 0;
+    }
+    if(with_layers && !make_control_pages(*draw.data, *gpu))
+    {
+        with_layers = false;
+    }
+    const terrain_ranges ranges = compute_ranges(draw);
+    const uint32_t grids[2] = {ranges.patch_quads, ranges.patch_quads / 2};
+    uint32_t draws = 0;
+    std::vector<const terrain_patch*> batch;
+    for(uint32_t page = 0; page < uint32_t(gpu->pages.size()); ++page)
+    {
+        const auto& source = gpu->pages[page];
+        const auto in_page = [&](const terrain_patch& patch)
+        {
+            return patch.tile >= source.first_tile && patch.tile < source.first_tile + source.tile_count && include(patch);
+        };
+        for(const uint32_t grid : grids)
+        {
+            batch.clear();
+            for(const auto& patch : draw.patches)
+            {
+                if(patch.grid_quads == grid && !patch.has_holes && in_page(patch))
+                {
+                    batch.push_back(&patch);
+                }
+            }
+            if(batch.empty())
+            {
+                continue;
+            }
+            const uint32_t count = uint32_t(batch.size());
+            if(bgfx::getAvailInstanceDataBuffer(count, TERRAIN_INSTANCE_STRIDE) < count)
+            {
+                report_dropped_terrain_draw();
+                continue;
+            }
+            bgfx::InstanceDataBuffer instances;
+            bgfx::allocInstanceDataBuffer(&instances, count, TERRAIN_INSTANCE_STRIDE);
+            for(uint32_t i = 0; i < count; ++i)
+            {
+                write_patch_instance(draw, ranges, *gpu, *batch[i], reinterpret_cast<float*>(instances.data + i * TERRAIN_INSTANCE_STRIDE));
+            }
+            const auto& mesh = get_patch_mesh(grid);
+            bind_terrain(draw, *gpu, page, grid, with_layers);
+            set_values();
+            bgfx::setVertexBuffer(0, mesh.vertices->native_handle());
+            bgfx::setIndexBuffer(mesh.indices->native_handle());
+            bgfx::setInstanceDataBuffer(&instances);
+            if(state != 0)
+            {
+                bgfx::setState(state);
+            }
+            if(stencil != BGFX_STENCIL_NONE)
+            {
+                bgfx::setStencil(stencil);
+            }
+            bgfx::submit(view, program, 0, BGFX_DISCARD_ALL);
+            ++draws;
+        }
+        // Patches with holes draw one by one, with the quads that are not holes.
+        for(const auto& patch : draw.patches)
+        {
+            if(!patch.has_holes || !in_page(patch))
+            {
+                continue;
+            }
+            const auto indices = get_hole_indices(draw, *gpu, patch);
+            if(!indices || bgfx::getAvailInstanceDataBuffer(1, TERRAIN_INSTANCE_STRIDE) < 1)
+            {
+                continue;
+            }
+            bgfx::InstanceDataBuffer instance;
+            bgfx::allocInstanceDataBuffer(&instance, 1, TERRAIN_INSTANCE_STRIDE);
+            write_patch_instance(draw, ranges, *gpu, patch, reinterpret_cast<float*>(instance.data));
+            const auto& mesh = get_patch_mesh(patch.grid_quads);
+            bind_terrain(draw, *gpu, page, patch.grid_quads, with_layers);
+            set_values();
+            bgfx::setVertexBuffer(0, mesh.vertices->native_handle());
+            bgfx::setIndexBuffer(indices->native_handle());
+            bgfx::setInstanceDataBuffer(&instance);
+            if(state != 0)
+            {
+                bgfx::setState(state);
+            }
+            if(stencil != BGFX_STENCIL_NONE)
+            {
+                bgfx::setStencil(stencil);
+            }
+            bgfx::submit(view, program, 0, BGFX_DISCARD_ALL);
+            ++draws;
+        }
+    }
+    return draws;
+}
+
+auto terrain_renderer::submit_g_buffer(bgfx::ViewId view,
+                                       const terrain_draw& draw,
+                                       const graph_material* mat,
+                                       const std::function<void(const graph_material*)>& set_values) -> uint32_t
+{
+    if(!is_wanted_)
+    {
+        return 0;
+    }
+    gpu_program* program = nullptr;
+    // A graph whose pixels read what only its own vertex shader writes cannot pair with the terrain's.
+    const bool can_draw_graph = mat != nullptr && !mat->is_forward() && !mat->reads_vertex_outputs();
+    if(can_draw_graph)
+    {
+        program = graph_programs_.begin(*mat, gfx::shader::DEFAULT_VARIANT, gfx::shader::DEFAULT_VARIANT);
+    }
+    const bool uses_graph = program != nullptr;
+    if(!uses_graph)
+    {
+        if(!fallback_program_ || !fallback_program_->begin())
+        {
+            return 0;
+        }
+        program = fallback_program_.get();
+    }
+    // A graph's values and its render states are bound before each draw, a submit discards them; the default surface
+    // draws one-sided and depth-tested as the engine's (reversed) depth wants.
+    const uint64_t fallback_state =
+        BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_MSAA | gfx::depth_test_nearer | BGFX_STATE_CULL_CCW;
+    const auto set_draw_values = [&]()
+    {
+        set_values(uses_graph ? mat : nullptr);
+    };
+    const uint64_t patch_state = uses_graph ? 0 : fallback_state;
+    // A graph with Terrain Layers reads the control maps and the layer arrays.
+    const bool with_layers = uses_graph && mat->uses_terrain_layers() && draw.layers;
+    const auto any = [](const terrain_patch&)
+    {
+        return true;
+    };
+    const uint32_t draws =
+        submit_patches(view, draw, program->native_handle(), patch_state, BGFX_STENCIL_NONE, set_draw_values, with_layers, any);
+    program->end();
+    return draws;
+}
+
+auto terrain_renderer::submit_shadow(bgfx::ViewId view,
+                                     const terrain_draw& draw,
+                                     uint32_t tile,
+                                     const terrain_shadow_pack& pack,
+                                     uint64_t state,
+                                     uint32_t stencil) -> uint32_t
+{
+    if(!is_wanted_)
+    {
+        return 0;
+    }
+    auto& program = shadow_programs_[pack.linear ? 1 : 0][pack.vsm ? 1 : 0];
+    if(!program || !program->begin())
+    {
+        return 0;
+    }
+    const auto in_tile = [tile](const terrain_patch& patch)
+    {
+        return patch.tile == tile;
+    };
+    const uint32_t draws = submit_patches(view, draw, program->native_handle(), state, stencil, [] {}, false, in_tile);
+    program->end();
+    return draws;
+}
+
+auto terrain_renderer::submit_position_only(bgfx::ViewId view,
+                                            const terrain_draw& draw,
+                                            const asset_handle<gfx::shader>& fragment,
+                                            const std::string& fragment_variant,
+                                            uint64_t state,
+                                            const std::function<void()>& set_values) -> uint32_t
+{
+    if(!is_wanted_ || !fragment)
+    {
+        return 0;
+    }
+    const std::string key = fragment.id() + "#" + fragment_variant;
+    auto& program = position_programs_[key];
+    if(!program)
+    {
+        program = std::make_unique<gpu_program>(vertex_shader_, "position", fragment, fragment_variant);
+    }
+    if(!program->begin())
+    {
+        return 0;
+    }
+    const auto any = [](const terrain_patch&)
+    {
+        return true;
+    };
+    const uint32_t draws = submit_patches(view, draw, program->native_handle(), state, BGFX_STENCIL_NONE, set_values, false, any);
+    program->end();
+    return draws;
+}
+
+} // namespace unravel

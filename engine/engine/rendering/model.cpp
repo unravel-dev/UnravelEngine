@@ -40,8 +40,6 @@ auto is_material_drawn_in(const material& mat, model_material_pass pass, bool* f
 namespace
 {
 
-/// Screen size (fraction of the view height, as a diameter) below which a model is culled.
-constexpr float MIN_VISIBLE_SCREEN_SIZE = 0.005f;
 /// lod_data::percent of a screen radius: a radius of half the view height is 100%.
 constexpr float PERCENT_PER_SCREEN_RADIUS = 200.0f;
 /// The radius (fraction of the view height) of one lod_data::percent.
@@ -580,7 +578,7 @@ auto model::calculate_lod_data(lod_data& data, const math::bbox& world_bounds, c
     data.percent = math::clamp(screen_radius * PERCENT_PER_SCREEN_RADIUS, 0.0f, 100.0f);
     data.center = bsphere.position;
 
-    const float cull_threshold_squared = math::square(MIN_VISIBLE_SCREEN_SIZE * 0.5f);
+    const float cull_threshold_squared = math::square(cull_screen_size_ * 0.5f);
     const bool is_visible = cull_threshold_squared <= screen_radius_squared;
     if(!is_visible)
     {
@@ -826,6 +824,28 @@ auto model::get_lod_selection_bias() const -> float
 void model::set_lod_selection_bias(float bias)
 {
     lod_selection_bias_ = bias;
+}
+
+auto model::get_cull_screen_size() const -> float
+{
+    return cull_screen_size_;
+}
+
+void model::set_cull_screen_size(float size)
+{
+    cull_screen_size_ = std::isfinite(size) ? math::clamp(size, 0.0f, 1.0f) : DEFAULT_CULL_SCREEN_SIZE;
+}
+
+auto model::is_too_small_on_screen(const math::bbox& world_bounds, const camera& cam) const -> bool
+{
+    if(!world_bounds.is_populated())
+    {
+        return false;
+    }
+    // The enclosing sphere of the world box, as calculate_lod_data measures it.
+    const math::bsphere bsphere{world_bounds.get_center(), glm::length(world_bounds.get_extents())};
+    const float screen_radius_squared = compute_bounds_screen_radius_squared(bsphere.position, bsphere.radius, cam);
+    return screen_radius_squared < math::square(cull_screen_size_ * 0.5f);
 }
 
 auto model::get_lod_transition_time() const -> seconds_t
@@ -1664,6 +1684,7 @@ auto model::get_changes_from(const model& previous) const -> render_change::mask
                                   lod_selection_bias_ == previous.lod_selection_bias_ &&
                                   lod_hysteresis_ == previous.lod_hysteresis_ &&
                                   lod_transition_time_ == previous.lod_transition_time_ &&
+                                  cull_screen_size_ == previous.cull_screen_size_ &&
                                   lod_screen_sizes_ == previous.lod_screen_sizes_;
     if(!is_same_geometry)
     {

@@ -30,7 +30,7 @@ struct scene_ray_hit
 };
 
 /**
- * @brief The model surfaces a ray crosses, nearest first, one hit per entity.
+ * @brief The model and terrain surfaces a ray crosses, nearest first, one hit per entity.
  *
  * Tests the triangles each submesh is drawn with, where it is drawn: at each node transform it is
  * mapped to, else at the entity's own transform. Needs no physics, so it answers while editing.

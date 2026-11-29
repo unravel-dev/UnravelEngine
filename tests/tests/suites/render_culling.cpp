@@ -545,6 +545,32 @@ void test_screen_radius_orthographic_ignores_distance()
     check_near(std::sqrt(actual_far), 0.05f, 0.0001f, "an orthographic screen radius is its share of the view height");
 }
 
+void test_cull_screen_size()
+{
+    std::printf("test_cull_screen_size\n");
+    camera input_camera;
+    input_camera.set_fov(60.0f);
+    input_camera.set_aspect_ratio(1.0f);
+    // A tree 20 m tall: its bounding sphere is about 10 m across its middle.
+    const math::bbox input_tree(math::vec3(-3.0f, 0.0f, -3.0f), math::vec3(3.0f, 20.0f, 3.0f));
+    const auto at = [&](float distance)
+    {
+        return math::bbox(input_tree.min + math::vec3(0.0f, 0.0f, distance), input_tree.max + math::vec3(0.0f, 0.0f, distance));
+    };
+    model input_model;
+    check(input_model.get_cull_screen_size() == model::DEFAULT_CULL_SCREEN_SIZE, "a model hides at the default size");
+    check(!input_model.is_too_small_on_screen(at(1000.0f), input_camera), "a tree a kilometre away still draws by default");
+    check(input_model.is_too_small_on_screen(at(5000.0f), input_camera), "and five kilometres away it does not");
+    input_model.set_cull_screen_size(0.02f);
+    check(input_model.is_too_small_on_screen(at(1000.0f), input_camera) && !input_model.is_too_small_on_screen(at(500.0f), input_camera),
+          "a larger cull size hides it nearer");
+    input_model.set_cull_screen_size(0.0f);
+    check(!input_model.is_too_small_on_screen(at(100000.0f), input_camera), "at 0 it is never hidden for its size");
+    input_model.set_cull_screen_size(-1.0f);
+    check(input_model.get_cull_screen_size() == 0.0f, "the size stays between 0 and 1");
+    check(!input_model.is_too_small_on_screen(math::bbox(), input_camera), "unmeasured bounds are never hidden");
+}
+
 void test_orthographic_projection_stays_finite_without_viewport()
 {
     camera input_camera;
@@ -598,6 +624,7 @@ void run_render_culling_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_material_collector_sorts_and_counts());
     RUN_CASE(test_screen_radius_perspective_shrinks_with_distance());
     RUN_CASE(test_screen_radius_orthographic_ignores_distance());
+    RUN_CASE(test_cull_screen_size());
     RUN_CASE(test_orthographic_projection_stays_finite_without_viewport());
     RUN_CASE(test_model_lod_slots_draw_their_own_mesh_whole());
     RUN_CASE(test_mesh_lod_getters_agree_past_the_last_level());

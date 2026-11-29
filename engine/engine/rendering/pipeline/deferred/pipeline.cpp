@@ -440,6 +440,7 @@ void deferred::begin_camera_frame(const run_context& run)
     // view reuses, so they render them with the camera's instanced casters too.
     gather_instance_sources(run.scn, run.cam, run.render_mask);
     gather_dynamic_shadow_casters(run);
+    gather_terrain_shadow_casters(run);
 }
 
 void deferred::capture_reflection_probes(const run_context& run)
@@ -474,6 +475,7 @@ void deferred::render_geometry(const run_context& run)
     begin_velocity_recording(run.params);
     auto visibility_set = collect_visible_models(run.scn, run.cam, run.params, run.render_mask, run.dt);
     collect_dynamic_geometry(run);
+    collect_terrain(run);
     decal_pass_.collect(run.scn, run.cam, run.params.limits, run.render_mask);
     const hpp::span<const visibility_data> visible(visibility_set.data(), visibility_set.size());
     if(!decal_pass_.has_decals())
@@ -777,6 +779,8 @@ auto deferred::init(rtti::context& ctx) -> bool
 
     // Before any program, this pipeline's and its passes' alike (pipeline::init runs last).
     pre_exposure_sampler_ = std::make_shared<gfx::uniform>("s_pre_exposure", bgfx::UniformType::Sampler);
+    // A mesh's graph reading the terrain under it binds the terrain's uniforms, whether a terrain was ever drawn or not.
+    terrain_renderer_.create_uniforms();
 
     constexpr auto default_variant = gfx::shader::DEFAULT_VARIANT;
 

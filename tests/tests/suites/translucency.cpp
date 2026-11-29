@@ -190,9 +190,26 @@ void test_gi_surface_points()
     check(gi_radiance_cache::make_surface_points(pool, eye, 100000, 1.0f, points) &&
               gi_radiance_cache::make_surface_points(pool, eye, 100000, 2.0f, coarse) && coarse.size() * 3 < points.size() && !coarse.empty(),
           "twice the spacing lays a quarter of the points over a flat model");
-    // Past its budget a model marks nothing: it is left out whole.
+    // Past its budget the call refuses the model and leaves the points that fit, the finest clipmap's first.
     points.clear();
-    check(!gi_radiance_cache::make_surface_points(room, eye, 8, 1.0f, points), "a model past its budget is refused");
+    check(!gi_radiance_cache::make_surface_points(room, eye, 8, 1.0f, points) && points.size() == 8, "a model past its budget is refused");
+    // A lake: flat and hundreds of metres wide. Two cells apart it passes a model's share; four cells apart it fits.
+    const math::bbox lake(math::vec3(-200.0f, -0.1f, -150.0f), math::vec3(200.0f, 0.1f, 150.0f));
+    points.clear();
+    const bool fits_two_apart = gi_radiance_cache::make_surface_points(lake, eye, 1024, 2.0f, points);
+    points.clear();
+    check(!fits_two_apart && gi_radiance_cache::make_surface_points(lake, eye, 1024, 4.0f, points) && !points.empty(),
+          "a lake fits a model's share four cells apart");
+    // With little of the frame's points left, the points that fit lie near the camera: the part of the lake there is
+    // lit by the radiance cache.
+    points.clear();
+    check(!gi_radiance_cache::make_surface_points(lake, eye, 100, 4.0f, points) && points.size() == 100, "a lake past a small share is refused");
+    bool is_near = true;
+    for(const auto& point : points)
+    {
+        is_near = is_near && math::length(math::vec3(point) - eye) <= gi_radiance_cache::get_reach(0) * 1.75f;
+    }
+    check(is_near, "the points that fit are the finest clipmap's, nearest the camera");
 }
 
 /// The radiance cache's lattice as its shaders see it with the camera at an eye position, in the floats they

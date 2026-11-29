@@ -697,6 +697,11 @@ void draw_pipeline_section(const rendering::pipeline_stats& pstats)
                    "Line and Trail components in view, and the draws their geometry took. The ones\n"
                    "that share an opaque or dithered material share one draw, and each one with a see-through\n"
                    "material is a draw of its own."});
+    draw_pair_row({"Terrain",
+                   pstats.drawn_terrain_patches,
+                   pstats.terrain_draws,
+                   "Terrain patches in view, and the draws they took: one for the patches of each\n"
+                   "height page and patch size, and one for each patch with holes."});
     draw_pair_row({"Shadow Casters",
                    pstats.drawn_models_for_shadows + pstats.drawn_skinned_models_for_shadows,
                    pstats.drawn_submeshes_for_shadows + pstats.drawn_skinned_submeshes_for_shadows,

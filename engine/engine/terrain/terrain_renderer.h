@@ -1,0 +1,277 @@
+#pragma once
+
+#include "terrain_data.h"
+#include "terrain_layers.h"
+
+#include <engine/rendering/gpu_program.h>
+#include <engine/rendering/material_graph/graph_material_programs.h>
+
+#include <graphics/index_buffer.h>
+#include <graphics/texture.h>
+#include <graphics/vertex_buffer.h>
+
+#include <array>
+#include <functional>
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace unravel
+{
+
+class camera;
+class graph_material;
+class material;
+
+/**
+ * @brief The GPU copy of a terrain_data: its tiles' height atlases as layers of RG8 2D arrays (a 16-bit height in two
+ * exact 8-bit channels, read with texelFetch on every backend), and the index lists of the patches that have holes.
+ *
+ * Made by terrain_renderer at the terrain's first draw and owned by the terrain_data, so it lives exactly as long.
+ */
+class terrain_gpu_data
+{
+public:
+    /// The texture arrays of the tiles from first_tile on, a layer each: their heights and their control maps.
+    struct page
+    {
+        gfx::texture::ptr heights;
+        gfx::texture::ptr control;
+        uint32_t first_tile = 0;
+        uint32_t tile_count = 0;
+    };
+
+    std::vector<page> pages;
+    /// Whether the pages have their control maps (terrain_renderer::make_control_pages), or could not get them.
+    bool has_control = false;
+    bool control_failed = false;
+    /// Tiles per page.
+    uint32_t tiles_per_page = 1;
+
+    /// Per tile with holes, per block of MIN_PATCH_QUADS quads (row by row along z): whether the block has a hole.
+    /// Empty for a tile without holes.
+    std::vector<std::vector<uint8_t>> hole_blocks;
+
+    /// The index lists of patches that have holes, made at their first draw: keyed by tile, level, first quad and
+    /// grid size.
+    std::unordered_map<uint64_t, std::shared_ptr<gfx::index_buffer>> hole_indices;
+};
+
+/// The terrain settings that shape what a view draws, not what is baked.
+struct terrain_draw_settings
+{
+    /// Quads along a patch's edge: 16, 32 or 64.
+    uint32_t patch_quads = 32;
+    /// How far from the camera the finest level reaches, in metres; each coarser level reaches twice as far.
+    float detail_distance = 64.0f;
+};
+
+/**
+ * @brief One patch a view draws: a quadtree node of a tile, whole or a quarter of it.
+ */
+struct terrain_patch
+{
+    uint32_t tile = 0;
+    /// The level: its vertices are 2^level samples apart.
+    uint32_t level = 0;
+    /// Its first quad in the tile, in level-0 quads.
+    uint32_t first_x = 0;
+    uint32_t first_z = 0;
+    /// Quads along its edge at its level: the patch's quads, or half for a quarter.
+    uint32_t grid_quads = 0;
+    /// Whether any of its quads is a hole.
+    bool has_holes = false;
+};
+
+/// A terrain as a view draws it.
+struct terrain_draw
+{
+    std::shared_ptr<const terrain_data> data;
+    /// The world position of the terrain's first sample at height 0.
+    math::vec3 origin{0.0f};
+    /// Where the view's LOD distances are measured from (terrain_renderer::select): the camera's x and z, and in y its
+    /// height above the ground under it.
+    math::vec3 lod_camera{0.0f};
+    terrain_draw_settings settings;
+    /// The terrain's surface material, held for the run.
+    std::shared_ptr<material> surface;
+    /// The arrays of the terrain's layers, which a material with Terrain Layers reads (terrain_renderer::get_layer_arrays).
+    std::shared_ptr<terrain_layer_arrays> layers;
+    /// The layers' table (make_terrain_layer_params, mg_terrain.sh's u_terrain_layer_params).
+    terrain_layer_params layer_params{};
+    /// The patches the view's selection chose.
+    std::vector<terrain_patch> patches;
+};
+
+/// How a shadow map stores depth: linear or not, as variance (VSM) or not.
+struct terrain_shadow_pack
+{
+    bool linear = false;
+    bool vsm = false;
+};
+
+/**
+ * @class terrain_renderer
+ * @brief Draws terrains: chooses each view's patches from the quadtree by distance to the camera (CDLOD), and draws
+ * them as instances of one grid patch whose vertex shader reads the heights (terrain/vs_terrain.eshader).
+ *
+ * Its programs are made only while a scene has a terrain, so a project without one pays for none of them.
+ */
+class terrain_renderer
+{
+public:
+    terrain_renderer();
+    ~terrain_renderer();
+
+    /// Builds the programs while terrains are drawn and releases them when none are: nothing loads until a terrain is
+    /// drawn.
+    void set_wanted(bool is_wanted);
+
+    /// Creates the uniforms the terrain's shaders and the graphs reading a terrain read (mg_terrain.sh), once. OpenGL
+    /// links a program to the uniforms there are when it is made, so the pipeline creates them before any graph
+    /// program; set_wanted creates them for a renderer that draws terrains alone.
+    void create_uniforms();
+
+    /**
+     * @brief Chooses the patches of @p draw for a view whose LOD ranges are measured from @p camera_position, culled by
+     * @p frustum (none for shadow maps, which take what the camera sees from wherever the light is).
+     *
+     * A LOD distance runs across the ground from the camera and up the camera's height above the ground under it, the
+     * same for every point at one place whatever its own height (get_lod_distance): neighbouring patches then agree on
+     * the vertices they share however tall the ground between them, where distances to the points themselves would let
+     * a cliff's top and foot morph apart and open cracks down its face.
+     */
+    void select(terrain_draw& draw, const math::vec3& camera_position, const math::frustum* frustum) const;
+
+    /// The LOD distance of terrain point @p world_xz (world x and z) for @p draw's view: what its vertices morph by.
+    static auto get_lod_distance(const terrain_draw& draw, const math::vec2& world_xz) -> float;
+
+    /// The LOD distances over which level @p level's vertices morph into the next coarser level's: x where they start,
+    /// y where they are the coarser level's.
+    static auto get_morph_band(const terrain_draw& draw, uint32_t level) -> math::vec2;
+
+    /// The patches' world box.
+    static auto get_patch_bounds(const terrain_draw& draw, const terrain_patch& patch) -> math::bbox;
+
+    /// Gives @p draw the arrays and table of @p layers: the arrays made from them once their textures are read
+    /// (terrain_system::get_layer_arrays), a flat stand-in until then.
+    void set_layers(terrain_draw& draw, const std::vector<terrain_layer>& layers);
+
+    /**
+     * @brief Binds what a material with Terrain Layers reads to draw tile @p tile of @p draw with other geometry than
+     * the terrain's patches (the GI card capture of the tile's proxy): the control map of the tile's page and @p draw's
+     * layer arrays and table.
+     * @return False when they could not be bound: the renderer is not wanted, @p draw has no layers or the control maps
+     *         did not fit.
+     */
+    auto bind_tile_layers(const terrain_draw& draw, uint32_t tile) -> bool;
+
+    /**
+     * @brief Binds what a mesh material with Terrain Surface or Height Above Terrain reads (MATERIAL_TERRAIN_BLEND):
+     * @p draw's heights, control maps, layer arrays and table, of its first page. With no @p draw, or one whose data
+     * cannot be bound, it binds flat stand-ins that say no terrain is there: the shader reads every texture it declares.
+     */
+    void bind_blend(const terrain_draw* draw);
+
+    /**
+     * @brief Draws @p draw's patches into the G-buffer view @p view with @p mat (the default surface while its shader
+     * is not compiled, or when it reads what only its own vertex shader writes).
+     * @param set_values Binds the geometry pass's uniforms, and the graph's values and render states when it is given
+     *        one (null for the default surface), before each draw: a submit discards them.
+     * @return The draws made.
+     */
+    auto submit_g_buffer(bgfx::ViewId view,
+                         const terrain_draw& draw,
+                         const graph_material* mat,
+                         const std::function<void(const graph_material*)>& set_values) -> uint32_t;
+
+    /// Draws @p draw's patches of @p tile into the shadow view @p view, with the render state and stencil the
+    /// shadow map's caller set. The draws made.
+    auto submit_shadow(bgfx::ViewId view,
+                       const terrain_draw& draw,
+                       uint32_t tile,
+                       const terrain_shadow_pack& pack,
+                       uint64_t state,
+                       uint32_t stencil) -> uint32_t;
+
+    /// Draws @p draw's patches with the vertex shader's position-only variant and @p fragment's program, for fragment
+    /// shaders that read nothing (the editor's picking). @p set_values binds the fragment shader's uniforms before
+    /// each draw.
+    auto submit_position_only(bgfx::ViewId view,
+                              const terrain_draw& draw,
+                              const asset_handle<gfx::shader>& fragment,
+                              const std::string& fragment_variant,
+                              uint64_t state,
+                              const std::function<void()>& set_values) -> uint32_t;
+
+private:
+    struct patch_mesh
+    {
+        gfx::vertex_buffer::ptr vertices;
+        gfx::index_buffer::ptr indices;
+        uint32_t index_count = 0;
+    };
+
+    /// The GPU copy of @p data, made now when it has none.
+    auto get_gpu_data(const terrain_data& data) -> terrain_gpu_data*;
+    /// Gives @p gpu's pages their control maps from @p data, once; false when they did not fit.
+    auto make_control_pages(const terrain_data& data, terrain_gpu_data& gpu) -> bool;
+    /// The grid patch of @p grid_quads quads along its edge.
+    auto get_patch_mesh(uint32_t grid_quads) -> const patch_mesh&;
+    /// The index list of @p patch without its holes; null when every quad of it is a hole.
+    auto get_hole_indices(const terrain_draw& draw, terrain_gpu_data& gpu, const terrain_patch& patch) -> std::shared_ptr<gfx::index_buffer>;
+
+    /// Binds the per-draw uniforms and the height page of @p page, and with @p with_layers the control page and layer
+    /// arrays a Terrain Layers material reads.
+    void bind_terrain(const terrain_draw& draw, const terrain_gpu_data& gpu, uint32_t page, uint32_t grid_quads, bool with_layers);
+    /// Binds the control page of @p page and @p draw's layer arrays and table, which a Terrain Layers material reads.
+    void bind_layers(const terrain_draw& draw, const terrain_gpu_data& gpu, uint32_t page);
+
+    /**
+     * @brief Submits the patches of @p draw that @p include accepts with @p program: one instanced draw per page and
+     * grid size, one draw per patch with holes.
+     */
+    template<typename Include>
+    auto submit_patches(bgfx::ViewId view,
+                        const terrain_draw& draw,
+                        gfx::program::handle_type_t program,
+                        uint64_t state,
+                        uint32_t stencil,
+                        const std::function<void()>& set_values,
+                        bool with_layers,
+                        Include include) -> uint32_t;
+
+    asset_handle<gfx::shader> vertex_shader_;
+    asset_handle<gfx::shader> fallback_fragment_;
+    asset_handle<gfx::shader> shadow_fragment_;
+    gfx::program::uniform_ptr u_terrain_params_;
+    gfx::program::uniform_ptr u_terrain_camera_;
+    gfx::program::uniform_ptr s_terrain_heights_;
+    gfx::program::uniform_ptr u_terrain_layout_;
+    gfx::program::uniform_ptr u_terrain_tiles_;
+    gfx::program::uniform_ptr u_terrain_layer_params_;
+    gfx::program::uniform_ptr s_terrain_control_;
+    gfx::program::uniform_ptr s_terrain_albedo_;
+    gfx::program::uniform_ptr s_terrain_normal_;
+    gfx::program::uniform_ptr u_terrain_blend_;
+    gfx::program::uniform_ptr u_terrain_blend_tiles_;
+    gfx::program::uniform_ptr s_terrain_blend_heights_;
+    /// Graph materials with the terrain's vertex shader.
+    graph_material_programs graph_programs_;
+    /// The default surface.
+    std::unique_ptr<gpu_program> fallback_program_;
+    /// Shadow programs: [linear][vsm].
+    std::array<std::array<std::unique_ptr<gpu_program>, 2>, 2> shadow_programs_;
+    /// Position-only programs, by fragment shader and variant.
+    std::unordered_map<std::string, std::unique_ptr<gpu_program>> position_programs_;
+    std::unordered_map<uint32_t, patch_mesh> patch_meshes_;
+    /// What a terrain whose layer arrays are not made yet draws: one flat layer.
+    std::shared_ptr<terrain_layer_arrays> stand_in_layers_;
+    /// What bind_blend binds without a terrain: one height of 0 and one control texel of the first layer.
+    gfx::texture::ptr stand_in_heights_;
+    gfx::texture::ptr stand_in_control_;
+    bool is_wanted_ = false;
+};
+
+} // namespace unravel

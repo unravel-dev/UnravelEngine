@@ -2291,8 +2291,11 @@ void scene_panel::handle_viewport_interaction(rtti::context& ctx, const camera& 
     bool is_over = ImGuizmo::IsOver();
     bool is_entity = em.is_selected_type<entt::handle>();
 
-    // Handle drag selection
-    handle_drag_selection(ctx, camera, em);
+    // Handle drag selection; the terrain brushes take the left button for their strokes.
+    if(!terrain_tool_has_mouse_)
+    {
+        handle_drag_selection(ctx, camera, em);
+    }
 
     if(is_drag_selection_active())
     {
@@ -2307,7 +2310,7 @@ void scene_panel::handle_viewport_interaction(rtti::context& ctx, const camera& 
     }
 
     // Only handle single-click selection if we're not drag selecting
-    if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !is_using && !is_drag_selecting_)
+    if(ImGui::IsItemClicked(ImGuiMouseButton_Left) && !is_using && !is_drag_selecting_ && !terrain_tool_has_mouse_)
     {
         // A point handle under the mouse takes the click: the entity's gizmo is off while one is hovered.
         bool is_over_active_gizmo = is_over && is_entity && line_point_edit_.hovered < 0;
@@ -2565,6 +2568,7 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
     }
 
     update_line_point_edit(line_point_edit_, em, camera);
+    terrain_tool_has_mouse_ = terrain_tool_.update(ctx, em, camera, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
     handle_viewport_interaction(ctx, camera, em);
     handle_keyboard_shortcuts(em);
 
@@ -2573,6 +2577,7 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
     handle_camera_movement(camera_entity);
     draw_camera_fly_speed_hint(size, pos);
     draw_selected_camera(ctx, camera_entity, ImRect(pos, pos + size));
+    terrain_tool_.draw_panel(ctx, em, ImRect(pos, pos + size));
 
     // {
 

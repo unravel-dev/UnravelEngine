@@ -615,7 +615,9 @@ void deferred::capture_gi_cards(const camera& camera, const surface_cache_system
         gfx::set_world_transform(&src.local_to_world);
         src.owner->bind_render_buffers_for_submesh(submesh, capture_lod);
         const auto& mat = *src.material;
-        const auto program_handle = submit_geometry_material(program, mat);
+        // A mesh blending into the ground reads the terrain it stands on, whatever the camera's.
+        terrain_blend_point_ = math::vec3(src.local_to_world * math::vec4(submesh->bbox.get_center(), 1.0f));
+        const auto program_handle = submit_card_capture_material(program, mat, src.terrain_layers.get(), src.submesh_index);
         // A card basis of the opposite orientation winds triangles the other way: flip culling.
         // A card capture keeps standard depth (its own projection, read raw by the copy), whatever camera views use.
         uint64_t state = (mat.get_render_states(true, true, true) & ~BGFX_STATE_DEPTH_TEST_MASK) | BGFX_STATE_DEPTH_TEST_LESS;
@@ -633,6 +635,24 @@ void deferred::capture_gi_cards(const camera& camera, const surface_cache_system
         bgfx::submit(pass.id, program_handle);
         program.program->end();
     }
+    terrain_blend_point_.reset();
+}
+
+auto deferred::submit_card_capture_material(geom_program& program, const material& mat, const terrain_draw* terrain_layers, uint32_t tile)
+    -> gfx::program::handle_type_t
+{
+    if(terrain_layers != nullptr)
+    {
+        const auto* graph = get_terrain_graph(mat);
+        auto* graph_program =
+            graph != nullptr ? graph_material_programs_.begin(*graph, program.vertex_variant, program.graph_fragment_variant) : nullptr;
+        if(graph_program != nullptr && terrain_renderer_.bind_tile_layers(*terrain_layers, tile))
+        {
+            submit_graph_material(program, *graph);
+            return graph_program->native_handle();
+        }
+    }
+    return submit_geometry_material(program, mat);
 }
 
 static_assert(deferred::debug_pass_gi_reflection_rays - deferred::debug_pass_gi_scene ==

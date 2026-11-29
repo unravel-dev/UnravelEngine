@@ -5,6 +5,7 @@
 #include <engine/ecs/ecs.h>
 #include <engine/engine.h>
 #include <engine/physics/backend/contact_graph.h>
+#include <engine/terrain/terrain_layers.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/mesh.h>
@@ -654,6 +655,17 @@ struct world
     /// Bodies whose sleep is off for one step, so the step restarts their count towards sleep; restore_sleep turns it
     /// back on after the step.
     std::vector<b3BodyId> sleep_restores;
+
+    /// A terrain's static bodies, one a tile, and the data whose height fields they read: Box3D keeps a reference to
+    /// a height field, so the data lives as long as they do.
+    struct terrain_colliders
+    {
+        std::shared_ptr<const unravel::terrain_data> data;
+        /// Height fields cooked here for tiles baked without one.
+        std::vector<std::vector<uint8_t>> cooked;
+        std::vector<b3BodyId> bodies;
+    };
+    std::unordered_map<entt::entity, terrain_colliders> terrains;
 
     using contact_store = unravel::contact_graph<contact_manifold>;
     using contact_slot = contact_store::slot;
@@ -4781,6 +4793,103 @@ void box3d_backend::on_destroy_box3d_rigidbody_component(entt::registry& r, entt
     }
 }
 
+void box3d_backend::set_terrain_colliders(entt::handle entity, const physical_terrain& terrain)
+{
+    remove_terrain_colliders(entity);
+    auto* world = entity.registry()->ctx().find<box3d::world>();
+    if(world == nullptr || !world->is_valid() || !terrain.data)
+    {
+        return;
+    }
+    const terrain_data& data = *terrain.data;
+    const terrain_layout& layout = data.layout;
+    auto& colliders = world->terrains[entity.entity()];
+    colliders.data = terrain.data;
+    const b3SurfaceMaterial surface = box3d::make_surface_material(terrain.material);
+    // A cell's material index is the layer painted most there (cook_box3d_height_field).
+    std::vector<b3SurfaceMaterial> layer_surfaces;
+    layer_surfaces.reserve(terrain.layer_materials.size());
+    for(const auto& material : terrain.layer_materials)
+    {
+        layer_surfaces.push_back(box3d::make_surface_material(material));
+    }
+    if(!layer_surfaces.empty())
+    {
+        // Box3D clamps a cell's index to the last material: a layer painted past the terrain's layers takes its own.
+        layer_surfaces.resize(MAX_TERRAIN_LAYERS, surface);
+    }
+    const uint64_t category = box3d::get_layer_bits(entity);
+    for(uint32_t tile_z = 0; tile_z < layout.tiles_z; ++tile_z)
+    {
+        for(uint32_t tile_x = 0; tile_x < layout.tiles_x; ++tile_x)
+        {
+            const terrain_tile& tile = data.get_tile(tile_x, tile_z);
+            const std::vector<uint8_t>* blob = &tile.box3d_height_field;
+            if(blob->empty())
+            {
+                // Baked for another physics: cooked here from the tile's heights.
+                colliders.cooked.push_back(cook_box3d_height_field(layout, tile));
+                blob = &colliders.cooked.back();
+            }
+            if(blob->size() < sizeof(b3HeightFieldData))
+            {
+                continue;
+            }
+            const auto* height_field = reinterpret_cast<const b3HeightFieldData*>(blob->data());
+            if(height_field->version != B3_HEIGHT_FIELD_VERSION || size_t(height_field->byteCount) != blob->size())
+            {
+                APPLOG_WARNING("A terrain tile's collision was baked by another version of the physics and was left out.");
+                continue;
+            }
+            b3BodyDef def = b3DefaultBodyDef();
+            def.type = b3_staticBody;
+            def.userData = box3d::encode_entity(entity.entity());
+            const math::vec3 corner = terrain.origin + math::vec3(float(tile_x) * layout.get_tile_size(),
+                                                                  0.0f,
+                                                                  float(tile_z) * layout.get_tile_size());
+            def.position = box3d::to_b3_pos(corner);
+            def.rotation = box3d::identity_quat();
+            const b3BodyId body = b3CreateBody(world->id, &def);
+            b3ShapeDef shape = b3DefaultShapeDef();
+            shape.userData = box3d::encode_entity(entity.entity());
+            shape.baseMaterial = layer_surfaces.empty() ? surface : layer_surfaces.front();
+            shape.materials = layer_surfaces.empty() ? nullptr : layer_surfaces.data();
+            shape.materialCount = int(layer_surfaces.size());
+            shape.filter = box3d::make_filter(category, UINT64_MAX);
+            shape.enableSensorEvents = true;
+            shape.enableContactEvents = false;
+            shape.enableHitEvents = false;
+            shape.updateBodyMass = false;
+            b3CreateHeightFieldShape(body, &shape, height_field);
+            colliders.bodies.push_back(body);
+        }
+    }
+}
+
+void box3d_backend::remove_terrain_colliders(entt::handle entity)
+{
+    auto* world = entity.registry()->ctx().find<box3d::world>();
+    if(world == nullptr)
+    {
+        return;
+    }
+    auto found = world->terrains.find(entity.entity());
+    if(found == world->terrains.end())
+    {
+        return;
+    }
+    // Pairs with the terrain end with its bodies; teardown owes no exits for them.
+    world->release_contacts_for(entity, contact_end_reason::self_destroyed, false);
+    for(const b3BodyId body : found->second.bodies)
+    {
+        if(b3Body_IsValid(body))
+        {
+            b3DestroyBody(body);
+        }
+    }
+    world->terrains.erase(found);
+}
+
 void box3d_backend::on_create_cc_component(entt::registry& r, entt::entity e)
 {
     auto world = r.ctx().find<box3d::world>();
@@ -5467,6 +5576,8 @@ void box3d_backend::on_play_end(rtti::context& ctx)
     registry.on_destroy<box3d::character_controller>().disconnect<&on_destroy_box3d_cc_component>();
     registry.on_destroy<box3d::rigidbody>().disconnect<&on_destroy_box3d_rigidbody_component>();
 
+    // The world takes the terrains' bodies with it.
+    world.terrains.clear();
     box3d::destroy_world(world);
     registry.ctx().erase<box3d::world>();
 }

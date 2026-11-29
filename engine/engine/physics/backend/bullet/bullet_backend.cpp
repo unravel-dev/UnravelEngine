@@ -28,6 +28,7 @@
 
 #include <btBulletCollisionCommon.h>
 #include <btBulletDynamicsCommon.h>
+#include <BulletCollision/CollisionShapes/btHeightfieldTerrainShape.h>
 #include <BulletDynamics/Character/btKinematicCharacterController.h>
 #include <BulletCollision/CollisionDispatch/btGhostObject.h>
 #include <LinearMath/btGeometryUtil.h>
@@ -1062,6 +1063,15 @@ struct world
 
     unravel::physics_vector<slot_ref> to_enter;
     unravel::physics_vector<contact_manifold> to_exit;
+
+    /// A terrain's static bodies, one a tile, and the heights their shapes read: Bullet keeps a pointer to them.
+    struct terrain_colliders
+    {
+        std::vector<std::vector<short>> heights;
+        std::vector<std::shared_ptr<btHeightfieldTerrainShape>> shapes;
+        std::vector<std::shared_ptr<btRigidBody>> bodies;
+    };
+    std::unordered_map<entt::entity, terrain_colliders> terrains;
 
     bool in_simulate{};
     float elapsed{};
@@ -3106,6 +3116,91 @@ void bullet_backend::on_destroy_bullet_rigidbody_component(entt::registry& r, en
     }
 }
 
+void bullet_backend::set_terrain_colliders(entt::handle entity, const physical_terrain& terrain)
+{
+    remove_terrain_colliders(entity);
+    auto* world = entity.registry()->ctx().find<bullet::world>();
+    if(world == nullptr || !world->dynamics_world || !terrain.data)
+    {
+        return;
+    }
+    const terrain_data& data = *terrain.data;
+    const terrain_layout& layout = data.layout;
+    auto& colliders = world->terrains[entity.entity()];
+    const uint32_t samples = layout.tile_quads + 1;
+    const float step = layout.get_height_step();
+    // Bullet's height fields hold signed 16-bit heights: the stored ones shifted down by half their range.
+    constexpr int32_t shift = 32768;
+    const float min_height = float(-shift) * step;
+    const float max_height = float(shift - 1) * step;
+    const int group = entity.all_of<layer_component>() ? entity.get<layer_component>().layers.mask : int(layer_reserved::default_layer);
+    for(uint32_t tile_z = 0; tile_z < layout.tiles_z; ++tile_z)
+    {
+        for(uint32_t tile_x = 0; tile_x < layout.tiles_x; ++tile_x)
+        {
+            const terrain_tile& tile = data.get_tile(tile_x, tile_z);
+            auto& heights = colliders.heights.emplace_back(size_t(samples) * samples);
+            for(uint32_t z = 0; z < samples; ++z)
+            {
+                for(uint32_t x = 0; x < samples; ++x)
+                {
+                    heights[size_t(z) * samples + x] = short(int32_t(tile.get_height(layout, x, z)) - shift);
+                }
+            }
+            auto shape = std::make_shared<btHeightfieldTerrainShape>(int(samples),
+                                                                     int(samples),
+                                                                     heights.data(),
+                                                                     btScalar(step),
+                                                                     btScalar(min_height),
+                                                                     btScalar(max_height),
+                                                                     1,
+                                                                     false);
+            shape->setLocalScaling(btVector3(layout.sample_spacing, 1.0f, layout.sample_spacing));
+            // A Bullet height field is centred on its body: the middle of its extent and of its height range.
+            const float half = layout.get_tile_size() * 0.5f;
+            const math::vec3 centre = terrain.origin +
+                                      math::vec3(float(tile_x) * layout.get_tile_size() + half,
+                                                 layout.height_min + float(shift) * step + (min_height + max_height) * 0.5f,
+                                                 float(tile_z) * layout.get_tile_size() + half);
+            btRigidBody::btRigidBodyConstructionInfo info(0.0f, nullptr, shape.get());
+            // Bullet has one surface a body: the one of the layer painted most over the tile.
+            const physics_material& material =
+                terrain.layer_materials.empty() ? terrain.material : terrain.get_layer_material(tile.get_main_layer(layout));
+            info.m_friction = material.friction;
+            info.m_restitution = material.restitution;
+            info.m_rollingFriction = material.rolling_resistance;
+            auto body = std::make_shared<btRigidBody>(info);
+            body->setWorldTransform(btTransform(btQuaternion::getIdentity(), bullet::to_bullet(centre)));
+            body->setUserIndex(int(entity.entity()));
+            body->setUserPointer(world);
+            world->dynamics_world->addRigidBody(body.get(), group, -1);
+            colliders.shapes.push_back(std::move(shape));
+            colliders.bodies.push_back(std::move(body));
+        }
+    }
+}
+
+void bullet_backend::remove_terrain_colliders(entt::handle entity)
+{
+    auto* world = entity.registry()->ctx().find<bullet::world>();
+    if(world == nullptr)
+    {
+        return;
+    }
+    auto found = world->terrains.find(entity.entity());
+    if(found == world->terrains.end())
+    {
+        return;
+    }
+    // Pairs with the terrain end with its bodies; teardown owes no exits for them.
+    world->release_contacts_for(entity, contact_end_reason::self_destroyed, false);
+    for(const auto& body : found->second.bodies)
+    {
+        world->dynamics_world->removeRigidBody(body.get());
+    }
+    world->terrains.erase(found);
+}
+
 void bullet_backend::on_create_cc_component(entt::registry& r, entt::entity e)
 {
     auto world = r.ctx().find<bullet::world>();
@@ -3820,6 +3915,16 @@ void bullet_backend::on_play_end(rtti::context& ctx)
     registry.on_destroy<active_component>().disconnect<&on_destroy_active_component>();
     registry.on_destroy<bullet::character_controller>().disconnect<&on_destroy_bullet_cc_component>();
     registry.on_destroy<bullet::rigidbody>().disconnect<&on_destroy_bullet_rigidbody_component>();
+
+    // The terrains' bodies leave the world before it goes.
+    for(auto& entry : world.terrains)
+    {
+        for(const auto& body : entry.second.bodies)
+        {
+            world.dynamics_world->removeRigidBody(body.get());
+        }
+    }
+    world.terrains.clear();
 
     registry.ctx().erase<bullet::world>();
 }

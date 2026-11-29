@@ -1119,4 +1119,7 @@ vec3 mg_blend_color_dodge(vec3 base, vec3 blend) { return base / max(1.0 - blend
 vec3 mg_blend_color_burn(vec3 base, vec3 blend) { return 1.0 - (1.0 - base) / max(blend, vec3_splat(0.00001)); }
 vec3 mg_blend_linear_light(vec3 base, vec3 blend) { return base + 2.0 * blend - 1.0; }
 
+// Terrain Layers node.
+#include "mg_terrain.sh"
+
 #endif // MATERIAL_GRAPH_SH_HEADER_GUARD
