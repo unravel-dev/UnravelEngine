@@ -1,5 +1,8 @@
 #include "uniform.h"
 
+#include <mutex>
+#include <unordered_map>
+
 namespace gfx
 {
 namespace
@@ -23,6 +26,27 @@ namespace
         return cache;
     }
 
+    // Frequencies of uniforms created with one other than per draw, by name.
+    struct uniform_frequencies
+    {
+        std::mutex mutex;
+        std::unordered_map<std::string, bgfx::UniformFreq::Enum> by_name;
+    };
+
+    auto get_uniform_frequencies() -> uniform_frequencies&
+    {
+        static uniform_frequencies frequencies;
+        return frequencies;
+    }
+
+    auto find_uniform_frequency(const std::string& _name) -> bgfx::UniformFreq::Enum
+    {
+        auto& frequencies = get_uniform_frequencies();
+        std::lock_guard<std::mutex> lock(frequencies.mutex);
+        auto it = frequencies.by_name.find(_name);
+        return it != frequencies.by_name.end() ? it->second : bgfx::UniformFreq::Draw;
+    }
+
     auto aquire(const std::string& _name, bgfx::UniformType::Enum _type, std::uint16_t _num) -> bgfx::UniformHandle
     {
         // auto& cache = get_uniform_cache();
@@ -41,7 +65,7 @@ namespace
         // counted_uniform.ref_count++;
 
         // return counted_uniform.handle;
-        return bgfx::createUniform(_name.c_str(), _type, _num);
+        return bgfx::createUniform(_name.c_str(), find_uniform_frequency(_name), _type, _num);
     }
 
     void release(bgfx::UniformHandle _handle)
@@ -58,8 +82,27 @@ namespace
     }
 }
 
+auto create_uniform(const std::string& _name,
+                    bgfx::UniformFreq::Enum _freq,
+                    bgfx::UniformType::Enum _type,
+                    std::uint16_t _num) -> bgfx::UniformHandle
+{
+    {
+        auto& frequencies = get_uniform_frequencies();
+        std::lock_guard<std::mutex> lock(frequencies.mutex);
+        frequencies.by_name[_name] = _freq;
+    }
+    return bgfx::createUniform(_name.c_str(), _freq, _type, _num);
+}
+
 void deinit_uniform_cache()
 {
+    {
+        auto& frequencies = get_uniform_frequencies();
+        std::lock_guard<std::mutex> lock(frequencies.mutex);
+        frequencies.by_name.clear();
+    }
+
     auto& cache = get_uniform_cache();
 
     for(auto& [name, type_map] : cache.cache)

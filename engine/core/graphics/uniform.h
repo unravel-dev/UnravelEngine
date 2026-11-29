@@ -15,6 +15,19 @@ namespace gfx
 
 void deinit_uniform_cache();
 
+/**
+ * @brief Creates a uniform that changes at the given frequency (per draw, view or frame).
+ *
+ * The frequency is remembered by name: every later reference to the uniform (a shader's
+ * reflected uniforms, gfx::uniform) keeps it, where a plain bgfx::createUniform by name would
+ * reset it to per draw. Every uniform that is not per draw is created here, never with
+ * bgfx::createUniform directly: a frequency only bgfx was told is lost at the next reference.
+ */
+auto create_uniform(const std::string& _name,
+                    bgfx::UniformFreq::Enum _freq,
+                    bgfx::UniformType::Enum _type,
+                    std::uint16_t _num = 1) -> bgfx::UniformHandle;
+
 struct uniform : public handle_impl<uniform, bgfx::UniformHandle>
 {
     uniform() = default;

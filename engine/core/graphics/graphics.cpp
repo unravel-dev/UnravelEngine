@@ -500,7 +500,7 @@ bool init(bgfx::Init init_data)
     init_device_caps();
     s_context.u_world = bgfx::createUniform("u_world", bgfx::UniformType::Mat4);
     s_context.u_prev_world = bgfx::createUniform("u_prev_world", bgfx::UniformType::Mat4);
-    s_context.u_view_origin = bgfx::createUniform("u_view_origin", bgfx::UniformFreq::View, bgfx::UniformType::Vec4);
+    s_context.u_view_origin = create_uniform("u_view_origin", bgfx::UniformFreq::View, bgfx::UniformType::Vec4);
 
     bgfx::frame();
     // Initialize after the first frame so the backend has reported its GPU memory budget.
