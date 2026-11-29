@@ -226,8 +226,9 @@ private:
     bgfx::IndirectBufferHandle args_{bgfx::kInvalidHandle};
     gfx::texture::ptr radiance_atlas_;
     gfx::texture::ptr final_atlas_;
-    /// Per probe, four vec4: its radiance map's L1 SH, red, green and blue, and the cell it was projected at
-    /// (cs_gi_rc_sh.eshader).
+    /// Per probe, four vec4: its radiance map's L1 SH, red, green and blue, and the position it was projected at
+    /// (cs_gi_rc_sh.eshader). Written by compute only: the clear zeroes it on every frame that does not continue the
+    /// cache (cs_gi_rc_clear.eshader).
     bgfx::DynamicVertexBufferHandle sh_{bgfx::kInvalidHandle};
     /// This frame's surface points (frame_inputs::surface_points), uploaded for the marking.
     bgfx::DynamicVertexBufferHandle surface_points_{bgfx::kInvalidHandle};

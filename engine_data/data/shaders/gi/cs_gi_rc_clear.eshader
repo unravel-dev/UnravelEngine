@@ -2,7 +2,8 @@
 /*
  * Radiance cache, start of frame: this frame's indirection becomes all GI_RC_INVALID before the marks. On a
  * frame that does not continue the cache (first frame, reset), last frame's indirection is cleared too, so nothing
- * carries over, and every probe's state restarts.
+ * carries over, every probe's state restarts, and every probe's SH reads as never projected (all zero, w = 0 in
+ * cs_gi_rc_sh.eshader's key). The SH buffer is written by compute only, so this pass gives it its first contents.
  * One thread per indirection entry.
  */
 
@@ -12,6 +13,10 @@
 BUFFER_RW(b_gi_rc_indirection, uint, 0);
 BUFFER_RW(b_gi_rc_prev_indirection, uint, 1);
 BUFFER_RW(b_gi_rc_probe_state, uint, 2);
+BUFFER_RW(b_gi_rc_sh, vec4, 4);
+
+/// The SH buffer's length: four vec4 per probe of the pool (cs_gi_rc_sh.eshader).
+#define GI_RC_SH_VEC4S (4u * uint(GI_RADIANCE_CACHE_MAX_PROBES))
 
 NUM_THREADS(64, 1, 1)
 void main()
@@ -31,5 +36,9 @@ void main()
 	{
 		b_gi_rc_probe_state[GI_RC_STATE_LAST_USED + index] = 0u;
 		b_gi_rc_probe_state[GI_RC_STATE_LAST_TRACED + index] = 0u;
+	}
+	if(index < GI_RC_SH_VEC4S)
+	{
+		b_gi_rc_sh[index] = vec4_splat(0.0);
 	}
 }

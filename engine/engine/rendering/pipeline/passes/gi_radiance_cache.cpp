@@ -52,8 +52,12 @@ constexpr uint64_t storage_flags = BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_U_C
 /// The final atlas is read bilinearly; its octahedral border makes the filtering seamless.
 constexpr uint64_t final_flags = BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP;
 
-/// vec4s per probe in the SH buffer: the red, green and blue L1 coefficients, and the cell they were projected at.
+/// vec4s per probe in the SH buffer: the red, green and blue L1 coefficients, and the position they were projected at.
 constexpr uint32_t sh_vec4s_per_probe = 4u;
+/// The cache clear zeroes the SH buffer with one thread per indirection entry (cs_gi_rc_clear.eshader).
+static_assert(sh_vec4s_per_probe * max_probes <= indirection_size, "The cache clear must reach every SH vec4.");
+/// The stage of the SH buffer in the cache clear (cs_gi_rc_clear.eshader b_gi_rc_sh).
+constexpr uint8_t clear_sh_stage = 4;
 
 using gi_pass::destroy_handle;
 using gi_pass::get_vec4_layout;
@@ -183,9 +187,9 @@ auto gi_radiance_cache::ensure_resources(uint32_t probe_res) -> bool
         traces_ = make_uint_buffer(2u * max_probes);
         tiles_ = make_uint_buffer(2u * max_probes * max_tiles_per_probe);
         args_ = bgfx::createIndirectBuffer(indirect_slots);
-        // Zeroed: a probe's SH reads as never projected (cs_gi_rc_sh.eshader's key) until it is.
-        const std::vector<math::vec4> zero(size_t(sh_vec4s_per_probe) * max_probes, math::vec4(0.0f));
-        sh_ = bgfx::createDynamicVertexBuffer(bgfx::copy(zero.data(), uint32_t(zero.size() * sizeof(math::vec4))),
+        // Created without contents: bgfx fills no compute-written buffer from the CPU. The cache's first frame does not
+        // continue it, so its clear zeroes the SH (cs_gi_rc_clear.eshader) before anything reads it.
+        sh_ = bgfx::createDynamicVertexBuffer(sh_vec4s_per_probe * max_probes,
                                               get_vec4_layout(),
                                               BGFX_BUFFER_COMPUTE_READ_WRITE);
     }
@@ -540,13 +544,17 @@ void gi_radiance_cache::run_over_indirection(gpu_program& program, const char* n
     program.begin();
     const auto& current = indirection_[current_];
     const auto& previous = indirection_[current_ ^ 1u];
-    // Every indirection pass sees the same five buffers; each shader declares the ones it uses.
+    // Every indirection pass sees the same five buffers, and the clear the SH too; each shader declares the ones it uses.
     bgfx::setBuffer(0, current, bgfx::Access::ReadWrite);
     if(&program == clear_program_.get() || &program == update_program_.get())
     {
         bgfx::setBuffer(1, previous, bgfx::Access::ReadWrite);
         bgfx::setBuffer(2, probe_state_, bgfx::Access::ReadWrite);
         bgfx::setBuffer(3, counters_, bgfx::Access::ReadWrite);
+        if(&program == clear_program_.get())
+        {
+            bgfx::setBuffer(clear_sh_stage, sh_, bgfx::Access::ReadWrite);
+        }
     }
     else
     {
