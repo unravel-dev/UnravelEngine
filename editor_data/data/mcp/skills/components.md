@@ -823,7 +823,11 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   ground_blend (0 to 1) is how much of the colour, normal and roughness of the
   terrain under them the last plants take on, so the edge of the grass does not
   show (grass: thinning_screen_size about 3x cull_screen_size, thinning_keep
-  0.25, ground_blend 0.8). How it sways in the scene's Wind: wind_bend (0 to 2; grass 1,
+  0.25, ground_blend 0.8). base_shade (0 to 0.95) darkens a plant's colour
+  toward its base, where the plants around it shade it, under every light and
+  without a shadow pass; its highlights stay (grass that casts no shadow: about
+  0.5; a type with use_impostor is not shaded). The sun Light's contact_shadow
+  adds the blades' own small shadows on the ground. How it sways in the scene's Wind: wind_bend (0 to 2; grass 1,
   shrubs 0.5, trees 0.2, rocks 0), wind_flutter (0 to 1) and wind_distance
   (metres past which it stands still; 0 as far as drawn). use_impostor draws a
   far plant as an impostor (one quad showing the mesh baked from

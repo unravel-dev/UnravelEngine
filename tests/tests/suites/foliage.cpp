@@ -42,7 +42,9 @@
  *     all and every plant its camera draws, here and after coming closer;
  *   - a plant query finds exactly the plants within its sphere or column, in world space, up to its limit;
  *   - the wind a view draws with comes from the scene's first active Wind, its values kept in their ranges, and still
- *     air without one; a type's answer to it holds its bend, flutter, mesh height and wind distance.
+ *     air without one; a type's answer to it holds its bend, flutter, mesh height and wind distance;
+ *   - a type's Base Shade reaches the shaders as the log2 of the light its plants' base gets, held to its range, 0 for
+ *     a type that draws an impostor, and is kept through a JSON and a binary round trip.
  */
 
 #include "../tests.h"
@@ -2293,6 +2295,36 @@ void test_wind()
     check(!draw.sways(0.0f) && draw.sways(0.5f), "a type that only flutters sways in a turbulent wind alone");
 }
 
+void test_base_shade()
+{
+    foliage_type type;
+    check(get_foliage_type_base_light(type) == 0.0f, "a new type lets all the light reach its plants' base");
+    type.base_shade = 0.75f;
+    const float light = get_foliage_type_base_light(type);
+    check_near(light, -2.0f, 1e-6f, "a Base Shade of three quarters lets a quarter of the light reach the base");
+#ifdef GI_TESTS_SHADER_DIR
+    // The shaders read the value as a log2: the foliage vertex variant passes exp2(value * (1 - the vertex's height
+    // share)) on (1 - Base Shade at the lowest point, all the light at the top), and the G-buffer darkens by it.
+    const std::string shaders = GI_TESTS_SHADER_DIR;
+    const auto instance = read_text(shaders + "/foliage/foliage_instance.sh");
+    const auto vertex = read_text(shaders + "/deferred_geom/vs_deferred_geom.sh");
+    const auto pixel = read_text(shaders + "/material_graph/fs_material_graph_gbuffer.sh");
+    check(instance.find("exp2(u_foliage_params.w * (1.0 - saturate(foliage_height_share(_vertex))))") != std::string::npos &&
+              vertex.find("foliage_base_light(a_position));") != std::string::npos &&
+              pixel.find("gbuffer.base_color *= v_lod_params.z;") != std::string::npos,
+          "the foliage vertex shader turns the value into the light at each vertex, which darkens the plant's colour");
+#endif
+    type.base_shade = 2.0f;
+    check_near(get_foliage_type_base_light(type), std::log2(1.0f - FOLIAGE_MAX_BASE_SHADE), 1e-6f, "a Base Shade past the most is held to it");
+    type.base_shade = -1.0f;
+    check(get_foliage_type_base_light(type) == 0.0f, "a negative Base Shade shades nothing");
+    type.base_shade = std::numeric_limits<float>::quiet_NaN();
+    check(get_foliage_type_base_light(type) == 0.0f, "a Base Shade that is not a number shades nothing");
+    type.base_shade = 0.75f;
+    type.use_impostor = true;
+    check(get_foliage_type_base_light(type) == 0.0f, "a type that draws an impostor is not shaded: its impostor is baked unshaded");
+}
+
 /// @p value saved and loaded again through archives @p Out and @p In.
 template<typename Out, typename In, typename T>
 auto round_trip(const T& value) -> T
@@ -2337,11 +2369,13 @@ void test_wind_round_trips()
     thinning.thinning_screen_size = 0.04f;
     thinning.thinning_keep = 0.3f;
     thinning.ground_blend = 0.8f;
+    thinning.base_shade = 0.6f;
     const auto kept = round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(thinning);
-    check(kept.thinning_screen_size == 0.04f && kept.thinning_keep == 0.3f && kept.ground_blend == 0.8f, "a Foliage Type keeps how it thins");
+    check(kept.thinning_screen_size == 0.04f && kept.thinning_keep == 0.3f && kept.ground_blend == 0.8f && kept.base_shade == 0.6f,
+          "a Foliage Type keeps how it thins and how dark its base is");
     const auto binary = round_trip<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(thinning);
-    check(binary.thinning_screen_size == 0.04f && binary.thinning_keep == 0.3f && binary.ground_blend == 0.8f,
-          "a Foliage Type keeps how it thins in a binary document");
+    check(binary.thinning_screen_size == 0.04f && binary.thinning_keep == 0.3f && binary.ground_blend == 0.8f && binary.base_shade == 0.6f,
+          "a Foliage Type keeps how it thins and how dark its base is in a binary document");
 }
 
 void run_foliage_suite(rtti::context& ctx)
@@ -2372,6 +2406,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_query());
     RUN_CASE(test_wind());
     RUN_CASE(test_wind_round_trips());
+    RUN_CASE(test_base_shade());
 }
 
 } // namespace

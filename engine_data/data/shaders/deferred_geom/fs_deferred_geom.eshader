@@ -7,12 +7,11 @@ instance_material   MATERIAL_GRAPH_INSTANCE_MATERIAL
 
 [inputs]
 vec3 v_wpos
-vec3 v_pos
 vec3 v_wnormal
 vec3 v_wtangent
 vec3 v_wbitangent
 vec2 v_texcoord0
-vec2 v_lod_params
+vec3 v_lod_params
 #ifdef MATERIAL_GRAPH_INSTANCE_MATERIAL
 flat vec4 v_material0
 flat vec4 v_material1

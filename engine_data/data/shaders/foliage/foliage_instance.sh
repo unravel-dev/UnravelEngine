@@ -10,7 +10,8 @@
  * A plant's six words decode as foliage_plant.sh says. The matrix is the component's (u_foliage_world), then the plant's
  * place, turn and scale, then the drawn submesh's node (u_foliage_node), as foliage_rotation builds the turn on the CPU.
  * A type that thins out with distance widens the plants it keeps across their up axis (u_foliage_thinning), so they cover
- * the ground as all of them did. The wind (foliage_wind.sh) then pushes the vertex.
+ * the ground as all of them did. The wind (foliage_wind.sh) then pushes the vertex. A type with a Base Shade darkens its
+ * plants toward their base (foliage_base_light).
  */
 
 #include "../shader_buffer.sh"
@@ -20,7 +21,9 @@
 /// FOLIAGE_STORE_STAGE in foliage_gpu_store.h.
 SHADER_BUFFER_UINT4(s_foliage_instances, 7);
 
-/// x = the element the instances start at (foliage_gpu_store::get_instance_base).
+/// x = the element the instances start at (foliage_gpu_store::get_instance_base), y and z the shadow band and the
+/// distance its plants sway within (foliage_instance_place), w the drawn type's Base Shade as the log2 of the share of
+/// the light its plants' lowest point gets (foliage_type_draw::base_light), 0 for none.
 uniform vec4 u_foliage_params;
 /// The component's entity to world.
 uniform mat4 u_foliage_world;
@@ -113,6 +116,21 @@ mat4 foliage_instance_matrix(vec4 _instance)
 	return mul(foliage_plant_matrix(_instance), u_foliage_node);
 }
 
+/// How far up the drawn type's mesh (u_foliage_shape) mesh vertex @p _vertex stands, as a share of the mesh's height:
+/// 0 at its lowest point, 1 at its top.
+float foliage_height_share(vec3 _vertex)
+{
+	return (mul(u_foliage_node, vec4(_vertex, 1.0)).y - u_foliage_shape.x) * u_foliage_shape.y;
+}
+
+/// The share of the light that reaches mesh vertex @p _vertex of a plant through the plants around it: all of it at the
+/// top, falling off toward the base as through an even canopy, down to 1 - the type's Base Shade at the lowest point,
+/// whose log2 u_foliage_params.w holds.
+float foliage_base_light(vec3 _vertex)
+{
+	return exp2(u_foliage_params.w * (1.0 - saturate(foliage_height_share(_vertex))));
+}
+
 /// The wind's push at clock @p _clock, its gusts rolled @p _gusts, on the vertex at @p _position (an offset from the
 /// view origin) that mesh vertex @p _vertex of plant @p _plant (foliage_plant_matrix) became.
 vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec3 _position, float _clock, vec2 _gusts)
@@ -125,7 +143,7 @@ vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec3 _position, float _clo
 	vec3 base = mulWorldOffset(_plant, vec3_splat(0.0));
 	vec3 up_axis = mul(_plant, vec4(0.0, 1.0, 0.0, 0.0)).xyz;
 	float scale = length(up_axis);
-	float share = (mul(u_foliage_node, vec4(_vertex, 1.0)).y - u_foliage_shape.x) * u_foliage_shape.y;
+	float share = foliage_height_share(_vertex);
 	return foliage_wind_offset(base, viewOffsetToWorld(base), up_axis / max(scale, 0.000001), u_foliage_shape.z * scale, _position,
 	                           share, _clock, _gusts);
 }

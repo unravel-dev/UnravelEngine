@@ -68,6 +68,9 @@ struct foliage_type_draw
     math::vec4 shape{0.0f, 1.0f, 1.0f, 0.0f};
     /// Its thinning as the view drawing it sees it (get_foliage_type_thinning, u_foliage_thinning); all 0 when it does not thin.
     math::vec4 thinning{0.0f};
+    /// Its Base Shade as the shaders read it (get_foliage_type_base_light, u_foliage_params.w): the log2 of the share of
+    /// the light its plants' lowest point gets; 0 for all of it.
+    float base_light = 0.0f;
 
     /// Whether its plants sway in a wind blowing with @p turbulence (0 to 1): it bends, or it flutters in a turbulent
     /// wind.

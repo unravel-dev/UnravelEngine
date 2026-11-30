@@ -15,8 +15,9 @@
  *                               specular; AO 0 takes the indirect light) and glows with its Emissive
  *   MATERIAL_SPECULAR_WORKFLOW  the surface is diffuse, specular and glossiness, converted to the G-buffer's base
  *                               color, metallic and roughness (mg_specular_to_metallic)
- * Opacity Mask Clip and Camera Fade Distance are the surface's. The "foliage" variant (FOLIAGE_GROUND) draws plants:
- * a far one takes on the ground under it (foliage/foliage_ground.sh).
+ * Opacity Mask Clip and Camera Fade Distance are the surface's. A plant darkens toward its base as its type's Base Shade
+ * says (v_lod_params.z), in every variant. The "foliage" variant (FOLIAGE_GROUND) draws plants: a far one takes on the
+ * ground under it (foliage/foliage_ground.sh).
  */
 
 #if FOLIAGE_GROUND
@@ -141,6 +142,10 @@ void main()
 	gbuffer.metallic = saturate(s.metallic);
 	gbuffer.subsurface_color = saturate(s.subsurface_color);
 	gbuffer.subsurface_opacity = saturate(s.subsurface_opacity);
+	// The plants around a plant shade its lower part: its colour darkens under every light by v_lod_params.z, the share
+	// of the light that reaches this point of it (1 on every other surface). Its specular stays.
+	gbuffer.base_color *= v_lod_params.z;
+	gbuffer.subsurface_color *= v_lod_params.z;
 #if FOLIAGE_GROUND
 	// A plant far through its type's thinning takes on the ground under it (v_lod_params.y: how much): its colour,
 	// occlusion, normal and roughness, and loses its metal and subsurface.

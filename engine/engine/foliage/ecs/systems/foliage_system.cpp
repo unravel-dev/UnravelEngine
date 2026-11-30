@@ -489,6 +489,7 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
         select.shadow_distance = draw.type->shadow_distance;
         draw.wind = get_foliage_type_wind(*draw.type);
         draw.shape = get_foliage_type_shape(bounds);
+        draw.base_light = get_foliage_type_base_light(*draw.type);
         select.sway_margin = 0.0f;
         any_drawn = true;
     }

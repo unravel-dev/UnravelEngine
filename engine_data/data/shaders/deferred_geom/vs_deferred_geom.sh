@@ -75,22 +75,23 @@ void main()
 #endif
 
     v_wpos = wpos.xyz;
-    v_pos = gl_Position.xyz / gl_Position.w;
     v_wnormal = wnormal;
     v_wtangent = wtangent;
     v_wbitangent = wbitangent;
     v_texcoord0 = a_texcoord0;
+    // x: the LOD transition's dither; y: how much of the ground's look a plant takes on as it thins out
+    // (fs_material_graph_gbuffer.sh's ground); z: the share of the light that reaches the vertex, which darkens a
+    // plant toward its base (its type's Base Shade) and is 1 on everything else.
 #if SKINNED_INSTANCED
-    v_lod_params = vec2(i_data0.z, 0.0);
+    v_lod_params = vec3(i_data0.z, 0.0, 1.0);
 #elif SKINNED_BAKED_INSTANCED
-    v_lod_params = vec2(i_data3.z, 0.0);
+    v_lod_params = vec3(i_data3.z, 0.0, 1.0);
 #elif FOLIAGE
-    // y: how much of the ground's look the plant takes on as it thins out (fs_material_graph_gbuffer.sh's ground).
-    v_lod_params = vec2(i_data0.y, u_foliage_thinning.w * thinning_progress);
+    v_lod_params = vec3(i_data0.y, u_foliage_thinning.w * thinning_progress, foliage_base_light(a_position));
 #elif INSTANCED
-    v_lod_params = vec2(i_data3.w, 0.0);
+    v_lod_params = vec3(i_data3.w, 0.0, 1.0);
 #else
-    v_lod_params = u_lod_params.xy;
+    v_lod_params = vec3(u_lod_params.xy, 1.0);
 #endif
 
 #if MATERIAL_OBJECT_DATA

@@ -81,6 +81,11 @@ ENGINE_EXPORT auto get_foliage_sway_margin(const foliage_type_draw& type, const 
 /// height and its height; and the height of its bounds' centre, which the plant's sphere rises to.
 ENGINE_EXPORT auto get_foliage_type_shape(const math::bbox& bounds) -> math::vec4;
 
+/// The Base Shade of a plant of @p type as the shaders read it (foliage_type_draw::base_light): the log2 of the share of
+/// the light that reaches the plant's lowest point, 1 - its Base Shade held to 0..FOLIAGE_MAX_BASE_SHADE; 0 (all of
+/// it) for a type that draws an impostor, which is baked unshaded.
+ENGINE_EXPORT auto get_foliage_type_base_light(const foliage_type& type) -> float;
+
 /**
  * @brief The thinning of type @p type (its asset @p asset) as a view of focal scale @p focal sees it
  * (foliage_type_draw::thinning, foliage/foliage_instance.sh's u_foliage_thinning): x and y such that a plant of scale s at

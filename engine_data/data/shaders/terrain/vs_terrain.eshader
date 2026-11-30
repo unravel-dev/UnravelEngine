@@ -23,12 +23,11 @@ vec4 v_position
 #endif
 #elif !TERRAIN_POSITION_ONLY
 vec3 v_wpos
-vec3 v_pos
 vec3 v_wnormal = vec3(0.0, 0.0, 1.0)
 vec3 v_wtangent = vec3(1.0, 0.0, 0.0)
 vec3 v_wbitangent = vec3(0.0, 1.0, 0.0)
 vec2 v_texcoord0
-vec2 v_lod_params
+vec3 v_lod_params
 #endif
 
 [code]
@@ -49,12 +48,11 @@ void main()
 #endif
 #elif !TERRAIN_POSITION_ONLY
     v_wpos = wpos.xyz;
-    v_pos = gl_Position.xyz / gl_Position.w;
     v_wnormal = vertex.normal;
     v_wtangent = vertex.tangent;
     v_wbitangent = vertex.bitangent;
     v_texcoord0 = vertex.tile_position;
-    // No LOD transition dithers it: the morph joins the levels.
-    v_lod_params = vec2(0.0, -1.0);
+    // No LOD transition dithers it (the morph joins the levels), and all the light reaches it.
+    v_lod_params = vec3(0.0, -1.0, 1.0);
 #endif
 }

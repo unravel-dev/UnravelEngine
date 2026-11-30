@@ -66,6 +66,11 @@ struct foliage_type
     /// this much at the Cull Screen Size, so its last plants match the terrain beyond them. The ground is the scene's
     /// terrains as they draw from above.
     float ground_blend = 0.0f;
+    /// 0 to FOLIAGE_MAX_BASE_SHADE: how dark the plant is at its base, where the plants around it shade it. The light
+    /// reaching it falls off from its top down as through an even canopy, and at its lowest point this share of it is
+    /// lost; the colour and subsurface colour darken so for every light (not the specular), without a shadow pass. A
+    /// type that draws an impostor (use_impostor) is not shaded: its impostor is baked without it.
+    float base_shade = 0.0f;
 
     /// The plant casts a shadow.
     bool casts_shadows = true;
@@ -133,6 +138,9 @@ constexpr float FOLIAGE_THINNING_FADE = 0.25f;
 
 /// The fewest of its plants a type's thinning keeps: the ones left grow as wide as one over its square root.
 constexpr float FOLIAGE_MIN_THINNING_KEEP = 0.05f;
+
+/// The darkest a type's Base Shade makes its plants' base: some light always reaches it.
+constexpr float FOLIAGE_MAX_BASE_SHADE = 0.95f;
 
 /// The least share of its pixels a plant that thinning leaves out keeps and still casts its shadow: a shadow has no
 /// dither, so a plant casts while it is mostly there.

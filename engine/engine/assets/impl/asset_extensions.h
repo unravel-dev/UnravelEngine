@@ -364,7 +364,9 @@ inline auto get_format_version<unravel::material>() -> uint64_t
     //     it to (u_card_capture_clip).
     // 26: a surface's shader has the "foliage" variant, whose far plants take on the ground under them, and its binding
     //     keeps the stage it reads the ground at.
-    return 26;
+    // 27: a mesh's pixels read the share of the light a plant's base gets (v_lod_params.z) and not the clip position
+    //     (v_pos), which nothing read.
+    return 27;
 }
 
 template<>
@@ -398,8 +400,8 @@ template<>
 inline auto get_format_version<unravel::foliage_type>() -> uint64_t
 {
     // 3: the impostor settings and the handles of its baked atlases. 4: how it sways in the wind.
-    // 5: how it thins out and takes the ground's colour far away.
-    return 5;
+    // 5: how it thins out and takes the ground's colour far away. 6: how dark its plants are at their base.
+    return 6;
 }
 
 template<>

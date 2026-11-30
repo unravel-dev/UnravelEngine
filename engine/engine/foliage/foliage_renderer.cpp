@@ -49,7 +49,8 @@ void foliage_draw_uniforms::submit(uint32_t instance_base,
                                    const foliage_wind_field& field,
                                    foliage_shadow_band band) const
 {
-    gfx::set_uniform(u_foliage_params, math::vec4(float(instance_base), float(band), field.shadow_distance, 0.0f));
+    gfx::set_uniform(u_foliage_params,
+                     math::vec4(float(instance_base), float(band), field.shadow_distance, type != nullptr ? type->base_light : 0.0f));
     gfx::set_uniform(u_foliage_world, world);
     gfx::set_uniform(u_foliage_node, node);
     gfx::set_uniform(u_foliage_wind, type != nullptr ? type->wind : math::vec4(0.0f));
@@ -99,6 +100,15 @@ auto get_foliage_type_wind(const foliage_type& type) -> math::vec4
     const float flutter = std::isfinite(type.wind_flutter) ? std::clamp(type.wind_flutter, 0.0f, 1.0f) : 0.0f;
     const float reach = type.wind_distance > 0.0f && std::isfinite(type.wind_distance) ? type.wind_distance : 1.0e9f;
     return {bend, flutter, reach, 0.0f};
+}
+
+auto get_foliage_type_base_light(const foliage_type& type) -> float
+{
+    if(type.use_impostor || !std::isfinite(type.base_shade))
+    {
+        return 0.0f;
+    }
+    return std::log2(1.0f - std::clamp(type.base_shade, 0.0f, FOLIAGE_MAX_BASE_SHADE));
 }
 
 auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_field& field, float reach) -> float

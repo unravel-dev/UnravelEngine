@@ -29,8 +29,9 @@ REFLECT(foliage_type)
             const auto* type = object.try_cast<foliage_type>();
             return type != nullptr && type->use_impostor;
         });
-    // Thinning is for ground cover, which draws no impostor; Thinned To and Ground Blend only matter while it thins.
-    const auto can_thin = entt::property_predicate<bool>(
+    // Thinning and Base Shade are for plants that draw no impostor (ground cover); Thinned To and Ground Blend only
+    // matter while the type thins.
+    const auto draws_no_impostor = entt::property_predicate<bool>(
         [](const entt::meta_any& object)
         {
             const auto* type = object.try_cast<foliage_type>();
@@ -110,7 +111,7 @@ REFLECT(foliage_type)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.001f},
-            entt::attribute{"predicate", can_thin},
+            entt::attribute{"predicate", draws_no_impostor},
         })
         .data<&foliage_type::thinning_keep>("thinning_keep"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -131,6 +132,16 @@ REFLECT(foliage_type)
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.01f},
             entt::attribute{"predicate", thins},
+        })
+        .data<&foliage_type::base_shade>("base_shade"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "base_shade"},
+            entt::attribute{"pretty_name", "Base Shade"},
+            entt::attribute{"tooltip", "How dark a plant is at its base, where the plants around it shade it. The light reaching it falls off from its top down as through an even canopy, and at its lowest point this share of it is lost. Its colour darkens so under every light, without a shadow pass, which suits grass that casts no shadow. Its highlights keep their strength. 0 leaves the plant as its material makes it."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", FOLIAGE_MAX_BASE_SHADE},
+            entt::attribute{"step", 0.01f},
+            entt::attribute{"predicate", draws_no_impostor},
         })
         .data<&foliage_type::casts_shadows>("casts_shadows"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -240,7 +251,7 @@ REFLECT(foliage_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "use_impostor"},
             entt::attribute{"pretty_name", "Impostor"},
-            entt::attribute{"tooltip", "Far away a plant draws as an impostor: one quad showing the mesh baked from many directions, which costs a fraction of the coarsest LOD and dithers in from it. The editor bakes it when the type is saved."},
+            entt::attribute{"tooltip", "Far away a plant draws as an impostor: one quad showing the mesh baked from many directions, which costs a fraction of the coarsest LOD and dithers in from it. The editor bakes it when the type is saved. A type that draws an impostor does not thin out and takes no Base Shade, because its impostor is baked from the plain mesh."},
         })
         .data<&foliage_type::impostor_screen_size>("impostor_screen_size"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -336,6 +347,7 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("thinning_screen_size", obj.thinning_screen_size));
     try_save(ar, ser20::make_nvp("thinning_keep", obj.thinning_keep));
     try_save(ar, ser20::make_nvp("ground_blend", obj.ground_blend));
+    try_save(ar, ser20::make_nvp("base_shade", obj.base_shade));
     // Changes here should be reflected in ex::get_format_version<foliage_type>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_type, ser20::oarchive_associative_t);
@@ -374,6 +386,7 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("thinning_screen_size", obj.thinning_screen_size));
     try_load(ar, ser20::make_nvp("thinning_keep", obj.thinning_keep));
     try_load(ar, ser20::make_nvp("ground_blend", obj.ground_blend));
+    try_load(ar, ser20::make_nvp("base_shade", obj.base_shade));
 }
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_binary_t);

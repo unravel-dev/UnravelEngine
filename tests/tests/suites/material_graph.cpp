@@ -66,7 +66,9 @@
  *   - a PBR material converts to a graph that draws as it does: its maps read at its tiling, roughness and metallic
  *     from one map's green and blue or each map's red, the normal map at its bumpiness, its values as parameters named
  *     and ranged as the PBR inspector shows them, in linear color, its alpha cutout as the clipped Opacity Mask, no
- *     culling as Two Sided; what a graph cannot draw (blending, front-face culling, the distance fade) is noted.
+ *     culling as Two Sided; what a graph cannot draw (blending, front-face culling, the distance fade) is noted;
+ *   - a surface's pixels read exactly the varyings the mesh, terrain and graph vertex shaders write, by name and type,
+ *     the LOD dither with the share of the light a plant's base gets.
  */
 
 #include "../tests.h"
@@ -1752,8 +1754,8 @@ auto make_graph_of_every_node(material_domain domain = material_domain::surface)
 
 auto make_summed_graph(const std::string& type, const std::string& output, uint32_t count, const std::string& prefix) -> material_graph;
 
-/// The "<type> <name>" varyings a shader section declares, defaults dropped: of @p text between the line @p first
-/// and the line @p last.
+/// The "<type> <name>" varyings a shader section declares, defaults dropped and an interpolation qualifier kept with
+/// the type ("flat vec4"): of @p text between the line @p first and the line @p last.
 auto read_varyings(const std::string& text, const std::string& first, const std::string& last) -> std::map<std::string, std::string>
 {
     std::map<std::string, std::string> varyings;
@@ -1778,7 +1780,14 @@ auto read_varyings(const std::string& text, const std::string& first, const std:
         std::istringstream words(line);
         std::string type;
         std::string name;
-        if(is_inside && (words >> type >> name) && name.rfind("v_", 0) == 0)
+        // An interpolation qualifier belongs to the type: "flat vec4".
+        if(is_inside && (words >> type) && type == "flat")
+        {
+            std::string qualified;
+            words >> qualified;
+            type += " " + qualified;
+        }
+        if(is_inside && (words >> name) && name.rfind("v_", 0) == 0)
         {
             varyings[name] = type;
         }
@@ -1872,6 +1881,53 @@ auto read_sampler_stages(const std::string& key) -> std::set<uint8_t>
         }
     }
     return stages;
+}
+
+/// The varyings of @p read that @p written does not write with the same type, as " type name" each; with
+/// @p flat_too false the flat ones (an instance's values) are left out.
+auto get_unwritten_varyings(const std::map<std::string, std::string>& read,
+                            const std::map<std::string, std::string>& written,
+                            bool flat_too = true) -> std::string
+{
+    std::string unwritten;
+    for(const auto& [name, type] : read)
+    {
+        if(!flat_too && type.rfind("flat ", 0) == 0)
+        {
+            continue;
+        }
+        const auto found = written.find(name);
+        if(found == written.end() || found->second != type)
+        {
+            unwritten += " " + type + " " + name;
+        }
+    }
+    return unwritten;
+}
+
+void test_mesh_varyings()
+{
+    // A surface's pixels read what every vertex shader drawing a mesh writes, by name, type and interpolation: the
+    // engine's mesh shader and the graph's own when it moves its vertices, and the terrain's, which draws no instance
+    // values (gpu_program refuses a pair that differs). The stand-in surface reads what the mesh shader writes.
+    auto graph = make_graph_with_output();
+    set_value(graph, "output", "world_position_offset", math::vec4(0.0f, 0.1f, 0.0f, 0.0f));
+    const auto surface = compile_material_graph(graph);
+    require(!surface.has_errors() && surface.uses_world_position_offset, "a surface moving its vertices compiles" + describe(surface));
+    const auto shaders = std::string("engine:/data/shaders/");
+    const auto read = read_varyings(surface.shader, "[inputs]", "[code]");
+    const auto stand_in = read_varyings(read_text(fs::resolve_protocol(shaders + "deferred_geom/fs_deferred_geom.eshader")), "[inputs]", "[code]");
+    const auto mesh = read_varyings(read_text(fs::resolve_protocol(shaders + "deferred_geom/vs_deferred_geom.eshader")), "[outputs]", "[code]");
+    const auto terrain = read_varyings(read_text(fs::resolve_protocol(shaders + "terrain/vs_terrain.eshader")), "[outputs]", "[code]");
+    const auto own = read_varyings(surface.vertex_shader, "[outputs]", "[code]");
+    const auto unwritten = get_unwritten_varyings(read, mesh) + get_unwritten_varyings(read, own) +
+                           get_unwritten_varyings(read, terrain, false) + get_unwritten_varyings(stand_in, mesh);
+    check(read.count("v_material0") == 1 && read.at("v_material0") == "flat vec4" && unwritten.empty() && read.size() == mesh.size() &&
+              stand_in.size() == mesh.size(),
+          "a surface and the stand-in read exactly what the mesh, terrain and graph vertex shaders write:" + unwritten);
+    const auto lod = read.find("v_lod_params");
+    check(lod != read.end() && lod->second == "vec3" && read.count("v_pos") == 0,
+          "v_lod_params carries the share of the light a plant's base gets as its z, and no unread clip position is read");
 }
 
 /// Emitters batch by what their materials bind: two materials of one code and the same values draw together, and any
@@ -4260,6 +4316,7 @@ void run_material_graph_suite(rtti::context& ctx)
     RUN_CASE(test_gi_reflection_variants());
     RUN_CASE(test_particle_use());
     RUN_CASE(test_particle_draw_identity());
+    RUN_CASE(test_mesh_varyings());
     RUN_CASE(test_binding_limits());
     RUN_CASE(test_opacity_mask_shadows());
     RUN_CASE(test_world_position_offset());
