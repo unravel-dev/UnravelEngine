@@ -1,6 +1,7 @@
 #pragma once
 #include <engine/engine_export.h>
 
+#include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_placement_rule.h>
 #include <engine/foliage/foliage_store.h>
 
@@ -80,7 +81,37 @@ struct foliage_scatter_source
     uint32_t salt = 0;
     /// Metres from the camera it grows to (Around Camera): its type's Max Distance or FOLIAGE_DEFAULT_SCATTER_REACH.
     float reach = FOLIAGE_DEFAULT_SCATTER_REACH;
+    /// How its type thins out around a view's camera (foliage_lod_table::get_thinning_share), seen for its largest
+    /// plants: saturate(metres * thinning_scale - thinning_offset) of the way through, down to thinning_keep of the
+    /// plants. A thinning_scale of 0 keeps every plant (Generate, a type that does not thin).
+    float thinning_scale = 0.0f;
+    float thinning_offset = 0.0f;
+    float thinning_keep = 1.0f;
 };
+
+/**
+ * @brief The highest thinning rank (foliage_thinning_rank) a plant of @p source grown @p distance metres from the
+ * camera or farther may have and still show in a view: the share its type keeps of its largest plants there, and the
+ * band above it they dither away in (FOLIAGE_THINNING_FADE). Above 1, every plant, for a source that does not thin or
+ * a distance of 0.
+ */
+ENGINE_EXPORT auto get_foliage_scatter_thinning_limit(const foliage_scatter_source& source, float distance) -> float;
+
+/// The metres from the camera within which none of @p sources thins: the nearest any of them starts; the largest float
+/// when none thins.
+ENGINE_EXPORT auto get_foliage_scatter_thinning_start(const std::vector<foliage_scatter_source>& sources) -> float;
+
+/**
+ * @brief Gives each of @p sources the thinning of its type (@p types, by its type index, prepared for the culling) as a
+ * view of focal scale @p focal at distance scale @p distance_scale sees its largest plants, so a ring grows no plant
+ * such a view leaves out. The progress through the thinning is (1 / size - 1 / thinning size) / (1 / cull size -
+ * 1 / thinning size), a size being focal * radius * scale * distance scale / distance: the world scale of the plants'
+ * radius and of their distances cancels, so a terrain's own distances read it.
+ */
+ENGINE_EXPORT void apply_foliage_scatter_thinning(std::vector<foliage_scatter_source>& sources,
+                                                  const std::vector<foliage_select_type>& types,
+                                                  float focal,
+                                                  float distance_scale);
 
 /// The loaded type a rule names, for its placement settings; null while it loads or when it names none.
 using foliage_type_resolver = std::function<const foliage_type*(const asset_handle<foliage_type>&)>;
@@ -135,7 +166,9 @@ ENGINE_EXPORT auto estimate_foliage_ring_count(const terrain_data& terrain, cons
  * points), each nudged within its spacing, and keeps a point by the share its layer covers there, its clusters, its
  * slope and height ranges and the ground being there (no hole). A point's place, turn, scale and id come from the cell,
  * the source's salt and the point's number, so a cell made again holds the same plants, and a lower density scale
- * keeps exactly a part of them. Ids carry FOLIAGE_GENERATED_ID_BIT.
+ * keeps exactly a part of them. Ids carry FOLIAGE_GENERATED_ID_BIT. A cell no nearer than @p distance metres to the
+ * camera leaves out the plants of a thinning source that no view would draw there (get_foliage_scatter_thinning_limit):
+ * made again for a nearer distance it holds exactly the plants it held and more.
  */
 ENGINE_EXPORT auto generate_foliage_scatter_cell(const terrain_data& terrain,
                                                  const std::vector<foliage_scatter_source>& sources,
@@ -143,7 +176,8 @@ ENGINE_EXPORT auto generate_foliage_scatter_cell(const terrain_data& terrain,
                                                  int32_t x,
                                                  int32_t z,
                                                  float cell_size,
-                                                 float density_scale = 1.0f) -> std::vector<foliage_placement>;
+                                                 float density_scale = 1.0f,
+                                                 float distance = 0.0f) -> std::vector<foliage_placement>;
 
 /**
  * @brief The plants @p sources grow over all of @p terrain (terrain space), cell by cell of FOLIAGE_RULE_CELL_SIZE
@@ -160,7 +194,9 @@ ENGINE_EXPORT auto generate_foliage_scatter(const terrain_data& terrain, const s
  * once its job is done.
  *
  * A cell is made with the sources that reach it (sorted farthest first), so short grass is not grown out to the reach
- * of shrubs; one the camera comes closer to is made again with more. When the sources' settings or the terrain change,
+ * of shrubs; one the camera comes closer to is made again with more. Past the distance where a source thins out, a
+ * cell grows only the plants a view still draws at its nearest point, in steps of THINNING_STEP metres: one the camera
+ * comes a step closer to is made again with more. When the sources' settings or the terrain change,
  * the cells drawn stay until their new contents arrive, nearest first, and the jobs of the old ones skip their work;
  * reset() drops them at once (another palette). The store holds only the cells within reach, so it does not grow with
  * the distance travelled. Destroy a ring only once is_idle(): its jobs hand back the terrain they read, which then goes
@@ -217,28 +253,39 @@ public:
     static constexpr float CELL_SIZE = 8.0f;
     /// Cells one update queues at most.
     static constexpr uint32_t MAX_JOBS_PER_UPDATE = 24;
+    /// Metres a thinning cell's distance steps by: it is made again as the camera comes a step closer.
+    static constexpr float THINNING_STEP = 16.0f;
 
 private:
     struct shared_jobs;
-    /// What a cell was made, or is being made, from: the sources' key and how many of them reach it.
+    /// What a cell was made, or is being made, from: the sources' key, how many of them reach it, and its thinning
+    /// step (get_thinning_step).
     struct cell_state
     {
         uint64_t key = 0;
         uint32_t band = 0;
+        uint32_t step = 0;
     };
     using cell_coords = std::pair<int32_t, int32_t>;
-    /// A cell to make, its distance from the camera and the sources it is made with.
+    /// A cell to make, its distance from the camera, the sources it is made with and its thinning step.
     struct wanted_cell
     {
         float distance = 0.0f;
         cell_coords coords;
         uint32_t band = 0;
+        uint32_t step = 0;
     };
 
     /// The metres from the camera to cell (@p x, @p z): across the ground, and up or down to the terrain's heights.
     auto get_cell_distance(int32_t x, int32_t z) const -> float;
     /// The first sources whose reach (plus a cell of margin) covers @p distance metres.
     auto get_band(float distance) const -> uint32_t;
+    /// The thinning step of a cell @p distance metres from the camera: 0 nearer than where a source starts thinning
+    /// (every plant), then one more each THINNING_STEP metres past it, a cell of margin less (a plant reaches past its
+    /// cell).
+    auto get_thinning_step(float distance) const -> uint32_t;
+    /// The distance a cell of thinning step @p step grows its plants for: the nearest of its step.
+    auto get_thinning_distance(uint32_t step) const -> float;
     /// Stores the cells whose jobs are done for the current sources; whether any arrived.
     auto take_made_cells() -> bool;
     /// Drops the cells farther than @p reach; every cell with a negative @p reach.
@@ -252,6 +299,8 @@ private:
     std::shared_ptr<const std::vector<foliage_scatter_source>> sources_;
     uint64_t key_ = 0;
     float density_scale_ = 1.0f;
+    /// get_foliage_scatter_thinning_start of the current sources.
+    float thinning_start_ = std::numeric_limits<float>::max();
     math::vec3 eye_{0.0f};
     std::map<cell_coords, cell_state> made_;
     std::map<cell_coords, cell_state> pending_;

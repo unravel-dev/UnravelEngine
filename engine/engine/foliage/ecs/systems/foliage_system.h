@@ -97,15 +97,17 @@ public:
 
     /**
      * @brief The draw input of @p component's plants of @p source for this frame, for the view @p view (one view's
-     * draws and its shadows share it) whose camera is at @p eye (world): the store loaded and synced to the GPU, or the
-     * Around Camera rules' ring of cells brought up to the camera (generated on the thread pool; nothing waits), and
-     * the types resolved and prepared for the culling (@p input, @p types). @p world is set to the space the plants
-     * stand in. False while there is nothing to draw yet.
+     * draws and its shadows share it) whose camera is at @p eye (world) with a projection of focal scale @p focal: the
+     * store loaded and synced to the GPU, or the Around Camera rules' ring of cells brought up to the camera (generated
+     * on the thread pool, without the plants thinning leaves out at that focal scale; nothing waits), and the types
+     * resolved and prepared for the culling (@p input, @p types). @p world is set to the space the plants stand in.
+     * False while there is nothing to draw yet.
      */
     auto prepare(const foliage_component& component,
                  foliage_draw_source source,
                  const void* view,
                  const math::vec3& eye,
+                 float focal,
                  math::mat4& world,
                  foliage_select_input& input,
                  std::vector<foliage_type_draw>& types,
@@ -165,6 +167,7 @@ private:
     auto prepare_around_camera(const foliage_component& component,
                                const void* view,
                                const math::vec3& eye,
+                               float focal,
                                math::mat4& world,
                                foliage_select_input& input,
                                std::vector<foliage_type_draw>& types,

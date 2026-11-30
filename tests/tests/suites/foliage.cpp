@@ -38,6 +38,8 @@
  *     a narrower slope or a lower density keeps exactly a part of the plants, and a Generate's ids are unique;
  *   - an Around Camera ring grows the cells around the camera with the sources that reach each, keeps the cells it
  *     draws while new sources' cells are made, and does not grow its store with the distance travelled;
+ *   - a ring whose sources thin grows a cell's plants ranked below what a view keeps at its nearest point, fewer than
+ *     all and every plant its camera draws, here and after coming closer;
  *   - a plant query finds exactly the plants within its sphere or column, in world space, up to its limit;
  *   - the wind a view draws with comes from the scene's first active Wind, its values kept in their ranges, and still
  *     air without one; a type's answer to it holds its bend, flutter, mesh height and wind distance.
@@ -1959,6 +1961,106 @@ auto get_query_reference(const foliage_store& store, const math::mat4& world, co
     return plants;
 }
 
+/// The plants of @p store a camera at @p eye of focal scale @p focal draws of @p types, by id.
+auto get_drawn_ids(const foliage_store& store, const std::vector<foliage_select_type>& types, const math::vec3& eye, float focal)
+    -> std::set<uint32_t>
+{
+    const auto infos = make_infos(store);
+    foliage_select_input input;
+    input.store = &store;
+    input.cells = &infos;
+    input.types = types;
+    foliage_select_view view;
+    view.eye = eye;
+    view.focal = focal;
+    foliage_selection selection;
+    select_foliage(input, view, selection, false);
+    const auto plants = flatten(store);
+    std::set<uint32_t> ids;
+    for(const auto& record : selection.records)
+    {
+        ids.insert(plants[get_foliage_record_index(record)].id);
+    }
+    return ids;
+}
+
+void test_scatter_ring_thinning(rtti::context& ctx)
+{
+    const auto data = make_scatter_terrain();
+    require(data && data->is_complete(), "the scatter terrain bakes");
+    auto& pool = *ctx.get_cached<threader>().pool;
+    // Dense ground cover reaching 60 m whose plants (a 0.5 m sphere) thin from 15 m to their cull size at 60 m under a
+    // focal scale of 1.5, keeping a fifth.
+    foliage_type type;
+    type.cull_screen_size = 0.0125f;
+    type.thinning_screen_size = 0.05f;
+    type.thinning_keep = 0.2f;
+    foliage_select_type select;
+    select.is_drawn = true;
+    select.lods.prepare(type, 1);
+    select.radius = 0.5f;
+    const std::vector<foliage_select_type> types = {select};
+    const float focal = 1.5f;
+    auto source = make_scatter_source(2.0f, 71u);
+    source.reach = 60.0f;
+    source.type = 0;
+    std::vector<foliage_scatter_source> thinning = {source};
+    apply_foliage_scatter_thinning(thinning, types, focal, 1.0f);
+    check_near(get_foliage_scatter_thinning_start(thinning), 15.0f, 1e-3f, "the source starts thinning where its largest plants do");
+    check(get_foliage_scatter_thinning_start({source}) == std::numeric_limits<float>::max(), "a source that does not thin starts nowhere");
+    check(get_foliage_scatter_thinning_limit(thinning[0], 10.0f) > 1.0f && get_foliage_scatter_thinning_limit(source, 50.0f) > 1.0f,
+          "nearer than the start, or for a source that does not thin, every plant grows");
+    check_near(get_foliage_scatter_thinning_limit(thinning[0], 60.0f), 0.2f * (1.0f + FOLIAGE_THINNING_FADE), 1e-4f,
+               "at the cull size the plants kept and those dithering above them grow");
+
+    // A thinned cell holds exactly the plants of the whole cell ranked below its limit.
+    const auto whole = generate_foliage_scatter_cell(*data, thinning, 1, 10, 5, foliage_scatter_ring::CELL_SIZE);
+    const auto thinned = generate_foliage_scatter_cell(*data, thinning, 1, 10, 5, foliage_scatter_ring::CELL_SIZE, 1.0f, 45.0f);
+    const float limit = get_foliage_scatter_thinning_limit(thinning[0], 45.0f);
+    std::set<uint32_t> expected;
+    for(const auto& plant : whole)
+    {
+        if(foliage_thinning_rank(plant.id) < limit)
+        {
+            expected.insert(plant.id);
+        }
+    }
+    std::set<uint32_t> got;
+    for(const auto& plant : thinned)
+    {
+        got.insert(plant.id);
+    }
+    check(!whole.empty() && got == expected && thinned.size() < whole.size(),
+          "a thinned cell grows exactly the plants ranked below its limit: " + std::to_string(thinned.size()) + " of " +
+              std::to_string(whole.size()));
+
+    // A ring grows fewer plants, and still every plant its camera draws, here and after coming 40 m closer to cells
+    // it grew far away.
+    const auto sources = std::make_shared<const std::vector<foliage_scatter_source>>(thinning);
+    foliage_scatter_ring ring;
+    for(const math::vec2 at : {math::vec2(96.0f, 64.0f), math::vec2(136.0f, 64.0f)})
+    {
+        settle_scatter_ring(ring, data, sources, 1, at, pool);
+        const auto& store = *ring.get_store();
+        foliage_store full;
+        full.set_cell_size(foliage_scatter_ring::CELL_SIZE);
+        for(const auto& cell : store.get_cells())
+        {
+            if(!cell.instances.empty())
+            {
+                full.set_cell(cell.x, cell.z, generate_foliage_scatter_cell(*data, thinning, 1, cell.x, cell.z, foliage_scatter_ring::CELL_SIZE));
+            }
+        }
+        const math::vec3 eye(at.x, data->sample_height(at).value_or(0.0f) + 1.7f, at.y);
+        const auto drawn = get_drawn_ids(store, types, eye, focal);
+        const auto drawn_full = get_drawn_ids(full, types, eye, focal);
+        check(!drawn.empty() && drawn == drawn_full, "the ring holds every plant its camera draws: " + std::to_string(drawn.size()) + " of " +
+                                                       std::to_string(drawn_full.size()));
+        check(store.get_instance_count() < full.get_instance_count(),
+              "and grows fewer than all: " + std::to_string(store.get_instance_count()) + " of " + std::to_string(full.get_instance_count()));
+    }
+}
+
 void test_query()
 {
     const auto store = make_grid_store(40, 3.1f, 3);
@@ -2266,6 +2368,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_ground_sink());
     RUN_CASE(test_scatter_cells());
     RUN_CASE(test_scatter_ring(ctx));
+    RUN_CASE(test_scatter_ring_thinning(ctx));
     RUN_CASE(test_query());
     RUN_CASE(test_wind());
     RUN_CASE(test_wind_round_trips());

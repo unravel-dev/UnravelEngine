@@ -92,13 +92,18 @@ auto is_same_palette(const std::vector<asset_handle<foliage_type>>& a, const std
 
 /// The fingerprint of an Around Camera ring's sources: the rules (@p rules_key), the terrain's bake and layers, the
 /// placement settings of the rules' @p types and the scales they grow at.
-auto get_scatter_key(uint64_t rules_key, const terrain_component& terrain, const std::vector<foliage_type_draw>& types, float density, float distance)
-    -> uint64_t
+auto get_scatter_key(uint64_t rules_key,
+                     const terrain_component& terrain,
+                     const std::vector<foliage_type_draw>& types,
+                     float density,
+                     float distance,
+                     float focal) -> uint64_t
 {
     uint64_t key = rules_key;
     const uint64_t terrain_values[] = {terrain.get_data()->key, uint64_t(terrain.get_layers().size())};
     key = foliage_mix_key(key, terrain_values, sizeof(terrain_values));
-    const float scales[] = {density, distance};
+    // The focal scale to a part in a hundred: thinning keeps the plants a view of it draws, and a zoom grows them again.
+    const float scales[] = {density, distance, std::round(focal * 100.0f)};
     key = foliage_mix_key(key, scales, sizeof(scales));
     for(const auto& draw : types)
     {
@@ -109,7 +114,11 @@ auto get_scatter_key(uint64_t rules_key, const terrain_component& terrain, const
                                 type.sink,
                                 type.base_radius,
                                 type.max_distance,
-                                float(type.random_yaw)};
+                                float(type.random_yaw),
+                                type.cull_screen_size,
+                                type.thinning_screen_size,
+                                type.thinning_keep,
+                                float(type.use_impostor)};
         key = foliage_mix_key(key, values, sizeof(values));
     }
     return key;
@@ -226,6 +235,7 @@ auto foliage_system::prepare(const foliage_component& component,
                              foliage_draw_source source,
                              const void* view,
                              const math::vec3& eye,
+                             float focal,
                              math::mat4& world,
                              foliage_select_input& input,
                              std::vector<foliage_type_draw>& types,
@@ -233,7 +243,7 @@ auto foliage_system::prepare(const foliage_component& component,
 {
     if(source == foliage_draw_source::around_camera)
     {
-        return prepare_around_camera(component, view, eye, world, input, types, gpu);
+        return prepare_around_camera(component, view, eye, focal, world, input, types, gpu);
     }
     return prepare_store(component, world, input, types, gpu);
 }
@@ -337,6 +347,7 @@ void foliage_system::retire(std::unique_ptr<foliage_scatter_ring> ring)
 auto foliage_system::prepare_around_camera(const foliage_component& component,
                                            const void* view,
                                            const math::vec3& eye,
+                                           float focal,
                                            math::mat4& world,
                                            foliage_select_input& input,
                                            std::vector<foliage_type_draw>& types,
@@ -388,7 +399,7 @@ auto foliage_system::prepare_around_camera(const foliage_component& component,
     if(entry.updated_frame != frame && are_types_loaded(types))
     {
         entry.updated_frame = frame;
-        const uint64_t key = get_scatter_key(rules_key, *terrain, types, density, distance);
+        const uint64_t key = get_scatter_key(rules_key, *terrain, types, density, distance, focal);
         if(key != entry.key || !entry.sources)
         {
             const auto resolve = [&](const asset_handle<foliage_type>& handle) -> const foliage_type*
@@ -402,8 +413,9 @@ auto foliage_system::prepare_around_camera(const foliage_component& component,
                 }
                 return nullptr;
             };
-            entry.sources = std::make_shared<const std::vector<foliage_scatter_source>>(
-                make_foliage_ring_sources(component.get_placement_rules(), resolve, entry.palette, terrain->get_layers().size(), distance));
+            auto sources = make_foliage_ring_sources(component.get_placement_rules(), resolve, entry.palette, terrain->get_layers().size(), distance);
+            apply_foliage_scatter_thinning(sources, input.types, focal, distance);
+            entry.sources = std::make_shared<const std::vector<foliage_scatter_source>>(std::move(sources));
             // Past the most plants a ring holds, the rules grow thinner, keeping a part of their plants.
             const double estimate = estimate_foliage_ring_count(*terrain->get_data(), *entry.sources);
             entry.density = estimate > FOLIAGE_MAX_RING_PLANTS ? density * float(FOLIAGE_MAX_RING_PLANTS / estimate) : density;

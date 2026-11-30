@@ -1,5 +1,6 @@
 #include "foliage_scatter.h"
 
+#include <engine/foliage/foliage_type.h>
 #include <engine/terrain/terrain_data.h>
 
 #include <concurrency/concurrentqueue.h>
@@ -134,13 +135,15 @@ auto get_scatter_salt(const std::vector<foliage_placement_rule>& rules, size_t i
     return uint32_t(key ^ (key >> 32u));
 }
 
-/// Grows the plants of @p source in cell (@p x, @p z) into @p out, at @p density_scale of its density.
+/// Grows the plants of @p source in cell (@p x, @p z) into @p out, at @p density_scale of its density, those whose
+/// thinning rank is below @p thinning_limit (get_foliage_scatter_thinning_limit).
 void grow_scatter_source(const terrain_data& terrain,
                          const foliage_scatter_source& source,
                          int32_t x,
                          int32_t z,
                          float cell_size,
                          float density_scale,
+                         float thinning_limit,
                          std::vector<foliage_placement>& out)
 {
     const double wanted = double(source.density) * double(cell_size) * double(cell_size);
@@ -161,6 +164,12 @@ void grow_scatter_source(const terrain_data& terrain,
         const float share = float(std::min(1.0, wanted - double(point))) * scale;
         const float keep = scatter_point_unit(x, z, salt, point, SALT_KEEP);
         if(!(keep < share))
+        {
+            continue;
+        }
+        // A plant thinning leaves out of every view this far away is not grown; its id needs no terrain.
+        const uint32_t id = scatter_point_hash(x, z, salt, point, SALT_ID) | FOLIAGE_GENERATED_ID_BIT;
+        if(!(foliage_thinning_rank(id) < thinning_limit))
         {
             continue;
         }
@@ -208,7 +217,7 @@ void grow_scatter_source(const terrain_data& terrain,
         plant.yaw = source.random_yaw ? scatter_point_unit(x, z, salt, point, SALT_YAW) * math::two_pi<float>() : 0.0f;
         plant.type = source.type;
         plant.flags = source.flags;
-        plant.id = scatter_point_hash(x, z, salt, point, SALT_ID) | FOLIAGE_GENERATED_ID_BIT;
+        plant.id = id;
         out.push_back(plant);
     }
 }
@@ -358,19 +367,77 @@ auto estimate_foliage_ring_count(const terrain_data& terrain, const std::vector<
     return count;
 }
 
+auto get_foliage_scatter_thinning_limit(const foliage_scatter_source& source, float distance) -> float
+{
+    // Every plant: past any rank.
+    constexpr float every_plant = 2.0f;
+    if(!(source.thinning_scale > 0.0f) || !(distance > 0.0f))
+    {
+        return every_plant;
+    }
+    const float progress = std::clamp(distance * source.thinning_scale - source.thinning_offset, 0.0f, 1.0f);
+    const float share = 1.0f + (source.thinning_keep - 1.0f) * progress;
+    // The plants a view still dithers in above the share (get_foliage_thinning_presence).
+    return share * (1.0f + FOLIAGE_THINNING_FADE);
+}
+
+auto get_foliage_scatter_thinning_start(const std::vector<foliage_scatter_source>& sources) -> float
+{
+    float start = std::numeric_limits<float>::max();
+    for(const auto& source : sources)
+    {
+        if(source.thinning_scale > 0.0f)
+        {
+            start = std::min(start, std::max(source.thinning_offset / source.thinning_scale, 0.0f));
+        }
+    }
+    return start;
+}
+
+void apply_foliage_scatter_thinning(std::vector<foliage_scatter_source>& sources,
+                                    const std::vector<foliage_select_type>& types,
+                                    float focal,
+                                    float distance_scale)
+{
+    for(auto& source : sources)
+    {
+        if(source.type >= types.size())
+        {
+            continue;
+        }
+        const auto& type = types[source.type];
+        const auto& lods = type.lods;
+        const float largest = std::max(source.scale_range.x, source.scale_range.y);
+        const bool thins = lods.thinning_screen_size > 0.0f && type.radius > 0.0f && focal > 0.0f && distance_scale > 0.0f && largest > 0.0f;
+        source.thinning_scale = 0.0f;
+        source.thinning_offset = 0.0f;
+        source.thinning_keep = 1.0f;
+        if(!thins)
+        {
+            continue;
+        }
+        const float span = 1.0f / lods.cull_screen_size - 1.0f / lods.thinning_screen_size;
+        source.thinning_scale = 1.0f / (largest * focal * type.radius * distance_scale * span);
+        source.thinning_offset = 1.0f / (lods.thinning_screen_size * span);
+        source.thinning_keep = lods.thinning_keep;
+    }
+}
+
 auto generate_foliage_scatter_cell(const terrain_data& terrain,
                                    const std::vector<foliage_scatter_source>& sources,
                                    size_t source_count,
                                    int32_t x,
                                    int32_t z,
                                    float cell_size,
-                                   float density_scale) -> std::vector<foliage_placement>
+                                   float density_scale,
+                                   float distance) -> std::vector<foliage_placement>
 {
     std::vector<foliage_placement> plants;
     const size_t count = std::min(source_count, sources.size());
     for(size_t index = 0; index < count; ++index)
     {
-        grow_scatter_source(terrain, sources[index], x, z, cell_size, density_scale, plants);
+        const float limit = get_foliage_scatter_thinning_limit(sources[index], distance);
+        grow_scatter_source(terrain, sources[index], x, z, cell_size, density_scale, limit, plants);
     }
     return plants;
 }
@@ -476,6 +543,7 @@ void foliage_scatter_ring::update(const std::shared_ptr<const terrain_data>& ter
         sources_ = sources;
         density_scale_ = density_scale;
         jobs_->key.store(key, std::memory_order_relaxed);
+        thinning_start_ = sources ? get_foliage_scatter_thinning_start(*sources) : std::numeric_limits<float>::max();
         pending_.clear();
         needs_scan_ = true;
     }
@@ -525,6 +593,21 @@ auto foliage_scatter_ring::get_band(float distance) const -> uint32_t
     return band;
 }
 
+auto foliage_scatter_ring::get_thinning_step(float distance) const -> uint32_t
+{
+    const float beyond = distance - CELL_SIZE - thinning_start_;
+    if(!(beyond > 0.0f))
+    {
+        return 0;
+    }
+    return 1u + uint32_t(std::min(beyond / THINNING_STEP, 1.0e6f));
+}
+
+auto foliage_scatter_ring::get_thinning_distance(uint32_t step) const -> float
+{
+    return step == 0 ? 0.0f : thinning_start_ + float(step - 1u) * THINNING_STEP;
+}
+
 auto foliage_scatter_ring::take_made_cells() -> bool
 {
     bool any = false;
@@ -533,7 +616,8 @@ auto foliage_scatter_ring::take_made_cells() -> bool
     {
         const auto pending = pending_.find(cell.coords);
         const bool is_current = !cell.is_stale && cell.state.key == key_ && pending != pending_.end() &&
-                                pending->second.key == cell.state.key && pending->second.band == cell.state.band;
+                                pending->second.key == cell.state.key && pending->second.band == cell.state.band &&
+                                pending->second.step == cell.state.step;
         if(!is_current)
         {
             continue;
@@ -588,9 +672,10 @@ auto foliage_scatter_ring::queue_near_cells(uint32_t& job_budget, tpp::thread_po
     const int32_t high_x = std::min(get_scatter_cell(eye_.x + reach), last_x);
     const int32_t low_z = std::max(get_scatter_cell(eye_.z - reach), 0);
     const int32_t high_z = std::min(get_scatter_cell(eye_.z + reach), last_z);
-    // Those that lack plants of the current sources, or of a source that reaches them now, nearest first. A cell keeps
-    // the sources it was made with while the camera moves away (the draw stops at each type's reach), so one is made
-    // again only as it comes within reach of another source.
+    // Those that lack plants of the current sources, of a source that reaches them now, or of the plants a nearer
+    // thinning step keeps, nearest first. A cell keeps the sources and plants it was made with while the camera moves
+    // away (the draw stops at each type's reach and thins its plants), so one is made again only as it comes within
+    // reach of another source or a step closer.
     wanted_.clear();
     for(int32_t z = low_z; z <= high_z; ++z)
     {
@@ -602,15 +687,16 @@ auto foliage_scatter_ring::queue_near_cells(uint32_t& job_budget, tpp::thread_po
             {
                 continue;
             }
+            const uint32_t step = get_thinning_step(distance);
             const cell_coords coords(x, z);
             const auto holds = [&](const std::map<cell_coords, cell_state>& cells)
             {
                 const auto found = cells.find(coords);
-                return found != cells.end() && found->second.key == key_ && found->second.band >= needed;
+                return found != cells.end() && found->second.key == key_ && found->second.band >= needed && found->second.step <= step;
             };
             if(!holds(made_) && !holds(pending_))
             {
-                wanted_.push_back({distance, coords, needed});
+                wanted_.push_back({distance, coords, needed, step});
             }
         }
     }
@@ -624,11 +710,12 @@ auto foliage_scatter_ring::queue_near_cells(uint32_t& job_budget, tpp::thread_po
                       });
     for(size_t i = 0; i < count; ++i)
     {
-        const cell_state state{key_, wanted_[i].band};
+        const cell_state state{key_, wanted_[i].band, wanted_[i].step};
+        const float thinning_distance = get_thinning_distance(state.step);
         pending_[wanted_[i].coords] = state;
         jobs_->running.fetch_add(1, std::memory_order_relaxed);
         pool.schedule(tpp::job_desc{"Foliage Scatter Cell"},
-                      [jobs = jobs_, terrain = terrain_, sources = sources_, coords = wanted_[i].coords, state, density = density_scale_]() mutable
+                      [jobs = jobs_, terrain = terrain_, sources = sources_, coords = wanted_[i].coords, state, density = density_scale_, thinning_distance]() mutable
                       {
                           const shared_jobs::running_scope running(*jobs);
                           shared_jobs::made_cell cell;
@@ -639,8 +726,14 @@ auto foliage_scatter_ring::queue_near_cells(uint32_t& job_budget, tpp::thread_po
                           {
                               if(!cell.is_stale)
                               {
-                                  cell.plants =
-                                      generate_foliage_scatter_cell(*terrain, *sources, state.band, coords.first, coords.second, CELL_SIZE, density);
+                                  cell.plants = generate_foliage_scatter_cell(*terrain,
+                                                                              *sources,
+                                                                              state.band,
+                                                                              coords.first,
+                                                                              coords.second,
+                                                                              CELL_SIZE,
+                                                                              density,
+                                                                              thinning_distance);
                               }
                           }
                           catch(...)

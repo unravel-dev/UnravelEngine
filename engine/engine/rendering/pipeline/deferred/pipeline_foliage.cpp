@@ -271,13 +271,13 @@ auto deferred::foliage_shadow_caster::make_shadow_submit(const shadow_own_draw& 
 auto deferred::prepare_foliage_draw(entt::registry& registry,
                                     entt::entity entity,
                                     foliage_draw_source source,
-                                    const math::vec3& eye,
+                                    const foliage_select_view& view,
                                     foliage_view_draw& draw) -> bool
 {
     const auto& component = registry.get<foliage_component>(entity);
     auto& system = engine::context().get_cached<foliage_system>();
     // One view's draws and its shadows share the Around Camera ring of this pipeline's camera.
-    return system.prepare(component, source, this, eye, draw.world, draw.input, draw.types, draw.gpu) && draw.gpu != nullptr &&
+    return system.prepare(component, source, this, view.eye, view.focal, draw.world, draw.input, draw.types, draw.gpu) && draw.gpu != nullptr &&
            draw.gpu->is_ready();
 }
 
@@ -337,7 +337,7 @@ void deferred::collect_foliage(const run_context& run)
         for(const auto source : get_foliage_sources(run))
         {
             auto& draw = acquire_foliage_draw(foliage_draws_, foliage_draw_count_);
-            if(prepare_foliage_draw(registry, entity, source, select_view.eye, draw))
+            if(prepare_foliage_draw(registry, entity, source, select_view, draw))
             {
                 apply_foliage_wind(draw, wind);
                 apply_foliage_thinning(draw, select_view.focal);
@@ -631,7 +631,7 @@ void deferred::gather_foliage_shadow_casters(const run_context& run)
         for(const auto source : get_foliage_sources(run))
         {
             auto& draw = acquire_foliage_draw(foliage_shadow_draws_, foliage_shadow_caster_count_);
-            if(prepare_foliage_draw(registry, entity, source, camera_position, draw))
+            if(prepare_foliage_draw(registry, entity, source, {camera_position, focal, nullptr}, draw))
             {
                 apply_foliage_wind(draw, wind);
                 // The plants a type keeps far away grow wider in their shadows too.
