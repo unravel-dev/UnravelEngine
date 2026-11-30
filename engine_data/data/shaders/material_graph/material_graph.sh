@@ -264,17 +264,22 @@ uniform vec4 u_card_capture_clip;
 #define mg_discard_if(condition) if(condition) { discard; }
 #endif
 
-// The vertex normal turned toward the viewer on the back of a two-sided material (MATERIAL_TWO_SIDED): the triangle's
-// normal from the position derivatives tells which side the viewer is on and which side the vertex normals face; both
-// products use it, so each backend's screen-axis convention cancels. Fragment stage only: it reads derivatives.
+// The vertex normal turned toward the viewer on the back of a two-sided material (MATERIAL_TWO_SIDED): mirrored through
+// the triangle's plane, as the back of a thin leaf or blade faces. A normal along the face turns around; the part of it
+// that lies in the plane (a bent leaf's curve, a grass blade's lean toward the sky) stays. The triangle's normal from the
+// position derivatives tells which side the viewer is on and which side the vertex normals face; both products use it,
+// so each backend's screen-axis convention cancels. Fragment stage only: it reads derivatives.
 #if BGFX_SHADER_TYPE_FRAGMENT
 vec3 mg_facing_vertex_normal(vec3 world_position, vec3 vertex_normal, vec3 view_direction)
 {
 #if MATERIAL_TWO_SIDED
 	vec3 face_normal = cross(dFdx(world_position), dFdy(world_position));
-	if(dot(face_normal, view_direction) * dot(face_normal, vertex_normal) < 0.0)
+	// Mirrored through the face's plane, with the face normal unnormalized: a face too small to have one keeps the
+	// vertex normal.
+	float face_length2 = dot(face_normal, face_normal);
+	if(face_length2 > 1.0e-30 && dot(face_normal, view_direction) * dot(face_normal, vertex_normal) < 0.0)
 	{
-		return -vertex_normal;
+		return vertex_normal - (2.0 * dot(vertex_normal, face_normal) / face_length2) * face_normal;
 	}
 #endif
 	return vertex_normal;
