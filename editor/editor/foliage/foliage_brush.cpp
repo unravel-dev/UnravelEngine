@@ -17,6 +17,7 @@
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/ecs/systems/foliage_system.h>
 #include <engine/foliage/foliage_gpu_store.h>
+#include <engine/foliage/foliage_scatter.h>
 #include <engine/foliage/foliage_type.h>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/play_mode.h>
@@ -93,6 +94,70 @@ auto foliage_to_local(const math::mat4& world, const foliage_world_instance& ite
     placement.id = item.id;
     placement.flags = foliage_flag_painted;
     return placement;
+}
+
+/// @p component's palette with the type of every Generated rule in it, added at its end where missing.
+auto get_palette_with_rule_types(const foliage_component& component) -> std::vector<asset_handle<foliage_type>>
+{
+    return make_foliage_scatter_palette(component.get_placement_rules(), foliage_placement_mode::generated, component.get_types());
+}
+
+/// The scatter sources of @p component's Generated rules over @p terrain, their types indexed in @p palette.
+auto make_generated_rule_sources(const foliage_component& component,
+                                 const terrain_component& terrain,
+                                 const std::vector<asset_handle<foliage_type>>& palette) -> std::vector<foliage_scatter_source>
+{
+    // An editor action: the rules' types load now, for their placement settings; the loads are held until the sources
+    // are made.
+    std::vector<std::shared_ptr<foliage_type>> held;
+    const auto resolve = [&held](const asset_handle<foliage_type>& handle) -> const foliage_type*
+    {
+        auto type = handle ? handle.get() : nullptr;
+        if(!type || asset_handle<foliage_type>::is_empty(type))
+        {
+            return nullptr;
+        }
+        held.push_back(type);
+        return type.get();
+    };
+    return make_foliage_scatter_sources(component.get_placement_rules(),
+                                        foliage_placement_mode::generated,
+                                        resolve,
+                                        palette,
+                                        terrain.get_layers().size());
+}
+
+/// The cells of @p store holding a generated plant.
+auto get_generated_cells(const foliage_store& store) -> std::vector<std::pair<int32_t, int32_t>>
+{
+    std::vector<std::pair<int32_t, int32_t>> cells;
+    for(const auto& cell : store.get_cells())
+    {
+        const bool holds = std::any_of(cell.instances.begin(),
+                                       cell.instances.end(),
+                                       [](const foliage_instance& instance)
+                                       {
+                                           return (instance.flags & foliage_flag_generated) != 0;
+                                       });
+        if(holds)
+        {
+            cells.emplace_back(cell.x, cell.z);
+        }
+    }
+    return cells;
+}
+
+/// Whether @p a and @p b name the same types in the same order.
+auto is_same_palette(const std::vector<asset_handle<foliage_type>>& a, const std::vector<asset_handle<foliage_type>>& b) -> bool
+{
+    return std::equal(a.begin(),
+                      a.end(),
+                      b.begin(),
+                      b.end(),
+                      [](const asset_handle<foliage_type>& x, const asset_handle<foliage_type>& y)
+                      {
+                          return x.uid() == y.uid();
+                      });
 }
 
 /// A component-space plant in world space.
@@ -414,6 +479,8 @@ auto foliage_brush_service::begin(rtti::context& ctx, entt::handle foliage, std:
         stroke_store_ = foliage.get<foliage_component>().get_store();
         stroke_object_ = store;
         stroke_made_store_ = made;
+        stroke_changes_types_ = false;
+        stroke_types_before_.clear();
         changes_.clear();
         stroke_name_.clear();
     }
@@ -632,6 +699,11 @@ void foliage_brush_service::end_stroke(rtti::context& ctx)
     // Held by uid: an undo of the entity's creation and its redo make it again under another handle.
     const auto entity = entt::make_uhandle(stroke_entity_);
     const bool made_store = stroke_made_store_;
+    const bool changes_types = stroke_changes_types_;
+    const auto types_before = std::move(stroke_types_before_);
+    const auto types_after = changes_types && stroke_entity_ && stroke_entity_.all_of<foliage_component>()
+                                 ? stroke_entity_.get<foliage_component>().get_types()
+                                 : std::vector<asset_handle<foliage_type>>{};
     // The object the stroke edited holds its cells as it left them, even when the file was read again since: the
     // step then puts them into the object read.
     const auto edited = std::move(stroke_object_);
@@ -639,6 +711,8 @@ void foliage_brush_service::end_stroke(rtti::context& ctx)
     stroke_store_ = {};
     stroke_object_.reset();
     stroke_made_store_ = false;
+    stroke_changes_types_ = false;
+    stroke_types_before_.clear();
     if(edited)
     {
         record_after(*edited);
@@ -659,14 +733,21 @@ void foliage_brush_service::end_stroke(rtti::context& ctx)
         }
     }
     changes_.clear();
-    if((changes->empty() && !made_store) || !handle)
+    if((changes->empty() && !made_store && !changes_types) || !handle)
     {
         return;
     }
     // Puts each touched cell back to its plants before or after the stroke and writes the store; a store the stroke
-    // made goes off the component before it and comes back after it.
-    const auto set_side = [this, handle, entity, made_store, changes = std::shared_ptr<const std::vector<change>>(changes)](bool use_after)
+    // made goes off the component before it and comes back after it, and so does a palette it changed.
+    const auto set_side =
+        [this, handle, entity, made_store, changes_types, types_before, types_after, changes = std::shared_ptr<const std::vector<change>>(changes)](
+            bool use_after)
     {
+        const auto owner = entity.resolve();
+        if(changes_types && owner && owner.all_of<foliage_component>())
+        {
+            owner.get<foliage_component>().set_types(use_after ? types_after : types_before);
+        }
         if(auto store = resolve_store(handle))
         {
             for(const auto& cell : *changes)
@@ -745,6 +826,89 @@ auto foliage_brush_service::add_instances(rtti::context& ctx, entt::handle folia
     {
         items[i].id = placements[i].id;
     }
+    end_stroke(ctx);
+    return placements.size();
+}
+
+auto foliage_brush_service::generate(rtti::context& ctx, entt::handle foliage, std::string* error) -> size_t
+{
+    const auto fail = [error](std::string reason) -> size_t
+    {
+        if(error != nullptr)
+        {
+            *error = std::move(reason);
+        }
+        return 0;
+    };
+    if(ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active())
+    {
+        return fail("Foliage rules generate in edit mode: stop play first.");
+    }
+    if(!foliage || !foliage.all_of<foliage_component>())
+    {
+        return fail("The entity has no Foliage component.");
+    }
+    auto& component = foliage.get<foliage_component>();
+    const auto* terrain = find_foliage_terrain(component);
+    if(terrain == nullptr || !terrain->get_data())
+    {
+        return fail("Placement rules grow on the Terrain of the Foliage component's entity or of a parent of it. None of "
+                    "them has one, or its terrain is not baked yet.");
+    }
+    const auto palette = get_palette_with_rule_types(component);
+    const auto sources = make_generated_rule_sources(component, *terrain, palette);
+    const double estimate = estimate_foliage_scatter_count(*terrain->get_data(), sources);
+    if(estimate > FOLIAGE_MAX_GENERATED_PLANTS)
+    {
+        return fail(fmt::format("The Generated rules would place about {:.0f} plants over the ground their layers cover, and one "
+                                "Generate places {:.0f} at most. Lower their Density, or choose Layers that cover less of the terrain.",
+                                estimate,
+                                FOLIAGE_MAX_GENERATED_PLANTS));
+    }
+    const auto plants = generate_foliage_scatter(*terrain->get_data(), sources);
+
+    end_stroke(ctx);
+    auto store = begin(ctx, foliage, error);
+    if(!store)
+    {
+        in_stroke_ = false;
+        return 0;
+    }
+    stroke_name_ = "Foliage Generate";
+    if(!is_same_palette(palette, component.get_types()))
+    {
+        stroke_changes_types_ = true;
+        stroke_types_before_ = component.get_types();
+        component.set_types(palette);
+    }
+    // The cells of the plants generated before, and of the new ones, are remembered before either changes.
+    const math::mat4 world = get_foliage_world(foliage);
+    const math::mat4 terrain_to_world = terrain->get_terrain_to_world();
+    auto cells = get_generated_cells(*store);
+    std::vector<foliage_placement> placements;
+    placements.reserve(plants.size());
+    for(const auto& plant : plants)
+    {
+        foliage_world_instance item;
+        item.type = plant.type;
+        item.position = math::vec3(terrain_to_world * math::vec4(plant.position, 1.0f));
+        item.up = plant.up;
+        item.yaw = plant.yaw;
+        item.scale = plant.scale;
+        // The generator's ids: generating the same rules again gives every plant the id it had.
+        item.id = plant.id;
+        placements.push_back(foliage_to_local(world, item));
+        placements.back().flags = foliage_flag_generated;
+        cells.push_back(store->get_cell_coords(placements.back().position));
+    }
+    remember(*store, cells);
+    store->remove(math::vec3(0.0f),
+                  -1.0f,
+                  [](const foliage_placement& plant)
+                  {
+                      return (plant.flags & foliage_flag_generated) != 0;
+                  });
+    store->add(placements);
     end_stroke(ctx);
     return placements.size();
 }

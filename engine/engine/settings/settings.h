@@ -141,6 +141,19 @@ struct settings
             friend auto operator==(const particle_settings& lhs, const particle_settings& rhs) -> bool = default;
         } particles;
 
+        /// Project-wide foliage scales, on top of each Foliage component's own. The renderer applies them every frame.
+        struct foliage_settings
+        {
+            /// Multiplier of every Foliage component's Density Scale (0..1): a lower value draws exactly a part of the
+            /// plants a higher one draws, and grows that much less ground cover.
+            float density_scale{1.0f};
+            /// Multiplier of every Foliage component's Distance Scale: how far plants, their levels of detail and the
+            /// ground cover reach.
+            float distance_scale{1.0f};
+
+            friend auto operator==(const foliage_settings& lhs, const foliage_settings& rhs) -> bool = default;
+        } foliage;
+
         /// The fraction of a game view's size its scene renders at (MIN_RENDER_SCALE..1). The finished scene
         /// is upscaled to the view's size before the screen-space UI. The editor's views can use it, a scale
         /// of their own or none (view_render_params). The renderer applies it every frame.

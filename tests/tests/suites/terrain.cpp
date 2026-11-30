@@ -26,6 +26,7 @@
 
 #include "../tests.h"
 
+#include <engine/assets/asset_manager.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/scene.h>
@@ -37,14 +38,17 @@
 #include <engine/terrain/terrain_modifiers.h>
 #include <engine/terrain/terrain_renderer.h>
 #include <engine/meta/ecs/components/terrain_component.hpp>
+#include <engine/threading/threader.h>
 #include <serialization/associative_archive.h>
 
 #include <box3d/box3d.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace unravel;
@@ -806,6 +810,14 @@ void test_paint_makes_the_control_map()
               data->sample_layer(at_metres(10, 10)) == hpp::optional<uint32_t>(0u),
           "a point's layer is its quad's");
     check(!data->sample_layer(math::vec2(-1.0f, 5.0f)).has_value(), "no layer outside the terrain");
+    // The cover of a layer: whole where it is painted fully, shared where two meet, none where it is not painted.
+    check(std::abs(data->sample_layer_weight(at_metres(80, 20), 1) - 1.0f) < 0.01f && data->sample_layer_weight(at_metres(80, 20), 0) < 0.01f,
+          "a layer painted fully covers the ground alone");
+    check(std::abs(data->sample_layer_weight(at_metres(10, 10), 0) - 1.0f) < 0.01f, "the first layer covers ground nothing paints");
+    const float half_one = data->sample_layer_weight(math::vec2(100.0f, 40.0f), 1);
+    const float half_three = data->sample_layer_weight(math::vec2(100.0f, 40.0f), 3);
+    check(std::abs(half_one - 0.5f) < 0.05f && std::abs(half_three - 0.5f) < 0.05f, "two layers half and half share the ground");
+    check(data->sample_layer_weight(math::vec2(-1.0f, 5.0f), 0) == 0.0f, "nothing covers the ground outside the terrain");
     check(data->get_tile(0, 1).get_main_layer(layout) == 0, "a tile nothing paints is the first layer's");
     const uint32_t tile_x = 80 / layout.tile_quads;
     const uint32_t tile_z = 20 / layout.tile_quads;

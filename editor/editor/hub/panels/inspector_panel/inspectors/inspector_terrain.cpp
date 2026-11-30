@@ -24,24 +24,6 @@ struct inspected_terrain_layers
 };
 inspected_terrain_layers g_inspected_terrain_layers;
 
-/// Makes @p layers the ones the layers' rows ask about while it lives, and those drawn before it again after.
-class inspected_terrain_layers_scope
-{
-public:
-    explicit inspected_terrain_layers_scope(inspected_terrain_layers layers)
-        : previous_(std::exchange(g_inspected_terrain_layers, std::move(layers)))
-    {
-    }
-    ~inspected_terrain_layers_scope()
-    {
-        g_inspected_terrain_layers = std::move(previous_);
-    }
-    inspected_terrain_layers_scope(const inspected_terrain_layers_scope&) = delete;
-    auto operator=(const inspected_terrain_layers_scope&) -> inspected_terrain_layers_scope& = delete;
-
-private:
-    inspected_terrain_layers previous_;
-};
 
 /// The problem of the texture of @p which that @p layer draws, from the layer of the inspected terrain with the same
 /// texture: whether a layer's texture fits its array depends on that texture alone and the arrays' first one.
@@ -138,7 +120,9 @@ auto inspector_terrain_component::inspect(rtti::context& ctx,
     }
     notes.draw_summary(var.type());
     draw_tool_button(ctx);
-    const inspected_terrain_layers_scope scope({&data.get_layers(), is_read ? std::move(arrays) : nullptr});
+    // The layers' rows ask about these while they are drawn.
+    const inspected_context_scope<inspected_terrain_layers> scope(g_inspected_terrain_layers,
+                                                                  {&data.get_layers(), is_read ? std::move(arrays) : nullptr});
     return inspect_var_properties(ctx, var, var_proxy, info, custom);
 }
 

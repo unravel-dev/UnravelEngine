@@ -101,10 +101,9 @@ auto terrain_tile::get_quad_layer(const terrain_layout& layout, uint32_t x, uint
     };
     for(uint32_t corner = 0; corner < 4; ++corner)
     {
-        const uint32_t value = get_control(layout, x + (corner & 1u), z + (corner >> 1u));
-        const uint32_t blend = (value >> 16u) & 0xffu;
-        add(value & 0xffu, 255u - blend);
-        add((value >> 8u) & 0xffu, blend);
+        const auto control = decode_terrain_control(get_control(layout, x + (corner & 1u), z + (corner >> 1u)));
+        add(control.base, 255u - control.blend);
+        add(control.overlay, control.blend);
     }
     uint32_t best = 0;
     uint32_t best_share = 0;
@@ -270,6 +269,44 @@ auto terrain_data::sample_layer(const math::vec2& local) const -> hpp::optional<
     const uint32_t tile_x = x / quads;
     const uint32_t tile_z = z / quads;
     return get_tile(tile_x, tile_z).get_quad_layer(layout, x - tile_x * quads, z - tile_z * quads);
+}
+
+auto terrain_data::get_control(uint32_t x, uint32_t z) const -> uint32_t
+{
+    // A sample on a seam is in both tiles with the same value: either one answers.
+    const uint32_t quads = layout.tile_quads;
+    const uint32_t tile_x = std::min(x / quads, layout.tiles_x - 1);
+    const uint32_t tile_z = std::min(z / quads, layout.tiles_z - 1);
+    return get_tile(tile_x, tile_z).get_control(layout, x - tile_x * quads, z - tile_z * quads);
+}
+
+auto terrain_data::sample_layer_weight(const math::vec2& local, uint32_t layer) const -> float
+{
+    const math::vec2 size = layout.get_size();
+    if(!(local.x >= 0.0f && local.y >= 0.0f && local.x <= size.x && local.y <= size.y) || tiles.empty())
+    {
+        return 0.0f;
+    }
+    const float gx = local.x / layout.sample_spacing;
+    const float gz = local.y / layout.sample_spacing;
+    const uint32_t x = std::min(uint32_t(gx), layout.get_samples_x() - 2);
+    const uint32_t z = std::min(uint32_t(gz), layout.get_samples_z() - 2);
+    if(is_hole(x, z))
+    {
+        return 0.0f;
+    }
+    // A corner gives its base layer what the overlay leaves it, and its overlay the rest.
+    const auto share = [&](uint32_t sample_x, uint32_t sample_z)
+    {
+        const auto control = decode_terrain_control(get_control(sample_x, sample_z));
+        const float blend = float(control.blend) / 255.0f;
+        return (control.base == layer ? 1.0f - blend : 0.0f) + (control.overlay == layer ? blend : 0.0f);
+    };
+    const float fx = gx - float(x);
+    const float fz = gz - float(z);
+    const float near_row = math::mix(share(x, z), share(x + 1, z), fx);
+    const float far_row = math::mix(share(x, z + 1), share(x + 1, z + 1), fx);
+    return std::clamp(math::mix(near_row, far_row, fz), 0.0f, 1.0f);
 }
 
 auto terrain_data::raycast(const math::vec3& origin, const math::vec3& direction, float max_distance) const

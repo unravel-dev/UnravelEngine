@@ -44,7 +44,13 @@ enum foliage_instance_flags : uint16_t
 {
     /// A brush or a conversion placed it.
     foliage_flag_painted = 1u << 0u,
+    /// A placement rule placed it: generating the rules again replaces it.
+    foliage_flag_generated = 1u << 1u,
 };
+
+/// The bit the ids of generated plants carry (generate_foliage_scatter_cell): they come from a hash of where a plant
+/// grows, so generating again gives the same ids, and the ids a store hands out never reach them.
+constexpr uint32_t FOLIAGE_GENERATED_ID_BIT = 0x80000000u;
 
 /**
  * @brief A plant in the component's space, decoded: where it stands, its up axis, its turn about that axis, its
@@ -120,7 +126,8 @@ public:
         return revision_;
     }
 
-    /// The content hash of cell @p index: its place, box and instances.
+    /// The content hash of cell @p index: its place, box and instances. Computed once a change of the cell and kept
+    /// (the store is used from one thread at a time).
     auto get_cell_hash(size_t index) const -> uint64_t;
 
     /// The cell at grid place (x, z); -1 when there is none.
@@ -165,7 +172,7 @@ public:
     /// Drops empty cells. Indices of later cells change: callers hold none across it.
     void remove_empty_cells();
 
-    /// Raises the next id to at least @p id.
+    /// Raises the next id to at least @p id; ids of generated plants (FOLIAGE_GENERATED_ID_BIT) leave it.
     void reserve_id(uint32_t id);
 
     /// Rebuilds the lookup of cells by place and every cell's index in its instances, after a load.
@@ -174,6 +181,7 @@ public:
     /// The cells as loaded or saved (meta/foliage/foliage_store.cpp).
     auto get_cells_for_serialization() -> std::vector<foliage_cell>&
     {
+        cell_hashes_.clear();
         return cells_;
     }
     void set_next_id(uint32_t id)
@@ -188,9 +196,13 @@ public:
 private:
     auto get_or_add_cell(int32_t x, int32_t z) -> size_t;
     static auto make_key(int32_t x, int32_t z) -> uint64_t;
+    /// Forgets the kept hash of cell @p index, which changed.
+    void forget_hash(size_t index);
 
     float cell_size_ = DEFAULT_CELL_SIZE;
     uint32_t next_id_ = 1;
+    /// Each cell's content hash once computed, 0 until then (get_cell_hash).
+    mutable std::vector<uint64_t> cell_hashes_;
     uint64_t revision_ = 1;
     std::vector<foliage_cell> cells_;
     std::unordered_map<uint64_t, uint32_t> lookup_;
@@ -215,6 +227,18 @@ ENGINE_EXPORT auto foliage_rotation(const math::vec3& up, float yaw) -> math::ma
  * keeps +Y in the upper half.
  */
 ENGINE_EXPORT void foliage_decompose_rotation(const math::quat& rotation, math::vec3& up, float& yaw);
+
+/// A 32-bit mix of @p value with every input bit reaching every output bit (the "lowbias32" integer hash).
+ENGINE_EXPORT auto foliage_hash32(uint32_t value) -> uint32_t;
+
+/// @p key with @p size bytes at @p data mixed in (XXH3): the fingerprints of what foliage is drawn or grown from.
+ENGINE_EXPORT auto foliage_mix_key(uint64_t key, const void* data, size_t size) -> uint64_t;
+
+/// The top 24 bits of @p hash as a number in [0, 1).
+inline auto foliage_hash_unit(uint32_t hash) -> float
+{
+    return float(hash >> 8u) / float(1u << 24u);
+}
 
 /**
  * @brief A plant's thinning rank, 0 to 1, from its id: a density of d keeps the plants whose rank is below d, so a

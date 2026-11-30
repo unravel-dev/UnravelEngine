@@ -818,6 +818,20 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   impostor_screen_size; foliage_bake_impostor {types} saves each type with
   use_impostor on, queues the bakes and lists what is still pending (call it
   with no types until that list is empty).
+- A Foliage component scatters types over the Terrain of its entity (or of its
+  nearest parent with one) with placement_rules [{type, mode, layer, every_layer,
+  density, slope {min, max}, height {min, max}, cluster_size, cluster_cover,
+  seed}]: layer counts from 0 in the terrain's Layers list (as Terrain Paint),
+  density is plants per 100 square metres where that layer covers the ground,
+  slope is degrees from level, height metres in the terrain's space. mode
+  around_camera grows the plants around each view's camera out to the type's
+  max_distance (60 without one), never stored: grass, ferns, flowers. mode
+  generated places them into the store with foliage_generate {entity_id}, which
+  replaces the plants the rules placed before and keeps painted ones (one undo
+  step; at most 2 million plants). A rule's plants come from the rule itself, so
+  editing one rule leaves the others' plants in place. Project settings
+  graphics/foliage density_scale and distance_scale scale every component
+  (phones and browsers start lower).
 - foliage_paint {entity_id, points [[x, z], ...], radius, density, types} paints
   one brush stroke on the terrain under the points, as the Scene view's foliage
   tool does; foliage_paint {entity_id, instances [{type, position, yaw_degrees,

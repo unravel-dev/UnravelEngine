@@ -64,6 +64,16 @@ auto terrain_component::get_origin() const -> math::vec3
     return owner.get<transform_component>().get_position_global();
 }
 
+auto terrain_component::get_terrain_to_world() const -> math::mat4
+{
+    return math::translate(math::mat4(1.0f), get_origin());
+}
+
+auto terrain_component::to_terrain_space(const math::vec3& position) const -> math::vec3
+{
+    return position - get_origin();
+}
+
 auto terrain_component::get_world_bounds() const -> math::bbox
 {
     const terrain_layout& layout = data_ ? data_->layout : layout_;

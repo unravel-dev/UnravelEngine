@@ -61,8 +61,8 @@ auto foliage_encode(const foliage_placement& placement, const math::vec3& box_mi
     instance.flags = placement.flags;
     return instance;
 }
+} // namespace
 
-/// A 32-bit mix of @p value (the "lowbias32" integer hash).
 auto foliage_hash32(uint32_t value) -> uint32_t
 {
     value ^= value >> 16u;
@@ -72,7 +72,6 @@ auto foliage_hash32(uint32_t value) -> uint32_t
     value ^= value >> 16u;
     return value;
 }
-} // namespace
 
 auto foliage_pack_half(float value) -> uint16_t
 {
@@ -147,9 +146,14 @@ void foliage_decompose_rotation(const math::quat& rotation, math::vec3& up, floa
     yaw = std::atan2(forward.x, forward.z);
 }
 
+auto foliage_mix_key(uint64_t key, const void* data, size_t size) -> uint64_t
+{
+    return XXH3_64bits_withSeed(data, size, key);
+}
+
 auto foliage_thinning_rank(uint32_t id) -> float
 {
-    return float(foliage_hash32(id) >> 8u) / float(1u << 24u);
+    return foliage_hash_unit(foliage_hash32(id));
 }
 
 auto foliage_instance_seed(uint32_t id) -> uint32_t
@@ -164,6 +168,7 @@ void foliage_store::set_cell_size(float size)
         cell_size_ = size;
         cells_.clear();
         lookup_.clear();
+        cell_hashes_.clear();
         revision_ = make_foliage_revision();
     }
 }
@@ -178,11 +183,24 @@ auto foliage_store::get_instance_count() const -> size_t
     return count;
 }
 
+void foliage_store::forget_hash(size_t index)
+{
+    if(index < cell_hashes_.size())
+    {
+        cell_hashes_[index] = 0;
+    }
+}
+
 auto foliage_store::get_cell_hash(size_t index) const -> uint64_t
 {
     if(index >= cells_.size())
     {
         return 0;
+    }
+    cell_hashes_.resize(cells_.size(), 0);
+    if(cell_hashes_[index] != 0)
+    {
+        return cell_hashes_[index];
     }
     const auto& cell = cells_[index];
     const int32_t place[2] = {cell.x, cell.z};
@@ -193,7 +211,9 @@ auto foliage_store::get_cell_hash(size_t index) const -> uint64_t
     {
         hash = XXH3_64bits_withSeed(cell.instances.data(), cell.instances.size() * sizeof(foliage_instance), hash);
     }
-    return hash;
+    // 0 means "not computed": a hash that comes out 0 is kept as 1.
+    cell_hashes_[index] = hash != 0 ? hash : 1;
+    return cell_hashes_[index];
 }
 
 auto foliage_store::make_key(int32_t x, int32_t z) -> uint64_t
@@ -279,6 +299,12 @@ auto foliage_store::set_cell(int32_t x, int32_t z, const std::vector<foliage_pla
     }
     cell.box_min = math::vec3(float(x) * cell_size_, low, float(z) * cell_size_);
     cell.box_size = math::vec3(cell_size_, std::max(high - low, FOLIAGE_MIN_BOX_HEIGHT), cell_size_);
+    if(placements.empty())
+    {
+        // An emptied cell gives its memory back: a ring empties cells as the camera leaves them.
+        std::vector<foliage_instance>().swap(cell.instances);
+    }
+    forget_hash(index);
     cell.instances.clear();
     cell.instances.reserve(placements.size());
     for(const auto& placement : placements)
@@ -332,6 +358,7 @@ auto foliage_store::add(std::vector<foliage_placement>& placements) -> std::vect
         if(existing >= 0 && !cells_[size_t(existing)].instances.empty() && foliage_box_holds(cells_[size_t(existing)], placements, indices))
         {
             auto& cell = cells_[size_t(existing)];
+            forget_hash(size_t(existing));
             for(const size_t i : indices)
             {
                 cell.instances.push_back(foliage_encode(placements[i], cell.box_min, cell.box_size, uint32_t(existing)));
@@ -394,6 +421,7 @@ auto foliage_store::remove(const math::vec3& centre,
             continue;
         }
         instances.resize(kept);
+        forget_hash(index);
         revision_ = make_foliage_revision();
         touched.push_back(index);
     }
@@ -414,12 +442,17 @@ void foliage_store::remove_empty_cells()
 
 void foliage_store::reserve_id(uint32_t id)
 {
-    next_id_ = std::max(next_id_, id);
+    // id is one past a plant's: a generated plant's is past FOLIAGE_GENERATED_ID_BIT (or wraps to 0).
+    if(id <= FOLIAGE_GENERATED_ID_BIT)
+    {
+        next_id_ = std::max(next_id_, id);
+    }
 }
 
 void foliage_store::rebuild_index()
 {
     lookup_.clear();
+    cell_hashes_.clear();
     for(size_t index = 0; index < cells_.size(); ++index)
     {
         auto& cell = cells_[index];

@@ -819,6 +819,46 @@ LOAD_INLINE(feature_limits)
     try_load(ar, ser20::make_nvp("translucent_lights", obj.translucent_lights));
 }
 
+REFLECT_INLINE(settings::graphics_settings::foliage_settings)
+{
+    entt::meta_factory<settings::graphics_settings::foliage_settings>{}
+        .type("foliage_settings"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "foliage_settings"},
+            entt::attribute{"pretty_name", "Foliage"},
+        })
+        .data<&settings::graphics_settings::foliage_settings::density_scale>("density_scale"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "density_scale"},
+            entt::attribute{"pretty_name", "Density Scale"},
+            entt::attribute{"tooltip", "Multiplies every Foliage component's Density Scale: a lower value draws exactly a part of the plants a higher one draws, and grows that much less ground cover. Phones and browsers start lower."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.01f},
+        })
+        .data<&settings::graphics_settings::foliage_settings::distance_scale>("distance_scale"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "distance_scale"},
+            entt::attribute{"pretty_name", "Distance Scale"},
+            entt::attribute{"tooltip", "Multiplies every Foliage component's Distance Scale: how far plants, their levels of detail and the ground cover reach. Phones and browsers start lower."},
+            entt::attribute{"min", 0.05f},
+            entt::attribute{"max", 4.0f},
+            entt::attribute{"step", 0.01f},
+        });
+}
+
+SAVE_INLINE(settings::graphics_settings::foliage_settings)
+{
+    try_save(ar, ser20::make_nvp("density_scale", obj.density_scale));
+    try_save(ar, ser20::make_nvp("distance_scale", obj.distance_scale));
+}
+
+LOAD_INLINE(settings::graphics_settings::foliage_settings)
+{
+    try_load(ar, ser20::make_nvp("density_scale", obj.density_scale));
+    try_load(ar, ser20::make_nvp("distance_scale", obj.distance_scale));
+}
+
 REFLECT_INLINE(settings::graphics_settings)
 {
     entt::meta_factory<settings::graphics_settings>{}
@@ -912,6 +952,12 @@ REFLECT_INLINE(settings::graphics_settings)
             entt::attribute{"name", "particles"},
             entt::attribute{"pretty_name", "Particles"},
             entt::attribute{"tooltip", "Project-wide particle quality and budgets."},
+        })
+        .data<&settings::graphics_settings::foliage>("foliage"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "foliage"},
+            entt::attribute{"pretty_name", "Foliage"},
+            entt::attribute{"tooltip", "Project-wide foliage density and distance, on top of each Foliage component's own."},
         });
 }
 
@@ -927,6 +973,7 @@ SAVE_INLINE(settings::graphics_settings)
     try_save(ar, ser20::make_nvp("shadow_map_caching", obj.shadow_map_caching));
     try_save(ar, ser20::make_nvp("reflection_probe_faces_per_frame", obj.reflection_probe_faces_per_frame));
     try_save(ar, ser20::make_nvp("material_quality", obj.material_quality));
+    try_save(ar, ser20::make_nvp("foliage", obj.foliage));
 }
 
 LOAD_INLINE(settings::graphics_settings)
@@ -941,6 +988,7 @@ LOAD_INLINE(settings::graphics_settings)
     try_load(ar, ser20::make_nvp("shadow_map_caching", obj.shadow_map_caching));
     try_load(ar, ser20::make_nvp("reflection_probe_faces_per_frame", obj.reflection_probe_faces_per_frame));
     try_load(ar, ser20::make_nvp("material_quality", obj.material_quality));
+    try_load(ar, ser20::make_nvp("foliage", obj.foliage));
 }
 
 REFLECT_INLINE(material_graph_quality)

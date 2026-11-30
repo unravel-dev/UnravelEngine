@@ -457,6 +457,37 @@ auto make_rules() -> std::vector<rule>
                     "clip at.",
                     {},
                     false});
+    list.push_back({rules::FOLIAGE_RULE_PLACES_NOTHING,
+                    "Foliage Placement Rule Places Nothing",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "A Foliage component's placement rule cannot place a plant: it has no Foliage Type, neither its "
+                    "entity nor a parent has a Terrain to grow on, or its Layer is past the terrain's layers (a layer "
+                    "was removed). The plants it should grow are missing.",
+                    "Select the entity and fix the rule as the issue says: give it a type, put the Foliage component on "
+                    "a terrain or a child of one, or pick a Layer the terrain has (its Layers list counts from 0).",
+                    {},
+                    false});
+    list.push_back({rules::FOLIAGE_CAMERA_RULES_COST,
+                    "Foliage Grows Many Plants Around the Camera",
+                    severity::info,
+                    to_mask(area::gpu) | to_mask(area::memory),
+                    rule_source::scenes,
+                    "A Foliage component's Around Camera rules grow many plants around each view's camera: their "
+                    "densities over the disc their types reach, at the profile's foliage density and distance scales. "
+                    "Every plant is generated, kept in memory, culled and drawn, and a phone or a browser has less time "
+                    "and memory for them than a desktop. The count takes each rule's layer as covering all the ground, "
+                    "so it is the most the rules can grow.",
+                    "Lower the rules' Density, give their types a shorter Max Distance (grass rarely shows past 40 "
+                    "metres), or lower the profile's foliage density scale.",
+                    {{thresholds::MAX_CAMERA_PLANTS,
+                      "Most plants around the camera",
+                      "thousand plants",
+                      "Foliage components whose Around Camera rules can grow more plants than this around one camera are "
+                      "reported; 0 reports none.",
+                      {1000, 250, 500}}},
+                    true});
     list.push_back({rules::FOLIAGE_IMPOSTOR_STALE,
                     "Foliage Impostor Not Baked",
                     severity::warning,

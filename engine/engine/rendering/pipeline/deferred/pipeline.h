@@ -36,6 +36,7 @@ class surface_cache_view;
 class reflection_probe_component;
 class probe_face_budget;
 struct probe_bake_candidate;
+enum class foliage_draw_source : uint8_t;
 
 namespace rendering
 {
@@ -812,8 +813,18 @@ private:
     /// The camera frame's casting Foliage components, as one caster each in instance_source_casters_; after
     /// gather_instance_sources, which empties that list.
     void gather_foliage_shadow_casters(const run_context& run);
-    /// Fills @p draw with @p entity's foliage for this frame; false when it has nothing to draw yet.
-    auto prepare_foliage_draw(entt::registry& registry, entt::entity entity, foliage_view_draw& draw) -> bool;
+    /// Fills @p draw with @p entity's plants of @p source for this frame (the Around Camera ones around @p eye); false
+    /// when it has nothing to draw yet.
+    auto prepare_foliage_draw(entt::registry& registry, entt::entity entity, foliage_draw_source source, const math::vec3& eye, foliage_view_draw& draw)
+        -> bool;
+    /// The sources of a Foliage component @p run draws: a camera run grows the Around Camera plants around its camera,
+    /// and a capture (a reflection probe's faces) draws the store alone, so it never moves the camera's ring.
+    static auto get_foliage_sources(const run_context& run) -> hpp::span<const foliage_draw_source>;
+    /// Chooses what @p draw draws for @p select_view: the plan of its GPU cull, or its CPU selection; counts it in
+    /// foliage_draw_count_ when it draws anything.
+    void select_foliage_draw(foliage_view_draw& draw, const foliage_select_view& select_view);
+    /// Adds @p draw of @p component as a shadow caster when any of its types casts shadows.
+    void add_foliage_shadow_caster(const foliage_component& component, foliage_view_draw& draw, const math::vec3& camera_position, float focal);
     /// A camera run's lit scene into its output: post-processing, overlays, the upscale of a scaled run, and the depth
     /// next frame reads.
     void finish_camera_image(const run_context& run, const lit_scene& lit);

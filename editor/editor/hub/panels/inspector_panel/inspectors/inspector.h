@@ -8,6 +8,7 @@
 
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace unravel
@@ -204,6 +205,29 @@ void draw_inspector_banner(const char* id,
                            const std::string& title,
                            const std::string& message,
                            const std::function<void()>& draw_actions = {});
+
+/**
+ * @brief Gives @p slot the value @p value while it lives and its value before after: what an object's inspector tells
+ * the inspectors of the values inside it (the terrain a list's rows grow on), for as long as they are drawn.
+ */
+template<typename T>
+class inspected_context_scope
+{
+public:
+    inspected_context_scope(T& slot, T value) : slot_(slot), previous_(std::exchange(slot, std::move(value)))
+    {
+    }
+    ~inspected_context_scope()
+    {
+        slot_ = std::move(previous_);
+    }
+    inspected_context_scope(const inspected_context_scope&) = delete;
+    auto operator=(const inspected_context_scope&) -> inspected_context_scope& = delete;
+
+private:
+    T& slot_;
+    T previous_;
+};
 
 /**
  * @brief What an object's inspector says about one of the rows it draws: that the row's value does not do what it

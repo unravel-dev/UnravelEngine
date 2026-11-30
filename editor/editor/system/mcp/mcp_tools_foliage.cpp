@@ -298,6 +298,40 @@ void register_foliage_tools(mcp_tool_registry& registry)
          .writes_project_files = true});
 
     registry.add(
+        {.name = "foliage_generate",
+         .description =
+             "Generate a Foliage component's Generated placement rules (its placement_rules property) over its terrain "
+             "(the Terrain of its entity or of its nearest parent with one) into its store, as the component's Generate "
+             "button does: their plants replace the ones the rules placed before, and painted plants stay. A rule's "
+             "type missing from the palette is added to it. The palette and the plants are one undo step. Edit mode "
+             "only. Refuses rules that would place more than 2 million plants. Returns how many plants the rules placed.",
+         .input_schema_json =
+             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"}},"required":["entity_id"]})json",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             std::string error;
+             scene* scn = nullptr;
+             if(!require_active_scene(ctx, scn, error))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             const auto foliage = resolve_foliage(*scn, args, error);
+             if(!foliage)
+             {
+                 return {.text = error, .is_error = true};
+             }
+             const size_t placed = ctx.get_cached<foliage_brush_service>().generate(ctx, foliage, &error);
+             if(!error.empty())
+             {
+                 return {.text = error, .is_error = true};
+             }
+             return {.text = fmt::format(R"({{"ok":true,"placed":{}}})", placed), .is_error = false};
+         },
+         .mutates_scene = true,
+         .writes_project_files = true});
+
+    registry.add(
         {.name = "foliage_erase",
          .description =
              "Remove plants of a Foliage component, as the Scene view's foliage tool's Erase does: every plant within "

@@ -128,6 +128,15 @@ public:
     auto erase_instances(rtti::context& ctx, entt::handle foliage, const std::vector<uint32_t>& ids) -> size_t;
 
     /**
+     * @brief Generates @p foliage's Generated placement rules over its terrain (find_foliage_terrain) into its store, in
+     * place of the plants they placed before (foliage_flag_generated); painted plants stay. A rule's type missing from
+     * the palette is added to it. The palette and the plants are one undo step. Edit mode only.
+     * @return How many plants the rules placed; 0 with @p error set when there is no terrain or no store, or when the
+     * rules would place more than FOLIAGE_MAX_GENERATED_PLANTS.
+     */
+    auto generate(rtti::context& ctx, entt::handle foliage, std::string* error = nullptr) -> size_t;
+
+    /**
      * @brief Converts the model entities among @p entities into instances of @p foliage (a Foliage component on its
      * entity), one type per mesh (found in the palette or made beside the mesh), and deletes them: one undo step. With
      * no @p foliage, the first Foliage component of the scene takes them, or a new "Foliage" entity.
@@ -209,6 +218,9 @@ private:
     std::shared_ptr<foliage_store> stroke_object_;
     /// Whether the stroke made its component's store: its undo step takes the store off the component again.
     bool stroke_made_store_ = false;
+    /// Whether the stroke changed its component's palette, and the palette before it did: its undo step puts it back.
+    bool stroke_changes_types_ = false;
+    std::vector<asset_handle<foliage_type>> stroke_types_before_;
     bool in_stroke_ = false;
     std::string stroke_name_;
     std::mt19937 random_{0x5eedu};

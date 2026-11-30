@@ -12,6 +12,7 @@
 #include <engine/ecs/prefab.h>
 #include <engine/ecs/scene.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
+#include <engine/foliage/foliage_scatter.h>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/ecs/entity.hpp>
@@ -353,6 +354,90 @@ void add_foliage_components(entt::registry& registry, const std::string& documen
         {
             out.foliage_components.push_back({document, audit_entity_uid(handle), make_audit_entity_path(handle), scale});
         }
+    }
+}
+
+/// The placement rules of @p registry's Foliage components (a document's entities) that cannot place a plant.
+void add_foliage_rule_problems(entt::registry& registry, const std::string& document, bool is_prefab, audit::document_scan& out)
+{
+    for(const auto entity : registry.view<foliage_component>())
+    {
+        const entt::handle handle(registry, entity);
+        const auto& component = handle.get<foliage_component>();
+        const auto& rules = component.get_placement_rules();
+        if(rules.empty())
+        {
+            continue;
+        }
+        const auto add = [&](std::string message)
+        {
+            out.foliage_rules.push_back({document, audit_entity_uid(handle), make_audit_entity_path(handle), std::move(message)});
+        };
+        const auto* terrain = find_foliage_terrain(component);
+        if(terrain == nullptr)
+        {
+            // A prefab placed under a scene's terrain has none of its own.
+            if(!is_prefab)
+            {
+                add("The Foliage component has placement rules, and neither its entity nor a parent of it has a Terrain, "
+                    "so they place nothing.");
+            }
+            continue;
+        }
+        const size_t layers = terrain->get_layers().size();
+        for(size_t index = 0; index < rules.size(); ++index)
+        {
+            const auto& rule = rules[index];
+            if(!rule.type)
+            {
+                add(fmt::format("Placement rule {} has no Foliage Type, so it places nothing.", index));
+            }
+            else if(!rule.every_layer && rule.layer >= layers)
+            {
+                add(fmt::format("Placement rule {} grows on layer {}, and the terrain has {} layers counted from 0, so it "
+                                "places nothing.",
+                                index,
+                                rule.layer,
+                                layers));
+            }
+        }
+    }
+}
+
+/// The Foliage components of @p registry (a document's entities) with Around Camera rules, and the most plants those
+/// grow around one camera.
+void add_foliage_camera_rules(entt::registry& registry, const std::string& document, audit::document_scan& out)
+{
+    for(const auto entity : registry.view<foliage_component>())
+    {
+        const entt::handle handle(registry, entity);
+        const auto& component = handle.get<foliage_component>();
+        if(!component.has_placement_rules(foliage_placement_mode::around_camera))
+        {
+            continue;
+        }
+        const auto& rules = component.get_placement_rules();
+        const auto palette = make_foliage_scatter_palette(rules, foliage_placement_mode::around_camera);
+        // The audit loads the rules' types, for their reach; the loads are held until the sources are made.
+        std::vector<std::shared_ptr<foliage_type>> held;
+        const auto resolve = [&held](const asset_handle<foliage_type>& type_handle) -> const foliage_type*
+        {
+            auto type = type_handle ? type_handle.get() : nullptr;
+            if(!type || asset_handle<foliage_type>::is_empty(type))
+            {
+                return nullptr;
+            }
+            held.push_back(type);
+            return type.get();
+        };
+        const auto sources = make_foliage_ring_sources(rules, resolve, palette, MAX_TERRAIN_LAYERS, component.get_distance_scale());
+        double plants = 0.0;
+        for(const auto& source : sources)
+        {
+            plants += double(source.density) * math::pi<double>() * double(source.reach) * double(source.reach);
+        }
+        plants *= double(std::clamp(component.get_density_scale(), 0.0f, 1.0f));
+        out.foliage_camera_rules.push_back({document, audit_entity_uid(handle), make_audit_entity_path(handle), plants});
     }
 }
 
@@ -717,6 +802,8 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     add_terrain_holes(registry, document.key, out);
     add_terrain_layer_reads(registry, document.key, out);
     add_foliage_components(registry, document.key, out);
+    add_foliage_rule_problems(registry, document.key, is_prefab, out);
+    add_foliage_camera_rules(registry, document.key, out);
     add_strip_material_problems(registry, document.key, shown_vertex_colors_, out);
     add_feature_uses(registry, document.key, out);
     add_audio_sources(registry, document.key, out);

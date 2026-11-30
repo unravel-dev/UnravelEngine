@@ -1,18 +1,28 @@
 #include "foliage_system.h"
 
+#include <engine/ecs/components/id_component.h>
+#include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
+#include <engine/engine.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
+#include <engine/foliage/foliage_scatter.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
+#include <engine/terrain/ecs/components/terrain_component.h>
+#include <engine/threading/threader.h>
 
 #include <graphics/graphics.h>
 #include <graphics/texture.h>
 #include <logging/logging.h>
+
+#include <algorithm>
+#include <limits>
+#include <thread>
 
 namespace unravel
 {
@@ -51,6 +61,73 @@ void take_foliage_impostor(foliage_type_draw& draw)
     }
 }
 
+/// Jobs every ring together queues in one render frame at most: a flight over new ground fills its cells over a few
+/// frames instead of crowding the thread pool.
+constexpr uint32_t FOLIAGE_SCATTER_JOBS_PER_FRAME = 32;
+
+/// Whether every type of @p types is loaded: a ring grows with its types' placement settings, so it waits for them.
+auto are_types_loaded(const std::vector<foliage_type_draw>& types) -> bool
+{
+    return std::all_of(types.begin(),
+                       types.end(),
+                       [](const foliage_type_draw& draw)
+                       {
+                           return draw.type && !asset_handle<foliage_type>::is_empty(draw.type);
+                       });
+}
+
+/// Whether @p a and @p b name the same types in the same order.
+auto is_same_palette(const std::vector<asset_handle<foliage_type>>& a, const std::vector<asset_handle<foliage_type>>& b) -> bool
+{
+    return std::equal(a.begin(),
+                      a.end(),
+                      b.begin(),
+                      b.end(),
+                      [](const asset_handle<foliage_type>& x, const asset_handle<foliage_type>& y)
+                      {
+                          return x.uid() == y.uid();
+                      });
+}
+
+/// The fingerprint of an Around Camera ring's sources: the rules (@p rules_key), the terrain's bake and layers, the
+/// placement settings of the rules' @p types and the scales they grow at.
+auto get_scatter_key(uint64_t rules_key, const terrain_component& terrain, const std::vector<foliage_type_draw>& types, float density, float distance)
+    -> uint64_t
+{
+    uint64_t key = rules_key;
+    const uint64_t terrain_values[] = {terrain.get_data()->key, uint64_t(terrain.get_layers().size())};
+    key = foliage_mix_key(key, terrain_values, sizeof(terrain_values));
+    const float scales[] = {density, distance};
+    key = foliage_mix_key(key, scales, sizeof(scales));
+    for(const auto& draw : types)
+    {
+        const auto& type = *draw.type;
+        const float values[] = {type.scale_range.x, type.scale_range.y, type.align_to_normal, type.sink, type.max_distance, float(type.random_yaw)};
+        key = foliage_mix_key(key, values, sizeof(values));
+    }
+    return key;
+}
+
+/// The identity of @p component's entity: its id, else (an entity without one) the component itself.
+auto get_scatter_owner(const foliage_component& component) -> std::pair<hpp::uuid, const void*>
+{
+    const auto owner = component.get_owner();
+    const auto* id = owner ? owner.try_get<id_component>() : nullptr;
+    if(id != nullptr && !id->id.is_nil())
+    {
+        return {id->id, nullptr};
+    }
+    return {hpp::uuid{}, &component};
+}
+
+/// The id of @p terrain's entity; nil without one.
+auto get_terrain_id(const terrain_component& terrain) -> hpp::uuid
+{
+    const auto owner = terrain.get_owner();
+    const auto* id = owner ? owner.try_get<id_component>() : nullptr;
+    return id != nullptr ? id->id : hpp::uuid{};
+}
+
 } // namespace
 
 foliage_system::foliage_system() = default;
@@ -67,6 +144,21 @@ auto foliage_system::deinit(rtti::context& ctx) -> bool
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
     // The GPU copies hold raw bgfx handles: they go before the renderer does.
     gpu_stores_.clear();
+    for(auto& [key, entry] : scatter_)
+    {
+        retire(std::move(entry.ring));
+    }
+    scatter_.clear();
+    // Shutting down: the rings' last jobs (a few milliseconds each) hand back the terrains they read before the rings
+    // go, so no terrain is let go on a worker.
+    for(const auto& ring : retired_rings_)
+    {
+        while(!ring->is_idle())
+        {
+            std::this_thread::yield();
+        }
+    }
+    retired_rings_.clear();
     meshes_.clear();
     return true;
 }
@@ -87,6 +179,13 @@ void foliage_system::on_frame_update(scene& scn, const frame_times& /*times*/)
         for(const auto& type_handle : component.get_types())
         {
             if(const auto type = type_handle.try_get())
+            {
+                (void)type->mesh_asset.try_get();
+            }
+        }
+        for(const auto& rule : component.get_placement_rules())
+        {
+            if(const auto type = rule.type.try_get())
             {
                 (void)type->mesh_asset.try_get();
             }
@@ -117,11 +216,30 @@ auto foliage_system::get_mesh_entry(const std::shared_ptr<mesh>& mesh_ptr) -> me
 }
 
 auto foliage_system::prepare(const foliage_component& component,
-                             const math::mat4& world,
+                             foliage_draw_source source,
+                             const void* view,
+                             const math::vec3& eye,
+                             math::mat4& world,
                              foliage_select_input& input,
                              std::vector<foliage_type_draw>& types,
                              foliage_gpu_store*& gpu) -> bool
 {
+    if(source == foliage_draw_source::around_camera)
+    {
+        return prepare_around_camera(component, view, eye, world, input, types, gpu);
+    }
+    return prepare_store(component, world, input, types, gpu);
+}
+
+auto foliage_system::prepare_store(const foliage_component& component,
+                                   math::mat4& world,
+                                   foliage_select_input& input,
+                                   std::vector<foliage_type_draw>& types,
+                                   foliage_gpu_store*& gpu) -> bool
+{
+    const auto owner = component.get_owner();
+    const auto* transform = owner ? owner.try_get<transform_component>() : nullptr;
+    world = transform != nullptr ? math::mat4(transform->get_transform_global().get_matrix()) : math::mat4(1.0f);
     gpu = nullptr;
     types.clear();
     input.types.clear();
@@ -149,12 +267,169 @@ auto foliage_system::prepare(const foliage_component& component,
     input.cells = &gpu->get_cell_infos();
     input.cell_first = &gpu->get_cell_firsts();
     input.world = world;
-    input.density = component.get_density_scale();
-    input.distance_scale = component.get_distance_scale();
+    input.density = component.get_density_scale() * project_density_;
+    input.distance_scale = component.get_distance_scale() * project_distance_;
     input.hidden = component.get_hidden_instances().empty() ? nullptr : &component.get_hidden_instances();
+    return prepare_types(component.get_types(), component.casts_shadows, input, types);
+}
 
+auto foliage_system::get_scatter_job_budget() -> uint32_t&
+{
+    const uint32_t frame = gfx::get_render_frame();
+    if(frame != scatter_budget_frame_)
+    {
+        scatter_budget_frame_ = frame;
+        scatter_job_budget_ = FOLIAGE_SCATTER_JOBS_PER_FRAME;
+    }
+    return scatter_job_budget_;
+}
+
+auto foliage_system::get_scatter_entry(const foliage_component& component, const void* view, const math::vec3& eye) -> scatter_entry&
+{
+    const auto owner = get_scatter_owner(component);
+    const scatter_key key{owner.first, owner.second, view};
+    const auto found = scatter_.find(key);
+    if(found != scatter_.end())
+    {
+        return found->second;
+    }
+    // A view new to this component takes the ring of the same entity that no view drew this frame (a scene reload
+    // makes the component and the camera's pipeline anew), the one nearest its camera, so its cells are kept.
+    const uint32_t frame = gfx::get_render_frame();
+    auto adopted = scatter_.end();
+    float nearest = std::numeric_limits<float>::max();
+    for(auto it = scatter_.begin(); it != scatter_.end(); ++it)
+    {
+        const bool is_free = it->first.owner == key.owner && it->first.component == key.component && it->second.used_frame != frame &&
+                             it->second.ring;
+        const float distance = is_free ? math::distance(it->second.ring->get_eye(), eye) : nearest;
+        if(is_free && distance < nearest)
+        {
+            nearest = distance;
+            adopted = it;
+        }
+    }
+    if(adopted != scatter_.end())
+    {
+        auto entry = std::move(adopted->second);
+        scatter_.erase(adopted);
+        return scatter_[key] = std::move(entry);
+    }
+    auto& entry = scatter_[key];
+    entry.ring = std::make_unique<foliage_scatter_ring>();
+    entry.gpu = std::make_unique<foliage_gpu_store>();
+    return entry;
+}
+
+void foliage_system::retire(std::unique_ptr<foliage_scatter_ring> ring)
+{
+    if(ring)
+    {
+        retired_rings_.push_back(std::move(ring));
+    }
+}
+
+auto foliage_system::prepare_around_camera(const foliage_component& component,
+                                           const void* view,
+                                           const math::vec3& eye,
+                                           math::mat4& world,
+                                           foliage_select_input& input,
+                                           std::vector<foliage_type_draw>& types,
+                                           foliage_gpu_store*& gpu) -> bool
+{
+    gpu = nullptr;
+    types.clear();
+    input.types.clear();
+    if(!component.has_placement_rules(foliage_placement_mode::around_camera))
+    {
+        return false;
+    }
+    const auto* terrain = find_foliage_terrain(component);
+    if(terrain == nullptr || !terrain->get_data())
+    {
+        return false;
+    }
+    const math::vec3 local = terrain->to_terrain_space(eye);
+    auto& entry = get_scatter_entry(component, view, local);
+    const uint64_t rules_key = component.get_placement_key();
+    if(entry.rules_key != rules_key || entry.palette.empty())
+    {
+        // Another palette renumbers the types: the cells made with the old one go, or they would draw as other types.
+        auto palette = make_foliage_scatter_palette(component.get_placement_rules(), foliage_placement_mode::around_camera);
+        if(!is_same_palette(palette, entry.palette))
+        {
+            entry.ring->reset();
+            entry.palette = std::move(palette);
+        }
+        entry.rules_key = rules_key;
+    }
+    // Another terrain under the rules: its plants stand elsewhere.
+    const auto terrain_id = get_terrain_id(*terrain);
+    if(terrain_id != entry.terrain_id)
+    {
+        entry.ring->reset();
+        entry.terrain_id = terrain_id;
+    }
+    const bool any_drawn = prepare_types(entry.palette, component.casts_shadows, input, types);
+
+    // The density thins the plants where they grow (a lower one keeps exactly a part of them), the distance where they
+    // reach and where they draw.
+    const float density = std::clamp(component.get_density_scale() * project_density_, 0.0f, 1.0f);
+    const float distance = component.get_distance_scale() * project_distance_;
+    const uint32_t frame = gfx::get_render_frame();
+    entry.used_frame = frame;
+    // Once a render frame, whichever of the view's runs asks first (its shadows and its view share the ring), and once
+    // every type has loaded: plants grown with a loading type's defaults would jump when it arrives.
+    if(entry.updated_frame != frame && are_types_loaded(types))
+    {
+        entry.updated_frame = frame;
+        const uint64_t key = get_scatter_key(rules_key, *terrain, types, density, distance);
+        if(key != entry.key || !entry.sources)
+        {
+            const auto resolve = [&](const asset_handle<foliage_type>& handle) -> const foliage_type*
+            {
+                for(size_t t = 0; t < entry.palette.size() && t < types.size(); ++t)
+                {
+                    if(entry.palette[t].uid() == handle.uid())
+                    {
+                        return types[t].type.get();
+                    }
+                }
+                return nullptr;
+            };
+            entry.sources = std::make_shared<const std::vector<foliage_scatter_source>>(
+                make_foliage_ring_sources(component.get_placement_rules(), resolve, entry.palette, terrain->get_layers().size(), distance));
+            // Past the most plants a ring holds, the rules grow thinner, keeping a part of their plants.
+            const double estimate = estimate_foliage_ring_count(*terrain->get_data(), *entry.sources);
+            entry.density = estimate > FOLIAGE_MAX_RING_PLANTS ? density * float(FOLIAGE_MAX_RING_PLANTS / estimate) : density;
+            entry.key = key;
+        }
+        auto& pool = *engine::context().get_cached<threader>().pool;
+        entry.ring->update(terrain->get_data(), entry.sources, entry.key, entry.density, local, get_scatter_job_budget(), pool);
+    }
+    const auto& store = entry.ring->get_store();
+    entry.gpu->sync(*store);
+    entry.gpu->last_used_frame = frame;
+    entry.gpu->held_store = store;
+    gpu = entry.gpu.get();
+
+    world = terrain->get_terrain_to_world();
+    input.store = store.get();
+    input.cells = &gpu->get_cell_infos();
+    input.cell_first = &gpu->get_cell_firsts();
+    input.world = world;
+    input.density = 1.0f;
+    input.distance_scale = distance;
+    input.hidden = nullptr;
+    return any_drawn && store->get_instance_count() > 0;
+}
+
+auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>& palette,
+                                   bool casts_shadows,
+                                   foliage_select_input& input,
+                                   std::vector<foliage_type_draw>& types) -> bool
+{
     bool any_drawn = false;
-    const auto& palette = component.get_types();
     types.resize(palette.size());
     input.types.resize(palette.size());
     for(size_t t = 0; t < palette.size(); ++t)
@@ -193,11 +468,17 @@ auto foliage_system::prepare(const foliage_component& component,
         select.center = bounds.get_center();
         select.radius = math::length(bounds.get_extents());
         select.max_distance = draw.type->max_distance;
-        select.casts_shadows = draw.type->casts_shadows && component.casts_shadows;
+        select.casts_shadows = draw.type->casts_shadows && casts_shadows;
         select.shadow_distance = draw.type->shadow_distance;
         any_drawn = true;
     }
     return any_drawn;
+}
+
+void foliage_system::set_project_scales(float density, float distance)
+{
+    project_density_ = std::isfinite(density) ? std::clamp(density, 0.0f, 1.0f) : 1.0f;
+    project_distance_ = std::isfinite(distance) ? std::max(distance, 0.0f) : 1.0f;
 }
 
 void foliage_system::release_idle()
@@ -219,6 +500,25 @@ void foliage_system::release_idle()
             ++it;
         }
     }
+    for(auto it = scatter_.begin(); it != scatter_.end();)
+    {
+        if(frame - it->second.used_frame > FOLIAGE_GPU_IDLE_FRAMES)
+        {
+            retire(std::move(it->second.ring));
+            it = scatter_.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+    retired_rings_.erase(std::remove_if(retired_rings_.begin(),
+                                        retired_rings_.end(),
+                                        [](const std::unique_ptr<foliage_scatter_ring>& ring)
+                                        {
+                                            return ring->is_idle();
+                                        }),
+                         retired_rings_.end());
     for(auto it = meshes_.begin(); it != meshes_.end();)
     {
         if(it->second.mesh_ptr.expired() || frame - it->second.used_frame > FOLIAGE_MESH_IDLE_FRAMES)

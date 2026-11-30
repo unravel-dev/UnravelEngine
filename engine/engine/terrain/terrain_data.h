@@ -80,6 +80,23 @@ inline auto make_terrain_control(uint32_t base, uint32_t overlay, uint32_t blend
     return (base & 0xffu) | ((overlay & 0xffu) << 8u) | ((blend & 0xffu) << 16u);
 }
 
+/// The parts of a control value (make_terrain_control).
+struct terrain_control
+{
+    /// The layer painted most at the sample.
+    uint32_t base = 0;
+    /// The next layer.
+    uint32_t overlay = 0;
+    /// 0 to 255: how far the overlay covers the base.
+    uint32_t blend = 0;
+};
+
+/// Control value @p value taken apart.
+inline auto decode_terrain_control(uint32_t value) -> terrain_control
+{
+    return {value & 0xffu, (value >> 8u) & 0xffu, (value >> 16u) & 0xffu};
+}
+
 /// A ray's hit on a terrain, in its local space.
 struct terrain_ray_hit
 {
@@ -141,6 +158,14 @@ public:
     /// The layer painted most at @p local (the quad there, as the physics reads it); none outside the terrain and over a
     /// hole.
     auto sample_layer(const math::vec2& local) const -> hpp::optional<uint32_t>;
+
+    /// How much of the ground layer @p layer covers at @p local, 0 to 1: the share each corner of the quad there gives
+    /// it (the control map's base and overlay), blended across the quad. 0 outside the terrain and over a hole; layer 0
+    /// covers ground nothing is painted on.
+    auto sample_layer_weight(const math::vec2& local, uint32_t layer) const -> float;
+
+    /// The control value of sample (@p x, @p z) of the whole terrain (make_terrain_control); 0 where nothing is painted.
+    auto get_control(uint32_t x, uint32_t z) const -> uint32_t;
 
     /**
      * @brief The first point where the ray from @p origin along @p direction (local space) meets the surface within

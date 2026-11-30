@@ -109,6 +109,12 @@ public:
     /// The world position of the terrain's first sample at height 0: the entity's translation.
     auto get_origin() const -> math::vec3;
 
+    /// The matrix from the terrain's space (its baked data's: the first sample at height 0 is its origin) to world.
+    auto get_terrain_to_world() const -> math::mat4;
+
+    /// World @p position in the terrain's space.
+    auto to_terrain_space(const math::vec3& position) const -> math::vec3;
+
     /// The terrain's world box: its extent and its height range, from its baked data or, before a bake, its layout.
     auto get_world_bounds() const -> math::bbox;
 

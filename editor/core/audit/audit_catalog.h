@@ -51,6 +51,8 @@ constexpr const char* MESH_FOLIAGE_AREA = "mesh.foliage_preserve_area";
 constexpr const char* FOLIAGE_DISTANCE_SCALE = "foliage.distance_scale";
 constexpr const char* FOLIAGE_CULL_SIZE = "foliage.small_cull_size";
 constexpr const char* FOLIAGE_IMPOSTOR_STALE = "foliage.impostor_not_baked";
+constexpr const char* FOLIAGE_RULE_PLACES_NOTHING = "foliage.rule_places_nothing";
+constexpr const char* FOLIAGE_CAMERA_RULES_COST = "foliage.camera_rules_cost";
 constexpr const char* TEXTURE_ALPHA_COVERAGE = "texture.alpha_coverage";
 constexpr const char* DUPLICATE_FILES = "asset.duplicate_files";
 constexpr const char* COSTLIER_THAN_START = "settings.costlier_than_start";
@@ -94,6 +96,7 @@ constexpr const char* MAX_FAR_TO_NEAR = "max_far_to_near";
 constexpr const char* MAX_COORDINATE = "max_coordinate";
 constexpr const char* MAX_DISTANCE_SCALE = "max_distance_scale";
 constexpr const char* MIN_CULL_SIZE = "min_cull_size";
+constexpr const char* MAX_CAMERA_PLANTS = "max_camera_plants";
 } // namespace thresholds
 
 /// Fix ids: what the editor can change to resolve an issue.

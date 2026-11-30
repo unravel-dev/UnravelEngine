@@ -3,6 +3,7 @@
 #include <logging/logging.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace unravel::audit
 {
@@ -350,6 +351,36 @@ auto make_settings() -> std::vector<performance_setting>
          [](settings& to, const settings& from)
          {
              to.graphics.reflection_probe_faces_per_frame = from.graphics.reflection_probe_faces_per_frame;
+         }},
+        {"graphics/foliage/density_scale",
+         "Graphics > Foliage > Density Scale",
+         "Every plant drawn is overdraw a phone's graphics processor pays for, grass and leaves most of all.",
+         [](const settings& value)
+         {
+             return static_cast<std::int64_t>(std::lround(value.graphics.foliage.density_scale * 100.0f));
+         },
+         [](const settings& value)
+         {
+             return fmt::format("{:.2f}", value.graphics.foliage.density_scale);
+         },
+         [](settings& to, const settings& from)
+         {
+             to.graphics.foliage.density_scale = from.graphics.foliage.density_scale;
+         }},
+        {"graphics/foliage/distance_scale",
+         "Graphics > Foliage > Distance Scale",
+         "Plants drawn farther away are more plants a frame, on a phone's graphics processor and on a browser's one thread.",
+         [](const settings& value)
+         {
+             return static_cast<std::int64_t>(std::lround(value.graphics.foliage.distance_scale * 100.0f));
+         },
+         [](const settings& value)
+         {
+             return fmt::format("{:.2f}", value.graphics.foliage.distance_scale);
+         },
+         [](settings& to, const settings& from)
+         {
+             to.graphics.foliage.distance_scale = from.graphics.foliage.distance_scale;
          }},
         {"graphics/limits/max_bloom_mips",
          "Graphics > Allowed Features > Max Bloom Mips",

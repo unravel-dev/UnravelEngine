@@ -24,7 +24,13 @@
  *   - an impostor's frames: directions round trip through the unfolded octahedron (full and upper half), a view
  *     between frames blends the three frames around it with weights that sum to 1 and pick a frame alone at its own
  *     direction, frame axes are square to each other, and the impostor is a level after the mesh's levels that a
- *     type draws only with a current bake.
+ *     type draws only with a current bake;
+ *   - placement rules scatter as their mode, type, layer and density say, each from a salt of its own seed and type
+ *     (not its place in the list or its other settings); a scattered cell grows on its layer, on the ground, within
+ *     its height, slope and clusters, at its density, with the same plants and ids each time; a lower density scale,
+ *     a narrower slope or a lower density keeps exactly a part of the plants, and a Generate's ids are unique;
+ *   - an Around Camera ring grows the cells around the camera with the sources that reach each, keeps the cells it
+ *     draws while new sources' cells are made, and does not grow its store with the distance travelled.
  */
 
 #include "../tests.h"
@@ -33,12 +39,21 @@
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/foliage/foliage_impostor.h>
+#include <engine/foliage/foliage_scatter.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/rendering/pipeline/deferred/pipeline.h>
+#include <engine/assets/asset_manager.h>
+#include <engine/terrain/terrain_bake.h>
+#include <engine/terrain/terrain_data.h>
+#include <engine/terrain/terrain_modifiers.h>
+#include <engine/threading/threader.h>
+
+#include <threadpp/thread_pool.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -47,6 +62,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -1079,7 +1095,380 @@ void test_gpu_cull_constants_mirror()
 #endif
 }
 
-void run_foliage_suite(rtti::context& /*ctx*/)
+/// Rolling hills 192 by 128 metres with layer 1 painted fully over a 40 metre square at (70, 10), for the scatter.
+auto make_scatter_terrain() -> std::shared_ptr<terrain_data>
+{
+    terrain_bake_input input;
+    input.layout.sample_spacing = 1.0f;
+    input.layout.tile_quads = 64;
+    input.layout.tiles_x = 3;
+    input.layout.tiles_z = 2;
+    input.layout.height_min = -10.0f;
+    input.layout.height_max = 50.0f;
+    auto image = std::make_shared<terrain_image>();
+    image->width = 97;
+    image->height = 61;
+    image->values.resize(size_t(image->width) * image->height);
+    for(uint32_t y = 0; y < image->height; ++y)
+    {
+        for(uint32_t x = 0; x < image->width; ++x)
+        {
+            image->values[size_t(y) * image->width + x] =
+                0.5f + 0.25f * std::sin(float(x) * 0.21f) * std::cos(float(y) * 0.17f) + 0.002f * float(x);
+        }
+    }
+    image->key = 0x5ca77e4u;
+    terrain_area all;
+    all.min = math::vec2(0.0f);
+    all.max = input.layout.get_size();
+    terrain_heightmap_settings heights;
+    heights.height_offset = 0.0f;
+    heights.height_scale = 40.0f;
+    input.modifiers.push_back(std::make_shared<terrain_heightmap_op>(image, all, heights));
+    terrain_area square;
+    square.min = math::vec2(70.0f, 10.0f);
+    square.max = math::vec2(110.0f, 50.0f);
+    terrain_paint_settings grass;
+    grass.layer = 1;
+    grass.falloff = 0.0f;
+    input.modifiers.push_back(std::make_shared<terrain_paint_op>(nullptr, square, grass));
+    return bake_terrain(input);
+}
+
+/// A source over every layer, @p density plants a square metre, as the generator reads a rule.
+auto make_scatter_source(float density, uint32_t salt) -> foliage_scatter_source
+{
+    foliage_scatter_source source;
+    source.layer = FOLIAGE_ANY_LAYER;
+    source.density = density;
+    source.salt = salt;
+    source.flags = foliage_flag_generated;
+    return source;
+}
+
+void test_scatter_sources(rtti::context& ctx)
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    auto tree_type = std::make_shared<foliage_type>();
+    tree_type->max_distance = 80.0f;
+    tree_type->scale_range = math::vec2(0.5f, 2.0f);
+    const auto tree = am.get_asset_from_instance<foliage_type>("engine:/embedded/foliage_test/scatter_tree.foliage", tree_type);
+    const auto grass = am.get_asset_from_instance<foliage_type>("engine:/embedded/foliage_test/scatter_grass.foliage", std::make_shared<foliage_type>());
+    const auto stray = am.get_asset_from_instance<foliage_type>("engine:/embedded/foliage_test/scatter_stray.foliage", std::make_shared<foliage_type>());
+    std::vector<foliage_placement_rule> rules(6);
+    for(auto& rule : rules)
+    {
+        rule.type = tree;
+    }
+    rules[0].every_layer = true;
+    rules[0].density = 2.0f;
+    rules[0].slope = frange_t(10.0f, 40.0f);
+    rules[1].layer = 1;
+    rules[1].density = 50.0f;
+    rules[1].seed = 5;
+    rules[2].layer = 4;
+    rules[2].seed = 9;
+    rules[3].density = 0.0f;
+    rules[4].type = stray;
+    rules[5].type = grass;
+    rules[5].mode = foliage_placement_mode::around_camera;
+    rules[5].layer = 1;
+    rules[5].density = 300.0f;
+
+    const std::vector<asset_handle<foliage_type>> palette = {tree};
+    const foliage_type_resolver resolve = [&](const asset_handle<foliage_type>& handle) -> const foliage_type*
+    {
+        return handle.uid() == tree.uid() ? tree_type.get() : nullptr;
+    };
+    const auto sources = make_foliage_scatter_sources(rules, foliage_placement_mode::generated, resolve, palette, 2);
+    require(sources.size() == 2, "only Generated rules with a density, on a layer the terrain has or every layer, of a palette type, scatter");
+    check(sources[0].layer == FOLIAGE_ANY_LAYER && sources[0].type == 0 && std::abs(sources[0].density - 0.02f) < 1e-6f &&
+              std::abs(sources[0].min_up - std::cos(math::radians(40.0f))) < 1e-5f &&
+              std::abs(sources[0].max_up - std::cos(math::radians(10.0f))) < 1e-5f && sources[0].flags == foliage_flag_generated,
+          "a rule on every layer keeps its slopes as cosines and its density per square metre, and flags its plants");
+    check(sources[0].reach == 80.0f && sources[0].scale_range == math::vec2(0.5f, 2.0f), "a source takes its type's settings");
+    check(sources[1].layer == 1 && sources[0].salt != sources[1].salt, "a rule grows on its layer, with a salt of its own");
+
+    // A rule keeps its salt wherever it stands in the list and whatever its other settings, so editing one rule moves
+    // none of its plants and none of the others'.
+    std::vector<foliage_placement_rule> reordered = {rules[1], rules[2], rules[0]};
+    reordered[0].density = 7.0f;
+    reordered[0].slope = frange_t(0.0f, 20.0f);
+    const auto moved = make_foliage_scatter_sources(reordered, foliage_placement_mode::generated, {}, palette, 2);
+    require(moved.size() == 2, "the reordered rules scatter");
+    check(moved[0].salt == sources[1].salt && moved[1].salt == sources[0].salt, "a rule's salt comes from its seed and type, not its place");
+    // A copied rule grows its own plants.
+    const std::vector<foliage_placement_rule> copied = {rules[0], rules[0]};
+    const auto twins = make_foliage_scatter_sources(copied, foliage_placement_mode::generated, {}, palette, 2);
+    check(twins.size() == 2 && twins[0].salt != twins[1].salt, "two rules alike in type and seed grow apart");
+
+    // Around Camera rules: their own palette, each type once.
+    const auto camera_palette = make_foliage_scatter_palette(rules, foliage_placement_mode::around_camera);
+    require(camera_palette.size() == 1 && camera_palette[0].uid() == grass.uid(), "an Around Camera palette holds its rules' types");
+    const auto around = make_foliage_scatter_sources(rules, foliage_placement_mode::around_camera, {}, camera_palette, 2);
+    check(around.size() == 1 && around[0].flags == 0 && around[0].reach == FOLIAGE_DEFAULT_SCATTER_REACH,
+          "an Around Camera rule's plants are not flagged as generated and reach the default distance without a type");
+
+    // Values out of range come back in it.
+    foliage_placement_rule wild;
+    wild.density = 1e9f;
+    wild.slope = frange_t(70.0f, -5.0f);
+    wild.height = frange_t(1e9f, -1e9f);
+    wild.cluster_cover = 3.0f;
+    const auto tame = sanitize_foliage_placement_rule(wild);
+    check(tame.density == FOLIAGE_MAX_RULE_DENSITY && tame.slope.min == 0.0f && tame.slope.max == 70.0f &&
+              tame.height.min == -FOLIAGE_RULE_HEIGHT_LIMIT && tame.height.max == FOLIAGE_RULE_HEIGHT_LIMIT && tame.cluster_cover == 1.0f,
+          "a rule's values are clamped and its ranges put in order");
+}
+
+void test_scatter_cells()
+{
+    const auto data = make_scatter_terrain();
+    require(data && data->is_complete(), "the scatter terrain bakes");
+
+    // A source on layer 1 over the painted square: 40 x 40 metres at 4 plants a square metre.
+    auto layer = make_scatter_source(4.0f, 11u);
+    layer.layer = 1;
+    const float cell = foliage_scatter_ring::CELL_SIZE;
+    std::vector<foliage_placement> plants;
+    bool inside_cells = true;
+    for(int32_t z = int32_t(std::floor(10.0f / cell)); z <= int32_t(std::floor(49.9f / cell)); ++z)
+    {
+        for(int32_t x = int32_t(std::floor(70.0f / cell)); x <= int32_t(std::floor(109.9f / cell)); ++x)
+        {
+            const auto grown = generate_foliage_scatter_cell(*data, {layer}, 1, x, z, cell);
+            for(const auto& plant : grown)
+            {
+                inside_cells = inside_cells && plant.position.x >= float(x) * cell && plant.position.x <= float(x + 1) * cell &&
+                               plant.position.z >= float(z) * cell && plant.position.z <= float(z + 1) * cell;
+            }
+            plants.insert(plants.end(), grown.begin(), grown.end());
+        }
+    }
+    check(inside_cells, "a cell's plants stand in the cell");
+    const float expected = 4.0f * 40.0f * 40.0f;
+    check(std::abs(float(plants.size()) - expected) < expected * 0.1f, "the plants come to the density over the painted ground: " + std::to_string(plants.size()));
+    bool on_layer = true;
+    bool on_ground = true;
+    bool marked = true;
+    for(const auto& plant : plants)
+    {
+        const math::vec2 at(plant.position.x, plant.position.z);
+        on_layer = on_layer && data->sample_layer_weight(at, 1) > 0.0f;
+        const auto height = data->sample_height(at);
+        on_ground = on_ground && height && std::abs(*height - plant.position.y) < 1e-3f;
+        marked = marked && (plant.id & FOLIAGE_GENERATED_ID_BIT) != 0;
+    }
+    check(on_layer && on_ground && marked, "every plant grows on its layer, on the ground, with a generated id");
+    check(generate_foliage_scatter_cell(*data, {layer}, 1, 1, 1, cell).empty(), "ground without the layer grows nothing");
+    const int32_t x = int32_t(80.0f / cell);
+    const int32_t z = int32_t(20.0f / cell);
+    const auto first = generate_foliage_scatter_cell(*data, {layer}, 1, x, z, cell);
+    const auto again = generate_foliage_scatter_cell(*data, {layer}, 1, x, z, cell);
+    bool same = again.size() == first.size() && !again.empty();
+    for(size_t i = 0; same && i < again.size(); ++i)
+    {
+        same = again[i].position == first[i].position && again[i].id == first[i].id && again[i].yaw == first[i].yaw;
+    }
+    check(same, "a cell made again holds the same plants with the same ids");
+    // A lower density scale keeps a part of the plants, never others.
+    const auto half = generate_foliage_scatter_cell(*data, {layer}, 1, x, z, cell, 0.5f);
+    std::set<uint32_t> full_ids;
+    for(const auto& plant : first)
+    {
+        full_ids.insert(plant.id);
+    }
+    const bool is_part = std::all_of(half.begin(), half.end(), [&](const foliage_placement& plant) { return full_ids.count(plant.id) != 0; });
+    check(is_part && half.size() > first.size() / 4 && half.size() < first.size() * 3 / 4,
+          "half the density scale keeps about half the plants, all of them among the full scale's: " + std::to_string(half.size()));
+
+    // Over the whole terrain.
+    const auto anywhere = make_scatter_source(0.02f, 21u);
+    const auto spread = generate_foliage_scatter(*data, {anywhere});
+    const math::vec2 size = data->layout.get_size();
+    const float total = 0.02f * size.x * size.y;
+    check(std::abs(float(spread.size()) - total) < total * 0.15f, "a source on every layer spreads over the whole terrain: " + std::to_string(spread.size()));
+    check(std::abs(estimate_foliage_scatter_count(*data, {anywhere}) - double(total)) < 1.0, "the estimate is the density over the area");
+
+    // Heights: only between the bounds.
+    auto low = make_scatter_source(0.2f, 31u);
+    low.height = frange_t(-10.0f, 15.0f);
+    const auto low_plants = generate_foliage_scatter(*data, {low});
+    check(!low_plants.empty() && std::all_of(low_plants.begin(),
+                                             low_plants.end(),
+                                             [](const foliage_placement& plant)
+                                             {
+                                                 return plant.position.y >= -10.0f && plant.position.y <= 15.0f;
+                                             }),
+          "a height range keeps plants between its bounds");
+
+    // Slopes: steep only.
+    auto steep = make_scatter_source(0.2f, 41u);
+    steep.max_up = std::cos(math::radians(20.0f));
+    steep.min_up = 0.0f;
+    const auto steep_plants = generate_foliage_scatter(*data, {steep});
+    bool all_steep = true;
+    for(const auto& plant : steep_plants)
+    {
+        all_steep = all_steep && data->sample_normal(math::vec2(plant.position.x, plant.position.z)).y <= std::cos(math::radians(20.0f)) + 1e-4f;
+    }
+    check(all_steep, "a slope range keeps plants on slopes in it: " + std::to_string(steep_plants.size()));
+
+    // Clusters: a quarter of the ground, the rest bare.
+    auto clustered = make_scatter_source(0.2f, 51u);
+    clustered.cluster_size = 24.0f;
+    clustered.cluster_cover = 0.25f;
+    auto even = clustered;
+    even.cluster_size = 0.0f;
+    const auto clustered_plants = generate_foliage_scatter(*data, {clustered});
+    const auto even_plants = generate_foliage_scatter(*data, {even});
+    const float share = float(clustered_plants.size()) / float(std::max<size_t>(even_plants.size(), 1));
+    check(share > 0.1f && share < 0.45f, "clusters covering a quarter of the ground hold about a quarter of the plants: " + std::to_string(share));
+
+    // Another salt grows elsewhere.
+    const auto moved = generate_foliage_scatter(*data, {make_scatter_source(0.02f, 22u)});
+    check(!moved.empty() && !spread.empty() && moved.front().position != spread.front().position, "another salt grows elsewhere");
+
+    // A denser rule keeps a sparser one's plants where they were, and a narrower slope keeps a part of them.
+    const auto plant_ids = [](const std::vector<foliage_placement>& plants)
+    {
+        std::map<uint32_t, math::vec3> ids;
+        for(const auto& plant : plants)
+        {
+            ids.emplace(plant.id, plant.position);
+        }
+        return ids;
+    };
+    const auto is_kept = [](const std::map<uint32_t, math::vec3>& part, const std::map<uint32_t, math::vec3>& whole)
+    {
+        return std::all_of(part.begin(),
+                           part.end(),
+                           [&](const auto& plant)
+                           {
+                               const auto found = whole.find(plant.first);
+                               return found != whole.end() && found->second == plant.second;
+                           });
+    };
+    const auto sparse = plant_ids(generate_foliage_scatter(*data, {make_scatter_source(0.05f, 71u)}));
+    const auto dense = plant_ids(generate_foliage_scatter(*data, {make_scatter_source(0.15f, 71u)}));
+    check(!sparse.empty() && dense.size() > sparse.size() * 2 && is_kept(sparse, dense), "a denser rule keeps a sparser one's plants in place");
+    auto narrow = make_scatter_source(0.15f, 71u);
+    narrow.min_up = std::cos(math::radians(15.0f));
+    const auto narrowed = plant_ids(generate_foliage_scatter(*data, {narrow}));
+    check(!narrowed.empty() && narrowed.size() < dense.size() && is_kept(narrowed, dense), "a narrower slope keeps a part of the plants in place");
+    // A Generate's ids are unique, and the same each time.
+    const auto many = generate_foliage_scatter(*data, {make_scatter_source(0.3f, 81u), make_scatter_source(0.3f, 82u)});
+    const auto again_many = generate_foliage_scatter(*data, {make_scatter_source(0.3f, 81u), make_scatter_source(0.3f, 82u)});
+    std::set<uint32_t> unique_ids;
+    bool same_ids = many.size() == again_many.size();
+    for(size_t i = 0; i < many.size(); ++i)
+    {
+        unique_ids.insert(many[i].id);
+        same_ids = same_ids && many[i].id == again_many[i].id;
+    }
+    check(unique_ids.size() == many.size() && same_ids, "a Generate's ids are unique and the same each time: " + std::to_string(many.size()));
+}
+
+/// Updates @p ring at @p focus until its jobs are done.
+void settle_scatter_ring(foliage_scatter_ring& ring,
+                         const std::shared_ptr<terrain_data>& data,
+                         const std::shared_ptr<const std::vector<foliage_scatter_source>>& sources,
+                         uint64_t key,
+                         const math::vec2& focus,
+                         tpp::thread_pool& pool)
+{
+    // A camera standing on the ground there.
+    const math::vec3 eye(focus.x, data->sample_height(focus).value_or(0.0f) + 1.7f, focus.y);
+    const auto start = std::chrono::steady_clock::now();
+    do
+    {
+        uint32_t budget = 1000;
+        ring.update(data, sources, key, 1.0f, eye, budget, pool);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    } while((ring.get_pending_count() > 0 || !ring.is_idle()) && std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
+    uint32_t budget = 1000;
+    ring.update(data, sources, key, 1.0f, eye, budget, pool);
+}
+
+void test_scatter_ring(rtti::context& ctx)
+{
+    const auto data = make_scatter_terrain();
+    require(data && data->is_complete(), "the scatter terrain bakes");
+    auto& pool = *ctx.get_cached<threader>().pool;
+    // Two sources over every layer, sorted farthest first: type 0 reaches 40 metres, type 1 16.
+    auto reaching_far = make_scatter_source(0.5f, 61u);
+    reaching_far.reach = 40.0f;
+    reaching_far.type = 0;
+    auto reaching_near = make_scatter_source(0.5f, 62u);
+    reaching_near.reach = 16.0f;
+    reaching_near.type = 1;
+    const auto sources = std::make_shared<const std::vector<foliage_scatter_source>>(std::vector<foliage_scatter_source>{reaching_far, reaching_near});
+    foliage_scatter_ring ring;
+    const math::vec2 middle(96.0f, 64.0f);
+    settle_scatter_ring(ring, data, sources, 1, middle, pool);
+    const auto& store = *ring.get_store();
+    const size_t near_count = store.get_instance_count();
+    const auto get_ids = [&store]()
+    {
+        std::set<uint32_t> ids;
+        for(size_t index = 0; index < store.get_cells().size(); ++index)
+        {
+            for(const auto& plant : store.decode_cell(index))
+            {
+                ids.insert(plant.id);
+            }
+        }
+        return ids;
+    };
+    const auto home_ids = get_ids();
+    check(ring.get_pending_count() == 0 && ring.is_idle() && near_count > 0, "the ring grows the cells around the camera");
+    bool within = true;
+    bool bands = true;
+    const float cell = foliage_scatter_ring::CELL_SIZE;
+    for(size_t index = 0; index < store.get_cells().size(); ++index)
+    {
+        for(const auto& plant : store.decode_cell(index))
+        {
+            const float distance = math::length(math::vec2(plant.position.x, plant.position.z) - middle);
+            within = within && distance < 40.0f + 3.0f * cell;
+            // A cell holds the nearer-reaching type only within its reach, a margin of cells around it.
+            bands = bands && (plant.type == 0 || distance < 16.0f + 4.0f * cell);
+        }
+    }
+    check(within, "the ring grows no cell past its farthest reach");
+    check(bands, "a cell beyond a source's reach grows none of its plants");
+
+    // Other sources: the cells drawn stay until their new contents arrive.
+    uint32_t budget = 0;
+    ring.update(data, sources, 2, 1.0f, math::vec3(middle.x, data->sample_height(middle).value_or(0.0f) + 1.7f, middle.y), budget, pool);
+    check(store.get_instance_count() == near_count, "a new key keeps the cells drawn until their new contents arrive");
+    settle_scatter_ring(ring, data, sources, 2, middle, pool);
+    check(store.get_instance_count() == near_count, "the same sources under a new key grow the same plants");
+
+    // A long trip: the store holds the cells within reach, not every cell it passed.
+    const size_t home_cells = store.get_cells().size();
+    for(int step = 0; step < 12; ++step)
+    {
+        settle_scatter_ring(ring, data, sources, 2, math::vec2(20.0f + float(step % 4) * 50.0f, 20.0f + float(step / 4) * 40.0f), pool);
+    }
+    check(store.get_cells().size() <= 2 * home_cells + 64, "the store does not grow with the distance travelled: " + std::to_string(store.get_cells().size()));
+    // Back home: every plant grown there before grows again (cells made nearer on the way may hold more).
+    settle_scatter_ring(ring, data, sources, 2, middle, pool);
+    const auto back_ids = get_ids();
+    check(std::includes(back_ids.begin(), back_ids.end(), home_ids.begin(), home_ids.end()), "cells the camera comes back to grow the same plants");
+
+    // A camera high above the terrain is out of reach of every cell, and a reset drops them at once.
+    settle_scatter_ring(ring, data, sources, 2, middle, pool);
+    budget = 1000;
+    ring.update(data, sources, 2, 1.0f, math::vec3(middle.x, 2000.0f, middle.y), budget, pool);
+    check(store.get_instance_count() == 0 && ring.get_pending_count() == 0, "a camera far above the terrain drops every cell");
+    settle_scatter_ring(ring, data, sources, 2, middle, pool);
+    require(store.get_instance_count() > 0, "the cells grow again under the camera");
+    ring.reset();
+    check(store.get_instance_count() == 0 && store.get_cells().empty(), "a reset drops every cell");
+}
+
+void run_foliage_suite(rtti::context& ctx)
 {
     RUN_CASE(test_instance_encoding());
     RUN_CASE(test_store_round_trip());
@@ -1097,6 +1486,9 @@ void run_foliage_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_gpu_shadow_cull_plan());
     RUN_CASE(test_gpu_cull_keys_and_cells());
     RUN_CASE(test_gpu_cull_constants_mirror());
+    RUN_CASE(test_scatter_sources(ctx));
+    RUN_CASE(test_scatter_cells());
+    RUN_CASE(test_scatter_ring(ctx));
 }
 
 } // namespace

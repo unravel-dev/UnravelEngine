@@ -312,6 +312,19 @@ struct foliage_component_use
     float distance_scale{1.0f};
 };
 
+/// A Foliage component of one document with Around Camera rules.
+struct foliage_camera_rules_use
+{
+    std::string document;
+    /// The entity's uid in the document.
+    std::string entity_id;
+    /// The entity's path, as names from its root.
+    std::string entity;
+    /// The most plants the rules grow around one camera at the project's foliage scales of 1: their densities over
+    /// the disc of their reaches, each layer taken as covering all the ground, at the component's own scales.
+    double plants{};
+};
+
 /// A masked material and a texture whose alpha it clips by (graph_material::get_coverage_textures).
 struct coverage_texture_use
 {
@@ -340,6 +353,10 @@ struct document_scan
     std::vector<foliage_type_use> foliage_types;
     /// The Foliage components whose Distance Scale is above 1.
     std::vector<foliage_component_use> foliage_components;
+    /// The Foliage components' placement rules that place nothing, with why.
+    std::vector<entity_problem> foliage_rules;
+    /// The Foliage components with Around Camera rules, and the most plants those grow around one camera.
+    std::vector<foliage_camera_rules_use> foliage_camera_rules;
     /// Each masked material's textures that decide which of its texels are solid.
     std::vector<coverage_texture_use> coverage_textures;
 /// The keys of the materials whose surface reads the lit scene behind it (Refraction, or Scene Texture's Scene

@@ -354,6 +354,50 @@ void check_foliage_cull_sizes(rule_context& context, const document_scan& scan)
     }
 }
 
+/// The Foliage components whose Around Camera rules can grow more plants around one camera than the platforms of the
+/// profiles shipping them allow, at each profile's foliage scales.
+void check_foliage_camera_rules(rule_context& context, const document_scan& scan)
+{
+    for(const auto& use : scan.foliage_camera_rules)
+    {
+        auto item = context.make(rules::FOLIAGE_CAMERA_RULES_COST, make_document_subject(use.document, use.entity_id, use.entity), {});
+        item.discriminator = use.entity_id;
+        double most = 0.0;
+        for(const auto& profile : context.get_input().profiles)
+        {
+            const auto& scales = profile.resolved.graphics.foliage;
+            // The plants of a disc grow with the square of its reach.
+            const double plants = use.plants * double(scales.density_scale) * double(scales.distance_scale) * double(scales.distance_scale);
+            const auto limit = context.get_threshold(rules::FOLIAGE_CAMERA_RULES_COST, thresholds::MAX_CAMERA_PLANTS, profile.platform);
+            if(limit > 0 && plants > double(limit) * 1000.0 && is_shipped_by(profile, use.document))
+            {
+                item.profiles.push_back(profile.name);
+                most = std::max(most, plants);
+            }
+        }
+        if(!item.profiles.empty())
+        {
+            item.message = fmt::format("The Foliage component's Around Camera rules can grow up to {:.0f} thousand plants around each "
+                                       "view's camera.",
+                                       most / 1000.0);
+            context.add(std::move(item));
+        }
+    }
+}
+
+/// The Foliage components' placement rules that cannot place a plant.
+void check_foliage_rules(rule_context& context, const document_scan& scan)
+{
+    for(const auto& problem : scan.foliage_rules)
+    {
+        auto item = context.make(rules::FOLIAGE_RULE_PLACES_NOTHING,
+                                 make_document_subject(problem.document, problem.entity_id, problem.entity),
+                                 make_sentence(problem.message));
+        item.discriminator = problem.entity_id + problem.message;
+        context.add(std::move(item));
+    }
+}
+
 void check_joints(rule_context& context, const document_scan& scan)
 {
     for(const auto& joint : scan.joints)
@@ -755,6 +799,8 @@ void check_scenes(rule_context& context)
     check_foliage_impostors(context, scan);
     check_foliage_distance_scales(context, scan);
     check_foliage_cull_sizes(context, scan);
+    check_foliage_rules(context, scan);
+    check_foliage_camera_rules(context, scan);
     check_joints(context, scan);
 check_features(context, scan);
     check_scene_color_reads(context, scan);

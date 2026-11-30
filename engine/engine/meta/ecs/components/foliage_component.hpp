@@ -6,6 +6,12 @@
 
 namespace unravel
 {
+SAVE_EXTERN(foliage_placement_rule);
+LOAD_EXTERN(foliage_placement_rule);
+REFLECT_EXTERN(foliage_placement_rule);
+
+REFLECT_EXTERN(foliage_placement_mode);
+
 SAVE_EXTERN(foliage_component);
 LOAD_EXTERN(foliage_component);
 REFLECT_EXTERN(foliage_component);

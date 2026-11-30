@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <tuple>
 #include <vector>
 
 namespace gfx
@@ -25,10 +26,21 @@ class scene;
 class mesh;
 class material;
 class foliage_component;
+class foliage_scatter_ring;
 class foliage_gpu_store;
 class foliage_store;
 struct foliage_type;
+struct foliage_scatter_source;
 struct foliage_select_input;
+
+/// Which plants of a Foliage component a draw holds.
+enum class foliage_draw_source : uint8_t
+{
+    /// The store's: painted, converted and Generated.
+    store,
+    /// Its Around Camera rules', grown around the view's camera.
+    around_camera,
+};
 
 /// foliage_type_draw::impostor_lod of a type that draws no impostor: past every level a draw names.
 constexpr uint8_t FOLIAGE_NO_IMPOSTOR = 0xFF;
@@ -69,17 +81,27 @@ public:
     void on_frame_update(scene& scn, const frame_times& times);
 
     /**
-     * @brief The draw input of @p component for this frame: its loaded store synced to the GPU, its types resolved and
-     * prepared for the culling (@p input, @p types). False while its store or every type is still loading.
-     * @param world The component's entity to world.
+     * @brief The draw input of @p component's plants of @p source for this frame, for the view @p view (one view's
+     * draws and its shadows share it) whose camera is at @p eye (world): the store loaded and synced to the GPU, or the
+     * Around Camera rules' ring of cells brought up to the camera (generated on the thread pool; nothing waits), and
+     * the types resolved and prepared for the culling (@p input, @p types). @p world is set to the space the plants
+     * stand in. False while there is nothing to draw yet.
      */
     auto prepare(const foliage_component& component,
-                 const math::mat4& world,
+                 foliage_draw_source source,
+                 const void* view,
+                 const math::vec3& eye,
+                 math::mat4& world,
                  foliage_select_input& input,
                  std::vector<foliage_type_draw>& types,
                  foliage_gpu_store*& gpu) -> bool;
 
-    /// Lets go of the GPU copies of stores nothing drew for a while; once a render frame.
+    /// Sets the project's foliage scales (settings::graphics_settings::foliage_settings), on top of each component's
+    /// Density Scale and Distance Scale.
+    void set_project_scales(float density, float distance);
+
+    /// Lets go of the GPU copies of stores, and the rings of Around Camera rules, nothing drew for a while; once a
+    /// render frame.
     void release_idle();
 
     /// The GPU copy of the store with id @p uid, when there is one.
@@ -100,11 +122,77 @@ private:
         uint32_t used_frame = 0;
     };
     auto get_mesh_entry(const std::shared_ptr<mesh>& mesh_ptr) -> mesh_cache_entry&;
+    /// Resolves @p palette into @p types and the culling's @p input types; whether any of them is drawn.
+    auto prepare_types(const std::vector<asset_handle<foliage_type>>& palette,
+                       bool casts_shadows,
+                       foliage_select_input& input,
+                       std::vector<foliage_type_draw>& types) -> bool;
+    /// prepare for the store.
+    auto prepare_store(const foliage_component& component,
+                       math::mat4& world,
+                       foliage_select_input& input,
+                       std::vector<foliage_type_draw>& types,
+                       foliage_gpu_store*& gpu) -> bool;
+    /// prepare for the Around Camera rules.
+    auto prepare_around_camera(const foliage_component& component,
+                               const void* view,
+                               const math::vec3& eye,
+                               math::mat4& world,
+                               foliage_select_input& input,
+                               std::vector<foliage_type_draw>& types,
+                               foliage_gpu_store*& gpu) -> bool;
+
+    /// A Foliage component's Around Camera rules around one view's camera, and its GPU copy.
+    struct scatter_entry
+    {
+        std::unique_ptr<foliage_scatter_ring> ring;
+        std::unique_ptr<foliage_gpu_store> gpu;
+        /// The rules' types, each once, and the fingerprint of the rules they were taken from.
+        std::vector<asset_handle<foliage_type>> palette;
+        uint64_t rules_key = 0;
+        /// The id of the terrain's entity the ring grows on.
+        hpp::uuid terrain_id;
+        /// The sources the ring grows, the fingerprint of everything they are made from, and the density they grow at.
+        std::shared_ptr<const std::vector<foliage_scatter_source>> sources;
+        uint64_t key = 0;
+        float density = 1.0f;
+        uint32_t used_frame = 0;
+        uint32_t updated_frame = 0xffffffffu;
+    };
+    /// An entry's place: the component's entity (its id, else the component without one) and the view.
+    struct scatter_key
+    {
+        hpp::uuid owner;
+        const void* component = nullptr;
+        const void* view = nullptr;
+
+        auto operator<(const scatter_key& other) const -> bool
+        {
+            return std::tie(owner, component, view) < std::tie(other.owner, other.component, other.view);
+        }
+    };
+    /**
+     * @brief The entry of @p component for @p view, whose camera is at @p eye (the terrain's space): its own, else one
+     * of the same entity that no view drew this frame, the nearest to the camera (a scene reload makes the component and
+     * the view anew: their cells are kept), else a new one.
+     */
+    auto get_scatter_entry(const foliage_component& component, const void* view, const math::vec3& eye) -> scatter_entry&;
+    /// Hands @p ring to retired_rings_ until its jobs are done.
+    void retire(std::unique_ptr<foliage_scatter_ring> ring);
+    /// The jobs the rings may still queue this render frame.
+    auto get_scatter_job_budget() -> uint32_t&;
 
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
     std::map<hpp::uuid, std::unique_ptr<foliage_gpu_store>> gpu_stores_;
     std::map<const mesh*, mesh_cache_entry> meshes_;
+    std::map<scatter_key, scatter_entry> scatter_;
+    /// Rings let go of whose jobs still run: they go once those are done, on the main thread.
+    std::vector<std::unique_ptr<foliage_scatter_ring>> retired_rings_;
+    uint32_t scatter_budget_frame_ = 0xffffffffu;
+    uint32_t scatter_job_budget_ = 0;
     uint32_t released_frame_ = 0;
+    float project_density_ = 1.0f;
+    float project_distance_ = 1.0f;
 };
 
 } // namespace unravel

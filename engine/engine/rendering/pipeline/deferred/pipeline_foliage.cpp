@@ -6,8 +6,6 @@
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/rendering/material_graph/graph_material.h>
 
-#define XXH_INLINE_ALL
-#include <filesystem/xxhash.h>
 #include <hpp/optional.hpp>
 
 #include <algorithm>
@@ -47,11 +45,6 @@ auto acquire_foliage_draw(std::vector<std::unique_ptr<foliage_view_draw>>& draws
     return *draws[index];
 }
 
-auto mix_foliage_key(uint64_t key, const void* data, size_t size) -> uint64_t
-{
-    return XXH3_64bits_withSeed(data, size, key);
-}
-
 /// What a component's shadow draws, as a key: its cells, place, overlay and settings, its types, meshes and materials,
 /// where the camera stands to a step, and what sizes the plants on screen (the camera's focal scale) and how much
 /// coarser a shadow draws them (the shadow LOD bias).
@@ -64,38 +57,39 @@ auto make_foliage_shadow_key(const foliage_component& component,
     uint64_t key = 0x9e3779b97f4a7c15ull;
     for(const auto& info : draw.gpu->get_cell_infos())
     {
-        key = mix_foliage_key(key, &info.hash, sizeof(info.hash));
+        key = foliage_mix_key(key, &info.hash, sizeof(info.hash));
     }
-    key = mix_foliage_key(key, math::value_ptr(draw.world), sizeof(float) * 16);
-    const float settings[2] = {component.get_density_scale(), component.get_distance_scale()};
-    key = mix_foliage_key(key, settings, sizeof(settings));
+    key = foliage_mix_key(key, math::value_ptr(draw.world), sizeof(float) * 16);
+    // The scales the draw thins and reaches by: the component's times the project's.
+    const float settings[2] = {draw.input.density, draw.input.distance_scale};
+    key = foliage_mix_key(key, settings, sizeof(settings));
     const uint64_t overlay = component.get_overlay_revision();
-    key = mix_foliage_key(key, &overlay, sizeof(overlay));
+    key = foliage_mix_key(key, &overlay, sizeof(overlay));
     for(size_t t = 0; t < draw.types.size(); ++t)
     {
         const auto& type = draw.types[t];
         const auto& select = draw.input.types[t];
         const void* pointers[2] = {type.type.get(), type.mesh_ptr.get()};
-        key = mix_foliage_key(key, pointers, sizeof(pointers));
+        key = foliage_mix_key(key, pointers, sizeof(pointers));
         for(const auto& mat : type.materials)
         {
             const void* pointer = mat.get();
-            key = mix_foliage_key(key, &pointer, sizeof(pointer));
+            key = foliage_mix_key(key, &pointer, sizeof(pointer));
         }
         if(!select.lods.screen_sizes.empty())
         {
-            key = mix_foliage_key(key, select.lods.screen_sizes.data(), select.lods.screen_sizes.size() * sizeof(float));
+            key = foliage_mix_key(key, select.lods.screen_sizes.data(), select.lods.screen_sizes.size() * sizeof(float));
         }
         const float type_settings[5] = {select.lods.cull_screen_size, select.lods.fade_width, select.max_distance, select.shadow_distance,
                                         select.casts_shadows ? 1.0f : 0.0f};
-        key = mix_foliage_key(key, type_settings, sizeof(type_settings));
+        key = foliage_mix_key(key, type_settings, sizeof(type_settings));
     }
     const float step[3] = {std::floor(camera.x / FOLIAGE_SHADOW_CAMERA_STEP),
                            std::floor(camera.y / FOLIAGE_SHADOW_CAMERA_STEP),
                            std::floor(camera.z / FOLIAGE_SHADOW_CAMERA_STEP)};
-    key = mix_foliage_key(key, step, sizeof(step));
-    key = mix_foliage_key(key, &focal, sizeof(focal));
-    return mix_foliage_key(key, &lod_bias, sizeof(lod_bias));
+    key = foliage_mix_key(key, step, sizeof(step));
+    key = foliage_mix_key(key, &focal, sizeof(focal));
+    return foliage_mix_key(key, &lod_bias, sizeof(lod_bias));
 }
 
 /// The shadow LOD bias a foliage shadow draws with: levels coarser than the camera's, as models' shadows do.
@@ -243,18 +237,54 @@ auto deferred::foliage_shadow_caster::make_shadow_submit(const shadow_own_draw& 
     return how;
 }
 
-auto deferred::prepare_foliage_draw(entt::registry& registry, entt::entity entity, foliage_view_draw& draw) -> bool
+auto deferred::prepare_foliage_draw(entt::registry& registry,
+                                    entt::entity entity,
+                                    foliage_draw_source source,
+                                    const math::vec3& eye,
+                                    foliage_view_draw& draw) -> bool
 {
     const auto& component = registry.get<foliage_component>(entity);
-    const auto* transform = registry.try_get<transform_component>(entity);
-    draw.world = transform != nullptr ? math::mat4(transform->get_transform_global().get_matrix()) : math::mat4(1.0f);
     auto& system = engine::context().get_cached<foliage_system>();
-    return system.prepare(component, draw.world, draw.input, draw.types, draw.gpu) && draw.gpu != nullptr && draw.gpu->is_ready();
+    // One view's draws and its shadows share the Around Camera ring of this pipeline's camera.
+    return system.prepare(component, source, this, eye, draw.world, draw.input, draw.types, draw.gpu) && draw.gpu != nullptr &&
+           draw.gpu->is_ready();
+}
+
+auto deferred::get_foliage_sources(const run_context& run) -> hpp::span<const foliage_draw_source>
+{
+    static constexpr foliage_draw_source all[] = {foliage_draw_source::store, foliage_draw_source::around_camera};
+    return hpp::span<const foliage_draw_source>(all, run.is_camera_run() ? 2 : 1);
+}
+
+void deferred::select_foliage_draw(foliage_view_draw& draw, const foliage_select_view& select_view)
+{
+    draw.gpu_cull.buffers = nullptr;
+    draw.gpu_cull.is_used = uses_gpu_foliage_cull(draw);
+    if(draw.gpu_cull.is_used)
+    {
+        draw.selection.clear();
+        plan_foliage_gpu_cull(draw.input, select_view, draw.gpu_cull.plan);
+        make_foliage_gpu_draws(draw);
+        stats_.visible_foliage_cells += draw.gpu_cull.plan.visible_cells;
+        if(!draw.gpu_cull.draws.empty())
+        {
+            ++foliage_draw_count_;
+        }
+        return;
+    }
+    select_foliage(draw.input, select_view, draw.selection, true);
+    stats_.visible_foliage_cells += draw.selection.visible_cells;
+    if(!draw.selection.records.empty())
+    {
+        ++foliage_draw_count_;
+    }
 }
 
 void deferred::collect_foliage(const run_context& run)
 {
     foliage_draw_count_ = 0;
+    // What no view drew for a while goes, also once no Foliage component is left to draw.
+    engine::context().get_cached<foliage_system>().release_idle();
     auto& registry = *run.scn.registry;
     auto view = registry.view<foliage_component, active_component>();
     if(view.begin() == view.end())
@@ -262,7 +292,6 @@ void deferred::collect_foliage(const run_context& run)
         return;
     }
     APP_SCOPE_PERF("Rendering/Foliage/Select");
-    engine::context().get_cached<foliage_system>().release_idle();
     foliage_select_view select_view;
     select_view.eye = run.cam.get_position();
     select_view.focal = get_foliage_focal(run.cam);
@@ -273,30 +302,13 @@ void deferred::collect_foliage(const run_context& run)
         {
             continue;
         }
-        auto& draw = acquire_foliage_draw(foliage_draws_, foliage_draw_count_);
-        if(!prepare_foliage_draw(registry, entity, draw))
+        for(const auto source : get_foliage_sources(run))
         {
-            continue;
-        }
-        draw.gpu_cull.buffers = nullptr;
-        draw.gpu_cull.is_used = uses_gpu_foliage_cull(draw);
-        if(draw.gpu_cull.is_used)
-        {
-            draw.selection.clear();
-            plan_foliage_gpu_cull(draw.input, select_view, draw.gpu_cull.plan);
-            make_foliage_gpu_draws(draw);
-            stats_.visible_foliage_cells += draw.gpu_cull.plan.visible_cells;
-            if(!draw.gpu_cull.draws.empty())
+            auto& draw = acquire_foliage_draw(foliage_draws_, foliage_draw_count_);
+            if(prepare_foliage_draw(registry, entity, source, select_view.eye, draw))
             {
-                ++foliage_draw_count_;
+                select_foliage_draw(draw, select_view);
             }
-            continue;
-        }
-        select_foliage(draw.input, select_view, draw.selection, true);
-        stats_.visible_foliage_cells += draw.selection.visible_cells;
-        if(!draw.selection.records.empty())
-        {
-            ++foliage_draw_count_;
         }
     }
 }
@@ -466,51 +478,58 @@ void deferred::gather_foliage_shadow_casters(const run_context& run)
         {
             continue;
         }
-        auto& draw = acquire_foliage_draw(foliage_shadow_draws_, foliage_shadow_caster_count_);
-        if(!prepare_foliage_draw(registry, entity, draw))
+        for(const auto source : get_foliage_sources(run))
         {
-            continue;
-        }
-        std::shared_ptr<material> shadow_material;
-        bool casts = false;
-        for(size_t t = 0; t < draw.types.size(); ++t)
-        {
-            casts = casts || (draw.input.types[t].is_drawn && draw.input.types[t].casts_shadows);
-            for(const auto& mat : draw.types[t].materials)
+            auto& draw = acquire_foliage_draw(foliage_shadow_draws_, foliage_shadow_caster_count_);
+            if(prepare_foliage_draw(registry, entity, source, camera_position, draw))
             {
-                if(!shadow_material && mat)
-                {
-                    shadow_material = mat;
-                }
+                add_foliage_shadow_caster(component, draw, camera_position, focal);
             }
         }
-        if(!casts || !shadow_material)
-        {
-            continue;
-        }
-        const math::bbox bounds = get_foliage_world_bounds(draw.input);
-        if(!bounds.is_populated())
-        {
-            continue;
-        }
-        if(foliage_shadow_caster_count_ == foliage_shadow_casters_.size())
-        {
-            foliage_shadow_casters_.push_back(std::make_unique<foliage_shadow_caster>());
-        }
-        auto& caster = *foliage_shadow_casters_[foliage_shadow_caster_count_++];
-        caster.owner = this;
-        caster.draw = &draw;
-        caster.camera.eye = camera_position;
-        caster.camera.focal = focal;
-        caster.camera.frustum = nullptr;
-        caster.shadow_material = shadow_material;
-        caster.key = make_foliage_shadow_key(component, draw, camera_position, focal, get_foliage_shadow_lod_bias());
-        caster.selected_light = nullptr;
-        shadow::shadow_visibility_data entry;
-        entry.world_bounds = bounds;
-        entry.geometry = &caster;
-        instance_source_casters_.push_back(entry);
     }
+}
+
+void deferred::add_foliage_shadow_caster(const foliage_component& component, foliage_view_draw& draw, const math::vec3& camera_position, float focal)
+{
+    std::shared_ptr<material> shadow_material;
+    bool casts = false;
+    for(size_t t = 0; t < draw.types.size(); ++t)
+    {
+        casts = casts || (draw.input.types[t].is_drawn && draw.input.types[t].casts_shadows);
+        for(const auto& mat : draw.types[t].materials)
+        {
+            if(!shadow_material && mat)
+            {
+                shadow_material = mat;
+            }
+        }
+    }
+    if(!casts || !shadow_material)
+    {
+        return;
+    }
+    const math::bbox bounds = get_foliage_world_bounds(draw.input);
+    if(!bounds.is_populated())
+    {
+        return;
+    }
+    if(foliage_shadow_caster_count_ == foliage_shadow_casters_.size())
+    {
+        foliage_shadow_casters_.push_back(std::make_unique<foliage_shadow_caster>());
+    }
+    auto& caster = *foliage_shadow_casters_[foliage_shadow_caster_count_++];
+    caster.owner = this;
+    caster.draw = &draw;
+    caster.camera.eye = camera_position;
+    caster.camera.focal = focal;
+    caster.camera.frustum = nullptr;
+    caster.shadow_material = shadow_material;
+    caster.key = make_foliage_shadow_key(component, draw, camera_position, focal, get_foliage_shadow_lod_bias());
+    caster.selected_light = nullptr;
+    shadow::shadow_visibility_data entry;
+    entry.world_bounds = bounds;
+    entry.geometry = &caster;
+    instance_source_casters_.push_back(entry);
 }
 
 } // namespace rendering

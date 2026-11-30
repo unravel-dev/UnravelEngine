@@ -91,6 +91,12 @@ constexpr auto ANDROID_DEFAULT_MAX_TEXTURE_SIZE = texture_importer_meta::texture
 constexpr int ANDROID_MAX_BLOOM_MIPS = 5;
 /// The reflection probe faces a new Android profile renders in one frame: a probe bakes over three frames.
 constexpr uint32_t ANDROID_REFLECTION_PROBE_FACES_PER_FRAME = 2;
+/// The foliage density and distance a new Android profile starts with: half the plants, to about 60% of the distance.
+constexpr float ANDROID_FOLIAGE_DENSITY_SCALE = 0.5f;
+constexpr float ANDROID_FOLIAGE_DISTANCE_SCALE = 0.6f;
+/// The foliage density and distance a new Web profile starts with: browsers on phones run it too.
+constexpr float WEB_FOLIAGE_DENSITY_SCALE = 0.75f;
+constexpr float WEB_FOLIAGE_DISTANCE_SCALE = 0.75f;
 /// The nearby lights a see-through surface of the translucency pass is lit by on a phone or in a browser.
 constexpr int ANDROID_TRANSLUCENT_LIGHTS = 2;
 /// The casts a frame a new Android profile spends on particles that collide with physics colliders: a quarter of a
@@ -270,6 +276,11 @@ void set_android_starting_values(settings& resolved)
     // others on a phone's GPU.
     resolved.graphics.reflection_probe_faces_per_frame =
         std::min(resolved.graphics.reflection_probe_faces_per_frame, ANDROID_REFLECTION_PROBE_FACES_PER_FRAME);
+    // Half the plants, drawn to a little over half the distance: grass and leaves are the overdraw a phone's GPU
+    // pays for most.
+    auto& foliage = resolved.graphics.foliage;
+    foliage.density_scale = std::min(foliage.density_scale, ANDROID_FOLIAGE_DENSITY_SCALE);
+    foliage.distance_scale = std::min(foliage.distance_scale, ANDROID_FOLIAGE_DISTANCE_SCALE);
 }
 
 /// The values a new Web profile starts with. Global illumination is off: it runs only where the browser's GPU has
@@ -287,6 +298,10 @@ void set_web_starting_values(settings& resolved)
     // A browser runs the game on one thread, on a phone's core too.
     resolved.graphics.particles.max_collision_casts =
         std::min(resolved.graphics.particles.max_collision_casts, ANDROID_MAX_COLLISION_CASTS);
+    // A browser culls foliage on its one thread, without indirect draws on WebGL 2.
+    auto& foliage = resolved.graphics.foliage;
+    foliage.density_scale = std::min(foliage.density_scale, WEB_FOLIAGE_DENSITY_SCALE);
+    foliage.distance_scale = std::min(foliage.distance_scale, WEB_FOLIAGE_DISTANCE_SCALE);
 }
 
 /// The values a new profile of `platform` starts with, set on `resolved`, which holds the base.

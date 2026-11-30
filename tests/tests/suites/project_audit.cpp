@@ -572,6 +572,10 @@ void test_settings_rules()
         profile.resolved.graphics.eviction.keep_mip_tails = false;
         profile.resolved.graphics.eviction.max_upload_mb = profile.start.graphics.eviction.max_upload_mb * 8;
         profile.resolved.graphics.reflection_probe_faces_per_frame = profile.start.graphics.reflection_probe_faces_per_frame + 4;
+        // A phone profile starts with half the plants, drawn to a little over half the distance.
+        check(profile.start.graphics.foliage.density_scale == 0.5f && profile.start.graphics.foliage.distance_scale == 0.6f,
+              "a phone profile starts with fewer plants drawn less far");
+        profile.resolved.graphics.foliage.density_scale = 1.0f;
         in.profiles.push_back(profile);
     }
     auto web = make_profile("Web", target_platform::web, {});
@@ -623,6 +627,21 @@ void test_settings_rules()
         }
     }
     check_eq(probe_faces, 2, "each phone profile reports its raised reflection probe faces");
+    std::size_t foliage = 0;
+    for(const auto& item : issues)
+    {
+        if(item.rule == audit::rules::COSTLIER_THAN_START && item.where.key == "graphics/foliage/density_scale")
+        {
+            ++foliage;
+            check(item.fix == audit::fixes::USE_PLATFORM_START && contains(item.message, "1.00"),
+                  "a phone profile drawing every plant reports it with the value: " + item.message);
+        }
+        check(!(item.rule == audit::rules::COSTLIER_THAN_START && item.where.key == "graphics/foliage/distance_scale"),
+              "a foliage distance left at its start is not reported");
+    }
+    check_eq(foliage, 2, "each phone profile reports its raised foliage density");
+    check(web.start.graphics.foliage.density_scale == 0.75f && web.start.graphics.foliage.distance_scale == 0.75f,
+          "a browser profile starts with fewer plants drawn less far");
     std::size_t rates = 0;
     for(const auto& item : issues)
     {
@@ -996,6 +1015,34 @@ void test_alpha_coverage_rule()
           "the issue offers to keep the alpha coverage");
 }
 
+void test_foliage_rule_problems()
+{
+    audit::input in;
+    in.scan.ran = true;
+    in.scan.foliage_rules.push_back({"app:/data/Valley.spfb", "a1", "Valley", "Placement rule 1 grows on layer 7, and the terrain has 4 layers counted from 0, so it places nothing."});
+    in.scan.foliage_rules.push_back({"app:/data/Valley.spfb", "a1", "Valley", "Placement rule 2 has no Foliage Type, so it places nothing."});
+    const auto report = audit::run_audit(in, {}, {});
+    std::size_t found = 0;
+    for(const auto& item : report.issues)
+    {
+        if(item.rule == audit::rules::FOLIAGE_RULE_PLACES_NOTHING)
+        {
+            ++found;
+            check(item.level == audit::severity::warning, "a rule that places nothing is a warning");
+        }
+    }
+    check_eq(found, 2, "each rule that places nothing is reported once, with its own reason");
+    in.scan.foliage_rules.clear();
+    const auto clean = audit::run_audit(in, {}, {});
+    check(std::none_of(clean.issues.begin(),
+                       clean.issues.end(),
+                       [](const audit::issue& item)
+                       {
+                           return item.rule == audit::rules::FOLIAGE_RULE_PLACES_NOTHING;
+                       }),
+          "rules that all place plants are not reported");
+}
+
 void test_foliage_impostor_rule(rtti::context& ctx)
 {
     audit::input in;
@@ -1091,6 +1138,19 @@ void test_foliage_cost_rules()
     const auto settled = check_with(in, &audit::detail::check_scenes);
     check(count_rule(settled, audit::rules::FOLIAGE_DISTANCE_SCALE) == 0 && count_rule(settled, audit::rules::FOLIAGE_CULL_SIZE) == 0,
           "a Distance Scale of 1 and the default Cull Screen Size are not reported");
+
+    // Around Camera rules: 400 thousand plants at scales of 1 are past the phone's limit, not the desktop's or the
+    // web's; a phone profile at half the density and 0.6 of the distance grows a seventh of them, under its limit.
+    in.scan.foliage_camera_rules.push_back({valley, "7", "Foliage", 400000.0});
+    const auto grown = check_with(in, &audit::detail::check_scenes);
+    const auto* dense = find_rule_issue(grown, audit::rules::FOLIAGE_CAMERA_RULES_COST);
+    require(dense != nullptr, "Around Camera rules past a platform's plants are reported");
+    check(dense->profiles == std::vector<std::string>{"Android"} && contains(dense->message, "400 thousand"),
+          "only the phone is told, with the count: " + dense->message);
+    in.profiles[1].resolved.graphics.foliage.density_scale = 0.5f;
+    in.profiles[1].resolved.graphics.foliage.distance_scale = 0.6f;
+    const auto scaled_down = check_with(in, &audit::detail::check_scenes);
+    check(count_rule(scaled_down, audit::rules::FOLIAGE_CAMERA_RULES_COST) == 0, "a phone profile's lower foliage scales bring the plants under its limit");
 }
 
 void test_code_grouping()
@@ -1656,6 +1716,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_foliage_cost_rules());
         RUN_CASE(test_alpha_coverage_rule());
         RUN_CASE(test_foliage_impostor_rule(ctx));
+        RUN_CASE(test_foliage_rule_problems());
         RUN_CASE(test_code_grouping());
         RUN_CASE(test_code_tool(temp / "code"));
         RUN_CASE(test_deploy_reports(temp / "deploy"));
