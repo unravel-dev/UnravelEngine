@@ -8,6 +8,7 @@
 
 #define XXH_INLINE_ALL
 #include <filesystem/xxhash.h>
+#include <hpp/optional.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -135,13 +136,52 @@ auto deferred::foliage_shadow_caster::submit_own_shadow(const shadow_own_draw& o
     const uint32_t frame = gfx::get_render_frame();
     if(selected_light != own.light || selected_frame != frame)
     {
-        APP_SCOPE_PERF("Rendering/Foliage/Shadow Select");
-        const foliage_shadow_faces faces{own.faces, own.face_count, own.nested, get_foliage_shadow_lod_bias()};
-        select_foliage_shadows(draw->input, camera, faces, draw->selection, true);
-        copied_records = alloc_foliage_instances(draw->selection, instances);
         selected_light = own.light;
         selected_frame = frame;
+        select_light(own);
     }
+    return draw->gpu_cull.is_used ? submit_gpu_face(own) : submit_cpu_face(own);
+}
+
+void deferred::foliage_shadow_caster::select_light(const shadow_own_draw& own) const
+{
+    const foliage_shadow_faces faces{own.faces, own.face_count, own.nested, get_foliage_shadow_lod_bias()};
+    auto& cull = draw->gpu_cull;
+    cull.is_used = false;
+    cull.buffers = nullptr;
+    if(owner->uses_gpu_foliage_cull(*draw) && faces.count <= FOLIAGE_CULL_MAX_FACES)
+    {
+        APP_SCOPE_PERF("Rendering/Foliage/Shadow Plan");
+        plan_foliage_gpu_shadow_cull(draw->input, camera, faces, cull.plan);
+        make_foliage_gpu_draws(*draw);
+        // Into this face's view, before its draws: the light's other faces draw in views after it.
+        cull.buffers = owner->foliage_culler_.dispatch(own.view, *draw, cull.plan, cull.table, {camera, faces, true, false});
+        // Kernels that could not run leave the light to the CPU.
+        cull.is_used = cull.buffers != nullptr || cull.draws.empty();
+    }
+    if(!cull.is_used)
+    {
+        APP_SCOPE_PERF("Rendering/Foliage/Shadow Select");
+        select_foliage_shadows(draw->input, camera, faces, draw->selection, true);
+        copied_records = alloc_foliage_instances(draw->selection, instances);
+    }
+}
+
+auto deferred::foliage_shadow_caster::submit_gpu_face(const shadow_own_draw& own) const -> bool
+{
+    if(draw->gpu_cull.buffers == nullptr)
+    {
+        // The light casts no plant.
+        return true;
+    }
+    bool is_complete = true;
+    const auto how = make_shadow_submit(own, is_complete);
+    owner->stats_.foliage_draws += submit_foliage_gpu_draws(*draw, owner->foliage_uniforms_, own.face, how);
+    return is_complete;
+}
+
+auto deferred::foliage_shadow_caster::submit_cpu_face(const shadow_own_draw& own) const -> bool
+{
     if(draw->selection.records.empty())
     {
         return true;
@@ -155,44 +195,52 @@ auto deferred::foliage_shadow_caster::submit_own_shadow(const shadow_own_draw& o
     // face by face, so whole cascades of the part left out would otherwise stay empty in the cached map.
     bool is_complete = copied_records == draw->selection.records.size();
     uint32_t draws = 0;
+    const auto how = make_shadow_submit(own, is_complete);
+    owner->stats_.drawn_submeshes_for_shadows += submit_foliage_buckets(*draw, owner->foliage_uniforms_, instances, own.face, how, &draws);
+    owner->stats_.foliage_draws += draws;
+    return is_complete;
+}
+
+auto deferred::foliage_shadow_caster::make_shadow_submit(const shadow_own_draw& own, bool& is_complete) const -> foliage_bucket_submit
+{
+    const shadow_own_draw* target = &own;
+    bool* complete = &is_complete;
     foliage_bucket_submit how;
-    how.submit = [&](const material& mat)
+    how.submit = [target, complete](const material& mat, const foliage_indirect_call* call)
     {
         // As the G-buffer: a surface of the translucency pass is not drawn as a plant, so it casts none.
         if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
         {
             return false;
         }
-        auto* program = own.begin_program(mat, "foliage");
+        auto* program = target->begin_program(mat, "foliage");
         if(program == nullptr)
         {
-            is_complete = false;
+            *complete = false;
             return false;
         }
-        bgfx::setStencil(own.stencil);
-        bgfx::setState(own.state);
-        bgfx::submit(own.view, program->native_handle(), 0, BGFX_DISCARD_ALL);
+        bgfx::setStencil(target->stencil);
+        bgfx::setState(target->state);
+        submit_foliage_draw(target->view, program->native_handle(), call);
         program->end();
         return true;
     };
     how.impostor = &owner->foliage_impostor_;
-    how.submit_impostor = [&](const foliage_type_draw& /*type*/)
+    how.submit_impostor = [owner = owner, target, complete](const foliage_type_draw& /*type*/, const foliage_indirect_call* call)
     {
-        auto& program = owner->foliage_impostor_shadow_programs_[own.linear ? 1 : 0][own.vsm ? 1 : 0];
+        auto& program = owner->foliage_impostor_shadow_programs_[target->linear ? 1 : 0][target->vsm ? 1 : 0];
         if(!program || !program->begin())
         {
-            is_complete = false;
+            *complete = false;
             return false;
         }
-        bgfx::setStencil(own.stencil);
-        bgfx::setState(get_foliage_impostor_state(own.state));
-        bgfx::submit(own.view, program->native_handle(), 0, BGFX_DISCARD_ALL);
+        bgfx::setStencil(target->stencil);
+        bgfx::setState(get_foliage_impostor_state(target->state));
+        submit_foliage_draw(target->view, program->native_handle(), call);
         program->end();
         return true;
     };
-    owner->stats_.drawn_submeshes_for_shadows += submit_foliage_buckets(*draw, owner->foliage_uniforms_, instances, own.face, how, &draws);
-    owner->stats_.foliage_draws += draws;
-    return is_complete;
+    return how;
 }
 
 auto deferred::prepare_foliage_draw(entt::registry& registry, entt::entity entity, foliage_view_draw& draw) -> bool
@@ -230,6 +278,20 @@ void deferred::collect_foliage(const run_context& run)
         {
             continue;
         }
+        draw.gpu_cull.buffers = nullptr;
+        draw.gpu_cull.is_used = uses_gpu_foliage_cull(draw);
+        if(draw.gpu_cull.is_used)
+        {
+            draw.selection.clear();
+            plan_foliage_gpu_cull(draw.input, select_view, draw.gpu_cull.plan);
+            make_foliage_gpu_draws(draw);
+            stats_.visible_foliage_cells += draw.gpu_cull.plan.visible_cells;
+            if(!draw.gpu_cull.draws.empty())
+            {
+                ++foliage_draw_count_;
+            }
+            continue;
+        }
         select_foliage(draw.input, select_view, draw.selection, true);
         stats_.visible_foliage_cells += draw.selection.visible_cells;
         if(!draw.selection.records.empty())
@@ -254,39 +316,112 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
     program.program->begin();
     gfx::set_uniform(program.u_camera_wpos, camera.get_position());
     gfx::set_uniform(program.u_camera_clip_planes, pipeline::get_material_clip_planes(camera));
+    foliage_bucket_submit how;
+    how.submit = [&](const material& mat, const foliage_indirect_call* call)
+    {
+        // Surfaces of the translucency pass are not drawn as plants.
+        if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
+        {
+            return false;
+        }
+        const auto handle = submit_geometry_material(program, mat);
+        submit_foliage_draw(pass.id, handle, call);
+        return true;
+    };
+    how.impostor = &foliage_impostor_;
+    how.submit_impostor = [&](const foliage_type_draw& type, const foliage_indirect_call* call)
+    {
+        return submit_foliage_impostor(pass, type, call);
+    };
+    const bool counts_drawn = are_foliage_gpu_counts_requested() && foliage_gpu_counts_->pending == 0;
+    bool is_any_on_gpu = false;
     for(size_t index = 0; index < foliage_draw_count_; ++index)
     {
-        const auto& draw = *foliage_draws_[index];
-        bgfx::InstanceDataBuffer instances;
-        if(alloc_foliage_instances(draw.selection, instances) == 0)
+        auto& draw = *foliage_draws_[index];
+        if(draw.gpu_cull.is_used)
         {
-            continue;
-        }
-        uint32_t draws = 0;
-        foliage_bucket_submit how;
-        how.submit = [&](const material& mat)
-        {
-            // Surfaces of the translucency pass are not drawn as plants.
-            if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
+            // The cull runs in this pass's view, before its draws.
+            const foliage_shadow_faces faces{&camera.get_frustum(), 1, false, 0};
+            const foliage_select_view eye{camera.get_position(), get_foliage_focal(camera), nullptr};
+            draw.gpu_cull.buffers = foliage_culler_.dispatch(pass.id, draw, draw.gpu_cull.plan, draw.gpu_cull.table, {eye, faces, false, counts_drawn});
+            if(draw.gpu_cull.buffers != nullptr)
             {
-                return false;
+                is_any_on_gpu = true;
+                stats_.foliage_draws += submit_foliage_gpu_draws(draw, foliage_uniforms_, -1, how);
+                continue;
             }
-            const auto handle = submit_geometry_material(program, mat);
-            bgfx::submit(pass.id, handle, 0, BGFX_DISCARD_ALL);
-            return true;
-        };
-        how.impostor = &foliage_impostor_;
-        how.submit_impostor = [&](const foliage_type_draw& type)
+            // Kernels that could not run this frame leave the view to the CPU.
+            draw.gpu_cull.is_used = false;
+            const foliage_select_view select_view{camera.get_position(), get_foliage_focal(camera), &camera.get_frustum()};
+            select_foliage(draw.input, select_view, draw.selection, true);
+        }
+        submit_cpu_foliage(draw, how);
+    }
+    if(is_any_on_gpu)
+    {
+        // The plants the GPU drew come back a few frames later, and only while the statistics are shown.
+        stats_.drawn_foliage_instances += foliage_gpu_counts_->last;
+        if(counts_drawn)
         {
-            return submit_foliage_impostor(pass, type);
-        };
-        stats_.drawn_foliage_instances += submit_foliage_buckets(draw, foliage_uniforms_, instances, -1, how, &draws);
-        stats_.foliage_draws += draws;
+            read_back_gpu_foliage_counts();
+        }
     }
     program.program->end();
 }
 
-auto deferred::submit_foliage_impostor(gfx::render_pass& pass, const foliage_type_draw& type) -> bool
+void deferred::submit_cpu_foliage(const foliage_view_draw& draw, const foliage_bucket_submit& how)
+{
+    bgfx::InstanceDataBuffer instances;
+    if(alloc_foliage_instances(draw.selection, instances) == 0)
+    {
+        return;
+    }
+    uint32_t draws = 0;
+    stats_.drawn_foliage_instances += submit_foliage_buckets(draw, foliage_uniforms_, instances, -1, how, &draws);
+    stats_.foliage_draws += draws;
+}
+
+void deferred::read_back_gpu_foliage_counts()
+{
+    auto& sample = *foliage_gpu_counts_;
+    sample.total = 0;
+    sample.pending = 0;
+    hpp::optional<gfx::render_pass> read_pass;
+    for(size_t index = 0; index < foliage_draw_count_; ++index)
+    {
+        const auto& cull = foliage_draws_[index]->gpu_cull;
+        if(!cull.is_used || cull.buffers == nullptr)
+        {
+            continue;
+        }
+        if(!read_pass)
+        {
+            // A view after the G-buffer's, where the counts are final.
+            read_pass.emplace("Foliage/Cull Readback");
+        }
+        const bool is_read = foliage_gpu_culler::read_drawn(read_pass->id,
+                                                            *cull.buffers,
+                                                            [counts = foliage_gpu_counts_](uint32_t drawn)
+                                                            {
+                                                                counts->total += drawn;
+                                                                if(counts->pending > 0 && --counts->pending == 0)
+                                                                {
+                                                                    counts->last = counts->total;
+                                                                }
+                                                            });
+        if(is_read)
+        {
+            ++sample.pending;
+        }
+    }
+}
+
+auto deferred::uses_gpu_foliage_cull(const foliage_view_draw& draw) const -> bool
+{
+    return foliage_culler_.can_cull() && can_cull_foliage_on_gpu(draw.input);
+}
+
+auto deferred::submit_foliage_impostor(gfx::render_pass& pass, const foliage_type_draw& type, const foliage_indirect_call* call) -> bool
 {
     if(!foliage_impostor_program_ || !foliage_impostor_program_->begin())
     {
@@ -296,7 +431,7 @@ auto deferred::submit_foliage_impostor(gfx::render_pass& pass, const foliage_typ
     const auto& surface = type.materials.empty() || !type.materials.front() ? model::default_material().get() : type.materials.front();
     const uint64_t state = surface ? surface->get_render_states(true, true, true) : BGFX_STATE_DEFAULT;
     bgfx::setState(get_foliage_impostor_state(state));
-    bgfx::submit(pass.id, foliage_impostor_program_->native_handle(), 0, BGFX_DISCARD_ALL);
+    submit_foliage_draw(pass.id, foliage_impostor_program_->native_handle(), call);
     foliage_impostor_program_->end();
     return true;
 }

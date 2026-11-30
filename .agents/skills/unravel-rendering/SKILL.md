@@ -265,6 +265,22 @@ Pipeline, targets and draws:
   the type. The normal atlas holds depth in alpha (block compression keeps alpha best) and roughness in blue. A bake
   is current while `get_foliage_impostor_source` (XXH3 over the mesh and material uids, the frame settings and the
   mesh's bounds) matches the fingerprint the bake recorded; a type whose atlas was kept as edited stays stale.
+- Foliage culls on the GPU where `render_feature::gpu_foliage_culling` is available (`foliage_gpu_cull.h`): the CPU
+  keeps the cell pass and lays out one run of records a (face, type, level) sized from the cells' per-type counts
+  and the levels each cell can reach between its nearest and farthest point (`plan_foliage_gpu_cull`),
+  `foliage/cs_foliage_cull.eshader` repeats select_foliage's per-plant rules (thinning, distance, LOD with
+  transitions, fade-out, frustum; shadows: one level plus the bias, nested faces) and appends records, and
+  `cs_foliage_draw_args.eshader` writes one indirect draw a run and submesh. The tables' layouts and the kernels'
+  constants have one owner, `foliage_cull_constants.h`, mirrored by `foliage/foliage_cull_constants.sh` (the foliage
+  suite checks both ways). The draws bind their run as instance data (`setInstanceDataBuffer` of the records
+  buffer), so the FOLIAGE vertex variants are the CPU path's. The dispatches go into the drawing view itself (bgfx
+  runs a view's dispatches before its draws); a shadow light's cull runs in its first face's view for every face.
+  CPU-side tables come from a per-frame buffer pool: bgfx applies a frame's buffer updates before any view, so two
+  uses of one buffer would both see the last. A dispatch that cannot run leaves that view to the CPU. Devices
+  without indirect draws (phones on Vulkan without multi-draw indirect, WebGL 2) keep the CPU path, and
+  `--gfx-disable draw_indirect` forces it for A/B checks: the plants drawn match the CPU path's up to float rounding
+  at a boundary. The drawn count is read back only while a statistics view asks (`request_foliage_gpu_counts`): a
+  readback makes the GPU wait.
 - Particle sprites, trails and ribbons are shaded by materials alone (skill `unravel-materials`): the particle pass
   owns the quads, the sort and the particle data on stages 0-4 and 7, and a material's graph the rest. The overdraw
   view is the one fixed particle program left (`fs_particle_overdraw.eshader`).

@@ -18,7 +18,8 @@ namespace unravel
  *        dynamic), so a frame's counters in one start over by a dispatch ordered before their first reader: earlier in
  *        the same view (bgfx runs a view's dispatches in submission order) or in an earlier view.
  *
- * Users: the GI gather's probe trace ray count (gi_gather_pass) and shader_print's header (the symbol count).
+ * Users: the GI gather's probe trace ray count (gi_gather_pass), shader_print's header (the symbol count), the morph
+ * deformer's accumulators and the foliage GPU cull's run counters (foliage_gpu_culler).
  */
 class buffer_clear
 {

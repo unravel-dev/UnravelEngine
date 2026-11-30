@@ -771,7 +771,8 @@ private:
     /// gather_instance_sources, which empties that list.
     void gather_terrain_shadow_casters(const run_context& run);
     /// A Foliage component as a caster of the camera frame's shadow maps: its plants, chosen once per light for every
-    /// face of it (select_foliage_shadows) at the first face that draws, then drawn face by face.
+    /// face of it at the first face that draws (select_foliage_shadows, or the GPU cull dispatched into that face's
+    /// view), then drawn face by face.
     struct foliage_shadow_caster final : shadow_geometry_source
     {
         [[nodiscard]] auto bind_shadow_geometry() const -> bool override;
@@ -779,6 +780,15 @@ private:
         [[nodiscard]] auto get_shadow_key() const -> uint64_t override;
         [[nodiscard]] auto draws_own_shadow() const -> bool override;
         [[nodiscard]] auto submit_own_shadow(const shadow_own_draw& draw) const -> bool override;
+
+        /// Chooses the plants of every face of @p own's light: plans and dispatches the GPU cull into @p own's view, or
+        /// selects them on the CPU where the GPU cannot cull them.
+        void select_light(const shadow_own_draw& own) const;
+        /// Draws @p own's face from the light's GPU cull, or from its CPU selection.
+        auto submit_gpu_face(const shadow_own_draw& own) const -> bool;
+        auto submit_cpu_face(const shadow_own_draw& own) const -> bool;
+        /// The submit callbacks of a shadow draw into @p own; @p is_complete turns false when a program is not built.
+        auto make_shadow_submit(const shadow_own_draw& own, bool& is_complete) const -> foliage_bucket_submit;
 
         deferred* owner = nullptr;
         /// The component's draw input (an entry of foliage_shadow_draws_) and its selection for the last light drawn.
@@ -1501,8 +1511,26 @@ private:
     foliage_impostor_resources foliage_impostor_;
     std::unique_ptr<gpu_program> foliage_impostor_program_;
     std::array<std::array<std::unique_ptr<gpu_program>, 2>, 2> foliage_impostor_shadow_programs_;
-    /// Draws the impostor bucket of @p type that submit_foliage_buckets bound into the G-buffer @p pass binds.
-    auto submit_foliage_impostor(gfx::render_pass& pass, const foliage_type_draw& type) -> bool;
+    /// Draws the impostor of @p type that submit_foliage_buckets or submit_foliage_gpu_draws bound into the G-buffer
+    /// @p pass binds, directly or as @p call's indirect draw.
+    auto submit_foliage_impostor(gfx::render_pass& pass, const foliage_type_draw& type, const foliage_indirect_call* call) -> bool;
+    /// Culls foliage on the GPU where the device can (render_feature::gpu_foliage_culling).
+    foliage_gpu_culler foliage_culler_;
+    /// Whether @p draw is culled on the GPU this frame: the culler is ready and nothing of it is hidden at run time.
+    auto uses_gpu_foliage_cull(const foliage_view_draw& draw) const -> bool;
+    /// Draws @p draw's CPU selection with @p how.
+    void submit_cpu_foliage(const foliage_view_draw& draw, const foliage_bucket_submit& how);
+    /// Reads back the plants the GPU-culled entries of foliage_draws_ drew this frame, into foliage_gpu_counts_.
+    void read_back_gpu_foliage_counts();
+    /// The plants this pipeline's GPU-culled views drew: the last complete count, and the one being read back.
+    struct foliage_count_sample
+    {
+        uint32_t pending = 0;
+        uint32_t total = 0;
+        uint32_t last = 0;
+    };
+    /// Shared with the readbacks in flight, which may land after the pipeline is gone.
+    std::shared_ptr<foliage_count_sample> foliage_gpu_counts_ = std::make_shared<foliage_count_sample>();
     /// The impostor bake's second step (foliage/fs_foliage_impostor_bake.eshader) and the capture targets it reads.
     std::unique_ptr<gpu_program> impostor_bake_program_;
     gfx::program::uniform_ptr s_impostor_capture_color_;

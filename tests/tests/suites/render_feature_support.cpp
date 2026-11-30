@@ -163,13 +163,14 @@ void test_feature_level_11_0()
 
 void test_vulkan_without_multi_draw()
 {
-    std::printf("a Vulkan device without multi-draw indirect loses only the GPU particle culling\n");
+    std::printf("a Vulkan device without multi-draw indirect loses only the GPU particle and foliage culling\n");
     const auto support = render_feature_support::resolve(make_s21_caps());
     const char* device = "S21";
     for(std::size_t index = 0; index < static_cast<std::size_t>(render_feature::count); ++index)
     {
         const auto feature = static_cast<render_feature>(index);
-        check_available(support, feature, feature != render_feature::gpu_particles_indirect, device);
+        const bool draws_indirect = feature == render_feature::gpu_particles_indirect || feature == render_feature::gpu_foliage_culling;
+        check_available(support, feature, !draws_indirect, device);
     }
 }
 
@@ -314,7 +315,7 @@ void test_no_compute()
 
 void test_no_vertex_storage_buffers()
 {
-    std::printf("a device without vertex storage buffers reads bone palettes and particles from textures\n");
+    std::printf("a device without vertex storage buffers reads bone palettes, particles and plants from textures\n");
     gfx::device_caps_mask mask;
     mask.drops_vertex_storage_buffers = true;
     const auto support = render_feature_support::resolve(gfx::apply_device_caps_mask(make_desktop_caps(), mask));
@@ -323,9 +324,12 @@ void test_no_vertex_storage_buffers()
         const auto feature = static_cast<render_feature>(index);
         const bool needs_vertex_storage = feature == render_feature::vertex_storage_buffers ||
                                           feature == render_feature::particle_storage_buffers ||
-                                          feature == render_feature::gpu_particles_indirect;
+                                          feature == render_feature::gpu_particles_indirect ||
+                                          feature == render_feature::gpu_foliage_culling;
         check_available(support, feature, !needs_vertex_storage, "no vertex storage");
     }
+    check(support.get_status(render_feature::gpu_foliage_culling).reason.rfind("It depends on Vertex storage buffers.", 0) == 0,
+          "no vertex storage: the GPU foliage culling names the storage buffers it depends on");
     check(support.get_status(render_feature::particle_storage_buffers).reason.rfind("It depends on Vertex storage buffers.", 0) == 0,
           "no vertex storage: the particle storage buffers name the vertex storage buffers they depend on");
     check(support.get_status(render_feature::gpu_particles_indirect).reason.rfind("It depends on Particle storage buffers.", 0) == 0,
@@ -447,6 +451,7 @@ constexpr std::array<std::pair<render_feature, const char*>, static_cast<std::si
         {render_feature::ui_msaa, "UIMultisampling"},
         {render_feature::temporal_probe, "TemporalStabilityProbe"},
         {render_feature::morph_compute, "GpuMorphTargets"},
+        {render_feature::gpu_foliage_culling, "GpuFoliageCulling"},
     }};
 
 /// The members of C# enum @p name in @p source by their values.

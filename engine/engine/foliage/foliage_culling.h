@@ -1,6 +1,7 @@
 #pragma once
 #include <engine/engine_export.h>
 
+#include <engine/foliage/foliage_cull_constants.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
 
@@ -14,16 +15,22 @@
 namespace unravel
 {
 
-/**
- * @brief What the culling needs of a cell beyond its box: the largest scale of each type standing in it, which bounds
- * how far its plants reach past the box and how far away they are still drawn.
- */
+/// A type standing in a cell: its largest scale there, which bounds how far its plants reach past the cell's box and
+/// how far away they are still drawn, its smallest, and how many of its plants the cell holds.
+struct foliage_cell_type
+{
+    uint16_t type = 0;
+    float max_scale = 0.0f;
+    float min_scale = 0.0f;
+    uint32_t count = 0;
+};
+
+/// What the culling needs of a cell beyond its box: the types standing in it.
 struct foliage_cell_info
 {
     /// foliage_store::get_cell_hash of the cell this was made from.
     uint64_t hash = 0;
-    /// (type, largest scale) for each type in the cell.
-    std::vector<std::pair<uint16_t, float>> max_scales;
+    std::vector<foliage_cell_type> types;
 };
 
 /// The info of cell @p cell of @p store.
@@ -173,5 +180,51 @@ ENGINE_EXPORT void select_foliage_shadows(const foliage_select_input& input,
                                           const foliage_shadow_faces& faces,
                                           foliage_selection& out,
                                           bool parallel);
+
+/**
+ * @brief What the GPU cull of one view reads (foliage/cs_foliage_cull.eshader, foliage_cull_constants.h), laid out on
+ * the CPU from the visible cells: the chunks of plants to test, each type's numbers, and one run of records a key
+ * (make_foliage_run_key) sized for every plant of the visible cells that could reach it, so the kernel's appends never
+ * spill into another run and a draw's instances are one range.
+ */
+struct foliage_gpu_cull_plan
+{
+    std::vector<foliage_cull_chunk> chunks;
+    /// A row a type of the palette, its lengths in the component's world.
+    std::vector<foliage_cull_type_row> types;
+    /// A run a key, back to back.
+    std::vector<foliage_cull_run> runs;
+    /// Records the runs hold together.
+    uint32_t record_count = 0;
+    /// Faces the plan is for: 1 for a camera.
+    uint32_t face_count = 1;
+    /// Cells that passed the cell tests.
+    uint32_t visible_cells = 0;
+    /// Plants of the visible cells: what the kernel tests.
+    uint32_t tested_instances = 0;
+
+    /// Empties the plan for another view.
+    void clear();
+
+    /// The run of key @p key; an empty run past the keys.
+    auto get_run(uint32_t key) const -> foliage_cull_run
+    {
+        return key < runs.size() ? runs[key] : foliage_cull_run{};
+    }
+};
+
+/// Whether the GPU can cull @p input's plants: it has no plant hidden at run time (the overlay is tested on the CPU).
+ENGINE_EXPORT auto can_cull_foliage_on_gpu(const foliage_select_input& input) -> bool;
+
+/// The plan of the GPU cull of @p input's plants for camera @p view: the cells select_foliage keeps, and runs for the
+/// levels each cell's plants can be drawn at from its distance.
+ENGINE_EXPORT void plan_foliage_gpu_cull(const foliage_select_input& input, const foliage_select_view& view, foliage_gpu_cull_plan& out);
+
+/// The plan of the GPU cull of @p input's shadow casters into @p faces (at most FOLIAGE_CULL_MAX_FACES): the cells and
+/// face masks select_foliage_shadows keeps, and runs per face for the levels each cell's plants can cast at.
+ENGINE_EXPORT void plan_foliage_gpu_shadow_cull(const foliage_select_input& input,
+                                                const foliage_select_view& view,
+                                                const foliage_shadow_faces& faces,
+                                                foliage_gpu_cull_plan& out);
 
 } // namespace unravel

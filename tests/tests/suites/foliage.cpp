@@ -29,6 +29,7 @@
 
 #include "../tests.h"
 
+#include <engine/foliage/foliage_cull_constants.h>
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/foliage/foliage_impostor.h>
@@ -40,9 +41,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <map>
 #include <random>
 #include <set>
+#include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 using namespace unravel;
@@ -703,6 +708,377 @@ void test_shadow_selection()
     check(selection.records.empty(), "a type without shadows casts none");
 }
 
+/// Whether every bucket of @p selection fits the run of its key in @p plan: the GPU's appends never overflow a run
+/// for plants the CPU draws.
+auto plan_holds_selection(const foliage_gpu_cull_plan& plan, const foliage_selection& selection, size_t type_count) -> bool
+{
+    for(const auto& bucket : selection.buckets)
+    {
+        const uint32_t key = make_foliage_run_key(bucket.face, bucket.type, bucket.lod, uint32_t(type_count));
+        if(plan.get_run(key).size < bucket.count)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Whether @p plan's runs lie back to back without overlap and hold record_count records.
+auto plan_runs_are_laid_out(const foliage_gpu_cull_plan& plan) -> bool
+{
+    uint32_t next = 0;
+    for(const auto& run : plan.runs)
+    {
+        if(run.first != next)
+        {
+            return false;
+        }
+        next += run.size;
+    }
+    return next == plan.record_count;
+}
+
+/// The GPU indices @p plan's chunks test, each once, with the face mask of its chunk.
+auto get_planned_plants(const foliage_gpu_cull_plan& plan, bool& is_well_formed) -> std::map<uint32_t, uint32_t>
+{
+    std::map<uint32_t, uint32_t> plants;
+    is_well_formed = true;
+    for(const auto& chunk : plan.chunks)
+    {
+        is_well_formed = is_well_formed && chunk.count > 0 && chunk.count <= FOLIAGE_CULL_GROUP;
+        for(uint32_t i = 0; i < chunk.count; ++i)
+        {
+            is_well_formed = is_well_formed && plants.emplace(chunk.first + i, chunk.face_mask).second;
+        }
+    }
+    return plants;
+}
+
+/// Whether every record of @p selection names a plant of @p planned.
+auto plan_tests_selection(const std::map<uint32_t, uint32_t>& planned, const foliage_selection& selection) -> bool
+{
+    return std::all_of(selection.records.begin(),
+                        selection.records.end(),
+                        [&](const foliage_gpu_record& record)
+                        {
+                            return planned.count(get_foliage_record_index(record)) != 0;
+                        });
+}
+
+void test_gpu_cull_plan()
+{
+    // The view of test_view_selection over two types, the second with an impostor level.
+    const auto store = make_grid_store(64, 4.0f, 2);
+    const auto infos = make_infos(store);
+    foliage_select_input input;
+    input.store = &store;
+    input.cells = &infos;
+    input.types = {make_select_type(4), make_select_type(3, 0.005f)};
+    foliage_type impostor_type;
+    impostor_type.cull_screen_size = 0.005f;
+    impostor_type.impostor_screen_size = 0.03f;
+    input.types[1].lods.prepare(impostor_type, 3, true);
+    const math::vec3 eye(128.0f, 20.0f, -30.0f);
+    const auto frustum = make_perspective_frustum(eye, math::vec3(128.0f, 0.0f, 128.0f), 2000.0f);
+    foliage_select_view view;
+    view.eye = eye;
+    view.focal = 1.0f / std::tan(math::radians(30.0f));
+    view.frustum = &frustum;
+    foliage_selection selection;
+    select_foliage(input, view, selection, false);
+    foliage_gpu_cull_plan plan;
+    plan_foliage_gpu_cull(input, view, plan);
+    check(can_cull_foliage_on_gpu(input), "plants with nothing hidden can be culled on the GPU");
+    // At full density the CPU tests every plant of its cells, as the kernel does.
+    check(plan.visible_cells == selection.visible_cells && plan.tested_instances == selection.tested_instances,
+          "the plan tests the cells and plants the CPU tests");
+    bool chunks_well_formed = false;
+    const auto planned = get_planned_plants(plan, chunks_well_formed);
+    check(chunks_well_formed && planned.size() == plan.tested_instances,
+          "the chunks hold at most a group each and name every plant of the visible cells once");
+    check(plan_tests_selection(planned, selection), "every plant the CPU draws is in a chunk");
+    check(plan_holds_selection(plan, selection, input.types.size()), "every run has room for what the CPU draws at its key");
+    check(plan_runs_are_laid_out(plan) && plan.runs.size() == input.types.size() * FOLIAGE_MAX_LODS,
+          "the runs lie back to back, one a type and level");
+    // The runs are sized by the levels each cell can reach, from its nearest to its farthest point.
+    uint32_t every_level = 0;
+    for(const auto& type : input.types)
+    {
+        every_level += type.lods.lod_count;
+    }
+    check(plan.record_count < plan.tested_instances / uint32_t(input.types.size()) * every_level,
+          "the runs hold fewer records than every plant at every level: " + std::to_string(plan.record_count));
+    check(plan.get_run(make_foliage_run_key(0, 0, 0, 2)).size < plan.get_run(make_foliage_run_key(0, 0, 3, 2)).size,
+          "fewer plants can reach the finest level than the coarsest");
+    // The type table: flags, level count and sizes as the kernel reads them.
+    const auto& row = plan.types[1];
+    check((row.flags_and_levels & FOLIAGE_CULL_TYPE_DRAWN) != 0 && (row.flags_and_levels & FOLIAGE_CULL_TYPE_CASTS_SHADOWS) != 0 &&
+              (row.flags_and_levels >> 8u) == 4u && row.screen_sizes[0] == input.types[1].lods.screen_sizes[0],
+          "a type's row carries its flags, its levels (the impostor's included) and their sizes");
+    // A plant hidden at run time keeps the view on the CPU.
+    const std::unordered_set<uint32_t> hidden = {1u};
+    input.hidden = &hidden;
+    check(!can_cull_foliage_on_gpu(input), "a hidden plant keeps the cull on the CPU");
+    input.hidden = nullptr;
+    // A view facing away plans nothing.
+    const auto away_frustum = make_perspective_frustum(eye, math::vec3(128.0f, 20.0f, -300.0f), 2000.0f);
+    foliage_select_view away = view;
+    away.frustum = &away_frustum;
+    plan_foliage_gpu_cull(input, away, plan);
+    check(plan.chunks.empty() && plan.record_count == 0, "a view facing away plans no chunk and no record");
+}
+
+/// A random store: plants of @p types types at random places on rolling ground, scaled 0.4 to 2.5, many leaning.
+auto make_random_store(std::mt19937& random, int count, uint16_t types) -> foliage_store
+{
+    std::uniform_real_distribution<float> place(0.0f, 400.0f);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    std::vector<foliage_placement> plants;
+    for(int i = 0; i < count; ++i)
+    {
+        const float x = place(random);
+        const float z = place(random);
+        auto plant = make_plant(math::vec3(x, std::sin(x * 0.03f) * 8.0f + std::cos(z * 0.02f) * 5.0f, z),
+                                unit(random) * 6.28f,
+                                0.4f + unit(random) * 2.1f,
+                                uint16_t(i % types));
+        if(unit(random) < 0.5f)
+        {
+            plant.up = math::normalize(math::vec3(unit(random) - 0.5f, 1.0f, unit(random) - 0.5f));
+        }
+        plants.push_back(plant);
+    }
+    foliage_store store;
+    store.add(plants);
+    return store;
+}
+
+void test_gpu_cull_plan_bounds()
+{
+    // Random stores, turned, stretched and moved by the component, thinned, seen from random cameras: every run holds
+    // what the CPU draws or casts at its key, so the kernel never drops a plant the CPU path keeps.
+    std::mt19937 random(7);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    bool holds = true;
+    bool tests = true;
+    bool shadow_holds = true;
+    bool shadow_masks = true;
+    for(int round = 0; round < 6; ++round)
+    {
+        const auto store = make_random_store(random, 3000, 3);
+        const auto infos = make_infos(store);
+        foliage_select_input input;
+        input.store = &store;
+        input.cells = &infos;
+        input.types = {make_select_type(4), make_select_type(3, 0.004f, 0.3f), make_select_type(5, 0.02f, 0.0f)};
+        input.types[1].max_distance = 150.0f;
+        input.types[2].center = math::vec3(0.4f, 1.0f, -0.3f);
+        input.types[2].radius = 1.5f;
+        input.density = round % 2 == 0 ? 1.0f : 0.7f;
+        input.distance_scale = 0.6f + unit(random) * 0.9f;
+        input.world = math::translate(math::mat4(1.0f), math::vec3(-50.0f, 10.0f, 30.0f)) *
+                      math::rotate(math::mat4(1.0f), unit(random) * 3.0f, math::vec3(0.0f, 1.0f, 0.0f)) *
+                      math::scale(math::mat4(1.0f), math::vec3(1.5f));
+        for(int camera = 0; camera < 4; ++camera)
+        {
+            const math::vec3 eye(unit(random) * 500.0f - 50.0f, 5.0f + unit(random) * 80.0f, unit(random) * 500.0f - 50.0f);
+            const math::vec3 target(unit(random) * 400.0f, 0.0f, unit(random) * 400.0f);
+            const auto frustum = make_perspective_frustum(eye, target, 3000.0f);
+            foliage_select_view view;
+            view.eye = eye;
+            view.focal = 1.0f / std::tan(math::radians(25.0f + unit(random) * 20.0f));
+            view.frustum = &frustum;
+            foliage_selection selection;
+            select_foliage(input, view, selection, false);
+            foliage_gpu_cull_plan plan;
+            plan_foliage_gpu_cull(input, view, plan);
+            bool well_formed = false;
+            const auto planned = get_planned_plants(plan, well_formed);
+            holds = holds && plan_holds_selection(plan, selection, input.types.size());
+            tests = tests && well_formed && plan_tests_selection(planned, selection) && plan.tested_instances >= selection.tested_instances;
+
+            // Two nested cascades around the camera, the shadow level bias of 0 and 1.
+            math::bbox near_box;
+            near_box.min = eye - math::vec3(60.0f);
+            near_box.max = eye + math::vec3(60.0f);
+            math::bbox far_box;
+            far_box.min = eye - math::vec3(400.0f);
+            far_box.max = eye + math::vec3(400.0f);
+            const math::frustum faces[2] = {math::frustum(near_box), math::frustum(far_box)};
+            const foliage_shadow_faces light{faces, 2, true, uint8_t(camera % 2)};
+            foliage_selection cast;
+            select_foliage_shadows(input, view, light, cast, false);
+            plan_foliage_gpu_shadow_cull(input, view, light, plan);
+            shadow_holds = shadow_holds && plan_holds_selection(plan, cast, input.types.size());
+            const auto shadow_planned = get_planned_plants(plan, well_formed);
+            // The chunks of each visible cell carry the mask the CPU found for it.
+            std::map<uint32_t, uint32_t> masks_by_cell;
+            for(size_t v = 0; v < cast.visible.size(); ++v)
+            {
+                masks_by_cell[cast.visible[v]] = cast.face_masks[v];
+            }
+            uint32_t plant = 0;
+            for(size_t c = 0; c < store.get_cells().size(); ++c)
+            {
+                const auto plants = uint32_t(store.get_cells()[c].instances.size());
+                const auto mask = masks_by_cell.find(uint32_t(c));
+                for(uint32_t i = 0; i < plants; ++i, ++plant)
+                {
+                    const auto planned_plant = shadow_planned.find(plant);
+                    const bool is_planned = planned_plant != shadow_planned.end();
+                    shadow_masks = shadow_masks && is_planned == (mask != masks_by_cell.end()) &&
+                                   (!is_planned || planned_plant->second == mask->second);
+                }
+            }
+        }
+    }
+    check(holds, "random views: every run has room for what the CPU draws at its key");
+    check(tests, "random views: the chunks name every plant the CPU draws, each once");
+    check(shadow_holds, "random lights: every run has room for what the CPU casts at its face and level");
+    check(shadow_masks, "random lights: the chunks carry exactly the cells and face masks the CPU finds");
+}
+
+void test_gpu_shadow_cull_plan()
+{
+    const auto store = make_grid_store(48, 4.0f, 2);
+    const auto infos = make_infos(store);
+    foliage_select_input input;
+    input.store = &store;
+    input.cells = &infos;
+    input.types = {make_select_type(4, 0.001f), make_select_type(2, 0.001f)};
+    math::bbox near_box;
+    near_box.min = math::vec3(-10.0f, -50.0f, -10.0f);
+    near_box.max = math::vec3(60.0f, 80.0f, 60.0f);
+    math::bbox far_box;
+    far_box.min = math::vec3(-500.0f, -500.0f, -500.0f);
+    far_box.max = math::vec3(500.0f, 500.0f, 500.0f);
+    const math::frustum faces[2] = {math::frustum(near_box), math::frustum(far_box)};
+    foliage_select_view camera;
+    camera.eye = math::vec3(20.0f, 20.0f, 20.0f);
+    camera.focal = 1.0f;
+    for(uint8_t bias = 0; bias < 2; ++bias)
+    {
+        const foliage_shadow_faces light{faces, 2, true, bias};
+        foliage_selection selection;
+        select_foliage_shadows(input, camera, light, selection, false);
+        foliage_gpu_cull_plan plan;
+        plan_foliage_gpu_shadow_cull(input, camera, light, plan);
+        require(!selection.records.empty(), "the light's faces hold casting plants");
+        check(plan.visible_cells == selection.visible_cells && plan.tested_instances == selection.tested_instances,
+              "the shadow plan tests the cells and plants the CPU tests");
+        check(plan.face_count == 2 && plan.runs.size() == 2 * input.types.size() * FOLIAGE_MAX_LODS && plan_runs_are_laid_out(plan),
+              "the runs lie back to back, one a face, type and level");
+        check(plan_holds_selection(plan, selection, input.types.size()),
+              "every run has room for what the CPU casts at its face and level, bias " + std::to_string(bias));
+    }
+    // More faces than the kernel tests plan nothing: the CPU casts them.
+    const math::frustum many[FOLIAGE_CULL_MAX_FACES + 1] = {};
+    foliage_gpu_cull_plan plan;
+    plan_foliage_gpu_shadow_cull(input, camera, {many, uint8_t(FOLIAGE_CULL_MAX_FACES + 1), false}, plan);
+    check(plan.chunks.empty(), "a light with more faces than the kernel tests is not planned");
+}
+
+void test_gpu_cull_keys_and_cells()
+{
+    bool round_trips = true;
+    for(uint32_t types = 1; types < 5; ++types)
+    {
+        for(uint32_t face = 0; face < FOLIAGE_CULL_MAX_FACES; ++face)
+        {
+            for(uint32_t type = 0; type < types; ++type)
+            {
+                for(uint32_t lod = 0; lod < FOLIAGE_MAX_LODS; ++lod)
+                {
+                    const auto parts = split_foliage_run_key(make_foliage_run_key(face, type, lod, types), types);
+                    round_trips = round_trips && parts.face == face && parts.type == type && parts.lod == lod;
+                }
+            }
+        }
+    }
+    check(round_trips, "a run key splits back into its face, type and level");
+    // A cell's info: a type an entry, with its plants, largest and smallest scale.
+    foliage_store store;
+    std::vector<foliage_placement> plants = {make_plant(math::vec3(1.0f, 0.0f, 1.0f), 0.0f, 0.5f, 0),
+                                             make_plant(math::vec3(2.0f, 0.0f, 1.0f), 0.0f, 2.0f, 0),
+                                             make_plant(math::vec3(3.0f, 0.0f, 1.0f), 0.0f, 1.0f, 3)};
+    store.add(plants);
+    const auto info = make_foliage_cell_info(store, 0);
+    const auto first = std::find_if(info.types.begin(), info.types.end(), [](const foliage_cell_type& entry) { return entry.type == 0; });
+    check(info.types.size() == 2 && first != info.types.end() && first->count == 2 && std::abs(first->max_scale - 2.0f) < 0.01f &&
+              std::abs(first->min_scale - 0.5f) < 0.01f,
+          "a cell's info holds one entry a type with its count and scales");
+    // find_base_lod: the coarsest level whose size holds the size, level 0 above every level.
+    foliage_lod_table table;
+    table.prepare(foliage_type{}, 4);
+    check(table.find_base_lod(10.0f) == 0 && table.find_base_lod(table.screen_sizes[2] * 0.99f) == 2 &&
+              table.find_base_lod(0.0f) == 3,
+          "find_base_lod picks the coarsest level that still holds a size");
+}
+
+/// The FOLIAGE_ defines of @p path with their values.
+auto parse_foliage_defines(const std::string& path) -> std::map<std::string, double>
+{
+    std::map<std::string, double> result;
+    std::ifstream file(path);
+    std::string line;
+    while(std::getline(file, line))
+    {
+        std::istringstream stream(line);
+        std::string directive;
+        std::string name;
+        double value = 0.0;
+        stream >> directive >> name;
+        if(directive == "#define" && name.rfind("FOLIAGE_", 0) == 0 && (stream >> value))
+        {
+            result[name] = value;
+        }
+    }
+    return result;
+}
+
+auto read_text(const std::string& path) -> std::string
+{
+    std::ifstream file(path);
+    std::stringstream text;
+    text << file.rdbuf();
+    return text.str();
+}
+
+void test_gpu_cull_constants_mirror()
+{
+#ifndef GI_TESTS_SHADER_DIR
+    check(false, "the shader directory is not defined by the build, so the mirror cannot be checked");
+#else
+    const std::string shaders = GI_TESTS_SHADER_DIR;
+    const auto mirror = parse_foliage_defines(shaders + "/foliage/foliage_cull_constants.sh");
+    require(!mirror.empty(), "foliage_cull_constants.sh is found and holds FOLIAGE_ defines");
+    for(const auto& constant : FOLIAGE_CULL_CONSTANTS)
+    {
+        const auto found = mirror.find(constant.name);
+        check(found != mirror.end() && std::abs(found->second - constant.value) <= 1e-9 * std::max(1.0, std::abs(constant.value)),
+              std::string(constant.name) + " in foliage_cull_constants.sh matches foliage_cull_constants.h");
+    }
+    for(const auto& [name, value] : mirror)
+    {
+        const bool is_owned = std::any_of(std::begin(FOLIAGE_CULL_CONSTANTS),
+                                          std::end(FOLIAGE_CULL_CONSTANTS),
+                                          [&](const foliage_cull_constant& constant)
+                                          {
+                                              return name == constant.name;
+                                          });
+        check(is_owned, name + " in foliage_cull_constants.sh is owned by foliage_cull_constants.h");
+    }
+    // The kernels size their groups and planes by the mirror, not by literals.
+    const auto cull = read_text(shaders + "/foliage/cs_foliage_cull.eshader");
+    check(cull.find("NUM_THREADS(FOLIAGE_CULL_GROUP, 1, 1)") != std::string::npos &&
+              cull.find("u_foliage_cull_planes[FOLIAGE_CULL_PLANES]") != std::string::npos &&
+              cull.find("foliage_cull_constants.sh") != std::string::npos,
+          "cs_foliage_cull.eshader takes its group size and plane count from the mirror");
+    const auto args = read_text(shaders + "/foliage/cs_foliage_draw_args.eshader");
+    check(args.find("foliage_cull_constants.sh") != std::string::npos, "cs_foliage_draw_args.eshader reads the mirror");
+#endif
+}
+
 void run_foliage_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_instance_encoding());
@@ -716,6 +1092,11 @@ void run_foliage_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_view_selection());
     RUN_CASE(test_thinning());
     RUN_CASE(test_shadow_selection());
+    RUN_CASE(test_gpu_cull_plan());
+    RUN_CASE(test_gpu_cull_plan_bounds());
+    RUN_CASE(test_gpu_shadow_cull_plan());
+    RUN_CASE(test_gpu_cull_keys_and_cells());
+    RUN_CASE(test_gpu_cull_constants_mirror());
 }
 
 } // namespace

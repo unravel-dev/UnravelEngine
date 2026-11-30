@@ -1,0 +1,65 @@
+[variants]
+// default: one thread a draw writes its arguments and adds its instances to the view's total.
+default
+// total: one thread writes the total into a 1 x 1 RGBA8 image, a byte a channel, for the statistics to read back.
+total                     FOLIAGE_DRAW_TOTAL
+
+[code]
+/*
+ * Turns the record counts cs_foliage_cull.eshader left into a foliage view's indexed indirect draws
+ * (foliage_gpu_cull.h): one draw a (face, type, level, submesh), its instances the records of its run, at most the
+ * run's size. The plants drawn, counted once a draw as the CPU path counts them, add up in the counter after the
+ * keys'.
+ */
+
+#include "../bgfx_compute.sh"
+#include "foliage_cull_constants.sh"
+
+/// x = draws, y = the counter the total adds up in.
+uniform vec4 u_foliage_draw_args;
+
+#if FOLIAGE_DRAW_TOTAL
+
+BUFFER_RO(s_foliage_counters, uint, 0);
+IMAGE2D_WO(s_foliage_drawn, rgba8, 1);
+
+NUM_THREADS(1, 1, 1)
+void main()
+{
+	uint total = s_foliage_counters[uint(u_foliage_draw_args.y)];
+	vec4 bytes = vec4(float(total & 0xFFu), float((total >> 8u) & 0xFFu), float((total >> 16u) & 0xFFu), float(total >> 24u));
+	imageStore(s_foliage_drawn, ivec2(0, 0), bytes * (1.0 / 255.0));
+}
+
+#else
+
+/// foliage_cull_draw a draw: its run's key, index count, first index, unused.
+BUFFER_RO(s_foliage_draws, uint, 0);
+BUFFER_RW(s_foliage_counters, uint, 1);
+/// foliage_cull_run a key: the run's first record, its size.
+BUFFER_RO(s_foliage_runs, uint, 2);
+BUFFER_WO(s_foliage_draw_args, uvec4, 3);
+
+NUM_THREADS(64, 1, 1)
+void main()
+{
+	uint draw = gl_GlobalInvocationID.x;
+	if(draw >= uint(u_foliage_draw_args.x))
+	{
+		return;
+	}
+	uint row = draw * uint(FOLIAGE_DRAW_UINTS);
+	uint key = s_foliage_draws[row];
+	uint index_count = s_foliage_draws[row + 1u];
+	uint first_index = s_foliage_draws[row + 2u];
+	uint instances = min(s_foliage_counters[key], s_foliage_runs[key * uint(FOLIAGE_RUN_UINTS) + 1u]);
+	// drawIndexedIndirect's layout (bgfx_compute.sh) without its argument base: a mesh's index buffer is a static
+	// buffer of its own, so the first index is absolute. The run's first record is where the draw's instance data
+	// starts (bgfx::setInstanceDataBuffer), so the first instance is 0.
+	s_foliage_draw_args[draw * 2u] = uvec4(index_count, instances, first_index, 0u);
+	s_foliage_draw_args[draw * 2u + 1u] = uvec4(0u, 0u, 0u, 0u);
+	uint previous;
+	atomicFetchAndAdd(s_foliage_counters[uint(u_foliage_draw_args.y)], instances, previous);
+}
+
+#endif

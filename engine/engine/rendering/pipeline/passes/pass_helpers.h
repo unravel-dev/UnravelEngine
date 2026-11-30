@@ -64,6 +64,21 @@ constexpr auto compute_group_count(std::uint32_t items, std::uint32_t group_size
     return (items + group_size - 1u) / group_size;
 }
 
+/// The most groups one axis of a dispatch holds (the D3D11 and GL minimum): more fold into rows.
+constexpr std::uint32_t MAX_DISPATCH_GROUPS_PER_AXIS = 65535;
+
+/**
+ * @brief Dispatches @p groups groups of @p program into view @p view, folded into rows of MAX_DISPATCH_GROUPS_PER_AXIS
+ * groups when there are more: the shader's group index is gl_WorkGroupID.y * MAX_DISPATCH_GROUPS_PER_AXIS +
+ * gl_WorkGroupID.x, and the groups of the last row past @p groups must find nothing to do.
+ */
+inline void dispatch_folded_groups(bgfx::ViewId view, bgfx::ProgramHandle program, std::uint32_t groups)
+{
+    groups = groups > 0u ? groups : 1u;
+    const std::uint32_t rows = compute_group_count(groups, MAX_DISPATCH_GROUPS_PER_AXIS);
+    gfx::dispatch(view, program, rows > 1u ? MAX_DISPATCH_GROUPS_PER_AXIS : groups, rows, 1);
+}
+
 /// The frame's seed of the output grain.
 inline auto get_output_grain_seed() -> float
 {

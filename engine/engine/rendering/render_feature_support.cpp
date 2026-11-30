@@ -107,6 +107,12 @@ constexpr image_need TEMPORAL_PROBE_IMAGES[] = {
 };
 constexpr const char* TEMPORAL_PROBE_SHADERS[] = {"taa/cs_temporal_probe"};
 
+constexpr const char* FOLIAGE_CULL_SHADERS[] = {"foliage/cs_foliage_"};
+/// The plants a view drew, a byte a channel, for the stats to read back.
+constexpr image_need FOLIAGE_CULL_IMAGES[] = {{bgfx::TextureFormat::RGBA8}};
+/// The cull reads the foliage store as a storage buffer, as the FOLIAGE vertex shaders do with storage buffers.
+constexpr render_feature FOLIAGE_CULL_DEPENDS[] = {render_feature::vertex_storage_buffers};
+
 /// Every compute binding stage a backend offers (D3D11 at feature level 11_1, D3D12, Vulkan, GL, Metal).
 constexpr std::uint8_t ALL_COMPUTE_BINDINGS = 16;
 
@@ -234,6 +240,14 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .needs_compute = true,
      .compute_bindings = 4,
      .shader_prefixes = MORPH_SHADERS},
+    {.name = "GPU foliage culling",
+     .fallback = "Foliage is culled and its levels chosen on the CPU, which copies the drawn plants' records every frame.",
+     .needs_compute = true,
+     .needs_draw_indirect = true,
+     .compute_bindings = 6,
+     .images = FOLIAGE_CULL_IMAGES,
+     .depends_on = FOLIAGE_CULL_DEPENDS,
+     .shader_prefixes = FOLIAGE_CULL_SHADERS},
 }};
 
 constexpr auto get_render_feature_index(render_feature feature) -> std::size_t

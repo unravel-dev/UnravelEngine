@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <limits>
 #include <array>
+#include <engine/foliage/foliage_gpu_cull.h>
 #include <logging/logging.h>
 
 namespace unravel::mcp
@@ -1281,11 +1282,14 @@ void register_editor_tools(mcp_tool_registry& registry)
              "tails or evicted, and the textures waiting to sharpen), live entities, and per view (scene_view, game) the "
              "models, lights, shadow casters, particles, decals, lines_trails and foliage (the ones in view and the draws "
              "they took) drawn and the post-process material passes run. Last frame's values; with vsync on, times "
-             "include waiting for the display.",
+             "include waiting for the display. Plants culled on the GPU are counted through a readback this call "
+             "starts, so a second call a few frames later reads their count.",
          .input_schema_json = empty_object_schema(),
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object&) -> tool_result
          {
+             // GPU-culled plants are counted only while asked: a call after a few frames reads their count.
+             request_foliage_gpu_counts();
              return {.text = frame_stats_json(ctx), .is_error = false};
          },
          .mutates_scene = false,

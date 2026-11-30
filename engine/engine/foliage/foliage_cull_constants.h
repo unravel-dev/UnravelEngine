@@ -1,0 +1,139 @@
+#pragma once
+
+#include <engine/foliage/foliage_type.h>
+#include <engine/rendering/pipeline/passes/pass_helpers.h>
+
+#include <cstddef>
+#include <cstdint>
+
+/*
+ * Single owner of what the GPU cull of foliage shares with its kernels (foliage/cs_foliage_cull.eshader and
+ * cs_foliage_draw_args.eshader): the tables the CPU writes, laid out as the structs below, and the constants the
+ * kernels read them with. The shader mirror is engine_data/data/shaders/foliage/foliage_cull_constants.sh; the
+ * foliage suite parses it and fails on a value that differs, and on a FOLIAGE_ define there that
+ * FOLIAGE_CULL_CONSTANTS does not own.
+ */
+
+namespace unravel
+{
+
+/// Plants one group of the cull tests: a chunk of one visible cell (NUM_THREADS of cs_foliage_cull.eshader).
+constexpr uint32_t FOLIAGE_CULL_GROUP = 64;
+/// Faces one shadow cull tests at most: a point light's six.
+constexpr uint32_t FOLIAGE_CULL_MAX_FACES = 6;
+/// Planes a face has: a frustum's six.
+constexpr uint32_t FOLIAGE_CULL_FACE_PLANES = 6;
+/// The flags of a type's row: its mesh is loaded; it casts shadows.
+constexpr uint32_t FOLIAGE_CULL_TYPE_DRAWN = 1;
+constexpr uint32_t FOLIAGE_CULL_TYPE_CASTS_SHADOWS = 2;
+/// The words of a plant in the GPU store (foliage_gpu_store.h), and of a cell's box at the store's start.
+constexpr uint32_t FOLIAGE_STORE_PLANT_WORDS = 6;
+constexpr uint32_t FOLIAGE_STORE_CELL_WORDS = 8;
+
+/// A chunk of a visible cell's plants the cull tests (foliage_gpu_cull_plan::chunks).
+struct foliage_cull_chunk
+{
+    /// The GPU index of its first plant.
+    uint32_t first = 0;
+    /// Its plants, at most FOLIAGE_CULL_GROUP.
+    uint32_t count = 0;
+    /// The faces its cell reaches, a bit a face (shadows; 0 for a camera's view).
+    uint32_t face_mask = 0;
+    uint32_t unused = 0;
+};
+static_assert(sizeof(foliage_cull_chunk) == 16, "a chunk is the 4 uints cs_foliage_cull.eshader reads");
+
+/// A type as the cull reads it (foliage_gpu_cull_plan::types), its lengths in the component's world.
+struct foliage_cull_type_row
+{
+    /// The radius a plant's screen size is measured by, per unit of its scale.
+    float radius = 0.0f;
+    /// The radius of the sphere the frustum tests, per unit of its scale.
+    float cull_radius = 0.0f;
+    /// How high along its up axis the sphere's centre rises, per unit of its scale (component space).
+    float centre_height = 0.0f;
+    float max_distance_squared = 0.0f;
+    float shadow_distance_squared = 0.0f;
+    float cull_screen_size = 0.0f;
+    float fade_width = 0.0f;
+    /// FOLIAGE_CULL_TYPE_* flags in the low byte, the level count above them.
+    uint32_t flags_and_levels = 0;
+    /// The screen size of each level (foliage_lod_table::screen_sizes).
+    float screen_sizes[FOLIAGE_MAX_LODS] = {};
+};
+static_assert(sizeof(foliage_cull_type_row) == 64, "a type's row is the 16 uints cs_foliage_cull.eshader reads");
+
+/// A run of records the cull appends to (foliage_gpu_cull_plan::runs).
+struct foliage_cull_run
+{
+    uint32_t first = 0;
+    uint32_t size = 0;
+};
+static_assert(sizeof(foliage_cull_run) == 8, "a run is the 2 uints the kernels read");
+
+/// An indirect draw cs_foliage_draw_args.eshader writes the arguments of.
+struct foliage_cull_draw
+{
+    /// The key of the run it draws.
+    uint32_t key = 0;
+    uint32_t index_count = 0;
+    uint32_t first_index = 0;
+    uint32_t unused = 0;
+};
+static_assert(sizeof(foliage_cull_draw) == 16, "a draw is the 4 uints cs_foliage_draw_args.eshader reads");
+
+/// The key of the run of type @p type's plants at level @p lod drawn into face @p face, among @p type_count types.
+constexpr auto make_foliage_run_key(uint32_t face, uint32_t type, uint32_t lod, uint32_t type_count) -> uint32_t
+{
+    return (face * type_count + type) * FOLIAGE_MAX_LODS + lod;
+}
+
+/// The face, type and level of run key @p key among @p type_count types.
+struct foliage_run_key_parts
+{
+    uint32_t face = 0;
+    uint32_t type = 0;
+    uint32_t lod = 0;
+};
+
+constexpr auto split_foliage_run_key(uint32_t key, uint32_t type_count) -> foliage_run_key_parts
+{
+    const uint32_t face_type = key / FOLIAGE_MAX_LODS;
+    return {face_type / type_count, face_type % type_count, key % FOLIAGE_MAX_LODS};
+}
+
+/// A constant the kernels mirror, under the name foliage_cull_constants.sh defines it by.
+struct foliage_cull_constant
+{
+    const char* name;
+    double value;
+};
+
+/// Every constant foliage_cull_constants.sh mirrors.
+inline constexpr foliage_cull_constant FOLIAGE_CULL_CONSTANTS[] = {
+    {"FOLIAGE_CULL_GROUP", FOLIAGE_CULL_GROUP},
+    {"FOLIAGE_CULL_MAX_FACES", FOLIAGE_CULL_MAX_FACES},
+    {"FOLIAGE_CULL_PLANES", FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES},
+    {"FOLIAGE_CULL_ROW_GROUPS", MAX_DISPATCH_GROUPS_PER_AXIS},
+    {"FOLIAGE_MAX_LODS", FOLIAGE_MAX_LODS},
+    {"FOLIAGE_MIN_FADE", FOLIAGE_MIN_FADE},
+    {"FOLIAGE_CULL_TYPE_DRAWN", FOLIAGE_CULL_TYPE_DRAWN},
+    {"FOLIAGE_CULL_TYPE_CASTS_SHADOWS", FOLIAGE_CULL_TYPE_CASTS_SHADOWS},
+    {"FOLIAGE_STORE_PLANT_WORDS", FOLIAGE_STORE_PLANT_WORDS},
+    {"FOLIAGE_STORE_CELL_WORDS", FOLIAGE_STORE_CELL_WORDS},
+    {"FOLIAGE_CHUNK_UINTS", sizeof(foliage_cull_chunk) / 4},
+    {"FOLIAGE_RUN_UINTS", sizeof(foliage_cull_run) / 4},
+    {"FOLIAGE_DRAW_UINTS", sizeof(foliage_cull_draw) / 4},
+    {"FOLIAGE_TYPE_UINTS", sizeof(foliage_cull_type_row) / 4},
+    {"FOLIAGE_TYPE_RADIUS", offsetof(foliage_cull_type_row, radius) / 4},
+    {"FOLIAGE_TYPE_CULL_RADIUS", offsetof(foliage_cull_type_row, cull_radius) / 4},
+    {"FOLIAGE_TYPE_CENTRE_HEIGHT", offsetof(foliage_cull_type_row, centre_height) / 4},
+    {"FOLIAGE_TYPE_MAX_DISTANCE_SQUARED", offsetof(foliage_cull_type_row, max_distance_squared) / 4},
+    {"FOLIAGE_TYPE_SHADOW_DISTANCE_SQUARED", offsetof(foliage_cull_type_row, shadow_distance_squared) / 4},
+    {"FOLIAGE_TYPE_CULL_SCREEN_SIZE", offsetof(foliage_cull_type_row, cull_screen_size) / 4},
+    {"FOLIAGE_TYPE_FADE_WIDTH", offsetof(foliage_cull_type_row, fade_width) / 4},
+    {"FOLIAGE_TYPE_FLAGS_AND_LEVELS", offsetof(foliage_cull_type_row, flags_and_levels) / 4},
+    {"FOLIAGE_TYPE_SCREEN_SIZES", offsetof(foliage_cull_type_row, screen_sizes) / 4},
+};
+
+} // namespace unravel

@@ -95,6 +95,9 @@ struct foliage_type
     uint64_t impostor_source = 0;
 };
 
+/// The least share of its pixels a fading plant keeps: a dither of 0 would draw it whole (lod_params.x of 0).
+constexpr float FOLIAGE_MIN_FADE = 1.0f / 256.0f;
+
 /// The most frames along an impostor atlas's side: a bake draws every frame of every submesh in one frame.
 constexpr uint32_t FOLIAGE_MAX_IMPOSTOR_FRAMES = 16;
 
@@ -163,6 +166,10 @@ struct foliage_lod_table
     /// The one level a shadow draws for @p screen_size: the level that covers most of the plant, none once it is mostly
     /// faded out.
     ENGINE_EXPORT auto choose_single(float screen_size) const -> int;
+
+    /// The coarsest level whose screen size still holds @p screen_size, ignoring the cull size and the transitions:
+    /// level 0 for a size above every level's.
+    ENGINE_EXPORT auto find_base_lod(float screen_size) const -> int;
 };
 
 /**

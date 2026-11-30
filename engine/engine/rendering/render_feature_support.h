@@ -50,6 +50,7 @@ enum class render_feature : std::uint8_t
     ui_msaa,
     temporal_probe,
     morph_compute,
+    gpu_foliage_culling,
 
     count
 };

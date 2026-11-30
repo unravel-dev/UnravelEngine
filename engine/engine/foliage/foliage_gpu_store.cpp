@@ -111,7 +111,7 @@ auto foliage_gpu_layout::plan_sync(const foliage_store& store) -> plan
     {
         for(size_t c = 0; c < cells.size(); ++c)
         {
-            if(infos_[c].hash != store.get_cell_hash(c) || infos_[c].max_scales.empty())
+            if(infos_[c].hash != store.get_cell_hash(c) || infos_[c].types.empty())
             {
                 infos_[c] = make_foliage_cell_info(store, c);
             }

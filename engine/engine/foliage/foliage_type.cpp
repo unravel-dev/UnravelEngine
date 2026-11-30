@@ -19,8 +19,6 @@ namespace
 constexpr float FOLIAGE_LOD0_SCREEN_SIZE = 1.0f;
 constexpr float FOLIAGE_LOD1_SCREEN_SIZE = 0.3f;
 constexpr float FOLIAGE_LOD_SCREEN_SIZE_FALLOFF = 0.5f;
-/// The least share of its pixels a fading plant keeps: a dither of 0 would draw it whole (lod_params.x of 0).
-constexpr float FOLIAGE_MIN_FADE = 1.0f / 256.0f;
 
 /// The coarsest level whose screen size still holds @p screen_size, as the models choose (no hysteresis): level 0 for a
 /// size above every limit.
@@ -175,6 +173,11 @@ auto foliage_lod_table::choose(float screen_size) const -> foliage_lod_choice
     choice.draws[0] = {uint8_t(base), 0.0f};
     choice.count = 1;
     return choice;
+}
+
+auto foliage_lod_table::find_base_lod(float screen_size) const -> int
+{
+    return foliage_find_base_lod(screen_sizes, screen_size);
 }
 
 auto foliage_lod_table::choose_single(float screen_size) const -> int

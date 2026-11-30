@@ -43,6 +43,13 @@ auto foliage_distance_to_box(const math::vec3& point, const math::bbox& box) -> 
     return math::length(point - nearest);
 }
 
+/// The distance from @p point to the farthest corner of @p box.
+auto foliage_farthest_from_box(const math::vec3& point, const math::bbox& box) -> float
+{
+    const math::vec3 far_corner = math::max(math::abs(point - box.min), math::abs(point - box.max));
+    return math::length(far_corner);
+}
+
 /// What the per-plant loop reads of a type, with the world scale folded in.
 struct foliage_type_frame
 {
@@ -96,8 +103,10 @@ auto foliage_cell_bounds(const foliage_select_input& input,
     const auto& info = (*input.cells)[index];
     float reach = 0.0f;
     float farthest = -1.0f;
-    for(const auto& [type, scale] : info.max_scales)
+    for(const auto& entry : info.types)
     {
+        const auto type = entry.type;
+        const float scale = entry.max_scale;
         if(type >= frames.size() || !frames[type].is_drawn || (for_shadows && !frames[type].casts_shadows))
         {
             continue;
@@ -193,8 +202,99 @@ void foliage_for_each_plant(const foliage_select_input& input,
     }
 }
 
-/// Groups the scratch lists of the visible cells into @p out's records and buckets; @p key_count keys, each made of
-/// (face * type count + type) * FOLIAGE_MAX_LODS + level.
+/// A cell that passed the cell tests: its index, the faces it reaches (a bit a face; 0 for a camera's view), and the
+/// distances from the eye to the nearest point of its box, its plants' reach included, and to its farthest corner.
+struct foliage_visible_cell
+{
+    uint32_t cell = 0;
+    uint8_t face_mask = 0;
+    float nearest = 0.0f;
+    float farthest = 0.0f;
+};
+
+/// The cells of @p input a camera at @p view draws plants of: their box with its plants' reach against the frustum,
+/// and its distance against the farthest any of its plants is drawn.
+auto foliage_find_view_cells(const foliage_select_input& input, const std::vector<foliage_type_frame>& frames, const foliage_select_view& view)
+    -> std::vector<foliage_visible_cell>
+{
+    std::vector<foliage_visible_cell> visible;
+    const auto& cells = input.store->get_cells();
+    for(size_t c = 0; c < cells.size(); ++c)
+    {
+        if(cells[c].instances.empty())
+        {
+            continue;
+        }
+        math::bbox box;
+        const float farthest = foliage_cell_bounds(input, frames, c, view.focal, false, box);
+        const float nearest = foliage_distance_to_box(view.eye, box);
+        if(farthest < 0.0f || nearest > farthest)
+        {
+            continue;
+        }
+        if(view.frustum != nullptr && !view.frustum->test_aabb(box))
+        {
+            continue;
+        }
+        visible.push_back({uint32_t(c), 0, nearest, foliage_farthest_from_box(view.eye, box)});
+    }
+    return visible;
+}
+
+/// The cells of @p input that cast a shadow into @p faces, with the mask of the faces each reaches: a nested light's
+/// farther faces leave out a cell wholly inside a nearer one.
+auto foliage_find_shadow_cells(const foliage_select_input& input,
+                               const std::vector<foliage_type_frame>& frames,
+                               const foliage_select_view& view,
+                               const foliage_shadow_faces& faces) -> std::vector<foliage_visible_cell>
+{
+    std::vector<foliage_visible_cell> visible;
+    const auto& cells = input.store->get_cells();
+    for(size_t c = 0; c < cells.size(); ++c)
+    {
+        if(cells[c].instances.empty())
+        {
+            continue;
+        }
+        math::bbox box;
+        // A plant too small in the camera's view, or past its shadow distance, casts no shadow.
+        const float farthest = foliage_cell_bounds(input, frames, c, view.focal, true, box);
+        const float nearest = foliage_distance_to_box(view.eye, box);
+        if(farthest < 0.0f || nearest > farthest)
+        {
+            continue;
+        }
+        uint8_t mask = 0;
+        for(uint8_t f = 0; f < faces.count; ++f)
+        {
+            const auto query = faces.frustums[f].classify_aabb(box);
+            if(query == math::volume_query::outside)
+            {
+                continue;
+            }
+            mask |= uint8_t(1u << f);
+            if(faces.nested && query == math::volume_query::inside)
+            {
+                break;
+            }
+        }
+        if(mask != 0)
+        {
+            visible.push_back({uint32_t(c), mask, nearest, foliage_farthest_from_box(view.eye, box)});
+        }
+    }
+    return visible;
+}
+
+/// Whether @p input holds what a selection or plan reads: a store, its cell infos and a palette, at a density above 0.
+auto is_foliage_input_complete(const foliage_select_input& input) -> bool
+{
+    return input.store != nullptr && input.cells != nullptr && !input.types.empty() && input.density > 0.0f &&
+           input.cells->size() == input.store->get_cells().size();
+}
+
+/// Groups the scratch lists of the visible cells into @p out's records and buckets; @p key_count keys
+/// (make_foliage_run_key).
 void foliage_group(foliage_selection& out, size_t type_count, size_t key_count)
 {
     out.key_counts.assign(key_count, 0u);
@@ -218,11 +318,11 @@ void foliage_group(foliage_selection& out, size_t type_count, size_t key_count)
         {
             continue;
         }
+        const auto parts = split_foliage_run_key(uint32_t(key), uint32_t(type_count));
         foliage_bucket bucket;
-        bucket.lod = uint8_t(key % FOLIAGE_MAX_LODS);
-        const size_t face_type = key / FOLIAGE_MAX_LODS;
-        bucket.type = uint16_t(face_type % type_count);
-        bucket.face = uint8_t(face_type / type_count);
+        bucket.lod = uint8_t(parts.lod);
+        bucket.type = uint16_t(parts.type);
+        bucket.face = uint8_t(parts.face);
         bucket.first = first;
         bucket.count = count;
         out.buckets.push_back(bucket);
@@ -262,14 +362,21 @@ auto make_foliage_cell_info(const foliage_store& store, size_t cell) -> foliage_
     for(const auto& instance : store.get_cells()[cell].instances)
     {
         const float scale = std::abs(foliage_unpack_half(instance.scale));
-        auto found = std::find_if(info.max_scales.begin(), info.max_scales.end(), [&](const auto& entry) { return entry.first == instance.type; });
-        if(found == info.max_scales.end())
+        auto found = std::find_if(info.types.begin(),
+                                  info.types.end(),
+                                  [&](const foliage_cell_type& entry)
+                                  {
+                                      return entry.type == instance.type;
+                                  });
+        if(found == info.types.end())
         {
-            info.max_scales.emplace_back(instance.type, scale);
+            info.types.push_back({instance.type, scale, scale, 1u});
         }
         else
         {
-            found->second = std::max(found->second, scale);
+            found->max_scale = std::max(found->max_scale, scale);
+            found->min_scale = std::min(found->min_scale, scale);
+            ++found->count;
         }
     }
     return info;
@@ -288,12 +395,7 @@ void foliage_selection::clear()
 void select_foliage(const foliage_select_input& input, const foliage_select_view& view, foliage_selection& out, bool parallel)
 {
     out.clear();
-    if(input.store == nullptr || input.cells == nullptr || input.types.empty() || input.density <= 0.0f)
-    {
-        return;
-    }
-    const auto& cells = input.store->get_cells();
-    if(input.cells->size() != cells.size())
+    if(!is_foliage_input_complete(input))
     {
         return;
     }
@@ -302,23 +404,9 @@ void select_foliage(const foliage_select_input& input, const foliage_select_view
     std::vector<uint32_t> first_storage;
     const auto& firsts = foliage_cell_firsts(input, first_storage);
 
-    for(size_t c = 0; c < cells.size(); ++c)
+    for(const auto& cell : foliage_find_view_cells(input, frames, view))
     {
-        if(cells[c].instances.empty())
-        {
-            continue;
-        }
-        math::bbox box;
-        const float farthest = foliage_cell_bounds(input, frames, c, view.focal, false, box);
-        if(farthest < 0.0f || foliage_distance_to_box(view.eye, box) > farthest)
-        {
-            continue;
-        }
-        if(view.frustum != nullptr && !view.frustum->test_aabb(box))
-        {
-            continue;
-        }
-        out.visible.push_back(uint32_t(c));
+        out.visible.push_back(cell.cell);
     }
     out.visible_cells = uint32_t(out.visible.size());
     foliage_prepare_scratch(out);
@@ -358,7 +446,8 @@ void select_foliage(const foliage_select_input& input, const foliage_select_view
                                    {
                                        const auto& draw = choice.draws[d];
                                        const uint32_t lod = std::min<uint32_t>(draw.lod, FOLIAGE_MAX_LODS - 1);
-                                       records.push_back({uint32_t(plant.type) * FOLIAGE_MAX_LODS + lod, first + uint32_t(i), draw.param});
+                                       const uint32_t key = make_foliage_run_key(0, plant.type, lod, uint32_t(input.types.size()));
+                                       records.push_back({key, first + uint32_t(i), draw.param});
                                    }
                                });
         tested.fetch_add(count, std::memory_order_relaxed);
@@ -378,13 +467,7 @@ void select_foliage_shadows(const foliage_select_input& input,
                             bool parallel)
 {
     out.clear();
-    if(input.store == nullptr || input.cells == nullptr || input.types.empty() || input.density <= 0.0f || faces.count == 0 ||
-       faces.frustums == nullptr)
-    {
-        return;
-    }
-    const auto& cells = input.store->get_cells();
-    if(input.cells->size() != cells.size())
+    if(!is_foliage_input_complete(input) || faces.count == 0 || faces.frustums == nullptr)
     {
         return;
     }
@@ -393,39 +476,10 @@ void select_foliage_shadows(const foliage_select_input& input,
     std::vector<uint32_t> first_storage;
     const auto& firsts = foliage_cell_firsts(input, first_storage);
 
-    for(size_t c = 0; c < cells.size(); ++c)
+    for(const auto& cell : foliage_find_shadow_cells(input, frames, view, faces))
     {
-        if(cells[c].instances.empty())
-        {
-            continue;
-        }
-        math::bbox box;
-        // A plant too small in the camera's view, or past its shadow distance, casts no shadow.
-        const float farthest = foliage_cell_bounds(input, frames, c, view.focal, true, box);
-        if(farthest < 0.0f || foliage_distance_to_box(view.eye, box) > farthest)
-        {
-            continue;
-        }
-        uint8_t mask = 0;
-        for(uint8_t f = 0; f < faces.count; ++f)
-        {
-            const auto query = faces.frustums[f].classify_aabb(box);
-            if(query == math::volume_query::outside)
-            {
-                continue;
-            }
-            mask |= uint8_t(1u << f);
-            if(faces.nested && query == math::volume_query::inside)
-            {
-                break;
-            }
-        }
-        if(mask == 0)
-        {
-            continue;
-        }
-        out.visible.push_back(uint32_t(c));
-        out.face_masks.push_back(mask);
+        out.visible.push_back(cell.cell);
+        out.face_masks.push_back(cell.face_mask);
     }
     out.visible_cells = uint32_t(out.visible.size());
     foliage_prepare_scratch(out);
@@ -473,8 +527,10 @@ void select_foliage_shadows(const foliage_select_input& input,
                                        {
                                            continue;
                                        }
-                                       const uint32_t key = (uint32_t(f) * uint32_t(type_count) + plant.type) * FOLIAGE_MAX_LODS +
-                                                            std::min<uint32_t>(uint32_t(lod), FOLIAGE_MAX_LODS - 1);
+                                       const uint32_t key = make_foliage_run_key(f,
+                                                                                 plant.type,
+                                                                                 std::min<uint32_t>(uint32_t(lod), FOLIAGE_MAX_LODS - 1),
+                                                                                 uint32_t(type_count));
                                        records.push_back({key, first + uint32_t(i), 0.0f});
                                        if(faces.nested && query == math::volume_query::inside)
                                        {
@@ -490,6 +546,205 @@ void select_foliage_shadows(const foliage_select_input& input,
                              run_cell);
     out.tested_instances = tested.load();
     foliage_group(out, type_count, size_t(faces.count) * type_count * FOLIAGE_MAX_LODS);
+}
+
+namespace
+{
+/// The cull's row of type @p type: @p frame's world lengths and the type's level table.
+auto make_foliage_cull_type_row(const foliage_type_frame& frame, const foliage_lod_table& lods) -> foliage_cull_type_row
+{
+    foliage_cull_type_row row;
+    row.radius = frame.radius;
+    row.cull_radius = frame.cull_radius;
+    row.centre_height = frame.centre_height;
+    row.max_distance_squared = frame.max_distance_squared;
+    row.shadow_distance_squared = frame.shadow_distance_squared;
+    row.cull_screen_size = lods.cull_screen_size;
+    row.fade_width = lods.fade_width;
+    const uint32_t levels = std::min<uint32_t>(lods.lod_count, FOLIAGE_MAX_LODS);
+    const uint32_t flags =
+        (frame.is_drawn ? FOLIAGE_CULL_TYPE_DRAWN : 0u) | (frame.casts_shadows ? FOLIAGE_CULL_TYPE_CASTS_SHADOWS : 0u);
+    row.flags_and_levels = flags | (levels << 8u);
+    for(uint32_t lod = 0; lod < levels && lod < lods.screen_sizes.size(); ++lod)
+    {
+        row.screen_sizes[lod] = lods.screen_sizes[lod];
+    }
+    return row;
+}
+
+/// The levels the plants of a type in a cell can pick by their size (foliage_lod_table::find_base_lod): the finest at
+/// their largest size, the coarsest at their smallest. A transition reaches one level past either.
+struct foliage_base_range
+{
+    uint32_t finest = 0;
+    uint32_t coarsest = 0;
+};
+
+/// The base levels @p entry's plants pick in cell @p cell: the largest scale at the nearest distance, the smallest at the
+/// farthest.
+auto foliage_find_base_range(const foliage_select_input& input,
+                             const foliage_type_frame& frame,
+                             const foliage_cell_type& entry,
+                             const foliage_visible_cell& cell,
+                             float focal) -> foliage_base_range
+{
+    const auto& lods = input.types[entry.type].lods;
+    const float largest = get_foliage_screen_size(frame.radius * entry.max_scale, cell.nearest * cell.nearest, focal) * input.distance_scale;
+    const float smallest = get_foliage_screen_size(frame.radius * entry.min_scale, cell.farthest * cell.farthest, focal) * input.distance_scale;
+    return {uint32_t(std::max(lods.find_base_lod(largest), 0)), uint32_t(std::max(lods.find_base_lod(smallest), 0))};
+}
+
+/**
+ * @brief What both plans do: the type table, the chunks of every visible cell, then for each type standing in a
+ * visible cell @p add_room(cell, entry, frame, base levels) adds the room its plants take to @p capacities, and the
+ * runs are laid out back to back from them.
+ */
+template<typename AddRoom>
+void foliage_plan_cells(const foliage_select_input& input,
+                        const std::vector<foliage_type_frame>& frames,
+                        const std::vector<foliage_visible_cell>& visible,
+                        float focal,
+                        std::vector<uint32_t>& capacities,
+                        foliage_gpu_cull_plan& out,
+                        AddRoom&& add_room)
+{
+    out.visible_cells = uint32_t(visible.size());
+    out.types.clear();
+    for(size_t t = 0; t < frames.size(); ++t)
+    {
+        out.types.push_back(make_foliage_cull_type_row(frames[t], input.types[t].lods));
+    }
+    std::vector<uint32_t> first_storage;
+    const auto& firsts = foliage_cell_firsts(input, first_storage);
+    const auto& cells = input.store->get_cells();
+    for(const auto& cell : visible)
+    {
+        const uint32_t first = cell.cell < firsts.size() ? firsts[cell.cell] : 0u;
+        const auto plants = uint32_t(cells[cell.cell].instances.size());
+        for(uint32_t offset = 0; offset < plants; offset += FOLIAGE_CULL_GROUP)
+        {
+            out.chunks.push_back({first + offset, std::min(FOLIAGE_CULL_GROUP, plants - offset), cell.face_mask, 0u});
+        }
+        out.tested_instances += plants;
+        for(const auto& entry : (*input.cells)[cell.cell].types)
+        {
+            if(entry.type >= frames.size() || !frames[entry.type].is_drawn)
+            {
+                continue;
+            }
+            add_room(cell, entry, frames[entry.type], foliage_find_base_range(input, frames[entry.type], entry, cell, focal));
+        }
+    }
+    out.runs.assign(capacities.size(), foliage_cull_run{});
+    uint32_t first = 0;
+    for(size_t key = 0; key < capacities.size(); ++key)
+    {
+        out.runs[key] = {first, capacities[key]};
+        first += capacities[key];
+    }
+    out.record_count = first;
+}
+
+/// The levels type @p type draws, held to FOLIAGE_MAX_LODS: as its row says (make_foliage_cull_type_row).
+auto get_foliage_cull_levels(const foliage_select_input& input, uint16_t type) -> uint32_t
+{
+    return std::min<uint32_t>(input.types[type].lods.lod_count, FOLIAGE_MAX_LODS);
+}
+} // namespace
+
+void foliage_gpu_cull_plan::clear()
+{
+    chunks.clear();
+    types.clear();
+    runs.clear();
+    record_count = 0;
+    face_count = 1;
+    visible_cells = 0;
+    tested_instances = 0;
+}
+
+auto can_cull_foliage_on_gpu(const foliage_select_input& input) -> bool
+{
+    return input.hidden == nullptr || input.hidden->empty();
+}
+
+void plan_foliage_gpu_cull(const foliage_select_input& input, const foliage_select_view& view, foliage_gpu_cull_plan& out)
+{
+    out.clear();
+    if(!is_foliage_input_complete(input))
+    {
+        return;
+    }
+    const auto frames = foliage_make_type_frames(input, foliage_world_scale(input.world));
+    const auto type_count = uint32_t(input.types.size());
+    std::vector<uint32_t> capacities(size_t(type_count) * FOLIAGE_MAX_LODS, 0u);
+    foliage_plan_cells(input,
+                       frames,
+                       foliage_find_view_cells(input, frames, view),
+                       view.focal,
+                       capacities,
+                       out,
+                       [&](const foliage_visible_cell& /*cell*/,
+                           const foliage_cell_type& entry,
+                           const foliage_type_frame& /*frame*/,
+                           const foliage_base_range& bases)
+                       {
+                           const uint32_t levels = get_foliage_cull_levels(input, entry.type);
+                           // A transition draws the level before the one a size picks, or the one after it.
+                           const uint32_t finest = bases.finest > 0 ? bases.finest - 1 : 0;
+                           const uint32_t coarsest = std::min(bases.coarsest + 1, levels > 0 ? levels - 1 : 0u);
+                           for(uint32_t lod = finest; lod <= coarsest && lod < levels; ++lod)
+                           {
+                               capacities[make_foliage_run_key(0, entry.type, lod, type_count)] += entry.count;
+                           }
+                       });
+}
+
+void plan_foliage_gpu_shadow_cull(const foliage_select_input& input,
+                                  const foliage_select_view& view,
+                                  const foliage_shadow_faces& faces,
+                                  foliage_gpu_cull_plan& out)
+{
+    out.clear();
+    if(!is_foliage_input_complete(input) || faces.count == 0 || faces.count > FOLIAGE_CULL_MAX_FACES || faces.frustums == nullptr)
+    {
+        return;
+    }
+    out.face_count = faces.count;
+    const auto frames = foliage_make_type_frames(input, foliage_world_scale(input.world));
+    const auto type_count = uint32_t(input.types.size());
+    std::vector<uint32_t> capacities(size_t(faces.count) * type_count * FOLIAGE_MAX_LODS, 0u);
+    foliage_plan_cells(input,
+                       frames,
+                       foliage_find_shadow_cells(input, frames, view, faces),
+                       view.focal,
+                       capacities,
+                       out,
+                       [&](const foliage_visible_cell& cell,
+                           const foliage_cell_type& entry,
+                           const foliage_type_frame& frame,
+                           const foliage_base_range& bases)
+                       {
+                           const uint32_t levels = get_foliage_cull_levels(input, entry.type);
+                           if(!frame.casts_shadows || levels == 0)
+                           {
+                               return;
+                           }
+                           // One level a plant: the camera's plus the bias, held at the coarsest.
+                           const uint32_t finest = std::min(bases.finest + faces.lod_bias, levels - 1u);
+                           const uint32_t coarsest = std::min(bases.coarsest + faces.lod_bias, levels - 1u);
+                           for(uint32_t f = 0; f < faces.count; ++f)
+                           {
+                               if((cell.face_mask & (1u << f)) == 0u)
+                               {
+                                   continue;
+                               }
+                               for(uint32_t lod = finest; lod <= coarsest; ++lod)
+                               {
+                                   capacities[make_foliage_run_key(f, entry.type, lod, type_count)] += entry.count;
+                               }
+                           }
+                       });
 }
 
 } // namespace unravel

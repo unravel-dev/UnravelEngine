@@ -876,6 +876,8 @@ auto deferred::init(rtti::context& ctx) -> bool
         }
     }
 
+    foliage_culler_.init(ctx);
+
     card_capture_program_.cache_uniforms();
     // The default surface keeps every texel anyway: the default fragment variant.
     card_capture_program_.program = load_geom_program("card_capture", default_variant);
@@ -1096,6 +1098,7 @@ void deferred::update_skinned_batch_programs(bool is_batching)
 auto deferred::deinit(rtti::context& ctx) -> bool
 {
     decal_pass_.deinit();
+    foliage_culler_.release();
     return true;
 }
 

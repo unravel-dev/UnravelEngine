@@ -67,6 +67,8 @@ namespace Unravel.Core
         TemporalStabilityProbe = 20,
         /// <summary>Morph targets deform on the GPU; without it the CPU deforms them.</summary>
         GpuMorphTargets = 21,
+        /// <summary>Foliage is culled and its levels chosen on the GPU; without it the CPU culls it.</summary>
+        GpuFoliageCulling = 22,
     }
 
     /// <summary>

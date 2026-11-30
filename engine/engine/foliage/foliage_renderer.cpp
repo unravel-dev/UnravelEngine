@@ -3,6 +3,8 @@
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
+#include <engine/rendering/model.h>
+#include <graphics/graphics.h>
 #include <graphics/texture.h>
 
 #include <logging/logging.h>
@@ -186,7 +188,7 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
             draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
             how.impostor->bind(type);
             bgfx::setInstanceDataBuffer(&instances, bucket.first, count);
-            if(how.submit_impostor(type))
+            if(how.submit_impostor(type, nullptr))
             {
                 drawn += count;
                 if(draw_count != nullptr)
@@ -209,7 +211,7 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
                                      draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
                                      mesh_ref.bind_render_buffers_for_submesh(static_cast<const mesh::submesh*>(submesh), bucket.lod);
                                      bgfx::setInstanceDataBuffer(&instances, bucket.first, count);
-                                     if(how.submit(mat))
+                                     if(how.submit(mat, nullptr))
                                      {
                                          drawn += count;
                                          if(draw_count != nullptr)
@@ -224,6 +226,118 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
                                  });
     }
     return drawn;
+}
+
+void make_foliage_gpu_draws(foliage_view_draw& draw)
+{
+    auto& cull = draw.gpu_cull;
+    cull.draws.clear();
+    cull.table.clear();
+    const auto type_count = uint32_t(draw.types.size());
+    for(uint32_t key = 0; key < uint32_t(cull.plan.runs.size()) && type_count > 0; ++key)
+    {
+        const auto run = cull.plan.get_run(key);
+        const auto parts = split_foliage_run_key(key, type_count);
+        const auto& type = draw.types[parts.type];
+        if(run.size == 0 || !type.mesh_ptr)
+        {
+            continue;
+        }
+        foliage_gpu_draw entry;
+        entry.type = uint16_t(parts.type);
+        entry.lod = uint8_t(parts.lod);
+        entry.face = uint8_t(parts.face);
+        entry.run = run;
+        if(entry.lod == type.impostor_lod)
+        {
+            // The impostor quad: two triangles of a static index buffer of its own.
+            constexpr uint32_t quad_indices = 6;
+            cull.draws.push_back(entry);
+            cull.table.push_back({key, quad_indices, 0u, 0u});
+            continue;
+        }
+        for_each_foliage_submesh(type,
+                                 entry.lod,
+                                 [&](const material& mat, const void* submesh, uint32_t /*submesh_index*/, const math::mat4& node)
+                                 {
+                                     const auto* part = static_cast<const mesh::submesh*>(submesh);
+                                     // A surface of the translucency pass is not drawn as a plant.
+                                     const bool is_drawn = is_material_drawn_in(mat, model_material_pass::deferred, nullptr);
+                                     if(!is_drawn || part->face_start < 0 || part->face_count == 0)
+                                     {
+                                         return;
+                                     }
+                                     auto submesh_draw = entry;
+                                     submesh_draw.submesh = submesh;
+                                     submesh_draw.mat = &mat;
+                                     submesh_draw.node = node;
+                                     cull.draws.push_back(submesh_draw);
+                                     cull.table.push_back({key, part->face_count * 3u, uint32_t(part->face_start) * 3u, 0u});
+                                 });
+    }
+}
+
+void submit_foliage_draw(bgfx::ViewId view, bgfx::ProgramHandle program, const foliage_indirect_call* call)
+{
+    if(call == nullptr)
+    {
+        bgfx::submit(view, program, 0, BGFX_DISCARD_ALL);
+        return;
+    }
+    gfx::submit_indirect(view, program, call->args, call->draw, 1, 0, BGFX_DISCARD_ALL);
+}
+
+auto submit_foliage_gpu_draws(const foliage_view_draw& draw, const foliage_draw_uniforms& uniforms, int face, const foliage_bucket_submit& how)
+    -> uint32_t
+{
+    const auto* buffers = draw.gpu_cull.buffers;
+    if(draw.gpu == nullptr || !draw.gpu->is_ready() || buffers == nullptr)
+    {
+        return 0;
+    }
+    uint32_t submitted = 0;
+    const uint32_t base = draw.gpu->get_instance_base();
+    const auto& draws = draw.gpu_cull.draws;
+    for(uint32_t index = 0; index < uint32_t(draws.size()); ++index)
+    {
+        const auto& entry = draws[index];
+        if((face >= 0 && entry.face != uint8_t(face)) || entry.type >= draw.types.size())
+        {
+            continue;
+        }
+        const auto& type = draw.types[entry.type];
+        const bool is_impostor = entry.submesh == nullptr;
+        if(!type.mesh_ptr || (is_impostor && (how.impostor == nullptr || !how.submit_impostor)) || (!is_impostor && entry.mat == nullptr))
+        {
+            continue;
+        }
+        foliage_indirect_call call;
+        call.records = buffers->records;
+        call.args = buffers->args;
+        call.run = entry.run;
+        call.draw = index;
+        uniforms.submit(base, draw.world, entry.node);
+        draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
+        if(is_impostor)
+        {
+            how.impostor->bind(type);
+        }
+        else
+        {
+            type.mesh_ptr->bind_render_buffers_for_submesh(static_cast<const mesh::submesh*>(entry.submesh), entry.lod);
+        }
+        bgfx::setInstanceDataBuffer(call.records, call.run.first, call.run.size);
+        const bool is_submitted = is_impostor ? how.submit_impostor(type, &call) : how.submit(*entry.mat, &call);
+        if(is_submitted)
+        {
+            ++submitted;
+        }
+        else
+        {
+            bgfx::discard();
+        }
+    }
+    return submitted;
 }
 
 auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
@@ -242,11 +356,12 @@ auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
             continue;
         }
         float reach = 0.0f;
-        for(const auto& [type, scale] : (*input.cells)[c].max_scales)
+        for(const auto& entry : (*input.cells)[c].types)
         {
-            if(type < input.types.size())
+            if(entry.type < input.types.size())
             {
-                reach = std::max(reach, (input.types[type].radius + math::length(input.types[type].center)) * scale);
+                const auto& type = input.types[entry.type];
+                reach = std::max(reach, (type.radius + math::length(type.center)) * entry.max_scale);
             }
         }
         const math::vec3 low = cell.box_min - math::vec3(reach);

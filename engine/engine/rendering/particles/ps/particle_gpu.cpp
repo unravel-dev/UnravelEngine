@@ -5,6 +5,7 @@
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/gi/global_sdf_clipmap.h>
 #include <engine/rendering/gpu_resource_utils.h>
+#include <engine/rendering/pipeline/passes/pass_helpers.h>
 #include <engine/rendering/render_feature_support.h>
 #include <graphics/graphics.h>
 #include <graphics/render_pass.h>
@@ -23,8 +24,6 @@ namespace
 {
 
 constexpr uint32_t k_min_pool_capacity = 4096;
-/// Most groups one dimension of a dispatch holds (the D3D11 and GL minimum).
-constexpr uint32_t k_max_dispatch_groups = 65535;
 constexpr uint32_t k_min_table_rows = 256;
 constexpr uint32_t k_min_lut_blocks = 16;
 constexpr uint32_t k_min_staging_records = 256;
@@ -181,14 +180,12 @@ auto refresh(const std::shared_ptr<gpu_program>& program) -> bool
 using gpu_resource::destroy_handle;
 using gpu_resource::grow_capacity;
 
-/// Dispatches @p threads threads of @p program in groups of gpu_group_threads. Groups past one dimension's limit
-/// fold into rows: the shader's thread index is gl_GlobalInvocationID.y x (k_max_dispatch_groups x
-/// gpu_group_threads) + gl_GlobalInvocationID.x, and every shader bounds-checks its index.
+/// Dispatches @p threads threads of @p program in groups of gpu_group_threads, folded into rows past one
+/// dimension's limit (dispatch_folded_groups): the shader's thread index is gl_GlobalInvocationID.y x
+/// (MAX_DISPATCH_GROUPS_PER_AXIS x gpu_group_threads) + gl_GlobalInvocationID.x, and every shader bounds-checks it.
 void dispatch_threads(bgfx::ViewId view, bgfx::ProgramHandle program, uint32_t threads)
 {
-    const uint32_t groups = std::max((threads + gpu_group_threads - 1) / gpu_group_threads, 1u);
-    const uint32_t rows = (groups + k_max_dispatch_groups - 1) / k_max_dispatch_groups;
-    gfx::dispatch(view, program, rows > 1 ? k_max_dispatch_groups : groups, rows, 1);
+    dispatch_folded_groups(view, program, compute_group_count(threads, gpu_group_threads));
 }
 
 } // namespace

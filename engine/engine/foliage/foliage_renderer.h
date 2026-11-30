@@ -3,6 +3,7 @@
 
 #include <engine/foliage/ecs/systems/foliage_system.h>
 #include <engine/foliage/foliage_culling.h>
+#include <engine/foliage/foliage_gpu_cull.h>
 #include <engine/rendering/gpu_program.h>
 
 #include <graphics/index_buffer.h>
@@ -59,7 +60,46 @@ struct ENGINE_EXPORT foliage_impostor_resources
     gfx::program::uniform_ptr s_impostor_subsurface;
 };
 
-/// One component's plants as one view draws them: its draw input and the selection made for the view.
+/// One indirect draw of a GPU-culled view: a run of records drawn with one submesh of a type's level, or with the
+/// type's impostor.
+struct foliage_gpu_draw
+{
+    uint16_t type = 0;
+    uint8_t lod = 0;
+    uint8_t face = 0;
+    /// The run it draws: the instance data it binds.
+    foliage_cull_run run;
+    /// The submesh (mesh::submesh) and its material and node; a null submesh draws the impostor.
+    const void* submesh = nullptr;
+    const material* mat = nullptr;
+    math::mat4 node{1.0f};
+};
+
+/// A view's GPU cull (foliage_gpu_cull.h), when it runs there: its plan, its draws and the buffers dispatched for them.
+struct foliage_gpu_cull_state
+{
+    /// Whether the view is culled on the GPU this frame.
+    bool is_used = false;
+    foliage_gpu_cull_plan plan;
+    /// The draws, and what cs_foliage_draw_args.eshader reads of them, in the same order.
+    std::vector<foliage_gpu_draw> draws;
+    std::vector<foliage_cull_draw> table;
+    /// Set by the dispatch; null until then, or when it dispatched nothing.
+    const foliage_gpu_culler::buffers* buffers = nullptr;
+};
+
+/// The run a GPU-culled draw reads its instances from, and its draw argument, for the submit callbacks.
+struct foliage_indirect_call
+{
+    bgfx::DynamicVertexBufferHandle records = BGFX_INVALID_HANDLE;
+    bgfx::IndirectBufferHandle args = BGFX_INVALID_HANDLE;
+    foliage_cull_run run;
+    /// The draw's index among the view's arguments.
+    uint32_t draw = 0;
+};
+
+/// One component's plants as one view draws them: its draw input, and the selection made for the view on the CPU or
+/// the plan of its cull on the GPU.
 struct foliage_view_draw
 {
     math::mat4 world{1.0f};
@@ -67,6 +107,7 @@ struct foliage_view_draw
     std::vector<foliage_type_draw> types;
     foliage_gpu_store* gpu = nullptr;
     foliage_selection selection;
+    foliage_gpu_cull_state gpu_cull;
 };
 
 /**
@@ -77,15 +118,38 @@ ENGINE_EXPORT void for_each_foliage_submesh(const foliage_type_draw& type,
                                             uint32_t lod,
                                             const std::function<void(const material&, const void* submesh, uint32_t submesh_index, const math::mat4& node)>& draw);
 
-/// How submit_foliage_buckets draws: a bucket's submeshes through @p submit(material), which begins the program, sets
-/// its state and submits (false skips it), and an impostor bucket through @p submit_impostor(type) after @p impostor
-/// binds it; without them impostor buckets are skipped.
+/// How submit_foliage_buckets and submit_foliage_gpu_draws draw: a submesh through @p submit(material, call), which
+/// begins the program, sets its state and submits with submit_foliage_draw (false skips it), and an impostor through
+/// @p submit_impostor(type, call) after @p impostor binds it; without them impostors are skipped. @p call is null for a
+/// direct draw, else the indirect draw to submit.
 struct foliage_bucket_submit
 {
-    std::function<bool(const material&)> submit;
+    std::function<bool(const material&, const foliage_indirect_call*)> submit;
     const foliage_impostor_resources* impostor = nullptr;
-    std::function<bool(const foliage_type_draw&)> submit_impostor;
+    std::function<bool(const foliage_type_draw&, const foliage_indirect_call*)> submit_impostor;
 };
+
+/**
+ * @brief The draws of @p draw's GPU cull (draw.gpu_cull.plan) into draw.gpu_cull.draws and .table: for each run with
+ * room, one a submesh of its type's level whose material the G-buffer draws (not one of the translucency pass), or one
+ * for an impostor level.
+ */
+ENGINE_EXPORT void make_foliage_gpu_draws(foliage_view_draw& draw);
+
+/// Submits the draw set up so far into view @p view with @p program: directly when @p call is null, else as @p call's
+/// indirect draw.
+ENGINE_EXPORT void submit_foliage_draw(bgfx::ViewId view, bgfx::ProgramHandle program, const foliage_indirect_call* call);
+
+/**
+ * @brief Draws a GPU-culled view (draw.gpu_cull, after its dispatch), @p face's draws alone when @p face is not
+ * negative: for each draw, binds the mesh or the impostor quad, the store and the run's records as instance data, sets
+ * the foliage uniforms and calls @p how's submit with the draw's indirect call.
+ * @return How many draws it submitted.
+ */
+ENGINE_EXPORT auto submit_foliage_gpu_draws(const foliage_view_draw& draw,
+                                            const foliage_draw_uniforms& uniforms,
+                                            int face,
+                                            const foliage_bucket_submit& how) -> uint32_t;
 
 /**
  * @brief Draws the records of @p selection's buckets into @p view, @p face's alone when @p face is not negative: for

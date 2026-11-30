@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <array>
+#include <engine/foliage/foliage_gpu_cull.h>
+
 #include <cstdint>
 #include <numeric>
 #include <string>
@@ -702,17 +704,22 @@ void draw_pipeline_section(const rendering::pipeline_stats& pstats)
                    pstats.terrain_draws,
                    "Terrain patches in view, and the draws they took: one for the patches of each\n"
                    "height page and patch size, and one for each patch with holes."});
+    // Culled on the GPU, plants are counted through a readback, only while a view shows the count.
+    request_foliage_gpu_counts();
     draw_pair_row({"Foliage",
                    pstats.drawn_foliage_instances,
                    pstats.foliage_draws,
                    "Plants of Foliage components drawn, counted once for each submesh drawn and twice\n"
                    "while one dithers between two levels, and the draws they took, shadow maps included:\n"
-                   "one for each type, level and submesh in view."});
+                   "one for each type, level and submesh in view. Culled on the GPU, the plants come\n"
+                   "back a few frames late, and a draw is made for every level a plant could reach, so\n"
+                   "some draw nothing."});
     draw_pair_row({"Shadow Casters",
                    pstats.drawn_models_for_shadows + pstats.drawn_skinned_models_for_shadows,
                    pstats.drawn_submeshes_for_shadows + pstats.drawn_skinned_submeshes_for_shadows,
                    "Models and submeshes drawn into shadow maps. Cascades and cube faces draw a\n"
-                   "mesh again, so this can exceed the meshes of the main pass."});
+                   "mesh again, so this can exceed the meshes of the main pass. Plants culled on the\n"
+                   "GPU are not counted here."});
     draw_row({"Lights",
               fmt::format("{}", pstats.drawn_lights),
               "Lights evaluated for the scene. Each one adds shading cost."});
