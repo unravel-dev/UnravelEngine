@@ -32,6 +32,7 @@ void register_volume_component_script_bindings();
 void register_decal_component_script_bindings();
 void register_terrain_component_script_bindings();
 void register_wind_component_script_bindings();
+void register_foliage_component_script_bindings();
 void register_dynamic_renderer_script_bindings();
 void register_post_process_material_script_bindings();
 void register_audio_source_component_script_bindings();

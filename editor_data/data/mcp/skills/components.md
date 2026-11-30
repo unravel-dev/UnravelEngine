@@ -848,8 +848,14 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   scale, up}]} places plants exactly. foliage_erase {entity_id, points, radius,
   types, ids} removes them (while playing it hides them until play stops).
   Each call is one undo step. foliage_query {entity_id, center, radius, limit}
-  lists plants with their ids; foliage_stats {entity_id} counts them by type and
-  says what they take on the GPU.
+  lists the nearest plants with their ids; foliage_stats {entity_id} counts them
+  by type and says what they take on the GPU.
+- In C#, FoliageComponent.FindInstances(center, radius, limit, type, shape)
+  returns the drawn plants nearest first (id, type, position, rotation, up,
+  yaw, scale); FindType(name) and GetTypeName(index) name the palette's types;
+  HideInstance(id) hides a plant (a felled tree) until play stops, in a game
+  until the scene loads again; isLoaded says the placed plants can be read.
+  The plants Around Camera rules grow are not instances and are not found.
 - foliage_convert {entity_ids, foliage_entity_id} turns Model entities into
   instances (one type per mesh, made beside the mesh with the model's materials
   and Cull Screen Size) and deletes them, as the Hierarchy's Convert to Foliage

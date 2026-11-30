@@ -113,6 +113,12 @@ public:
     /// component's Density Scale and Distance Scale, and the metres within which plants sway in their shadows.
     void set_project_settings(float density, float distance, float shadow_wind_distance);
 
+    /// The project's foliage Density Scale, 0 to 1: the share of every component's drawn plants it keeps.
+    auto get_project_density() const -> float
+    {
+        return project_density_;
+    }
+
     /// Metres from the camera within which swaying plants sway in their shadows (the project's foliage Shadow Wind
     /// Distance); 0 casts every shadow still.
     auto get_shadow_wind_distance() const -> float

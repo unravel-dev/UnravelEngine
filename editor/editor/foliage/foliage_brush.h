@@ -2,6 +2,7 @@
 
 #include <context/context.hpp>
 #include <engine/assets/asset_handle.h>
+#include <engine/foliage/foliage_query.h>
 #include <engine/foliage/foliage_store.h>
 
 #include <entt/entity/registry.hpp>
@@ -45,27 +46,6 @@ struct foliage_brush_settings
     bool erase_chosen_only = false;
     /// The brush works the other way while held: a paint brush erases the chosen types.
     bool invert = false;
-};
-
-/// The space a foliage query looks in around its centre.
-enum class foliage_query_shape : uint8_t
-{
-    /// Within the radius of the centre.
-    sphere,
-    /// Within the radius of the centre across x and z, at any height, as a brush reaches.
-    column,
-};
-
-/// A plant placed or found, in world space.
-struct foliage_world_instance
-{
-    uint32_t id = 0;
-    uint16_t type = 0;
-    math::vec3 position{0.0f};
-    math::vec3 up{0.0f, 1.0f, 0.0f};
-    /// Radians about the up axis.
-    float yaw = 0.0f;
-    float scale = 1.0f;
 };
 
 /// What a Foliage component holds.
@@ -146,7 +126,7 @@ public:
         -> entt::handle;
 
     /// The plants of @p foliage within @p radius metres of world @p centre (every plant for a radius below 0), in
-    /// @p shape, at most @p limit of them. Only the cells the radius reaches are read.
+    /// @p shape: the @p limit nearest, nearest first. Only the cells the radius reaches are read.
     static auto query(entt::handle foliage,
                       const math::vec3& centre,
                       float radius,

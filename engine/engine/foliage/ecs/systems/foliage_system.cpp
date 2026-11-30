@@ -1,12 +1,12 @@
 #include "foliage_system.h"
 
 #include <engine/ecs/components/id_component.h>
-#include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
 #include <engine/engine.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
+#include <engine/foliage/foliage_query.h>
 #include <engine/foliage/foliage_renderer.h>
 #include <engine/foliage/foliage_scatter.h>
 #include <engine/foliage/foliage_store.h>
@@ -238,9 +238,7 @@ auto foliage_system::prepare_store(const foliage_component& component,
                                    std::vector<foliage_type_draw>& types,
                                    foliage_gpu_store*& gpu) -> bool
 {
-    const auto owner = component.get_owner();
-    const auto* transform = owner ? owner.try_get<transform_component>() : nullptr;
-    world = transform != nullptr ? math::mat4(transform->get_transform_global().get_matrix()) : math::mat4(1.0f);
+    world = get_foliage_component_world(component);
     gpu = nullptr;
     types.clear();
     input.types.clear();

@@ -462,9 +462,9 @@ void register_foliage_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "foliage_query",
          .description =
-             "List the plants of a Foliage component within radius metres of a world center (every plant without a "
-             "radius), at most limit of them (default 100, at most 5000): each one's id, palette type, world position, "
-             "up axis, yaw in degrees and scale. Read only.",
+             "List the stored plants of a Foliage component within radius metres of a world center (every plant "
+             "without a radius), the limit nearest first (default 100, at most 5000), hidden and thinned ones "
+             "included: each one's id, palette type, world position, up axis, yaw in degrees and scale. Read only.",
          .input_schema_json =
              R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"center":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"radius":{"type":"number","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":5000}},"required":["entity_id"]})json",
          .handler =

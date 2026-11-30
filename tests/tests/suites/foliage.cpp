@@ -31,6 +31,7 @@
  *     a narrower slope or a lower density keeps exactly a part of the plants, and a Generate's ids are unique;
  *   - an Around Camera ring grows the cells around the camera with the sources that reach each, keeps the cells it
  *     draws while new sources' cells are made, and does not grow its store with the distance travelled;
+ *   - a plant query finds exactly the plants within its sphere or column, in world space, up to its limit;
  *   - the wind a view draws with comes from the scene's first active Wind, its values kept in their ranges, and still
  *     air without one; a type's answer to it holds its bend, flutter, mesh height and wind distance.
  */
@@ -41,6 +42,7 @@
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/foliage/foliage_impostor.h>
+#include <engine/foliage/foliage_query.h>
 #include <engine/foliage/foliage_renderer.h>
 #include <engine/foliage/foliage_scatter.h>
 #include <engine/ecs/components/transform_component.h>
@@ -1481,6 +1483,194 @@ void test_scatter_ring(rtti::context& ctx)
     check(store.get_instance_count() == 0 && store.get_cells().empty(), "a reset drops every cell");
 }
 
+/// A query of @p store around @p centre within @p radius, the @p limit nearest.
+auto make_query(const math::vec3& centre, float radius, size_t limit, foliage_query_shape shape = foliage_query_shape::sphere)
+    -> foliage_query_params
+{
+    foliage_query_params params;
+    params.centre = centre;
+    params.radius = radius;
+    params.limit = limit;
+    params.shape = shape;
+    return params;
+}
+
+/// The plants of @p store, decoded, with the squared distance from @p centre in @p shape of each.
+auto get_query_reference(const foliage_store& store, const math::mat4& world, const math::vec3& centre, foliage_query_shape shape)
+    -> std::vector<std::pair<float, foliage_placement>>
+{
+    std::vector<std::pair<float, foliage_placement>> plants;
+    for(size_t c = 0; c < store.get_cells().size(); ++c)
+    {
+        for(const auto& plant : store.decode_cell(c))
+        {
+            const math::vec3 offset = math::vec3(world * math::vec4(plant.position, 1.0f)) - centre;
+            const float across = offset.x * offset.x + offset.z * offset.z;
+            plants.emplace_back(shape == foliage_query_shape::column ? across : across + offset.y * offset.y, plant);
+        }
+    }
+    return plants;
+}
+
+void test_query()
+{
+    const auto store = make_grid_store(40, 3.1f, 3);
+    const math::mat4 identity(1.0f);
+    const math::vec3 centre(40.0f, 0.0f, 50.0f);
+    const float radius = 13.0f;
+    // Every plant within the radius, found by walking them all. The ground rolls, so a column holds more than a sphere.
+    size_t sphere_count = 0;
+    size_t column_count = 0;
+    for(const auto& item : get_query_reference(store, identity, centre, foliage_query_shape::sphere))
+    {
+        sphere_count += item.first <= radius * radius ? 1u : 0u;
+    }
+    for(const auto& item : get_query_reference(store, identity, centre, foliage_query_shape::column))
+    {
+        column_count += item.first <= radius * radius ? 1u : 0u;
+    }
+    const auto sphere = query_foliage(store, identity, make_query(centre, radius, 100000));
+    const auto column = query_foliage(store, identity, make_query(centre, radius, 100000, foliage_query_shape::column));
+    check(sphere.size() == sphere_count && column.size() == column_count && column_count > sphere_count && sphere_count > 0,
+          "a query finds exactly the plants within its sphere or its column");
+
+    // A limit keeps the nearest, nearest first.
+    const auto nearest = query_foliage(store, identity, make_query(centre, radius, 5));
+    bool ordered = nearest.size() == 5;
+    for(size_t i = 0; ordered && i < nearest.size(); ++i)
+    {
+        ordered = math::length2(nearest[i].position - centre) <= math::length2(sphere.back().position - centre) &&
+                  (i == 0 || math::length2(nearest[i - 1].position - centre) <= math::length2(nearest[i].position - centre)) &&
+                  nearest[i].id == sphere[i].id;
+    }
+    check(ordered, "a query stops at its limit with the nearest plants, nearest first");
+    check(query_foliage(store, identity, make_query(centre, radius, 0)).empty(), "a limit of 0 finds nothing");
+
+    // Every plant for a radius below 0 or not finite, without walking the grid places such a radius covers.
+    check(query_foliage(store, identity, make_query(centre, -1.0f, 100000)).size() == store.get_instance_count(),
+          "a radius below 0 finds every plant");
+    check(query_foliage(store, identity, make_query(centre, std::numeric_limits<float>::infinity(), 100000)).size() ==
+              store.get_instance_count(),
+          "an infinite radius finds every plant");
+    check(query_foliage(store, identity, make_query(centre, 1.0e9f, 100000)).size() == store.get_instance_count() &&
+              foliage_cells_near(store, centre, 1.0e9f).size() == store.get_cells().size(),
+          "a radius far past the store reads each held cell once");
+    check(query_foliage(store, identity, make_query(math::vec3(std::nanf(""), 0.0f, 0.0f), radius, 10)).empty() &&
+              foliage_cells_near(store, math::vec3(std::nanf(""), 0.0f, 0.0f), radius).empty(),
+          "a centre that is not finite finds nothing");
+
+    // A few cells far apart: a circle wider than the store tests each held cell and keeps the ones it meets.
+    foliage_store sparse;
+    std::vector<foliage_placement> far_apart{make_plant(math::vec3(5.0f, 0.0f, 5.0f)),
+                                             make_plant(math::vec3(5000.0f, 0.0f, 5.0f)),
+                                             make_plant(math::vec3(5.0f, 0.0f, 5000.0f)),
+                                             make_plant(math::vec3(-5000.0f, 0.0f, -5000.0f))};
+    sparse.add(far_apart);
+    const auto wide = foliage_cells_near(sparse, math::vec3(0.0f), 5100.0f);
+    check(sparse.get_cells().size() == 4 && wide.size() == 3, "a circle wider than the store keeps the held cells it meets");
+    check(query_foliage(sparse, identity, make_query(math::vec3(0.0f), 5100.0f, 10)).size() == 3,
+          "a circle wider than the store finds the plants within it");
+
+    // Plants at the same distance come lower id first, whatever cells they are in.
+    foliage_store ring;
+    std::vector<foliage_placement> around{make_plant(math::vec3(10.0f, 0.0f, 0.0f)),
+                                          make_plant(math::vec3(-10.0f, 0.0f, 0.0f)),
+                                          make_plant(math::vec3(0.0f, 0.0f, 10.0f)),
+                                          make_plant(math::vec3(0.0f, 0.0f, -10.0f))};
+    ring.add(around);
+    const auto tied = query_foliage(ring, identity, make_query(math::vec3(0.0f), 20.0f, 4));
+    bool by_id = tied.size() == 4;
+    for(size_t i = 1; by_id && i < tied.size(); ++i)
+    {
+        by_id = tied[i - 1].id < tied[i].id;
+    }
+    check(by_id, "plants at the same distance come lower id first");
+
+    // A type, a density and hidden ids leave plants out, as the draw does.
+    auto of_type = make_query(centre, radius, 100000);
+    of_type.type = 1;
+    const auto typed = query_foliage(store, identity, of_type);
+    const bool only_type = !typed.empty() && std::all_of(typed.begin(),
+                                                         typed.end(),
+                                                         [](const foliage_world_instance& plant)
+                                                         {
+                                                             return plant.type == 1;
+                                                         });
+    check(only_type && typed.size() < sphere.size(), "a type filter finds only that type");
+    auto thinned = make_query(centre, radius, 100000);
+    thinned.density = 0.5f;
+    const auto kept = query_foliage(store, identity, thinned);
+    const bool thinned_right = std::all_of(kept.begin(),
+                                           kept.end(),
+                                           [](const foliage_world_instance& plant)
+                                           {
+                                               return foliage_thinning_rank(plant.id) < 0.5f;
+                                           });
+    check(thinned_right && !kept.empty() && kept.size() < sphere.size(), "a density below 1 leaves out the plants it thins");
+    std::unordered_set<uint32_t> hidden{sphere.front().id};
+    auto unhidden = make_query(centre, radius, 1);
+    unhidden.hidden = &hidden;
+    const auto shown = query_foliage(store, identity, unhidden);
+    check(shown.size() == 1 && shown.front().id == sphere[1].id, "a hidden plant is not found, and the next nearest takes its place");
+
+    // A moved and scaled component: the plants are found where they stand in the world.
+    const math::mat4 world = math::translate(math::mat4(1.0f), math::vec3(100.0f, 5.0f, -20.0f)) * math::scale(math::mat4(1.0f), math::vec3(2.0f));
+    const auto moved = query_foliage(store, world, make_query(math::vec3(world * math::vec4(centre, 1.0f)), radius * 2.0f, 100000));
+    bool where = moved.size() == sphere_count;
+    for(const auto& plant : moved)
+    {
+        where = where && math::length(plant.position - math::vec3(world * math::vec4(centre, 1.0f))) <= radius * 2.0f + 1e-3f &&
+                std::abs(plant.scale - 2.0f) < 1e-3f;
+    }
+    check(where, "a moved and scaled component's plants are found in world space at their world scale");
+
+    // A turned component scaled unevenly: the query finds what a walk over every plant finds, and each plant's turn
+    // carries its up axis.
+    const math::mat4 turned = math::translate(math::mat4(1.0f), math::vec3(-30.0f, 2.0f, 12.0f)) *
+                              math::rotate(math::mat4(1.0f), 0.7f, math::vec3(0.0f, 1.0f, 0.0f)) *
+                              math::scale(math::mat4(1.0f), math::vec3(3.0f, 0.5f, 1.5f));
+    const math::vec3 turned_centre = math::vec3(turned * math::vec4(centre, 1.0f));
+    for(const auto shape : {foliage_query_shape::sphere, foliage_query_shape::column})
+    {
+        size_t expected = 0;
+        for(const auto& item : get_query_reference(store, turned, turned_centre, shape))
+        {
+            expected += item.first <= 20.0f * 20.0f ? 1u : 0u;
+        }
+        const auto found = query_foliage(store, turned, make_query(turned_centre, 20.0f, 100000, shape));
+        bool upright = !found.empty();
+        for(const auto& plant : found)
+        {
+            upright = upright && math::length(plant.rotation * math::vec3(0.0f, 1.0f, 0.0f) - plant.up) < 1e-3f;
+        }
+        check(found.size() == expected && expected > 0 && upright,
+              "a turned, unevenly scaled component's plants are found as a walk over every plant finds them");
+    }
+
+    // A tilted component: a world column slants through its cells, and still finds every plant a walk finds.
+    const math::mat4 tilted = math::rotate(math::mat4(1.0f), 1.2f, math::vec3(1.0f, 0.0f, 0.0f));
+    const math::vec3 tilted_centre = math::vec3(tilted * math::vec4(centre, 1.0f));
+    size_t tilted_expected = 0;
+    for(const auto& item : get_query_reference(store, tilted, tilted_centre, foliage_query_shape::column))
+    {
+        tilted_expected += item.first <= 15.0f * 15.0f ? 1u : 0u;
+    }
+    const auto slanted = query_foliage(store, tilted, make_query(tilted_centre, 15.0f, 100000, foliage_query_shape::column));
+    check(slanted.size() == tilted_expected && tilted_expected > 0, "a tilted component's plants are found in a world column");
+
+    // A mirroring world: the plants keep their up axis and their turn is a proper rotation.
+    const math::mat4 mirror = math::scale(math::mat4(1.0f), math::vec3(-1.0f, 1.0f, 1.0f));
+    const auto mirrored = query_foliage(store, mirror, make_query(math::vec3(mirror * math::vec4(centre, 1.0f)), radius, 100000));
+    bool proper = mirrored.size() == sphere_count;
+    for(const auto& plant : mirrored)
+    {
+        const math::vec3 up = plant.rotation * math::vec3(0.0f, 1.0f, 0.0f);
+        proper = proper && std::abs(math::length(plant.rotation) - 1.0f) < 1e-3f && math::length(up - plant.up) < 1e-3f &&
+                 up.y > 0.99f;
+    }
+    check(proper, "a mirroring component's plants stand upright with a proper turn");
+}
+
 void test_wind()
 {
     entt::registry registry;
@@ -1615,6 +1805,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_scatter_sources(ctx));
     RUN_CASE(test_scatter_cells());
     RUN_CASE(test_scatter_ring(ctx));
+    RUN_CASE(test_query());
     RUN_CASE(test_wind());
     RUN_CASE(test_wind_round_trips());
 }

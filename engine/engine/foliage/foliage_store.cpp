@@ -390,17 +390,13 @@ auto foliage_store::remove(const math::vec3& centre,
     for(size_t index = 0; index < cells_.size(); ++index)
     {
         const auto& cell = cells_[index];
-        if(radius >= 0.0f)
+        const bool meets = foliage_square_meets_circle(math::vec2(cell.box_min.x, cell.box_min.z),
+                                                       math::vec2(cell.box_size.x, cell.box_size.z),
+                                                       centre,
+                                                       radius);
+        if(radius >= 0.0f && !meets)
         {
-            // The square's nearest point to the circle's centre, on x and z.
-            const float near_x = std::clamp(centre.x, cell.box_min.x, cell.box_min.x + cell.box_size.x);
-            const float near_z = std::clamp(centre.z, cell.box_min.z, cell.box_min.z + cell.box_size.z);
-            const float dx = near_x - centre.x;
-            const float dz = near_z - centre.z;
-            if(dx * dx + dz * dz > radius * radius)
-            {
-                continue;
-            }
+            continue;
         }
         // The kept plants keep their bytes and the cell its box: a removal moves no plant.
         auto& instances = cells_[index].instances;

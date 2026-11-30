@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <engine/engine_export.h>
 
 #include <math/math.h>
@@ -255,5 +256,15 @@ ENGINE_EXPORT auto foliage_thinning_rank(uint32_t id) -> float;
 
 /// A plant's random seed, from its id.
 ENGINE_EXPORT auto foliage_instance_seed(uint32_t id) -> uint32_t;
+
+/// Whether the square from @p low across @p size (x and z) meets the circle of @p radius around @p centre on x and z.
+inline auto foliage_square_meets_circle(const math::vec2& low, const math::vec2& size, const math::vec3& centre, float radius) -> bool
+{
+    const float near_x = std::clamp(centre.x, low.x, low.x + size.x);
+    const float near_z = std::clamp(centre.z, low.y, low.y + size.y);
+    const float dx = near_x - centre.x;
+    const float dz = near_z - centre.z;
+    return dx * dx + dz * dz <= radius * radius;
+}
 
 } // namespace unravel

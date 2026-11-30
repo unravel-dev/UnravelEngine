@@ -1,5 +1,6 @@
 #include "foliage_culling.h"
 
+#include <engine/foliage/foliage_query.h>
 #include <concurrency/parallel.h>
 
 #include <algorithm>
@@ -13,12 +14,6 @@ namespace
 {
 /// Fewer visible cells than this are walked on the calling thread: a job each costs more than it saves.
 constexpr size_t FOLIAGE_MIN_PARALLEL_CELLS = 4;
-
-/// The largest scale the component's world matrix gives a length.
-auto foliage_world_scale(const math::mat4& world) -> float
-{
-    return std::max({math::length(math::vec3(world[0])), math::length(math::vec3(world[1])), math::length(math::vec3(world[2]))});
-}
 
 /// The world box of the component-space box @p low .. @p high.
 auto foliage_transform_box(const math::mat4& world, const math::vec3& low, const math::vec3& high) -> math::bbox
@@ -438,7 +433,7 @@ void select_foliage(const foliage_select_input& input, const foliage_select_view
     {
         return;
     }
-    const float world_scale = foliage_world_scale(input.world);
+    const float world_scale = get_foliage_world_max_scale(input.world);
     const auto frames = foliage_make_type_frames(input, world_scale);
     std::vector<uint32_t> first_storage;
     const auto& firsts = foliage_cell_firsts(input, first_storage);
@@ -510,7 +505,7 @@ void select_foliage_shadows(const foliage_select_input& input,
     {
         return;
     }
-    const float world_scale = foliage_world_scale(input.world);
+    const float world_scale = get_foliage_world_max_scale(input.world);
     const auto frames = foliage_make_type_frames(input, world_scale);
     std::vector<uint32_t> first_storage;
     const auto& firsts = foliage_cell_firsts(input, first_storage);
@@ -714,7 +709,7 @@ void plan_foliage_gpu_cull(const foliage_select_input& input, const foliage_sele
     {
         return;
     }
-    const auto frames = foliage_make_type_frames(input, foliage_world_scale(input.world));
+    const auto frames = foliage_make_type_frames(input, get_foliage_world_max_scale(input.world));
     const auto type_count = uint32_t(input.types.size());
     std::vector<uint32_t> capacities(size_t(type_count) * FOLIAGE_MAX_LODS, 0u);
     foliage_plan_cells(input,
@@ -750,7 +745,7 @@ void plan_foliage_gpu_shadow_cull(const foliage_select_input& input,
         return;
     }
     out.face_count = faces.count;
-    const auto frames = foliage_make_type_frames(input, foliage_world_scale(input.world));
+    const auto frames = foliage_make_type_frames(input, get_foliage_world_max_scale(input.world));
     const auto type_count = uint32_t(input.types.size());
     std::vector<uint32_t> capacities(size_t(faces.count) * type_count * FOLIAGE_MAX_LODS, 0u);
     foliage_plan_cells(input,

@@ -45,57 +45,6 @@ constexpr int FOLIAGE_ATTEMPTS_PER_PLANT = 6;
 /// The most plants one dab places of one type, so a large brush fills over a few frames.
 constexpr int FOLIAGE_MAX_PLANTS_PER_DAB = 64;
 
-auto get_foliage_world(entt::handle entity) -> math::mat4
-{
-    const auto* transform = entity.try_get<transform_component>();
-    return transform != nullptr ? math::mat4(transform->get_transform_global().get_matrix()) : math::mat4(1.0f);
-}
-
-/// The largest scale @p world gives a length.
-auto get_foliage_world_scale(const math::mat4& world) -> float
-{
-    return std::max({math::length(math::vec3(world[0])), math::length(math::vec3(world[1])), math::length(math::vec3(world[2]))});
-}
-
-/// The smallest scale @p world gives a length: a world radius divided by it reaches every component-space point the
-/// world circle holds, however unevenly the axes are scaled.
-auto get_foliage_world_min_scale(const math::mat4& world) -> float
-{
-    const float scale =
-        std::min({math::length(math::vec3(world[0])), math::length(math::vec3(world[1])), math::length(math::vec3(world[2]))});
-    return std::max(scale, 1e-6f);
-}
-
-/// Whether world @p a and @p b lie within @p radius of each other across x and z.
-auto is_within_column(const math::vec3& a, const math::vec3& b, float radius) -> bool
-{
-    const float dx = a.x - b.x;
-    const float dz = a.z - b.z;
-    return dx * dx + dz * dz <= radius * radius;
-}
-
-/// A world-space plant in the space whose world matrix is @p world.
-auto foliage_to_local(const math::mat4& world, const foliage_world_instance& item) -> foliage_placement
-{
-    const math::mat4 inverse = glm::inverse(world);
-    foliage_placement placement;
-    placement.position = math::vec3(inverse * math::vec4(item.position, 1.0f));
-    const float world_scale = get_foliage_world_scale(world);
-    placement.scale = world_scale > 0.0f ? item.scale / world_scale : item.scale;
-    // The plant's turn, carried into the component's space and taken apart there again.
-    math::mat3 rotation = math::mat3(inverse) * foliage_rotation(math::normalize(item.up), item.yaw);
-    for(int column = 0; column < 3; ++column)
-    {
-        const float length = math::length(rotation[column]);
-        rotation[column] = length > 0.0f ? rotation[column] / length : rotation[column];
-    }
-    foliage_decompose_rotation(math::quat_cast(rotation), placement.up, placement.yaw);
-    placement.type = item.type;
-    placement.id = item.id;
-    placement.flags = foliage_flag_painted;
-    return placement;
-}
-
 /// @p component's palette with the type of every Generated rule in it, added at its end where missing.
 auto get_palette_with_rule_types(const foliage_component& component) -> std::vector<asset_handle<foliage_type>>
 {
@@ -160,72 +109,10 @@ auto is_same_palette(const std::vector<asset_handle<foliage_type>>& a, const std
                       });
 }
 
-/// A component-space plant in world space.
-auto foliage_to_world(const math::mat4& world, const foliage_placement& placement) -> foliage_world_instance
-{
-    foliage_world_instance item;
-    item.id = placement.id;
-    item.type = placement.type;
-    item.position = math::vec3(world * math::vec4(placement.position, 1.0f));
-    item.scale = placement.scale * get_foliage_world_scale(world);
-    math::mat3 rotation = math::mat3(world) * foliage_rotation(placement.up, placement.yaw);
-    for(int column = 0; column < 3; ++column)
-    {
-        const float length = math::length(rotation[column]);
-        rotation[column] = length > 0.0f ? rotation[column] / length : rotation[column];
-    }
-    foliage_decompose_rotation(math::quat_cast(rotation), item.up, item.yaw);
-    return item;
-}
-
 auto foliage_entity_id_text(entt::handle entity) -> std::string
 {
     const auto* id = entity.try_get<id_component>();
     return id != nullptr ? hpp::to_string(id->id) : std::string{};
-}
-
-/// The grid places of the cells of @p store that the circle of @p radius around component-space @p centre meets.
-auto foliage_cells_in_circle(const foliage_store& store, const math::vec3& centre, float radius) -> std::vector<std::pair<int32_t, int32_t>>
-{
-    std::vector<std::pair<int32_t, int32_t>> cells;
-    const float size = store.get_cell_size();
-    const auto x0 = int32_t(std::floor((centre.x - radius) / size));
-    const auto x1 = int32_t(std::floor((centre.x + radius) / size));
-    const auto z0 = int32_t(std::floor((centre.z - radius) / size));
-    const auto z1 = int32_t(std::floor((centre.z + radius) / size));
-    for(int32_t z = z0; z <= z1; ++z)
-    {
-        for(int32_t x = x0; x <= x1; ++x)
-        {
-            cells.emplace_back(x, z);
-        }
-    }
-    return cells;
-}
-
-/// The indices of the cells of @p store that the circle of @p radius around component-space @p centre meets; every cell
-/// for a radius below 0.
-auto foliage_cells_near(const foliage_store& store, const math::vec3& centre, float radius) -> std::vector<size_t>
-{
-    std::vector<size_t> cells;
-    if(radius < 0.0f)
-    {
-        cells.resize(store.get_cells().size());
-        for(size_t c = 0; c < cells.size(); ++c)
-        {
-            cells[c] = c;
-        }
-        return cells;
-    }
-    for(const auto& place : foliage_cells_in_circle(store, centre, radius))
-    {
-        const int index = store.find_cell(place.first, place.second);
-        if(index >= 0)
-        {
-            cells.push_back(size_t(index));
-        }
-    }
-    return cells;
 }
 
 auto foliage_same_plants(const std::vector<foliage_placement>& a, const std::vector<foliage_placement>& b) -> bool
@@ -530,7 +417,7 @@ auto foliage_brush_service::paint_dab(entt::handle foliage, foliage_store& store
 {
     auto& component = foliage.get<foliage_component>();
     auto& registry = *foliage.registry();
-    const math::mat4 world = get_foliage_world(foliage);
+    const math::mat4 world = get_foliage_component_world(foliage.get<foliage_component>());
     const math::mat4 inverse = glm::inverse(world);
     const float min_scale = get_foliage_world_min_scale(world);
     const math::vec3 centre_local = math::vec3(inverse * math::vec4(point, 1.0f));
@@ -563,7 +450,7 @@ auto foliage_brush_service::paint_dab(entt::handle foliage, foliage_store& store
                 }
                 const math::vec3 at = math::vec3(world * math::vec4(plant.position, 1.0f));
                 nearby.push_back(at);
-                inside += is_within_column(at, point, radius) ? 1u : 0u;
+                inside += is_within_foliage_column(at, point, radius) ? 1u : 0u;
             }
         }
         for(const auto& plant : placed)
@@ -636,13 +523,19 @@ auto foliage_brush_service::erase_dab(entt::handle foliage,
                                       const math::vec3& point,
                                       bool chosen_only) -> size_t
 {
-    const math::mat4 world = get_foliage_world(foliage);
+    const math::mat4 world = get_foliage_component_world(foliage.get<foliage_component>());
     const math::mat4 inverse = glm::inverse(world);
     const math::vec3 centre = math::vec3(inverse * math::vec4(point, 1.0f));
     const float radius = std::max(brush.radius, 0.0f);
     // The cells the world column can reach, however the component is scaled; each plant is tested in world space.
     const float local_radius = radius / get_foliage_world_min_scale(world);
-    remember(store, foliage_cells_in_circle(store, centre, local_radius));
+    // Erasing changes only cells the store holds.
+    std::vector<std::pair<int32_t, int32_t>> touched;
+    for(const size_t index : foliage_cells_near(store, centre, local_radius))
+    {
+        touched.emplace_back(store.get_cells()[index].x, store.get_cells()[index].z);
+    }
+    remember(store, touched);
     std::vector<foliage_placement> removed;
     store.remove(centre,
                  local_radius,
@@ -652,7 +545,7 @@ auto foliage_brush_service::erase_dab(entt::handle foliage,
                      {
                          return false;
                      }
-                     return is_within_column(math::vec3(world * math::vec4(plant.position, 1.0f)), point, radius);
+                     return is_within_foliage_column(math::vec3(world * math::vec4(plant.position, 1.0f)), point, radius);
                  },
                  &removed);
     return removed.size();
@@ -810,7 +703,7 @@ auto foliage_brush_service::add_instances(rtti::context& ctx, entt::handle folia
         return 0;
     }
     stroke_name_ = "Foliage Add";
-    const math::mat4 world = get_foliage_world(foliage);
+    const math::mat4 world = get_foliage_component_world(foliage.get<foliage_component>());
     std::vector<foliage_placement> placements;
     placements.reserve(items.size());
     std::vector<std::pair<int32_t, int32_t>> cells;
@@ -882,7 +775,7 @@ auto foliage_brush_service::generate(rtti::context& ctx, entt::handle foliage, s
         component.set_types(palette);
     }
     // The cells of the plants generated before, and of the new ones, are remembered before either changes.
-    const math::mat4 world = get_foliage_world(foliage);
+    const math::mat4 world = get_foliage_component_world(foliage.get<foliage_component>());
     const math::mat4 terrain_to_world = terrain->get_terrain_to_world();
     auto cells = get_generated_cells(*store);
     std::vector<foliage_placement> placements;
@@ -1144,7 +1037,7 @@ auto foliage_brush_service::convert_entities(rtti::context& ctx,
         return fail(store_error);
     }
     end_stroke(ctx);
-    const math::mat4 world = get_foliage_world(foliage);
+    const math::mat4 world = get_foliage_component_world(foliage.get<foliage_component>());
     std::vector<foliage_placement> placements;
     std::vector<std::pair<int32_t, int32_t>> cells;
     for(const auto& item : converted.items)
@@ -1225,44 +1118,22 @@ auto foliage_brush_service::convert_entities(rtti::context& ctx,
 auto foliage_brush_service::query(entt::handle foliage, const math::vec3& centre, float radius, size_t limit, foliage_query_shape shape)
     -> std::vector<foliage_world_instance>
 {
-    std::vector<foliage_world_instance> found;
     if(!foliage || !foliage.all_of<foliage_component>())
     {
-        return found;
+        return {};
     }
-    const auto store = foliage.get<foliage_component>().get_store().try_get();
-    if(!store || asset_handle<foliage_store>::is_empty(store))
+    const auto& component = foliage.get<foliage_component>();
+    const auto store = engine::context().get_cached<foliage_system>().find_store(component.get_store());
+    if(!store)
     {
-        return found;
+        return {};
     }
-    const math::mat4 world = get_foliage_world(foliage);
-    const math::vec3 centre_local = math::vec3(glm::inverse(world) * math::vec4(centre, 1.0f));
-    const float local_radius = radius < 0.0f ? -1.0f : radius / get_foliage_world_min_scale(world);
-    const auto is_inside = [&](const math::vec3& position)
-    {
-        if(radius < 0.0f)
-        {
-            return true;
-        }
-        return shape == foliage_query_shape::column ? is_within_column(position, centre, radius)
-                                                    : math::length2(position - centre) <= radius * radius;
-    };
-    for(const size_t index : foliage_cells_near(*store, centre_local, local_radius))
-    {
-        for(const auto& plant : store->decode_cell(index))
-        {
-            if(found.size() >= limit)
-            {
-                return found;
-            }
-            const math::vec3 position = math::vec3(world * math::vec4(plant.position, 1.0f));
-            if(is_inside(position))
-            {
-                found.push_back(foliage_to_world(world, plant));
-            }
-        }
-    }
-    return found;
+    foliage_query_params params;
+    params.centre = centre;
+    params.radius = radius;
+    params.limit = limit;
+    params.shape = shape;
+    return query_foliage(*store, get_foliage_component_world(component), params);
 }
 
 auto foliage_brush_service::get_stats(rtti::context& ctx, entt::handle foliage) -> foliage_component_stats

@@ -1,5 +1,6 @@
 #include "foliage_renderer.h"
 
+#include <engine/foliage/foliage_query.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/foliage/foliage_type.h>
@@ -76,7 +77,7 @@ auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_f
 void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field)
 {
     draw.wind = field;
-    const float world_scale = std::max({math::length(math::vec3(draw.world[0])), math::length(math::vec3(draw.world[1])), math::length(math::vec3(draw.world[2]))});
+    const float world_scale = get_foliage_world_max_scale(draw.world);
     const float plant_scale = draw.input.store != nullptr ? std::max(draw.input.store->get_max_scale(), 1.0f) : 1.0f;
     for(size_t t = 0; t < draw.types.size() && t < draw.input.types.size(); ++t)
     {
