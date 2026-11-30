@@ -11,10 +11,44 @@ namespace
 /// Whether a direction's up component is so close to the axis that y cannot serve as its frame's up.
 constexpr float IMPOSTOR_POLE_UP = 0.999f;
 
+/// The length of a mean of unit normals at and above which they count as agreeing: the spread they stand for is too
+/// small to widen a highlight.
+constexpr float IMPOSTOR_AGREEING_LENGTH = 0.9999f;
+
 /// +1 for a value of 0 too, as the octahedron's fold needs.
 auto sign_not_zero(float value) -> float
 {
     return value >= 0.0f ? 1.0f : -1.0f;
+}
+
+/// The unit normal an atlas texel's red and green bytes hold: the G-buffer's octahedron (decodeNormalOctahedron).
+auto decode_impostor_atlas_normal(uint8_t red, uint8_t green) -> math::vec3
+{
+    const float x = float(red) / 255.0f * 2.0f - 1.0f;
+    const float y = float(green) / 255.0f * 2.0f - 1.0f;
+    math::vec3 n(x, y, 1.0f - std::abs(x) - std::abs(y));
+    if(n.z < 0.0f)
+    {
+        n.x = (1.0f - std::abs(y)) * sign_not_zero(x);
+        n.y = (1.0f - std::abs(x)) * sign_not_zero(y);
+    }
+    return math::normalize(n);
+}
+
+/// @p roughness widened by the spread of unit normals whose mean is @p mean_length long: the concentration of the von
+/// Mises-Fisher lobe with that mean length, its spread added to the squared alpha (roughness squared) the
+/// distribution reads.
+auto get_impostor_spread_roughness(float roughness, float mean_length) -> float
+{
+    if(!(mean_length < IMPOSTOR_AGREEING_LENGTH))
+    {
+        return roughness;
+    }
+    const float length = std::max(mean_length, 1e-4f);
+    const float concentration = (3.0f * length - length * length * length) / (1.0f - length * length);
+    const float alpha = roughness * roughness;
+    const float widened = std::sqrt(alpha * alpha + 1.0f / concentration);
+    return std::sqrt(std::min(widened, 1.0f));
 }
 } // namespace
 
@@ -99,6 +133,64 @@ auto get_foliage_impostor_basis(const math::vec3& direction) -> foliage_impostor
     basis.right = math::normalize(math::cross(basis.forward, reference));
     basis.up = math::cross(basis.right, basis.forward);
     return basis;
+}
+
+void widen_foliage_impostor_roughness(const std::vector<uint8_t>& color,
+                                      std::vector<uint8_t>& normal,
+                                      uint32_t size,
+                                      uint32_t frames,
+                                      uint32_t reach)
+{
+    const size_t texels = size_t(size) * size;
+    if(frames == 0 || size < frames || color.size() < texels * 4 || normal.size() < texels * 4)
+    {
+        return;
+    }
+    const uint32_t frame_size = size / frames;
+    std::vector<math::vec3> normals(texels, math::vec3(0.0f));
+    for(size_t texel = 0; texel < texels; ++texel)
+    {
+        if(color[texel * 4 + 3] != 0)
+        {
+            normals[texel] = decode_impostor_atlas_normal(normal[texel * 4], normal[texel * 4 + 1]);
+        }
+    }
+    for(uint32_t y = 0; y < size; ++y)
+    {
+        // The rows and columns of the texel's own frame within reach: a frame never reads another frame's texels.
+        const uint32_t frame_top = y / frame_size * frame_size;
+        const uint32_t row_first = std::max(y, frame_top + reach) - reach;
+        const uint32_t row_last = std::min({y + reach, frame_top + frame_size - 1, size - 1});
+        for(uint32_t x = 0; x < size; ++x)
+        {
+            const size_t texel = size_t(y) * size + x;
+            if(color[texel * 4 + 3] == 0)
+            {
+                continue;
+            }
+            const uint32_t frame_left = x / frame_size * frame_size;
+            const uint32_t column_first = std::max(x, frame_left + reach) - reach;
+            const uint32_t column_last = std::min({x + reach, frame_left + frame_size - 1, size - 1});
+            math::vec3 sum(0.0f);
+            uint32_t count = 0;
+            for(uint32_t ny = row_first; ny <= row_last; ++ny)
+            {
+                for(uint32_t nx = column_first; nx <= column_last; ++nx)
+                {
+                    const size_t neighbour = size_t(ny) * size + nx;
+                    if(color[neighbour * 4 + 3] != 0)
+                    {
+                        sum += normals[neighbour];
+                        ++count;
+                    }
+                }
+            }
+            const float roughness = float(normal[texel * 4 + 2]) / 255.0f;
+            const float widened = get_impostor_spread_roughness(roughness, math::length(sum) / float(count));
+            const auto widened_byte = uint8_t(std::lround(std::clamp(widened, 0.0f, 1.0f) * 255.0f));
+            normal[texel * 4 + 2] = std::max(normal[texel * 4 + 2], widened_byte);
+        }
+    }
 }
 
 } // namespace unravel

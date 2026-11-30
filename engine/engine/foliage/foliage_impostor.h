@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace unravel
 {
@@ -56,5 +57,29 @@ ENGINE_EXPORT auto get_foliage_impostor_blend(const foliage_impostor_layout& lay
 /// The camera axes of a frame seen from unit @p direction: up follows the mesh's y unless the view is nearly along it,
 /// then its z.
 ENGINE_EXPORT auto get_foliage_impostor_basis(const math::vec3& direction) -> foliage_impostor_basis;
+
+/// Texels, each way, round a covered texel of an impostor's atlas whose normals widen its roughness: the patch an
+/// impostor's pixel covers soon after it takes over from the mesh.
+constexpr uint32_t FOLIAGE_IMPOSTOR_SPREAD_REACH = 2;
+
+/**
+ * @brief Widens the roughness of each covered texel of a baked impostor by how far the normals round it disagree.
+ *
+ * An impostor is drawn small, so each of its pixels averages many needles or leaves into one normal; lit with that
+ * normal and the leaves' own roughness, a crown shows one smooth sheen that the mesh, its leaves facing every way,
+ * never has. The normals of the covered texels within @p reach in the texel's own frame are averaged; the shorter
+ * their mean, the wider the spread they stand for (as a von Mises-Fisher lobe), and that spread is added to the
+ * squared roughness the lighting's distribution reads. Roughness never falls, and a texel among normals that agree
+ * keeps its own.
+ *
+ * @p normal is @p size x @p size RGBA8 of @p frames x @p frames frames: the normal's octahedron (as the G-buffer
+ * encodes it) in red and green, roughness in blue. A texel is covered where @p color's alpha is not 0; the others are
+ * left as they are.
+ */
+ENGINE_EXPORT void widen_foliage_impostor_roughness(const std::vector<uint8_t>& color,
+                                                    std::vector<uint8_t>& normal,
+                                                    uint32_t size,
+                                                    uint32_t frames,
+                                                    uint32_t reach);
 
 } // namespace unravel

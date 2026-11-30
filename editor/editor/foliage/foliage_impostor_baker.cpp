@@ -5,6 +5,7 @@
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/events.h>
+#include <engine/foliage/foliage_impostor.h>
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/rendering/material.h>
@@ -354,6 +355,11 @@ void foliage_impostor_baker::start_next(rtti::context& ctx)
                                                         finished_bake bake;
                                                         bake.type = type_handle;
                                                         bake.source = source;
+                                                        widen_foliage_impostor_roughness(atlases->color,
+                                                                                         atlases->normal,
+                                                                                         atlases->size,
+                                                                                         frames,
+                                                                                         FOLIAGE_IMPOSTOR_SPREAD_REACH);
                                                         dilate_foliage_impostor_atlases(atlases->color,
                                                                                         atlases->normal,
                                                                                         atlases->subsurface,

@@ -25,6 +25,8 @@
  *     between frames blends the three frames around it with weights that sum to 1 and pick a frame alone at its own
  *     direction, frame axes are square to each other, and the impostor takes over at its own screen size after
  *     the mesh levels above it, drawn only with a current bake;
+ *   - a baked impostor's roughness widens where the normals round a texel disagree, within its own frame, and stays
+ *     where they agree, where a texel is alone or uncovered, and never falls;
  *   - placement rules scatter as their mode, type, layer and density say, each from a salt of its own seed and type
  *     (not its place in the list or its other settings), in clusters shared by the rules of the same seed and
  *     cluster size or outside them; a scattered cell grows on its layer, on the ground, within
@@ -413,6 +415,93 @@ void test_impostor_frames()
     check(get_foliage_impostor_layout(type).frames == FOLIAGE_MAX_IMPOSTOR_FRAMES, "the frames are held at the most a bake draws");
     check(rendering::get_impostor_frame_texels(16, 512) == 256 && rendering::get_impostor_frame_texels(8, 128) == 128,
           "frames shrink so the atlas fits the widest a bake draws");
+}
+
+/// The red and green bytes of unit @p normal on the G-buffer's octahedron (encodeNormalOctahedron).
+auto encode_atlas_normal(math::vec3 normal) -> std::array<uint8_t, 2>
+{
+    normal /= std::abs(normal.x) + std::abs(normal.y) + std::abs(normal.z);
+    math::vec2 xy(normal.x, normal.y);
+    if(normal.z < 0.0f)
+    {
+        xy = math::vec2((1.0f - std::abs(normal.y)) * (normal.x >= 0.0f ? 1.0f : -1.0f),
+                        (1.0f - std::abs(normal.x)) * (normal.y >= 0.0f ? 1.0f : -1.0f));
+    }
+    return {uint8_t(std::lround((xy.x * 0.5f + 0.5f) * 255.0f)), uint8_t(std::lround((xy.y * 0.5f + 0.5f) * 255.0f))};
+}
+
+void test_impostor_roughness_spread()
+{
+    // A 16 texel atlas of 2 x 2 frames: frame (0, 0) faces one way, frame (1, 0) is a checkerboard of normals a right
+    // angle apart, frame (0, 1) holds a lone covered texel and frame (1, 1) normals that face opposite ways.
+    constexpr uint32_t size = 16;
+    constexpr uint32_t frames = 2;
+    constexpr uint8_t rough = 128;
+    std::vector<uint8_t> color(size * size * 4, 0);
+    std::vector<uint8_t> normal(size * size * 4, 0);
+    const auto set = [&](uint32_t x, uint32_t y, const math::vec3& n, uint8_t roughness)
+    {
+        const size_t texel = size_t(y) * size + x;
+        const auto bytes = encode_atlas_normal(math::normalize(n));
+        color[texel * 4 + 3] = 255;
+        normal[texel * 4] = bytes[0];
+        normal[texel * 4 + 1] = bytes[1];
+        normal[texel * 4 + 2] = roughness;
+    };
+    for(uint32_t y = 0; y < 8; ++y)
+    {
+        for(uint32_t x = 0; x < 8; ++x)
+        {
+            set(x, y, math::vec3(0.2f, 0.9f, 0.3f), rough);
+            set(8 + x, y, (x + y) % 2 == 0 ? math::vec3(0.0f, 0.0f, 1.0f) : math::vec3(1.0f, 0.0f, 0.0f), rough);
+            set(8 + x, 8 + y, (x + y) % 2 == 0 ? math::vec3(0.0f, 1.0f, 0.0f) : math::vec3(0.0f, -1.0f, 0.0f), rough);
+        }
+    }
+    set(3, 11, math::vec3(-0.5f, 0.2f, -0.8f), 40);
+    // An uncovered texel's bytes are left alone.
+    normal[(size_t(13) * size + 2) * 4 + 2] = 7;
+    const auto before = normal;
+    widen_foliage_impostor_roughness(color, normal, size, 0, FOLIAGE_IMPOSTOR_SPREAD_REACH);
+    check(normal == before, "an atlas of no frames is left as it is");
+    widen_foliage_impostor_roughness(color, normal, size, frames, FOLIAGE_IMPOSTOR_SPREAD_REACH);
+
+    const auto roughness_at = [&](uint32_t x, uint32_t y)
+    {
+        return normal[(size_t(y) * size + x) * 4 + 2];
+    };
+    bool agreeing_kept = true;
+    bool spread_widened = true;
+    bool never_falls = true;
+    for(uint32_t y = 0; y < 8; ++y)
+    {
+        for(uint32_t x = 0; x < 8; ++x)
+        {
+            agreeing_kept = agreeing_kept && roughness_at(x, y) == rough;
+            spread_widened = spread_widened && roughness_at(8 + x, y) > rough;
+            never_falls = never_falls && roughness_at(8 + x, 8 + y) >= rough;
+        }
+    }
+    check(agreeing_kept, "texels among normals that agree keep their roughness, beside a frame whose normals do not");
+    check(spread_widened, "texels among normals that disagree get rougher");
+    // Thirteen normals one way and twelve a right angle away: a mean 0.708 long, widening 0.5 to about 0.77.
+    const float centre = float(roughness_at(12, 4)) / 255.0f;
+    check(centre > 0.72f && centre < 0.82f, "a spread of right angles widens a roughness of 0.5 to about 0.77");
+    check(never_falls && roughness_at(12, 12) == 255, "normals that cancel out make a texel fully rough, never less rough");
+    check(roughness_at(3, 11) == 40, "a lone covered texel keeps its roughness");
+    check(roughness_at(2, 13) == 7, "an uncovered texel is left as it is");
+    const auto normals_same = [&]()
+    {
+        for(size_t texel = 0; texel < size_t(size) * size; ++texel)
+        {
+            if(normal[texel * 4] != before[texel * 4] || normal[texel * 4 + 1] != before[texel * 4 + 1] ||
+               normal[texel * 4 + 3] != before[texel * 4 + 3])
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    check(normals_same(), "only the roughness channel changes");
 }
 
 void test_revisions_name_content()
@@ -1967,6 +2056,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_edits_touch_only_their_cells());
     RUN_CASE(test_revisions_name_content());
     RUN_CASE(test_impostor_frames());
+    RUN_CASE(test_impostor_roughness_spread());
     RUN_CASE(test_edits_keep_other_plants_bytes());
     RUN_CASE(test_gpu_layout());
     RUN_CASE(test_lod_choice());
