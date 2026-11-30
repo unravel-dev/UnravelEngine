@@ -497,7 +497,22 @@ auto foliage_brush_service::paint_dab(entt::handle foliage, foliage_store& store
             const float low = std::min(type->scale_range.x, type->scale_range.y);
             const float high = std::max(type->scale_range.x, type->scale_range.y);
             item.scale = std::max(low + (high - low) * unit(random_), 0.001f);
-            item.position = ground - item.up * type->sink;
+            const auto ground_at = [&](const math::vec2& at) -> hpp::optional<float>
+            {
+                math::vec3 point;
+                math::vec3 rim_normal;
+                if(!find_ground(registry, math::vec3(at.x, ground.y, at.y), point, rim_normal))
+                {
+                    return {};
+                }
+                return point.y;
+            };
+            const auto depth = get_foliage_sink(type->sink, type->base_radius, item.scale, ground, item.up, normal, ground_at);
+            if(!depth)
+            {
+                continue;
+            }
+            item.position = ground - item.up * *depth;
             placed.push_back(foliage_to_local(world, item));
             nearby.push_back(ground);
             ++added;

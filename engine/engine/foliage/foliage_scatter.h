@@ -58,6 +58,8 @@ struct foliage_scatter_source
     float align_to_normal = 0.0f;
     /// Metres sunk into the ground, at a scale of 1.
     float sink = 0.0f;
+    /// Metres: the radius of its base at a scale of 1, which sinks it further on a slope (get_foliage_sink).
+    float base_radius = 0.0f;
     /// The cosines of the steepest and of the flattest slope it grows on.
     float min_up = 0.0f;
     float max_up = 1.0f;

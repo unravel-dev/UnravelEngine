@@ -35,6 +35,80 @@ auto foliage_find_base_lod(const std::vector<float>& sizes, float screen_size) -
 }
 } // namespace
 
+auto get_foliage_sink(float sink,
+                      float base_radius,
+                      float scale,
+                      const math::vec3& ground,
+                      const math::vec3& up,
+                      const math::vec3& normal,
+                      const foliage_ground_sampler& height_at) -> hpp::optional<float>
+{
+    static const float min_cosine = std::cos(math::radians(FOLIAGE_MAX_FIT_ANGLE));
+    static const float max_tangent = std::tan(math::radians(FOLIAGE_MAX_FIT_ANGLE));
+    const float size = std::isfinite(scale) ? scale : 1.0f;
+    const float radius = std::isfinite(base_radius) ? std::max(base_radius, 0.0f) * size : 0.0f;
+    const float depth = std::isfinite(sink) ? sink * size : 0.0f;
+    // The base is a disc square to the up axis: across it a plane falls by the tangent of the angle between the axis
+    // and the normal, measured along the axis.
+    const float cosine = std::clamp(math::dot(up, normal), min_cosine, 1.0f);
+    const float most = radius * max_tangent;
+    const float slope_fall = std::min(radius * std::sqrt(std::max(1.0f - cosine * cosine, 0.0f)) / cosine, most);
+    float fall = slope_fall;
+    // How far the ground under the rim falls below the slope, read so far.
+    float extra = 0.0f;
+    if(radius > 0.0f && height_at)
+    {
+        // Ground that curves away under the base (a ridge, a knoll's shoulder) falls further: read it under the rim
+        // of the base sunk so far. Sinking along a leaning axis also moves the rim downhill, over lower ground still,
+        // so the base settles in rounds.
+        const math::vec3 axis = math::normalize(up);
+        const math::vec3 across = std::abs(axis.y) < 0.99f ? math::vec3(0.0f, 1.0f, 0.0f) : math::vec3(1.0f, 0.0f, 0.0f);
+        const math::vec3 first = math::normalize(math::cross(axis, across));
+        const math::vec3 second = math::cross(axis, first);
+        const math::vec3 downhill = normal - axis * math::dot(normal, axis);
+        const bool has_downhill = math::length2(downhill) > 1e-8f;
+        const float rise = std::max(axis.y, min_cosine);
+        bool settled = false;
+        for(uint32_t round = 0; round < FOLIAGE_BASE_FIT_ROUNDS && !settled; ++round)
+        {
+            const math::vec3 base = ground - axis * fall;
+            float above = 0.0f;
+            const auto read_rim = [&](const math::vec3& direction)
+            {
+                const math::vec3 rim = base + direction * radius;
+                const auto height = height_at(math::vec2(rim.x, rim.z));
+                if(height && std::isfinite(*height))
+                {
+                    above = std::max(above, (rim.y - *height) / rise);
+                }
+            };
+            // Straight downhill first, where the ground falls furthest, then evenly round the rim.
+            if(has_downhill)
+            {
+                read_rim(math::normalize(downhill));
+            }
+            for(uint32_t sample = 0; sample < FOLIAGE_BASE_RIM_SAMPLES; ++sample)
+            {
+                const float angle = float(sample) * math::two_pi<float>() / float(FOLIAGE_BASE_RIM_SAMPLES);
+                read_rim(first * std::cos(angle) + second * std::sin(angle));
+            }
+            extra += above;
+            if(extra > FOLIAGE_MAX_BASE_UNEVENNESS * radius)
+            {
+                return hpp::nullopt;
+            }
+            fall = std::min(slope_fall + extra, most);
+            settled = above <= FOLIAGE_BASE_FIT_TOLERANCE * radius || fall >= most;
+        }
+        // A base still above the ground after the last round does not settle there.
+        if(!settled)
+        {
+            return hpp::nullopt;
+        }
+    }
+    return depth + fall;
+}
+
 auto get_default_foliage_lod_screen_sizes(uint32_t lod_count) -> std::vector<float>
 {
     std::vector<float> sizes(lod_count);

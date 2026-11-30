@@ -1273,6 +1273,50 @@ void test_scatter_sources(rtti::context& ctx)
           "a rule's values are clamped and its ranges put in order");
 }
 
+void test_ground_sink()
+{
+    const math::vec3 origin(0.0f);
+    const math::vec3 up(0.0f, 1.0f, 0.0f);
+    const auto is_near = [](const hpp::optional<float>& depth, float expected, float tolerance)
+    {
+        return depth && std::abs(*depth - expected) < tolerance;
+    };
+    check(is_near(get_foliage_sink(0.2f, 1.0f, 2.0f, origin, up, up), 0.4f, 1e-5f), "on flat ground a plant sinks by Sink times its scale");
+    const math::vec3 slope45 = math::normalize(math::vec3(1.0f, 1.0f, 0.0f));
+    check(is_near(get_foliage_sink(0.0f, 1.5f, 1.0f, origin, up, slope45), 1.5f, 1e-4f), "on a 45 degree slope a base of radius r sinks by r more");
+    check(is_near(get_foliage_sink(0.1f, 1.5f, 1.0f, origin, slope45, slope45), 0.1f, 1e-3f), "a plant standing square to the ground sinks by Sink alone");
+    const math::vec3 wall = math::normalize(math::vec3(1.0f, 0.01f, 0.0f));
+    const float capped = std::tan(math::radians(FOLIAGE_MAX_FIT_ANGLE));
+    check(is_near(get_foliage_sink(0.0f, 1.0f, 1.0f, origin, up, wall), capped, 1e-3f),
+          "ground steeper than the fit's limit sinks a plant as far as the limit does");
+    const auto upside_down = get_foliage_sink(0.0f, 1.0f, 1.0f, origin, up, -up);
+    check(upside_down && std::isfinite(*upside_down) && is_near(get_foliage_sink(std::nanf(""), -1.0f, 1.0f, origin, up, up), 0.0f, 1e-6f),
+          "upside-down ground and values out of range give a finite depth");
+    // A dome: flat at the top, falling away under the rim, which the normal alone does not see.
+    const foliage_ground_sampler dome = [](const math::vec2& at) -> hpp::optional<float>
+    {
+        return -0.1f * math::length2(at);
+    };
+    check(is_near(get_foliage_sink(0.0f, 1.0f, 2.0f, origin, up, up, dome), 0.4f, 1e-4f),
+          "on a dome a plant sinks as far as the ground falls under its base's rim");
+    const foliage_ground_sampler ridge = [](const math::vec2& at) -> hpp::optional<float>
+    {
+        return -2.0f * std::abs(at.x);
+    };
+    check(!get_foliage_sink(0.0f, 1.0f, 1.0f, origin, up, up, ridge), "a sharp ridge under the base finds the plant no place");
+    const foliage_ground_sampler cliff = [](const math::vec2& at) -> hpp::optional<float>
+    {
+        return at.x > 0.5f ? -100.0f : 0.0f;
+    };
+    check(!get_foliage_sink(0.0f, 1.0f, 1.0f, origin, up, up, cliff), "a drop under the rim finds the plant no place");
+    check(is_near(get_foliage_sink(0.0f, 0.0f, 1.0f, origin, up, up, cliff), 0.0f, 1e-6f), "a plant without a base stands anywhere");
+    const foliage_ground_sampler nowhere = [](const math::vec2&) -> hpp::optional<float>
+    {
+        return {};
+    };
+    check(is_near(get_foliage_sink(0.0f, 1.0f, 1.0f, origin, up, up, nowhere), 0.0f, 1e-6f), "rim points off the ground are skipped");
+}
+
 void test_scatter_cells()
 {
     const auto data = make_scatter_terrain();
@@ -1365,6 +1409,37 @@ void test_scatter_cells()
         all_steep = all_steep && data->sample_normal(math::vec2(plant.position.x, plant.position.z)).y <= std::cos(math::radians(20.0f)) + 1e-4f;
     }
     check(all_steep, "a slope range keeps plants on slopes in it: " + std::to_string(steep_plants.size()));
+
+    // Base Radius: on a slope a plant sinks as far as the ground falls across its base, so the base's downhill edge
+    // meets the ground.
+    auto fitted = steep;
+    fitted.base_radius = 0.8f;
+    fitted.scale_range = math::vec2(0.5f, 2.0f);
+    const auto fitted_plants = generate_foliage_scatter(*data, {fitted});
+    bool sunk_by_slope = !fitted_plants.empty();
+    bool edge_on_ground = !fitted_plants.empty();
+    float worst_gap = 0.0f;
+    for(const auto& plant : fitted_plants)
+    {
+        const math::vec2 at(plant.position.x, plant.position.z);
+        const auto height = data->sample_height(at);
+        const math::vec3 normal = data->sample_normal(at);
+        const float tangent = std::sqrt(1.0f - normal.y * normal.y) / normal.y;
+        const float depth = 0.8f * tangent * plant.scale;
+        sunk_by_slope = sunk_by_slope && height && plant.position.y <= *height - depth + 1e-3f;
+        // The downhill edge of the base, square to the upright plant.
+        const math::vec2 downhill = math::normalize(math::vec2(normal.x, normal.z));
+        const math::vec2 edge = at + downhill * (0.8f * plant.scale);
+        const auto edge_height = data->sample_height(edge);
+        if(!edge_height)
+        {
+            continue;
+        }
+        edge_on_ground = edge_on_ground && plant.position.y <= *edge_height + FOLIAGE_BASE_FIT_TOLERANCE * 0.8f * plant.scale + 1e-3f;
+        worst_gap = std::max(worst_gap, plant.position.y - *edge_height);
+    }
+    check(sunk_by_slope, "a plant with a Base Radius sinks at least by the radius times the slope's tangent and its scale");
+    check(edge_on_ground, "the downhill edge of a fitted plant's base does not float above the ground: " + std::to_string(worst_gap));
 
     // Clusters: a quarter of the ground, the rest bare.
     auto clustered = make_scatter_source(0.2f, 51u);
@@ -1904,6 +1979,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_gpu_cull_keys_and_cells());
     RUN_CASE(test_gpu_cull_constants_mirror());
     RUN_CASE(test_scatter_sources(ctx));
+    RUN_CASE(test_ground_sink());
     RUN_CASE(test_scatter_cells());
     RUN_CASE(test_scatter_ring(ctx));
     RUN_CASE(test_query());

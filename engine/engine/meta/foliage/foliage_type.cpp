@@ -130,7 +130,15 @@ REFLECT(foliage_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "sink"},
             entt::attribute{"pretty_name", "Sink"},
-            entt::attribute{"tooltip", "Metres a brush sets a new plant into the ground, so its base does not float on a slope."},
+            entt::attribute{"tooltip", "Metres a new plant at a scale of 1 is set into the ground along its up axis: a plant twice as large sinks twice as far."},
+            entt::attribute{"step", 0.01f},
+        })
+        .data<&foliage_type::base_radius>("base_radius"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "base_radius"},
+            entt::attribute{"pretty_name", "Base Radius"},
+            entt::attribute{"tooltip", "The radius of the plant's base in metres at a scale of 1: about half a rock's width, or a trunk's radius. On a slope a new plant sinks further, as far as the ground falls across its base, so its downhill side meets the ground, and it is not placed where the ground under its base is too uneven, such as a sharp ridge. At 0 it sinks by Sink alone."},
+            entt::attribute{"min", 0.0f},
             entt::attribute{"step", 0.01f},
         })
         .data<&foliage_type::min_spacing>("min_spacing"_hs)
@@ -266,6 +274,7 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("random_yaw", obj.random_yaw));
     try_save(ar, ser20::make_nvp("align_to_normal", obj.align_to_normal));
     try_save(ar, ser20::make_nvp("sink", obj.sink));
+    try_save(ar, ser20::make_nvp("base_radius", obj.base_radius));
     try_save(ar, ser20::make_nvp("min_spacing", obj.min_spacing));
     try_save(ar, ser20::make_nvp("density", obj.density));
     try_save(ar, ser20::make_nvp("max_slope", obj.max_slope));
@@ -300,6 +309,7 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("random_yaw", obj.random_yaw));
     try_load(ar, ser20::make_nvp("align_to_normal", obj.align_to_normal));
     try_load(ar, ser20::make_nvp("sink", obj.sink));
+    try_load(ar, ser20::make_nvp("base_radius", obj.base_radius));
     try_load(ar, ser20::make_nvp("min_spacing", obj.min_spacing));
     try_load(ar, ser20::make_nvp("density", obj.density));
     try_load(ar, ser20::make_nvp("max_slope", obj.max_slope));

@@ -811,8 +811,11 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   fade_width (the share of a size over which levels dither into each other and
   a plant dithers out, so nothing pops), max_distance, casts_shadows,
   shadow_distance, and how a brush places it: scale_range, random_yaw,
-  align_to_normal, sink, min_spacing, density (plants per 100 square metres),
-  max_slope. How it sways in the scene's Wind: wind_bend (0 to 2; grass 1,
+  align_to_normal, sink (metres along the up axis at scale 1), base_radius
+  (metres at scale 1: on a slope a plant also sinks as far as the ground falls
+  across its base, so a rock's downhill side meets the ground, and none goes
+  where the ground under its base is too uneven, such as a sharp ridge), min_spacing,
+  density (plants per 100 square metres), max_slope. How it sways in the scene's Wind: wind_bend (0 to 2; grass 1,
   shrubs 0.5, trees 0.2, rocks 0), wind_flutter (0 to 1) and wind_distance
   (metres past which it stands still; 0 as far as drawn). use_impostor draws a
   far plant as an impostor (one quad showing the mesh baked from

@@ -188,8 +188,23 @@ void grow_scatter_source(const terrain_data& terrain,
         }
         foliage_placement plant;
         plant.scale = math::mix(source.scale_range.x, source.scale_range.y, scatter_point_unit(x, z, salt, point, SALT_SCALE));
-        plant.position = math::vec3(local.x, *height - source.sink * plant.scale, local.y);
         plant.up = math::normalize(math::mix(math::vec3(0.0f, 1.0f, 0.0f), normal, source.align_to_normal));
+        const math::vec3 ground(local.x, *height, local.y);
+        const auto depth = get_foliage_sink(source.sink,
+                                            source.base_radius,
+                                            plant.scale,
+                                            ground,
+                                            plant.up,
+                                            normal,
+                                            [&](const math::vec2& at)
+                                            {
+                                                return terrain.sample_height(at);
+                                            });
+        if(!depth)
+        {
+            continue;
+        }
+        plant.position = ground - plant.up * *depth;
         plant.yaw = source.random_yaw ? scatter_point_unit(x, z, salt, point, SALT_YAW) * math::two_pi<float>() : 0.0f;
         plant.type = source.type;
         plant.flags = source.flags;
@@ -272,6 +287,7 @@ auto make_foliage_scatter_sources(const std::vector<foliage_placement_rule>& rul
             source.random_yaw = type->random_yaw;
             source.align_to_normal = std::clamp(type->align_to_normal, 0.0f, 1.0f);
             source.sink = type->sink;
+            source.base_radius = type->base_radius;
             source.reach = type->max_distance > 0.0f ? type->max_distance : FOLIAGE_DEFAULT_SCATTER_REACH;
         }
         sources.push_back(source);

@@ -4,9 +4,11 @@
 #include <engine/assets/asset_handle.h>
 #include <engine/foliage/foliage_impostor.h>
 
+#include <hpp/optional.hpp>
 #include <math/math.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -63,8 +65,12 @@ struct foliage_type
     bool random_yaw = true;
     /// 0 to 1: how far a new plant leans from straight up toward the ground's normal.
     float align_to_normal = 0.0f;
-    /// Metres a new plant is set into the ground.
+    /// Metres a new plant is set into the ground along its up axis, at a scale of 1.
     float sink = 0.0f;
+    /// Metres: the radius of the plant's base at a scale of 1. On a slope a new plant also sinks as far as the ground
+    /// falls across its base (get_foliage_sink), so its downhill side meets the ground, and none goes where the ground
+    /// under its base is too uneven; 0 sinks it by Sink alone.
+    float base_radius = 0.0f;
     /// Metres: the least distance a brush keeps between two plants of this type.
     float min_spacing = 2.0f;
     /// Plants a brush places on 100 square metres at full density.
@@ -129,6 +135,44 @@ ENGINE_EXPORT auto has_current_foliage_impostor(const foliage_type& type, const 
 ENGINE_EXPORT auto get_foliage_slot_material(const foliage_type& type,
                                              const std::vector<asset_handle<material>>& imported,
                                              size_t slot) -> const asset_handle<material>&;
+
+/// The steepest angle (degrees) between a plant's up axis and the ground's normal that get_foliage_sink fits its base
+/// to: steeper ground sinks it as far as this angle does.
+constexpr float FOLIAGE_MAX_FIT_ANGLE = 75.0f;
+
+/// The points evenly around a plant's base where get_foliage_sink reads the ground, beside the one straight downhill.
+constexpr uint32_t FOLIAGE_BASE_RIM_SAMPLES = 8;
+
+/// The most rounds get_foliage_sink settles a base in, and the share of its radius a rim may still stand above the
+/// ground when it stops.
+constexpr uint32_t FOLIAGE_BASE_FIT_ROUNDS = 4;
+constexpr float FOLIAGE_BASE_FIT_TOLERANCE = 0.01f;
+
+/// The share of its radius the ground under a base may fall below the base's own slope (a ridge, a drop) for a plant
+/// to stand there: on rougher ground get_foliage_sink finds no place, as a rock set there would bridge the gap or,
+/// sunk far enough, come out through the other side.
+constexpr float FOLIAGE_MAX_BASE_UNEVENNESS = 0.5f;
+
+/// The ground's height under a point (x, z) of the space a plant is placed in, or nothing where there is no ground.
+using foliage_ground_sampler = std::function<hpp::optional<float>(const math::vec2&)>;
+
+/**
+ * @brief Metres a plant of @p scale goes into the ground along its @p up axis, standing on the ground at @p ground
+ * where its normal is @p normal: its type's @p sink, and how far the ground falls across its base of @p base_radius,
+ * so the downhill edge of its base meets the ground. The fall is the slope's across the base, and more where
+ * @p height_at finds the ground under the sunk base's rim lower still, as on a convex slope, settled in up to
+ * FOLIAGE_BASE_FIT_ROUNDS rounds; at most what a slope of FOLIAGE_MAX_FIT_ANGLE gives. Nothing where the rim's ground
+ * falls more than FOLIAGE_MAX_BASE_UNEVENNESS of the radius below the slope, or where the base has not settled after
+ * the last round: the plant does not stand there. Sink and
+ * Base Radius are at a scale of 1 and grow with the plant.
+ */
+ENGINE_EXPORT auto get_foliage_sink(float sink,
+                                    float base_radius,
+                                    float scale,
+                                    const math::vec3& ground,
+                                    const math::vec3& up,
+                                    const math::vec3& normal,
+                                    const foliage_ground_sampler& height_at = {}) -> hpp::optional<float>;
 
 /// The models' default LOD screen sizes for @p lod_count levels: 1.0, 0.3, then half of the size before.
 ENGINE_EXPORT auto get_default_foliage_lod_screen_sizes(uint32_t lod_count) -> std::vector<float>;

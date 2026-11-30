@@ -103,7 +103,13 @@ auto get_scatter_key(uint64_t rules_key, const terrain_component& terrain, const
     for(const auto& draw : types)
     {
         const auto& type = *draw.type;
-        const float values[] = {type.scale_range.x, type.scale_range.y, type.align_to_normal, type.sink, type.max_distance, float(type.random_yaw)};
+        const float values[] = {type.scale_range.x,
+                                type.scale_range.y,
+                                type.align_to_normal,
+                                type.sink,
+                                type.base_radius,
+                                type.max_distance,
+                                float(type.random_yaw)};
         key = foliage_mix_key(key, values, sizeof(values));
     }
     return key;
