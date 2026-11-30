@@ -385,6 +385,17 @@ void check_foliage_camera_rules(rule_context& context, const document_scan& scan
     }
 }
 
+/// The Wind components that do nothing: a scene's active ones after the first.
+void check_winds(rule_context& context, const document_scan& scan)
+{
+    for(const auto& problem : scan.winds)
+    {
+        auto item = context.make(rules::WIND_MORE_THAN_ONE, make_document_subject(problem.document, problem.entity_id, problem.entity), make_sentence(problem.message));
+        item.discriminator = problem.entity_id;
+        context.add(std::move(item));
+    }
+}
+
 /// The Foliage components' placement rules that cannot place a plant.
 void check_foliage_rules(rule_context& context, const document_scan& scan)
 {
@@ -801,6 +812,7 @@ void check_scenes(rule_context& context)
     check_foliage_cull_sizes(context, scan);
     check_foliage_rules(context, scan);
     check_foliage_camera_rules(context, scan);
+    check_winds(context, scan);
     check_joints(context, scan);
 check_features(context, scan);
     check_scene_color_reads(context, scan);

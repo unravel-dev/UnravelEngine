@@ -150,6 +150,10 @@ struct settings
             /// Multiplier of every Foliage component's Distance Scale: how far plants, their levels of detail and the
             /// ground cover reach.
             float distance_scale{1.0f};
+            /// Metres from the camera within which plants swaying in the wind sway in their shadows too (0 to 100). Their
+            /// nearest shadow cascades are drawn again every frame while the wind blows; 0 casts every shadow still and
+            /// keeps every cascade cached.
+            float shadow_wind_distance{15.0f};
 
             friend auto operator==(const foliage_settings& lhs, const foliage_settings& rhs) -> bool = default;
         } foliage;

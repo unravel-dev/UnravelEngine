@@ -158,6 +158,33 @@ REFLECT(foliage_type)
             entt::attribute{"max", 90.0f},
             entt::attribute{"step", 1.0f},
         })
+        .data<&foliage_type::wind_bend>("wind_bend"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "wind_bend"},
+            entt::attribute{"pretty_name", "Wind Bend"},
+            entt::attribute{"tooltip", "How far the plant leans in the scene's Wind: grass about 1, shrubs 0.5, trees 0.2. 0 stands it still."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 2.0f},
+            entt::attribute{"step", 0.01f},
+        })
+        .data<&foliage_type::wind_flutter>("wind_flutter"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "wind_flutter"},
+            entt::attribute{"pretty_name", "Wind Flutter"},
+            entt::attribute{"tooltip", "How much the plant's blades and leaves flutter in the wind, with the Wind's Turbulence."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.01f},
+        })
+        .data<&foliage_type::wind_distance>("wind_distance"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "wind_distance"},
+            entt::attribute{"pretty_name", "Wind Distance"},
+            entt::attribute{"tooltip", "Metres from the camera past which the plant stands still, fading out over the last fifth. Still far plants cost no motion draw and keep their shadows cached. 0 sways it as far as it is drawn."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 5000.0f},
+            entt::attribute{"step", 1.0f},
+        })
         .data<&foliage_type::use_impostor>("use_impostor"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "use_impostor"},
@@ -251,6 +278,9 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("impostor_normal", obj.impostor_normal));
     try_save(ar, ser20::make_nvp("impostor_subsurface", obj.impostor_subsurface));
     try_save(ar, ser20::make_nvp("impostor_source", obj.impostor_source));
+    try_save(ar, ser20::make_nvp("wind_bend", obj.wind_bend));
+    try_save(ar, ser20::make_nvp("wind_flutter", obj.wind_flutter));
+    try_save(ar, ser20::make_nvp("wind_distance", obj.wind_distance));
     // Changes here should be reflected in ex::get_format_version<foliage_type>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_type, ser20::oarchive_associative_t);
@@ -282,6 +312,9 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("impostor_normal", obj.impostor_normal));
     try_load(ar, ser20::make_nvp("impostor_subsurface", obj.impostor_subsurface));
     try_load(ar, ser20::make_nvp("impostor_source", obj.impostor_source));
+    try_load(ar, ser20::make_nvp("wind_bend", obj.wind_bend));
+    try_load(ar, ser20::make_nvp("wind_flutter", obj.wind_flutter));
+    try_load(ar, ser20::make_nvp("wind_distance", obj.wind_distance));
 }
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_binary_t);

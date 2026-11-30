@@ -496,7 +496,8 @@ void deferred::render_geometry(const run_context& run)
         stats_.drawn_decals += decal_stats.decals;
         stats_.decal_draws += decal_stats.draws;
         stats_.decal_buffer_runs += decal_stats.is_full_path ? 1u : 0u;
-        if(!others.empty() || has_dynamic_opaque_geometry())
+        // Lines, trails and plants draw in this phase alone.
+        if(!others.empty() || has_dynamic_opaque_geometry() || foliage_draw_count_ > 0)
         {
             run_g_buffer_pass(others, run.cam, run.rview, run.params.limits, run.dt, g_buffer_phase::after_decals);
         }
@@ -908,6 +909,9 @@ auto deferred::init(rtti::context& ctx) -> bool
 
     velocity_program_skinned_baked_instanced_.cache_uniforms();
     velocity_program_skinned_baked_instanced_.program = load_velocity_program("skinned_baked_instanced");
+
+    velocity_program_foliage_.cache_uniforms();
+    velocity_program_foliage_.program = load_velocity_program("foliage");
 
     velocity_camera_program_.cache_uniforms();
     velocity_camera_program_.program = load_screen_program("vs_clip_quad", "velocity/fs_velocity_camera");

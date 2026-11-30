@@ -311,6 +311,7 @@ auto foliage_store::set_cell(int32_t x, int32_t z, const std::vector<foliage_pla
     {
         cell.instances.push_back(foliage_encode(placement, cell.box_min, cell.box_size, uint32_t(index)));
         reserve_id(placement.id + 1u);
+        max_scale_ = std::max(max_scale_, std::abs(foliage_unpack_half(cell.instances.back().scale)));
     }
     revision_ = make_foliage_revision();
     return index;
@@ -363,6 +364,7 @@ auto foliage_store::add(std::vector<foliage_placement>& placements) -> std::vect
             {
                 cell.instances.push_back(foliage_encode(placements[i], cell.box_min, cell.box_size, uint32_t(existing)));
                 reserve_id(placements[i].id + 1u);
+                max_scale_ = std::max(max_scale_, std::abs(foliage_unpack_half(cell.instances.back().scale)));
             }
             revision_ = make_foliage_revision();
             touched.push_back(size_t(existing));
@@ -461,6 +463,7 @@ void foliage_store::rebuild_index()
         {
             instance.cell = uint32_t(index);
             reserve_id(instance.id + 1u);
+            max_scale_ = std::max(max_scale_, std::abs(foliage_unpack_half(instance.scale)));
         }
     }
     revision_ = make_foliage_revision();

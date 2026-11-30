@@ -281,6 +281,8 @@ void set_android_starting_values(settings& resolved)
     auto& foliage = resolved.graphics.foliage;
     foliage.density_scale = std::min(foliage.density_scale, ANDROID_FOLIAGE_DENSITY_SCALE);
     foliage.distance_scale = std::min(foliage.distance_scale, ANDROID_FOLIAGE_DISTANCE_SCALE);
+    // Still shadows: swaying ones draw the nearest cascades again every frame while the wind blows.
+    foliage.shadow_wind_distance = 0.0f;
 }
 
 /// The values a new Web profile starts with. Global illumination is off: it runs only where the browser's GPU has
@@ -302,6 +304,7 @@ void set_web_starting_values(settings& resolved)
     auto& foliage = resolved.graphics.foliage;
     foliage.density_scale = std::min(foliage.density_scale, WEB_FOLIAGE_DENSITY_SCALE);
     foliage.distance_scale = std::min(foliage.distance_scale, WEB_FOLIAGE_DISTANCE_SCALE);
+    foliage.shadow_wind_distance = 0.0f;
 }
 
 /// The values a new profile of `platform` starts with, set on `resolved`, which holds the base.

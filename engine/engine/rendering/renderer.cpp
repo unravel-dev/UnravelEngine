@@ -1058,7 +1058,9 @@ void renderer::frame_begin(rtti::context& ctx, const frame_times& /*times*/)
                              particles.scene_collision});
         if(ctx.has<foliage_system>())
         {
-            ctx.get_cached<foliage_system>().set_project_scales(graphics.foliage.density_scale, graphics.foliage.distance_scale);
+            ctx.get_cached<foliage_system>().set_project_settings(graphics.foliage.density_scale,
+                                                                  graphics.foliage.distance_scale,
+                                                                  graphics.foliage.shadow_wind_distance);
         }
     }
     // Every frame refills the probe face budget, the engine's default before a settings instance exists: a budget

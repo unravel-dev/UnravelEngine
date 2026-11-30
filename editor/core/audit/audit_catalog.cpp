@@ -469,6 +469,17 @@ auto make_rules() -> std::vector<rule>
                     "a terrain or a child of one, or pick a Layer the terrain has (its Layers list counts from 0).",
                     {},
                     false});
+    list.push_back({rules::WIND_MORE_THAN_ONE,
+                    "More Than One Wind",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "A scene has more than one active Wind component. The first one found blows and the others do "
+                    "nothing, and which is first can change as entities are added or loaded.",
+                    "Keep one active Wind in the scene, and turn the others off or remove them. A script that changes "
+                    "the weather sets that one Wind's values.",
+                    {},
+                    false});
     list.push_back({rules::FOLIAGE_CAMERA_RULES_COST,
                     "Foliage Grows Many Plants Around the Camera",
                     severity::info,

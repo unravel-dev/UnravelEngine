@@ -45,6 +45,9 @@ struct foliage_select_type
     /// The centre of the mesh's bounds and the length of their half extents: the sphere a model's LOD measures.
     math::vec3 center{0.0f};
     float radius = 0.0f;
+    /// Metres per unit of the plant's scale its vertices can swing past its sphere in the wind blowing now
+    /// (get_foliage_sway_margin): the sphere it is culled by grows by as much.
+    float sway_margin = 0.0f;
     float max_distance = 0.0f;
     bool casts_shadows = false;
     float shadow_distance = 0.0f;
@@ -90,6 +93,9 @@ struct foliage_shadow_faces
     bool nested = false;
     /// Levels coarser than the camera's view that a shadow draws, as models' shadows do (the shadow LOD bias).
     uint8_t lod_bias = 0;
+    /// The faces to choose plants for, a bit a face: a cached map's faces need none. A cell wholly inside a nearer face
+    /// still leaves the farther ones, drawn or not; a plant is tested against the drawn faces alone.
+    uint8_t drawn = 0xff;
 };
 
 /// What a FOLIAGE vertex shader reads of a drawn plant (i_data0): its index in the GPU store and its dither, 16 bytes

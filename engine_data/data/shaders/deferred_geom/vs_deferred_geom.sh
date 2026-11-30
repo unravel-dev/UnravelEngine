@@ -33,7 +33,8 @@ void main()
     mat4 model = baked_skin_matrix(i_data0, i_data1, i_data2, i_data3.x, a_indices, a_weight);
 #elif FOLIAGE
     // A plant of a Foliage component: its index in the store (foliage/foliage_instance.sh).
-    mat4 model = foliage_instance_matrix(i_data0);
+    mat4 plant = foliage_plant_matrix(i_data0);
+    mat4 model = mul(plant, u_foliage_node);
 #elif INSTANCED
     // i_data0..3 are the world matrix, which instances store row by row, with the LOD parameter in its [3][3] slot.
     vec4 matrix_row3 = vec4(i_data3.xyz, 1.0);
@@ -43,6 +44,10 @@ void main()
 #endif
     // The vertex as an offset from the view origin (view_origin.sh): the view's matrices take offsets.
     vec4 wpos = vec4(mulWorldOffset(model, a_position), 1.0);
+#if FOLIAGE
+    // The wind's push, as the velocity variant pushes it; a shadow draw's band leaves the other band's plants out.
+    wpos = foliage_instance_place(plant, a_position, wpos);
+#endif
 #if MATERIAL_WORLD_POSITION_OFFSET
     // The graph's vertex stage: its offset, and what it passes the pixels. Its nodes read absolute positions.
     MaterialVertex vertex_stage = mg_evaluate_vertex(model, viewOffsetToWorld(wpos.xyz), a_normal, a_tangent, a_bitangent, a_texcoord0, MG_VERTEX_UV1, MG_VERTEX_COLOR0, u_material_time.x);

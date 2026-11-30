@@ -33,6 +33,8 @@ struct shadow_own_draw
     bool nested = false;
     /// The light whose faces these are, the same for each of its faces in a frame.
     const void* light = nullptr;
+    /// The faces the caster draws into this frame, a bit a face: a face whose cached map is kept draws nothing.
+    uint8_t drawn_faces = 0xff;
     /**
      * @brief Begins the program a caster drawn with vs_deferred_geom's @p vertex_variant draws @p mat with in this
      * view: the material's own shadow caster when it clips or moves its shadow, else the pack-depth program of that

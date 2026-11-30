@@ -1,6 +1,9 @@
 #include "foliage_renderer.h"
 
+#include <engine/ecs/components/transform_component.h>
 #include <engine/foliage/foliage_gpu_store.h>
+#include <engine/foliage/foliage_type.h>
+#include <engine/rendering/wind.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
@@ -9,7 +12,10 @@
 
 #include <logging/logging.h>
 
+#include <entt/entity/registry.hpp>
+
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace unravel
@@ -25,15 +31,81 @@ void foliage_draw_uniforms::create()
     cache.cache_uniform(nullptr, u_foliage_params, "u_foliage_params", bgfx::UniformType::Vec4);
     cache.cache_uniform(nullptr, u_foliage_world, "u_foliage_world", bgfx::UniformType::Mat4);
     cache.cache_uniform(nullptr, u_foliage_node, "u_foliage_node", bgfx::UniformType::Mat4);
+    cache.cache_uniform(nullptr, u_foliage_wind, "u_foliage_wind", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_foliage_shape, "u_foliage_shape", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_wind_field, "u_wind_field", bgfx::UniformType::Vec4, 4);
     // The texture storage's sampler (shader_buffer); a storage buffer needs none, and the name costs nothing there.
     cache.cache_uniform(nullptr, s_foliage_instances, "s_foliage_instances", bgfx::UniformType::Sampler);
 }
 
-void foliage_draw_uniforms::submit(uint32_t instance_base, const math::mat4& world, const math::mat4& node) const
+void foliage_draw_uniforms::submit(uint32_t instance_base,
+                                   const math::mat4& world,
+                                   const math::mat4& node,
+                                   const foliage_type_draw* type,
+                                   const foliage_wind_field& field,
+                                   foliage_shadow_band band) const
 {
-    gfx::set_uniform(u_foliage_params, math::vec4(float(instance_base), 0.0f, 0.0f, 0.0f));
+    gfx::set_uniform(u_foliage_params, math::vec4(float(instance_base), float(band), field.shadow_distance, 0.0f));
     gfx::set_uniform(u_foliage_world, world);
     gfx::set_uniform(u_foliage_node, node);
+    gfx::set_uniform(u_foliage_wind, type != nullptr ? type->wind : math::vec4(0.0f));
+    gfx::set_uniform(u_foliage_shape, type != nullptr ? type->shape : math::vec4(0.0f, 1.0f, 1.0f, 0.0f));
+    gfx::set_uniform(u_wind_field, &field.values[0], 4);
+}
+
+auto get_foliage_type_wind(const foliage_type& type) -> math::vec4
+{
+    const float bend = std::isfinite(type.wind_bend) ? std::clamp(type.wind_bend, 0.0f, 2.0f) : 0.0f;
+    const float flutter = std::isfinite(type.wind_flutter) ? std::clamp(type.wind_flutter, 0.0f, 1.0f) : 0.0f;
+    const float reach = type.wind_distance > 0.0f && std::isfinite(type.wind_distance) ? type.wind_distance : 1.0e9f;
+    return {bend, flutter, reach, 0.0f};
+}
+
+auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_field& field, float reach) -> float
+{
+    if(!field.is_blowing || !type.sways(field.values[1].z))
+    {
+        return 0.0f;
+    }
+    // The strongest gust: the strength raised by the gust strength (foliage_wind.sh's wind).
+    const float wind = field.values[0].z * (1.0f + field.values[1].x);
+    const float swing = type.wind.x * wind + 0.04f * type.wind.y * field.values[1].z * wind;
+    return std::min(swing, 2.0f) * reach;
+}
+
+void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field)
+{
+    draw.wind = field;
+    const float world_scale = std::max({math::length(math::vec3(draw.world[0])), math::length(math::vec3(draw.world[1])), math::length(math::vec3(draw.world[2]))});
+    const float plant_scale = draw.input.store != nullptr ? std::max(draw.input.store->get_max_scale(), 1.0f) : 1.0f;
+    for(size_t t = 0; t < draw.types.size() && t < draw.input.types.size(); ++t)
+    {
+        auto& type = draw.types[t];
+        auto& select = draw.input.types[t];
+        const float reach = select.radius + math::length(select.center);
+        select.sway_margin = get_foliage_sway_margin(type, field, reach);
+        type.wind.w = select.sway_margin > 0.0f && reach * plant_scale * world_scale <= FOLIAGE_SHADOW_SWAY_MAX_REACH ? 1.0f : 0.0f;
+    }
+}
+
+auto get_foliage_type_shape(const math::bbox& bounds) -> math::vec4
+{
+    // A vertex's height share runs from the mesh's lowest point to its highest, wherever its origin is.
+    const float height = std::max(bounds.max.y - bounds.min.y, 0.001f);
+    return {bounds.min.y, 1.0f / height, height, 0.0f};
+}
+
+auto get_foliage_wind_field(entt::registry& registry, const math::vec3& eye, float shadow_distance) -> foliage_wind_field
+{
+    const auto wind = find_scene_wind(registry);
+    foliage_wind_field field;
+    field.values[0] = math::vec4(wind.direction.x, wind.direction.y, wind.speed / 10.0f, wind.time);
+    field.values[1] = math::vec4(wind.gust_strength, 1.0f / wind.gust_size, wind.turbulence, wind.previous_time);
+    field.values[2] = math::vec4(wind.gust_offset, wind.previous_gust_offset);
+    field.values[3] = math::vec4(eye, 0.0f);
+    field.is_blowing = wind.is_blowing();
+    field.shadow_distance = std::isfinite(shadow_distance) ? std::max(shadow_distance, 0.0f) : 0.0f;
+    return field;
 }
 
 void foliage_impostor_resources::create()
@@ -173,18 +245,18 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
         }
         const uint32_t count = std::min(bucket.count, instances.num - bucket.first);
         const auto& type = draw.types[bucket.type];
-        if(!type.mesh_ptr)
+        if(!type.mesh_ptr || (how.accepts && !how.accepts(type)) || bucket.lod > how.max_lod)
         {
             continue;
         }
         if(bucket.lod == type.impostor_lod)
         {
-            if(how.impostor == nullptr || !how.submit_impostor)
+            if(how.impostor == nullptr || !how.submit_impostor || how.band == foliage_shadow_band::swaying)
             {
                 continue;
             }
-            // The impostor is the plant's whole mesh: no submesh node.
-            uniforms.submit(base, draw.world, math::mat4(1.0f));
+            // The impostor is the plant's whole mesh: no submesh node, and it stands still.
+            uniforms.submit(base, draw.world, math::mat4(1.0f), nullptr, draw.wind, how.band);
             draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
             how.impostor->bind(type);
             bgfx::setInstanceDataBuffer(&instances, bucket.first, count);
@@ -207,7 +279,7 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
                                  bucket.lod,
                                  [&](const material& mat, const void* submesh, uint32_t /*submesh_index*/, const math::mat4& node)
                                  {
-                                     uniforms.submit(base, draw.world, node);
+                                     uniforms.submit(base, draw.world, node, &type, draw.wind, how.band);
                                      draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
                                      mesh_ref.bind_render_buffers_for_submesh(static_cast<const mesh::submesh*>(submesh), bucket.lod);
                                      bgfx::setInstanceDataBuffer(&instances, bucket.first, count);
@@ -307,7 +379,9 @@ auto submit_foliage_gpu_draws(const foliage_view_draw& draw, const foliage_draw_
         }
         const auto& type = draw.types[entry.type];
         const bool is_impostor = entry.submesh == nullptr;
-        if(!type.mesh_ptr || (is_impostor && (how.impostor == nullptr || !how.submit_impostor)) || (!is_impostor && entry.mat == nullptr))
+        const bool skips_impostor = how.impostor == nullptr || !how.submit_impostor || how.band == foliage_shadow_band::swaying;
+        if(!type.mesh_ptr || (how.accepts && !how.accepts(type)) || entry.lod > how.max_lod || (is_impostor && skips_impostor) ||
+           (!is_impostor && entry.mat == nullptr))
         {
             continue;
         }
@@ -316,7 +390,7 @@ auto submit_foliage_gpu_draws(const foliage_view_draw& draw, const foliage_draw_
         call.args = buffers->args;
         call.run = entry.run;
         call.draw = index;
-        uniforms.submit(base, draw.world, entry.node);
+        uniforms.submit(base, draw.world, entry.node, is_impostor ? nullptr : &type, draw.wind, how.band);
         draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
         if(is_impostor)
         {

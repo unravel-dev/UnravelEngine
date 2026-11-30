@@ -10,6 +10,7 @@
 #include <graphics/vertex_buffer.h>
 
 #include <bgfx/bgfx.h>
+#include <entt/entity/fwd.hpp>
 #include <math/math.h>
 
 #include <cstdint>
@@ -25,6 +26,74 @@ class foliage_gpu_store;
 class material;
 class mesh;
 
+/// The coarsest level of detail whose sway the velocity buffer gets: past it a plant is far enough that its sway moves
+/// it under a pixel, and the camera's motion stands for it.
+constexpr uint8_t FOLIAGE_VELOCITY_MAX_LOD = 1;
+/// The widest a plant reaches from its base, metres, and still sways in its shadow: a tree's crown would carry its
+/// swaying shadow into the far cascades, which would then be drawn again every frame. Grass, ferns and shrubs sway in
+/// their shadows; trees, which sway little, cast still ones.
+constexpr float FOLIAGE_SHADOW_SWAY_MAX_REACH = 4.0f;
+
+/**
+ * @brief Which plants a shadow draw of a Foliage component casts (u_foliage_params.y of the FOLIAGE variants): in still
+ * air every plant as it stands; while the wind blows, the swaying ones near the camera in a caster of their own, so they
+ * change only the nearest cascades, and the rest still.
+ */
+enum class foliage_shadow_band : uint8_t
+{
+    /// Every plant, pushed by the wind (the G-buffer, the velocity buffer, the shadows in still air).
+    all,
+    /// The plants of swaying types within the project's Shadow Wind Distance (and their type's Wind Distance), pushed.
+    swaying,
+    /// The others, still.
+    still,
+};
+
+/**
+ * @brief The wind foliage draws with in one view (foliage/foliage_wind.sh's u_wind_field): the scene's wind
+ * (scene_wind) at this frame's clock and the frame before's, seen from the view's camera.
+ */
+struct foliage_wind_field
+{
+    /// [0] = (direction x, direction z, strength: speed / 10 m/s, clock), [1] = (gust strength, 1 / gust size,
+    /// turbulence, the frame before's clock), [2] = (the gusts' travel in gust sizes, the frame before's), [3] = (the
+    /// camera's world position, 0).
+    math::vec4 values[4]{math::vec4(1.0f, 0.0f, 0.0f, 0.0f), math::vec4(0.0f, 0.04f, 0.0f, 0.0f), math::vec4(0.0f), math::vec4(0.0f)};
+    /// Whether the wind blows: a Wind with a speed above 0.
+    bool is_blowing = false;
+    /// Metres from the camera within which swaying plants sway in their shadows (the project's foliage Shadow Wind
+    /// Distance); 0 casts every shadow still.
+    float shadow_distance = 0.0f;
+};
+
+/**
+ * @brief How a plant of @p type answers the wind (foliage_type_draw::wind): its Wind Bend (0 to 2), its Wind Flutter
+ * (0 to 1), its Wind Distance (very far for 0), and 0 for whether it sways in its shadow (apply_foliage_wind sets it).
+ */
+ENGINE_EXPORT auto get_foliage_type_wind(const foliage_type& type) -> math::vec4;
+
+/// Metres per unit of a plant's scale that a plant of @p type reaching @p reach from its base (its sphere's radius plus
+/// its centre's distance) can swing in wind @p field: its bend and flutter times the strongest gust, at most twice its
+/// reach.
+ENGINE_EXPORT auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_field& field, float reach) -> float;
+
+/// The mesh of a type within @p bounds as the wind reads it (foliage_type_draw::shape): its lowest y, 1 over its
+/// height and its height.
+ENGINE_EXPORT auto get_foliage_type_shape(const math::bbox& bounds) -> math::vec4;
+
+/**
+ * @brief Readies @p draw for the wind @p field it sways in: each swaying type's cull sphere grows by how far the wind
+ * can swing its plants (foliage_select_type::sway_margin), and the types small enough sway in their shadows
+ * (FOLIAGE_SHADOW_SWAY_MAX_REACH, u_foliage_wind.w). Sets draw.wind.
+ */
+ENGINE_EXPORT void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field);
+
+/**
+ * @brief The wind of the scene whose entities @p registry holds (find_scene_wind), seen from @p eye; plants sway in
+ * their shadows within @p shadow_distance metres of it.
+ */
+ENGINE_EXPORT auto get_foliage_wind_field(entt::registry& registry, const math::vec3& eye, float shadow_distance) -> foliage_wind_field;
+
 /**
  * @brief The uniforms of the FOLIAGE variants (foliage/foliage_instance.sh). The GL renderer wires a program's uniforms
  * when it links it: create them before the programs that draw foliage.
@@ -32,12 +101,21 @@ class mesh;
 struct ENGINE_EXPORT foliage_draw_uniforms
 {
     void create();
-    /// Sets them for the next draw: the store's instance base, the component's world matrix and the submesh's node.
-    void submit(uint32_t instance_base, const math::mat4& world, const math::mat4& node) const;
+    /// Sets them for the next draw: the store's instance base, the component's world matrix, the submesh's node, how
+    /// @p type answers the wind (none, an impostor, holds still), the view's wind and the shadow band.
+    void submit(uint32_t instance_base,
+                const math::mat4& world,
+                const math::mat4& node,
+                const foliage_type_draw* type,
+                const foliage_wind_field& field,
+                foliage_shadow_band band = foliage_shadow_band::all) const;
 
     gfx::program::uniform_ptr u_foliage_params;
     gfx::program::uniform_ptr u_foliage_world;
     gfx::program::uniform_ptr u_foliage_node;
+    gfx::program::uniform_ptr u_foliage_wind;
+    gfx::program::uniform_ptr u_foliage_shape;
+    gfx::program::uniform_ptr u_wind_field;
     gfx::program::uniform_ptr s_foliage_instances;
 };
 
@@ -108,6 +186,11 @@ struct foliage_view_draw
     foliage_gpu_store* gpu = nullptr;
     foliage_selection selection;
     foliage_gpu_cull_state gpu_cull;
+    /// The wind the view's plants sway in.
+    foliage_wind_field wind;
+    /// The G-buffer's instances of a CPU selection this render frame, which the velocity pass draws again.
+    mutable bgfx::InstanceDataBuffer instances{};
+    mutable uint32_t instances_frame = 0xffffffffu;
 };
 
 /**
@@ -124,6 +207,12 @@ ENGINE_EXPORT void for_each_foliage_submesh(const foliage_type_draw& type,
 /// direct draw, else the indirect draw to submit.
 struct foliage_bucket_submit
 {
+    /// The types drawn: all without it.
+    std::function<bool(const foliage_type_draw&)> accepts;
+    /// The plants a shadow draw casts.
+    foliage_shadow_band band = foliage_shadow_band::all;
+    /// The coarsest level drawn; impostors are past every level.
+    uint8_t max_lod = 0xff;
     std::function<bool(const material&, const foliage_indirect_call*)> submit;
     const foliage_impostor_resources* impostor = nullptr;
     std::function<bool(const foliage_type_draw&, const foliage_indirect_call*)> submit_impostor;

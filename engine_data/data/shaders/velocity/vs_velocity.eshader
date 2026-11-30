@@ -13,6 +13,10 @@ skinned_textures                   SKINNED SHADER_BUFFER_TEXTURES
 skinned_instanced_textures         SKINNED_INSTANCED SHADER_BUFFER_TEXTURES
 skinned_baked_instanced_textures   SKINNED_BAKED_INSTANCED SHADER_BUFFER_TEXTURES
 skinned_morph_textures             SKINNED MORPH SHADER_BUFFER_TEXTURES
+// foliage: a Foliage component's windy plants (foliage/foliage_instance.sh), still but pushed by the wind at this and the
+// frame before's time; its texture twin for WebGL 2.
+foliage                            FOLIAGE
+foliage_textures                   FOLIAGE SHADER_BUFFER_TEXTURES
 
 [inputs]
 vec3 a_position
@@ -23,7 +27,7 @@ vec3 a_texcoord7
 vec4 a_weight
 vec4 a_indices
 #endif
-#if INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED
+#if INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED || FOLIAGE
 vec4 i_data0
 #endif
 #if INSTANCED || SKINNED_BAKED_INSTANCED
@@ -47,5 +51,8 @@ vec4 v_prev_static_pos
 #include "../common.sh"
 #if SKINNED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED
 #include "../skinning_palette.sh"
+#endif
+#if FOLIAGE
+#include "../foliage/foliage_instance.sh"
 #endif
 #include "vs_velocity.sh"

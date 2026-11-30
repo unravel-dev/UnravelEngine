@@ -113,6 +113,12 @@ public:
     /// How many plants the store holds.
     auto get_instance_count() const -> size_t;
 
+    /// The largest scale a plant was given, never lowered by a removal: how far a plant can reach past its cell.
+    auto get_max_scale() const -> float
+    {
+        return max_scale_;
+    }
+
     /// The id the next plant gets.
     auto get_next_id() const -> uint32_t
     {
@@ -201,6 +207,7 @@ private:
 
     float cell_size_ = DEFAULT_CELL_SIZE;
     uint32_t next_id_ = 1;
+    float max_scale_ = 0.0f;
     /// Each cell's content hash once computed, 0 until then (get_cell_hash).
     mutable std::vector<uint64_t> cell_hashes_;
     uint64_t revision_ = 1;

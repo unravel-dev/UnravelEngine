@@ -73,7 +73,8 @@ void main()
 #elif SKINNED_BAKED_INSTANCED
     mat4 model = baked_skin_matrix(i_data0, i_data1, i_data2, i_data3.x, a_indices, a_weight);
 #elif FOLIAGE
-    mat4 model = foliage_instance_matrix(i_data0);
+    mat4 plant = foliage_plant_matrix(i_data0);
+    mat4 model = mul(plant, u_foliage_node);
 #elif INSTANCED
     // i_data3.w contains the LOD parameter, i_data3.xyz is the 4th row translation.
     vec4 matrix_row3 = vec4(i_data3.xyz, 1.0);
@@ -83,6 +84,10 @@ void main()
 #endif
     // An offset from the view origin (view_origin.sh).
     vec4 wpos = vec4(mulWorldOffset(model, a_position), 1.0);
+#if FOLIAGE
+    // The wind's push and the shadow band, as the G-buffer variant places a plant.
+    wpos = foliage_instance_place(plant, a_position, wpos);
+#endif
     gl_Position = mul(u_viewProj, wpos);
 #if LINEAR
     v_depth = gl_Position.z * 0.5 + 0.5;

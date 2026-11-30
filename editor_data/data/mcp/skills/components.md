@@ -812,12 +812,22 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   a plant dithers out, so nothing pops), max_distance, casts_shadows,
   shadow_distance, and how a brush places it: scale_range, random_yaw,
   align_to_normal, sink, min_spacing, density (plants per 100 square metres),
-  max_slope. use_impostor draws a far plant as an impostor (one quad showing the
-  mesh baked from impostor_frames x impostor_frames directions, at most 16, each
-  frame impostor_frame_size texels and the atlas at most 4096) below
+  max_slope. How it sways in the scene's Wind: wind_bend (0 to 2; grass 1,
+  shrubs 0.5, trees 0.2, rocks 0), wind_flutter (0 to 1) and wind_distance
+  (metres past which it stands still; 0 as far as drawn). use_impostor draws a
+  far plant as an impostor (one quad showing the mesh baked from
+  impostor_frames x impostor_frames directions, at most 16, each frame
+  impostor_frame_size texels and the atlas at most 4096) below
   impostor_screen_size; foliage_bake_impostor {types} saves each type with
   use_impostor on, queues the bakes and lists what is still pending (call it
   with no types until that list is empty).
+- Wind (wind_component): the scene's first active one bends grass and sways
+  plants: direction (degrees, 0 = +X, 90 = +Z), speed (m/s: 2 breeze, 6 fresh,
+  12 strong), gust_strength (0 to 1), gust_size (metres across the waves that
+  roll over grass) and turbulence (0 to 1, flutter). Without one nothing sways;
+  a paused game's wind stands still. Plants within the project setting
+  graphics/foliage shadow_wind_distance (15 m; phones and browsers start at 0)
+  sway in their shadows too.
 - A Foliage component scatters types over the Terrain of its entity (or of its
   nearest parent with one) with placement_rules [{type, mode, layer, every_layer,
   density, slope {min, max}, height {min, max}, cluster_size, cluster_cover,

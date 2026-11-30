@@ -7,7 +7,7 @@
  * brings common.sh and, for the skinned variants, skinning_palette.sh.
  */
 
-#if !(SKINNED || INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED)
+#if !(SKINNED || INSTANCED || SKINNED_INSTANCED || SKINNED_BAKED_INSTANCED || FOLIAGE)
 // Previous-frame counterpart of u_world (gfx::set_prev_world_transform).
 uniform mat4 u_prev_world[1];
 #endif
@@ -32,6 +32,11 @@ void main()
     // are the previous frame's.
     mat4 model = baked_skin_matrix(i_data0, i_data1, i_data2, i_data3.x, a_indices, a_weight);
     mat4 prev_model = baked_skin_matrix(i_data4, i_data5, i_data6, i_data3.y, a_indices, a_weight);
+#elif FOLIAGE
+    // A plant stands still; the wind moves it (below).
+    mat4 plant = foliage_plant_matrix(i_data0);
+    mat4 model = mul(plant, u_foliage_node);
+    mat4 prev_model = model;
 #elif INSTANCED
     // The LOD parameter is packed in i_data3.w, so the homogeneous 1.0 is restored.
     vec4 matrix_row3 = vec4(i_data3.xyz, 1.0);
@@ -51,6 +56,12 @@ void main()
     vec4 prev_wpos = vec4(mulWorldOffset(prev_model, a_texcoord7), 1.0);
 #else
     vec4 prev_wpos = vec4(mulWorldOffset(prev_model, a_position), 1.0);
+#endif
+#if FOLIAGE
+    // The wind's push of each frame at its time, as the G-buffer pushed this frame's.
+    vec4 still_wpos = wpos;
+    wpos.xyz += foliage_instance_wind(plant, a_position, still_wpos.xyz, u_wind_field[0].w, u_wind_field[2].xy);
+    prev_wpos.xyz += foliage_instance_wind(plant, a_position, still_wpos.xyz, u_wind_field[1].w, u_wind_field[2].zw);
 #endif
 #if MATERIAL_WORLD_POSITION_OFFSET
     // The offset of each frame at its time: the material's animation is motion too. The nodes read absolute positions.

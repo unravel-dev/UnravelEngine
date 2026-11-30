@@ -382,6 +382,21 @@ auto make_settings() -> std::vector<performance_setting>
          {
              to.graphics.foliage.distance_scale = from.graphics.foliage.distance_scale;
          }},
+        {"graphics/foliage/shadow_wind_distance",
+         "Graphics > Foliage > Shadow Wind Distance",
+         "Plants swaying in their shadows draw the nearest shadow cascades again every frame while the wind blows, on a phone's processors and on a browser's one thread.",
+         [](const settings& value)
+         {
+             return static_cast<std::int64_t>(std::lround(value.graphics.foliage.shadow_wind_distance));
+         },
+         [](const settings& value)
+         {
+             return fmt::format("{:.0f} m", value.graphics.foliage.shadow_wind_distance);
+         },
+         [](settings& to, const settings& from)
+         {
+             to.graphics.foliage.shadow_wind_distance = from.graphics.foliage.shadow_wind_distance;
+         }},
         {"graphics/limits/max_bloom_mips",
          "Graphics > Allowed Features > Max Bloom Mips",
          "Each bloom mip is two render passes.",

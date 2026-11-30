@@ -395,8 +395,8 @@ inline auto get_format_version<unravel::physics_material>() -> uint64_t
 template<>
 inline auto get_format_version<unravel::foliage_type>() -> uint64_t
 {
-    // 3: the impostor settings and the handles of its baked atlases.
-    return 3;
+    // 3: the impostor settings and the handles of its baked atlases. 4: how it sways in the wind.
+    return 4;
 }
 
 template<>

@@ -988,6 +988,7 @@ void deferred::run_velocity_pass(const visibility_set_models_t& visibility_set,
         }
         submit_batched_skinned_velocity(pass, prev_vp, camera_position);
         submit_source_velocity_runs(pass, prev_vp, camera_position);
+        submit_foliage_velocity(pass, prev_vp);
         bgfx::discard();
     }
 }

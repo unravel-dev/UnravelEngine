@@ -1081,10 +1081,12 @@ private:
                                                bool skinned,
                                                ::unravel::rendering::pipeline_stats* stats = nullptr);
 
-    /// Draws @p caster into shadow view @p view_id with the material's own shadow program, or the plain one for a
-    /// material that needs none. False when the draw could not be made yet (its shader is not compiled, the frame has
-    /// no room for its geometry): the view's cached map must not be kept.
+    /// Draws @p caster into shadow view @p view_id (face @p face; @p drawn_faces, a bit a face, are the faces it draws
+    /// into this frame) with the material's own shadow program, or the plain one for a material that needs none. False
+    /// when the draw could not be made yet (its shader is not compiled, the frame has no room for its geometry): the
+    /// view's cached map must not be kept.
     auto submit_geometry_caster(const geometry_caster& caster,
+                                uint8_t drawn_faces,
                                 bgfx::ViewId view_id,
                                 uint8_t face,
                                 const math::frustum lightFrustums[ShadowMapRenderTargets::Count],

@@ -844,6 +844,15 @@ REFLECT_INLINE(settings::graphics_settings::foliage_settings)
             entt::attribute{"min", 0.05f},
             entt::attribute{"max", 4.0f},
             entt::attribute{"step", 0.01f},
+        })
+        .data<&settings::graphics_settings::foliage_settings::shadow_wind_distance>("shadow_wind_distance"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "shadow_wind_distance"},
+            entt::attribute{"pretty_name", "Shadow Wind Distance"},
+            entt::attribute{"tooltip", "Metres from the camera within which plants swaying in the wind sway in their shadows too. Their nearest shadow cascades are drawn again every frame while the wind blows. 0 casts every shadow still and keeps every cascade cached, as phones and browsers start."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 100.0f},
+            entt::attribute{"step", 1.0f},
         });
 }
 
@@ -851,12 +860,14 @@ SAVE_INLINE(settings::graphics_settings::foliage_settings)
 {
     try_save(ar, ser20::make_nvp("density_scale", obj.density_scale));
     try_save(ar, ser20::make_nvp("distance_scale", obj.distance_scale));
+    try_save(ar, ser20::make_nvp("shadow_wind_distance", obj.shadow_wind_distance));
 }
 
 LOAD_INLINE(settings::graphics_settings::foliage_settings)
 {
     try_load(ar, ser20::make_nvp("density_scale", obj.density_scale));
     try_load(ar, ser20::make_nvp("distance_scale", obj.distance_scale));
+    try_load(ar, ser20::make_nvp("shadow_wind_distance", obj.shadow_wind_distance));
 }
 
 REFLECT_INLINE(settings::graphics_settings)

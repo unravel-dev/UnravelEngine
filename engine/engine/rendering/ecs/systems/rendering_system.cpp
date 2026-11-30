@@ -1,4 +1,5 @@
 #include "rendering_system.h"
+#include <engine/rendering/wind.h>
 #include <engine/terrain/ecs/systems/terrain_system.h>
 #include <engine/foliage/ecs/systems/foliage_system.h>
 #include "particle_system.h"
@@ -274,6 +275,7 @@ void rendering_system::on_frame_update(scene& scn, const frame_times& times)
     update_dynamic_renderers(scn, times);
     ctx.get_cached<terrain_system>().on_frame_update(scn, times);
     ctx.get_cached<foliage_system>().on_frame_update(scn, times);
+    advance_scene_winds(*scn.registry, times.scaled.count());
 }
 
 void rendering_system::on_frame_before_render(scene& scn, const frame_times& times)

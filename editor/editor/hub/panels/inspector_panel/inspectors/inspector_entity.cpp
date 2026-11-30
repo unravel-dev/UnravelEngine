@@ -132,6 +132,10 @@ auto get_component_icon() -> std::string
     {
         return ICON_MDI_PINE_TREE;
     }
+    else if constexpr(std::is_same<T, wind_component>::value)
+    {
+        return ICON_MDI_WEATHER_WINDY;
+    }
     // Terrain
     else if constexpr(std::is_same<T, terrain_component>::value)
     {

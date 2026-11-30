@@ -72,6 +72,15 @@ struct foliage_type
     /// Degrees: a brush places no plant on ground steeper than this.
     float max_slope = 45.0f;
 
+    /// 0 to 2: how far the plant leans in the wind (the scene's Wind component): grass 1, shrubs 0.5, trees 0.2; 0
+    /// (rocks) stands it still.
+    float wind_bend = 0.0f;
+    /// 0 to 1: how much its blades and leaves flutter in the wind.
+    float wind_flutter = 0.0f;
+    /// Metres from the camera past which the plant stands still in the wind; 0 sways it as far as it is drawn. Still far
+    /// plants cost no velocity draw and keep their shadows cached.
+    float wind_distance = 120.0f;
+
     /// Far away a plant draws as an impostor: one quad showing the mesh baked from many directions, dithered in from
     /// the coarsest LOD. It needs a bake (impostor_color, impostor_normal, impostor_subsurface).
     bool use_impostor = false;

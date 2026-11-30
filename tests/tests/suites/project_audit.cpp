@@ -575,6 +575,7 @@ void test_settings_rules()
         // A phone profile starts with half the plants, drawn to a little over half the distance.
         check(profile.start.graphics.foliage.density_scale == 0.5f && profile.start.graphics.foliage.distance_scale == 0.6f,
               "a phone profile starts with fewer plants drawn less far");
+        check(profile.start.graphics.foliage.shadow_wind_distance == 0.0f, "a phone profile starts with still shadows");
         profile.resolved.graphics.foliage.density_scale = 1.0f;
         in.profiles.push_back(profile);
     }
@@ -642,6 +643,7 @@ void test_settings_rules()
     check_eq(foliage, 2, "each phone profile reports its raised foliage density");
     check(web.start.graphics.foliage.density_scale == 0.75f && web.start.graphics.foliage.distance_scale == 0.75f,
           "a browser profile starts with fewer plants drawn less far");
+    check(web.start.graphics.foliage.shadow_wind_distance == 0.0f, "a browser profile starts with still shadows");
     std::size_t rates = 0;
     for(const auto& item : issues)
     {
@@ -1013,6 +1015,21 @@ void test_alpha_coverage_rule()
     check(thins->fix == audit::fixes::KEEP_ALPHA_COVERAGE &&
               std::string(audit::get_fix_label(audit::fixes::KEEP_ALPHA_COVERAGE)) == "Keep Alpha Coverage",
           "the issue offers to keep the alpha coverage");
+}
+
+void test_wind_rule()
+{
+    audit::input in;
+    in.scan.ran = true;
+    in.scan.winds.push_back({"app:/data/Valley.spfb", "w2", "Storm", "This Wind does nothing: the scene's Wind on Breeze blows."});
+    const auto issues = audit::run_audit(in, {}, {}).issues;
+    const auto found = std::count_if(issues.begin(),
+                                     issues.end(),
+                                     [](const audit::issue& item)
+                                     {
+                                         return item.rule == audit::rules::WIND_MORE_THAN_ONE && contains(item.message, "Breeze");
+                                     });
+    check_eq(found, 1, "a Wind that does nothing is reported, naming the one that blows");
 }
 
 void test_foliage_rule_problems()
@@ -1717,6 +1734,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_alpha_coverage_rule());
         RUN_CASE(test_foliage_impostor_rule(ctx));
         RUN_CASE(test_foliage_rule_problems());
+        RUN_CASE(test_wind_rule());
         RUN_CASE(test_code_grouping());
         RUN_CASE(test_code_tool(temp / "code"));
         RUN_CASE(test_deploy_reports(temp / "deploy"));

@@ -76,7 +76,7 @@ auto foliage_make_type_frames(const foliage_select_input& input, float world_sca
         frame.casts_shadows = type.casts_shadows;
         frame.radius = type.radius * world_scale;
         const float off_axis = std::sqrt(type.center.x * type.center.x + type.center.z * type.center.z);
-        frame.cull_radius = (type.radius + off_axis) * world_scale;
+        frame.cull_radius = (type.radius + off_axis + std::max(type.sway_margin, 0.0f)) * world_scale;
         frame.centre_height = type.center.y;
         if(type.max_distance > 0.0f)
         {
@@ -249,10 +249,48 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
                                const foliage_shadow_faces& faces) -> std::vector<foliage_visible_cell>
 {
     std::vector<foliage_visible_cell> visible;
-    const auto& cells = input.store->get_cells();
-    for(size_t c = 0; c < cells.size(); ++c)
+    // The faces past the last drawn one decide nothing: a nearer face that holds a cell whole still takes it.
+    uint8_t face_end = 0;
+    for(uint8_t f = 0; f < faces.count; ++f)
     {
-        if(cells[c].instances.empty())
+        face_end = (faces.drawn & (1u << f)) != 0 ? uint8_t(f + 1) : face_end;
+    }
+    // The drawn faces' corners in the component's space, widened by the farthest a plant reaches past its cell: a cell
+    // whose square misses them is left before its bounds are made.
+    math::bbox drawn;
+    for(uint8_t f = 0; f < face_end; ++f)
+    {
+        if((faces.drawn & (1u << f)) == 0)
+        {
+            continue;
+        }
+        auto face = faces.frustums[f];
+        face.recompute_points();
+        for(const auto& point : face.points)
+        {
+            drawn.add_point(point);
+        }
+    }
+    float reach = 0.0f;
+    for(const auto& type : input.types)
+    {
+        reach = std::max(reach, type.radius + math::length(type.center));
+    }
+    reach *= std::max(input.store->get_max_scale(), 1.0f);
+    const math::bbox local = foliage_transform_box(glm::inverse(input.world), drawn.min, drawn.max);
+    const float cell_size = input.store->get_cell_size();
+    const auto misses = [&](const foliage_cell& cell)
+    {
+        const float low_x = float(cell.x) * cell_size - reach;
+        const float low_z = float(cell.z) * cell_size - reach;
+        const float high_x = float(cell.x + 1) * cell_size + reach;
+        const float high_z = float(cell.z + 1) * cell_size + reach;
+        return high_x < local.min.x || low_x > local.max.x || high_z < local.min.z || low_z > local.max.z;
+    };
+    const auto& cells = input.store->get_cells();
+    for(size_t c = 0; c < cells.size() && face_end > 0; ++c)
+    {
+        if(cells[c].instances.empty() || misses(cells[c]))
         {
             continue;
         }
@@ -265,7 +303,7 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
             continue;
         }
         uint8_t mask = 0;
-        for(uint8_t f = 0; f < faces.count; ++f)
+        for(uint8_t f = 0; f < face_end; ++f)
         {
             const auto query = faces.frustums[f].classify_aabb(box);
             if(query == math::volume_query::outside)
@@ -278,6 +316,7 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
                 break;
             }
         }
+        mask &= faces.drawn;
         if(mask != 0)
         {
             visible.push_back({uint32_t(c), mask, nearest, foliage_farthest_from_box(view.eye, box)});

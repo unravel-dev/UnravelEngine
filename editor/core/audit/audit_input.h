@@ -357,6 +357,8 @@ struct document_scan
     std::vector<entity_problem> foliage_rules;
     /// The Foliage components with Around Camera rules, and the most plants those grow around one camera.
     std::vector<foliage_camera_rules_use> foliage_camera_rules;
+    /// The scenes with more than one active Wind component: each but the first, with why.
+    std::vector<entity_problem> winds;
     /// Each masked material's textures that decide which of its texels are solid.
     std::vector<coverage_texture_use> coverage_textures;
 /// The keys of the materials whose surface reads the lit scene behind it (Refraction, or Scene Texture's Scene

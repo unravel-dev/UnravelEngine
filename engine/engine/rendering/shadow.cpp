@@ -3216,11 +3216,19 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
     missed_geometry_views_ = 0;
     for(const auto& caster : geometry_casters_)
     {
+        const auto drawn_faces = uint8_t(caster.view_mask & view_mask);
         for(uint8_t ii = 0; ii < get_view_count(); ++ii)
         {
-            const bool is_drawn_here = (caster.view_mask & view_mask & (1u << ii)) != 0u;
+            const bool is_drawn_here = (drawn_faces & (1u << ii)) != 0u;
             if(is_drawn_here &&
-               !submit_geometry_caster(caster, shadowmap_1_id + ii, ii, lightFrustums, currentSmSettings, get_face_render_state(ii, writes_color), stats))
+               !submit_geometry_caster(caster,
+                                       drawn_faces,
+                                       shadowmap_1_id + ii,
+                                       ii,
+                                       lightFrustums,
+                                       currentSmSettings,
+                                       get_face_render_state(ii, writes_color),
+                                       stats))
             {
                 missed_geometry_views_ |= uint8_t(1u << ii);
             }
@@ -3257,6 +3265,7 @@ void shadowmap_generator::submit_shadow_casters(uint8_t view_mask,
 }
 
 auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
+                                                 uint8_t drawn_faces,
                                                  bgfx::ViewId view_id,
                                                  uint8_t face,
                                                  const math::frustum lightFrustums[ShadowMapRenderTargets::Count],
@@ -3278,6 +3287,7 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
         draw.faces = lightFrustums;
         draw.nested = LightType::DirectionalLight == settings_.m_lightType;
         draw.light = this;
+        draw.drawn_faces = drawn_faces;
         draw.begin_program = [this](const material& mat, const std::string& vertex_variant)
         {
             return begin_own_caster_program(mat, vertex_variant);

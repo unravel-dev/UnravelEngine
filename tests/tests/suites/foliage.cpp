@@ -30,7 +30,9 @@
  *     its height, slope and clusters, at its density, with the same plants and ids each time; a lower density scale,
  *     a narrower slope or a lower density keeps exactly a part of the plants, and a Generate's ids are unique;
  *   - an Around Camera ring grows the cells around the camera with the sources that reach each, keeps the cells it
- *     draws while new sources' cells are made, and does not grow its store with the distance travelled.
+ *     draws while new sources' cells are made, and does not grow its store with the distance travelled;
+ *   - the wind a view draws with comes from the scene's first active Wind, its values kept in their ranges, and still
+ *     air without one; a type's answer to it holds its bend, flutter, mesh height and wind distance.
  */
 
 #include "../tests.h"
@@ -39,7 +41,17 @@
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/foliage/foliage_impostor.h>
+#include <engine/foliage/foliage_renderer.h>
 #include <engine/foliage/foliage_scatter.h>
+#include <engine/ecs/components/transform_component.h>
+#include <engine/meta/ecs/components/wind_component.hpp>
+#include <engine/rendering/ecs/components/wind_component.h>
+#include <engine/rendering/wind.h>
+
+#include <serialization/associative_archive.h>
+#include <serialization/binary_archive.h>
+
+#include <entt/entity/registry.hpp>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
 #include <engine/meta/foliage/foliage_type.hpp>
@@ -57,6 +69,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
@@ -1468,6 +1481,119 @@ void test_scatter_ring(rtti::context& ctx)
     check(store.get_instance_count() == 0 && store.get_cells().empty(), "a reset drops every cell");
 }
 
+void test_wind()
+{
+    entt::registry registry;
+    const math::vec3 eye(10.0f, 2.0f, -4.0f);
+    const auto still = get_foliage_wind_field(registry, eye, 15.0f);
+    check(!still.is_blowing && still.values[0].z == 0.0f && math::vec3(still.values[3]) == eye && still.shadow_distance == 15.0f,
+          "a scene without a Wind holds still air");
+
+    // An inactive Wind does not blow; the first active one does.
+    const auto inactive = registry.create();
+    registry.emplace<wind_component>(inactive).speed = 9.0f;
+    check(!find_scene_wind(registry).is_blowing(), "an inactive Wind does not blow");
+    const auto entity = registry.create();
+    auto& wind = registry.emplace<wind_component>(entity);
+    registry.emplace<active_component>(entity);
+    wind.direction = 90.0f;
+    wind.speed = 5.0f;
+    wind.gust_strength = 0.25f;
+    wind.gust_size = 20.0f;
+    wind.turbulence = 0.75f;
+    const auto field = get_foliage_wind_field(registry, eye, 15.0f);
+    check(field.is_blowing && std::abs(field.values[0].x) < 1e-6f && std::abs(field.values[0].y - 1.0f) < 1e-6f &&
+              std::abs(field.values[0].z - 0.5f) < 1e-6f,
+          "the wind blows toward its direction with a strength of its speed over 10 metres a second");
+    check(field.values[1].x == 0.25f && std::abs(field.values[1].y - 0.05f) < 1e-6f && field.values[1].z == 0.75f &&
+              math::vec3(field.values[3]) == eye,
+          "the gusts, their size, the turbulence and the camera reach the shader");
+
+    // The clock and the gusts move with game time, wrap without a jump, and keep the frame before.
+    advance_scene_winds(registry, 0.5f);
+    check(std::abs(wind.clock - 0.5f) < 1e-6f && std::abs(wind.previous_clock) < 1e-6f, "the clock moves with game time");
+    // A gust's travel is the same point of the noise every WIND_GUST_PERIOD: compared by the step it took.
+    const math::vec2 step = wind.gust_offset - wind.previous_gust_offset;
+    check(std::abs(wind.gust_offset.y - 5.0f * 0.5f / 20.0f) < 1e-5f && std::abs(step.y - 5.0f * 0.5f / 20.0f) < 1e-5f && std::abs(step.x) < 1e-5f,
+          "the gusts roll downwind at the wind's speed, in gust sizes");
+    advance_scene_winds(registry, 0.0f);
+    check(wind.clock == wind.previous_clock && wind.gust_offset == wind.previous_gust_offset, "a paused game's wind stands still");
+    wind.clock = WIND_CLOCK_PERIOD - 0.25f;
+    advance_scene_winds(registry, 0.5f);
+    check(std::abs(wind.clock - 0.25f) < 1e-4f && std::abs(wind.previous_clock + 0.25f) < 1e-4f,
+          "the clock wraps, and the frame before stays one step behind it");
+    wind.gust_offset = math::vec2(0.0f, WIND_GUST_PERIOD - 0.01f);
+    advance_scene_winds(registry, 1.0f);
+    check(wind.gust_offset.y >= 0.0f && wind.gust_offset.y < 1.0f &&
+              std::abs((wind.gust_offset.y - wind.previous_gust_offset.y) - 5.0f / 20.0f) < 1e-4f,
+          "the gusts' travel wraps, and the frame before stays one step behind it");
+
+    // Values out of their ranges are kept in them.
+    wind.speed = 1000.0f;
+    wind.gust_size = std::numeric_limits<float>::quiet_NaN();
+    wind.gust_strength = -3.0f;
+    const auto wild = find_scene_wind(registry);
+    check(wild.speed == 40.0f && wild.gust_size == 25.0f && wild.gust_strength == 0.0f, "a wild speed, gust size and gust strength are held in their ranges");
+    wind.speed = 0.0f;
+    check(!get_foliage_wind_field(registry, eye, 15.0f).is_blowing, "a Wind at no speed does not blow");
+
+    // A type's answer and its mesh.
+    foliage_type type;
+    check(get_foliage_type_wind(type).x == 0.0f && get_foliage_type_wind(type).y == 0.0f, "a new type stands still in the wind");
+    type.wind_bend = 3.0f;
+    type.wind_flutter = 0.4f;
+    type.wind_distance = 0.0f;
+    const auto answer = get_foliage_type_wind(type);
+    check(answer.x == 2.0f && answer.y == 0.4f && answer.z > 1.0e8f, "a type answers with its bend held to 2, its flutter and no end for a distance of 0");
+    const auto shape = get_foliage_type_shape(math::bbox(math::vec3(-1.0f, -3.0f, -1.0f), math::vec3(1.0f, 1.0f, 1.0f)));
+    check(shape.x == -3.0f && std::abs(shape.y - 0.25f) < 1e-6f && shape.z == 4.0f, "a mesh's height runs from its lowest point, wherever its origin is");
+    foliage_type_draw draw;
+    draw.wind = answer;
+    check(draw.sways(0.0f), "a bending type sways");
+    draw.wind.x = 0.0f;
+    check(!draw.sways(0.0f) && draw.sways(0.5f), "a type that only flutters sways in a turbulent wind alone");
+}
+
+/// @p value saved and loaded again through archives @p Out and @p In.
+template<typename Out, typename In, typename T>
+auto round_trip(const T& value) -> T
+{
+    std::stringstream stream;
+    {
+        Out ar(stream);
+        try_save(ar, ser20::make_nvp("value", value));
+    }
+    T loaded{};
+    In ar(stream);
+    try_load(ar, ser20::make_nvp("value", loaded));
+    return loaded;
+}
+
+void test_wind_round_trips()
+{
+    wind_component wind;
+    wind.direction = 123.0f;
+    wind.speed = 7.5f;
+    wind.gust_strength = 0.3f;
+    wind.gust_size = 42.0f;
+    wind.turbulence = 0.9f;
+    wind.clock = 12.0f;
+    const auto same = [&](const wind_component& loaded)
+    {
+        return loaded.direction == wind.direction && loaded.speed == wind.speed && loaded.gust_strength == wind.gust_strength &&
+               loaded.gust_size == wind.gust_size && loaded.turbulence == wind.turbulence && loaded.clock == 0.0f;
+    };
+    check(same(round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(wind)), "a Wind keeps its values in a scene file, not its clock");
+    check(same(round_trip<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(wind)), "a Wind keeps its values in a binary document, not its clock");
+
+    foliage_type type;
+    type.wind_bend = 0.7f;
+    type.wind_flutter = 0.2f;
+    type.wind_distance = 80.0f;
+    const auto loaded = round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(type);
+    check(loaded.wind_bend == 0.7f && loaded.wind_flutter == 0.2f && loaded.wind_distance == 80.0f, "a Foliage Type keeps how it sways");
+}
+
 void run_foliage_suite(rtti::context& ctx)
 {
     RUN_CASE(test_instance_encoding());
@@ -1489,6 +1615,8 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_scatter_sources(ctx));
     RUN_CASE(test_scatter_cells());
     RUN_CASE(test_scatter_ring(ctx));
+    RUN_CASE(test_wind());
+    RUN_CASE(test_wind_round_trips());
 }
 
 } // namespace

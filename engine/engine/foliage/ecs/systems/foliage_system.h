@@ -60,6 +60,19 @@ struct foliage_type_draw
     std::shared_ptr<gfx::texture> impostor_subsurface;
     /// The level that draws the impostor (foliage_lod_table::impostor_lod); FOLIAGE_NO_IMPOSTOR when it draws none.
     uint8_t impostor_lod = FOLIAGE_NO_IMPOSTOR;
+    /// How the type answers the wind (get_foliage_type_wind, foliage_wind.sh's u_foliage_wind): its Wind Bend, its Wind
+    /// Flutter and its Wind Distance (very far for none).
+    math::vec4 wind{0.0f};
+    /// Its mesh as the wind reads it (get_foliage_type_shape, u_foliage_shape): its lowest y, 1 over its height, its
+    /// height.
+    math::vec4 shape{0.0f, 1.0f, 1.0f, 0.0f};
+
+    /// Whether its plants sway in a wind blowing with @p turbulence (0 to 1): it bends, or it flutters in a turbulent
+    /// wind.
+    auto sways(float turbulence) const -> bool
+    {
+        return wind.x > 0.0f || wind.y * turbulence > 0.0f;
+    }
 };
 
 /**
@@ -96,9 +109,16 @@ public:
                  std::vector<foliage_type_draw>& types,
                  foliage_gpu_store*& gpu) -> bool;
 
-    /// Sets the project's foliage scales (settings::graphics_settings::foliage_settings), on top of each component's
-    /// Density Scale and Distance Scale.
-    void set_project_scales(float density, float distance);
+    /// Sets the project's foliage settings (settings::graphics_settings::foliage_settings): the scales on top of each
+    /// component's Density Scale and Distance Scale, and the metres within which plants sway in their shadows.
+    void set_project_settings(float density, float distance, float shadow_wind_distance);
+
+    /// Metres from the camera within which swaying plants sway in their shadows (the project's foliage Shadow Wind
+    /// Distance); 0 casts every shadow still.
+    auto get_shadow_wind_distance() const -> float
+    {
+        return project_shadow_wind_distance_;
+    }
 
     /// Lets go of the GPU copies of stores, and the rings of Around Camera rules, nothing drew for a while; once a
     /// render frame.
@@ -193,6 +213,7 @@ private:
     uint32_t released_frame_ = 0;
     float project_density_ = 1.0f;
     float project_distance_ = 1.0f;
+    float project_shadow_wind_distance_ = 15.0f;
 };
 
 } // namespace unravel

@@ -782,9 +782,10 @@ private:
         [[nodiscard]] auto draws_own_shadow() const -> bool override;
         [[nodiscard]] auto submit_own_shadow(const shadow_own_draw& draw) const -> bool override;
 
-        /// Chooses the plants of every face of @p own's light: plans and dispatches the GPU cull into @p own's view, or
-        /// selects them on the CPU where the GPU cannot cull them.
-        void select_light(const shadow_own_draw& own) const;
+        /// Chooses the plants of the faces of @p own's light drawn this frame (@p faces, a bit a face; the faces a cached
+        /// map keeps cost nothing): plans and dispatches the GPU cull into @p own's view, or selects them on the CPU where
+        /// the GPU cannot cull them.
+        void select_faces(const shadow_own_draw& own, uint8_t faces) const;
         /// Draws @p own's face from the light's GPU cull, or from its CPU selection.
         auto submit_gpu_face(const shadow_own_draw& own) const -> bool;
         auto submit_cpu_face(const shadow_own_draw& own) const -> bool;
@@ -794,13 +795,18 @@ private:
         deferred* owner = nullptr;
         /// The component's draw input (an entry of foliage_shadow_draws_) and its selection for the last light drawn.
         foliage_view_draw* draw = nullptr;
+        /// The plants it casts: all, or, while the wind blows, the swaying ones or the still ones.
+        foliage_shadow_band band = foliage_shadow_band::all;
+        /// The caster of the draw's still band, for its swaying one: the two share the still one's selection.
+        const foliage_shadow_caster* selector = nullptr;
         /// The camera whose view decides each plant's level and fade-out.
         foliage_select_view camera;
         /// The material the interface asks for: the first one the plants draw.
         std::shared_ptr<material> shadow_material;
         uint64_t key = 0;
-        /// The light and render frame the selection in draw was made for, and the frame's records.
+        /// The light, faces and render frame the selection in draw was made for, and the frame's records.
         mutable const void* selected_light = nullptr;
+        mutable uint8_t selected_faces = 0;
         mutable uint32_t selected_frame = 0;
         mutable bgfx::InstanceDataBuffer instances{};
         /// The records of the selection that went into instances: fewer than it holds when the frame's memory ran out.
@@ -823,6 +829,8 @@ private:
     /// Chooses what @p draw draws for @p select_view: the plan of its GPU cull, or its CPU selection; counts it in
     /// foliage_draw_count_ when it draws anything.
     void select_foliage_draw(foliage_view_draw& draw, const foliage_select_view& select_view);
+    /// Draws the motion of this camera run's windy plants into the velocity buffer's @p pass, over the scene's depth.
+    void submit_foliage_velocity(gfx::render_pass& pass, const math::transform& prev_vp);
     /// Adds @p draw of @p component as a shadow caster when any of its types casts shadows.
     void add_foliage_shadow_caster(const foliage_component& component, foliage_view_draw& draw, const math::vec3& camera_position, float focal);
     /// A camera run's lit scene into its output: post-processing, overlays, the upscale of a scaled run, and the depth
@@ -973,6 +981,8 @@ private:
     velocity_geom_program velocity_program_instanced_;
     velocity_geom_program velocity_program_skinned_instanced_;
     velocity_geom_program velocity_program_skinned_baked_instanced_;
+    /// The windy plants of Foliage components: still, pushed by the wind at this and the frame before's time.
+    velocity_geom_program velocity_program_foliage_;
 
     struct velocity_camera_program : uniforms_cache
     {

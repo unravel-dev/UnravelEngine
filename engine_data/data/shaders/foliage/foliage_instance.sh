@@ -7,12 +7,14 @@
  * vertex shader reads the plant's 24 bytes from the store, a shader buffer of uint4 elements (shader_buffer.sh), and
  * its cell's box from the table at the store's start.
  *
- * A plant's six words decode as foliage_plant.sh says. The matrix is the component's (u_foliage_world), then the plant's place, turn and scale, then the drawn submesh's
- * node (u_foliage_node), as foliage_rotation builds the turn on the CPU.
+ * A plant's six words decode as foliage_plant.sh says. The matrix is the component's (u_foliage_world), then the plant's
+ * place, turn and scale, then the drawn submesh's node (u_foliage_node), as foliage_rotation builds the turn on the CPU.
+ * The wind (foliage_wind.sh) then pushes the vertex.
  */
 
 #include "../shader_buffer.sh"
 #include "foliage_plant.sh"
+#include "foliage_wind.sh"
 
 /// FOLIAGE_STORE_STAGE in foliage_gpu_store.h.
 SHADER_BUFFER_UINT4(s_foliage_instances, 7);
@@ -24,8 +26,9 @@ uniform mat4 u_foliage_world;
 /// The drawn submesh's node, relative to the mesh's root.
 uniform mat4 u_foliage_node;
 
-/// The world matrix of the plant a draw's instance @p _instance (i_data0) names, with the drawn submesh's node.
-mat4 foliage_instance_matrix(vec4 _instance)
+/// The world matrix of the plant a draw's instance @p _instance (i_data0) names: the component's world, then the plant's
+/// place, turn and scale; without the drawn submesh's node.
+mat4 foliage_plant_matrix(vec4 _instance)
 {
 	uint index = uint(_instance.x) + uint(_instance.z) * 65536u;
 	uint word = foliage_plant_first_word(uint(u_foliage_params.x), index);
@@ -61,8 +64,55 @@ mat4 foliage_instance_matrix(vec4 _instance)
 	vec3 column0 = (c * align0 - s * align2) * scale;
 	vec3 column1 = align1 * scale;
 	vec3 column2 = (s * align0 + c * align2) * scale;
-	mat4 plant = mtxFromCols(vec4(column0, 0.0), vec4(column1, 0.0), vec4(column2, 0.0), vec4(position, 1.0));
-	return mul(u_foliage_world, mul(plant, u_foliage_node));
+    mat4 plant = mtxFromCols(vec4(column0, 0.0), vec4(column1, 0.0), vec4(column2, 0.0), vec4(position, 1.0));
+	return mul(u_foliage_world, plant);
+}
+
+/// The world matrix of the plant a draw's instance @p _instance (i_data0) names, with the drawn submesh's node.
+mat4 foliage_instance_matrix(vec4 _instance)
+{
+	return mul(foliage_plant_matrix(_instance), u_foliage_node);
+}
+
+/// The wind's push at clock @p _clock, its gusts rolled @p _gusts, on the vertex at @p _position (an offset from the
+/// view origin) that mesh vertex @p _vertex of plant @p _plant (foliage_plant_matrix) became.
+vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec3 _position, float _clock, vec2 _gusts)
+{
+	// Still air, or a type that does not answer it: nothing to work out.
+	if(!foliage_wind_moves())
+	{
+		return vec3_splat(0.0);
+	}
+	vec3 base = mulWorldOffset(_plant, vec3_splat(0.0));
+	vec3 up_axis = mul(_plant, vec4(0.0, 1.0, 0.0, 0.0)).xyz;
+	float scale = length(up_axis);
+	float share = (mul(u_foliage_node, vec4(_vertex, 1.0)).y - u_foliage_shape.x) * u_foliage_shape.y;
+	return foliage_wind_offset(base, viewOffsetToWorld(base), up_axis / max(scale, 0.000001), u_foliage_shape.z * scale, _position,
+	                           share, _clock, _gusts);
+}
+
+/**
+ * The vertex @p _wpos (an offset from the view origin) of mesh vertex @p _vertex of plant @p _plant pushed by the wind
+ * at this frame's clock: what the G-buffer and the shadows draw. While the wind blows a component's shadow is two draws
+ * (u_foliage_params.y, foliage_shadow_band): the plants swaying near the camera (1), pushed, and the others still (2);
+ * a plant the draw's band leaves out is moved out of the view. Band 0 (the G-buffer, still air) pushes every plant.
+ */
+vec4 foliage_instance_place(mat4 _plant, vec3 _vertex, vec4 _wpos)
+{
+	float band = u_foliage_params.y;
+	if(band > 0.5)
+	{
+		bool sways = foliage_wind_sways_in_shadow(viewOffsetToWorld(mulWorldOffset(_plant, vec3_splat(0.0))), u_foliage_params.z);
+		if(sways != (band < 1.5))
+		{
+			return vec4(1.0e9, 1.0e9, 1.0e9, 1.0);
+		}
+		if(band > 1.5)
+		{
+			return _wpos;
+		}
+	}
+	return vec4(_wpos.xyz + foliage_instance_wind(_plant, _vertex, _wpos.xyz, u_wind_field[0].w, u_wind_field[2].xy), 1.0);
 }
 
 #endif // FOLIAGE_INSTANCE_SH_HEADER_GUARD

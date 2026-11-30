@@ -7,6 +7,7 @@
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
+#include <engine/foliage/foliage_renderer.h>
 #include <engine/foliage/foliage_scatter.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
@@ -470,13 +471,17 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
         select.max_distance = draw.type->max_distance;
         select.casts_shadows = draw.type->casts_shadows && casts_shadows;
         select.shadow_distance = draw.type->shadow_distance;
+        draw.wind = get_foliage_type_wind(*draw.type);
+        draw.shape = get_foliage_type_shape(bounds);
+        select.sway_margin = 0.0f;
         any_drawn = true;
     }
     return any_drawn;
 }
 
-void foliage_system::set_project_scales(float density, float distance)
+void foliage_system::set_project_settings(float density, float distance, float shadow_wind_distance)
 {
+    project_shadow_wind_distance_ = std::isfinite(shadow_wind_distance) ? std::clamp(shadow_wind_distance, 0.0f, 100.0f) : 0.0f;
     project_density_ = std::isfinite(density) ? std::clamp(density, 0.0f, 1.0f) : 1.0f;
     project_distance_ = std::isfinite(distance) ? std::max(distance, 0.0f) : 1.0f;
 }

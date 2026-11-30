@@ -13,6 +13,7 @@
 #include <engine/ecs/scene.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_scatter.h>
+#include <engine/rendering/ecs/components/wind_component.h>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/ecs/entity.hpp>
@@ -441,6 +442,25 @@ void add_foliage_camera_rules(entt::registry& registry, const std::string& docum
     }
 }
 
+/// The active Wind components of @p registry (a document's entities) after the first, which do nothing.
+void add_wind_problems(entt::registry& registry, const std::string& document, audit::document_scan& out)
+{
+    std::string first;
+    for(const auto entity : registry.view<wind_component, active_component>())
+    {
+        const entt::handle handle(registry, entity);
+        if(first.empty())
+        {
+            first = make_audit_entity_path(handle);
+            continue;
+        }
+        out.winds.push_back({document,
+                             audit_entity_uid(handle),
+                             make_audit_entity_path(handle),
+                             fmt::format("This Wind does nothing: the scene's Wind on {} blows.", first)});
+    }
+}
+
 /// The terrains of @p registry (a document's entities) whose layers read their textures twice.
 void add_terrain_layer_reads(entt::registry& registry, const std::string& document, audit::document_scan& out)
 {
@@ -804,6 +824,7 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     add_foliage_components(registry, document.key, out);
     add_foliage_rule_problems(registry, document.key, is_prefab, out);
     add_foliage_camera_rules(registry, document.key, out);
+    add_wind_problems(registry, document.key, out);
     add_strip_material_problems(registry, document.key, shown_vertex_colors_, out);
     add_feature_uses(registry, document.key, out);
     add_audio_sources(registry, document.key, out);
