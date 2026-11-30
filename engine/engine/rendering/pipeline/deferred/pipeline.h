@@ -816,6 +816,15 @@ private:
     void collect_foliage(const run_context& run);
     /// Draws foliage_draws_ into the G-buffer @p pass binds.
     void submit_foliage(gfx::render_pass& pass, const camera& camera);
+    /**
+     * @brief The ground a camera run's far plants take on (foliage_ground_): when a type it draws blends into the
+     * ground (foliage_type::ground_blend), the scene's terrains drawn from above with their materials around the camera,
+     * as far as such plants are drawn, then packed into one texture. Before the G-buffer pass, after collect_foliage.
+     */
+    void render_foliage_ground(const run_context& run);
+    /// Metres from the camera to the farthest a plant of foliage_draws_ whose type blends into the ground is drawn; 0
+    /// when none does.
+    auto get_foliage_ground_reach(const camera& cam) const -> float;
     /// The camera frame's casting Foliage components, as one caster each in instance_source_casters_; after
     /// gather_instance_sources, which empties that list.
     void gather_foliage_shadow_casters(const run_context& run);
@@ -1525,9 +1534,27 @@ private:
     std::unordered_map<uint64_t, size_t> dynamic_shadow_lookup_;
     /// Draws terrains: their programs, grid patches and quadtree selection.
     terrain_renderer terrain_renderer_;
-    /// The FOLIAGE variants' uniforms, and the G-buffer program of foliage drawn as the default surface.
+    /// The FOLIAGE variants' uniforms, and the G-buffer programs of foliage: the default fragment variant, and the
+    /// "foliage" one that takes on the ground while the view has a ground map (its stand-in is the default surface).
     foliage_draw_uniforms foliage_uniforms_;
     geom_program geom_program_foliage_;
+    geom_program geom_program_foliage_ground_;
+    /// The view's ground map (render_foliage_ground), the targets the terrains are drawn into for it, and the pass that
+    /// packs them into the map (foliage/fs_foliage_ground_pack.eshader).
+    foliage_ground_map foliage_ground_;
+    std::vector<gfx::texture::ptr> foliage_ground_targets_;
+    gfx::texture::ptr foliage_ground_packed_texture_;
+    gfx::frame_buffer::ptr foliage_ground_capture_;
+    gfx::frame_buffer::ptr foliage_ground_packed_;
+    /// Makes the ground map's targets once; false when the device could not.
+    auto make_foliage_ground_targets() -> bool;
+    std::unique_ptr<gpu_program> foliage_ground_pack_program_;
+    gfx::program::uniform_ptr s_foliage_ground_color_;
+    gfx::program::uniform_ptr s_foliage_ground_normal_;
+    gfx::program::uniform_ptr s_foliage_ground_depth_;
+    /// The terrains the ground map draws, chosen around the camera.
+    std::vector<terrain_draw> terrain_ground_draws_;
+    size_t terrain_ground_draw_count_ = 0;
     /// The impostors' quad, uniforms and samplers, their G-buffer program and their shadow programs by [linear][vsm].
     foliage_impostor_resources foliage_impostor_;
     std::unique_ptr<gpu_program> foliage_impostor_program_;

@@ -478,6 +478,7 @@ void deferred::render_geometry(const run_context& run)
     collect_dynamic_geometry(run);
     collect_terrain(run);
     collect_foliage(run);
+    render_foliage_ground(run);
     decal_pass_.collect(run.scn, run.cam, run.params.limits, run.render_mask);
     const hpp::span<const visibility_data> visible(visibility_set.data(), visibility_set.size());
     if(!decal_pass_.has_decals())
@@ -793,6 +794,9 @@ auto deferred::init(rtti::context& ctx) -> bool
         cache.cache_uniform(nullptr, s_impostor_capture_normal_, "s_capture_normal", bgfx::UniformType::Sampler);
         cache.cache_uniform(nullptr, s_impostor_capture_subsurface_, "s_capture_subsurface", bgfx::UniformType::Sampler);
         cache.cache_uniform(nullptr, s_impostor_capture_depth_, "s_capture_depth", bgfx::UniformType::Sampler);
+        cache.cache_uniform(nullptr, s_foliage_ground_color_, "s_ground_color", bgfx::UniformType::Sampler);
+        cache.cache_uniform(nullptr, s_foliage_ground_normal_, "s_ground_normal", bgfx::UniformType::Sampler);
+        cache.cache_uniform(nullptr, s_foliage_ground_depth_, "s_ground_depth", bgfx::UniformType::Sampler);
     }
 
     constexpr auto default_variant = gfx::shader::DEFAULT_VARIANT;
@@ -860,6 +864,13 @@ auto deferred::init(rtti::context& ctx) -> bool
     geom_program_foliage_.cache_uniforms();
     geom_program_foliage_.program = load_geom_program("foliage", default_variant);
     geom_program_foliage_.vertex_variant = "foliage";
+
+    geom_program_foliage_ground_.cache_uniforms();
+    // A graph whose "foliage" variant is not built draws through geom_program_foliage_: this stand-in is never drawn.
+    geom_program_foliage_ground_.program = load_geom_program("foliage", default_variant);
+    geom_program_foliage_ground_.vertex_variant = "foliage";
+    geom_program_foliage_ground_.graph_fragment_variant = "foliage";
+    foliage_ground_pack_program_ = load_program("vs_clip_quad", default_variant, "foliage/fs_foliage_ground_pack", default_variant);
 
     foliage_impostor_program_ = load_program("foliage/vs_foliage_impostor", default_variant, "foliage/fs_foliage_impostor", default_variant);
     // Built at the first bake: the game never bakes.

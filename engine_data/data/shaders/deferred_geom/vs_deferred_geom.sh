@@ -33,7 +33,8 @@ void main()
     mat4 model = baked_skin_matrix(i_data0, i_data1, i_data2, i_data3.x, a_indices, a_weight);
 #elif FOLIAGE
     // A plant of a Foliage component: its index in the store (foliage/foliage_instance.sh).
-    mat4 plant = foliage_plant_matrix(i_data0);
+    float thinning_progress;
+    mat4 plant = foliage_plant_matrix_thinning(i_data0, thinning_progress);
     mat4 model = mul(plant, u_foliage_node);
 #elif INSTANCED
     // i_data0..3 are the world matrix, which instances store row by row, with the LOD parameter in its [3][3] slot.
@@ -84,7 +85,8 @@ void main()
 #elif SKINNED_BAKED_INSTANCED
     v_lod_params = vec2(i_data3.z, 0.0);
 #elif FOLIAGE
-    v_lod_params = vec2(i_data0.y, 0.0);
+    // y: how much of the ground's look the plant takes on as it thins out (fs_material_graph_gbuffer.sh's ground).
+    v_lod_params = vec2(i_data0.y, u_foliage_thinning.w * thinning_progress);
 #elif INSTANCED
     v_lod_params = vec2(i_data3.w, 0.0);
 #else

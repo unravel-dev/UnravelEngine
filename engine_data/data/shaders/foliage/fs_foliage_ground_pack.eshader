@@ -1,0 +1,36 @@
+[variants]
+default
+
+[inputs]
+vec2 v_texcoord0
+
+[code]
+/*
+ * The ground map's second step (deferred::render_foliage_ground): packs the terrains drawn from above into its G-buffer
+ * (fs_material_graph_gbuffer.sh's targets and the depth) side by side into one texture, which plants read at one stage
+ * (foliage/foliage_ground.sh):
+ *   left half: the base colour as sRGB bytes, and the occlusion;
+ *   right half: the normal's octahedron as the G-buffer stores it, the roughness, and the coverage (1 where a terrain
+ *   was drawn: the depth is reversed, 0 where nothing was).
+ */
+#include "../common.sh"
+#include "../lighting.sh"
+
+SAMPLER2D(s_ground_color, 0);
+SAMPLER2D(s_ground_normal, 1);
+SAMPLER2D(s_ground_depth, 2);
+
+void main()
+{
+	bool is_color = v_texcoord0.x < 0.5;
+	vec2 uv = vec2(is_color ? v_texcoord0.x * 2.0 : v_texcoord0.x * 2.0 - 1.0, v_texcoord0.y);
+	if(is_color)
+	{
+		vec4 color = texture2D(s_ground_color, uv);
+		gl_FragColor = vec4(linear_to_srgb(saturate(color.rgb)), saturate(color.a));
+		return;
+	}
+	vec4 normal = texture2D(s_ground_normal, uv);
+	float coverage = texture2D(s_ground_depth, uv).x > 0.0 ? 1.0 : 0.0;
+	gl_FragColor = vec4(normal.xy, saturate(normal.w), coverage);
+}

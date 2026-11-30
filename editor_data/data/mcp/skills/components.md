@@ -815,7 +815,15 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   (metres at scale 1: on a slope a plant also sinks as far as the ground falls
   across its base, so a rock's downhill side meets the ground, and none goes
   where the ground under its base is too uneven, such as a sharp ridge), min_spacing,
-  density (plants per 100 square metres), max_slope. How it sways in the scene's Wind: wind_bend (0 to 2; grass 1,
+  density (plants per 100 square metres), max_slope. Ground cover reaches
+  further for the same cost with thinning_screen_size: below it the plants thin
+  out on their way to cull_screen_size, where thinning_keep (0.05 to 1) of them
+  are left, and the ones left grow wider so the ground stays covered (a type
+  with use_impostor does not thin);
+  ground_blend (0 to 1) is how much of the colour, normal and roughness of the
+  terrain under them the last plants take on, so the edge of the grass does not
+  show (grass: thinning_screen_size about 3x cull_screen_size, thinning_keep
+  0.25, ground_blend 0.8). How it sways in the scene's Wind: wind_bend (0 to 2; grass 1,
   shrubs 0.5, trees 0.2, rocks 0), wind_flutter (0 to 1) and wind_distance
   (metres past which it stands still; 0 as far as drawn). use_impostor draws a
   far plant as an impostor (one quad showing the mesh baked from

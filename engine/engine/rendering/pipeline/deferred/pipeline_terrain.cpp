@@ -21,6 +21,18 @@ namespace
 {
 /// Render frames the terrain's programs live without a terrain in the scene.
 constexpr uint32_t TERRAIN_PROGRAM_IDLE_FRAMES = 120;
+/// Texels along each side of each half of the foliage ground map.
+constexpr uint16_t FOLIAGE_GROUND_TEXELS = 512;
+/// The foliage ground map's side in metres: within these, and a whole number of steps, so a map keeps its size while
+/// the plants' reach barely changes.
+constexpr float FOLIAGE_GROUND_MIN_SIZE = 32.0f;
+constexpr float FOLIAGE_GROUND_MAX_SIZE = 1024.0f;
+constexpr float FOLIAGE_GROUND_SIZE_STEP = 16.0f;
+/// The map's side over the farthest a plant taking on the ground is drawn: twice it, and a fifth more, so the plants
+/// stay inside the band at the map's edge where the blend fades out (foliage_ground.sh's FOLIAGE_GROUND_EDGE).
+constexpr float FOLIAGE_GROUND_SIZE_PER_REACH = 2.5f;
+/// Metres above the highest terrain and below the lowest that the ground map's camera takes in.
+constexpr float FOLIAGE_GROUND_DEPTH_MARGIN = 10.0f;
 /// How far the camera moves, in metres, before a tile whose patches morph draws its shadow again.
 constexpr float TERRAIN_SHADOW_MORPH_STEP = 0.25f;
 
@@ -67,6 +79,31 @@ void release_terrain_draws(std::vector<terrain_draw>& draws, size_t& count)
         draws[i].layers.reset();
     }
     count = 0;
+}
+
+/// The side of the ground map for plants reaching @p reach metres from the camera.
+auto get_foliage_ground_size(float reach) -> float
+{
+    const float wanted = std::ceil(FOLIAGE_GROUND_SIZE_PER_REACH * reach / FOLIAGE_GROUND_SIZE_STEP) * FOLIAGE_GROUND_SIZE_STEP;
+    return std::clamp(wanted, FOLIAGE_GROUND_MIN_SIZE, FOLIAGE_GROUND_MAX_SIZE);
+}
+
+/// The map's u_foliage_ground rows for a view whose origin is @p origin: where an offset from it lands on the map that
+/// @p view_proj (world to clip, looking straight down) draws, and half a texel of the map.
+void set_foliage_ground_rows(foliage_ground_map& map, const math::mat4& view_proj, const math::vec3& origin)
+{
+    // Clip x and y of the origin and of a metre along x and z from it: the map is flat on the ground.
+    const auto clip_xy = [&](const math::vec3& point)
+    {
+        return math::vec2(view_proj * math::vec4(point, 1.0f));
+    };
+    const math::vec2 at = clip_xy(origin);
+    const math::vec2 along_x = clip_xy(origin + math::vec3(1.0f, 0.0f, 0.0f)) - at;
+    const math::vec2 along_z = clip_xy(origin + math::vec3(0.0f, 0.0f, 1.0f)) - at;
+    // Clip to texture coordinates with the origin top-left, as every backend renders.
+    const float half_texel = 0.5f / float(FOLIAGE_GROUND_TEXELS);
+    map.rows[0] = math::vec4(along_x.x * 0.5f, along_z.x * 0.5f, at.x * 0.5f + 0.5f, half_texel);
+    map.rows[1] = math::vec4(-along_x.y * 0.5f, -along_z.y * 0.5f, 0.5f - at.y * 0.5f, half_texel);
 }
 
 /// The world box of tile @p tile of @p draw: its extent and its height range.
@@ -189,6 +226,168 @@ void deferred::submit_terrain(gfx::render_pass& pass, const camera& camera)
         stats_.terrain_draws += terrain_renderer_.submit_g_buffer(pass.id, draw, graph, set_values);
         stats_.drawn_terrain_patches += uint32_t(draw.patches.size());
     }
+}
+
+void deferred::render_foliage_ground(const run_context& run)
+{
+    foliage_ground_.is_ready = false;
+    release_terrain_draws(terrain_ground_draws_, terrain_ground_draw_count_);
+    auto& registry = *run.scn.registry;
+    // A capture (a reflection probe's faces) draws its plants without it.
+    if(!run.is_camera_run() || foliage_draw_count_ == 0 || !has_terrains(registry) || !foliage_ground_pack_program_)
+    {
+        return;
+    }
+    const float reach = get_foliage_ground_reach(run.cam);
+    if(!(reach > 0.0f))
+    {
+        return;
+    }
+    APP_SCOPE_PERF("Rendering/Foliage/Ground Map");
+    // Centred on the camera, on whole texels, so the map does not crawl under the plants as the camera moves.
+    const float size = get_foliage_ground_size(reach);
+    const float texel = size / float(FOLIAGE_GROUND_TEXELS);
+    const math::vec3 camera_position = run.cam.get_position();
+    const math::vec2 centre(std::round(camera_position.x / texel) * texel, std::round(camera_position.z / texel) * texel);
+    const math::vec2 low = centre - math::vec2(size * 0.5f);
+    const math::vec2 high = centre + math::vec2(size * 0.5f);
+
+    // The terrains under the map, and how high and low they reach.
+    std::vector<entt::entity> terrains;
+    float top = -std::numeric_limits<float>::max();
+    float bottom = std::numeric_limits<float>::max();
+    registry.view<terrain_component, active_component>().each(
+        [&](auto entity, auto&& terrain, auto&& /*active*/)
+        {
+            if(!terrain.get_data() || !pipeline::is_on_rendered_layer(registry, entity, run.render_mask))
+            {
+                return;
+            }
+            const math::bbox bounds = terrain.get_world_bounds();
+            if(bounds.max.x < low.x || bounds.min.x > high.x || bounds.max.z < low.y || bounds.min.z > high.y)
+            {
+                return;
+            }
+            terrains.push_back(entity);
+            top = std::max(top, bounds.max.y);
+            bottom = std::min(bottom, bounds.min.y);
+        });
+    if(terrains.empty() || !make_foliage_ground_targets())
+    {
+        return;
+    }
+
+    // Looking straight down on the map's square from above the highest terrain, with a camera's reversed depth.
+    camera ground_camera;
+    ground_camera.set_projection_mode(projection_mode::orthographic);
+    ground_camera.set_viewport_size({FOLIAGE_GROUND_TEXELS, FOLIAGE_GROUND_TEXELS});
+    ground_camera.set_orthographic_size(size * 0.5f);
+    ground_camera.set_near_clip(0.5f * FOLIAGE_GROUND_DEPTH_MARGIN);
+    ground_camera.set_far_clip(top - bottom + 2.0f * FOLIAGE_GROUND_DEPTH_MARGIN);
+    const math::vec3 eye(centre.x, top + FOLIAGE_GROUND_DEPTH_MARGIN, centre.y);
+    ground_camera.look_at(eye, eye - math::vec3(0.0f, 1.0f, 0.0f), math::vec3(0.0f, 0.0f, 1.0f));
+
+    for(const auto entity : terrains)
+    {
+        const auto& terrain = registry.get<terrain_component>(entity);
+        auto& draw = acquire_terrain_draw(terrain_ground_draws_, terrain_ground_draw_count_, terrain);
+        // The camera's levels of detail, so the map shows the ground the view draws.
+        terrain_renderer_.select(draw, camera_position, &ground_camera.get_frustum());
+        const auto* graph = draw.surface ? get_terrain_graph(*draw.surface) : nullptr;
+        if(graph != nullptr && graph->uses_terrain_layers())
+        {
+            terrain_renderer_.set_layers(draw, terrain.get_layers());
+        }
+    }
+
+    // The terrains into the map's G-buffer, their materials evaluated for the view's camera: a terrain that blends its
+    // layers by distance shows them as the view does.
+    gfx::render_pass capture_pass("Foliage/Ground Map");
+    capture_pass.bind(foliage_ground_capture_.get());
+    capture_pass.clear(BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x00000000, gfx::camera_far_depth, 0);
+    ground_camera.set_pass_view_proj(capture_pass, ground_camera.get_projection());
+    geom_program& prog = geom_program_;
+    const auto clip_planes = pipeline::get_material_clip_planes(run.cam);
+    const auto lod_params = math::vec3{0.0f, -1.0f, 1.0f};
+    const auto set_values = [&](const graph_material* graph)
+    {
+        gfx::set_uniform(prog.u_camera_wpos, camera_position);
+        gfx::set_uniform(prog.u_camera_clip_planes, clip_planes);
+        gfx::set_uniform(prog.u_lod_params, lod_params);
+        if(graph != nullptr)
+        {
+            submit_graph_material(prog, *graph);
+        }
+    };
+    uint32_t draws = 0;
+    for(size_t index = 0; index < terrain_ground_draw_count_; ++index)
+    {
+        const auto& draw = terrain_ground_draws_[index];
+        const auto* graph = draw.surface ? get_terrain_graph(*draw.surface) : nullptr;
+        draws += terrain_renderer_.submit_g_buffer(capture_pass.id, draw, graph, set_values);
+    }
+    if(draws == 0)
+    {
+        return;
+    }
+
+    // Side by side into the one texture plants read.
+    gfx::render_pass pack_pass("Foliage/Ground Pack");
+    pack_pass.bind(foliage_ground_packed_.get());
+    if(!foliage_ground_pack_program_->begin())
+    {
+        return;
+    }
+    gfx::set_texture(s_foliage_ground_color_, 0, foliage_ground_targets_[0]);
+    gfx::set_texture(s_foliage_ground_normal_, 1, foliage_ground_targets_[1]);
+    gfx::set_texture(s_foliage_ground_depth_, 2, foliage_ground_targets_[4]);
+    bgfx::setState(gfx::clip_quad(1.0f) | BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
+    bgfx::submit(pack_pass.id, foliage_ground_pack_program_->native_handle());
+    foliage_ground_pack_program_->end();
+
+    foliage_ground_.texture = foliage_ground_packed_texture_;
+    set_foliage_ground_rows(foliage_ground_, ground_camera.get_view_projection().get_matrix(), camera_position);
+    foliage_ground_.is_ready = true;
+}
+
+auto deferred::make_foliage_ground_targets() -> bool
+{
+    if(foliage_ground_capture_ && foliage_ground_packed_)
+    {
+        return true;
+    }
+    const auto make_target = [](uint16_t width, bgfx::TextureFormat::Enum format, uint64_t flags)
+    {
+        return std::make_shared<gfx::texture>(width,
+                                              FOLIAGE_GROUND_TEXELS,
+                                              false,
+                                              1,
+                                              format,
+                                              BGFX_TEXTURE_RT | BGFX_SAMPLER_UVW_CLAMP | flags);
+    };
+    // The G-buffer program's four targets (EncodeGBuffer), the base colour as sRGB bytes, and the depth; the map twice
+    // as wide, filtered.
+    std::vector<gfx::texture::ptr> targets = {make_target(FOLIAGE_GROUND_TEXELS, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_SRGB | BGFX_SAMPLER_POINT),
+                                              make_target(FOLIAGE_GROUND_TEXELS, bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_POINT),
+                                              make_target(FOLIAGE_GROUND_TEXELS, bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_POINT),
+                                              make_target(FOLIAGE_GROUND_TEXELS, bgfx::TextureFormat::RGBA8, BGFX_SAMPLER_POINT),
+                                              make_target(FOLIAGE_GROUND_TEXELS, bgfx::TextureFormat::D32F, BGFX_SAMPLER_POINT)};
+    auto packed = make_target(uint16_t(2 * FOLIAGE_GROUND_TEXELS), bgfx::TextureFormat::RGBA8, 0);
+    const bool is_valid = packed->is_valid() && std::all_of(targets.begin(),
+                                                            targets.end(),
+                                                            [](const gfx::texture::ptr& target)
+                                                            {
+                                                                return target->is_valid();
+                                                            });
+    if(!is_valid)
+    {
+        return false;
+    }
+    foliage_ground_targets_ = std::move(targets);
+    foliage_ground_packed_texture_ = packed;
+    foliage_ground_capture_ = std::make_shared<gfx::frame_buffer>(foliage_ground_targets_);
+    foliage_ground_packed_ = std::make_shared<gfx::frame_buffer>(std::vector<gfx::texture::ptr>{packed});
+    return true;
 }
 
 void deferred::bind_terrain_blend()

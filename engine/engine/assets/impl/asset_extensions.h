@@ -362,7 +362,9 @@ inline auto get_format_version<unravel::material>() -> uint64_t
     // 23: the foliage variants read a plant's index as two 16-bit halves (foliage_gpu_record).
     // 25: the card capture variant clips a masked or dithered surface and runs Discard nodes when the impostor bake asks
     //     it to (u_card_capture_clip).
-    return 25;
+    // 26: a surface's shader has the "foliage" variant, whose far plants take on the ground under them, and its binding
+    //     keeps the stage it reads the ground at.
+    return 26;
 }
 
 template<>
@@ -396,7 +398,8 @@ template<>
 inline auto get_format_version<unravel::foliage_type>() -> uint64_t
 {
     // 3: the impostor settings and the handles of its baked atlases. 4: how it sways in the wind.
-    return 4;
+    // 5: how it thins out and takes the ground's colour far away.
+    return 5;
 }
 
 template<>

@@ -64,8 +64,10 @@ struct foliage_type_draw
     /// Flutter and its Wind Distance (very far for none).
     math::vec4 wind{0.0f};
     /// Its mesh as the wind reads it (get_foliage_type_shape, u_foliage_shape): its lowest y, 1 over its height, its
-    /// height.
+    /// height, and the height of the centre of its bounds.
     math::vec4 shape{0.0f, 1.0f, 1.0f, 0.0f};
+    /// Its thinning as the view drawing it sees it (get_foliage_type_thinning, u_foliage_thinning); all 0 when it does not thin.
+    math::vec4 thinning{0.0f};
 
     /// Whether its plants sway in a wind blowing with @p turbulence (0 to 1): it bends, or it flutters in a turbulent
     /// wind.

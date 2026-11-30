@@ -9,7 +9,8 @@
  *
  * A plant's six words decode as foliage_plant.sh says. The matrix is the component's (u_foliage_world), then the plant's
  * place, turn and scale, then the drawn submesh's node (u_foliage_node), as foliage_rotation builds the turn on the CPU.
- * The wind (foliage_wind.sh) then pushes the vertex.
+ * A type that thins out with distance widens the plants it keeps across their up axis (u_foliage_thinning), so they cover
+ * the ground as all of them did. The wind (foliage_wind.sh) then pushes the vertex.
  */
 
 #include "../shader_buffer.sh"
@@ -25,10 +26,30 @@ uniform vec4 u_foliage_params;
 uniform mat4 u_foliage_world;
 /// The drawn submesh's node, relative to the mesh's root.
 uniform mat4 u_foliage_node;
+/// The drawn type's thinning as the view sees it (foliage_type_draw::thinning): how far a plant is through it is
+/// saturate(x * its distance from the camera / its scale - y) (foliage_lod_table::get_thinning_progress); z = the share
+/// of the plants left at the end, w = how much of the ground's look the last of them take on (Ground Blend). All 0 for
+/// a type that does not thin.
+uniform vec4 u_foliage_thinning;
+
+/// How far a plant whose sphere's centre is at world point @p _centre, of scale @p _scale, is through its type's
+/// thinning, seen from the camera (u_wind_field[3]): 0 near, 1 at the cull size.
+float foliage_thinning_progress(vec3 _centre, float _scale)
+{
+	return saturate(u_foliage_thinning.x * length(_centre - u_wind_field[3].xyz) / max(_scale, 0.000001) - u_foliage_thinning.y);
+}
+
+/// How much wider the plants a type keeps grow at thinning progress @p _progress: one over the square root of the share
+/// left, so they cover the ground as all of them did.
+float foliage_thinning_widening(float _progress)
+{
+	return inversesqrt(max(mix(1.0, u_foliage_thinning.z, _progress), 0.0001));
+}
 
 /// The world matrix of the plant a draw's instance @p _instance (i_data0) names: the component's world, then the plant's
-/// place, turn and scale; without the drawn submesh's node.
-mat4 foliage_plant_matrix(vec4 _instance)
+/// place, turn, scale and the widening of its type's thinning; without the drawn submesh's node. @p _progress is how far
+/// the plant is through the thinning.
+mat4 foliage_plant_matrix_thinning(vec4 _instance, out float _progress)
 {
 	uint index = uint(_instance.x) + uint(_instance.z) * 65536u;
 	uint word = foliage_plant_first_word(uint(u_foliage_params.x), index);
@@ -61,11 +82,29 @@ mat4 foliage_plant_matrix(vec4 _instance)
 	// Then the turn about +Y.
 	float c = cos(yaw);
 	float s = sin(yaw);
-	vec3 column0 = (c * align0 - s * align2) * scale;
+	// A type that thins widens the plants it keeps; the others (every type's draws but ground cover's) skip the work.
+	_progress = 0.0;
+	float widening = 1.0;
+	if(u_foliage_thinning.x > 0.0)
+	{
+		// The plant's sphere's centre rises along its up axis (shape.w per unit of its scale), as the cull measures it.
+		vec3 centre = mul(u_foliage_world, vec4(position + up * (u_foliage_shape.w * scale), 1.0)).xyz;
+		_progress = foliage_thinning_progress(centre, scale);
+		widening = foliage_thinning_widening(_progress);
+	}
+	vec3 column0 = (c * align0 - s * align2) * (scale * widening);
 	vec3 column1 = align1 * scale;
-	vec3 column2 = (s * align0 + c * align2) * scale;
+	vec3 column2 = (s * align0 + c * align2) * (scale * widening);
     mat4 plant = mtxFromCols(vec4(column0, 0.0), vec4(column1, 0.0), vec4(column2, 0.0), vec4(position, 1.0));
 	return mul(u_foliage_world, plant);
+}
+
+/// The world matrix of the plant a draw's instance @p _instance (i_data0) names, widened as its type thins out; without
+/// the drawn submesh's node.
+mat4 foliage_plant_matrix(vec4 _instance)
+{
+	float progress;
+	return foliage_plant_matrix_thinning(_instance, progress);
 }
 
 /// The world matrix of the plant a draw's instance @p _instance (i_data0) names, with the drawn submesh's node.

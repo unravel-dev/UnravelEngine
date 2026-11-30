@@ -30,6 +30,9 @@ constexpr uint32_t MATERIAL_GRAPH_MAX_TERRAIN_TEXTURES = 12;
 /// The most textures a surface reading Terrain Surface or Height Above Terrain reads: the terrain's heights take the
 /// stage below those three (mg_terrain.sh).
 constexpr uint32_t MATERIAL_GRAPH_MAX_TERRAIN_BLEND_TEXTURES = 11;
+/// No stage for the ground map: the surface's shader has no "foliage" variant (material_graph_binding::
+/// foliage_ground_stage).
+constexpr uint8_t MATERIAL_NO_FOLIAGE_GROUND_STAGE = 0xff;
 /// The most textures a post-process material reads: its main reads the scene's colour, depth, G-buffer, velocity, the
 /// custom mask and the pre-exposure on stages of its own (mg_post.sh).
 constexpr uint32_t MATERIAL_GRAPH_MAX_POST_PROCESS_TEXTURES = 7;
@@ -368,6 +371,10 @@ struct material_graph_compile_result
     /// A mesh's surface reads the terrain under it (Terrain Surface, Height Above Terrain): its draws bind a terrain
     /// (MATERIAL_TERRAIN_BLEND).
     bool uses_terrain_blend{};
+    /// The stage a surface's "foliage" variant reads the ground map at (foliage/foliage_ground.sh): the first texture
+    /// stage its own textures leave free. MATERIAL_NO_FOLIAGE_GROUND_STAGE for a surface whose shader has no such
+    /// variant: one of the translucency pass, a terrain's own, or one whose textures leave no stage.
+    uint8_t foliage_ground_stage{MATERIAL_NO_FOLIAGE_GROUND_STAGE};
     /// What the material draws: its output node's domain.
     material_domain domain{material_domain::surface};
     /// Decals: the channels written (material_decal_write_bits).
@@ -466,6 +473,8 @@ struct material_graph_binding
     bool uses_terrain_layers{};
     /// material_graph_compile_result::uses_terrain_blend.
     bool uses_terrain_blend{};
+    /// material_graph_compile_result::foliage_ground_stage.
+    uint8_t foliage_ground_stage{MATERIAL_NO_FOLIAGE_GROUND_STAGE};
 };
 
 /// The binding of a compiled graph.

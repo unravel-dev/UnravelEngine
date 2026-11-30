@@ -324,6 +324,28 @@ void check_foliage_distance_scales(rule_context& context, const document_scan& s
     }
 }
 
+/// The Foliage Types that thin out with distance and take on none of the ground's colour: their last plants end in a
+/// line against the terrain.
+void check_foliage_thinning_edges(rule_context& context, const document_scan& scan)
+{
+    for(const auto& type : scan.foliage_types)
+    {
+        foliage_lod_table lods;
+        if(!type.definition)
+        {
+            continue;
+        }
+        lods.prepare(*type.definition, 1);
+        if(!(lods.thinning_screen_size > 0.0f) || type.definition->ground_blend > 0.0f)
+        {
+            continue;
+        }
+        context.add(context.make(rules::FOLIAGE_THINNING_EDGE,
+                                 make_document_subject(type.type, {}, {}),
+                                 "The Foliage Type thins out with distance, and its Ground Blend is 0."));
+    }
+}
+
 /// The Foliage Types without a Max Distance that draw their plants smaller than the platforms of the profiles shipping
 /// them allow.
 void check_foliage_cull_sizes(rule_context& context, const document_scan& scan)
@@ -810,6 +832,7 @@ void check_scenes(rule_context& context)
     check_foliage_impostors(context, scan);
     check_foliage_distance_scales(context, scan);
     check_foliage_cull_sizes(context, scan);
+    check_foliage_thinning_edges(context, scan);
     check_foliage_rules(context, scan);
     check_foliage_camera_rules(context, scan);
     check_winds(context, scan);

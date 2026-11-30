@@ -60,8 +60,11 @@ struct foliage_cull_type_row
     uint32_t flags_and_levels = 0;
     /// The screen size of each level (foliage_lod_table::screen_sizes).
     float screen_sizes[FOLIAGE_MAX_LODS] = {};
+    /// foliage_lod_table::thinning_screen_size (0 thins none) and thinning_keep.
+    float thinning_screen_size = 0.0f;
+    float thinning_keep = 1.0f;
 };
-static_assert(sizeof(foliage_cull_type_row) == 64, "a type's row is the 16 uints cs_foliage_cull.eshader reads");
+static_assert(sizeof(foliage_cull_type_row) == 72, "a type's row is the 18 uints cs_foliage_cull.eshader reads");
 
 /// A run of records the cull appends to (foliage_gpu_cull_plan::runs).
 struct foliage_cull_run
@@ -134,6 +137,10 @@ inline constexpr foliage_cull_constant FOLIAGE_CULL_CONSTANTS[] = {
     {"FOLIAGE_TYPE_FADE_WIDTH", offsetof(foliage_cull_type_row, fade_width) / 4},
     {"FOLIAGE_TYPE_FLAGS_AND_LEVELS", offsetof(foliage_cull_type_row, flags_and_levels) / 4},
     {"FOLIAGE_TYPE_SCREEN_SIZES", offsetof(foliage_cull_type_row, screen_sizes) / 4},
+    {"FOLIAGE_TYPE_THINNING_SCREEN_SIZE", offsetof(foliage_cull_type_row, thinning_screen_size) / 4},
+    {"FOLIAGE_TYPE_THINNING_KEEP", offsetof(foliage_cull_type_row, thinning_keep) / 4},
+    {"FOLIAGE_THINNING_FADE", FOLIAGE_THINNING_FADE},
+    {"FOLIAGE_SHADOW_MIN_PRESENCE", FOLIAGE_SHADOW_MIN_PRESENCE},
 };
 
 } // namespace unravel

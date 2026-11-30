@@ -524,6 +524,49 @@ void test_terrain_blend()
           "a mesh reading the terrain binds one texture less: the heights take its stage");
 }
 
+void test_foliage_ground_variant()
+{
+    std::printf("test_foliage_ground_variant\n");
+    const std::string variant = "foliage             FOLIAGE_GROUND";
+    const auto stage_define = [](uint32_t textures)
+    {
+        return "#define FOLIAGE_GROUND_STAGE " + std::to_string(uint32_t(get_material_graph_texture_stage(textures)));
+    };
+    // A surface reads the ground map at the stage after its own textures.
+    const auto two = compile_material_graph(make_summed_graph("texture_sample", "rgb", 2, "tex_"));
+    check(!two.has_errors(), "a surface of two textures compiles" + describe(two));
+    check(two.foliage_ground_stage == get_material_graph_texture_stage(2) && make_material_graph_binding(two).foliage_ground_stage == two.foliage_ground_stage,
+          "a surface reads the ground at the stage after its textures, and its binding says so");
+    check(contains(two.shader, variant) && contains(two.shader, stage_define(2)), "its shader has the foliage variant and names the stage");
+    const auto seven = compile_material_graph(make_summed_graph("texture_sample", "rgb", 7, "tex_"));
+    check(seven.foliage_ground_stage == 8, "after seven textures the ground skips the skinning palette's stage");
+    // A surface whose textures take every stage has no such variant: plants draw it with the default one.
+    const auto full = compile_material_graph(make_summed_graph("texture_sample", "rgb", MATERIAL_GRAPH_MAX_TEXTURES, "tex_"));
+    check(full.foliage_ground_stage == MATERIAL_NO_FOLIAGE_GROUND_STAGE && !contains(full.shader, variant),
+          "a surface whose textures take every stage has no foliage variant");
+    // A mesh reading the terrain leaves the terrain's stages alone.
+    auto blend = make_summed_graph("texture_sample", "rgb", MATERIAL_GRAPH_MAX_TERRAIN_BLEND_TEXTURES - 1, "tex_");
+    add_node(blend, "height", "height_above_terrain");
+    link(blend, "output", "roughness", "height");
+    const auto blending = compile_material_graph(blend);
+    check(blending.uses_terrain_blend && blending.foliage_ground_stage == get_material_graph_texture_stage(MATERIAL_GRAPH_MAX_TERRAIN_BLEND_TEXTURES - 1) &&
+              blending.foliage_ground_stage < 12,
+          "a mesh reading the terrain reads the ground below the terrain's stages");
+    auto crowded = make_summed_graph("texture_sample", "rgb", MATERIAL_GRAPH_MAX_TERRAIN_BLEND_TEXTURES, "tex_");
+    add_node(crowded, "height", "height_above_terrain");
+    link(crowded, "output", "roughness", "height");
+    check(compile_material_graph(crowded).foliage_ground_stage == MATERIAL_NO_FOLIAGE_GROUND_STAGE,
+          "a mesh reading the terrain with every texture it may have reads no ground");
+    // Neither a surface of the translucency pass nor a terrain's own has it.
+    auto translucent = make_summed_graph("texture_sample", "rgb", 2, "tex_");
+    set_material_graph_setting(translucent.nodes[0], MATERIAL_BLEND_MODE_SETTING, "translucent");
+    check(compile_material_graph(translucent).foliage_ground_stage == MATERIAL_NO_FOLIAGE_GROUND_STAGE, "a translucent surface has no foliage variant");
+    auto own = make_graph_with_output();
+    add_node(own, "layers", "terrain_layers");
+    link(own, "output", MATERIAL_ATTRIBUTES_PIN, "layers");
+    check(compile_material_graph(own).foliage_ground_stage == MATERIAL_NO_FOLIAGE_GROUND_STAGE, "a terrain's own material has no foliage variant");
+}
+
 void test_textures()
 {
     std::printf("test_textures\n");
@@ -2558,6 +2601,9 @@ auto make_vertex_graph_of_every_node() -> material_graph
 /// has twelve G-buffer variants, eight velocity ones and three that write the position alone.
 constexpr size_t PLAIN_VARIANT_COUNT = 3;
 constexpr size_t MASKED_VARIANT_COUNT = 7;
+/// The variant plants draw a surface with, which takes on the ground far away: every surface whose textures leave it
+/// a stage (material_graph_compile_result::foliage_ground_stage).
+constexpr size_t FOLIAGE_GROUND_VARIANT_COUNT = 1;
 /// A surface of the translucency pass: the forward main alone.
 constexpr size_t FORWARD_VARIANT_COUNT = 1;
 constexpr size_t PREVIEW_VARIANT_COUNT = 1;
@@ -2568,11 +2614,13 @@ constexpr size_t POST_PROCESS_VARIANT_COUNT = 1;
 /// model's three) and the position-only ones.
 constexpr size_t VERTEX_VARIANT_COUNT = 28;
 
-/// A variant WebGL 2 leaves without code: it reads the skinning palettes or a foliage store from storage buffers, which
-/// need OpenGL ES 3.1, and its *_textures twin draws there instead (compile_eshader_variants).
-auto is_storage_buffer_variant(const std::string& name) -> bool
+/// A variant WebGL 2 leaves without code: a vertex shader's that reads the skinning palettes or a foliage store from
+/// storage buffers, which need OpenGL ES 3.1, and its *_textures twin draws there instead (compile_eshader_variants);
+/// the pixels' "foliage" variant reads no buffer and keeps its code.
+auto is_storage_buffer_variant(const std::string& name, bool is_vertex) -> bool
 {
-    const bool is_skinned_buffer = (name.find("skinned") != std::string::npos || name.find("foliage") != std::string::npos) &&
+    const bool is_skinned_buffer = is_vertex &&
+                                   (name.find("skinned") != std::string::npos || name.find("foliage") != std::string::npos) &&
                                    !name.ends_with("_textures");
     // The GI variants of the translucency pass read the radiance cache's buffers: never drawn where the GI does not run.
     const bool is_gi = name == "gi" || name == "oit_gi" || name == "gi_reflect" || name == "oit_gi_reflect";
@@ -2588,6 +2636,8 @@ struct shader_compile_job
     fs::path output;
     std::string extension;
     size_t variant_count{};
+    /// A vertex shader's compile.
+    bool is_vertex{};
 };
 
 void save_graph_material(const fs::path& path, const material_graph& graph);
@@ -2624,7 +2674,8 @@ public:
                                       (result.particle_use ? 1 + (result.shading_model != material_shading_model::unlit ? 1 : 0) +
                                                                  (result.writes_velocity ? 1 : 0)
                                                            : 0)
-                                : (has_casters ? MASKED_VARIANT_COUNT : PLAIN_VARIANT_COUNT);
+                                : (has_casters ? MASKED_VARIANT_COUNT : PLAIN_VARIANT_COUNT) +
+                                      (result.foliage_ground_stage != MATERIAL_NO_FOLIAGE_GROUND_STAGE ? FOLIAGE_GROUND_VARIANT_COUNT : 0);
         const size_t variant_count = is_preview ? PREVIEW_VARIANT_COUNT
                                                 : (result.domain == material_domain::surface ? surface_variant_count : domain_variant_count);
         const std::string file_name = sanitize_material_graph_identifier(name) + ".eshader";
@@ -2633,7 +2684,7 @@ public:
         add_text(name, "fs_" + file_name, result.shader, variant_count, renderers);
         if(!result.vertex_shader.empty())
         {
-            add_text(name + "'s vertex shader", "vs_" + file_name, result.vertex_shader, VERTEX_VARIANT_COUNT, renderers);
+            add_text(name + "'s vertex shader", "vs_" + file_name, result.vertex_shader, VERTEX_VARIANT_COUNT, renderers, true);
         }
     }
 
@@ -2667,7 +2718,8 @@ private:
                   const std::string& file_name,
                   const std::string& text,
                   size_t variant_count,
-                  const std::set<std::string>& renderers)
+                  const std::set<std::string>& renderers,
+                  bool is_vertex = false)
     {
         // A second shader of the same name would overwrite the first one's source before it compiles.
         if(!file_names_.insert(file_name).second)
@@ -2679,7 +2731,7 @@ private:
         write_text(fs::resolve_protocol("app:/") / SHADER_FOLDER / file_name, text);
         for(const auto& extension : renderers)
         {
-            jobs_.push_back({name, key, output_folder_ / (file_name + ".asset" + extension), extension, variant_count});
+            jobs_.push_back({name, key, output_folder_ / (file_name + ".asset" + extension), extension, variant_count, is_vertex});
         }
     }
 
@@ -2694,9 +2746,9 @@ private:
         const bool is_webgl2 = job.extension == gfx::get_renderer_filename_extension(bgfx::RendererType::OpenGLES);
         const bool has_code = std::all_of(variants.begin(),
                                           variants.end(),
-                                          [is_webgl2](const compiled_shader_variant& variant)
+                                          [&](const compiled_shader_variant& variant)
                                           {
-                                              return !variant.bytes.empty() || (is_webgl2 && is_storage_buffer_variant(variant.name));
+                                              return !variant.bytes.empty() || (is_webgl2 && is_storage_buffer_variant(variant.name, job.is_vertex));
                                           });
         return variants.size() == job.variant_count && has_code;
     }
@@ -4132,7 +4184,8 @@ void test_graph_material_asset(asset_manager& am, bool can_compile)
                                           {
                                               return !variant.bytes.empty();
                                           });
-        check(is_read && recoded && shader.code_hash == recoded->get_shader_hash() && shader.variants.size() == PLAIN_VARIANT_COUNT && has_code,
+        check(is_read && recoded && shader.code_hash == recoded->get_shader_hash() &&
+                  shader.variants.size() == PLAIN_VARIANT_COUNT + FOLIAGE_GROUND_VARIANT_COUNT && has_code,
               "beside the compiled material, marked with its hash, every variant (" + renderer + ")");
         check(ac::is_graph_material_shader_compiled(path, output), "and reads as current (" + renderer + ")");
     }
@@ -4170,7 +4223,8 @@ void test_graph_material_asset(asset_manager& am, bool can_compile)
     check(ac::compile_graph_material_shader(path, first), "a graph whose offset moves the vertices compiles");
     compiled_graph_material_shader shader;
     check(load_from_file_bin(first, shader) && waving && shader.code_hash == waving->get_shader_hash() &&
-              shader.variants.size() == MASKED_VARIANT_COUNT && shader.vertex_variants.size() == VERTEX_VARIANT_COUNT,
+              shader.variants.size() == MASKED_VARIANT_COUNT + FOLIAGE_GROUND_VARIANT_COUNT &&
+                  shader.vertex_variants.size() == VERTEX_VARIANT_COUNT,
           "its vertex shader is in the same file, every variant");
 }
 
@@ -4186,6 +4240,7 @@ void run_material_graph_suite(rtti::context& ctx)
     RUN_CASE(test_terrain_layers());
     RUN_CASE(test_terrain_layer_nodes());
     RUN_CASE(test_terrain_blend());
+    RUN_CASE(test_foliage_ground_variant());
     RUN_CASE(test_textures());
     RUN_CASE(test_conversions());
     RUN_CASE(test_errors());

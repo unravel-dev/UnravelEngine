@@ -4,6 +4,7 @@
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/ecs/systems/foliage_system.h>
 #include <engine/foliage/foliage_gpu_store.h>
+#include <engine/foliage/foliage_query.h>
 #include <engine/rendering/material_graph/graph_material.h>
 
 #include <hpp/optional.hpp>
@@ -81,8 +82,13 @@ auto make_foliage_shadow_key(const foliage_component& component,
         {
             key = foliage_mix_key(key, select.lods.screen_sizes.data(), select.lods.screen_sizes.size() * sizeof(float));
         }
-        const float type_settings[5] = {select.lods.cull_screen_size, select.lods.fade_width, select.max_distance, select.shadow_distance,
-                                        select.casts_shadows ? 1.0f : 0.0f};
+        const float type_settings[7] = {select.lods.cull_screen_size,
+                                        select.lods.fade_width,
+                                        select.max_distance,
+                                        select.shadow_distance,
+                                        select.casts_shadows ? 1.0f : 0.0f,
+                                        select.lods.thinning_screen_size,
+                                        select.lods.thinning_keep};
         key = foliage_mix_key(key, type_settings, sizeof(type_settings));
     }
     const float step[3] = {std::floor(camera.x / FOLIAGE_SHADOW_CAMERA_STEP),
@@ -334,6 +340,7 @@ void deferred::collect_foliage(const run_context& run)
             if(prepare_foliage_draw(registry, entity, source, select_view.eye, draw))
             {
                 apply_foliage_wind(draw, wind);
+                apply_foliage_thinning(draw, select_view.focal);
                 select_foliage_draw(draw, select_view);
             }
         }
@@ -353,6 +360,10 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
         return;
     }
     program.program->begin();
+    // With the view's ground map, a surface whose shader reads it draws with its "foliage" variant once that is built;
+    // until then, and without a map, with its default one.
+    auto& ground_program = geom_program_foliage_ground_;
+    const bool has_ground = foliage_ground_.is_ready;
     gfx::set_uniform(program.u_camera_wpos, camera.get_position());
     gfx::set_uniform(program.u_camera_clip_planes, pipeline::get_material_clip_planes(camera));
     foliage_bucket_submit how;
@@ -363,7 +374,15 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
         {
             return false;
         }
-        const auto handle = submit_geometry_material(program, mat);
+        const auto* graph = get_g_buffer_graph(mat);
+        const uint8_t stage = graph != nullptr ? graph->get_foliage_ground_stage() : MATERIAL_NO_FOLIAGE_GROUND_STAGE;
+        const bool reads_ground = has_ground && stage != MATERIAL_NO_FOLIAGE_GROUND_STAGE &&
+                                  graph_material_programs_.begin(*graph, ground_program.vertex_variant, ground_program.graph_fragment_variant) != nullptr;
+        const auto handle = submit_geometry_material(reads_ground ? ground_program : program, mat);
+        if(reads_ground)
+        {
+            foliage_uniforms_.bind_ground(foliage_ground_, stage);
+        }
         submit_foliage_draw(pass.id, handle, call);
         return true;
     };
@@ -406,6 +425,38 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
         }
     }
     program.program->end();
+}
+
+auto deferred::get_foliage_ground_reach(const camera& cam) const -> float
+{
+    const float focal = get_foliage_focal(cam);
+    float reach = 0.0f;
+    for(size_t index = 0; index < foliage_draw_count_; ++index)
+    {
+        const auto& draw = *foliage_draws_[index];
+        if(draw.input.store == nullptr)
+        {
+            continue;
+        }
+        const float world_scale = get_foliage_world_max_scale(draw.world);
+        const float plant_scale = std::max(draw.input.store->get_max_scale(), 1.0f);
+        for(size_t t = 0; t < draw.types.size() && t < draw.input.types.size(); ++t)
+        {
+            const auto& select = draw.input.types[t];
+            if(!(draw.types[t].thinning.w > 0.0f) || !select.is_drawn || !(select.lods.cull_screen_size > 0.0f))
+            {
+                continue;
+            }
+            // As far as its largest plants stay above the cull size, and within its Max Distance.
+            float distance = focal * select.radius * world_scale * plant_scale * draw.input.distance_scale / select.lods.cull_screen_size;
+            if(select.max_distance > 0.0f)
+            {
+                distance = std::min(distance, select.max_distance * draw.input.distance_scale);
+            }
+            reach = std::max(reach, distance);
+        }
+    }
+    return reach;
 }
 
 void deferred::submit_foliage_velocity(gfx::render_pass& pass, const math::transform& prev_vp)
@@ -583,6 +634,8 @@ void deferred::gather_foliage_shadow_casters(const run_context& run)
             if(prepare_foliage_draw(registry, entity, source, camera_position, draw))
             {
                 apply_foliage_wind(draw, wind);
+                // The plants a type keeps far away grow wider in their shadows too.
+                apply_foliage_thinning(draw, focal);
                 add_foliage_shadow_caster(component, draw, camera_position, focal);
             }
         }

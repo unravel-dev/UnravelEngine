@@ -1121,6 +1121,34 @@ void test_foliage_impostor_rule(rtti::context& ctx)
           "the issue offers to bake the impostor");
 }
 
+void test_foliage_thinning_edge()
+{
+    audit::input in;
+    in.scan.ran = true;
+    const auto make_type = [](float thinning, float blend, bool impostor)
+    {
+        auto definition = std::make_shared<unravel::foliage_type>();
+        definition->cull_screen_size = 0.01f;
+        definition->thinning_screen_size = thinning;
+        definition->ground_blend = blend;
+        definition->use_impostor = impostor;
+        return definition;
+    };
+    const std::string edge = "app:/data/Vegetation/edge.foliage";
+    const std::string blended = "app:/data/Vegetation/blended.foliage";
+    const std::string whole = "app:/data/Vegetation/whole.foliage";
+    const std::string shrub = "app:/data/Vegetation/shrub.foliage";
+    in.scan.foliage_types.push_back({edge, {}, 0.01f, 0.0f, make_type(0.03f, 0.0f, false)});
+    in.scan.foliage_types.push_back({blended, {}, 0.01f, 0.0f, make_type(0.03f, 0.8f, false)});
+    in.scan.foliage_types.push_back({whole, {}, 0.01f, 0.0f, make_type(0.0f, 0.0f, false)});
+    in.scan.foliage_types.push_back({shrub, {}, 0.01f, 0.0f, make_type(0.03f, 0.0f, true)});
+    const auto issues = check_with(in, &audit::detail::check_scenes);
+    const auto* found = find_rule_issue(issues, audit::rules::FOLIAGE_THINNING_EDGE);
+    require(found != nullptr, "a type that thins without Ground Blend is reported");
+    check(count_rule(issues, audit::rules::FOLIAGE_THINNING_EDGE) == 1 && found->where.key == edge,
+          "only it: not a blended type, one that does not thin, or one drawing an impostor, which does not thin");
+}
+
 void test_foliage_cost_rules()
 {
     audit::input in;
@@ -1731,6 +1759,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_scene_rules());
         RUN_CASE(test_foliage_mesh_rule());
         RUN_CASE(test_foliage_cost_rules());
+        RUN_CASE(test_foliage_thinning_edge());
         RUN_CASE(test_alpha_coverage_rule());
         RUN_CASE(test_foliage_impostor_rule(ctx));
         RUN_CASE(test_foliage_rule_problems());

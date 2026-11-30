@@ -78,8 +78,39 @@ ENGINE_EXPORT auto get_foliage_type_wind(const foliage_type& type) -> math::vec4
 ENGINE_EXPORT auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_field& field, float reach) -> float;
 
 /// The mesh of a type within @p bounds as the wind reads it (foliage_type_draw::shape): its lowest y, 1 over its
-/// height and its height.
+/// height and its height; and the height of its bounds' centre, which the plant's sphere rises to.
 ENGINE_EXPORT auto get_foliage_type_shape(const math::bbox& bounds) -> math::vec4;
+
+/**
+ * @brief The thinning of type @p type (its asset @p asset) as a view of focal scale @p focal sees it
+ * (foliage_type_draw::thinning, foliage/foliage_instance.sh's u_foliage_thinning): x and y such that a plant of scale s at
+ * distance d from the camera is saturate(x * d / s - y) through it, as foliage_lod_table::get_thinning_progress
+ * measures it in a component of world scale @p world_scale drawn at @p distance_scale; z the share of the plants left
+ * at its end; w its Ground Blend. All 0 when the type does not thin.
+ */
+ENGINE_EXPORT auto get_foliage_type_thinning(const foliage_select_type& type,
+                                        const foliage_type& asset,
+                                        float focal,
+                                        float world_scale,
+                                        float distance_scale) -> math::vec4;
+
+/// Sets each type of @p draw's thinning as a view of focal scale @p focal sees it (get_foliage_type_thinning).
+ENGINE_EXPORT void apply_foliage_thinning(foliage_view_draw& draw, float focal);
+
+/**
+ * @brief The ground far plants take on in one view (foliage/foliage_ground.sh): the scene's terrains drawn from above
+ * around the camera into one texture, base colour and occlusion in its left half, normal, roughness and coverage in its
+ * right half (deferred::render_foliage_ground).
+ */
+struct foliage_ground_map
+{
+    std::shared_ptr<gfx::texture> texture;
+    /// u_foliage_ground: where an offset from the view origin lies on the map, u from [0] and v from [1] (each
+    /// dot(xy, offset.xz) + z), and half a texel of u and of v in their w.
+    math::vec4 rows[2]{math::vec4(0.0f), math::vec4(0.0f)};
+    /// The map holds this frame's ground for the view drawing now.
+    bool is_ready = false;
+};
 
 /**
  * @brief Readies @p draw for the wind @p field it sways in: each swaying type's cull sphere grows by how far the wind
@@ -110,13 +141,20 @@ struct ENGINE_EXPORT foliage_draw_uniforms
                 const foliage_wind_field& field,
                 foliage_shadow_band band = foliage_shadow_band::all) const;
 
+    /// Binds @p map for the next draw of a "foliage" G-buffer variant, whose shader reads it at @p stage
+    /// (graph_material::get_foliage_ground_stage).
+    void bind_ground(const foliage_ground_map& map, uint8_t stage) const;
+
     gfx::program::uniform_ptr u_foliage_params;
     gfx::program::uniform_ptr u_foliage_world;
     gfx::program::uniform_ptr u_foliage_node;
     gfx::program::uniform_ptr u_foliage_wind;
     gfx::program::uniform_ptr u_foliage_shape;
     gfx::program::uniform_ptr u_wind_field;
+    gfx::program::uniform_ptr u_foliage_thinning;
+    gfx::program::uniform_ptr u_foliage_ground;
     gfx::program::uniform_ptr s_foliage_instances;
+    gfx::program::uniform_ptr s_foliage_ground;
 };
 
 /**

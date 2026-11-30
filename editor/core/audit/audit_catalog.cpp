@@ -499,6 +499,18 @@ auto make_rules() -> std::vector<rule>
                       "reported; 0 reports none.",
                       {1000, 250, 500}}},
                     true});
+    list.push_back({rules::FOLIAGE_THINNING_EDGE,
+                    "Thinning Ground Cover Ends in an Edge",
+                    severity::info,
+                    to_mask(area::quality),
+                    rule_source::scenes,
+                    "A Foliage Type thins out with distance (Thinning Screen Size) but takes on none of the ground's "
+                    "colour (Ground Blend 0): its last plants keep their own colour, so where they stop a line shows "
+                    "against the terrain beyond.",
+                    "Raise the type's Ground Blend (about 0.8 for grass), so its last plants take on the terrain's "
+                    "colour, normal and roughness.",
+                    {},
+                    false});
     list.push_back({rules::FOLIAGE_IMPOSTOR_STALE,
                     "Foliage Impostor Not Baked",
                     severity::warning,

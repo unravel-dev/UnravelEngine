@@ -21,6 +21,10 @@
  *   - a view selects the plants in its frustum and large enough on screen, each record naming its plant;
  *   - a shadow selection puts a plant wholly inside a nearer cascade into that cascade alone;
  *   - thinning by rank is deterministic and a lower density keeps exactly a part of what a higher one keeps;
+ *   - a type that thins with distance keeps every plant before its Thinning Screen Size and Thinned To of them at the
+ *     cull size, in proportion to the distance between; a plant dithers away without a step, a fifth of those drawn
+ *     fading; the vertex shader's measure gives the same progress; a view draws far away only plants
+ *     ranked within the share; the settings survive a round trip;
  *   - an impostor's frames: directions round trip through the unfolded octahedron (full and upper half), a view
  *     between frames blends the three frames around it with weights that sum to 1 and pick a frame alone at its own
  *     direction, frame axes are square to each other, and the impostor takes over at its own screen size after
@@ -790,6 +794,154 @@ void test_thinning()
     check(std::abs(share - 0.3f) < 0.05f, "a density of 0.3 keeps about 30% of the plants: " + std::to_string(share));
 }
 
+void test_distance_thinning()
+{
+    // The table: nothing thins above the Thinning Screen Size, all of the thinning is done at the cull size, and it runs
+    // in proportion to the distance between (a screen size falls as one over the distance).
+    foliage_type type;
+    type.cull_screen_size = 0.01f;
+    type.thinning_screen_size = 0.04f;
+    type.thinning_keep = 0.25f;
+    type.ground_blend = 0.8f;
+    foliage_lod_table table;
+    table.prepare(type, 1);
+    check(table.get_thinning_progress(0.05f) == 0.0f, "above the Thinning Screen Size nothing thins");
+    check_near(table.get_thinning_progress(0.04f), 0.0f, 1e-6f, "thinning starts at the Thinning Screen Size");
+    check_near(table.get_thinning_progress(0.01f), 1.0f, 1e-6f, "and is done at the Cull Screen Size");
+    check_near(table.get_thinning_progress(1.0f / 62.5f), 0.5f, 1e-5f, "half way in distance is half way through");
+    check_near(table.get_thinning_share(0.01f), 0.25f, 1e-6f, "Thinned To of the plants are left at the cull size");
+    check_near(table.get_thinning_share(0.05f), 1.0f, 0.0f, "every plant is kept before thinning starts");
+    foliage_type off = type;
+    off.thinning_screen_size = 0.01f;
+    foliage_lod_table untouched;
+    untouched.prepare(off, 1);
+    check(untouched.thinning_screen_size == 0.0f && untouched.get_thinning_share(0.011f) == 1.0f,
+          "a Thinning Screen Size not above the Cull Screen Size thins none");
+    foliage_type sparse = type;
+    sparse.thinning_keep = 0.0f;
+    foliage_lod_table floor_table;
+    floor_table.prepare(sparse, 1);
+    check(floor_table.thinning_keep == FOLIAGE_MIN_THINNING_KEEP, "thinning keeps at least the fewest plants it may");
+
+    // A plant's presence: whole while its rank is well within the share, gone past it, and falling steadily as the
+    // share falls, never by a step.
+    check(get_foliage_thinning_presence(0.99f, 1.0f) == 1.0f, "every plant is whole while all are kept");
+    check(get_foliage_thinning_presence(0.55f, 0.4f) == 0.0f, "a plant ranked past the share and its fade is gone");
+    check(get_foliage_thinning_presence(0.1f, 0.5f) == 1.0f, "a plant ranked well within the share is whole");
+    bool steady = true;
+    float most_step = 0.0f;
+    for(const float rank : {0.3f, 0.7f, 0.98f})
+    {
+        float last = 1.0f;
+        for(int step = 0; step <= 2000; ++step)
+        {
+            const float share = 1.0f - 0.95f * float(step) / 2000.0f;
+            const float presence = get_foliage_thinning_presence(rank, share);
+            steady = steady && presence <= last + 1e-6f;
+            most_step = std::max(most_step, last - presence);
+            last = presence;
+        }
+    }
+    check(steady, "a plant's presence only falls as the share falls");
+    check(most_step < 0.05f, "a plant's presence falls without a step: the largest is " + std::to_string(most_step));
+    int fading = 0;
+    int kept = 0;
+    for(int i = 0; i < 10000; ++i)
+    {
+        const float presence = get_foliage_thinning_presence(float(i) / 10000.0f, 0.4f);
+        kept += presence > 0.0f ? 1 : 0;
+        fading += presence > 0.0f && presence < 1.0f ? 1 : 0;
+    }
+    check(float(fading) <= FOLIAGE_THINNING_FADE / (1.0f + FOLIAGE_THINNING_FADE) * float(kept) + 1.0f, "a fifth of the plants drawn are fading");
+
+    // A plant thinning leaves partly out draws its base level alone, dithered by its presence.
+    const auto half = table.choose(0.02f, 0.5f);
+    check(half.count == 1 && half.draws[0].lod == 0 && half.draws[0].param == 0.5f, "a half present plant draws half its pixels");
+    check(table.choose(0.02f, 0.0f).count == 0, "a plant thinning leaves out is not drawn");
+
+    // The vertex shader's measure (get_foliage_type_thinning) gives the table's progress for any plant.
+    foliage_select_type select;
+    select.is_drawn = true;
+    select.lods = table;
+    select.radius = 3.0f;
+    const float focal = 1.7f;
+    const float world_scale = 2.0f;
+    const float distance_scale = 1.3f;
+    const auto thinning_draw = get_foliage_type_thinning(select, type, focal, world_scale, distance_scale);
+    bool matches = true;
+    for(const float distance : {10.0f, 400.0f, 900.0f, 1500.0f, 2200.0f, 5000.0f})
+    {
+        for(const float scale : {0.5f, 1.0f, 1.7f})
+        {
+            const float size = get_foliage_screen_size(select.radius * world_scale * scale, distance * distance, focal) * distance_scale;
+            const float shader = std::clamp(thinning_draw.x * distance / scale - thinning_draw.y, 0.0f, 1.0f);
+            matches = matches && std::abs(shader - table.get_thinning_progress(size)) < 1e-4f;
+        }
+    }
+    check(matches, "the vertex shader's progress matches the table's at every distance and scale");
+    check(thinning_draw.z == 0.25f && thinning_draw.w == 0.8f, "the shader gets the share left and the Ground Blend");
+    check(get_foliage_type_thinning(make_select_type(1), type, focal, world_scale, distance_scale) == math::vec4(0.0f),
+          "a type that does not thin gets nothing");
+
+    // A view keeps every near plant, and far away only the plants ranked within the share at their size.
+    const auto store = make_grid_store(96, 2.0f);
+    const auto infos = make_infos(store);
+    foliage_select_input input;
+    input.store = &store;
+    input.cells = &infos;
+    auto thinning = make_select_type(1);
+    // The 5.7 m sphere covers 0.1 of the view at 57 m and the cull size at 574 m.
+    foliage_type far_type;
+    far_type.cull_screen_size = 0.01f;
+    far_type.thinning_screen_size = 0.1f;
+    far_type.thinning_keep = 0.2f;
+    thinning.lods.prepare(far_type, 1);
+    input.types = {thinning};
+    foliage_select_view view;
+    view.eye = math::vec3(0.0f, 5.0f, 0.0f);
+    view.focal = 1.0f;
+    foliage_selection selection;
+    select_foliage(input, view, selection, false);
+    const auto plants = flatten(store);
+    std::vector<float> drawn(plants.size(), 0.0f);
+    for(const auto& record : selection.records)
+    {
+        drawn[get_foliage_record_index(record)] = record.param == 0.0f ? 1.0f : record.param;
+    }
+    int near_count = 0;
+    int near_drawn = 0;
+    int far_count = 0;
+    float far_drawn = 0.0f;
+    bool within_share = true;
+    for(size_t i = 0; i < plants.size(); ++i)
+    {
+        const math::vec3 centre = plants[i].position + math::vec3(0.0f, 5.0f, 0.0f);
+        const float distance = math::length(centre - view.eye);
+        const float size = get_foliage_screen_size(thinning.radius, distance * distance, view.focal);
+        const float share = thinning.lods.get_thinning_share(size);
+        const float rank = foliage_thinning_rank(plants[i].id);
+        if(distance < 50.0f)
+        {
+            ++near_count;
+            near_drawn += drawn[i] == 1.0f ? 1 : 0;
+        }
+        else if(distance > 170.0f)
+        {
+            ++far_count;
+            far_drawn += drawn[i];
+            // A drawn plant ranks within the fade below the share, and is whole within the share.
+            within_share = within_share && (drawn[i] == 0.0f || rank < share * (1.0f + FOLIAGE_THINNING_FADE) + 1e-4f) &&
+                           (rank > share - 1e-4f || drawn[i] == 1.0f);
+        }
+    }
+    check(near_count > 0 && near_drawn == near_count, "every plant before thinning starts is drawn whole");
+    const float far_share = far_count > 0 ? far_drawn / float(far_count) : 0.0f;
+    // Between 170 m and the grid's far corner (about 270 m) the share kept runs from about 0.83 to 0.67; the fading
+    // plants above it add an eighth of it in pixels.
+    check(far_count > 0 && far_share > 0.7f && far_share < 0.95f, "far away about the share kept is drawn: " + std::to_string(far_share));
+    check(within_share, "far away only plants ranked near the share are drawn, those within it whole");
+}
+
 void test_shadow_selection()
 {
     // Two nested boxes as a directional light's cascades: the near one holds the first plant whole.
@@ -959,6 +1111,36 @@ void test_gpu_cull_plan()
     away.frustum = &away_frustum;
     plan_foliage_gpu_cull(input, away, plan);
     check(plan.chunks.empty() && plan.record_count == 0, "a view facing away plans no chunk and no record");
+    // A type that thins out carries its thinning in its row, draws fewer plants than without it, and the plan has room
+    // for them. From about 50 m (its 5.7 m sphere covers 0.2 of this view there) to its cull size near 500 m: past
+    // about 200 m the share kept falls below 0.8, where plants start to go.
+    foliage_type thinning_type;
+    thinning_type.cull_screen_size = 0.02f;
+    input.types[0].lods.prepare(thinning_type, 4);
+    foliage_selection whole;
+    select_foliage(input, view, whole, false);
+    thinning_type.thinning_screen_size = 0.2f;
+    thinning_type.thinning_keep = 0.3f;
+    input.types[0].lods.prepare(thinning_type, 4);
+    foliage_selection thinned;
+    select_foliage(input, view, thinned, false);
+    foliage_gpu_cull_plan thinned_plan;
+    plan_foliage_gpu_cull(input, view, thinned_plan);
+    require(thinned_plan.types.size() == input.types.size(), "a row a type");
+    check(thinned_plan.types[0].thinning_screen_size == 0.2f && thinned_plan.types[0].thinning_keep == 0.3f &&
+              thinned_plan.types[1].thinning_screen_size == 0.0f,
+          "a type's row carries its thinning, none for a type that does not thin");
+    check(thinned.records.size() < whole.records.size(),
+          "a thinning type draws fewer plants: " + std::to_string(thinned.records.size()) + " of " + std::to_string(whole.records.size()));
+    check(plan_holds_selection(thinned_plan, thinned, input.types.size()), "every run has room for what the CPU draws of a thinning type");
+    // A type drawing an impostor does not thin.
+    foliage_type impostor_thinning = impostor_type;
+    impostor_thinning.use_impostor = true;
+    impostor_thinning.thinning_screen_size = 0.05f;
+    foliage_lod_table impostor_table;
+    impostor_table.prepare(impostor_thinning, 3, true);
+    check(impostor_table.thinning_screen_size == 0.0f && impostor_table.get_thinning_share(0.006f) == 1.0f,
+          "a type drawing an impostor does not thin");
 }
 
 /// A random store: plants of @p types types at random places on rolling ground, scaled 0.4 to 2.5, many leaning.
@@ -2047,6 +2229,17 @@ void test_wind_round_trips()
     type.wind_distance = 80.0f;
     const auto loaded = round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(type);
     check(loaded.wind_bend == 0.7f && loaded.wind_flutter == 0.2f && loaded.wind_distance == 80.0f, "a Foliage Type keeps how it sways");
+
+    // And how it thins out far away, in a scene file and a binary document.
+    foliage_type thinning;
+    thinning.thinning_screen_size = 0.04f;
+    thinning.thinning_keep = 0.3f;
+    thinning.ground_blend = 0.8f;
+    const auto kept = round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(thinning);
+    check(kept.thinning_screen_size == 0.04f && kept.thinning_keep == 0.3f && kept.ground_blend == 0.8f, "a Foliage Type keeps how it thins");
+    const auto binary = round_trip<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(thinning);
+    check(binary.thinning_screen_size == 0.04f && binary.thinning_keep == 0.3f && binary.ground_blend == 0.8f,
+          "a Foliage Type keeps how it thins in a binary document");
 }
 
 void run_foliage_suite(rtti::context& ctx)
@@ -2062,6 +2255,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_lod_choice());
     RUN_CASE(test_view_selection());
     RUN_CASE(test_thinning());
+    RUN_CASE(test_distance_thinning());
     RUN_CASE(test_shadow_selection());
     RUN_CASE(test_gpu_cull_plan());
     RUN_CASE(test_gpu_cull_plan_bounds());

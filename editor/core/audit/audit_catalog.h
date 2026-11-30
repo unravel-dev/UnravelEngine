@@ -53,6 +53,7 @@ constexpr const char* FOLIAGE_CULL_SIZE = "foliage.small_cull_size";
 constexpr const char* FOLIAGE_IMPOSTOR_STALE = "foliage.impostor_not_baked";
 constexpr const char* FOLIAGE_RULE_PLACES_NOTHING = "foliage.rule_places_nothing";
 constexpr const char* FOLIAGE_CAMERA_RULES_COST = "foliage.camera_rules_cost";
+constexpr const char* FOLIAGE_THINNING_EDGE = "foliage.thinning_edge";
 constexpr const char* WIND_MORE_THAN_ONE = "wind.more_than_one";
 constexpr const char* TEXTURE_ALPHA_COVERAGE = "texture.alpha_coverage";
 constexpr const char* DUPLICATE_FILES = "asset.duplicate_files";

@@ -109,7 +109,8 @@ auto foliage_cell_bounds(const foliage_select_input& input,
         const auto& frame = frames[type];
         const auto& lods = input.types[type].lods;
         const auto& source = input.types[type];
-        reach = std::max(reach, (source.radius + math::length(source.center)) * scale);
+        // As wide as thinning draws the plants it keeps.
+        reach = std::max(reach, (source.radius + math::length(source.center)) * scale * lods.get_max_thinning_widening());
         float distance = lods.cull_screen_size > 0.0f ? focal * frame.radius * scale * input.distance_scale / lods.cull_screen_size
                                                       : std::numeric_limits<float>::max();
         distance = std::min(distance, std::sqrt(frame.max_distance_squared));
@@ -146,8 +147,30 @@ struct foliage_plant
     math::vec3 centre;
     float distance_squared = 0.0f;
     float scale = 1.0f;
+    uint32_t id = 0;
     uint16_t type = 0;
 };
+
+/// How its type's thinning treats a plant: the share of the plants kept at its size, and the share of its pixels it
+/// keeps (1 and 1 for a type that does not thin).
+struct foliage_plant_thinning
+{
+    float share = 1.0f;
+    float presence = 1.0f;
+};
+
+/// How its type's thinning treats @p plant, covering @p size of the view's height: its thinning rank over the density
+/// drawn, against the share kept at its size.
+auto get_foliage_plant_thinning(const foliage_select_input& input, const foliage_plant& plant, float size) -> foliage_plant_thinning
+{
+    foliage_plant_thinning thinning;
+    thinning.share = input.types[plant.type].lods.get_thinning_share(size);
+    if(thinning.share < 1.0f)
+    {
+        thinning.presence = get_foliage_thinning_presence(foliage_thinning_rank(plant.id) / input.density, thinning.share);
+    }
+    return thinning;
+}
 
 /// Decodes the plants of cell @p cell_index that pass thinning, the overlay and their type, and calls @p visit with
 /// each and its index in the cell.
@@ -192,6 +215,7 @@ void foliage_for_each_plant(const foliage_select_input& input,
         plant.centre = centre;
         plant.distance_squared = math::length2(centre - eye);
         plant.scale = scale;
+        plant.id = instance.id;
         plant.type = instance.type;
         visit(plant, i);
     }
@@ -269,7 +293,8 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
     float reach = 0.0f;
     for(const auto& type : input.types)
     {
-        reach = std::max(reach, type.radius + math::length(type.center));
+        // As wide as thinning draws the plants it keeps.
+        reach = std::max(reach, (type.radius + math::length(type.center)) * type.lods.get_max_thinning_widening());
     }
     reach *= std::max(input.store->get_max_scale(), 1.0f);
     const math::bbox local = foliage_transform_box(glm::inverse(input.world), drawn.min, drawn.max);
@@ -466,13 +491,15 @@ void select_foliage(const foliage_select_input& input, const foliage_select_view
                                    }
                                    const float size =
                                        get_foliage_screen_size(frame.radius * plant.scale, plant.distance_squared, view.focal) * input.distance_scale;
-                                   const auto choice = input.types[plant.type].lods.choose(size);
+                                   const auto thinning = get_foliage_plant_thinning(input, plant, size);
+                                   const auto choice = input.types[plant.type].lods.choose(size, thinning.presence);
                                    if(choice.count == 0)
                                    {
                                        return;
                                    }
-                                   if(view.frustum != nullptr &&
-                                      !view.frustum->test_sphere(math::bsphere(plant.centre, frame.cull_radius * plant.scale)))
+                                   // A plant thinning keeps is drawn wider (foliage_instance.sh).
+                                   const float radius = frame.cull_radius * plant.scale * foliage_lod_table::get_thinning_widening(thinning.share);
+                                   if(view.frustum != nullptr && !view.frustum->test_sphere(math::bsphere(plant.centre, radius)))
                                    {
                                        return;
                                    }
@@ -544,12 +571,15 @@ void select_foliage_shadows(const foliage_select_input& input,
                                        get_foliage_screen_size(frame.radius * plant.scale, plant.distance_squared, view.focal) * input.distance_scale;
                                    const auto& lods = input.types[plant.type].lods;
                                    int lod = lods.choose_single(size);
-                                   if(lod < 0)
+                                   // A plant thinning leaves mostly out casts none, as a fading one casts none.
+                                   const auto thinning = get_foliage_plant_thinning(input, plant, size);
+                                   if(lod < 0 || thinning.presence < FOLIAGE_SHADOW_MIN_PRESENCE)
                                    {
                                        return;
                                    }
                                    lod = std::min(lod + int(faces.lod_bias), int(lods.lod_count) - 1);
-                                   const math::bsphere sphere(plant.centre, frame.cull_radius * plant.scale);
+                                   const math::bsphere sphere(plant.centre,
+                                                              frame.cull_radius * plant.scale * foliage_lod_table::get_thinning_widening(thinning.share));
                                    for(uint8_t f = 0; f < faces.count; ++f)
                                    {
                                        if((cell_mask & (1u << f)) == 0u)
@@ -603,6 +633,8 @@ auto make_foliage_cull_type_row(const foliage_type_frame& frame, const foliage_l
     {
         row.screen_sizes[lod] = lods.screen_sizes[lod];
     }
+    row.thinning_screen_size = lods.thinning_screen_size;
+    row.thinning_keep = lods.thinning_keep;
     return row;
 }
 

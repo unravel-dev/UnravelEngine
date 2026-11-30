@@ -15,8 +15,13 @@
  *                               specular; AO 0 takes the indirect light) and glows with its Emissive
  *   MATERIAL_SPECULAR_WORKFLOW  the surface is diffuse, specular and glossiness, converted to the G-buffer's base
  *                               color, metallic and roughness (mg_specular_to_metallic)
- * Opacity Mask Clip and Camera Fade Distance are the surface's.
+ * Opacity Mask Clip and Camera Fade Distance are the surface's. The "foliage" variant (FOLIAGE_GROUND) draws plants:
+ * a far one takes on the ground under it (foliage/foliage_ground.sh).
  */
+
+#if FOLIAGE_GROUND
+#include "../foliage/foliage_ground.sh"
+#endif
 
 // per frame
 uniform vec4 u_camera_clip_planes; //.x = near, .y = far, .z = material texture mip bias
@@ -136,6 +141,21 @@ void main()
 	gbuffer.metallic = saturate(s.metallic);
 	gbuffer.subsurface_color = saturate(s.subsurface_color);
 	gbuffer.subsurface_opacity = saturate(s.subsurface_opacity);
+#if FOLIAGE_GROUND
+	// A plant far through its type's thinning takes on the ground under it (v_lod_params.y: how much): its colour,
+	// occlusion, normal and roughness, and loses its metal and subsurface.
+	if(v_lod_params.y > 0.0)
+	{
+		FoliageGround ground = foliage_read_ground(v_wpos, v_lod_params.y);
+		gbuffer.base_color = mix(gbuffer.base_color, ground.base_color, ground.share);
+		gbuffer.ambient_occlusion = mix(gbuffer.ambient_occlusion, ground.ambient_occlusion, ground.share);
+		gbuffer.world_normal = normalize(mix(gbuffer.world_normal, ground.normal, ground.share));
+		gbuffer.roughness = mix(gbuffer.roughness, ground.roughness, ground.share);
+		gbuffer.metallic = gbuffer.metallic * (1.0 - ground.share);
+		gbuffer.subsurface_color = gbuffer.subsurface_color * (1.0 - ground.share);
+		gbuffer.subsurface_opacity = gbuffer.subsurface_opacity * (1.0 - ground.share);
+	}
+#endif
 
 	vec4 result[4];
 	EncodeGBuffer(gbuffer, result);

@@ -35,8 +35,11 @@ void foliage_draw_uniforms::create()
     cache.cache_uniform(nullptr, u_foliage_wind, "u_foliage_wind", bgfx::UniformType::Vec4);
     cache.cache_uniform(nullptr, u_foliage_shape, "u_foliage_shape", bgfx::UniformType::Vec4);
     cache.cache_uniform(nullptr, u_wind_field, "u_wind_field", bgfx::UniformType::Vec4, 4);
+    cache.cache_uniform(nullptr, u_foliage_thinning, "u_foliage_thinning", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_foliage_ground, "u_foliage_ground", bgfx::UniformType::Vec4, 2);
     // The texture storage's sampler (shader_buffer); a storage buffer needs none, and the name costs nothing there.
     cache.cache_uniform(nullptr, s_foliage_instances, "s_foliage_instances", bgfx::UniformType::Sampler);
+    cache.cache_uniform(nullptr, s_foliage_ground, "s_foliage_ground", bgfx::UniformType::Sampler);
 }
 
 void foliage_draw_uniforms::submit(uint32_t instance_base,
@@ -52,6 +55,42 @@ void foliage_draw_uniforms::submit(uint32_t instance_base,
     gfx::set_uniform(u_foliage_wind, type != nullptr ? type->wind : math::vec4(0.0f));
     gfx::set_uniform(u_foliage_shape, type != nullptr ? type->shape : math::vec4(0.0f, 1.0f, 1.0f, 0.0f));
     gfx::set_uniform(u_wind_field, &field.values[0], 4);
+    gfx::set_uniform(u_foliage_thinning, type != nullptr ? type->thinning : math::vec4(0.0f));
+}
+
+void foliage_draw_uniforms::bind_ground(const foliage_ground_map& map, uint8_t stage) const
+{
+    gfx::set_uniform(u_foliage_ground, &map.rows[0], 2);
+    gfx::set_texture(s_foliage_ground, stage, map.texture);
+}
+
+auto get_foliage_type_thinning(const foliage_select_type& type, const foliage_type& asset, float focal, float world_scale, float distance_scale)
+    -> math::vec4
+{
+    const auto& lods = type.lods;
+    const float radius = type.radius * world_scale;
+    if(!(lods.thinning_screen_size > 0.0f) || !(radius > 0.0f) || !(focal > 0.0f) || !(distance_scale > 0.0f))
+    {
+        return math::vec4(0.0f);
+    }
+    // A plant of scale s at distance d covers focal * radius * s * distance scale / d of the view's height: its
+    // progress, (1 / size - 1 / thinning size) / (1 / cull size - 1 / thinning size), is x * d / s - y.
+    const float span = 1.0f / lods.cull_screen_size - 1.0f / lods.thinning_screen_size;
+    const float x = 1.0f / (focal * radius * distance_scale * span);
+    const float y = 1.0f / (lods.thinning_screen_size * span);
+    const float blend = std::isfinite(asset.ground_blend) ? std::clamp(asset.ground_blend, 0.0f, 1.0f) : 0.0f;
+    return {x, y, lods.thinning_keep, blend};
+}
+
+void apply_foliage_thinning(foliage_view_draw& draw, float focal)
+{
+    const float world_scale = get_foliage_world_max_scale(draw.world);
+    for(size_t t = 0; t < draw.types.size() && t < draw.input.types.size(); ++t)
+    {
+        auto& type = draw.types[t];
+        type.thinning = type.type ? get_foliage_type_thinning(draw.input.types[t], *type.type, focal, world_scale, draw.input.distance_scale)
+                             : math::vec4(0.0f);
+    }
 }
 
 auto get_foliage_type_wind(const foliage_type& type) -> math::vec4
@@ -91,9 +130,10 @@ void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field
 
 auto get_foliage_type_shape(const math::bbox& bounds) -> math::vec4
 {
-    // A vertex's height share runs from the mesh's lowest point to its highest, wherever its origin is.
+    // A vertex's height share runs from the mesh's lowest point to its highest, wherever its origin is; the sphere a
+    // plant is measured by rises to the bounds' centre.
     const float height = std::max(bounds.max.y - bounds.min.y, 0.001f);
-    return {bounds.min.y, 1.0f / height, height, 0.0f};
+    return {bounds.min.y, 1.0f / height, height, bounds.get_center().y};
 }
 
 auto get_foliage_wind_field(entt::registry& registry, const math::vec3& eye, float shadow_distance) -> foliage_wind_field
@@ -436,7 +476,7 @@ auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
             if(entry.type < input.types.size())
             {
                 const auto& type = input.types[entry.type];
-                reach = std::max(reach, (type.radius + math::length(type.center)) * entry.max_scale);
+                reach = std::max(reach, (type.radius + math::length(type.center)) * entry.max_scale * type.lods.get_max_thinning_widening());
             }
         }
         const math::vec3 low = cell.box_min - math::vec3(reach);

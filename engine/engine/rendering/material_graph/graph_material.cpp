@@ -573,6 +573,11 @@ auto graph_material::uses_terrain_blend() const -> bool
     return binding_.uses_terrain_blend;
 }
 
+auto graph_material::get_foliage_ground_stage() const -> uint8_t
+{
+    return binding_.foliage_ground_stage;
+}
+
 auto graph_material::has_vertex_stage() const -> bool
 {
     return binding_.uses_world_position_offset || binding_.reads_vertex_outputs;

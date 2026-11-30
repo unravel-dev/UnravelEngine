@@ -79,6 +79,30 @@ void foliage_emit(uint _key, uint _index, float _param)
 	}
 }
 
+/// foliage_lod_table::get_thinning_progress, then get_thinning_share: the share of type @p _type's plants kept at
+/// screen size @p _size.
+float foliage_thinning_share(uint _type, float _size, float _cull_size)
+{
+	float thinning = foliage_type_float(_type, uint(FOLIAGE_TYPE_THINNING_SCREEN_SIZE));
+	if(!(thinning > 0.0) || !(_size < thinning))
+	{
+		return 1.0;
+	}
+	float progress = _size > _cull_size ? (thinning - _size) * _cull_size / (_size * (thinning - _cull_size)) : 1.0;
+	return 1.0 + (foliage_type_float(_type, uint(FOLIAGE_TYPE_THINNING_KEEP)) - 1.0) * progress;
+}
+
+/// get_foliage_thinning_presence: the share of its pixels a plant of rank @p _rank (over the density drawn) keeps
+/// where @p _share of the plants are kept.
+float foliage_thinning_presence(float _rank, float _share)
+{
+	if(!(_share > 0.0))
+	{
+		return 0.0;
+	}
+	return saturate((_share * (1.0 + FOLIAGE_THINNING_FADE) - _rank) / (_share * FOLIAGE_THINNING_FADE));
+}
+
 /// -1 outside face @p _face's planes, 1 wholly inside them, 0 across one (frustum::classify_sphere).
 int foliage_classify_sphere(uint _face, vec3 _centre, float _radius)
 {
@@ -161,6 +185,11 @@ void main()
 	float fade_width = foliage_type_float(type, uint(FOLIAGE_TYPE_FADE_WIDTH));
 	uint levels = (flags_and_levels >> 8u) & 0xFFu;
 	float radius = foliage_type_float(type, uint(FOLIAGE_TYPE_CULL_RADIUS)) * scale;
+	// As the type thins out with distance, the share of its pixels the plant keeps (get_foliage_plant_thinning), and the
+	// sphere a kept plant drawn wider fills (foliage_lod_table::get_thinning_widening).
+	float share = foliage_thinning_share(type, size, cull_size);
+	float presence = share < 1.0 ? foliage_thinning_presence(foliage_thinning_rank(w3) / density, share) : 1.0;
+	radius *= inversesqrt(max(share, 0.0001));
 
 #if FOLIAGE_CULL_SHADOW
 	bool casts = (flags_and_levels & uint(FOLIAGE_CULL_TYPE_CASTS_SHADOWS)) != 0u;
@@ -168,8 +197,8 @@ void main()
 	{
 		return;
 	}
-	// foliage_lod_table::choose_single, then the faces' bias.
-	if(!(size >= cull_size * (1.0 + fade_width * 0.5)) || levels == 0u)
+	// foliage_lod_table::choose_single, then the faces' bias; a plant thinning leaves mostly out casts none.
+	if(!(size >= cull_size * (1.0 + fade_width * 0.5)) || levels == 0u || presence < FOLIAGE_SHADOW_MIN_PRESENCE)
 	{
 		return;
 	}
@@ -195,8 +224,8 @@ void main()
 		}
 	}
 #else
-	// foliage_lod_table::choose: no level below the cull size.
-	if(!(size >= cull_size) || levels == 0u)
+	// foliage_lod_table::choose: no level below the cull size, none for a plant thinning leaves out.
+	if(!(size >= cull_size) || levels == 0u || !(presence > 0.0))
 	{
 		return;
 	}
@@ -205,12 +234,14 @@ void main()
 		return;
 	}
 	int base = foliage_base_lod(type, levels, size);
-	// Dithered out over the fade width above the cull size: 1 at its top, 0 at the cull size.
+	// Dithered out over the fade width above the cull size: 1 at its top, 0 at the cull size; and as thinning leaves
+	// the plant out.
 	float cull_band = cull_size * fade_width;
 	float fade = cull_band > 0.0 ? min((size - cull_size) / cull_band, 1.0) : 1.0;
-	if(fade < 1.0)
+	float dither = min(fade, presence);
+	if(dither < 1.0)
 	{
-		foliage_emit(foliage_run_key(0u, type, uint(base), types), index, max(fade, FOLIAGE_MIN_FADE));
+		foliage_emit(foliage_run_key(0u, type, uint(base), types), index, max(dither, FOLIAGE_MIN_FADE));
 		return;
 	}
 	// Within half the fade width either side of a boundary between levels, the finer level dithers into the coarser.

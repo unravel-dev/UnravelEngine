@@ -7,6 +7,8 @@
 #include <hpp/optional.hpp>
 #include <math/math.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -53,6 +55,17 @@ struct foliage_type
     float fade_width = 0.15f;
     /// Metres: the plant is not drawn past this distance from the camera; 0 for no limit.
     float max_distance = 0.0f;
+    /// Below this screen size the plants thin out on their way to the Cull Screen Size, where Thinned To of them are
+    /// left, and the ones left grow wider so the ground stays as covered: ground cover reaches further for the same
+    /// cost. 0, or a size not above the Cull Screen Size, thins none, and so does a type that draws an impostor
+    /// (use_impostor): thinning is for ground cover.
+    float thinning_screen_size = 0.0f;
+    /// 0 to 1: the share of the plants left at the Cull Screen Size when they thin out.
+    float thinning_keep = 0.25f;
+    /// 0 to 1: how much of the colour, normal and roughness of the ground under it a plant takes on while it thins out,
+    /// this much at the Cull Screen Size, so its last plants match the terrain beyond them. The ground is the scene's
+    /// terrains as they draw from above.
+    float ground_blend = 0.0f;
 
     /// The plant casts a shadow.
     bool casts_shadows = true;
@@ -112,6 +125,35 @@ struct foliage_type
 
 /// The least share of its pixels a fading plant keeps: a dither of 0 would draw it whole (lod_params.x of 0).
 constexpr float FOLIAGE_MIN_FADE = 1.0f / 256.0f;
+
+/// How far below a plant's rank the share kept falls while the plant dithers away, as a share of the share: a plant
+/// ranked r fades out as the share falls from r to r / 1.25, so a fifth of the plants drawn at any distance are fading
+/// and none pops.
+constexpr float FOLIAGE_THINNING_FADE = 0.25f;
+
+/// The fewest of its plants a type's thinning keeps: the ones left grow as wide as one over its square root.
+constexpr float FOLIAGE_MIN_THINNING_KEEP = 0.05f;
+
+/// The least share of its pixels a plant that thinning leaves out keeps and still casts its shadow: a shadow has no
+/// dither, so a plant casts while it is mostly there.
+constexpr float FOLIAGE_SHADOW_MIN_PRESENCE = 0.5f;
+
+/**
+ * @brief The share of its pixels a plant keeps where a view keeps @p share of the plants (foliage_lod_table::
+ * get_thinning_share): whole while its rank is within the share, then dithering away until the share is
+ * FOLIAGE_THINNING_FADE below its rank, so its presence falls smoothly from 1 to 0 as it goes away, and every plant is
+ * whole while all are kept. @p rank is the plant's thinning rank over the density drawn (foliage_thinning_rank /
+ * density, below 1), so the density's own plants thin.
+ */
+inline auto get_foliage_thinning_presence(float rank, float share) -> float
+{
+    if(!(share > 0.0f))
+    {
+        return 0.0f;
+    }
+    const float presence = (share * (1.0f + FOLIAGE_THINNING_FADE) - rank) / (share * FOLIAGE_THINNING_FADE);
+    return std::clamp(presence, 0.0f, 1.0f);
+}
 
 /// The most frames along an impostor atlas's side: a bake draws every frame of every submesh in one frame.
 constexpr uint32_t FOLIAGE_MAX_IMPOSTOR_FRAMES = 16;
@@ -206,6 +248,12 @@ struct foliage_lod_table
     /// The level that draws the impostor, after the mesh levels kept; lod_count when the type draws none.
     uint8_t impostor_lod = 0;
 
+    /// The screen size below which the plants thin out (foliage_type::thinning_screen_size), above cull_screen_size;
+    /// 0 when they do not.
+    float thinning_screen_size = 0.0f;
+    /// The share of the plants left at the cull size when they thin out.
+    float thinning_keep = 1.0f;
+
     /// Fills the table for a mesh of @p lod_count levels, and with @p with_impostor an impostor level that takes over
     /// at the type's Impostor Screen Size, after the mesh levels that draw above it (the ones below are left out).
     ENGINE_EXPORT void prepare(const foliage_type& type, uint32_t lod_count, bool with_impostor = false);
@@ -213,9 +261,34 @@ struct foliage_lod_table
     /**
      * @brief The levels a plant covering @p screen_size of the view's height draws: the coarsest level whose size still
      * holds it, dithered into the next one within fade_width of their boundary, and dithered out within fade_width
-     * above cull_screen_size. The two levels of a transition get +p and -(1 - p), which cover every pixel once.
+     * above cull_screen_size. The two levels of a transition get +p and -(1 - p), which cover every pixel once. A plant
+     * that thinning leaves out, keeping @p presence of its pixels (get_foliage_thinning_presence), draws its base
+     * level alone, dithered by the lesser of its presence and its fade-out.
      */
-    ENGINE_EXPORT auto choose(float screen_size) const -> foliage_lod_choice;
+    ENGINE_EXPORT auto choose(float screen_size, float presence = 1.0f) const -> foliage_lod_choice;
+
+    /**
+     * @brief How far a plant covering @p screen_size is through its thinning: 0 at the Thinning Screen Size and above,
+     * 1 at the cull size and below, in proportion to its distance between (a screen size falls as one over the
+     * distance). 0 when the type thins none.
+     */
+    ENGINE_EXPORT auto get_thinning_progress(float screen_size) const -> float;
+
+    /// The share of the plants a view keeps at @p screen_size: 1 down to thinning_keep through the thinning.
+    ENGINE_EXPORT auto get_thinning_share(float screen_size) const -> float;
+
+    /// How much wider than its mesh a plant at a thinning share of @p share is drawn (foliage_instance.sh): one over
+    /// the share's square root, so the plants kept cover the ground as all of them did.
+    static auto get_thinning_widening(float share) -> float
+    {
+        return 1.0f / std::sqrt(std::max(share, FOLIAGE_MIN_THINNING_KEEP));
+    }
+
+    /// The most a plant of this type is widened: at the cull size, where thinning keeps the fewest.
+    auto get_max_thinning_widening() const -> float
+    {
+        return thinning_screen_size > 0.0f ? get_thinning_widening(thinning_keep) : 1.0f;
+    }
 
     /// The one level a shadow draws for @p screen_size: the level that covers most of the plant, none once it is mostly
     /// faded out.

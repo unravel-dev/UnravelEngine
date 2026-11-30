@@ -138,6 +138,12 @@ void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count, bo
     }
     cull_screen_size = std::isfinite(type.cull_screen_size) ? std::clamp(type.cull_screen_size, 0.0f, 1.0f) : 0.01f;
     fade_width = std::isfinite(type.fade_width) ? std::clamp(type.fade_width, 0.0f, 1.0f) : 0.0f;
+    // Thinning runs down to the cull size, so it needs one. It is for ground cover: a type drawing an impostor far away
+    // does not thin, as its impostor would neither widen nor take on the ground.
+    const float thinning = std::isfinite(type.thinning_screen_size) ? type.thinning_screen_size : 0.0f;
+    const bool thins = cull_screen_size > 0.0f && thinning > cull_screen_size && !type.use_impostor;
+    thinning_screen_size = thins ? thinning : 0.0f;
+    thinning_keep = thins && std::isfinite(type.thinning_keep) ? std::clamp(type.thinning_keep, FOLIAGE_MIN_THINNING_KEEP, 1.0f) : 1.0f;
     if(with_impostor)
     {
         // The impostor takes over below its own screen size: the finer levels that would draw only below it are left
@@ -222,20 +228,22 @@ auto get_foliage_impostor_layout(const foliage_type& type) -> foliage_impostor_l
     return layout;
 }
 
-auto foliage_lod_table::choose(float screen_size) const -> foliage_lod_choice
+auto foliage_lod_table::choose(float screen_size, float presence) const -> foliage_lod_choice
 {
     foliage_lod_choice choice;
-    if(!(screen_size >= cull_screen_size) || screen_sizes.empty())
+    if(!(screen_size >= cull_screen_size) || screen_sizes.empty() || !(presence > 0.0f))
     {
         return choice;
     }
-    // Dithered out over fade_width above the cull size: 1 at its top, 0 at the cull size.
+    // Dithered out over fade_width above the cull size: 1 at its top, 0 at the cull size; and as thinning leaves the
+    // plant out.
     const float cull_band = cull_screen_size * fade_width;
     const float fade = cull_band > 0.0f ? std::min((screen_size - cull_screen_size) / cull_band, 1.0f) : 1.0f;
+    const float dither = std::min(fade, presence);
     const int base = foliage_find_base_lod(screen_sizes, screen_size);
-    if(fade < 1.0f)
+    if(dither < 1.0f)
     {
-        choice.draws[0] = {uint8_t(base), std::max(fade, FOLIAGE_MIN_FADE)};
+        choice.draws[0] = {uint8_t(base), std::max(dither, FOLIAGE_MIN_FADE)};
         choice.count = 1;
         return choice;
     }
@@ -264,6 +272,25 @@ auto foliage_lod_table::choose(float screen_size) const -> foliage_lod_choice
 auto foliage_lod_table::find_base_lod(float screen_size) const -> int
 {
     return foliage_find_base_lod(screen_sizes, screen_size);
+}
+
+auto foliage_lod_table::get_thinning_progress(float screen_size) const -> float
+{
+    if(!(thinning_screen_size > 0.0f) || !(screen_size < thinning_screen_size))
+    {
+        return 0.0f;
+    }
+    if(!(screen_size > cull_screen_size))
+    {
+        return 1.0f;
+    }
+    // A screen size falls as one over the distance: 1 / size runs from 1 / thinning size to 1 / cull size.
+    return (thinning_screen_size - screen_size) * cull_screen_size / (screen_size * (thinning_screen_size - cull_screen_size));
+}
+
+auto foliage_lod_table::get_thinning_share(float screen_size) const -> float
+{
+    return 1.0f + (thinning_keep - 1.0f) * get_thinning_progress(screen_size);
 }
 
 auto foliage_lod_table::choose_single(float screen_size) const -> int

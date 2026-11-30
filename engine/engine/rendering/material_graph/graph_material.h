@@ -199,6 +199,10 @@ public:
     /// (terrain_renderer::bind_blend).
     auto uses_terrain_blend() const -> bool;
 
+    /// The stage the shader's "foliage" variant reads the ground map at (foliage/foliage_ground.sh);
+    /// MATERIAL_NO_FOLIAGE_GROUND_STAGE when it has no such variant, and plants draw it with the default one.
+    auto get_foliage_ground_stage() const -> uint8_t;
+
     /// The vertex shader computes values from the material's parameters (an offset, interpolators): an instance's own
     /// values would not reach it, so instances overriding parameters draw on their own.
     auto computes_vertex_values() const -> bool;

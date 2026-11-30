@@ -29,6 +29,19 @@ REFLECT(foliage_type)
             const auto* type = object.try_cast<foliage_type>();
             return type != nullptr && type->use_impostor;
         });
+    // Thinning is for ground cover, which draws no impostor; Thinned To and Ground Blend only matter while it thins.
+    const auto can_thin = entt::property_predicate<bool>(
+        [](const entt::meta_any& object)
+        {
+            const auto* type = object.try_cast<foliage_type>();
+            return type != nullptr && !type->use_impostor;
+        });
+    const auto thins = entt::property_predicate<bool>(
+        [](const entt::meta_any& object)
+        {
+            const auto* type = object.try_cast<foliage_type>();
+            return type != nullptr && !type->use_impostor && type->thinning_screen_size > 0.0f;
+        });
     // The bake writes the atlas rows; nobody types them.
     const auto is_baked = entt::property_predicate<bool>(
         [](const entt::meta_any& /*object*/)
@@ -88,6 +101,36 @@ REFLECT(foliage_type)
             entt::attribute{"tooltip", "Metres from the camera past which a plant is not drawn, whatever its size on screen. 0 sets no limit."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"step", 1.0f},
+        })
+        .data<&foliage_type::thinning_screen_size>("thinning_screen_size"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "thinning_screen_size"},
+            entt::attribute{"pretty_name", "Thinning Screen Size"},
+            entt::attribute{"tooltip", "Below this share of the view's height the plants thin out on their way to the Cull Screen Size, and the ones left grow wider so the ground stays as covered: ground cover reaches further for the same cost. 0, or a size not above the Cull Screen Size, thins none, and so does a type that draws an impostor."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.001f},
+            entt::attribute{"predicate", can_thin},
+        })
+        .data<&foliage_type::thinning_keep>("thinning_keep"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "thinning_keep"},
+            entt::attribute{"pretty_name", "Thinned To"},
+            entt::attribute{"tooltip", "The share of the plants left at the Cull Screen Size when they thin out. The ones left grow as wide as one over its square root: a quarter left are twice as wide."},
+            entt::attribute{"min", FOLIAGE_MIN_THINNING_KEEP},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.01f},
+            entt::attribute{"predicate", thins},
+        })
+        .data<&foliage_type::ground_blend>("ground_blend"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "ground_blend"},
+            entt::attribute{"pretty_name", "Ground Blend"},
+            entt::attribute{"tooltip", "How much of the colour, normal and roughness of the ground under it a plant takes on while it thins out, this much at the Cull Screen Size, so the last plants match the terrain beyond them and the edge of the ground cover does not show. The ground is the scene's terrains as they draw from above."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.01f},
+            entt::attribute{"predicate", thins},
         })
         .data<&foliage_type::casts_shadows>("casts_shadows"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -290,6 +333,9 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("wind_bend", obj.wind_bend));
     try_save(ar, ser20::make_nvp("wind_flutter", obj.wind_flutter));
     try_save(ar, ser20::make_nvp("wind_distance", obj.wind_distance));
+    try_save(ar, ser20::make_nvp("thinning_screen_size", obj.thinning_screen_size));
+    try_save(ar, ser20::make_nvp("thinning_keep", obj.thinning_keep));
+    try_save(ar, ser20::make_nvp("ground_blend", obj.ground_blend));
     // Changes here should be reflected in ex::get_format_version<foliage_type>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_type, ser20::oarchive_associative_t);
@@ -325,6 +371,9 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("wind_bend", obj.wind_bend));
     try_load(ar, ser20::make_nvp("wind_flutter", obj.wind_flutter));
     try_load(ar, ser20::make_nvp("wind_distance", obj.wind_distance));
+    try_load(ar, ser20::make_nvp("thinning_screen_size", obj.thinning_screen_size));
+    try_load(ar, ser20::make_nvp("thinning_keep", obj.thinning_keep));
+    try_load(ar, ser20::make_nvp("ground_blend", obj.ground_blend));
 }
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_binary_t);
