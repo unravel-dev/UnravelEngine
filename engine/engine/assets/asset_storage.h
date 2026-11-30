@@ -126,6 +126,11 @@ struct texture_importer_meta : crtp_meta_type<texture_importer_meta, asset_impor
     bool generate_mipmaps{true};
     /// For a normal map: the direction of its green channel, which the compile bakes into the texels.
     normal_direction normal_y{normal_direction::automatic};
+    /// Each mip keeps the share of texels that pass an alpha test at alpha_cutoff that the full size has, so an
+    /// alpha-tested surface (leaves, grass, a fence) keeps its coverage at a distance instead of thinning out.
+    bool keep_alpha_coverage{false};
+    /// The alpha an alpha test passes at: the Opacity Mask Clip of the materials that clip by the texture.
+    float alpha_cutoff{0.5f};
 
     struct quality_meta
     {

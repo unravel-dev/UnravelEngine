@@ -7,6 +7,8 @@
 #include <filesystem/file_fingerprint.h>
 #include <logging/logging.h>
 
+#include <algorithm>
+#include <array>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -18,17 +20,26 @@ namespace generated_asset
 namespace
 {
 
-/// Generated assets are text; line endings do not count, so a checkout that converts them is not an edit.
-constexpr bool k_normalize_line_endings = true;
-
 auto get_meta_path(const fs::path& path) -> fs::path
 {
     return asset_writer::resolve_meta_file_for_key(fs::convert_to_protocol(path).generic_string());
 }
 
+/// Whether @p path holds text: no NUL byte in its first 8 KiB, as a material's file has and an image's has not.
+auto is_text_file(const fs::path& path) -> bool
+{
+    std::ifstream stream(path, std::ios::binary);
+    std::array<char, 8192> buffer{};
+    stream.read(buffer.data(), std::streamsize(buffer.size()));
+    const auto count = size_t(stream.gcount());
+    return std::find(buffer.begin(), buffer.begin() + std::ptrdiff_t(count), '\0') == buffer.begin() + std::ptrdiff_t(count);
+}
+
+/// The fingerprint of @p path: text without its line endings, so a checkout that converts them is not an edit, and any
+/// other file byte for byte (a text read would stop at the first Ctrl-Z, which a PNG's signature holds).
 auto get_file_fingerprint(const fs::path& path) -> std::string
 {
-    return fs::hash_file_fingerprint(path, k_normalize_line_endings);
+    return fs::hash_file_fingerprint(path, is_text_file(path));
 }
 
 /**

@@ -835,9 +835,20 @@ auto compile_texture_to_file(const fs::path& input_path,
     // the requested chain. Containers that already carry mips are kept: texturec passes
     // an authored chain through unchanged when -m is set, so running it adds nothing.
     const bool needs_mip_generation = importer.generate_mipmaps && input_info.num_mips <= 1;
+    // Mips that keep the alpha test's coverage are made again from the full size, whatever mips the file has.
+    const bool keeps_alpha_coverage = importer.generate_mipmaps && importer.keep_alpha_coverage &&
+                                      importer.type != texture_importer_meta::texture_type::normal_map &&
+                                      importer.type != texture_importer_meta::texture_type::equirect;
+    // The mip generator keeps the coverage of 8-bit channels only; a deeper source's mips keep the plain average.
+    if(keeps_alpha_coverage && bimg::getBlockInfo(bimg::TextureFormat::Enum(input_info.format)).rBits != 8)
+    {
+        APPLOG_WARNING("{} keeps its alpha coverage only with 8 bits per channel, and it has more, so its mips keep "
+                       "the plain average of its alpha.",
+                       compile_input.filename().string());
+    }
 
     if(needs_format_conversion || needs_downscale || needs_equirect_projection || needs_srgb_container ||
-       needs_mip_generation)
+       needs_mip_generation || keeps_alpha_coverage)
     {
         if(needs_downscale && !needs_format_conversion)
         {
@@ -895,6 +906,11 @@ auto compile_texture_to_file(const fs::path& input_path,
         if(importer.generate_mipmaps)
         {
             args_array.emplace_back("-m");
+        }
+        if(keeps_alpha_coverage)
+        {
+            args_array.emplace_back("--ref");
+            args_array.emplace_back(fmt::format("{}", std::clamp(importer.alpha_cutoff, 0.01f, 0.99f)));
         }
 
         append_texture_max_size_args(args_array, quality.max_size);

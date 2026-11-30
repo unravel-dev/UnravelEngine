@@ -238,6 +238,20 @@ REFLECT(texture_importer_meta)
             entt::attribute{"pretty_name", "Android"},
         });
 
+    // The alpha coverage rows only matter while mips are made, and the cutoff only while the coverage is kept.
+    const auto makes_mips = entt::property_predicate<bool>(
+        [](const entt::meta_any& object)
+        {
+            const auto* importer = object.try_cast<texture_importer_meta>();
+            return importer != nullptr && importer->generate_mipmaps;
+        });
+    const auto keeps_coverage = entt::property_predicate<bool>(
+        [](const entt::meta_any& object)
+        {
+            const auto* importer = object.try_cast<texture_importer_meta>();
+            return importer != nullptr && importer->generate_mipmaps && importer->keep_alpha_coverage;
+        });
+
     // Register texture_importer_meta with entt
     entt::meta_factory<texture_importer_meta>{}
         .type("texture_importer_meta"_hs)
@@ -268,6 +282,29 @@ REFLECT(texture_importer_meta)
                             "For a normal map: which way its green channel points. The engine reads normal maps with "
                             "green pointing up, and a map whose green points down is compiled turned over. Auto reads "
                             "the direction from the file's name or its texels."},
+        })
+        .data<&texture_importer_meta::keep_alpha_coverage>("keep_alpha_coverage"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "keep_alpha_coverage"},
+            entt::attribute{"pretty_name", "Keep Alpha Coverage"},
+            entt::attribute{"tooltip",
+                            "Each mip keeps the share of texels that pass the alpha test that the full-size texture "
+                            "has, so leaves, grass and fences that clip by this texture's alpha keep their coverage at "
+                            "a distance instead of thinning out. A Foliage Type turns it on for the textures its "
+                            "materials clip by."},
+            entt::attribute{"predicate", makes_mips},
+        })
+        .data<&texture_importer_meta::alpha_cutoff>("alpha_cutoff"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "alpha_cutoff"},
+            entt::attribute{"pretty_name", "Alpha Cutoff"},
+            entt::attribute{"tooltip",
+                            "The alpha the materials that read this texture clip at (their Opacity Mask Clip). The "
+                            "coverage each mip keeps is the share of texels above it."},
+            entt::attribute{"min", 0.01f},
+            entt::attribute{"max", 0.99f},
+            entt::attribute{"step", 0.01f},
+            entt::attribute{"predicate", keeps_coverage},
         })
         .data<&texture_importer_meta::quality>("quality"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -339,6 +376,8 @@ SAVE(texture_importer_meta)
     try_save(ar, ser20::make_nvp("normal_y", obj.normal_y));
     try_save(ar, ser20::make_nvp("quality", obj.quality));
     try_save(ar, ser20::make_nvp("platforms", obj.platforms));
+    try_save(ar, ser20::make_nvp("keep_alpha_coverage", obj.keep_alpha_coverage));
+    try_save(ar, ser20::make_nvp("alpha_cutoff", obj.alpha_cutoff));
 }
 SAVE_INSTANTIATE(texture_importer_meta, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(texture_importer_meta, ser20::oarchive_binary_t);
@@ -358,6 +397,8 @@ LOAD(texture_importer_meta)
     try_load(ar, ser20::make_nvp("normal_y", obj.normal_y));
     try_load(ar, ser20::make_nvp("quality", obj.quality));
     try_load(ar, ser20::make_nvp("platforms", obj.platforms));
+    try_load(ar, ser20::make_nvp("keep_alpha_coverage", obj.keep_alpha_coverage));
+    try_load(ar, ser20::make_nvp("alpha_cutoff", obj.alpha_cutoff));
 }
 LOAD_INSTANTIATE(texture_importer_meta, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(texture_importer_meta, ser20::iarchive_binary_t);

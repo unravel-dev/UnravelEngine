@@ -1604,7 +1604,7 @@ void register_asset_tools(mcp_tool_registry& registry)
         {.name = "assets_get_import_settings_batch",
          .description =
              "Read assets' import settings by key - what the .meta beside each asset stores (textures: type, "
-             "colorspace, generate_mipmaps, quality.max_size, quality.compression, and platforms.desktop / "
+             "colorspace, generate_mipmaps, keep_alpha_coverage, alpha_cutoff, quality.max_size, quality.compression, and platforms.desktop / "
              "platforms.android with is_overridden and the quality that platform compiles with instead; meshes, "
              "animations and audio have their own). 'project_default' values follow the project's settings "
              "(settings_get group assets), or the deployed profile's override of them. A loaded texture also "

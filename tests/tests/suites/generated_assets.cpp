@@ -8,7 +8,8 @@
  *
  * An import rewrites its generated files only while they still hold what it last wrote, so these pin:
  *   - a first write creates the file and records its source and fingerprint in the .meta;
- *   - a write of the same content touches nothing, and line endings alone are not an edit;
+ *   - a write of the same content touches nothing, and line endings alone are not an edit; binary content (an image)
+ *     is compared byte for byte, so a new image is a new import;
  *   - an untouched file takes a new import, an edited one is kept, and releasing it lets the next import in;
  *   - a file without a record is adopted when it holds the import, replaced when an older import wrote it, and kept
  *     otherwise; a recorded file is never taken for an older import's;
@@ -164,6 +165,43 @@ void test_write_cycle(asset_manager& am, const fs::path& run_root)
     check(write_generated(am, path, source_uid, "third\n") == write_result::written, "a released file takes the import");
     check(read_text(path) == "third\n", "the released file holds the import");
     check(!generated_asset::is_edited(path, load_meta(path).generated), "the released file is no longer edited");
+}
+
+void test_binary_content(asset_manager& am, const fs::path& run_root)
+{
+    using generated_asset::write_result;
+    const fs::path path = run_root / "binary" / "Plant Impostor Color.png";
+    const auto source_uid = generate_uuid();
+    fs::error_code err;
+    fs::create_directories(path.parent_path(), err);
+    // A PNG's signature holds a Ctrl-Z, where a text read stops, and its chunks hold NUL bytes.
+    const auto make_image = [](char texel)
+    {
+        std::string bytes("\x89PNG\r\n\x1a\n", 8);
+        bytes.append(std::string("\0\0\0\rIHDR", 8));
+        bytes.append(64, texel);
+        return bytes;
+    };
+    const auto write_image = [&](char texel)
+    {
+        const auto uid = am.add_asset_for_path(path, false);
+        const auto bytes = make_image(texel);
+        return generated_asset::write_file(am,
+                                           path,
+                                           uid,
+                                           source_uid,
+                                           [bytes](const fs::path& temp)
+                                           {
+                                               std::ofstream stream(temp, std::ios::binary | std::ios::trunc);
+                                               stream.write(bytes.data(), std::streamsize(bytes.size()));
+                                           });
+    };
+    check(write_image('a') == write_result::written, "a first image is written");
+    check(write_image('a') == write_result::unchanged, "the same image is unchanged");
+    check(write_image('b') == write_result::written, "a new image is a new import, though its signature is the same");
+    std::ifstream stream(path, std::ios::binary);
+    const std::string on_disk((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    check(on_disk == make_image('b'), "the new image is on disk byte for byte");
 }
 
 void test_files_without_record(asset_manager& am, const fs::path& run_root)
@@ -487,6 +525,7 @@ void run_generated_assets_suite(rtti::context& ctx)
     const fs::path run_root = get_run_root();
     std::printf("scratch folder %s\n", run_root.string().c_str());
     RUN_CASE(test_write_cycle(am, run_root));
+    RUN_CASE(test_binary_content(am, run_root));
     RUN_CASE(test_files_without_record(am, run_root));
     RUN_CASE(test_adopt_former_file(am, run_root));
     RUN_CASE(test_models_in_one_folder(am, run_root));

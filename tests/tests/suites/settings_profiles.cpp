@@ -28,6 +28,8 @@
  *   - texture parameters: a platform's own quality, defaults, fallbacks, one family for uncompressed textures;
  *   - sRGB textures: a texture tagged sRGB never compiles to a format without an sRGB view (one and two
  *     channel formats), for any format family and uncompressed;
+ *   - Keep Alpha Coverage: a texture of scattered alpha-tested needles keeps their share of passing texels in its
+ *     lower mips, where plain mips average them away;
  *   - the engine's texture plan: the profile's formats with the defaults every project shares;
  *   - texture variants, compiled with texturec: ASTC, ETC2 and BC formats (blocks that keep a texture's size; a normal map
  *     takes two channels: BC5, EAC RG11, or ASTC with X in red and Y in alpha),
@@ -672,6 +674,119 @@ void write_gray_texture(const fs::path& file, std::uint32_t side)
     fs::create_directories(file.parent_path(), ec);
     std::ofstream stream(file, std::ios::binary | std::ios::trunc);
     stream.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+}
+
+/// An RGBA PNG `side` texels wide whose alpha is solid on a scattered quarter of its texels and clear elsewhere, as
+/// thin needles are: a quarter of its texels pass an alpha test at 0.5.
+void write_needles_texture(const fs::path& file, std::uint32_t side)
+{
+    std::vector<std::uint8_t> header;
+    append_big_endian(header, side);
+    append_big_endian(header, side);
+    header.insert(header.end(), {8, 6, 0, 0, 0});
+    std::vector<std::uint8_t> image_data = {0x78, 0x01};
+    bx::HashAdler32 adler;
+    adler.begin();
+    const auto row_size = static_cast<std::uint16_t>(side * 4 + 1);
+    for(std::uint32_t y = 0; y < side; ++y)
+    {
+        std::vector<std::uint8_t> row = {0};
+        for(std::uint32_t x = 0; x < side; ++x)
+        {
+            std::uint32_t scatter = (x * 2654435761u) ^ (y * 2246822519u);
+            scatter ^= scatter >> 15;
+            row.insert(row.end(), {60, 140, 40, static_cast<std::uint8_t>((scatter & 3u) == 0 ? 255 : 0)});
+        }
+        image_data.push_back(y + 1 == side ? 1 : 0);
+        image_data.insert(image_data.end(),
+                          {static_cast<std::uint8_t>(row_size), static_cast<std::uint8_t>(row_size >> 8),
+                           static_cast<std::uint8_t>(~row_size), static_cast<std::uint8_t>(~row_size >> 8)});
+        image_data.insert(image_data.end(), row.begin(), row.end());
+        adler.add(row.data(), static_cast<std::int32_t>(row.size()));
+    }
+    append_big_endian(image_data, adler.end());
+    std::vector<std::uint8_t> png = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    append_png_chunk(png, "IHDR", header);
+    append_png_chunk(png, "IDAT", image_data);
+    append_png_chunk(png, "IEND", {});
+    fs::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    std::ofstream stream(file, std::ios::binary | std::ios::trunc);
+    stream.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+}
+
+/// The share of texels of mip @p lod of an RGBA8 compiled texture whose alpha passes 0.5; -1 when it cannot be read.
+auto read_alpha_coverage(const fs::path& file, std::uint8_t lod) -> float
+{
+    const auto bytes = read_text(file);
+    bx::DefaultAllocator allocator;
+    auto* image = bytes.empty() ? nullptr : bimg::imageParse(&allocator, bytes.data(), static_cast<std::uint32_t>(bytes.size()));
+    if(image == nullptr)
+    {
+        return -1.0f;
+    }
+    float coverage = -1.0f;
+    bimg::ImageMip mip;
+    if(image->m_format == bimg::TextureFormat::RGBA8 && bimg::imageGetRawData(*image, 0, lod, image->m_data, image->m_size, mip))
+    {
+        std::uint32_t passing = 0;
+        const std::uint32_t texels = mip.m_width * mip.m_height;
+        for(std::uint32_t texel = 0; texel < texels; ++texel)
+        {
+            passing += mip.m_data[texel * 4 + 3] >= 128 ? 1u : 0u;
+        }
+        coverage = texels > 0 ? float(passing) / float(texels) : -1.0f;
+    }
+    bimg::imageFree(image);
+    return coverage;
+}
+
+void test_alpha_coverage_mips(const fs::path& root)
+{
+    std::printf("test_alpha_coverage_mips\n");
+    if(!use_tool("texturec"))
+    {
+        return;
+    }
+    fs::error_code ec;
+    fs::create_directories(root, ec);
+    const auto app_root = fs::resolve_protocol("app:/");
+    const auto source = app_root / TEXTURE_FOLDER / "needles.png";
+    const auto key = std::string("app:/") + TEXTURE_FOLDER + "/needles.png";
+    write_needles_texture(source, SRGB_TEXTURE_SIDE);
+    unravel::asset_meta meta;
+    meta.uid = hpp::uuid::from_string("40000000-0000-4000-8000-000000000007").value();
+    meta.type = ".png";
+    auto importer = std::make_shared<texture_importer_meta>();
+    importer->quality.compression = texture_importer_meta::compression_quality::none;
+    meta.importer = importer;
+    ac::texture_target uncompressed;
+    // Mip 3 is 8 texels wide: each texel averages 64 texels, about a quarter of them solid, so its alpha is near a
+    // quarter and every plain texel fails the test.
+    constexpr std::uint8_t lod = 3;
+    for(const bool keeps : {false, true})
+    {
+        importer->keep_alpha_coverage = keeps;
+        unravel::save_to_file((app_root / TEXTURE_FOLDER / "needles.png.meta").string(), meta);
+        const auto output = root / (keeps ? "needles_kept.png.asset" : "needles_plain.png.asset");
+        const bool is_compiled = ac::compile_texture_for_target(key, output, uncompressed);
+        const float full = read_alpha_coverage(output, 0);
+        const float lower = read_alpha_coverage(output, lod);
+        check_near(full, 0.25f, 0.03f, "a quarter of the full size's texels pass the alpha test");
+        if(keeps)
+        {
+            // The mip's alphas sit close together, so its coverage moves in large steps around a quarter.
+            check(is_compiled && lower > 0.1f && lower < 0.45f,
+                  fmt::format("with Keep Alpha Coverage mip {} keeps about a quarter passing: {}", lod, lower).c_str());
+        }
+        else
+        {
+            check(is_compiled && lower < 0.05f,
+                  fmt::format("without it mip {} averages the needles away: {}", lod, lower).c_str());
+        }
+    }
+    fs::remove(source, ec);
+    fs::remove(app_root / TEXTURE_FOLDER / "needles.png.meta", ec);
 }
 
 /// Whether a compiled texture's container is tagged sRGB.
@@ -1386,6 +1501,7 @@ void run_settings_profiles_suite(rtti::context& ctx)
         RUN_CASE(test_astc_blocks());
         RUN_CASE(test_texture_parameters());
         RUN_CASE(test_srgb_textures(temp / "srgb"));
+        RUN_CASE(test_alpha_coverage_mips(temp / "alpha_coverage"));
         RUN_CASE(test_engine_texture_plan(temp / "engine_texture_plan"));
         RUN_CASE(test_texture_variants(temp / "variants"));
         RUN_CASE(test_normal_map_variants(ctx, temp / "normal_variants"));
