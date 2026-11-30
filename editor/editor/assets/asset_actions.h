@@ -79,9 +79,29 @@ auto create_foliage_store(rtti::context& ctx, const fs::path& absolute_path) -> 
  * @return Whether the settings changed. A mesh outside the project, or one that already has them, keeps its own.
  */
 auto use_preserve_area(rtti::context& ctx, const asset_handle<mesh>& mesh) -> bool;
+
+/// The materials a Foliage Type's plants draw with, slot by slot (get_foliage_slot_material): the type's own, else the
+/// mesh's imported one, else the default surface. Never waits: while the mesh loads, only the type's own are known.
+auto get_foliage_type_materials(const foliage_type& type) -> std::vector<asset_handle<material>>;
+
 /**
- * @brief Saves a Foliage Type and turns on Preserve Area for the mesh it draws (use_preserve_area). The inspector, MCP
- *        and the foliage tools save types through this.
+ * @brief Turns on Keep Alpha Coverage in the import settings of the textures @p drawn clips by
+ *        (graph_material::get_coverage_textures), so its leaves keep their coverage at a distance.
+ * @return Whether any settings changed. A texture outside the project, without mips, or that keeps it already
+ *         keeps its own.
+ */
+auto use_alpha_coverage(rtti::context& ctx, const asset_handle<material>& drawn) -> bool;
+
+/**
+ * @brief Gives the assets @p type draws the import settings plants want: Preserve Area for its mesh
+ *        (use_preserve_area) and Keep Alpha Coverage for the textures its materials clip by (use_alpha_coverage).
+ * @return Whether any settings changed.
+ */
+auto use_foliage_import_settings(rtti::context& ctx, const foliage_type& type) -> bool;
+/**
+ * @brief Saves a Foliage Type and gives the assets it draws the import settings plants want
+ *        (use_foliage_import_settings); a type with Impostor on whose bake shows what it drew before is queued for a
+ *        new bake (foliage_impostor_baker). The inspector, MCP and the foliage tools save types through this.
  * @return Whether the type was saved.
  */
 auto save_foliage_type(rtti::context& ctx, const asset_handle<foliage_type>& type) -> bool;

@@ -1,8 +1,11 @@
 #include "mcp_protocol.h"
 #include "mcp_tools_common.h"
 
+#include <editor/assets/asset_actions.h>
 #include <editor/editing/editing_manager.h>
 #include <editor/foliage/foliage_brush.h>
+#include <editor/foliage/foliage_impostor_baker.h>
+#include <engine/assets/asset_manager.h>
 
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_type.h>
@@ -576,6 +579,62 @@ void register_foliage_tools(mcp_tool_registry& registry)
                      .is_error = false};
          },
          .mutates_scene = true,
+         .writes_project_files = true});
+
+    registry.add(
+        {.name = "foliage_bake_impostor",
+         .description =
+             "Queue Foliage Types of the project for an impostor bake, as the type inspector's Bake Impostor button "
+             "does: each type is saved with Impostor on, then the editor draws its mesh from every frame over the next "
+             "frames and writes its three atlases beside it. Every key is checked before any type changes. Returns at "
+             "once with the types still queued or baking; call it again without types to read that list, empty once "
+             "every bake is written.",
+         .input_schema_json =
+             R"json({"type":"object","properties":{"types":{"type":"array","items":{"type":"string"},"description":"Foliage Type asset keys, as app:/data/Trees/fir.foliage"}}})json",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             std::string error;
+             std::vector<std::string> keys;
+             if(!read_string_array(args, "types", keys, error, false))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             auto& am = ctx.get_cached<asset_manager>();
+             auto& baker = ctx.get_cached<foliage_impostor_baker>();
+             std::vector<asset_handle<foliage_type>> types;
+             for(const auto& key : keys)
+             {
+                 if(!asset_actions::is_project_asset(key))
+                 {
+                     return {.text = "Only Foliage Types of the project are baked: " + key + " is not one.", .is_error = true};
+                 }
+                 auto handle = am.get_asset<foliage_type>(key);
+                 auto type = handle.get();
+                 if(!type || asset_handle<foliage_type>::is_empty(type))
+                 {
+                     return {.text = "No Foliage Type at " + key + ".", .is_error = true};
+                 }
+                 types.push_back(handle);
+             }
+             for(const auto& handle : types)
+             {
+                 handle.get()->use_impostor = true;
+                 if(!asset_actions::save_foliage_type(ctx, handle))
+                 {
+                     return {.text = "The Foliage Type " + handle.id() + " could not be saved.", .is_error = true};
+                 }
+                 // Baked again even when its bake is current, as the button does.
+                 baker.request(handle);
+             }
+             std::string pending;
+             for(const auto& key : baker.get_pending())
+             {
+                 pending += fmt::format(R"({}"{}")", pending.empty() ? "" : ",", json_escape(key));
+             }
+             return {.text = fmt::format(R"({{"ok":true,"queued":{},"pending":[{}]}})", keys.size(), pending), .is_error = false};
+         },
+         .mutates_scene = false,
          .writes_project_files = true});
 }
 

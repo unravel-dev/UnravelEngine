@@ -163,6 +163,11 @@ public:
     /// The textures of a draw, each with its sampler and stage; an empty handle reads the default texture.
     auto get_textures() const -> const std::vector<material_graph_texture>&;
 
+    /// The textures that decide which of the surface's texels are solid, each once: those its Opacity Mask or a Discard
+    /// node reads, when the material clips. Their mips keep their alpha's coverage with the texture import's Keep Alpha
+    /// Coverage.
+    auto get_coverage_textures() const -> std::vector<asset_handle<gfx::texture>>;
+
     /// The graph's named Static Switches, which the material's inspector shows; a change of one is an edit of the graph.
     auto get_static_switches() const -> const std::vector<material_graph_static_switch>&;
 

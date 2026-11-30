@@ -15,9 +15,11 @@
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
+#include <engine/rendering/material_graph/material_graph_library.h>
 #include <engine/rendering/material_graph/standard_material.h>
 #include <engine/scripting/script.h>
 #include <editor/editing/editor_actions.h>
+#include <editor/foliage/foliage_impostor_baker.h>
 #include <editor/editing/thumbnail_manager.h>
 
 #include <filesystem/watcher.h>
@@ -147,11 +149,91 @@ auto save_foliage_type(rtti::context& ctx, const asset_handle<foliage_type>& typ
     {
         return false;
     }
-    if(type.get()->mesh_asset)
+    use_foliage_import_settings(ctx, *type.get());
+    // A type whose impostor shows what it drew before is baked again. While its mesh loads nothing tells: the bake
+    // waits for the mesh, and one that comes out the same writes no file.
+    const auto& definition = *type.get();
+    auto mesh_ptr = definition.mesh_asset ? definition.mesh_asset.try_get() : nullptr;
+    const bool is_mesh_loaded = mesh_ptr && !asset_handle<mesh>::is_empty(mesh_ptr);
+    const bool is_current = is_mesh_loaded && has_current_foliage_impostor(definition, mesh_ptr->get_bounds());
+    if(definition.use_impostor && !is_current && ctx.has<foliage_impostor_baker>())
     {
-        use_preserve_area(ctx, type.get()->mesh_asset);
+        ctx.get_cached<foliage_impostor_baker>().request(type);
     }
     return true;
+}
+
+auto use_foliage_import_settings(rtti::context& ctx, const foliage_type& type) -> bool
+{
+    bool is_changed = type.mesh_asset && use_preserve_area(ctx, type.mesh_asset);
+    for(const auto& drawn : get_foliage_type_materials(type))
+    {
+        is_changed = use_alpha_coverage(ctx, drawn) || is_changed;
+    }
+    return is_changed;
+}
+
+auto get_foliage_type_materials(const foliage_type& type) -> std::vector<asset_handle<material>>
+{
+    auto mesh_ptr = type.mesh_asset ? type.mesh_asset.try_get() : nullptr;
+    const bool is_mesh_loaded = mesh_ptr && !asset_handle<mesh>::is_empty(mesh_ptr);
+    const auto imported = is_mesh_loaded ? mesh_ptr->get_imported_materials() : std::vector<asset_handle<material>>{};
+    std::vector<asset_handle<material>> drawn(std::max(imported.size(), type.materials.size()));
+    for(size_t slot = 0; slot < drawn.size(); ++slot)
+    {
+        drawn[slot] = get_foliage_slot_material(type, imported, slot);
+    }
+    return drawn;
+}
+
+namespace
+{
+/// The value @p graph's Opacity Mask clips below: its Surface Output's own while unlinked, else the pin's default.
+auto get_opacity_mask_clip(const graph_material& graph) -> float
+{
+    const auto* output_def = find_material_node_def(MATERIAL_GRAPH_OUTPUT_TYPE);
+    const auto* clip_def = output_def != nullptr ? find_material_pin_def(output_def->inputs, MATERIAL_OPACITY_MASK_CLIP_PIN) : nullptr;
+    float clip = clip_def != nullptr ? clip_def->default_value.x : 0.5f;
+    const auto& nodes = graph.get_graph().nodes;
+    const int output = find_material_graph_output(graph.get_graph());
+    const auto* input = output >= 0 ? find_material_graph_input(nodes[size_t(output)], MATERIAL_OPACITY_MASK_CLIP_PIN) : nullptr;
+    if(input != nullptr && input->link.empty())
+    {
+        clip = input->value.x;
+    }
+    return clip;
+}
+} // namespace
+
+auto use_alpha_coverage(rtti::context& ctx, const asset_handle<material>& drawn) -> bool
+{
+    auto loaded = drawn ? drawn.get() : nullptr;
+    const auto* graph = loaded ? loaded->safe_cast<graph_material>() : nullptr;
+    if(graph == nullptr)
+    {
+        return false;
+    }
+    auto& am = ctx.get_cached<asset_manager>();
+    // The mips keep the share of texels that pass the clip the material tests against.
+    const float clip = get_opacity_mask_clip(*graph);
+    bool is_changed = false;
+    for(const auto& texture : graph->get_coverage_textures())
+    {
+        const auto entry = am.get_metadata(texture.uid());
+        const auto* importer = entry.meta.importer ? entry.meta.importer->safe_cast<texture_importer_meta>() : nullptr;
+        const bool is_set = importer != nullptr && importer->keep_alpha_coverage && importer->alpha_cutoff == clip;
+        if(importer == nullptr || is_set || !importer->generate_mipmaps || !is_project_asset(entry.location))
+        {
+            continue;
+        }
+        auto edited = std::make_shared<texture_importer_meta>(*importer);
+        edited->keep_alpha_coverage = true;
+        edited->alpha_cutoff = clip;
+        auto meta = entry.meta;
+        meta.importer = edited;
+        is_changed = editor_actions::save_import_settings(entry.location, meta) || is_changed;
+    }
+    return is_changed;
 }
 
 auto use_preserve_area(rtti::context& ctx, const asset_handle<mesh>& mesh) -> bool

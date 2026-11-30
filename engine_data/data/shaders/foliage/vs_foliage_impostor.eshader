@@ -1,0 +1,99 @@
+[variants]
+// default: a plant's impostor in the G-buffer (fs_foliage_impostor.eshader's default).
+default
+// shadow, shadow_linear: the impostor in a shadow map, its depth as shadowmaps/packdepth stores it.
+shadow                    IMPOSTOR_SHADOW
+shadow_linear             IMPOSTOR_SHADOW LINEAR
+// *_textures: the store read from a texture (shader_buffer.sh), for devices whose vertex shaders read no storage
+// buffers, as WebGL 2.
+textures                  SHADER_BUFFER_TEXTURES
+shadow_textures           IMPOSTOR_SHADOW SHADER_BUFFER_TEXTURES
+shadow_linear_textures    IMPOSTOR_SHADOW LINEAR SHADER_BUFFER_TEXTURES
+
+[inputs]
+vec3 a_position
+vec4 i_data0
+
+[outputs]
+vec3 v_obj_pos
+vec3 v_obj_eye
+vec4 v_frames01
+vec4 v_frame2_weights
+vec2 v_lod_params
+#if IMPOSTOR_SHADOW
+#if LINEAR
+float v_depth
+#else
+vec4 v_position
+#endif
+#else
+vec3 v_wnormal = vec3(0.0, 0.0, 1.0)
+vec3 v_wtangent = vec3(1.0, 0.0, 0.0)
+vec3 v_wbitangent = vec3(0.0, 1.0, 0.0)
+#endif
+
+[code]
+/*
+ * A plant's impostor (foliage_impostor.sh): a quad through the centre of the mesh's bounds sphere, facing the eye and
+ * as wide as the sphere, a_position.xy its corner in [-1, 1]. The plant comes from the store (foliage_instance.sh),
+ * drawn with the identity as its node. The pixels get the quad's point and an eye in mesh space (for an orthographic
+ * view, a sun's cascade, a point far back along the view from each corner, so the rays run parallel), the three
+ * frames the view blends, and the rows that turn a mesh-space normal into the world (the plant's axes' inverse
+ * transpose, so a stretched Foliage entity lights its impostors as its meshes).
+ */
+#include "../common.sh"
+#include "foliage_instance.sh"
+#include "foliage_impostor.sh"
+
+void main()
+{
+	mat4 model = foliage_instance_matrix(i_data0);
+	vec3 column0 = mul(model, vec4(1.0, 0.0, 0.0, 0.0)).xyz;
+	vec3 column1 = mul(model, vec4(0.0, 1.0, 0.0, 0.0)).xyz;
+	vec3 column2 = mul(model, vec4(0.0, 0.0, 1.0, 0.0)).xyz;
+
+	// The eye in mesh space, from offsets to the view origin (view_origin.sh): no large number is formed. The rows of
+	// the inverse of the plant's axes are the cross products of its columns over their determinant.
+	vec3 eye_offset = mul(u_invView, vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	vec3 to_eye = eye_offset - (mul(model, vec4(0.0, 0.0, 0.0, 1.0)).xyz - u_view_origin.xyz);
+	vec3 row0 = cross(column1, column2);
+	vec3 row1 = cross(column2, column0);
+	vec3 row2 = cross(column0, column1);
+	float determinant = dot(column0, row0);
+	vec3 eye = vec3(dot(row0, to_eye), dot(row1, to_eye), dot(row2, to_eye)) / determinant;
+
+	vec3 center = u_impostor_center.xyz;
+	// An orthographic projection keeps w at 1: its views look along one direction, backward along the view's z.
+	bool is_orthographic = u_proj[3][3] > 0.5;
+	vec3 view_back = mul(u_invView, vec4(0.0, 0.0, -1.0, 0.0)).xyz;
+	vec3 back = normalize(vec3(dot(row0, view_back), dot(row1, view_back), dot(row2, view_back)) / determinant);
+	vec3 toward_eye = is_orthographic ? back : normalize(eye - center);
+	vec3 right;
+	vec3 up;
+	impostor_frame_basis(toward_eye, right, up);
+	vec3 corner = center + (right * a_position.x + up * a_position.y) * u_impostor_params.z;
+
+	vec4 wpos = vec4(mulWorldOffset(model, corner), 1.0);
+	gl_Position = mul(u_viewProj, wpos);
+
+	vec4 frames01;
+	vec2 frame2;
+	vec3 weights;
+	impostor_blend(toward_eye, frames01, frame2, weights);
+	v_obj_pos = corner;
+	v_obj_eye = is_orthographic ? corner + back * (u_impostor_params.z * 1000.0) : eye;
+	v_frames01 = frames01;
+	v_frame2_weights = vec4(frame2, weights.x, weights.y);
+	v_lod_params = vec2(i_data0.y, 0.0);
+#if IMPOSTOR_SHADOW
+#if LINEAR
+	v_depth = gl_Position.z * 0.5 + 0.5;
+#else
+	v_position = gl_Position;
+#endif
+#else
+	v_wtangent = row0 / determinant;
+	v_wbitangent = row1 / determinant;
+	v_wnormal = row2 / determinant;
+#endif
+}

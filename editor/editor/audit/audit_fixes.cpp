@@ -5,8 +5,10 @@
 #include <deploy/content.h>
 #include <deploy/profile.h>
 #include <editor/editing/editor_actions.h>
+#include <editor/foliage/foliage_impostor_baker.h>
 #include <editor/system/project_manager.h>
 #include <engine/assets/asset_manager.h>
+#include <engine/foliage/foliage_type.h>
 
 #include <array>
 #include <vector>
@@ -127,6 +129,16 @@ auto fix_texture(rtti::context& ctx, const audit::issue& item, const audit::conf
                                                                importer.generate_mipmaps = true;
                                                            });
     }
+    if(item.fix == audit::fixes::KEEP_ALPHA_COVERAGE)
+    {
+        return edit_import_settings<texture_importer_meta>(ctx,
+                                                           item.where.key,
+                                                           error,
+                                                           [](texture_importer_meta& importer)
+                                                           {
+                                                               importer.keep_alpha_coverage = true;
+                                                           });
+    }
     if(item.fix == audit::fixes::SET_NORMAL_Y_DOWN || item.fix == audit::fixes::SET_NORMAL_Y_UP)
     {
         return edit_import_settings<texture_importer_meta>(ctx,
@@ -209,6 +221,18 @@ auto fix_mesh(rtti::context& ctx, const audit::issue& item, std::string& error) 
                                                     });
 }
 
+auto fix_foliage_impostor(rtti::context& ctx, const audit::issue& item, std::string& error) -> bool
+{
+    auto handle = ctx.get_cached<asset_manager>().get_asset<foliage_type>(item.where.key);
+    if(!handle)
+    {
+        error = "The Foliage Type is not in the project any more.";
+        return false;
+    }
+    ctx.get_cached<foliage_impostor_baker>().request(handle);
+    return true;
+}
+
 auto fix_setting(rtti::context& ctx, const audit::issue& item, std::string& error) -> bool
 {
     const auto* setting = audit::find_performance_setting(item.where.key);
@@ -266,7 +290,8 @@ auto apply_audit_fix(rtti::context& ctx, const audit::issue& item, const audit::
 {
     const auto& fix = item.fix;
     if(fix == audit::fixes::COMPRESS_TEXTURE || fix == audit::fixes::LIMIT_TEXTURE_SIZE ||
-       fix == audit::fixes::GENERATE_MIPS || fix == audit::fixes::SET_NORMAL_Y_DOWN || fix == audit::fixes::SET_NORMAL_Y_UP)
+       fix == audit::fixes::GENERATE_MIPS || fix == audit::fixes::SET_NORMAL_Y_DOWN || fix == audit::fixes::SET_NORMAL_Y_UP ||
+       fix == audit::fixes::KEEP_ALPHA_COVERAGE)
     {
         return fix_texture(ctx, item, settings, error);
     }
@@ -277,6 +302,10 @@ auto apply_audit_fix(rtti::context& ctx, const audit::issue& item, const audit::
     if(fix == audit::fixes::GENERATE_LODS || fix == audit::fixes::USE_PRESERVE_AREA)
     {
         return fix_mesh(ctx, item, error);
+    }
+    if(fix == audit::fixes::BAKE_IMPOSTOR)
+    {
+        return fix_foliage_impostor(ctx, item, error);
     }
     if(fix == audit::fixes::USE_PLATFORM_START)
     {

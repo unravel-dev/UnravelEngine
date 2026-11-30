@@ -14,6 +14,7 @@
 #include <engine/rendering/instanced_mesh_source.h>
 #include <engine/rendering/material_graph/graph_material_programs.h>
 #include <engine/terrain/terrain_renderer.h>
+#include <engine/foliage/foliage_impostor.h>
 #include <engine/foliage/foliage_renderer.h>
 #include <hpp/optional.hpp>
 #include <hpp/span.hpp>
@@ -39,11 +40,62 @@ struct probe_bake_candidate;
 namespace rendering
 {
 
+/// What an impostor bake draws: a mesh with a material per slot (null skips the slot, as does a forward material,
+/// which no G-buffer holds), seen from the frames of a layout, each frame_size texels wide (at most what fits the
+/// widest atlas, IMPOSTOR_MAX_ATLAS_SIZE).
+struct impostor_bake_request
+{
+    std::shared_ptr<mesh> mesh_ptr;
+    std::vector<std::shared_ptr<material>> materials;
+    foliage_impostor_layout layout;
+    uint32_t frame_size = 128;
+};
+
+/// An impostor bake's three atlases (foliage/foliage_impostor.sh), size x size RGBA8 texels each, the top row first.
+struct impostor_bake_result
+{
+    uint32_t size = 0;
+    std::vector<uint8_t> color;
+    std::vector<uint8_t> normal;
+    std::vector<uint8_t> subsurface;
+};
+
+/**
+ * @brief The transform from mesh space to the clip space of frame @p frame of an atlas of @p frames x @p frames: the
+ * frame sees the sphere at @p center of @p radius from @p direction (foliage_impostor.h's basis), x and y over the
+ * radius placed in the frame's tile (the first row at the top), depth 0 at the sphere's front and 1 at its back, as
+ * the engine's clip space is on every renderer it runs on.
+ */
+ENGINE_EXPORT auto make_impostor_frame_view_proj(const math::vec3& center,
+                                                 float radius,
+                                                 const math::vec3& direction,
+                                                 const math::uvec2& frame,
+                                                 uint32_t frames) -> math::mat4;
+
+/// The widest impostor atlas a bake draws, in texels: frames shrink to fit it.
+constexpr uint32_t IMPOSTOR_MAX_ATLAS_SIZE = 4096;
+
+/// The texels along each frame's side of an atlas of @p frames x @p frames frames asked @p frame_size wide: as asked,
+/// or less so the atlas fits IMPOSTOR_MAX_ATLAS_SIZE.
+ENGINE_EXPORT auto get_impostor_frame_texels(uint32_t frames, uint32_t frame_size) -> uint32_t;
+
 class deferred : public pipeline
 {
 public:
     deferred();
     ~deferred();
+
+    /// Whether bake_impostor can draw @p request now: the bake's programs and each graph material's capture program
+    /// are built.
+    auto is_impostor_bake_ready(const impostor_bake_request& request) -> bool;
+
+    /**
+     * @brief Draws @p request's mesh with its materials from every frame of its layout into a G-buffer atlas (the card
+     * capture program, clipping masked surfaces), turns it into the impostor's three atlases and reads them back:
+     * @p on_done gets them a few frames later, from gfx::frame. Call it between frames, as any draw.
+     * @return False, drawing nothing, while it cannot draw yet (is_impostor_bake_ready) or its targets cannot be made.
+     */
+    auto bake_impostor(const impostor_bake_request& request, std::function<void(impostor_bake_result&&)> on_done) -> bool;
 
     auto init(rtti::context& ctx) -> bool override;
     auto deinit(rtti::context& ctx) -> bool;
@@ -840,9 +892,12 @@ private:
         {
             geom_program::cache_uniforms();
             cache_uniform(program.get(), u_card_capture_view_proj, "u_card_capture_view_proj", bgfx::UniformType::Mat4);
+            cache_uniform(program.get(), u_card_capture_clip, "u_card_capture_clip", bgfx::UniformType::Vec4);
         }
 
         gfx::program::uniform_ptr u_card_capture_view_proj;
+        /// x = 1 clips masked surfaces (an impostor bake), 0 keeps every texel (the GI's cards).
+        gfx::program::uniform_ptr u_card_capture_clip;
     };
 
     geom_program geom_program_;
@@ -1442,6 +1497,18 @@ private:
     /// The FOLIAGE variants' uniforms, and the G-buffer program of foliage drawn as the default surface.
     foliage_draw_uniforms foliage_uniforms_;
     geom_program geom_program_foliage_;
+    /// The impostors' quad, uniforms and samplers, their G-buffer program and their shadow programs by [linear][vsm].
+    foliage_impostor_resources foliage_impostor_;
+    std::unique_ptr<gpu_program> foliage_impostor_program_;
+    std::array<std::array<std::unique_ptr<gpu_program>, 2>, 2> foliage_impostor_shadow_programs_;
+    /// Draws the impostor bucket of @p type that submit_foliage_buckets bound into the G-buffer @p pass binds.
+    auto submit_foliage_impostor(gfx::render_pass& pass, const foliage_type_draw& type) -> bool;
+    /// The impostor bake's second step (foliage/fs_foliage_impostor_bake.eshader) and the capture targets it reads.
+    std::unique_ptr<gpu_program> impostor_bake_program_;
+    gfx::program::uniform_ptr s_impostor_capture_color_;
+    gfx::program::uniform_ptr s_impostor_capture_normal_;
+    gfx::program::uniform_ptr s_impostor_capture_subsurface_;
+    gfx::program::uniform_ptr s_impostor_capture_depth_;
     /// The run's Foliage components in view (collect_foliage) and the camera frame's casting ones: the lists keep
     /// their entries' memory (and their selections' scratch lists) between frames, the counts say how many are used.
     std::vector<std::unique_ptr<foliage_view_draw>> foliage_draws_;

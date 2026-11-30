@@ -812,7 +812,12 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   a plant dithers out, so nothing pops), max_distance, casts_shadows,
   shadow_distance, and how a brush places it: scale_range, random_yaw,
   align_to_normal, sink, min_spacing, density (plants per 100 square metres),
-  max_slope.
+  max_slope. use_impostor draws a far plant as an impostor (one quad showing the
+  mesh baked from impostor_frames x impostor_frames directions, at most 16, each
+  frame impostor_frame_size texels and the atlas at most 4096) below
+  impostor_screen_size; foliage_bake_impostor {types} saves each type with
+  use_impostor on, queues the bakes and lists what is still pending (call it
+  with no types until that list is empty).
 - foliage_paint {entity_id, points [[x, z], ...], radius, density, types} paints
   one brush stroke on the terrain under the points, as the Scene view's foliage
   tool does; foliage_paint {entity_id, instances [{type, position, yaw_degrees,

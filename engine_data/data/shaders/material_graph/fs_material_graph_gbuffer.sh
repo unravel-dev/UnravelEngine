@@ -93,11 +93,17 @@ void main()
 	bool lod_discard = (dither - threshold) * sign(lod_param) > 0.0;
 
 	bool alpha_discard = false;
-#if MATERIAL_DITHERED
-	// Card captures too: the GI lets light through the surface, and its cards show what the view shows.
+#if MATERIAL_DITHERED && DEFERRED_GEOM_CARD_CAPTURE
+	// The GI's cards show what the view shows, dithered; an impostor bake clips at half, for a coverage without noise.
+	alpha_discard = u_card_capture_clip.x > 0.5 ? s.opacity_mask < 0.5
+											   : s.opacity_mask + 0.01 + (dither * (1.0 - TRANSLUCENT_DITHER_CLIP)) < 1.0;
+#elif MATERIAL_DITHERED
 	alpha_discard = s.opacity_mask + 0.01 + (dither * (1.0 - TRANSLUCENT_DITHER_CLIP)) < 1.0;
-#elif MATERIAL_OPACITY_MASK && !DEFERRED_GEOM_CARD_CAPTURE
-	// A card capture keeps every texel of a masked material: its cards cover the whole surface the mesh shows them.
+#elif MATERIAL_OPACITY_MASK && DEFERRED_GEOM_CARD_CAPTURE
+	// A GI card capture keeps every texel of a masked material: its cards cover the whole surface the mesh shows them.
+	// An impostor bake clips without a dither, so its coverage is the surface's own.
+	alpha_discard = u_card_capture_clip.x > 0.5 && s.opacity_mask < s.opacity_mask_clip;
+#elif MATERIAL_OPACITY_MASK
 	alpha_discard = s.opacity_mask + 0.01 + (dither * (1.0 - s.opacity_mask_clip)) < 1.0;
 #endif
 	if(alpha_discard || (distance_factor + dither < 1.0) || lod_discard)

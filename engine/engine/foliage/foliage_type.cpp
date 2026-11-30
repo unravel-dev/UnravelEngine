@@ -1,6 +1,13 @@
 #include "foliage_type.h"
 
+#include <engine/rendering/model.h>
+
+#define XXH_INLINE_ALL
+#include <filesystem/xxhash.h>
+#include <hpp/uuid.hpp>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace unravel
@@ -42,9 +49,10 @@ auto get_default_foliage_lod_screen_sizes(uint32_t lod_count) -> std::vector<flo
     return sizes;
 }
 
-void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count)
+void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count, bool with_impostor)
 {
-    lod_count = std::max(lod_count, 1u);
+    // The impostor takes the last level a draw can name.
+    lod_count = std::clamp(lod_count, 1u, with_impostor ? FOLIAGE_MAX_LODS - 1u : FOLIAGE_MAX_LODS);
     screen_sizes = get_default_foliage_lod_screen_sizes(lod_count);
     // The type's own sizes replace the defaults level by level; a size larger than the one before it is held at that.
     for(uint32_t i = 0; i < lod_count && i < type.lod_screen_sizes.size(); ++i)
@@ -58,7 +66,76 @@ void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count)
     }
     cull_screen_size = std::isfinite(type.cull_screen_size) ? std::clamp(type.cull_screen_size, 0.0f, 1.0f) : 0.01f;
     fade_width = std::isfinite(type.fade_width) ? std::clamp(type.fade_width, 0.0f, 1.0f) : 0.0f;
-    this->lod_count = uint8_t(std::min<uint32_t>(lod_count, 255u));
+    impostor_lod = uint8_t(lod_count);
+    if(with_impostor)
+    {
+        // Never above the coarsest mesh level's size: the impostor follows the levels, it does not replace them.
+        const float size = std::isfinite(type.impostor_screen_size) ? std::max(type.impostor_screen_size, 0.0f) : 0.0f;
+        screen_sizes.push_back(std::min(size, screen_sizes.back()));
+        ++lod_count;
+    }
+    this->lod_count = uint8_t(lod_count);
+}
+
+auto get_foliage_impostor_source(const foliage_type& type, const math::bbox& mesh_bounds) -> uint64_t
+{
+    uint64_t hash = XXH3_64bits("foliage_impostor", 16);
+    const auto mix_bytes = [&hash](const void* data, size_t size)
+    {
+        hash = XXH3_64bits_withSeed(data, size, hash);
+    };
+    const auto mix_uid = [&mix_bytes](const hpp::uuid& uid)
+    {
+        const auto bytes = uid.as_array();
+        mix_bytes(bytes.data(), bytes.size());
+    };
+    mix_uid(type.mesh_asset.uid());
+    for(const auto& mat : type.materials)
+    {
+        mix_uid(mat.uid());
+    }
+    // The bounds to a tenth of a millimetre, so a reimport that moves or resizes the mesh asks for a new bake.
+    const math::vec3 center = mesh_bounds.get_center();
+    const math::vec3 extents = mesh_bounds.get_extents();
+    const std::array<int32_t, 9> settings = {int32_t(type.impostor_frames),
+                                             type.impostor_upper_half ? 1 : 0,
+                                             int32_t(type.impostor_frame_size),
+                                             int32_t(std::lround(center.x * 1e4f)),
+                                             int32_t(std::lround(center.y * 1e4f)),
+                                             int32_t(std::lround(center.z * 1e4f)),
+                                             int32_t(std::lround(extents.x * 1e4f)),
+                                             int32_t(std::lround(extents.y * 1e4f)),
+                                             int32_t(std::lround(extents.z * 1e4f))};
+    mix_bytes(settings.data(), sizeof(settings));
+    return hash;
+}
+
+auto has_current_foliage_impostor(const foliage_type& type, const math::bbox& mesh_bounds) -> bool
+{
+    return type.use_impostor && type.impostor_color && type.impostor_normal && type.impostor_subsurface &&
+           type.impostor_source == get_foliage_impostor_source(type, mesh_bounds);
+}
+
+auto get_foliage_slot_material(const foliage_type& type, const std::vector<asset_handle<material>>& imported, size_t slot)
+    -> const asset_handle<material>&
+{
+    if(slot < type.materials.size() && type.materials[slot])
+    {
+        return type.materials[slot];
+    }
+    if(slot < imported.size() && imported[slot])
+    {
+        return imported[slot];
+    }
+    return model::default_material();
+}
+
+auto get_foliage_impostor_layout(const foliage_type& type) -> foliage_impostor_layout
+{
+    foliage_impostor_layout layout;
+    layout.frames = std::clamp(type.impostor_frames, 2u, FOLIAGE_MAX_IMPOSTOR_FRAMES);
+    layout.upper_half = type.impostor_upper_half;
+    return layout;
 }
 
 auto foliage_lod_table::choose(float screen_size) const -> foliage_lod_choice

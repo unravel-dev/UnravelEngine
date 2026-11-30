@@ -1,0 +1,36 @@
+[variants]
+default
+
+[inputs]
+vec2 v_texcoord0
+
+[code]
+/*
+ * An impostor bake's second step (deferred::bake_impostor): turns the G-buffer the frames were captured into
+ * (fs_material_graph_gbuffer.sh's targets and the depth) into the impostor's three atlases (foliage_impostor.sh):
+ *   0 (stored as sRGB bytes): base colour times its occlusion, coverage where a surface was drawn;
+ *   1: the normal's octahedron as the G-buffer stores it (mesh space: the capture draws the mesh unturned), roughness,
+ *      and in alpha, which block compression keeps best, the depth across the bounds sphere (each frame's projection
+ *      spans it, 0 in front);
+ *   2: subsurface colour and opacity.
+ */
+#include "../common.sh"
+#include "../lighting.sh"
+
+SAMPLER2D(s_capture_color, 0);
+SAMPLER2D(s_capture_normal, 1);
+SAMPLER2D(s_capture_subsurface, 2);
+SAMPLER2D(s_capture_depth, 3);
+
+void main()
+{
+	vec2 uv = v_texcoord0;
+	float depth = texture2D(s_capture_depth, uv).x;
+	float coverage = depth < 1.0 ? 1.0 : 0.0;
+	vec4 color = texture2D(s_capture_color, uv);
+	vec4 normal = texture2D(s_capture_normal, uv);
+	vec4 subsurface = texture2D(s_capture_subsurface, uv);
+	gl_FragData[0] = vec4(linear_to_srgb(saturate(color.rgb * color.a)), coverage);
+	gl_FragData[1] = vec4(normal.xy, saturate(normal.w), coverage > 0.5 ? depth : 1.0);
+	gl_FragData[2] = saturate(subsurface);
+}

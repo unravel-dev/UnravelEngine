@@ -8,6 +8,7 @@
 #include <deploy/deploy_report.h>
 #include <deploy/deploy_settings.h>
 #include <engine/assets/asset_storage.h>
+#include <engine/foliage/foliage_type.h>
 #include <engine/rendering/feature_limits.h>
 #include <engine/settings/settings.h>
 #include <filesystem/filesystem.h>
@@ -64,6 +65,8 @@ struct mesh_facts
     /// Submeshes made of many small separate pieces, as leaf cards are (mesh::find_card_submeshes): what Preserve
     /// Area changes.
     std::uint32_t card_submeshes{};
+    /// The box the mesh is drawn in: where an impostor's frames are placed.
+    math::bbox bounds{};
 };
 
 /// What the run read from an asset's compiled file.
@@ -292,6 +295,10 @@ struct foliage_type_use
     float cull_screen_size{0.01f};
     /// Metres past which its plants are not drawn; 0 for no limit.
     float max_distance{};
+    /// The type as its compiled file holds it (a copy, not the editor's asset), for the rules that read its settings:
+    /// whether its impostor shows what it draws (has_current_foliage_impostor). An atlas that is gone loads as an
+    /// empty handle.
+    std::shared_ptr<const foliage_type> definition;
 };
 
 /// A Foliage component that draws its plants farther than their types ask.
@@ -303,6 +310,14 @@ struct foliage_component_use
     /// The entity's path, as names from its root.
     std::string entity;
     float distance_scale{1.0f};
+};
+
+/// A masked material and a texture whose alpha it clips by (graph_material::get_coverage_textures).
+struct coverage_texture_use
+{
+    /// The material's key.
+    std::string material;
+    hpp::uuid texture{};
 };
 
 /// What loading the project's scenes, prefabs, materials and controllers found. Taken on the main thread.
@@ -325,6 +340,8 @@ struct document_scan
     std::vector<foliage_type_use> foliage_types;
     /// The Foliage components whose Distance Scale is above 1.
     std::vector<foliage_component_use> foliage_components;
+    /// Each masked material's textures that decide which of its texels are solid.
+    std::vector<coverage_texture_use> coverage_textures;
 /// The keys of the materials whose surface reads the lit scene behind it (Refraction, or Scene Texture's Scene
     /// Color), in document order.
     std::vector<std::string> scene_color_materials;

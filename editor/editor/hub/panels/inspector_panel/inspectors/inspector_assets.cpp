@@ -25,6 +25,7 @@
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/meta/foliage/foliage_type.hpp>
+#include <editor/foliage/foliage_impostor_baker.h>
 #include <engine/meta/rendering/material.hpp>
 #include <engine/meta/rendering/texture.hpp>
 #include <engine/meta/ui/style_sheet.hpp>
@@ -2399,6 +2400,40 @@ auto inspector_asset_handle_foliage_type::inspect_as_property(rtti::context& ctx
     return result;
 }
 
+namespace
+{
+/// The impostor's state under a Foliage Type with Impostor on, and the button that bakes it again.
+void inspect_foliage_impostor_bake(rtti::context& ctx, const asset_handle<foliage_type>& data)
+{
+    auto type = data.try_get();
+    if(!type || asset_handle<foliage_type>::is_empty(type) || !type->use_impostor || !asset_actions::is_project_asset(data.id()))
+    {
+        return;
+    }
+    auto& baker = ctx.get_cached<foliage_impostor_baker>();
+    const auto pending = baker.get_pending();
+    const bool is_pending = std::find(pending.begin(), pending.end(), data.id()) != pending.end();
+    auto mesh_ptr = type->mesh_asset ? type->mesh_asset.try_get() : nullptr;
+    const bool is_mesh_loaded = mesh_ptr && !asset_handle<mesh>::is_empty(mesh_ptr);
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Text, imgui_style::get_muted_text_color_u32());
+    const char* state = is_pending ? "The impostor is being baked."
+                      : !is_mesh_loaded ? "The mesh is loading."
+                      : has_current_foliage_impostor(*type, mesh_ptr->get_bounds())
+                          ? "The impostor shows what the type draws."
+                          : "The impostor is not baked from what the type draws: far plants draw the coarsest LOD.";
+    ImGui::TextWrapped("%s", state);
+    ImGui::PopStyleColor();
+    ImGui::BeginDisabled(is_pending);
+    if(ImGui::Button("Bake Impostor"))
+    {
+        baker.request(data);
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltipEx("%s", "Draws the mesh from every frame again and writes the impostor's atlases beside the type.");
+}
+} // namespace
+
 auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
                                                   entt::meta_any& var,
                                                   const meta_any_proxy& var_proxy,
@@ -2423,6 +2458,7 @@ auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
     {
         asset_actions::save_foliage_type(ctx, data);
     }
+    inspect_foliage_impostor_bake(ctx, data);
     return result;
 }
 

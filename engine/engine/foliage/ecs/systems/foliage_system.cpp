@@ -11,6 +11,7 @@
 #include <engine/rendering/model.h>
 
 #include <graphics/graphics.h>
+#include <graphics/texture.h>
 #include <logging/logging.h>
 
 namespace unravel
@@ -22,6 +23,34 @@ namespace
 constexpr uint32_t FOLIAGE_GPU_IDLE_FRAMES = 300;
 /// Render frames a mesh's cached node transforms live without a draw.
 constexpr uint32_t FOLIAGE_MESH_IDLE_FRAMES = 600;
+/// Gives @p draw its type's impostor atlases, while the type draws a current impostor and all three are loaded; none
+/// before that, so its plants draw the coarsest LOD until the atlases are there.
+void take_foliage_impostor(foliage_type_draw& draw)
+{
+    draw.impostor_color.reset();
+    draw.impostor_normal.reset();
+    draw.impostor_subsurface.reset();
+    draw.impostor_lod = FOLIAGE_NO_IMPOSTOR;
+    if(!has_current_foliage_impostor(*draw.type, draw.mesh_ptr->get_bounds()))
+    {
+        return;
+    }
+    const auto take = [](const asset_handle<gfx::texture>& handle) -> std::shared_ptr<gfx::texture>
+    {
+        auto texture = handle.try_get();
+        return texture && !asset_handle<gfx::texture>::is_empty(texture) ? texture : nullptr;
+    };
+    auto color = take(draw.type->impostor_color);
+    auto normal = take(draw.type->impostor_normal);
+    auto subsurface = take(draw.type->impostor_subsurface);
+    if(color && normal && subsurface)
+    {
+        draw.impostor_color = std::move(color);
+        draw.impostor_normal = std::move(normal);
+        draw.impostor_subsurface = std::move(subsurface);
+    }
+}
+
 } // namespace
 
 foliage_system::foliage_system() = default;
@@ -149,19 +178,18 @@ auto foliage_system::prepare(const foliage_component& component,
         draw.materials.assign(slots, nullptr);
         for(size_t slot = 0; slot < slots; ++slot)
         {
-            // The type's material, else the mesh's imported one, else the default surface, as a model's slot draws.
-            const bool has_own = slot < draw.type->materials.size() && draw.type->materials[slot];
-            const bool has_imported = slot < mesh_entry.imported_materials.size() && mesh_entry.imported_materials[slot];
-            const auto& handle = has_own ? draw.type->materials[slot] : has_imported ? mesh_entry.imported_materials[slot] : model::default_material();
-            auto mat = handle.try_get();
+            auto mat = get_foliage_slot_material(*draw.type, mesh_entry.imported_materials, slot).try_get();
             if(mat && !asset_handle<material>::is_empty(mat))
             {
                 draw.materials[slot] = mat;
             }
         }
         const auto& bounds = draw.mesh_ptr->get_bounds();
+        take_foliage_impostor(draw);
+        const bool with_impostor = draw.impostor_color != nullptr;
         select.is_drawn = true;
-        select.lods.prepare(*draw.type, std::min(draw.mesh_ptr->get_lod_count(), FOLIAGE_MAX_LODS));
+        select.lods.prepare(*draw.type, std::min(draw.mesh_ptr->get_lod_count(), FOLIAGE_MAX_LODS), with_impostor);
+        draw.impostor_lod = with_impostor ? select.lods.impostor_lod : FOLIAGE_NO_IMPOSTOR;
         select.center = bounds.get_center();
         select.radius = math::length(bounds.get_extents());
         select.max_distance = draw.type->max_distance;

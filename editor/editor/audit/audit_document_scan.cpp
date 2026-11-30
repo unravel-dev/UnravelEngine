@@ -749,6 +749,13 @@ void audit_document_scanner::scan_material(const audit_document& document, const
     {
         out.scene_color_materials.push_back(document.key);
     }
+    if(graph != nullptr)
+    {
+        for(const auto& texture : graph->get_coverage_textures())
+        {
+            out.coverage_textures.push_back({document.key, texture.uid()});
+        }
+    }
 }
 
 void audit_document_scanner::scan_controller(const audit_document& document,
@@ -809,6 +816,7 @@ void audit_document_scanner::scan_foliage_type(const audit_document& document,
     use.mesh = type->mesh_asset ? type->mesh_asset.uid() : hpp::uuid{};
     use.cull_screen_size = type->cull_screen_size;
     use.max_distance = type->max_distance;
+    use.definition = type;
     out.foliage_types.push_back(use);
 }
 

@@ -221,6 +221,72 @@ void check_foliage_meshes(rule_context& context, const document_scan& scan)
     }
 }
 
+/// The textures masked materials clip by whose mips do not keep the alpha test's coverage: one issue per texture,
+/// naming each material that clips by it.
+void check_coverage_textures(rule_context& context, const document_scan& scan)
+{
+    std::map<std::string, std::vector<std::string>> materials_by_texture;
+    for(const auto& use : scan.coverage_textures)
+    {
+        materials_by_texture[hpp::to_string(use.texture)].push_back(use.material);
+    }
+    for(const auto& asset : context.get_input().assets)
+    {
+        const auto* importer = asset.importer ? asset.importer->safe_cast<texture_importer_meta>() : nullptr;
+        const auto materials = materials_by_texture.find(hpp::to_string(asset.uid));
+        const bool keeps_coverage = importer != nullptr && (!importer->generate_mipmaps || importer->keep_alpha_coverage);
+        const bool is_normal_map = importer != nullptr && importer->type == texture_importer_meta::texture_type::normal_map;
+        if(importer == nullptr || keeps_coverage || is_normal_map || materials == materials_by_texture.end())
+        {
+            continue;
+        }
+        auto item = context.make(rules::TEXTURE_ALPHA_COVERAGE,
+                                 make_document_subject(asset.key, {}, {}),
+                                 fmt::format("The material {} clips by this texture's alpha, and its mips do not keep "
+                                             "the share of texels that pass, so the surface thins out at a distance.",
+                                             materials->second.front()));
+        for(std::size_t index = 1; index < materials->second.size(); ++index)
+        {
+            item.details.push_back(fmt::format("The material {} clips by it too.", materials->second[index]));
+        }
+        item.fix = fixes::KEEP_ALPHA_COVERAGE;
+        context.add(std::move(item));
+    }
+}
+
+/// The Foliage Types with Impostor on whose bake is missing or shows what they drew before: another mesh or material,
+/// other frame settings, or their mesh in other bounds.
+void check_foliage_impostors(rule_context& context, const document_scan& scan)
+{
+    std::map<std::string, const asset_record*> meshes;
+    for(const auto& asset : context.get_input().assets)
+    {
+        meshes[hpp::to_string(asset.uid)] = &asset;
+    }
+    for(const auto& type : scan.foliage_types)
+    {
+        if(!type.definition || !type.definition->use_impostor)
+        {
+            continue;
+        }
+        const auto mesh = meshes.find(hpp::to_string(type.mesh));
+        if(mesh == meshes.end() || !mesh->second->facts.mesh)
+        {
+            context.count_unread();
+            continue;
+        }
+        if(has_current_foliage_impostor(*type.definition, mesh->second->facts.mesh->bounds))
+        {
+            continue;
+        }
+        auto item = context.make(rules::FOLIAGE_IMPOSTOR_STALE,
+                                 make_document_subject(type.type, {}, {}),
+                                 "The Foliage Type has Impostor on, and its impostor is not baked from what it draws now.");
+        item.fix = fixes::BAKE_IMPOSTOR;
+        context.add(std::move(item));
+    }
+}
+
 /// @p value in hundredths, as a setting typed in shows it: a float 1.1 is 110, not 110.00000238.
 auto get_hundredths(float value) -> double
 {
@@ -685,6 +751,8 @@ void check_scenes(rule_context& context)
     check_unreadable(context, scan);
     check_controllers(context, scan);
     check_foliage_meshes(context, scan);
+    check_coverage_textures(context, scan);
+    check_foliage_impostors(context, scan);
     check_foliage_distance_scales(context, scan);
     check_foliage_cull_sizes(context, scan);
     check_joints(context, scan);

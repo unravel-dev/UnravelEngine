@@ -30,6 +30,12 @@ auto get_foliage_focal(const camera& cam) -> float
     return std::max(std::abs(projection[0][0]), std::abs(projection[1][1]));
 }
 
+/// The render state an impostor quad draws with in a view whose surfaces draw with @p state: both its faces.
+auto get_foliage_impostor_state(uint64_t state) -> uint64_t
+{
+    return state & ~BGFX_STATE_CULL_MASK;
+}
+
 /// The list entry @p index of @p draws, made when the list is that short.
 auto acquire_foliage_draw(std::vector<std::unique_ptr<foliage_view_draw>>& draws, size_t index) -> foliage_view_draw&
 {
@@ -149,31 +155,42 @@ auto deferred::foliage_shadow_caster::submit_own_shadow(const shadow_own_draw& o
     // face by face, so whole cascades of the part left out would otherwise stay empty in the cached map.
     bool is_complete = copied_records == draw->selection.records.size();
     uint32_t draws = 0;
-    owner->stats_.drawn_submeshes_for_shadows += submit_foliage_buckets(*draw,
-                                                                        owner->foliage_uniforms_,
-                                                                        instances,
-                                                                        own.face,
-                                                                        [&](const material& mat)
-                                                                        {
-                                                                            // As the G-buffer: a surface of the translucency
-                                                                            // pass is not drawn as a plant, so it casts none.
-                                                                            if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
-                                                                            {
-                                                                                return false;
-                                                                            }
-                                                                            auto* program = own.begin_program(mat, "foliage");
-                                                                            if(program == nullptr)
-                                                                            {
-                                                                                is_complete = false;
-                                                                                return false;
-                                                                            }
-                                                                            bgfx::setStencil(own.stencil);
-                                                                            bgfx::setState(own.state);
-                                                                            bgfx::submit(own.view, program->native_handle(), 0, BGFX_DISCARD_ALL);
-                                                                            program->end();
-                                                                            return true;
-                                                                        },
-                                                                        &draws);
+    foliage_bucket_submit how;
+    how.submit = [&](const material& mat)
+    {
+        // As the G-buffer: a surface of the translucency pass is not drawn as a plant, so it casts none.
+        if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
+        {
+            return false;
+        }
+        auto* program = own.begin_program(mat, "foliage");
+        if(program == nullptr)
+        {
+            is_complete = false;
+            return false;
+        }
+        bgfx::setStencil(own.stencil);
+        bgfx::setState(own.state);
+        bgfx::submit(own.view, program->native_handle(), 0, BGFX_DISCARD_ALL);
+        program->end();
+        return true;
+    };
+    how.impostor = &owner->foliage_impostor_;
+    how.submit_impostor = [&](const foliage_type_draw& /*type*/)
+    {
+        auto& program = owner->foliage_impostor_shadow_programs_[own.linear ? 1 : 0][own.vsm ? 1 : 0];
+        if(!program || !program->begin())
+        {
+            is_complete = false;
+            return false;
+        }
+        bgfx::setStencil(own.stencil);
+        bgfx::setState(get_foliage_impostor_state(own.state));
+        bgfx::submit(own.view, program->native_handle(), 0, BGFX_DISCARD_ALL);
+        program->end();
+        return true;
+    };
+    owner->stats_.drawn_submeshes_for_shadows += submit_foliage_buckets(*draw, owner->foliage_uniforms_, instances, own.face, how, &draws);
     owner->stats_.foliage_draws += draws;
     return is_complete;
 }
@@ -246,25 +263,42 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
             continue;
         }
         uint32_t draws = 0;
-        stats_.drawn_foliage_instances += submit_foliage_buckets(draw,
-                                                                 foliage_uniforms_,
-                                                                 instances,
-                                                                 -1,
-                                                                 [&](const material& mat)
-                                                                 {
-                                                                     // Surfaces of the translucency pass are not drawn as plants.
-                                                                     if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
-                                                                     {
-                                                                         return false;
-                                                                     }
-                                                                     const auto handle = submit_geometry_material(program, mat);
-                                                                     bgfx::submit(pass.id, handle, 0, BGFX_DISCARD_ALL);
-                                                                     return true;
-                                                                 },
-                                                                 &draws);
+        foliage_bucket_submit how;
+        how.submit = [&](const material& mat)
+        {
+            // Surfaces of the translucency pass are not drawn as plants.
+            if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
+            {
+                return false;
+            }
+            const auto handle = submit_geometry_material(program, mat);
+            bgfx::submit(pass.id, handle, 0, BGFX_DISCARD_ALL);
+            return true;
+        };
+        how.impostor = &foliage_impostor_;
+        how.submit_impostor = [&](const foliage_type_draw& type)
+        {
+            return submit_foliage_impostor(pass, type);
+        };
+        stats_.drawn_foliage_instances += submit_foliage_buckets(draw, foliage_uniforms_, instances, -1, how, &draws);
         stats_.foliage_draws += draws;
     }
     program.program->end();
+}
+
+auto deferred::submit_foliage_impostor(gfx::render_pass& pass, const foliage_type_draw& type) -> bool
+{
+    if(!foliage_impostor_program_ || !foliage_impostor_program_->begin())
+    {
+        return false;
+    }
+    // The surfaces' own G-buffer state, both faces: the quad turns toward the eye.
+    const auto& surface = type.materials.empty() || !type.materials.front() ? model::default_material().get() : type.materials.front();
+    const uint64_t state = surface ? surface->get_render_states(true, true, true) : BGFX_STATE_DEFAULT;
+    bgfx::setState(get_foliage_impostor_state(state));
+    bgfx::submit(pass.id, foliage_impostor_program_->native_handle(), 0, BGFX_DISCARD_ALL);
+    foliage_impostor_program_->end();
+    return true;
 }
 
 void deferred::gather_foliage_shadow_casters(const run_context& run)

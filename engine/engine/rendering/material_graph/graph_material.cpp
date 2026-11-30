@@ -493,6 +493,30 @@ auto graph_material::get_textures() const -> const std::vector<material_graph_te
     return textures_;
 }
 
+auto graph_material::get_coverage_textures() const -> std::vector<asset_handle<gfx::texture>>
+{
+    std::vector<asset_handle<gfx::texture>> found;
+    if(!get_binding().uses_opacity_mask)
+    {
+        return found;
+    }
+    for(const auto& texture : get_textures())
+    {
+        const bool decides_coverage = (texture.changes & render_change::coverage) != 0;
+        const bool is_new = std::none_of(found.begin(),
+                                         found.end(),
+                                         [&texture](const asset_handle<gfx::texture>& known)
+                                         {
+                                             return known.uid() == texture.texture.uid();
+                                         });
+        if(texture.texture && decides_coverage && is_new)
+        {
+            found.push_back(texture.texture);
+        }
+    }
+    return found;
+}
+
 auto graph_material::get_static_switches() const -> const std::vector<material_graph_static_switch>&
 {
     return binding_.static_switches;

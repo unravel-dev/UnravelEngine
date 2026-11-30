@@ -254,6 +254,17 @@ Pipeline, targets and draws:
   submesh, so a canopy of leaf cards (every vertex on an open edge) keeps every card without it. Preserve Area drops
   whole cards in a weighted random order and grows the kept ones to keep the area; the grown cards are vertex copies
   appended after the mesh's own vertices, which only the LOD index buffers reach.
+- A Foliage Type with Impostor on draws its far plants as one quad each (`foliage/vs_foliage_impostor.eshader`,
+  `fs_foliage_impostor.eshader`): an extra level after the mesh's LODs (`foliage_lod_table::impostor_lod`), drawn
+  only while the type's bake is current (`has_current_foliage_impostor`), else the coarsest LOD. The frames are a
+  grid over an unfolded octahedron (`foliage_impostor.h`, mirrored by `foliage/foliage_impostor.sh`: change both).
+  The editor bakes them (`foliage_impostor_baker`, in the frame's render phase: a bake recorded during the update
+  drew with another view's state) through `deferred::bake_impostor`, which draws the mesh with the card-capture
+  program (`u_card_capture_clip` turns the alpha clip and Discard nodes on; a dithered surface clips at half) into
+  a G-buffer atlas, converts it to three RGBA8 atlases and reads them back; the atlases are generated textures beside
+  the type. The normal atlas holds depth in alpha (block compression keeps alpha best) and roughness in blue. A bake
+  is current while `get_foliage_impostor_source` (XXH3 over the mesh and material uids, the frame settings and the
+  mesh's bounds) matches the fingerprint the bake recorded; a type whose atlas was kept as edited stays stale.
 - Particle sprites, trails and ribbons are shaded by materials alone (skill `unravel-materials`): the particle pass
   owns the quads, the sort and the particle data on stages 0-4 and 7, and a material's graph the rest. The overdraw
   view is the one fixed particle program left (`fs_particle_overdraw.eshader`).

@@ -137,6 +137,7 @@ auto read_mesh_facts(const fs::path& file) -> hpp::optional<mesh_facts>
                         data.morph_targets.morphed_vertices.size() * sizeof(std::uint32_t);
     const auto cards = mesh::find_card_submeshes(data);
     facts.card_submeshes = static_cast<std::uint32_t>(std::count(cards.begin(), cards.end(), true));
+    facts.bounds = data.bbox;
     return facts;
 }
 

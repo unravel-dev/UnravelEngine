@@ -2,6 +2,7 @@
 #include <engine/engine_export.h>
 
 #include <engine/assets/asset_handle.h>
+#include <engine/foliage/foliage_impostor.h>
 
 #include <math/math.h>
 
@@ -9,11 +10,19 @@
 #include <memory>
 #include <vector>
 
+namespace gfx
+{
+struct texture;
+}
+
 namespace unravel
 {
 
 class mesh;
 class material;
+
+/// The most levels of detail a foliage type draws, its impostor included.
+constexpr uint32_t FOLIAGE_MAX_LODS = 8;
 
 /**
  * @struct foliage_type
@@ -62,7 +71,52 @@ struct foliage_type
     float density = 4.0f;
     /// Degrees: a brush places no plant on ground steeper than this.
     float max_slope = 45.0f;
+
+    /// Far away a plant draws as an impostor: one quad showing the mesh baked from many directions, dithered in from
+    /// the coarsest LOD. It needs a bake (impostor_color, impostor_normal, impostor_subsurface).
+    bool use_impostor = false;
+    /// Below this screen size a plant draws as its impostor.
+    float impostor_screen_size = 0.05f;
+    /// Frames along each side of the impostor's atlases (get_foliage_impostor_layout), at most
+    /// FOLIAGE_MAX_IMPOSTOR_FRAMES.
+    uint32_t impostor_frames = 8;
+    /// The frames see the plant from the upper half of the directions only, so they are finer for plants seen from
+    /// above and the side.
+    bool impostor_upper_half = true;
+    /// Pixels along each frame's side.
+    uint32_t impostor_frame_size = 128;
+    /// The bake's atlases, generated assets beside the type: base colour and coverage; normal, depth and roughness;
+    /// subsurface colour and opacity.
+    asset_handle<gfx::texture> impostor_color;
+    asset_handle<gfx::texture> impostor_normal;
+    asset_handle<gfx::texture> impostor_subsurface;
+    /// The fingerprint of what the atlases were baked from (get_foliage_impostor_source): a bake is current while it
+    /// matches.
+    uint64_t impostor_source = 0;
 };
+
+/// The most frames along an impostor atlas's side: a bake draws every frame of every submesh in one frame.
+constexpr uint32_t FOLIAGE_MAX_IMPOSTOR_FRAMES = 16;
+
+/// The frames of @p type's impostor atlases.
+ENGINE_EXPORT auto get_foliage_impostor_layout(const foliage_type& type) -> foliage_impostor_layout;
+
+/**
+ * @brief The fingerprint of what @p type's impostor is baked from: its mesh and materials, its frame settings and the
+ * bounds of the mesh it draws now (@p mesh_bounds), which place the frames. The same on every platform (XXH3), so a
+ * bake made in one editor is current in every build.
+ */
+ENGINE_EXPORT auto get_foliage_impostor_source(const foliage_type& type, const math::bbox& mesh_bounds) -> uint64_t;
+
+/// Whether @p type draws an impostor: Impostor is on and its atlases were baked from what it draws now, its mesh at
+/// @p mesh_bounds.
+ENGINE_EXPORT auto has_current_foliage_impostor(const foliage_type& type, const math::bbox& mesh_bounds) -> bool;
+
+/// The material slot @p slot of @p type draws with: the type's own, else the mesh's imported one (@p imported), else
+/// the default surface, as a model's slot draws.
+ENGINE_EXPORT auto get_foliage_slot_material(const foliage_type& type,
+                                             const std::vector<asset_handle<material>>& imported,
+                                             size_t slot) -> const asset_handle<material>&;
 
 /// The models' default LOD screen sizes for @p lod_count levels: 1.0, 0.3, then half of the size before.
 ENGINE_EXPORT auto get_default_foliage_lod_screen_sizes(uint32_t lod_count) -> std::vector<float>;
@@ -93,8 +147,11 @@ struct foliage_lod_table
     float fade_width = 0.15f;
     uint8_t lod_count = 1;
 
-    /// Fills the table for a mesh of @p lod_count levels.
-    ENGINE_EXPORT void prepare(const foliage_type& type, uint32_t lod_count);
+    /// The level past the mesh's that draws the impostor; lod_count when the type draws none.
+    uint8_t impostor_lod = 0;
+
+    /// Fills the table for a mesh of @p lod_count levels, and an impostor level after them when @p with_impostor.
+    ENGINE_EXPORT void prepare(const foliage_type& type, uint32_t lod_count, bool with_impostor = false);
 
     /**
      * @brief The levels a plant covering @p screen_size of the view's height draws: the coarsest level whose size still

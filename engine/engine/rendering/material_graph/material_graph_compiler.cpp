@@ -28,7 +28,8 @@ constexpr const char* COMPONENTS_RGBA = "rgba";
 constexpr const char* VARIABLE_PREFIX = "n_";
 constexpr const char* SAMPLER_PREFIX = "s_mg_texture";
 constexpr const char* PARAMETERS_UNIFORM = MATERIAL_GRAPH_PARAMETERS_UNIFORM;
-/// What a Discard node's test calls (material_graph.sh): it discards in every pass but the GI card capture.
+/// What a Discard node's test calls (material_graph.sh): it discards in every pass but the GI card capture, which keeps
+/// every texel (an impostor bake's card capture discards).
 constexpr const char* DISCARD_MACRO = "mg_discard_if";
 constexpr const char* NORMAL_CHANNELS_UNIFORM = MATERIAL_GRAPH_NORMAL_CHANNELS_UNIFORM;
 /// The names code reads the first parameter registers through: MG_PARAM0..3 (add_instance_register_lines).

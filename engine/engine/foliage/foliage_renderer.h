@@ -5,6 +5,9 @@
 #include <engine/foliage/foliage_culling.h>
 #include <engine/rendering/gpu_program.h>
 
+#include <graphics/index_buffer.h>
+#include <graphics/vertex_buffer.h>
+
 #include <bgfx/bgfx.h>
 #include <math/math.h>
 
@@ -37,6 +40,25 @@ struct ENGINE_EXPORT foliage_draw_uniforms
     gfx::program::uniform_ptr s_foliage_instances;
 };
 
+/**
+ * @brief What an impostor draw binds beside the plant (foliage/foliage_impostor.sh): the quad, the impostor's uniforms
+ * and its atlases' samplers. Made with the other foliage uniforms, before the programs that draw impostors.
+ */
+struct ENGINE_EXPORT foliage_impostor_resources
+{
+    void create();
+    /// Binds the quad, and @p type's atlases and uniforms, for the next draw.
+    void bind(const foliage_type_draw& type) const;
+
+    gfx::vertex_buffer::ptr quad_vertices;
+    gfx::index_buffer::ptr quad_indices;
+    gfx::program::uniform_ptr u_impostor_params;
+    gfx::program::uniform_ptr u_impostor_center;
+    gfx::program::uniform_ptr s_impostor_color;
+    gfx::program::uniform_ptr s_impostor_normal;
+    gfx::program::uniform_ptr s_impostor_subsurface;
+};
+
 /// One component's plants as one view draws them: its draw input and the selection made for the view.
 struct foliage_view_draw
 {
@@ -55,18 +77,28 @@ ENGINE_EXPORT void for_each_foliage_submesh(const foliage_type_draw& type,
                                             uint32_t lod,
                                             const std::function<void(const material&, const void* submesh, uint32_t submesh_index, const math::mat4& node)>& draw);
 
+/// How submit_foliage_buckets draws: a bucket's submeshes through @p submit(material), which begins the program, sets
+/// its state and submits (false skips it), and an impostor bucket through @p submit_impostor(type) after @p impostor
+/// binds it; without them impostor buckets are skipped.
+struct foliage_bucket_submit
+{
+    std::function<bool(const material&)> submit;
+    const foliage_impostor_resources* impostor = nullptr;
+    std::function<bool(const foliage_type_draw&)> submit_impostor;
+};
+
 /**
  * @brief Draws the records of @p selection's buckets into @p view, @p face's alone when @p face is not negative: for
  * each bucket and submesh, binds the mesh, the store and the bucket's records out of @p instances, sets the foliage
- * uniforms and calls @p submit(material), which begins the program, sets its state and submits; false skips it.
- * Buckets past the records @p instances holds (alloc_foliage_instances) are cut to them.
+ * uniforms and calls @p how.submit(material); a bucket of a type's impostor level binds the impostor quad and calls
+ * @p how.submit_impostor(type). Buckets past the records @p instances holds (alloc_foliage_instances) are cut to them.
  * @return How many plants it drew, counted once per submesh drawn.
  */
 ENGINE_EXPORT auto submit_foliage_buckets(const foliage_view_draw& draw,
                                           const foliage_draw_uniforms& uniforms,
                                           const bgfx::InstanceDataBuffer& instances,
                                           int face,
-                                          const std::function<bool(const material&)>& submit,
+                                          const foliage_bucket_submit& how,
                                           uint32_t* draw_count = nullptr) -> uint32_t;
 
 /**

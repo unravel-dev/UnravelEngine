@@ -32,6 +32,7 @@
 #include <deploy/deploy_report.h>
 #include <deploy/profile.h>
 #include <dotnetpp/dotnet_jit.h>
+#include <engine/assets/asset_manager.h>
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/rendering/material_graph/material_graph_compiler.h>
 #include <engine/meta/assets/asset_importer_meta.hpp>
@@ -965,6 +966,97 @@ void test_foliage_mesh_rule()
           "a mesh no Foliage Type draws is not reported");
 }
 
+void test_alpha_coverage_rule()
+{
+    audit::input in;
+    in.scan.ran = true;
+    auto leaves = make_texture("app:/data/Vegetation/leaves.png", 1024, true);
+    auto kept = make_texture("app:/data/Vegetation/kept.png", 1024, true);
+    auto kept_importer = std::make_shared<unravel::texture_importer_meta>(*kept.importer->safe_cast<unravel::texture_importer_meta>());
+    kept_importer->keep_alpha_coverage = true;
+    kept.importer = kept_importer;
+    auto bark = make_texture("app:/data/Vegetation/bark.png", 1024, true);
+    leaves.uid = unravel::generate_uuid();
+    kept.uid = unravel::generate_uuid();
+    bark.uid = unravel::generate_uuid();
+    in.assets = {leaves, kept, bark};
+    in.scan.coverage_textures.push_back({"app:/data/Vegetation/fir needles.mat", leaves.uid});
+    in.scan.coverage_textures.push_back({"app:/data/Vegetation/pine needles.mat", leaves.uid});
+    in.scan.coverage_textures.push_back({"app:/data/Vegetation/fern.mat", kept.uid});
+    in.profiles.push_back(make_profile("Desktop", target_platform::desktop, {leaves.key, kept.key, bark.key}));
+    const auto issues = check_with(in, &audit::detail::check_scenes);
+    const auto* thins = find_rule_issue(issues, audit::rules::TEXTURE_ALPHA_COVERAGE);
+    require(thins != nullptr, "a texture a masked material clips by, without Keep Alpha Coverage, is reported");
+    check(count_rule(issues, audit::rules::TEXTURE_ALPHA_COVERAGE) == 1 && thins->where.key == leaves.key,
+          "only that texture is reported: not one that keeps its coverage, nor one no material clips by");
+    check(contains(thins->message, "fir needles.mat") && thins->details.size() == 1 && contains(thins->details[0], "pine needles.mat"),
+          "the issue names each material that clips by the texture: " + thins->message);
+    check(thins->fix == audit::fixes::KEEP_ALPHA_COVERAGE &&
+              std::string(audit::get_fix_label(audit::fixes::KEEP_ALPHA_COVERAGE)) == "Keep Alpha Coverage",
+          "the issue offers to keep the alpha coverage");
+}
+
+void test_foliage_impostor_rule(rtti::context& ctx)
+{
+    audit::input in;
+    in.scan.ran = true;
+    // An atlas the scan loaded: a texture the asset manager knows.
+    auto& am = ctx.get_cached<unravel::asset_manager>();
+    auto atlas = am.get_asset_from_instance<gfx::texture>("engine:/embedded/project_audit_test/impostor_atlas",
+                                                          std::make_shared<gfx::texture>());
+    atlas.get();
+    audit::asset_record tree;
+    tree.key = "app:/data/Trees/fir.gltf";
+    tree.uid = unravel::generate_uuid();
+    tree.importer = std::make_shared<unravel::mesh_importer_meta>();
+    tree.facts.mesh = audit::mesh_facts{};
+    tree.facts.mesh->bounds = math::bbox(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 6.0f, 1.0f));
+    in.assets.push_back(tree);
+
+    const auto make_type = [&](const std::string& key, bool is_baked)
+    {
+        auto definition = std::make_shared<unravel::foliage_type>();
+        definition->use_impostor = true;
+        if(is_baked)
+        {
+            // The fingerprint is the one the bake recorded.
+            definition->impostor_color = atlas;
+            definition->impostor_normal = atlas;
+            definition->impostor_subsurface = atlas;
+            definition->impostor_source = unravel::get_foliage_impostor_source(*definition, tree.facts.mesh->bounds);
+        }
+        audit::foliage_type_use use;
+        use.type = key;
+        use.mesh = tree.uid;
+        use.definition = definition;
+        return use;
+    };
+    const auto unbaked = make_type("app:/data/Trees/fir.foliage", false);
+    const auto current = make_type("app:/data/Trees/pine.foliage", true);
+    // Baked for the mesh at other bounds: the mesh was reimported larger since.
+    auto moved = make_type("app:/data/Trees/spruce.foliage", true);
+    auto moved_definition = std::make_shared<unravel::foliage_type>(*moved.definition);
+    moved_definition->impostor_source =
+        unravel::get_foliage_impostor_source(*moved_definition, math::bbox(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 4.0f, 1.0f)));
+    moved.definition = moved_definition;
+    in.scan.foliage_types = {unbaked, current, moved};
+    const auto issues = check_with(in, &audit::detail::check_scenes);
+    const auto* not_baked = find_rule_issue(issues, audit::rules::FOLIAGE_IMPOSTOR_STALE);
+    require(not_baked != nullptr, "a Foliage Type whose impostor is not baked from what it draws is reported");
+    check(count_rule(issues, audit::rules::FOLIAGE_IMPOSTOR_STALE) == 2 && not_baked->where.key == unbaked.type,
+          "the type without atlases and the one baked for its mesh at other bounds are reported; the current one is not");
+    check(std::any_of(issues.begin(),
+                      issues.end(),
+                      [&](const audit::issue& found)
+                      {
+                          return found.rule == audit::rules::FOLIAGE_IMPOSTOR_STALE && found.where.key == moved.type;
+                      }),
+          "a bake made for the mesh at other bounds is out of date");
+    check(not_baked->fix == audit::fixes::BAKE_IMPOSTOR &&
+              std::string(audit::get_fix_label(audit::fixes::BAKE_IMPOSTOR)) == "Bake the impostor",
+          "the issue offers to bake the impostor");
+}
+
 void test_foliage_cost_rules()
 {
     audit::input in;
@@ -1544,7 +1636,6 @@ void test_deploy_reports(const fs::path& folder)
 
 void run_project_audit_suite(rtti::context& ctx)
 {
-    (void)ctx;
     const auto temp = temp_path("project_audit");
     fs::error_code ec;
     fs::remove_all(temp, ec);
@@ -1563,6 +1654,8 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_scene_rules());
         RUN_CASE(test_foliage_mesh_rule());
         RUN_CASE(test_foliage_cost_rules());
+        RUN_CASE(test_alpha_coverage_rule());
+        RUN_CASE(test_foliage_impostor_rule(ctx));
         RUN_CASE(test_code_grouping());
         RUN_CASE(test_code_tool(temp / "code"));
         RUN_CASE(test_deploy_reports(temp / "deploy"));

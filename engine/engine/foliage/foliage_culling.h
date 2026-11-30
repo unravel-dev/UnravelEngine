@@ -14,9 +14,6 @@
 namespace unravel
 {
 
-/// The most levels of detail a foliage type draws.
-constexpr uint32_t FOLIAGE_MAX_LODS = 8;
-
 /**
  * @brief What the culling needs of a cell beyond its box: the largest scale of each type standing in it, which bounds
  * how far its plants reach past the box and how far away they are still drawn.

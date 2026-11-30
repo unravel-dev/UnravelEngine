@@ -3,6 +3,7 @@
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
+#include <graphics/texture.h>
 
 #include <logging/logging.h>
 
@@ -31,6 +32,41 @@ void foliage_draw_uniforms::submit(uint32_t instance_base, const math::mat4& wor
     gfx::set_uniform(u_foliage_params, math::vec4(float(instance_base), 0.0f, 0.0f, 0.0f));
     gfx::set_uniform(u_foliage_world, world);
     gfx::set_uniform(u_foliage_node, node);
+}
+
+void foliage_impostor_resources::create()
+{
+    if(u_impostor_params)
+    {
+        return;
+    }
+    uniforms_cache cache;
+    cache.cache_uniform(nullptr, u_impostor_params, "u_impostor_params", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_impostor_center, "u_impostor_center", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, s_impostor_color, "s_impostor_color", bgfx::UniformType::Sampler);
+    cache.cache_uniform(nullptr, s_impostor_normal, "s_impostor_normal", bgfx::UniformType::Sampler);
+    cache.cache_uniform(nullptr, s_impostor_subsurface, "s_impostor_subsurface", bgfx::UniformType::Sampler);
+    // The quad's corners in [-1, 1] (vs_foliage_impostor.eshader faces it toward the eye).
+    bgfx::VertexLayout layout;
+    layout.begin().add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float).end();
+    const float corners[4][3] = {{-1.0f, -1.0f, 0.0f}, {1.0f, -1.0f, 0.0f}, {1.0f, 1.0f, 0.0f}, {-1.0f, 1.0f, 0.0f}};
+    const uint16_t indices[6] = {0, 1, 2, 0, 2, 3};
+    quad_vertices = std::make_shared<gfx::vertex_buffer>(bgfx::copy(corners, sizeof(corners)), layout);
+    quad_indices = std::make_shared<gfx::index_buffer>(bgfx::copy(indices, sizeof(indices)));
+}
+
+void foliage_impostor_resources::bind(const foliage_type_draw& type) const
+{
+    const auto& bounds = type.mesh_ptr->get_bounds();
+    const auto layout = get_foliage_impostor_layout(*type.type);
+    gfx::set_uniform(u_impostor_params,
+                     math::vec4(float(layout.frames), layout.upper_half ? 1.0f : 0.0f, math::length(bounds.get_extents()), 0.0f));
+    gfx::set_uniform(u_impostor_center, math::vec4(bounds.get_center(), 0.0f));
+    gfx::set_texture(s_impostor_color, 0, type.impostor_color);
+    gfx::set_texture(s_impostor_normal, 1, type.impostor_normal);
+    gfx::set_texture(s_impostor_subsurface, 2, type.impostor_subsurface);
+    bgfx::setVertexBuffer(0, quad_vertices->native_handle());
+    bgfx::setIndexBuffer(quad_indices->native_handle());
 }
 
 void for_each_foliage_submesh(const foliage_type_draw& type,
@@ -117,7 +153,7 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
                             const foliage_draw_uniforms& uniforms,
                             const bgfx::InstanceDataBuffer& instances,
                             int face,
-                            const std::function<bool(const material&)>& submit,
+                            const foliage_bucket_submit& how,
                             uint32_t* draw_count) -> uint32_t
 {
     if(draw.gpu == nullptr || !draw.gpu->is_ready() || instances.data == nullptr)
@@ -139,6 +175,31 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
         {
             continue;
         }
+        if(bucket.lod == type.impostor_lod)
+        {
+            if(how.impostor == nullptr || !how.submit_impostor)
+            {
+                continue;
+            }
+            // The impostor is the plant's whole mesh: no submesh node.
+            uniforms.submit(base, draw.world, math::mat4(1.0f));
+            draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
+            how.impostor->bind(type);
+            bgfx::setInstanceDataBuffer(&instances, bucket.first, count);
+            if(how.submit_impostor(type))
+            {
+                drawn += count;
+                if(draw_count != nullptr)
+                {
+                    ++(*draw_count);
+                }
+            }
+            else
+            {
+                bgfx::discard();
+            }
+            continue;
+        }
         auto& mesh_ref = *type.mesh_ptr;
         for_each_foliage_submesh(type,
                                  bucket.lod,
@@ -148,7 +209,7 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
                                      draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
                                      mesh_ref.bind_render_buffers_for_submesh(static_cast<const mesh::submesh*>(submesh), bucket.lod);
                                      bgfx::setInstanceDataBuffer(&instances, bucket.first, count);
-                                     if(submit(mat))
+                                     if(how.submit(mat))
                                      {
                                          drawn += count;
                                          if(draw_count != nullptr)

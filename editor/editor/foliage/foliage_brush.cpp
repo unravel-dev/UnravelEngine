@@ -887,8 +887,8 @@ auto find_or_make_convert_type(rtti::context& ctx, std::vector<asset_handle<foli
         type->cull_screen_size = source.get_cull_screen_size();
         asset_actions::save_foliage_type(ctx, type_handle);
     }
-    // A type found from an earlier conversion may draw a mesh whose LODs were built before it became foliage.
-    asset_actions::use_preserve_area(ctx, mesh_handle);
+    // A type found from an earlier conversion may draw assets imported before they became foliage.
+    asset_actions::use_foliage_import_settings(ctx, *type_handle.get());
     types.push_back(type_handle);
     return int(types.size() - 1);
 }

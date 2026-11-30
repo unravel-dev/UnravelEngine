@@ -50,6 +50,8 @@ constexpr const char* MESH_HEAVY_MORPHS = "mesh.heavy_morphs";
 constexpr const char* MESH_FOLIAGE_AREA = "mesh.foliage_preserve_area";
 constexpr const char* FOLIAGE_DISTANCE_SCALE = "foliage.distance_scale";
 constexpr const char* FOLIAGE_CULL_SIZE = "foliage.small_cull_size";
+constexpr const char* FOLIAGE_IMPOSTOR_STALE = "foliage.impostor_not_baked";
+constexpr const char* TEXTURE_ALPHA_COVERAGE = "texture.alpha_coverage";
 constexpr const char* DUPLICATE_FILES = "asset.duplicate_files";
 constexpr const char* COSTLIER_THAN_START = "settings.costlier_than_start";
 constexpr const char* TEXTURE_DEFAULT_UNCOMPRESSED = "settings.texture_default_uncompressed";
@@ -112,6 +114,10 @@ constexpr const char* FORCE_MONO = "audio.force_mono";
 constexpr const char* GENERATE_LODS = "mesh.generate_lods";
 /// Turns on Generate LODs and Preserve Area in the mesh's import settings.
 constexpr const char* USE_PRESERVE_AREA = "mesh.use_preserve_area";
+/// Turns on Keep Alpha Coverage in the texture's import settings.
+constexpr const char* KEEP_ALPHA_COVERAGE = "texture.keep_alpha_coverage";
+/// Queues the Foliage Type for an impostor bake.
+constexpr const char* BAKE_IMPOSTOR = "foliage.bake_impostor";
 /// Sets the setting in the issue's profile to the platform's starting value.
 constexpr const char* USE_PLATFORM_START = "settings.use_platform_start";
 /// Removes the content rule from the issue's profile.

@@ -252,8 +252,13 @@ MaterialSurface mg_default_surface()
 }
 
 // A Discard node's test: the pixel is not drawn where it holds. A GI card capture keeps every texel, as it keeps a
-// masked material's (fs_material_graph_gbuffer.sh).
-#if DEFERRED_GEOM_CARD_CAPTURE
+// masked material's; an impostor bake clips (u_card_capture_clip, fs_material_graph_gbuffer.sh).
+#if DEFERRED_GEOM_CARD_CAPTURE && BGFX_SHADER_TYPE_FRAGMENT
+/// x = 1: a masked surface is clipped as it draws, as an impostor bake draws it; 0 keeps every texel, as the GI's card
+/// captures do (deferred::bake_impostor, deferred::capture_gi_cards).
+uniform vec4 u_card_capture_clip;
+#define mg_discard_if(condition) if(u_card_capture_clip.x > 0.5 && (condition)) { discard; }
+#elif DEFERRED_GEOM_CARD_CAPTURE
 #define mg_discard_if(condition)
 #else
 #define mg_discard_if(condition) if(condition) { discard; }

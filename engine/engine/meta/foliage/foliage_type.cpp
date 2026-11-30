@@ -7,6 +7,7 @@
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/material_graph.h>
 #include <engine/rendering/mesh.h>
+#include <graphics/texture.h>
 
 #include <filesystem/file_istream.h>
 #include <serialization/associative_archive.h>
@@ -21,6 +22,20 @@ namespace unravel
 
 REFLECT(foliage_type)
 {
+    // The impostor rows only matter while the type draws one.
+    const auto uses_impostor = entt::property_predicate<bool>(
+        [](const entt::meta_any& object)
+        {
+            const auto* type = object.try_cast<foliage_type>();
+            return type != nullptr && type->use_impostor;
+        });
+    // The bake writes the atlas rows; nobody types them.
+    const auto is_baked = entt::property_predicate<bool>(
+        [](const entt::meta_any& /*object*/)
+        {
+            return true;
+        });
+
     entt::meta_factory<foliage_type>{}
         .type("foliage_type"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -142,6 +157,71 @@ REFLECT(foliage_type)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 90.0f},
             entt::attribute{"step", 1.0f},
+        })
+        .data<&foliage_type::use_impostor>("use_impostor"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "use_impostor"},
+            entt::attribute{"pretty_name", "Impostor"},
+            entt::attribute{"tooltip", "Far away a plant draws as an impostor: one quad showing the mesh baked from many directions, which costs a fraction of the coarsest LOD and dithers in from it. The editor bakes it when the type is saved."},
+        })
+        .data<&foliage_type::impostor_screen_size>("impostor_screen_size"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "impostor_screen_size"},
+            entt::attribute{"pretty_name", "Impostor Screen Size"},
+            entt::attribute{"tooltip", "Below this share of the view's height a plant draws as its impostor. It is never above the coarsest LOD's screen size."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.001f},
+            entt::attribute{"predicate", uses_impostor},
+        })
+        .data<&foliage_type::impostor_frames>("impostor_frames"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "impostor_frames"},
+            entt::attribute{"pretty_name", "Impostor Frames"},
+            entt::attribute{"tooltip", "Directions along each side of the impostor's atlases. More frames turn more smoothly as the camera moves around the plant, and each frame then has fewer pixels."},
+            entt::attribute{"min", 2},
+            entt::attribute{"max", 16},
+            entt::attribute{"predicate", uses_impostor},
+        })
+        .data<&foliage_type::impostor_upper_half>("impostor_upper_half"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "impostor_upper_half"},
+            entt::attribute{"pretty_name", "Impostor Upper Half"},
+            entt::attribute{"tooltip", "The frames see the plant from above and from the side only, so they are finer for plants nobody looks at from below. Turn it off for a plant seen from below, as on a cliff."},
+            entt::attribute{"predicate", uses_impostor},
+        })
+        .data<&foliage_type::impostor_frame_size>("impostor_frame_size"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "impostor_frame_size"},
+            entt::attribute{"pretty_name", "Impostor Frame Size"},
+            entt::attribute{"tooltip", "Pixels along each frame's side. The atlases are this times Impostor Frames wide, at most 4096, and a profile's texture size limits them further."},
+            entt::attribute{"min", 16},
+            entt::attribute{"max", 512},
+            entt::attribute{"predicate", uses_impostor},
+        })
+        .data<&foliage_type::impostor_color>("impostor_color"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "impostor_color"},
+            entt::attribute{"pretty_name", "Impostor Color"},
+            entt::attribute{"tooltip", "The bake's base colour and coverage, a generated texture beside the type."},
+            entt::attribute{"readonly_predicate", is_baked},
+            entt::attribute{"predicate", uses_impostor},
+        })
+        .data<&foliage_type::impostor_normal>("impostor_normal"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "impostor_normal"},
+            entt::attribute{"pretty_name", "Impostor Normal"},
+            entt::attribute{"tooltip", "The bake's normal, depth and roughness, a generated texture beside the type."},
+            entt::attribute{"readonly_predicate", is_baked},
+            entt::attribute{"predicate", uses_impostor},
+        })
+        .data<&foliage_type::impostor_subsurface>("impostor_subsurface"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "impostor_subsurface"},
+            entt::attribute{"pretty_name", "Impostor Subsurface"},
+            entt::attribute{"tooltip", "The bake's subsurface colour and opacity, a generated texture beside the type."},
+            entt::attribute{"readonly_predicate", is_baked},
+            entt::attribute{"predicate", uses_impostor},
         });
 }
 
@@ -162,6 +242,15 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("min_spacing", obj.min_spacing));
     try_save(ar, ser20::make_nvp("density", obj.density));
     try_save(ar, ser20::make_nvp("max_slope", obj.max_slope));
+    try_save(ar, ser20::make_nvp("use_impostor", obj.use_impostor));
+    try_save(ar, ser20::make_nvp("impostor_screen_size", obj.impostor_screen_size));
+    try_save(ar, ser20::make_nvp("impostor_frames", obj.impostor_frames));
+    try_save(ar, ser20::make_nvp("impostor_upper_half", obj.impostor_upper_half));
+    try_save(ar, ser20::make_nvp("impostor_frame_size", obj.impostor_frame_size));
+    try_save(ar, ser20::make_nvp("impostor_color", obj.impostor_color));
+    try_save(ar, ser20::make_nvp("impostor_normal", obj.impostor_normal));
+    try_save(ar, ser20::make_nvp("impostor_subsurface", obj.impostor_subsurface));
+    try_save(ar, ser20::make_nvp("impostor_source", obj.impostor_source));
     // Changes here should be reflected in ex::get_format_version<foliage_type>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_type, ser20::oarchive_associative_t);
@@ -184,6 +273,15 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("min_spacing", obj.min_spacing));
     try_load(ar, ser20::make_nvp("density", obj.density));
     try_load(ar, ser20::make_nvp("max_slope", obj.max_slope));
+    try_load(ar, ser20::make_nvp("use_impostor", obj.use_impostor));
+    try_load(ar, ser20::make_nvp("impostor_screen_size", obj.impostor_screen_size));
+    try_load(ar, ser20::make_nvp("impostor_frames", obj.impostor_frames));
+    try_load(ar, ser20::make_nvp("impostor_upper_half", obj.impostor_upper_half));
+    try_load(ar, ser20::make_nvp("impostor_frame_size", obj.impostor_frame_size));
+    try_load(ar, ser20::make_nvp("impostor_color", obj.impostor_color));
+    try_load(ar, ser20::make_nvp("impostor_normal", obj.impostor_normal));
+    try_load(ar, ser20::make_nvp("impostor_subsurface", obj.impostor_subsurface));
+    try_load(ar, ser20::make_nvp("impostor_source", obj.impostor_source));
 }
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_binary_t);

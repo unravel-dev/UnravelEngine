@@ -1,0 +1,123 @@
+[variants]
+// default: the G-buffer, as a plant's mesh writes it.
+default
+// shadow*: the depth a shadow map stores (shadowmaps/packdepth/fs_shadowmaps_packdepth.eshader's variants).
+shadow                    IMPOSTOR_SHADOW
+shadow_linear             IMPOSTOR_SHADOW LINEAR
+shadow_vsm                IMPOSTOR_SHADOW PACK_VSM
+shadow_vsm_linear         IMPOSTOR_SHADOW PACK_VSM LINEAR
+
+[inputs]
+vec3 v_obj_pos
+vec3 v_obj_eye
+vec4 v_frames01
+vec4 v_frame2_weights
+vec2 v_lod_params
+#if IMPOSTOR_SHADOW
+#if LINEAR
+float v_depth
+#else
+vec4 v_position
+#endif
+#else
+vec3 v_wnormal
+vec3 v_wtangent
+vec3 v_wbitangent
+#endif
+
+[code]
+/*
+ * A plant's impostor (foliage_impostor.sh): the three frames the view blends, each read where the eye's ray meets the
+ * surface that frame shows, clipped by their coverage with the LOD dither a masked surface has, then written as the
+ * plant's mesh writes the G-buffer (its normal turned by the plant's axes), or as a shadow map's depth.
+ */
+#include "../common.sh"
+#include "../lighting.sh"
+#include "foliage_impostor.sh"
+
+SAMPLER2D(s_impostor_color, 0);
+SAMPLER2D(s_impostor_normal, 1);
+SAMPLER2D(s_impostor_subsurface, 2);
+
+/// The coverage a texel passes the alpha test at, as the bake clipped and the atlas keeps it.
+#define IMPOSTOR_ALPHA_CLIP 0.5
+/// The least share of a ray's length that crosses a frame's view, so a ray along a frame's plane stays finite.
+#define IMPOSTOR_MIN_CROSSING 0.05
+
+/// Where frame @p _frame shows the surface the eye's ray @p _ray through mesh-space @p _point meets: where the ray
+/// crosses the frame's plane through the centre, then moved along the ray by the depth the frame stores there.
+vec2 impostor_frame_texel(vec2 _frame, vec3 _point, vec3 _ray)
+{
+	vec3 toward_eye = impostor_frame_direction(_frame);
+	vec3 right;
+	vec3 up;
+	impostor_frame_basis(toward_eye, right, up);
+	float crossing = max(dot(_ray, -toward_eye), IMPOSTOR_MIN_CROSSING);
+	vec3 on_plane = _point + _ray * (dot(u_impostor_center.xyz - _point, -toward_eye) / crossing);
+	// The depth at the mip the colour is read at: a far plant's finest depth would shimmer.
+	float depth = texture2D(s_impostor_normal, impostor_frame_uv(_frame, right, up, on_plane)).w;
+	vec3 surface = on_plane + _ray * ((depth - 0.5) * 2.0 * u_impostor_params.z / crossing);
+	return impostor_frame_uv(_frame, right, up, surface);
+}
+
+void main()
+{
+	vec3 ray = normalize(v_obj_pos - v_obj_eye);
+	vec3 weights = vec3(v_frame2_weights.z, v_frame2_weights.w, 1.0 - v_frame2_weights.z - v_frame2_weights.w);
+	vec2 uv0 = impostor_frame_texel(v_frames01.xy, v_obj_pos, ray);
+	vec2 uv1 = impostor_frame_texel(v_frames01.zw, v_obj_pos, ray);
+	vec2 uv2 = impostor_frame_texel(v_frame2_weights.xy, v_obj_pos, ray);
+	vec4 color = texture2D(s_impostor_color, uv0) * weights.x + texture2D(s_impostor_color, uv1) * weights.y +
+				 texture2D(s_impostor_color, uv2) * weights.z;
+
+	// Clipped as a masked surface is (fs_material_graph_gbuffer.sh), and dithered by the LOD transition.
+	float dither = ign16x16(gl_FragCoord.xy);
+	float lod_param = v_lod_params.x;
+	float threshold = mix(1.0 - abs(lod_param), abs(lod_param), step(0.0, lod_param));
+	bool lod_discard = (dither - threshold) * sign(lod_param) > 0.0;
+	bool alpha_discard = color.a + 0.01 + dither * (1.0 - IMPOSTOR_ALPHA_CLIP) < 1.0;
+	if(alpha_discard || lod_discard)
+	{
+		discard;
+	}
+
+#if IMPOSTOR_SHADOW
+#if LINEAR
+	float depth = v_depth;
+#else
+	float depth = v_position.z / v_position.w * 0.5 + 0.5;
+#endif
+#if PACK_VSM
+	gl_FragColor = vec4(depth, depth * depth, 0.0, 0.0);
+#else
+	gl_FragColor = vec4(depth, 0.0, 0.0, 0.0);
+#endif
+#else
+	vec4 normal0 = texture2D(s_impostor_normal, uv0);
+	vec4 normal1 = texture2D(s_impostor_normal, uv1);
+	vec4 normal2 = texture2D(s_impostor_normal, uv2);
+	vec3 mesh_normal = decodeNormalOctahedron(normal0.xy) * weights.x + decodeNormalOctahedron(normal1.xy) * weights.y +
+					   decodeNormalOctahedron(normal2.xy) * weights.z;
+	mesh_normal = normalize(mesh_normal);
+	vec4 subsurface = texture2D(s_impostor_subsurface, uv0) * weights.x + texture2D(s_impostor_subsurface, uv1) * weights.y +
+					  texture2D(s_impostor_subsurface, uv2) * weights.z;
+
+	GBufferData gbuffer;
+	gbuffer.base_color = color.rgb;
+	// The bake folds the occlusion into the colour.
+	gbuffer.ambient_occlusion = 1.0;
+	gbuffer.world_normal = normalize(v_wtangent * mesh_normal.x + v_wbitangent * mesh_normal.y + v_wnormal * mesh_normal.z);
+	gbuffer.roughness = saturate(normal0.z * weights.x + normal1.z * weights.y + normal2.z * weights.z);
+	gbuffer.emissive_color = vec3_splat(0.0);
+	gbuffer.metallic = 0.0;
+	gbuffer.subsurface_color = saturate(subsurface.rgb);
+	gbuffer.subsurface_opacity = saturate(subsurface.a);
+
+	vec4 result[4];
+	EncodeGBuffer(gbuffer, result);
+	gl_FragData[0] = result[0];
+	gl_FragData[1] = result[1];
+	gl_FragData[2] = result[2];
+	gl_FragData[3] = result[3];
+#endif
+}

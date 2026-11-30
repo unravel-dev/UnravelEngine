@@ -785,6 +785,14 @@ auto deferred::init(rtti::context& ctx) -> bool
     terrain_renderer_.create_uniforms();
     // The FOLIAGE variants' uniforms, before any program that draws a plant.
     foliage_uniforms_.create();
+    foliage_impostor_.create();
+    {
+        uniforms_cache cache;
+        cache.cache_uniform(nullptr, s_impostor_capture_color_, "s_capture_color", bgfx::UniformType::Sampler);
+        cache.cache_uniform(nullptr, s_impostor_capture_normal_, "s_capture_normal", bgfx::UniformType::Sampler);
+        cache.cache_uniform(nullptr, s_impostor_capture_subsurface_, "s_capture_subsurface", bgfx::UniformType::Sampler);
+        cache.cache_uniform(nullptr, s_impostor_capture_depth_, "s_capture_depth", bgfx::UniformType::Sampler);
+    }
 
     constexpr auto default_variant = gfx::shader::DEFAULT_VARIANT;
 
@@ -851,6 +859,22 @@ auto deferred::init(rtti::context& ctx) -> bool
     geom_program_foliage_.cache_uniforms();
     geom_program_foliage_.program = load_geom_program("foliage", default_variant);
     geom_program_foliage_.vertex_variant = "foliage";
+
+    foliage_impostor_program_ = load_program("foliage/vs_foliage_impostor", default_variant, "foliage/fs_foliage_impostor", default_variant);
+    // Built at the first bake: the game never bakes.
+    constexpr bool is_built_by_bake = false;
+    impostor_bake_program_ = load_program("vs_clip_quad", default_variant, "foliage/fs_foliage_impostor_bake", default_variant, is_built_by_bake);
+    for(int linear = 0; linear < 2; ++linear)
+    {
+        for(int vsm = 0; vsm < 2; ++vsm)
+        {
+            static const char* const fragment_variants[2][2] = {{"shadow", "shadow_vsm"}, {"shadow_linear", "shadow_vsm_linear"}};
+            foliage_impostor_shadow_programs_[linear][vsm] = load_program("foliage/vs_foliage_impostor",
+                                                                          linear ? "shadow_linear" : "shadow",
+                                                                          "foliage/fs_foliage_impostor",
+                                                                          fragment_variants[linear][vsm]);
+        }
+    }
 
     card_capture_program_.cache_uniforms();
     // The default surface keeps every texel anyway: the default fragment variant.

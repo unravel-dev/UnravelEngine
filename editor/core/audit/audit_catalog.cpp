@@ -445,6 +445,29 @@ auto make_rules() -> std::vector<rule>
                     "grow the ones that stay.",
                     {},
                     false});
+    list.push_back({rules::TEXTURE_ALPHA_COVERAGE,
+                    "Alpha-Tested Texture Thins Out at a Distance",
+                    severity::info,
+                    to_mask(area::quality),
+                    rule_source::scenes,
+                    "A masked material clips by this texture's alpha, and its mips average the alpha down without "
+                    "keeping the share of texels that pass the test. Leaves, grass and fences then lose texels with "
+                    "every mip and thin out, or vanish, at a distance.",
+                    "Turn on Keep Alpha Coverage in the texture's import settings, with the Alpha Cutoff the materials "
+                    "clip at.",
+                    {},
+                    false});
+    list.push_back({rules::FOLIAGE_IMPOSTOR_STALE,
+                    "Foliage Impostor Not Baked",
+                    severity::warning,
+                    to_mask(area::gpu) | to_mask(area::quality),
+                    rule_source::scenes,
+                    "A Foliage Type has Impostor on, but its impostor's atlases are missing or show what it drew before "
+                    "its mesh, materials or frame settings changed. Its far plants draw the coarsest LOD instead, which "
+                    "costs far more, and a stale bake shows the old plant.",
+                    "Bake the impostor: the type inspector's Bake Impostor button, or saving the type in the editor.",
+                    {},
+                    false});
     list.push_back({rules::FOLIAGE_DISTANCE_SCALE,
                     "Foliage Drawn Farther Than Its Types Ask",
                     severity::info,
@@ -787,6 +810,14 @@ auto get_fix_label(const std::string& fix_id) -> const char*
     if(fix_id == fixes::USE_PRESERVE_AREA)
     {
         return "Turn on Preserve Area";
+    }
+    if(fix_id == fixes::KEEP_ALPHA_COVERAGE)
+    {
+        return "Keep Alpha Coverage";
+    }
+    if(fix_id == fixes::BAKE_IMPOSTOR)
+    {
+        return "Bake the impostor";
     }
 if(fix_id == fixes::USE_PLATFORM_START)
     {

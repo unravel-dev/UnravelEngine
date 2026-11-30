@@ -608,6 +608,7 @@ void deferred::capture_gi_cards(const camera& camera, const surface_cache_system
         const auto view = gi_surface_cache_pass_.compute_capture_view(cap);
         program.program->begin();
         gfx::set_uniform(program.u_card_capture_view_proj, view.view_proj);
+        gfx::set_uniform(program.u_card_capture_clip, math::vec4(0.0f));
         // The camera sits far in front of the card so the shader's near-camera dither never fires.
         gfx::set_uniform(program.u_camera_wpos, math::vec4(view.far_eye, 0.0f));
         gfx::set_uniform(program.u_camera_clip_planes, clip_planes);

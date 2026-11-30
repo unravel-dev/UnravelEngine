@@ -20,16 +20,22 @@
  *     fade band, a plant fades out just above the Cull Screen Size and is gone below it;
  *   - a view selects the plants in its frustum and large enough on screen, each record naming its plant;
  *   - a shadow selection puts a plant wholly inside a nearer cascade into that cascade alone;
- *   - thinning by rank is deterministic and a lower density keeps exactly a part of what a higher one keeps.
+ *   - thinning by rank is deterministic and a lower density keeps exactly a part of what a higher one keeps;
+ *   - an impostor's frames: directions round trip through the unfolded octahedron (full and upper half), a view
+ *     between frames blends the three frames around it with weights that sum to 1 and pick a frame alone at its own
+ *     direction, frame axes are square to each other, and the impostor is a level after the mesh's levels that a
+ *     type draws only with a current bake.
  */
 
 #include "../tests.h"
 
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
+#include <engine/foliage/foliage_impostor.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
 #include <engine/meta/foliage/foliage_type.hpp>
+#include <engine/rendering/pipeline/deferred/pipeline.h>
 
 #include <algorithm>
 #include <cmath>
@@ -261,6 +267,103 @@ void test_edits_touch_only_their_cells()
         found = found || (plant.id == first_id && math::length(plant.position - plants.front().position) < 0.001f);
     }
     check(found, "a plant keeps its id and place when its cell is rewritten");
+}
+
+void test_impostor_frames()
+{
+    std::mt19937 random(23);
+    std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+    float worst_full = 0.0f;
+    float worst_upper = 0.0f;
+    for(int i = 0; i < 2000; ++i)
+    {
+        const math::vec3 direction = math::normalize(math::vec3(unit(random), unit(random), unit(random)) + math::vec3(0.0f, 0.001f, 0.0f));
+        const math::vec3 full = decode_foliage_impostor_direction(encode_foliage_impostor_direction(direction, false), false);
+        worst_full = std::max(worst_full, math::length(full - direction));
+        const math::vec3 upper_direction = math::normalize(math::vec3(direction.x, std::abs(direction.y), direction.z));
+        const math::vec3 upper = decode_foliage_impostor_direction(encode_foliage_impostor_direction(upper_direction, true), true);
+        worst_upper = std::max(worst_upper, math::length(upper - upper_direction));
+    }
+    check(worst_full < 1e-4f, "every direction round trips through the full octahedron: " + std::to_string(worst_full));
+    check(worst_upper < 1e-4f, "every upper direction round trips through the upper half: " + std::to_string(worst_upper));
+
+    for(const bool upper_half : {true, false})
+    {
+        foliage_impostor_layout layout;
+        layout.frames = 8;
+        layout.upper_half = upper_half;
+        bool are_frames_exact = true;
+        bool are_blends_sound = true;
+        bool are_bases_square = true;
+        for(int y = 0; y < int(layout.frames); ++y)
+        {
+            for(int x = 0; x < int(layout.frames); ++x)
+            {
+                const math::ivec2 frame(x, y);
+                const math::vec3 direction = get_foliage_impostor_frame_direction(layout, frame);
+                const auto at_frame = get_foliage_impostor_blend(layout, direction);
+                // The full octahedron's border frames see the directions of the border across from them too: any frame
+                // of the same direction counts.
+                float weight = 0.0f;
+                for(size_t k = 0; k < 3; ++k)
+                {
+                    const math::vec3 seen = get_foliage_impostor_frame_direction(layout, at_frame.frames[k]);
+                    weight += math::length(seen - direction) < 1e-3f ? at_frame.weights[k] : 0.0f;
+                }
+                are_frames_exact = are_frames_exact && weight > 0.999f;
+                const auto basis = get_foliage_impostor_basis(direction);
+                are_bases_square = are_bases_square && std::abs(math::dot(basis.right, basis.up)) < 1e-4f &&
+                                   std::abs(math::dot(basis.right, basis.forward)) < 1e-4f &&
+                                   std::abs(math::length(basis.up) - 1.0f) < 1e-4f &&
+                                   math::dot(basis.forward, direction) < -0.999f;
+            }
+        }
+        for(int i = 0; i < 500; ++i)
+        {
+            math::vec3 direction = math::normalize(math::vec3(unit(random), unit(random), unit(random)) + math::vec3(0.0f, 0.001f, 0.0f));
+            direction.y = upper_half ? std::abs(direction.y) : direction.y;
+            const auto blend = get_foliage_impostor_blend(layout, direction);
+            const float sum = blend.weights.x + blend.weights.y + blend.weights.z;
+            bool in_grid = true;
+            for(const auto& frame : blend.frames)
+            {
+                in_grid = in_grid && frame.x >= 0 && frame.y >= 0 && frame.x < int(layout.frames) && frame.y < int(layout.frames);
+            }
+            are_blends_sound = are_blends_sound && std::abs(sum - 1.0f) < 1e-4f && in_grid && blend.weights.x >= -1e-5f &&
+                               blend.weights.y >= -1e-5f && blend.weights.z >= -1e-5f;
+        }
+        const std::string half = upper_half ? "upper half" : "full";
+        check(are_frames_exact, half + ": a view along a frame's own direction draws that view alone");
+        check(are_blends_sound, half + ": every view blends three frames of the grid with weights that sum to 1");
+        check(are_bases_square, half + ": each frame's axes are square to each other and look at the mesh");
+    }
+
+    // The impostor is the level after the mesh's levels, and only a current bake draws it.
+    foliage_type type;
+    type.use_impostor = true;
+    type.impostor_screen_size = 0.05f;
+    foliage_lod_table table;
+    table.prepare(type, 3, true);
+    check(table.lod_count == 4 && table.impostor_lod == 3 && table.screen_sizes.size() == 4,
+          "with an impostor a mesh of 3 levels draws 4, the impostor last");
+    const auto distant = table.choose(0.03f);
+    check(distant.count >= 1 && distant.draws[0].lod == 3, "a plant smaller than the impostor's screen size draws the impostor");
+    const auto close = table.choose(0.5f);
+    check(close.count >= 1 && close.draws[0].lod < 3, "a near plant draws its mesh");
+    table.prepare(type, 3, false);
+    check(table.lod_count == 3 && table.impostor_lod == 3, "without an impostor the levels are the mesh's alone");
+    const math::bbox bounds(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 5.0f, 1.0f));
+    check(!has_current_foliage_impostor(type, bounds), "a type without its atlases has no current impostor");
+    const auto source = get_foliage_impostor_source(type, bounds);
+    check(get_foliage_impostor_source(type, bounds) == source, "the fingerprint of the same type and bounds is the same");
+    const math::bbox taller(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 6.0f, 1.0f));
+    check(get_foliage_impostor_source(type, taller) != source, "a mesh in other bounds asks for a new bake");
+    type.impostor_frames = 12;
+    check(get_foliage_impostor_source(type, bounds) != source, "a new frame count asks for a new bake");
+    type.impostor_frames = 64;
+    check(get_foliage_impostor_layout(type).frames == FOLIAGE_MAX_IMPOSTOR_FRAMES, "the frames are held at the most a bake draws");
+    check(rendering::get_impostor_frame_texels(16, 512) == 256 && rendering::get_impostor_frame_texels(8, 128) == 128,
+          "frames shrink so the atlas fits the widest a bake draws");
 }
 
 void test_revisions_name_content()
@@ -606,6 +709,7 @@ void run_foliage_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_store_round_trip());
     RUN_CASE(test_edits_touch_only_their_cells());
     RUN_CASE(test_revisions_name_content());
+    RUN_CASE(test_impostor_frames());
     RUN_CASE(test_edits_keep_other_plants_bytes());
     RUN_CASE(test_gpu_layout());
     RUN_CASE(test_lod_choice());

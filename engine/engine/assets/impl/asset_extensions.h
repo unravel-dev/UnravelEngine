@@ -360,7 +360,9 @@ inline auto get_format_version<unravel::material>() -> uint64_t
     // 21: and whether a mesh's reads the terrain under it (Terrain Surface, Height Above Terrain).
     // 22: a graph's own vertex shader has the foliage variants.
     // 23: the foliage variants read a plant's index as two 16-bit halves (foliage_gpu_record).
-    return 23;
+    // 25: the card capture variant clips a masked or dithered surface and runs Discard nodes when the impostor bake asks
+    //     it to (u_card_capture_clip).
+    return 25;
 }
 
 template<>
@@ -393,7 +395,8 @@ inline auto get_format_version<unravel::physics_material>() -> uint64_t
 template<>
 inline auto get_format_version<unravel::foliage_type>() -> uint64_t
 {
-    return 1;
+    // 3: the impostor settings and the handles of its baked atlases.
+    return 3;
 }
 
 template<>

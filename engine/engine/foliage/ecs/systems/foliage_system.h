@@ -13,6 +13,11 @@
 #include <memory>
 #include <vector>
 
+namespace gfx
+{
+struct texture;
+}
+
 namespace unravel
 {
 
@@ -25,6 +30,9 @@ class foliage_store;
 struct foliage_type;
 struct foliage_select_input;
 
+/// foliage_type_draw::impostor_lod of a type that draws no impostor: past every level a draw names.
+constexpr uint8_t FOLIAGE_NO_IMPOSTOR = 0xFF;
+
 /// What a type of a Foliage component draws this frame, resolved from its asset and mesh.
 struct foliage_type_draw
 {
@@ -34,6 +42,12 @@ struct foliage_type_draw
     std::vector<std::shared_ptr<material>> materials;
     /// Each level's submesh node transforms (model root relative), by level and submesh.
     const std::vector<std::vector<math::mat4>>* node_transforms = nullptr;
+    /// The impostor's atlases, while the type draws a current impostor and all three are loaded.
+    std::shared_ptr<gfx::texture> impostor_color;
+    std::shared_ptr<gfx::texture> impostor_normal;
+    std::shared_ptr<gfx::texture> impostor_subsurface;
+    /// The level that draws the impostor (foliage_lod_table::impostor_lod); FOLIAGE_NO_IMPOSTOR when it draws none.
+    uint8_t impostor_lod = FOLIAGE_NO_IMPOSTOR;
 };
 
 /**
