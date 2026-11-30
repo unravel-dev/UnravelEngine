@@ -195,7 +195,7 @@ REFLECT(foliage_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "impostor_screen_size"},
             entt::attribute{"pretty_name", "Impostor Screen Size"},
-            entt::attribute{"tooltip", "Below this share of the view's height a plant draws as its impostor. It is never above the coarsest LOD's screen size."},
+            entt::attribute{"tooltip", "Below this share of the view's height a plant draws as its impostor. The levels of detail that would draw only below it are skipped."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.001f},

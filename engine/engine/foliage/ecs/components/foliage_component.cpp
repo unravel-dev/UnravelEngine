@@ -21,7 +21,7 @@ auto get_placement_rules_key(const std::vector<foliage_placement_rule>& rules) -
         key = foliage_mix_key(key, uid.data(), uid.size());
         const float values[] = {rule.density, rule.slope.min, rule.slope.max, rule.height.min, rule.height.max, rule.cluster_size, rule.cluster_cover};
         key = foliage_mix_key(key, values, sizeof(values));
-        const uint32_t words[] = {uint32_t(rule.mode), rule.layer, uint32_t(rule.every_layer), rule.seed};
+        const uint32_t words[] = {uint32_t(rule.mode), rule.layer, uint32_t(rule.every_layer), rule.seed, uint32_t(rule.outside_clusters)};
         key = foliage_mix_key(key, words, sizeof(words));
     }
     return key;

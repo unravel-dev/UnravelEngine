@@ -255,8 +255,10 @@ Pipeline, targets and draws:
   whole cards in a weighted random order and grows the kept ones to keep the area; the grown cards are vertex copies
   appended after the mesh's own vertices, which only the LOD index buffers reach.
 - A Foliage Type with Impostor on draws its far plants as one quad each (`foliage/vs_foliage_impostor.eshader`,
-  `fs_foliage_impostor.eshader`): an extra level after the mesh's LODs (`foliage_lod_table::impostor_lod`), drawn
-  only while the type's bake is current (`has_current_foliage_impostor`), else the coarsest LOD. The frames are a
+  `fs_foliage_impostor.eshader`): a level after the mesh LODs that draw above its Impostor Screen Size, the finer
+  ones below it left out (`foliage_lod_table::impostor_lod`), drawn only while the type's bake is current
+  (`has_current_foliage_impostor`), else the coarsest LOD. It writes the depth of the surface it shows, in the
+  G-buffer and in shadow maps, and clips at the coverage its atlas's mips keep. The frames are a
   grid over an unfolded octahedron (`foliage_impostor.h`, mirrored by `foliage/foliage_impostor.sh`: change both).
   The editor bakes them (`foliage_impostor_baker`, in the frame's render phase: a bake recorded during the update
   drew with another view's state) through `deferred::bake_impostor`, which draws the mesh with the card-capture

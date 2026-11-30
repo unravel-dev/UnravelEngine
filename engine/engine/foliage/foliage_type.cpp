@@ -64,13 +64,25 @@ void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count, bo
     }
     cull_screen_size = std::isfinite(type.cull_screen_size) ? std::clamp(type.cull_screen_size, 0.0f, 1.0f) : 0.01f;
     fade_width = std::isfinite(type.fade_width) ? std::clamp(type.fade_width, 0.0f, 1.0f) : 0.0f;
-    impostor_lod = uint8_t(lod_count);
     if(with_impostor)
     {
-        // Never above the coarsest mesh level's size: the impostor follows the levels, it does not replace them.
+        // The impostor takes over below its own screen size: the finer levels that would draw only below it are left
+        // out, so a mesh of many levels never draws its coarsest ones where the impostor already stands.
         const float size = std::isfinite(type.impostor_screen_size) ? std::max(type.impostor_screen_size, 0.0f) : 0.0f;
+        uint32_t kept = 1;
+        while(kept < lod_count && screen_sizes[kept] > size)
+        {
+            ++kept;
+        }
+        screen_sizes.resize(kept);
+        lod_count = kept;
+        impostor_lod = uint8_t(lod_count);
         screen_sizes.push_back(std::min(size, screen_sizes.back()));
         ++lod_count;
+    }
+    else
+    {
+        impostor_lod = uint8_t(lod_count);
     }
     this->lod_count = uint8_t(lod_count);
 }

@@ -159,10 +159,11 @@ struct foliage_lod_table
     float fade_width = 0.15f;
     uint8_t lod_count = 1;
 
-    /// The level past the mesh's that draws the impostor; lod_count when the type draws none.
+    /// The level that draws the impostor, after the mesh levels kept; lod_count when the type draws none.
     uint8_t impostor_lod = 0;
 
-    /// Fills the table for a mesh of @p lod_count levels, and an impostor level after them when @p with_impostor.
+    /// Fills the table for a mesh of @p lod_count levels, and with @p with_impostor an impostor level that takes over
+    /// at the type's Impostor Screen Size, after the mesh levels that draw above it (the ones below are left out).
     ENGINE_EXPORT void prepare(const foliage_type& type, uint32_t lod_count, bool with_impostor = false);
 
     /**

@@ -870,8 +870,9 @@ auto deferred::init(rtti::context& ctx) -> bool
         for(int vsm = 0; vsm < 2; ++vsm)
         {
             static const char* const fragment_variants[2][2] = {{"shadow", "shadow_vsm"}, {"shadow_linear", "shadow_vsm_linear"}};
+            // One vertex variant: the fragment shader packs the depth of the surface it shows, linear or not.
             foliage_impostor_shadow_programs_[linear][vsm] = load_program("foliage/vs_foliage_impostor",
-                                                                          linear ? "shadow_linear" : "shadow",
+                                                                          "shadow",
                                                                           "foliage/fs_foliage_impostor",
                                                                           fragment_variants[linear][vsm]);
         }

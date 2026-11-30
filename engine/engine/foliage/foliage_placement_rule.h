@@ -47,11 +47,18 @@ struct foliage_placement_rule
     frange_t slope{0.0f, 35.0f};
     /// The heights it grows between, metres in the terrain's space.
     frange_t height{-FOLIAGE_RULE_HEIGHT_LIMIT, FOLIAGE_RULE_HEIGHT_LIMIT};
-    /// Metres across the clusters it grows in; 0 spreads it evenly.
+    /// Metres across the clusters it grows in; 0 spreads it evenly. Rules with the same Seed and Cluster Size share
+    /// their clusters: a lower cover keeps the heart of a higher one's, so a forest's saplings and dead wood can grow
+    /// in its groves and its fringe.
     float cluster_size = 0.0f;
     /// The share of the ground its clusters cover, 0 to 1.
     float cluster_cover = 0.5f;
-    /// Varies where it grows: two rules alike but for their seed grow apart.
+    /// It grows on the ground its clusters leave bare instead of in them. With another rule's Seed, Cluster Size and
+    /// Cluster Cover it grows exactly where that rule does not (meadow grass that stays out of a forest); a lower
+    /// cover lets it reach into the other rule's fringe, a higher one leaves a bare ring between them.
+    bool outside_clusters = false;
+    /// Varies where it grows: two rules alike but for their seed grow apart. Rules with the same seed and Cluster
+    /// Size share their clusters; a rule given a seed of its own lays clusters of its own.
     uint32_t seed = 0;
 };
 

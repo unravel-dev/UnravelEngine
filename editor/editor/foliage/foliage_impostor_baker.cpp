@@ -8,6 +8,7 @@
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/rendering/material.h>
+#include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
 #include <engine/rendering/pipeline/deferred/pipeline.h>
@@ -324,11 +325,14 @@ void foliage_impostor_baker::start_next(rtti::context& ctx)
         request.layout = get_foliage_impostor_layout(*type);
         request.frame_size = std::clamp(type->impostor_frame_size, 16u, 512u);
     }
+    // Every material loaded and ready to draw as it is: a bake taken while a texture still loads keeps the default
+    // texture in the atlas for good.
     const bool are_materials_loaded = std::all_of(request.materials.begin(),
                                                   request.materials.end(),
                                                   [](const std::shared_ptr<material>& mat)
                                                   {
-                                                      return mat != nullptr;
+                                                      const auto* graph = mat ? mat->safe_cast<graph_material>() : nullptr;
+                                                      return mat != nullptr && (graph == nullptr || graph->is_ready_to_draw());
                                                   });
     if(!pipeline_ && has_mesh && are_materials_loaded)
     {

@@ -97,7 +97,7 @@ REFLECT(foliage_placement_rule)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "cluster_size"},
             entt::attribute{"pretty_name", "Cluster Size"},
-            entt::attribute{"tooltip", "Metres across the clusters it grows in: groves, thickets, patches of flowers, scree fields. 0 spreads it evenly."},
+            entt::attribute{"tooltip", "Metres across the clusters it grows in: groves, thickets, patches of flowers, scree fields. 0 spreads it evenly. Rules with the same Seed and Cluster Size share their clusters, so a forest's saplings can grow in its groves."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 2000.0f},
             entt::attribute{"step", 1.0f},
@@ -106,16 +106,22 @@ REFLECT(foliage_placement_rule)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "cluster_cover"},
             entt::attribute{"pretty_name", "Cluster Cover"},
-            entt::attribute{"tooltip", "The share of the ground its clusters cover, from none of it to all of it."},
+            entt::attribute{"tooltip", "The share of the ground its clusters cover, from none of it to all of it. Rules that share their clusters nest by cover: a lower cover keeps to the heart of a higher one's clusters."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.01f},
+        })
+        .data<&foliage_placement_rule::outside_clusters>("outside_clusters"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "outside_clusters"},
+            entt::attribute{"pretty_name", "Outside Clusters"},
+            entt::attribute{"tooltip", "It grows on the ground its clusters leave bare instead of in them. With the Seed, Cluster Size and Cluster Cover of another rule it grows exactly where that rule does not, as meadow grass keeps out of a forest. A lower cover lets it reach into the other rule's fringe."},
         })
         .data<&foliage_placement_rule::seed>("seed"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "seed"},
             entt::attribute{"pretty_name", "Seed"},
-            entt::attribute{"tooltip", "Varies where it grows: two rules alike but for their seed grow in other places."},
+            entt::attribute{"tooltip", "Varies where it grows: two rules alike but for their seed grow in other places. Rules with the same seed and Cluster Size share their clusters, and a seed of its own gives a rule clusters of its own."},
         });
 }
 
@@ -130,6 +136,7 @@ SAVE(foliage_placement_rule)
     try_save(ar, ser20::make_nvp("height", obj.height));
     try_save(ar, ser20::make_nvp("cluster_size", obj.cluster_size));
     try_save(ar, ser20::make_nvp("cluster_cover", obj.cluster_cover));
+    try_save(ar, ser20::make_nvp("outside_clusters", obj.outside_clusters));
     try_save(ar, ser20::make_nvp("seed", obj.seed));
 }
 SAVE_INSTANTIATE(foliage_placement_rule, ser20::oarchive_associative_t);
@@ -146,6 +153,7 @@ LOAD(foliage_placement_rule)
     try_load(ar, ser20::make_nvp("height", obj.height));
     try_load(ar, ser20::make_nvp("cluster_size", obj.cluster_size));
     try_load(ar, ser20::make_nvp("cluster_cover", obj.cluster_cover));
+    try_load(ar, ser20::make_nvp("outside_clusters", obj.outside_clusters));
     try_load(ar, ser20::make_nvp("seed", obj.seed));
 }
 LOAD_INSTANTIATE(foliage_placement_rule, ser20::iarchive_associative_t);

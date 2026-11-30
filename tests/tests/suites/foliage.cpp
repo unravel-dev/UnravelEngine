@@ -23,10 +23,11 @@
  *   - thinning by rank is deterministic and a lower density keeps exactly a part of what a higher one keeps;
  *   - an impostor's frames: directions round trip through the unfolded octahedron (full and upper half), a view
  *     between frames blends the three frames around it with weights that sum to 1 and pick a frame alone at its own
- *     direction, frame axes are square to each other, and the impostor is a level after the mesh's levels that a
- *     type draws only with a current bake;
+ *     direction, frame axes are square to each other, and the impostor takes over at its own screen size after
+ *     the mesh levels above it, drawn only with a current bake;
  *   - placement rules scatter as their mode, type, layer and density say, each from a salt of its own seed and type
- *     (not its place in the list or its other settings); a scattered cell grows on its layer, on the ground, within
+ *     (not its place in the list or its other settings), in clusters shared by the rules of the same seed and
+ *     cluster size or outside them; a scattered cell grows on its layer, on the ground, within
  *     its height, slope and clusters, at its density, with the same plants and ids each time; a lower density scale,
  *     a narrower slope or a lower density keeps exactly a part of the plants, and a Generate's ids are unique;
  *   - an Around Camera ring grows the cells around the camera with the sources that reach each, keeps the cells it
@@ -38,6 +39,7 @@
 
 #include "../tests.h"
 
+#include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_cull_constants.h>
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
@@ -386,6 +388,17 @@ void test_impostor_frames()
     check(distant.count >= 1 && distant.draws[0].lod == 3, "a plant smaller than the impostor's screen size draws the impostor");
     const auto close = table.choose(0.5f);
     check(close.count >= 1 && close.draws[0].lod < 3, "a near plant draws its mesh");
+    // A mesh of many levels: the impostor takes over at its own size, and the levels that would draw only below it
+    // are left out.
+    table.prepare(type, 6, true);
+    check(table.lod_count == 5 && table.impostor_lod == 4 && std::abs(table.screen_sizes.back() - 0.05f) < 1e-6f,
+          "the impostor takes over at its own screen size and the levels below it are left out");
+    check(table.choose(0.04f).draws[0].lod == 4 && table.choose(0.06f).draws[0].lod == 3,
+          "below the impostor's size the impostor draws, above it the coarsest level kept");
+    type.impostor_screen_size = 0.5f;
+    table.prepare(type, 6, true);
+    check(table.lod_count == 2 && table.impostor_lod == 1, "an impostor above level 1's size leaves level 0 alone before it");
+    type.impostor_screen_size = 0.05f;
     table.prepare(type, 3, false);
     check(table.lod_count == 3 && table.impostor_lod == 3, "without an impostor the levels are the mesh's alone");
     const math::bbox bounds(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 5.0f, 1.0f));
@@ -1216,6 +1229,30 @@ void test_scatter_sources(rtti::context& ctx)
     const std::vector<foliage_placement_rule> copied = {rules[0], rules[0]};
     const auto twins = make_foliage_scatter_sources(copied, foliage_placement_mode::generated, {}, palette, 2);
     check(twins.size() == 2 && twins[0].salt != twins[1].salt, "two rules alike in type and seed grow apart");
+    // Clusters come from the seed alone: rules with the same seed share them, whatever their type.
+    std::vector<foliage_placement_rule> grove = {rules[0], rules[0], rules[0]};
+    grove[1].type = grass;
+    grove[2].seed = 77;
+    grove[1].outside_clusters = true;
+    const auto grove_palette = make_foliage_scatter_palette(grove, foliage_placement_mode::generated, palette);
+    const auto shared = make_foliage_scatter_sources(grove, foliage_placement_mode::generated, {}, grove_palette, 2);
+    require(shared.size() == 3, "the grove's rules scatter");
+    check(shared[0].cluster_salt == shared[1].cluster_salt && shared[0].salt != shared[1].salt &&
+              shared[2].cluster_salt != shared[0].cluster_salt && shared[1].outside_clusters && !shared[0].outside_clusters,
+          "rules with the same seed share their clusters but not their points, and a rule can grow outside its clusters");
+    std::vector<foliage_placement_rule> resized = grove;
+    resized[1].cluster_size = grove[0].cluster_size + 10.0f;
+    const auto other_size = make_foliage_scatter_sources(resized, foliage_placement_mode::generated, {}, grove_palette, 2);
+    check(other_size.size() == 3 && other_size[1].cluster_salt != other_size[0].cluster_salt,
+          "rules of the same seed but another cluster size lay clusters of their own");
+    // The rules' fingerprint, which rebuilds the rings around the cameras, follows Outside Clusters.
+    foliage_component component;
+    component.set_placement_rules(grove);
+    const auto grove_key = component.get_placement_key();
+    auto turned_out = grove;
+    turned_out[0].outside_clusters = true;
+    component.set_placement_rules(turned_out);
+    check(component.get_placement_key() != grove_key, "turning a rule's Outside Clusters on changes the rules' fingerprint");
 
     // Around Camera rules: their own palette, each type once.
     const auto camera_palette = make_foliage_scatter_palette(rules, foliage_placement_mode::around_camera);
@@ -1339,6 +1376,70 @@ void test_scatter_cells()
     const auto even_plants = generate_foliage_scatter(*data, {even});
     const float share = float(clustered_plants.size()) / float(std::max<size_t>(even_plants.size(), 1));
     check(share > 0.1f && share < 0.45f, "clusters covering a quarter of the ground hold about a quarter of the plants: " + std::to_string(share));
+
+    // Outside its clusters a source grows exactly where it would not grow inside them.
+    auto outside = clustered;
+    outside.outside_clusters = true;
+    const auto outside_plants = generate_foliage_scatter(*data, {outside});
+    std::set<uint32_t> split_ids;
+    for(const auto* part : {&clustered_plants, &outside_plants})
+    {
+        for(const auto& plant : *part)
+        {
+            split_ids.insert(plant.id);
+        }
+    }
+    std::set<uint32_t> even_ids;
+    for(const auto& plant : even_plants)
+    {
+        even_ids.insert(plant.id);
+    }
+    check(split_ids == even_ids && clustered_plants.size() + outside_plants.size() == even_plants.size(),
+          "a source's plants inside and outside its clusters together make its even spread");
+
+    // A lower cover keeps to the heart of a higher one's clusters.
+    auto wider = clustered;
+    wider.cluster_cover = 0.5f;
+    const auto wider_plants = generate_foliage_scatter(*data, {wider});
+    std::set<uint32_t> wider_ids;
+    for(const auto& plant : wider_plants)
+    {
+        wider_ids.insert(plant.id);
+    }
+    const bool nests = std::all_of(clustered_plants.begin(),
+                                   clustered_plants.end(),
+                                   [&](const foliage_placement& plant)
+                                   {
+                                       return wider_ids.count(plant.id) != 0;
+                                   });
+    check(nests && wider_plants.size() > clustered_plants.size(), "a lower cluster cover keeps to the heart of a higher one's clusters");
+
+    // Sources with the same cluster salt grow in the same clusters; with another, mostly elsewhere.
+    const auto near_share = [](const std::vector<foliage_placement>& plants, const std::vector<foliage_placement>& others)
+    {
+        size_t close_by = 0;
+        for(const auto& plant : plants)
+        {
+            const bool has_near = std::any_of(others.begin(),
+                                              others.end(),
+                                              [&](const foliage_placement& other)
+                                              {
+                                                  return math::length2(other.position - plant.position) < 16.0f;
+                                              });
+            close_by += has_near ? 1u : 0u;
+        }
+        return float(close_by) / float(std::max<size_t>(plants.size(), 1));
+    };
+    auto companion = clustered;
+    companion.salt = 52u;
+    auto stranger = companion;
+    stranger.cluster_salt = clustered.cluster_salt + 1u;
+    const auto companion_plants = generate_foliage_scatter(*data, {companion});
+    const auto stranger_plants = generate_foliage_scatter(*data, {stranger});
+    const float together = near_share(companion_plants, clustered_plants);
+    const float apart = near_share(stranger_plants, clustered_plants);
+    check(!companion_plants.empty() && together > 0.85f && apart < together - 0.3f,
+          "sources sharing a cluster salt grow together: " + std::to_string(together) + " near, against " + std::to_string(apart));
 
     // Another salt grows elsewhere.
     const auto moved = generate_foliage_scatter(*data, {make_scatter_source(0.02f, 22u)});

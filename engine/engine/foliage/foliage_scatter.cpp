@@ -6,6 +6,7 @@
 #include <threadpp/thread_pool.h>
 
 #include <algorithm>
+#include <cstring>
 #include <atomic>
 #include <cmath>
 #include <unordered_set>
@@ -38,6 +39,7 @@ constexpr uint32_t SALT_YAW = 0x9e3779b9u;
 constexpr uint32_t SALT_ID = 0x2545f491u;
 constexpr uint32_t SALT_CLUSTER = 0x51ed2701u;
 constexpr uint32_t SALT_ID_AGAIN = 0x6a09e667u;
+constexpr uint32_t SALT_CLUSTER_SEED = 0x510e527fu;
 
 /// The value scatter_noise lies below over a share i / 16 of the ground: its distribution bunches toward 0.5, so a
 /// threshold read from here makes a cluster cover the share of the ground asked for.
@@ -87,11 +89,26 @@ auto get_scatter_noise_quantile(float share) -> float
     return math::mix(SCATTER_NOISE_QUANTILES[low], SCATTER_NOISE_QUANTILES[low + 1], at - float(low));
 }
 
-/// Whether @p local is inside one of @p source's clusters: where the noise rises above the share left bare.
+/// Whether @p source grows at @p local by its clusters: inside one, where the noise rises above the share left bare,
+/// or outside them all for a source that grows outside its clusters.
 auto is_in_scatter_cluster(const foliage_scatter_source& source, const math::vec2& local) -> bool
 {
-    return !(source.cluster_size > 0.0f) ||
-           scatter_noise(local, source.cluster_size, source.salt) >= get_scatter_noise_quantile(1.0f - source.cluster_cover);
+    if(!(source.cluster_size > 0.0f))
+    {
+        return true;
+    }
+    const bool inside =
+        scatter_noise(local, source.cluster_size, source.cluster_salt) >= get_scatter_noise_quantile(1.0f - source.cluster_cover);
+    return inside != source.outside_clusters;
+}
+
+/// The salt of the clusters @p size metres across of the rules seeded @p seed: rules with the same seed and cluster
+/// size share them, and another size lays clusters of its own rather than a scaled copy.
+auto get_scatter_cluster_salt(uint32_t seed, float size) -> uint32_t
+{
+    uint32_t size_bits = 0;
+    std::memcpy(&size_bits, &size, sizeof(size_bits));
+    return foliage_hash32(foliage_hash32(seed ^ SALT_CLUSTER_SEED) ^ size_bits);
 }
 
 /// The share of the ground @p source's layer covers at @p local.
@@ -246,6 +263,8 @@ auto make_foliage_scatter_sources(const std::vector<foliage_placement_rule>& rul
         source.height = rule.height;
         source.cluster_size = rule.cluster_size;
         source.cluster_cover = rule.cluster_cover;
+        source.outside_clusters = rule.outside_clusters;
+        source.cluster_salt = get_scatter_cluster_salt(rule.seed, rule.cluster_size);
         source.salt = get_scatter_salt(rules, index);
         if(const auto* type = resolve ? resolve(rule.type) : nullptr)
         {

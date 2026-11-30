@@ -13,13 +13,9 @@ vec3 v_obj_eye
 vec4 v_frames01
 vec4 v_frame2_weights
 vec2 v_lod_params
-#if IMPOSTOR_SHADOW
-#if LINEAR
-float v_depth
-#else
-vec4 v_position
-#endif
-#else
+vec3 v_wpos
+vec3 v_wray
+#if !IMPOSTOR_SHADOW
 vec3 v_wnormal
 vec3 v_wtangent
 vec3 v_wbitangent
@@ -29,7 +25,9 @@ vec3 v_wbitangent
 /*
  * A plant's impostor (foliage_impostor.sh): the three frames the view blends, each read where the eye's ray meets the
  * surface that frame shows, clipped by their coverage with the LOD dither a masked surface has, then written as the
- * plant's mesh writes the G-buffer (its normal turned by the plant's axes), or as a shadow map's depth.
+ * plant's mesh writes the G-buffer (its normal turned by the plant's axes), or as a shadow map's depth. Either way the
+ * depth is the surface's, not the quad's: lighting finds the crown where the mesh has it, so a crown shades its own
+ * far side and casts a shadow as deep as its mesh.
  */
 #include "../common.sh"
 #include "../lighting.sh"
@@ -39,53 +37,83 @@ SAMPLER2D(s_impostor_color, 0);
 SAMPLER2D(s_impostor_normal, 1);
 SAMPLER2D(s_impostor_subsurface, 2);
 
-/// The coverage a texel passes the alpha test at, as the bake clipped and the atlas keeps it.
+/// The coverage a texel passes the alpha test at, as the bake clipped and the atlas's mips keep it (their alpha is
+/// scaled so the share of texels at or above it stays the plant's coverage).
 #define IMPOSTOR_ALPHA_CLIP 0.5
+/// How far the dither spreads the alpha test either side of IMPOSTOR_ALPHA_CLIP: centred on it, so a far impostor's
+/// soft mips keep the coverage they hold rather than thinning.
+#define IMPOSTOR_ALPHA_DITHER 0.5
 /// The least share of a ray's length that crosses a frame's view, so a ray along a frame's plane stays finite.
 #define IMPOSTOR_MIN_CROSSING 0.05
 
 /// Where frame @p _frame shows the surface the eye's ray @p _ray through mesh-space @p _point meets: where the ray
 /// crosses the frame's plane through the centre, then moved along the ray by the depth the frame stores there.
-vec2 impostor_frame_texel(vec2 _frame, vec3 _point, vec3 _ray)
+/// @p _along is set to the distance along the ray from @p _point to that surface.
+vec2 impostor_frame_texel(vec2 _frame, vec3 _point, vec3 _ray, out float _along)
 {
 	vec3 toward_eye = impostor_frame_direction(_frame);
 	vec3 right;
 	vec3 up;
 	impostor_frame_basis(toward_eye, right, up);
 	float crossing = max(dot(_ray, -toward_eye), IMPOSTOR_MIN_CROSSING);
-	vec3 on_plane = _point + _ray * (dot(u_impostor_center.xyz - _point, -toward_eye) / crossing);
+	float to_plane = dot(u_impostor_center.xyz - _point, -toward_eye) / crossing;
+	vec3 on_plane = _point + _ray * to_plane;
 	// The depth at the mip the colour is read at: a far plant's finest depth would shimmer.
 	float depth = texture2D(s_impostor_normal, impostor_frame_uv(_frame, right, up, on_plane)).w;
-	vec3 surface = on_plane + _ray * ((depth - 0.5) * 2.0 * u_impostor_params.z / crossing);
+	_along = to_plane + (depth - 0.5) * 2.0 * u_impostor_params.z / crossing;
+	vec3 surface = _point + _ray * _along;
 	return impostor_frame_uv(_frame, right, up, surface);
+}
+
+/// The clip-space position of the surface @p _along the eye's ray past the quad's point (@p _point in mesh space,
+/// @p _world in the world): the mesh-space distance carried into the world by the eye-to-point vectors, @p _ray in
+/// mesh space and @p _world_ray in the world, that the quad interpolates.
+vec4 impostor_surface_clip(float _along, vec3 _ray, vec3 _world, vec3 _world_ray)
+{
+	vec3 surface = _world + _world_ray * (_along / max(length(_ray), 0.000001));
+	return mul(u_viewProj, vec4(surface, 1.0));
 }
 
 void main()
 {
 	vec3 ray = normalize(v_obj_pos - v_obj_eye);
 	vec3 weights = vec3(v_frame2_weights.z, v_frame2_weights.w, 1.0 - v_frame2_weights.z - v_frame2_weights.w);
-	vec2 uv0 = impostor_frame_texel(v_frames01.xy, v_obj_pos, ray);
-	vec2 uv1 = impostor_frame_texel(v_frames01.zw, v_obj_pos, ray);
-	vec2 uv2 = impostor_frame_texel(v_frame2_weights.xy, v_obj_pos, ray);
-	vec4 color = texture2D(s_impostor_color, uv0) * weights.x + texture2D(s_impostor_color, uv1) * weights.y +
-				 texture2D(s_impostor_color, uv2) * weights.z;
+	float along0;
+	float along1;
+	float along2;
+	vec2 uv0 = impostor_frame_texel(v_frames01.xy, v_obj_pos, ray, along0);
+	vec2 uv1 = impostor_frame_texel(v_frames01.zw, v_obj_pos, ray, along1);
+	vec2 uv2 = impostor_frame_texel(v_frame2_weights.xy, v_obj_pos, ray, along2);
+	vec4 color0 = texture2D(s_impostor_color, uv0);
+	vec4 color1 = texture2D(s_impostor_color, uv1);
+	vec4 color2 = texture2D(s_impostor_color, uv2);
+	vec4 color = color0 * weights.x + color1 * weights.y + color2 * weights.z;
 
-	// Clipped as a masked surface is (fs_material_graph_gbuffer.sh), and dithered by the LOD transition.
+	// Clipped at the coverage the atlas keeps, dithered about it, and dithered by the LOD transition.
 	float dither = ign16x16(gl_FragCoord.xy);
 	float lod_param = v_lod_params.x;
 	float threshold = mix(1.0 - abs(lod_param), abs(lod_param), step(0.0, lod_param));
 	bool lod_discard = (dither - threshold) * sign(lod_param) > 0.0;
-	bool alpha_discard = color.a + 0.01 + dither * (1.0 - IMPOSTOR_ALPHA_CLIP) < 1.0;
+	bool alpha_discard = color.a < IMPOSTOR_ALPHA_CLIP + (dither - 0.5) * IMPOSTOR_ALPHA_DITHER;
 	if(alpha_discard || lod_discard)
 	{
 		discard;
 	}
 
+	// The surface's depth: the distances along the ray of the frames that cover this texel, blended by their weights,
+	// and kept within the bounds sphere (a ray grazing a frame's plane would push it far out).
+	vec3 cover = weights * vec3(color0.a, color1.a, color2.a);
+	float along = dot(cover, vec3(along0, along1, along2)) / max(cover.x + cover.y + cover.z, 0.0001);
+	float to_centre = dot(u_impostor_center.xyz - v_obj_pos, ray);
+	along = clamp(along, to_centre - u_impostor_params.z, to_centre + u_impostor_params.z);
+	vec4 clip = impostor_surface_clip(along, v_obj_pos - v_obj_eye, v_wpos, v_wray);
+	gl_FragDepth = saturate(clip.z / clip.w);
+
 #if IMPOSTOR_SHADOW
 #if LINEAR
-	float depth = v_depth;
+	float depth = clip.z * 0.5 + 0.5;
 #else
-	float depth = v_position.z / v_position.w * 0.5 + 0.5;
+	float depth = clip.z / clip.w * 0.5 + 0.5;
 #endif
 #if PACK_VSM
 	gl_FragColor = vec4(depth, depth * depth, 0.0, 0.0);

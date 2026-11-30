@@ -66,6 +66,10 @@ struct foliage_scatter_source
     /// Metres across its clusters (0: evenly) and the share of the ground they cover.
     float cluster_size = 0.0f;
     float cluster_cover = 1.0f;
+    /// It grows where its clusters leave the ground bare.
+    bool outside_clusters = false;
+    /// Where its clusters lie: from its rule's seed alone, so rules with the same seed and cluster size share them.
+    uint32_t cluster_salt = 0;
     /**
      * Where its points go: from its rule's type and seed (and its place among the rules with both alike), never from
      * its other settings. A denser rule keeps the points of a sparser one and adds more; a narrower layer, slope,

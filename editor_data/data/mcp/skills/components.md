@@ -831,7 +831,7 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
 - A Foliage component scatters types over the Terrain of its entity (or of its
   nearest parent with one) with placement_rules [{type, mode, layer, every_layer,
   density, slope {min, max}, height {min, max}, cluster_size, cluster_cover,
-  seed}]: layer counts from 0 in the terrain's Layers list (as Terrain Paint),
+  outside_clusters, seed}]: layer counts from 0 in the terrain's Layers list (as Terrain Paint),
   density is plants per 100 square metres where that layer covers the ground,
   slope is degrees from level, height metres in the terrain's space. mode
   around_camera grows the plants around each view's camera out to the type's
@@ -839,7 +839,12 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   generated places them into the store with foliage_generate {entity_id}, which
   replaces the plants the rules placed before and keeps painted ones (one undo
   step; at most 2 million plants). A rule's plants come from the rule itself, so
-  editing one rule leaves the others' plants in place. Project settings
+  editing one rule leaves the others' plants in place. Rules with the same seed
+  and cluster_size share their clusters (a lower cluster_cover keeps to the
+  heart of a higher one's): a forest's saplings and dead wood grow in its
+  groves. outside_clusters grows a rule where its clusters leave the ground
+  bare: with the forest's seed, cluster_size and cluster_cover, meadow grass
+  keeps out of the forest. Project settings
   graphics/foliage density_scale and distance_scale scale every component
   (phones and browsers start lower).
 - foliage_paint {entity_id, points [[x, z], ...], radius, density, types} paints
@@ -847,8 +852,8 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   tool does; foliage_paint {entity_id, instances [{type, position, yaw_degrees,
   scale, up}]} places plants exactly. foliage_erase {entity_id, points, radius,
   types, ids} removes them (while playing it hides them until play stops).
-  Each call is one undo step. foliage_query {entity_id, center, radius, limit}
-  lists the nearest plants with their ids; foliage_stats {entity_id} counts them
+  Each call is one undo step. foliage_query {entity_id, center, radius, limit,
+  shape} lists the nearest plants with their ids (shape column: at any height); foliage_stats {entity_id} counts them
   by type and says what they take on the GPU.
 - In C#, FoliageComponent.FindInstances(center, radius, limit, type, shape)
   returns the drawn plants nearest first (id, type, position, rotation, up,

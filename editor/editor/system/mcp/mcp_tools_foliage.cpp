@@ -464,9 +464,10 @@ void register_foliage_tools(mcp_tool_registry& registry)
          .description =
              "List the stored plants of a Foliage component within radius metres of a world center (every plant "
              "without a radius), the limit nearest first (default 100, at most 5000), hidden and thinned ones "
-             "included: each one's id, palette type, world position, up axis, yaw in degrees and scale. Read only.",
+             "included: each one's id, palette type, world position, up axis, yaw in degrees and scale. shape column "
+             "measures the radius across x and z only, at any height. Read only.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"center":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"radius":{"type":"number","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":5000}},"required":["entity_id"]})json",
+             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"center":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"radius":{"type":"number","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":5000},"shape":{"type":"string","enum":["sphere","column"],"description":"Default sphere"}},"required":["entity_id"]})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -499,7 +500,10 @@ void register_foliage_tools(mcp_tool_registry& registry)
              double radius = -1.0;
              read_double(args, "radius", radius);
              const auto limit = size_t(std::clamp(read_int64_or(args, "limit", 100), int64_t{1}, k_foliage_query_limit));
-             const auto items = foliage_brush_service::query(foliage, center, float(radius), limit);
+             std::string shape_name;
+             read_string(args, "shape", shape_name);
+             const auto shape = shape_name == "column" ? foliage_query_shape::column : foliage_query_shape::sphere;
+             const auto items = foliage_brush_service::query(foliage, center, float(radius), limit, shape);
              std::string text = R"({"instances":[)";
              for(size_t i = 0; i < items.size(); ++i)
              {
