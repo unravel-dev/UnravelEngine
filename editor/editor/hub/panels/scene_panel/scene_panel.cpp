@@ -348,12 +348,15 @@ void reset_preview_state()
 /// The Scene camera's near clip in metres: close enough to work a surface from a centimetre away. Camera depth is
 /// reversed, so distant surfaces keep their precision with it.
 constexpr float SCENE_CAMERA_NEAR_CLIP = 0.01f;
+constexpr float SCENE_CAMERA_FAR_CLIP = 10000.0f;
 
 /// Makes the Scene panel's camera, as a reset makes it again.
 auto create_scene_camera(rtti::context& ctx, scene& panel_scene) -> entt::handle
 {
     auto camera_entity = defaults::create_camera_entity(ctx, panel_scene, "Scene Camera");
     camera_entity.get<camera_component>().set_near_clip(SCENE_CAMERA_NEAR_CLIP);
+    camera_entity.get<camera_component>().set_far_clip(SCENE_CAMERA_FAR_CLIP);
+
     return camera_entity;
 }
 
