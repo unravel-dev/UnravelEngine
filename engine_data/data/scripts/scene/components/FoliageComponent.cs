@@ -54,6 +54,11 @@ namespace Unravel.Core
     /// hides one with <see cref="HideInstance"/>. The plants themselves are edited in the editor only. A hidden plant
     /// stays hidden until play stops in the editor, and in a game until the scene loads again.
     /// The grass and other plants an Around Camera rule grows are not instances and are not found.
+    /// The plants of a type whose Collision is Trunk or Convex collide while the physics runs, near bodies, characters
+    /// and falling ragdolls: a ray or a cast that hits one reports this component's entity, and
+    /// <see cref="FindInstances"/> around the hit point finds the plant. As with a terrain, a body that touches a plant
+    /// raises no collision callback. A ray cast far from every body passes through the plants; to test a line of sight
+    /// across a forest, read the plants along it with <see cref="FindInstances"/>.
     /// </remarks>
     public class FoliageComponent : Component
     {
@@ -77,8 +82,9 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Hides a plant (a felled tree, a picked flower): it is drawn no more, casts no shadow and is not found. It stays
-        /// hidden until play stops in the editor, and in a game until the scene loads again.
+        /// Hides a plant (a felled tree, a picked flower): it is drawn no more, casts no shadow and is not found, and from the
+        /// next frame it collides no more. It stays hidden until play stops in the editor, and in a game until the scene
+        /// loads again.
         /// </summary>
         /// <param name="id">The plant's <see cref="FoliageInstance.id"/>.</param>
         public void HideInstance(uint id)

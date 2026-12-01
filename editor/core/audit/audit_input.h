@@ -71,6 +71,11 @@ struct mesh_facts
     float canopy_normals{};
     /// Its leaf cards' area (mesh::get_canopy_leaf_area): 0 for a mesh without cards, which no far canopy takes.
     float canopy_leaf_area{};
+    /// Whether its compile found a trunk (mesh::get_trunk_bounds): what a Foliage Type with Trunk collision collides by.
+    bool has_trunk{};
+    /// Whether its compile found the points of its convex hull (mesh::get_hull_points): what a Foliage Type with Convex
+    /// collision collides by.
+    bool has_hull{};
 };
 
 /// What the run read from an asset's compiled file.

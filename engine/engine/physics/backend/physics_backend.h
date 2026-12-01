@@ -38,6 +38,25 @@ struct physical_terrain
 };
 
 /**
+ * @brief A plant's static collider (foliage_collision.h): its trunk as a capsule, or its mesh's convex hull, where the
+ * plant stands.
+ */
+struct physical_foliage_collider
+{
+    /// The plant's id in its Foliage component's store: the key it is taken away by.
+    uint32_t id = 0;
+    /// Where the plant stands in world space, how it is turned and its uniform scale.
+    math::vec3 position{0.0f};
+    math::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    float scale = 1.0f;
+    /// A trunk: its box in the plant's space at scale 1 (mesh::get_trunk_bounds), the capsule standing in it. Empty for
+    /// a hull.
+    math::bbox trunk;
+    /// A hull: the mesh whose hull points (mesh::get_hull_points) it is made from, once per loaded mesh.
+    asset_handle<mesh> hull;
+};
+
+/**
  * @class physics_backend
  * @brief Physics engine adapter selected at runtime via create_physics_backend.
  *
@@ -188,6 +207,18 @@ public:
     virtual void set_terrain_colliders(entt::handle entity, const physical_terrain& terrain) = 0;
     /// Removes the colliders set_terrain_colliders gave @p entity.
     virtual void remove_terrain_colliders(entt::handle entity) = 0;
+
+    /**
+     * @brief Takes the colliders of the plants @p removed (by id) of @p entity's Foliage component away, then gives the
+     * plants @p added static colliders; a plant of @p added that has one is moved where it says, its shape kept. While
+     * playing only. Rays and casts that hit them report @p entity; they take part in no tracked contacts, as a terrain's
+     * colliders do.
+     */
+    virtual void update_foliage_colliders(entt::handle entity,
+                                          const std::vector<physical_foliage_collider>& added,
+                                          const std::vector<uint32_t>& removed) = 0;
+    /// Removes every collider update_foliage_colliders gave @p entity.
+    virtual void remove_foliage_colliders(entt::handle entity) = 0;
 
     virtual void move_character(character_controller_component& comp, const math::vec3& displacement) = 0;
     virtual void jump_character(character_controller_component& comp, const math::vec3& direction) = 0;

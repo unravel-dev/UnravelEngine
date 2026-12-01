@@ -336,11 +336,13 @@ inline auto get_format_version<unravel::mesh>() -> uint64_t
     // 37: a mesh keeps the box its leaf cards fill, or its own without them (canopy_bbox), and Canopy Normals bends
     //     their normals toward it.
     // 38: a mesh keeps its leaf cards' area at full detail (canopy_leaf_area), which GI spreads through its canopy.
+    // 39: a mesh keeps the box of a plant's trunk (trunk_bbox) and the points of its convex hull (hull_points), which a
+    //     Foliage Type's colliders are made from.
     //
     // NOTE: the compiled asset is a function of the BAKE ALGORITHM, not only of the source
     // mesh. Any change to mesh_sdf_baker that alters its output needs a bump here, or existing
     // projects silently keep the field produced by the previous code. The same holds for the card builder.
-    return 38;
+    return 39;
 }
 
 template<>
@@ -408,8 +410,8 @@ inline auto get_format_version<unravel::foliage_type>() -> uint64_t
     // 3: the impostor settings and the handles of its baked atlases. 4: how it sways in the wind.
     // 5: how it thins out and takes the ground's colour far away. 6: how dark its plants are at their base.
     // 7: how dark the middle of its canopy is in ambient light. 8: where its impostor draws its far form.
-    // 9: the far canopy and the colour the impostor's bake gives it.
-    return 9;
+    // 9: the far canopy and the colour the impostor's bake gives it. 10: how its plants collide.
+    return 10;
 }
 
 template<>

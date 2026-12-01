@@ -1162,4 +1162,13 @@ auto physics_system::get_backend() const -> const physics_backend*
     return backend_.get();
 }
 
+auto physics_system::find_running_backend(rtti::context& ctx) -> physics_backend*
+{
+    if(!ctx.has<play_mode>() || !ctx.get_cached<play_mode>().is_simulation_running() || !ctx.has<physics_system>())
+    {
+        return nullptr;
+    }
+    return ctx.get_cached<physics_system>().get_backend();
+}
+
 } // namespace unravel

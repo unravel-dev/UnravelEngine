@@ -1246,6 +1246,53 @@ void test_foliage_far_canopy_rule(rtti::context& ctx)
     check(found != issues.end() && found->fix == audit::fixes::BAKE_IMPOSTOR, "the issue offers to bake the impostor again");
 }
 
+void test_foliage_collision_rule()
+{
+    audit::input in;
+    in.scan.ran = true;
+    // A tree whose compile found its trunk and hull, and a skinned one whose found neither.
+    const auto make_mesh = [](const std::string& key, bool is_measured)
+    {
+        audit::asset_record mesh;
+        mesh.key = key;
+        mesh.uid = unravel::generate_uuid();
+        mesh.importer = std::make_shared<unravel::mesh_importer_meta>();
+        mesh.facts.mesh = audit::mesh_facts{};
+        mesh.facts.mesh->has_trunk = is_measured;
+        mesh.facts.mesh->has_hull = is_measured;
+        return mesh;
+    };
+    const auto tree = make_mesh("app:/data/Trees/fir.gltf", true);
+    const auto swaying = make_mesh("app:/data/Trees/skinned.gltf", false);
+    in.assets = {tree, swaying};
+    const auto make_type = [](const std::string& key, const audit::asset_record& mesh, unravel::foliage_collision collision)
+    {
+        auto definition = std::make_shared<unravel::foliage_type>();
+        definition->collision = collision;
+        audit::foliage_type_use use;
+        use.type = key;
+        use.mesh = mesh.uid;
+        use.definition = definition;
+        return use;
+    };
+    const auto trunked = make_type("app:/data/Trees/fir.foliage", tree, unravel::foliage_collision::trunk);
+    const auto hulled = make_type("app:/data/Trees/fir hull.foliage", tree, unravel::foliage_collision::convex);
+    const auto trunkless = make_type("app:/data/Trees/skinned.foliage", swaying, unravel::foliage_collision::trunk);
+    const auto hull_less = make_type("app:/data/Trees/skinned hull.foliage", swaying, unravel::foliage_collision::convex);
+    const auto passing = make_type("app:/data/Trees/skinned passing.foliage", swaying, unravel::foliage_collision::none);
+    in.scan.foliage_types = {trunked, hulled, trunkless, hull_less, passing};
+    const auto issues = check_with(in, &audit::detail::check_scenes);
+    const auto reported = [&](const std::string& key)
+    {
+        return std::any_of(issues.begin(),
+                           issues.end(),
+                           [&](const audit::issue& issue) { return issue.rule == audit::rules::FOLIAGE_COLLISION_NO_SHAPE && issue.where.key == key; });
+    };
+    check(count_rule(issues, audit::rules::FOLIAGE_COLLISION_NO_SHAPE) == 2 && reported(trunkless.type) && reported(hull_less.type),
+          "a type colliding by a trunk or a hull its mesh's compile did not find is reported; types whose mesh has them and "
+          "one that does not collide are not");
+}
+
 void test_foliage_thinning_edge()
 {
     audit::input in;
@@ -1889,6 +1936,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_foliage_impostor_rule(ctx));
         RUN_CASE(test_foliage_far_impostor_rule(ctx));
         RUN_CASE(test_foliage_far_canopy_rule(ctx));
+        RUN_CASE(test_foliage_collision_rule());
         RUN_CASE(test_foliage_rule_problems());
         RUN_CASE(test_wind_rule());
         RUN_CASE(test_code_grouping());

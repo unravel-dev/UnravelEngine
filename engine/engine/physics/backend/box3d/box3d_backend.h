@@ -113,6 +113,10 @@ public:
 
     void set_terrain_colliders(entt::handle entity, const physical_terrain& terrain) override;
     void remove_terrain_colliders(entt::handle entity) override;
+    void update_foliage_colliders(entt::handle entity,
+                                  const std::vector<physical_foliage_collider>& added,
+                                  const std::vector<uint32_t>& removed) override;
+    void remove_foliage_colliders(entt::handle entity) override;
 
     void move_character(character_controller_component& comp, const math::vec3& displacement) override;
     void jump_character(character_controller_component& comp, const math::vec3& direction) override;

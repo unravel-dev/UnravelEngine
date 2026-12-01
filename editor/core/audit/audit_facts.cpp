@@ -140,6 +140,8 @@ auto read_mesh_facts(const fs::path& file) -> hpp::optional<mesh_facts>
     facts.bounds = data.bbox;
     facts.canopy_normals = data.canopy_normals;
     facts.canopy_leaf_area = data.canopy_leaf_area;
+    facts.has_trunk = data.trunk_bbox.is_populated();
+    facts.has_hull = data.hull_points.size() >= 4;
     return facts;
 }
 

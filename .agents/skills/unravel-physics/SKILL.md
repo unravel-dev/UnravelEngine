@@ -104,6 +104,18 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md).
   `contact_event_flags` on the component choose what a body reports, sensor exit on destroy
   included. `dispatch_contacts` hands events to `script_system` (`on_collision_enter`,
   `on_sensor_enter`, `on_joint_break`, ...) after the step.
+- Static colliders that have no `physics_component` come from their systems while the
+  simulation runs (`physics_system::find_running_backend`): terrain tiles
+  (`set_terrain_colliders`) and plants (`update_foliage_colliders`, by plant id). Plants collide
+  only near the bodies that may move: `foliage_colliders` (`engine/engine/foliage/foliage_collision.h`)
+  gives each plant within a margin of a dynamic body, character or simulating ragdoll body a
+  collider and releases it past twice that, searching again only once a body moved half a
+  metre, so a forest costs nothing where nothing moves and a ray far from every body passes
+  through it. A sleeping body counts, with the same margin: releasing the plant under it would
+  drop it once woken, and a body woken and thrown within one frame's steps finds the plants there. Rays and casts that hit either report the owning entity; neither takes part in
+  tracked contacts (the owner has no body), so no collision callback is raised. Bullet wakes the
+  dynamic bodies around a removed plant, as Box3D does. Both are removed when their component goes
+  and reset at play begin and end.
 - Components follow `component_crtp` + `owned_component`; their reflection is in
   `engine/engine/meta/ecs/components/` (`physics_component.hpp`,
   `character_controller_component.hpp`, `joint_component.hpp`, `ragdoll_component.hpp`), and

@@ -324,6 +324,40 @@ void check_foliage_impostors(rule_context& context, const document_scan& scan)
     }
 }
 
+/// The Foliage Types that collide by their trunk or their hull whose mesh's compile found neither: their plants collide
+/// with nothing.
+void check_foliage_collisions(rule_context& context, const document_scan& scan)
+{
+    std::map<std::string, const asset_record*> meshes;
+    for(const auto& asset : context.get_input().assets)
+    {
+        meshes[hpp::to_string(asset.uid)] = &asset;
+    }
+    for(const auto& type : scan.foliage_types)
+    {
+        if(!type.definition || type.definition->collision == foliage_collision::none)
+        {
+            continue;
+        }
+        const auto mesh = meshes.find(hpp::to_string(type.mesh));
+        if(mesh == meshes.end() || !mesh->second->facts.mesh)
+        {
+            context.count_unread();
+            continue;
+        }
+        const auto& facts = *mesh->second->facts.mesh;
+        const bool is_trunk = type.definition->collision == foliage_collision::trunk;
+        if(is_trunk ? !facts.has_trunk : !facts.has_hull)
+        {
+            context.add(context.make(rules::FOLIAGE_COLLISION_NO_SHAPE,
+                                     make_document_subject(type.type, {}, {}),
+                                     is_trunk ? "The Foliage Type collides by its trunk, and its mesh has none: its plants collide with nothing."
+                                              : "The Foliage Type collides by its convex hull, and its mesh's compile found no hull: its plants "
+                                                "collide with nothing."));
+        }
+    }
+}
+
 /// @p value in hundredths, as a setting typed in shows it: a float 1.1 is 110, not 110.00000238.
 auto get_hundredths(float value) -> double
 {
@@ -867,6 +901,7 @@ void check_scenes(rule_context& context)
     check_foliage_meshes(context, scan);
     check_coverage_textures(context, scan);
     check_foliage_impostors(context, scan);
+    check_foliage_collisions(context, scan);
     check_foliage_distance_scales(context, scan);
     check_foliage_cull_sizes(context, scan);
     check_foliage_thinning_edges(context, scan);

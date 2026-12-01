@@ -24,6 +24,7 @@
 #include <engine/meta/assets/asset_importer_meta.hpp>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/physics/physics_material.hpp>
+#include <engine/foliage/foliage_collision.h>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <editor/foliage/foliage_impostor_baker.h>
 #include <engine/meta/rendering/material.hpp>
@@ -2434,8 +2435,8 @@ void inspect_foliage_impostor_bake(rtti::context& ctx, const asset_handle<foliag
 }
 
 /// Puts on the rows of @p type what its mesh and bake make of them: a Canopy Occlusion over a mesh without a canopy
-/// darkens nothing, a Far Impostor Screen Size that leaves no far form changes nothing, and a far canopy waits for the
-/// impostor's colour.
+/// darkens nothing, a Far Impostor Screen Size that leaves no far form changes nothing, a far canopy waits for the
+/// impostor's colour, and a Collision whose shape the mesh's compile did not find collides with nothing.
 void add_foliage_type_notes(row_notes& notes, const foliage_type& type)
 {
     auto mesh_ptr = type.mesh_asset ? type.mesh_asset.try_get() : nullptr;
@@ -2458,6 +2459,13 @@ void add_foliage_type_notes(row_notes& notes, const foliage_type& type)
                   {true,
                    "No far form is drawn: it needs a size between the Cull Screen Size and the Impostor Screen Size, and "
                    "a level left after the mesh's."});
+    }
+    if(type.collision != foliage_collision::none && make_foliage_collision_shape(type, mesh_ptr.get()).kind == foliage_collision::none)
+    {
+        notes.add("collision",
+                  {true,
+                   "The plants collide with nothing: the mesh's compile measures no trunk or hull for a mesh with bones or "
+                   "morph targets, and no hull for a flat mesh."});
     }
 }
 } // namespace

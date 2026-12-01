@@ -12,6 +12,7 @@ namespace unravel
 {
 SAVE_EXTERN(foliage_type);
 LOAD_EXTERN(foliage_type);
+REFLECT_EXTERN(foliage_collision);
 REFLECT_EXTERN(foliage_type);
 
 /// The .foliage source: a JSON document of the type.

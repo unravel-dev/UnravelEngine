@@ -4,7 +4,6 @@
 #include <engine/engine.h>
 #include <engine/events.h>
 #include <engine/physics/ecs/systems/physics_system.h>
-#include <engine/play_mode.h>
 #include <engine/profiler/profiler.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/terrain/terrain_layers.h>
@@ -33,16 +32,6 @@ namespace
 constexpr size_t RECENT_PUBLISHES = 8;
 /// Render frames layer arrays live without anything asking for them.
 constexpr uint32_t LAYER_ARRAYS_IDLE_FRAMES = 120;
-
-/// The scene's physics, while the simulation runs.
-auto get_running_physics(rtti::context& ctx) -> physics_backend*
-{
-    if(!ctx.has<play_mode>() || !ctx.get_cached<play_mode>().is_simulation_running() || !ctx.has<physics_system>())
-    {
-        return nullptr;
-    }
-    return ctx.get_cached<physics_system>().get_backend();
-}
 
 /// @p signature mixed with what of @p material the colliders read.
 auto sign_physics_material(const physics_material& material, uint64_t signature) -> uint64_t
@@ -289,7 +278,7 @@ void terrain_system::on_frame_update(scene& scn, const frame_times& times)
 
 void terrain_system::sync_colliders(rtti::context& ctx, terrain_component& terrain)
 {
-    auto* physics = get_running_physics(ctx);
+    auto* physics = physics_system::find_running_backend(ctx);
     if(physics == nullptr)
     {
         return;
@@ -357,9 +346,9 @@ void terrain_system::on_play_end(rtti::context& ctx)
 
 void terrain_system::on_destroy_component(entt::registry& r, entt::entity e)
 {
-    (void)r;
     auto& ctx = engine::context();
-    if(!ctx.has<terrain_system>())
+    // Colliders are made for the main scene's terrains alone.
+    if(!ctx.has<terrain_system>() || !ctx.has<ecs>() || !ctx.get_cached<ecs>().is_main_registry(r))
     {
         return;
     }
@@ -370,7 +359,8 @@ void terrain_system::on_destroy_component(entt::registry& r, entt::entity e)
         return;
     }
     system.collider_signatures_.erase(found);
-    if(auto* physics = get_running_physics(ctx))
+    // Paused or running, the physics world holds the colliders until play ends.
+    if(auto* physics = ctx.has<physics_system>() ? ctx.get_cached<physics_system>().get_backend() : nullptr)
     {
         physics->remove_terrain_colliders(entt::handle(r, e));
     }

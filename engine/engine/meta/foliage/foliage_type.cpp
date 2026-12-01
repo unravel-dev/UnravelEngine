@@ -20,6 +20,34 @@
 namespace unravel
 {
 
+REFLECT(foliage_collision)
+{
+    entt::meta_factory<foliage_collision>{}
+        .type("foliage_collision"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "foliage_collision"},
+            entt::attribute{"pretty_name", "Collision"},
+        })
+        .data<foliage_collision::none>("none"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "none"},
+            entt::attribute{"pretty_name", "None"},
+            entt::attribute{"tooltip", "Bodies and characters pass through the plants. Use it for grass, flowers and small shrubs."},
+        })
+        .data<foliage_collision::trunk>("trunk"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "trunk"},
+            entt::attribute{"pretty_name", "Trunk"},
+            entt::attribute{"tooltip", "The plants' trunks collide: a capsule where the mesh's trunk stands, up to half the plant's height, or to where its canopy starts if that is higher. Use it for trees."},
+        })
+        .data<foliage_collision::convex>("convex"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "convex"},
+            entt::attribute{"pretty_name", "Convex"},
+            entt::attribute{"tooltip", "The plants collide by the convex hull of their mesh. Use it for rocks, stumps and logs."},
+        });
+}
+
 REFLECT(foliage_type)
 {
     // The impostor rows only matter while the type draws one.
@@ -345,6 +373,12 @@ REFLECT(foliage_type)
             entt::attribute{"tooltip", "The plant's colour seen from afar, which the far canopy shows: the impostor's colour weighed by its coverage, written by the bake."},
             entt::attribute{"readonly_predicate", is_baked},
             entt::attribute{"predicate", uses_impostor},
+        })
+        .data<&foliage_type::collision>("collision"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "collision"},
+            entt::attribute{"pretty_name", "Collision"},
+            entt::attribute{"tooltip", "How the plants collide while the physics runs. Their colliders are made only near bodies, characters and falling ragdolls, and released when those leave, so a forest costs the physics only where something moves through it. A ray cast far from them passes through the plants. Plants that Around Camera rules grow never collide."},
         });
 }
 
@@ -386,6 +420,7 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("canopy_occlusion", obj.canopy_occlusion));
     try_save(ar, ser20::make_nvp("far_canopy", obj.far_canopy));
     try_save(ar, ser20::make_nvp("impostor_far_colour", obj.impostor_far_colour));
+    try_save(ar, ser20::make_nvp("collision", obj.collision));
     // Changes here should be reflected in ex::get_format_version<foliage_type>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_type, ser20::oarchive_associative_t);
@@ -429,6 +464,7 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("canopy_occlusion", obj.canopy_occlusion));
     try_load(ar, ser20::make_nvp("far_canopy", obj.far_canopy));
     try_load(ar, ser20::make_nvp("impostor_far_colour", obj.impostor_far_colour));
+    try_load(ar, ser20::make_nvp("collision", obj.collision));
 }
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_binary_t);

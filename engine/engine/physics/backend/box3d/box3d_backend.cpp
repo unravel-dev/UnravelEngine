@@ -667,6 +667,18 @@ struct world
     };
     std::unordered_map<entt::entity, terrain_colliders> terrains;
 
+    /// A Foliage component's plant colliders (update_foliage_colliders): a static body a plant, by its id.
+    std::unordered_map<entt::entity, std::unordered_map<uint32_t, b3BodyId>> foliage;
+    /// The convex hull of a mesh plants collide by, and the loaded mesh it was built from: a mesh loaded again is
+    /// built again. A null hull for a mesh whose points enclose no volume.
+    struct foliage_hull
+    {
+        std::weak_ptr<unravel::mesh> source;
+        b3HullData* hull = nullptr;
+    };
+    /// The hulls plants collide by, by mesh key. Each plant's shape takes a copy.
+    std::unordered_map<std::string, foliage_hull> foliage_hulls;
+
     using contact_store = unravel::contact_graph<contact_manifold>;
     using contact_slot = contact_store::slot;
 
@@ -4890,6 +4902,198 @@ void box3d_backend::remove_terrain_colliders(entt::handle entity)
     world->terrains.erase(found);
 }
 
+namespace
+{
+/// The convex hull of @p mesh, made from the hull points its compile found (mesh::get_hull_points) the first time a
+/// plant asks, and again once the mesh loads again; null for a mesh whose points enclose no volume.
+auto get_foliage_hull_data(box3d::world& world, const asset_handle<mesh>& mesh) -> const b3HullData*
+{
+    const auto source = mesh.try_get();
+    if(!source)
+    {
+        return nullptr;
+    }
+    auto& entry = world.foliage_hulls[mesh.id()];
+    if(entry.source.lock() == source)
+    {
+        return entry.hull;
+    }
+    // The plants' shapes keep their copies of the hull it replaces.
+    if(entry.hull != nullptr)
+    {
+        b3DestroyHull(entry.hull);
+    }
+    std::vector<b3Vec3> points;
+    points.reserve(source->get_hull_points().size());
+    for(const auto& point : source->get_hull_points())
+    {
+        points.push_back(box3d::to_b3(point));
+    }
+    entry.source = source;
+    entry.hull = points.size() >= 4 ? box3d::create_hull_within_limits(points.data(), int(points.size())) : nullptr;
+    if(entry.hull == nullptr)
+    {
+        APPLOG_WARNING("The plants of {} have no convex collider: its points enclose no volume.", mesh.id());
+    }
+    return entry.hull;
+}
+
+/// Wakes the dynamic bodies whose boxes meet @p plant's: a plant made or moved into a sleeping body, or moved from under
+/// one.
+void wake_foliage_neighbours(b3WorldId world, b3BodyId plant)
+{
+    const auto wake = [](b3ShapeId shape, void* /*context*/) -> bool
+    {
+        const b3BodyId body = b3Shape_GetBody(shape);
+        if(b3Body_GetType(body) == b3_dynamicBody)
+        {
+            b3Body_SetAwake(body, true);
+        }
+        return true;
+    };
+    b3World_OverlapAABB(world, b3Body_ComputeAABB(plant), b3DefaultQueryFilter(), wake, nullptr);
+}
+
+/// Adds the shape of @p collider to @p body: its mesh's hull @p hull at its scale, or without one its trunk's capsule.
+void add_foliage_shape(b3BodyId body, const b3ShapeDef& def, const physical_foliage_collider& collider, const b3HullData* hull)
+{
+    if(hull != nullptr)
+    {
+        b3CreateTransformedHullShape(body, &def, hull, box3d::identity_transform(), box3d::to_b3(math::vec3(collider.scale)));
+        return;
+    }
+    // The capsule standing in the trunk's box: its radius the box's half width, its caps within the box.
+    const math::vec3 centre = collider.trunk.get_center() * collider.scale;
+    const float radius = std::max(collider.trunk.get_extents().x * collider.scale, box3d::min_half_extent);
+    const float half_line = std::max(collider.trunk.get_extents().y * collider.scale - radius, 0.0f);
+    if(half_line * 2.0f < B3_MIN_CAPSULE_LENGTH)
+    {
+        b3Sphere sphere;
+        sphere.center = box3d::to_b3(centre);
+        sphere.radius = radius;
+        b3CreateSphereShape(body, &def, &sphere);
+        return;
+    }
+    b3Capsule capsule;
+    capsule.center1 = box3d::to_b3(centre - math::vec3(0.0f, half_line, 0.0f));
+    capsule.center2 = box3d::to_b3(centre + math::vec3(0.0f, half_line, 0.0f));
+    capsule.radius = radius;
+    b3CreateCapsuleShape(body, &def, &capsule);
+}
+} // namespace
+
+namespace
+{
+/// Destroys the bodies of the plants @p removed (by id) of @p bodies; Box3D wakes what rested on them.
+void destroy_foliage_bodies(std::unordered_map<uint32_t, b3BodyId>& bodies, const std::vector<uint32_t>& removed)
+{
+    for(const uint32_t id : removed)
+    {
+        const auto found = bodies.find(id);
+        if(found == bodies.end())
+        {
+            continue;
+        }
+        if(b3Body_IsValid(found->second))
+        {
+            b3DestroyBody(found->second);
+        }
+        bodies.erase(found);
+    }
+}
+
+/// Moves the plant body @p body where @p collider now stands, waking the bodies it leaves and the ones it comes into.
+void move_foliage_body(b3WorldId world, b3BodyId body, const physical_foliage_collider& collider)
+{
+    wake_foliage_neighbours(world, body);
+    b3Body_SetTransform(body, box3d::to_b3_pos(collider.position), box3d::to_b3(collider.rotation));
+    wake_foliage_neighbours(world, body);
+}
+
+/// The static body of @p collider of @p entity's plants in @p world, in category @p category, with the default surface,
+/// as a body without a material has; none for a plant without a shape, or whose mesh's hull points enclose no volume.
+auto create_foliage_body(box3d::world& world, entt::handle entity, const physical_foliage_collider& collider, uint64_t category)
+    -> hpp::optional<b3BodyId>
+{
+    if(!collider.hull && !collider.trunk.is_populated())
+    {
+        return hpp::nullopt;
+    }
+    const b3HullData* hull = collider.hull ? get_foliage_hull_data(world, collider.hull) : nullptr;
+    if(collider.hull && hull == nullptr)
+    {
+        return hpp::nullopt;
+    }
+    b3BodyDef def = b3DefaultBodyDef();
+    def.type = b3_staticBody;
+    def.userData = box3d::encode_entity(entity.entity());
+    def.position = box3d::to_b3_pos(collider.position);
+    def.rotation = box3d::to_b3(collider.rotation);
+    const b3BodyId body = b3CreateBody(world.id, &def);
+    b3ShapeDef shape = b3DefaultShapeDef();
+    shape.userData = box3d::encode_entity(entity.entity());
+    shape.baseMaterial = box3d::make_surface_material(physics_material{});
+    shape.filter = box3d::make_filter(category, UINT64_MAX);
+    // Plants exist only near moving bodies: sensors would see them come and go with those, not with themselves.
+    shape.enableSensorEvents = false;
+    shape.enableContactEvents = false;
+    shape.enableHitEvents = false;
+    shape.updateBodyMass = false;
+    add_foliage_shape(body, shape, collider, hull);
+    wake_foliage_neighbours(world.id, body);
+    return body;
+}
+} // namespace
+
+void box3d_backend::update_foliage_colliders(entt::handle entity,
+                                             const std::vector<physical_foliage_collider>& added,
+                                             const std::vector<uint32_t>& removed)
+{
+    auto* world = entity.registry()->ctx().find<box3d::world>();
+    if(world == nullptr || !world->is_valid())
+    {
+        return;
+    }
+    auto& bodies = world->foliage[entity.entity()];
+    destroy_foliage_bodies(bodies, removed);
+    const uint64_t category = box3d::get_layer_bits(entity);
+    for(const auto& collider : added)
+    {
+        if(const auto held = bodies.find(collider.id); held != bodies.end())
+        {
+            move_foliage_body(world->id, held->second, collider);
+        }
+        else if(const auto made = create_foliage_body(*world, entity, collider, category))
+        {
+            bodies.emplace(collider.id, *made);
+        }
+    }
+}
+
+void box3d_backend::remove_foliage_colliders(entt::handle entity)
+{
+    auto* world = entity.registry()->ctx().find<box3d::world>();
+    if(world == nullptr)
+    {
+        return;
+    }
+    auto found = world->foliage.find(entity.entity());
+    if(found == world->foliage.end())
+    {
+        return;
+    }
+    // The contact graph tracks a pair only between entities that both have a body (find_contact_links): a Foliage
+    // entity has none of its own, so no pair with its plants is owed an exit. On an entity that has a body, its pairs end
+    // at the next step, or by the destroy funnel when the entity is destroyed.
+    std::vector<uint32_t> every;
+    for(const auto& entry : found->second)
+    {
+        every.push_back(entry.first);
+    }
+    destroy_foliage_bodies(found->second, every);
+    world->foliage.erase(found);
+}
+
 void box3d_backend::on_create_cc_component(entt::registry& r, entt::entity e)
 {
     auto world = r.ctx().find<box3d::world>();
@@ -5576,8 +5780,17 @@ void box3d_backend::on_play_end(rtti::context& ctx)
     registry.on_destroy<box3d::character_controller>().disconnect<&on_destroy_box3d_cc_component>();
     registry.on_destroy<box3d::rigidbody>().disconnect<&on_destroy_box3d_rigidbody_component>();
 
-    // The world takes the terrains' bodies with it.
+    // The world takes the terrains' and the plants' bodies with it; the hulls it does not own.
     world.terrains.clear();
+    world.foliage.clear();
+    for(auto& entry : world.foliage_hulls)
+    {
+        if(entry.second.hull != nullptr)
+        {
+            b3DestroyHull(entry.second.hull);
+        }
+    }
+    world.foliage_hulls.clear();
     box3d::destroy_world(world);
     registry.ctx().erase<box3d::world>();
 }

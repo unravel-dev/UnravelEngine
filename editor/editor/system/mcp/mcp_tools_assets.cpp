@@ -1202,7 +1202,12 @@ void register_asset_tools(mcp_tool_registry& registry)
              "model's LOD measure, larger where coarser levels grow their pieces under Preserve Area. canopy_bounds "
              "is the box its leaf cards fill (the whole mesh for a plant without separate cards), whose rounded shape "
              "Canopy Normals bend toward and a Foliage Type's Canopy Occlusion darkens the middle of; null for a mesh "
-             "without one, such as a mesh with bones or morph targets. It also lists "
+             "without one, such as a mesh with bones or morph targets. trunk_bounds is the box of its trunk, square "
+             "across with the trunk's radius as its half width, from its foot up to half its height, or to where its "
+             "leaf cards start if that is higher: what a Foliage Type with Trunk collision collides by; null where it "
+             "has none. hull_points counts the points "
+             "of its convex hull its compile found, what a Foliage Type with Convex collision collides by (0 for none). "
+             "It also lists "
              "vertex and triangle counts, triangles per LOD, material slots (the "
              "indices scene_set_model_materials_batch takes) with their default materials, submeshes, the bones "
              "of a skinned mesh (which needs an Animation component to play clips), and the vertex channels the "
@@ -1249,7 +1254,8 @@ void register_asset_tools(mcp_tool_registry& registry)
                  }
              }
              const auto& canopy = data.get_canopy_bounds();
-             return {.text = fmt::format(R"({{"key":{},"uid":{},"bounds":{},"detail_bounds":{},"canopy_bounds":{},"vertices":{},"triangles":{},"lod_triangles":[{}],)"
+             const auto& trunk = data.get_trunk_bounds();
+             return {.text = fmt::format(R"({{"key":{},"uid":{},"bounds":{},"detail_bounds":{},"canopy_bounds":{},"trunk_bounds":{},"hull_points":{},"vertices":{},"triangles":{},"lod_triangles":[{}],)"
                                          R"("material_slots":{},"default_materials":{},"submeshes":{},"skinned_submeshes":{},"bones":{},)"
                                          R"("vertex_colors":{},"uv_sets":{},"morph_targets":[{}],"morphed_vertices":{}}})",
                                          make_json_string(handle.id()),
@@ -1257,6 +1263,8 @@ void register_asset_tools(mcp_tool_registry& registry)
                                          bbox_to_json(data.get_bounds()),
                                          bbox_to_json(data.get_detail_bounds()),
                                          canopy.is_populated() ? bbox_to_json(canopy) : std::string("null"),
+                                         trunk.is_populated() ? bbox_to_json(trunk) : std::string("null"),
+                                         data.get_hull_points().size(),
                                          data.get_vertex_count(),
                                          data.get_face_count(),
                                          fmt::join(lod_faces, ","),

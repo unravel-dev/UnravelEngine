@@ -18,7 +18,11 @@
  *   - mesh::find_card_submeshes tells the submesh of leaf cards from the trunk;
  *   - mesh::bake_canopy finds the box the leaf cards fill in the mesh's root space (the whole mesh's without cards) and
  *     the cards' area there (none without cards), bends their normals and tangent frames toward its ellipsoid's and
- *     leaves the trunk, and a mesh with morph targets, alone.
+ *     leaves the trunk, and a mesh with morph targets, alone;
+ *   - the trunk it finds is the box of the tube under the leaf cards, the tube's radius across, from its foot up to half
+ *     the plant's height (or where high cards start), where a node places it, in metres from centimetres under a
+ *     scaling node, kept by a loaded mesh; a mesh without cards stands on its lower half;
+ *     its hull points are a few of the vertices that reach farthest.
  */
 
 #include "../tests.h"
@@ -553,6 +557,142 @@ auto get_test_card_area(const mesh::load_data& data, const std::vector<bool>& ca
     return area;
 }
 
+/// The trunk a canopy's bake finds: the tube under the leaf cards, in the root space; a mesh without cards stands on its
+/// lower half.
+void test_trunk()
+{
+    auto tree = make_tree_load_data();
+    mesh::bake_canopy(tree, mesh::find_card_submeshes(tree), 0.0f);
+    // The tube is 8 m tall and the cards start near 2 m: the trunk goes on inside them, up to half the plant's height.
+    const float tree_top = 0.5f * std::max(tree.canopy_bbox.max.y, 8.0f);
+    check(tree.trunk_bbox.is_populated() && is_near(tree.trunk_bbox.min, math::vec3(-0.3f, 0.0f, -0.3f), 1e-4f) &&
+              is_near(tree.trunk_bbox.max, math::vec3(0.3f, tree_top, 0.3f), 1e-4f) && tree.canopy_bbox.min.y < tree_top,
+          "a tree's trunk is its tube's box, the tube's radius across, from its foot up to half the plant's height inside a "
+          "canopy that starts lower");
+
+    // Cards that start above half the plant's height (a palm): the trunk reaches them.
+    auto palm = make_tree_load_data();
+    for(uint32_t vertex = TREE_TRUNK_VERTICES; vertex < palm.vertex_count; ++vertex)
+    {
+        const math::vec3 position = read_tree_position(palm, vertex) * math::vec3(1.0f, 0.25f, 1.0f) + math::vec3(0.0f, 6.5f, 0.0f);
+        const float packed[4] = {position.x, position.y, position.z, 0.0f};
+        bgfx::vertexPack(packed, false, bgfx::Attrib::Position, palm.vertex_format, palm.vertex_data.data(), vertex);
+    }
+    palm.bbox.reset();
+    for(uint32_t vertex = 0; vertex < palm.vertex_count; ++vertex)
+    {
+        palm.bbox.add_point(read_tree_position(palm, vertex));
+    }
+    mesh::bake_canopy(palm, mesh::find_card_submeshes(palm), 0.0f);
+    check(palm.canopy_bbox.min.y > 0.5f * palm.canopy_bbox.max.y && std::abs(palm.trunk_bbox.max.y - palm.canopy_bbox.min.y) < 1e-4f,
+          "a trunk under cards that start above half the plant's height reaches up to them");
+
+    // A quarter turn about the trunk and a stretch along y: the tube stands as it did, twice as tall.
+    auto placed = make_tree_load_data();
+    placed.root_node = std::make_unique<mesh::armature_node>();
+    placed.root_node->submeshes = {0, 1};
+    placed.root_node->local_transform.set_rotation(math::vec3(0.0f, 0.0f, -1.0f), math::vec3(0.0f, 1.0f, 0.0f), math::vec3(1.0f, 0.0f, 0.0f));
+    placed.root_node->local_transform.set_scale(math::vec3(1.0f, 2.0f, 1.0f));
+    mesh::bake_canopy(placed, mesh::find_card_submeshes(placed), 0.0f);
+    check(is_near(placed.trunk_bbox.min, math::vec3(-0.3f, 0.0f, -0.3f), 1e-4f) &&
+              is_near(placed.trunk_bbox.max, math::vec3(0.3f, 2.0f * tree_top, 0.3f), 1e-3f),
+          "a trunk under a node is measured where the node places it");
+
+    // In centimetres under a root node that scales them to metres: the same trunk, measured where the node places it.
+    auto centimetres = make_tree_load_data();
+    for(uint32_t vertex = 0; vertex < centimetres.vertex_count; ++vertex)
+    {
+        const math::vec3 position = read_tree_position(centimetres, vertex) * 100.0f;
+        const float packed[4] = {position.x, position.y, position.z, 0.0f};
+        bgfx::vertexPack(packed, false, bgfx::Attrib::Position, centimetres.vertex_format, centimetres.vertex_data.data(), vertex);
+    }
+    centimetres.bbox.min *= 100.0f;
+    centimetres.bbox.max *= 100.0f;
+    centimetres.root_node = std::make_unique<mesh::armature_node>();
+    centimetres.root_node->submeshes = {0, 1};
+    centimetres.root_node->local_transform.set_scale(math::vec3(0.01f));
+    mesh::bake_canopy(centimetres, mesh::find_card_submeshes(centimetres), 0.0f);
+    check(is_near(centimetres.trunk_bbox.min, tree.trunk_bbox.min, 1e-3f) && is_near(centimetres.trunk_bbox.max, tree.trunk_bbox.max, 1e-3f),
+          "a trunk in centimetres under a node that scales it to metres is the same trunk");
+
+    // Without cards the whole mesh is the canopy: a sphere's trunk stands in its lower half, narrower than the sphere.
+    auto sphere = make_split_sphere_load_data();
+    mesh::bake_canopy(sphere, mesh::find_card_submeshes(sphere), 0.0f);
+    const auto& round = sphere.trunk_bbox;
+    check(round.is_populated() && std::abs(round.min.y - sphere.bbox.min.y) < 1e-4f &&
+              std::abs(round.max.y - (sphere.bbox.min.y + sphere.bbox.max.y) * 0.5f) < 1e-4f &&
+              is_near(round.get_center() * math::vec3(1.0f, 0.0f, 1.0f), math::vec3(0.0f), 1e-3f) && round.get_extents().x > 0.3f &&
+              round.get_extents().x < 0.9f,
+          "a mesh without leaf cards stands on its lower half, narrower than it is");
+    // The same sphere in centimetres under a node that scales it to metres stands on its lower half in metres.
+    auto sphere_centimetres = make_split_sphere_load_data();
+    for(uint32_t vertex = 0; vertex < sphere_centimetres.vertex_count; ++vertex)
+    {
+        const math::vec3 position = read_tree_position(sphere_centimetres, vertex) * 100.0f;
+        const float packed[4] = {position.x, position.y, position.z, 0.0f};
+        bgfx::vertexPack(packed, false, bgfx::Attrib::Position, sphere_centimetres.vertex_format, sphere_centimetres.vertex_data.data(), vertex);
+    }
+    sphere_centimetres.bbox.min *= 100.0f;
+    sphere_centimetres.bbox.max *= 100.0f;
+    sphere_centimetres.root_node = std::make_unique<mesh::armature_node>();
+    for(uint32_t submesh = 0; submesh < uint32_t(sphere_centimetres.submeshes.size()); ++submesh)
+    {
+        sphere_centimetres.root_node->submeshes.push_back(submesh);
+    }
+    sphere_centimetres.root_node->local_transform.set_scale(math::vec3(0.01f));
+    mesh::bake_canopy(sphere_centimetres, mesh::find_card_submeshes(sphere_centimetres), 0.0f);
+    check(is_near(sphere_centimetres.trunk_bbox.min, round.min, 1e-3f) && is_near(sphere_centimetres.trunk_bbox.max, round.max, 1e-3f),
+          "a mesh without leaf cards in centimetres stands on its lower half where its node places it");
+
+    // The hull points are a few of the vertices, and in every direction they reach within a few hundredths of the
+    // mesh's size of as far as the whole mesh does: a hull around them is the mesh's.
+    const auto wraps = [](const mesh::load_data& data)
+    {
+        const auto& hull = data.hull_points;
+        const float size = math::length(data.bbox.get_dimensions());
+        std::mt19937 random(11);
+        std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+        bool reaches = hull.size() >= 4 && hull.size() <= 128;
+        for(int sample = 0; sample < 64 && reaches; ++sample)
+        {
+            const math::vec3 direction = math::normalize(math::vec3(unit(random), unit(random), unit(random)) + math::vec3(0.0f, 0.0f, 1e-3f));
+            float mesh_reach = std::numeric_limits<float>::lowest();
+            for(uint32_t vertex = 0; vertex < data.vertex_count; ++vertex)
+            {
+                mesh_reach = std::max(mesh_reach, math::dot(read_tree_position(data, vertex), direction));
+            }
+            float hull_reach = std::numeric_limits<float>::lowest();
+            for(const auto& point : hull)
+            {
+                hull_reach = std::max(hull_reach, math::dot(point, direction));
+            }
+            reaches = hull_reach <= mesh_reach + 1e-4f && hull_reach >= mesh_reach - 0.03f * size;
+        }
+        return reaches;
+    };
+    const bool on_sphere = std::all_of(sphere.hull_points.begin(),
+                                       sphere.hull_points.end(),
+                                       [](const math::vec3& point) { return std::abs(math::length(point) - 1.0f) < 1e-4f; });
+    check(wraps(tree) && wraps(sphere) && on_sphere, "the hull points are a few of the vertices, as far reaching as the whole mesh");
+    // A sphere pressed flat encloses no volume: it has no hull points.
+    auto flat = make_split_sphere_load_data();
+    for(uint32_t vertex = 0; vertex < flat.vertex_count; ++vertex)
+    {
+        const math::vec3 position = read_tree_position(flat, vertex) * math::vec3(1.0f, 0.0f, 1.0f);
+        const float packed[4] = {position.x, position.y, position.z, 0.0f};
+        bgfx::vertexPack(packed, false, bgfx::Attrib::Position, flat.vertex_format, flat.vertex_data.data(), vertex);
+    }
+    mesh::bake_canopy(flat, mesh::find_card_submeshes(flat), 0.0f);
+    check(flat.hull_points.empty(), "a flat mesh has no hull points");
+
+    mesh loaded;
+    const math::bbox baked = tree.trunk_bbox;
+    const auto hull = tree.hull_points;
+    check(loaded.load_mesh(std::move(tree), false) && loaded.get_trunk_bounds().min == baked.min && loaded.get_trunk_bounds().max == baked.max &&
+              loaded.get_hull_points() == hull,
+          "a loaded mesh keeps its trunk and its hull points");
+}
+
 void test_canopy()
 {
     // The canopy is the box of the needles alone; at 0 nothing bends.
@@ -698,6 +838,7 @@ void run_mesh_lods_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_preserve_area());
     RUN_CASE(test_mixed_pieces_fill_the_budget());
     RUN_CASE(test_canopy());
+    RUN_CASE(test_trunk());
 }
 
 } // namespace

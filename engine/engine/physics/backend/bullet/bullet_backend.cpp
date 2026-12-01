@@ -29,6 +29,8 @@
 #include <btBulletCollisionCommon.h>
 #include <btBulletDynamicsCommon.h>
 #include <BulletCollision/CollisionShapes/btHeightfieldTerrainShape.h>
+#include <BulletCollision/CollisionShapes/btUniformScalingShape.h>
+#include <LinearMath/btConvexHullComputer.h>
 #include <BulletDynamics/Character/btKinematicCharacterController.h>
 #include <BulletCollision/CollisionDispatch/btGhostObject.h>
 #include <LinearMath/btGeometryUtil.h>
@@ -351,8 +353,8 @@ static btScalar combined_friction_callback(const btCollisionObject* body0,
 {
     int raw_mode0 = body0->getUserIndex2();
     int raw_mode1 = body1->getUserIndex2();
-    auto mode0 = decode_restitution_combine(raw_mode0);
-    auto mode1 = decode_restitution_combine(raw_mode1);
+    auto mode0 = decode_friction_combine(raw_mode0);
+    auto mode1 = decode_friction_combine(raw_mode1);
 
     auto friction = per_body_combine(body0, body1, f0, f1, mode0, mode1);
     const btScalar MAX_FRICTION = btScalar(10.);
@@ -1072,6 +1074,26 @@ struct world
         std::vector<std::shared_ptr<btRigidBody>> bodies;
     };
     std::unordered_map<entt::entity, terrain_colliders> terrains;
+
+    /// A plant's static body and the shape it alone owns (update_foliage_colliders).
+    struct foliage_collider
+    {
+        std::shared_ptr<btCollisionShape> shape;
+        std::shared_ptr<btRigidBody> body;
+        /// Where the shape stands in the plant's space.
+        btTransform local = btTransform::getIdentity();
+    };
+    /// A Foliage component's plant colliders, by plant id.
+    std::unordered_map<entt::entity, std::unordered_map<uint32_t, foliage_collider>> foliage;
+    /// The convex hull of a mesh plants collide by, shared by every plant of it, and the loaded mesh it was built from:
+    /// a mesh loaded again is built again. A null hull for a mesh whose points enclose no volume.
+    struct foliage_hull
+    {
+        std::weak_ptr<unravel::mesh> source;
+        std::shared_ptr<btConvexHullShape> hull;
+    };
+    /// The hulls plants collide by, by mesh key.
+    std::unordered_map<std::string, foliage_hull> foliage_hulls;
 
     bool in_simulate{};
     float elapsed{};
@@ -3170,6 +3192,7 @@ void bullet_backend::set_terrain_colliders(entt::handle entity, const physical_t
             info.m_restitution = material.restitution;
             info.m_rollingFriction = material.rolling_resistance;
             auto body = std::make_shared<btRigidBody>(info);
+            body->setUserIndex2(bullet::encode_combine_modes(material.friction_combine, material.restitution_combine));
             body->setWorldTransform(btTransform(btQuaternion::getIdentity(), bullet::to_bullet(centre)));
             body->setUserIndex(int(entity.entity()));
             body->setUserPointer(world);
@@ -3199,6 +3222,259 @@ void bullet_backend::remove_terrain_colliders(entt::handle entity)
         world->dynamics_world->removeRigidBody(body.get());
     }
     world->terrains.erase(found);
+}
+
+namespace
+{
+/// Wakes the dynamic bodies whose boxes meet @p plant's: a body asleep where a plant is made, moved or taken away stays
+/// asleep otherwise. Static and kinematic bodies are left as they are: Bullet never puts them to sleep again.
+void wake_bodies_around(btDynamicsWorld& world, const btCollisionObject& plant)
+{
+    struct waker : btBroadphaseAabbCallback
+    {
+        const btCollisionObject* plant = nullptr;
+        auto process(const btBroadphaseProxy* proxy) -> bool override
+        {
+            auto* object = static_cast<btCollisionObject*>(proxy->m_clientObject);
+            if(object != nullptr && object != plant && !object->isStaticOrKinematicObject() && !object->isActive())
+            {
+                object->activate(true);
+            }
+            return true;
+        }
+    };
+    waker wake;
+    wake.plant = &plant;
+    btVector3 low;
+    btVector3 high;
+    plant.getCollisionShape()->getAabb(plant.getWorldTransform(), low, high);
+    world.getBroadphase()->aabbTest(low, high, wake);
+}
+
+/// The share of a hull's inner radius its faces move in by at most: a thin rock keeps a part of its thickness.
+constexpr btScalar FOLIAGE_HULL_SHRINK_CLAMP = 0.5f;
+
+/**
+ * @brief The convex hull of @p mesh_ref's hull points (mesh::get_hull_points); null for points that enclose no volume.
+ * Its faces move in by Bullet's margin, which rounds them out again, so it keeps the mesh's size as Box3D's hull does.
+ */
+auto make_foliage_hull(const mesh& mesh_ref) -> std::shared_ptr<btConvexHullShape>
+{
+    const auto& points = mesh_ref.get_hull_points();
+    if(points.size() < 4)
+    {
+        return nullptr;
+    }
+    auto hull = std::make_shared<btConvexHullShape>();
+    btConvexHullComputer computer;
+    // Three floats each, as far apart as the points are.
+    computer.compute(&points.front().x, int(sizeof(math::vec3)), int(points.size()), hull->getMargin(), FOLIAGE_HULL_SHRINK_CLAMP);
+    if(computer.vertices.size() < 4)
+    {
+        return nullptr;
+    }
+    for(int index = 0; index < computer.vertices.size(); ++index)
+    {
+        hull->addPoint(computer.vertices[index], false);
+    }
+    hull->recalcLocalAabb();
+    return hull;
+}
+
+/// The convex hull of @p mesh, made the first time a plant asks and again once the mesh loads again; null for a mesh
+/// whose hull points enclose no volume.
+auto get_foliage_hull_shape(bullet::world& world, const asset_handle<mesh>& mesh) -> std::shared_ptr<btConvexHullShape>
+{
+    const auto source = mesh.try_get();
+    if(!source)
+    {
+        return nullptr;
+    }
+    auto& entry = world.foliage_hulls[mesh.id()];
+    if(entry.source.lock() == source)
+    {
+        return entry.hull;
+    }
+    // The plants' shapes keep the hull it replaces alive.
+    entry.source = source;
+    entry.hull = make_foliage_hull(*source);
+    if(!entry.hull)
+    {
+        APPLOG_WARNING("The plants of {} have no convex collider: its points enclose no volume.", mesh.id());
+    }
+    return entry.hull;
+}
+
+/// The shape of @p collider and where in the plant's space it stands: its trunk's capsule, or its mesh's hull at its
+/// scale (sharing the hull); null for none.
+auto make_foliage_shape(bullet::world& world, const physical_foliage_collider& collider, btTransform& local) -> std::shared_ptr<btCollisionShape>
+{
+    local = btTransform::getIdentity();
+    if(collider.hull)
+    {
+        auto hull = get_foliage_hull_shape(world, collider.hull);
+        if(!hull)
+        {
+            return nullptr;
+        }
+        // The scaling shape keeps the hull it scales alive through the plant's shape.
+        struct scaled_hull : btUniformScalingShape
+        {
+            scaled_hull(std::shared_ptr<btConvexHullShape> hull, float scale) : btUniformScalingShape(hull.get(), scale), kept(std::move(hull))
+            {
+            }
+            std::shared_ptr<btConvexHullShape> kept;
+        };
+        return std::make_shared<scaled_hull>(std::move(hull), collider.scale);
+    }
+    // The capsule standing in the trunk's box: its radius the box's half width, its caps within the box.
+    const float radius = std::max(collider.trunk.get_extents().x * collider.scale, 0.005f);
+    const float line = std::max(collider.trunk.get_extents().y * collider.scale - radius, 0.0f) * 2.0f;
+    local.setOrigin(bullet::to_bullet(collider.trunk.get_center() * collider.scale));
+    return std::make_shared<btCapsuleShape>(radius, line);
+}
+} // namespace
+
+namespace
+{
+/// The plant bodies of a Foliage component, by plant id.
+using foliage_plants = std::unordered_map<uint32_t, bullet::world::foliage_collider>;
+
+/// Wakes the dynamic bodies touching @p going (sorted): Bullet leaves a body asleep when what holds it goes, where Box3D
+/// wakes it. Bodies near a plant that do not touch it sleep on.
+void wake_bodies_touching(btDynamicsWorld& world, const std::vector<const btCollisionObject*>& going)
+{
+    auto* dispatcher = world.getDispatcher();
+    for(int index = 0; index < dispatcher->getNumManifolds(); ++index)
+    {
+        const auto* manifold = dispatcher->getManifoldByIndexInternal(index);
+        if(manifold->getNumContacts() == 0)
+        {
+            continue;
+        }
+        for(const auto& [plant, other] : {std::make_pair(manifold->getBody0(), manifold->getBody1()),
+                                          std::make_pair(manifold->getBody1(), manifold->getBody0())})
+        {
+            if(std::binary_search(going.begin(), going.end(), plant) && !other->isStaticOrKinematicObject())
+            {
+                // Bullet hands a manifold's bodies out as const; waking one changes only its activation.
+                const_cast<btCollisionObject*>(other)->activate(true);
+            }
+        }
+    }
+}
+
+/// Takes the bodies of the plants @p removed (by id) of @p plants out of @p world, waking what rested on them.
+void remove_plant_bodies(bullet::world& world, foliage_plants& plants, const std::vector<uint32_t>& removed)
+{
+    std::vector<const btCollisionObject*> going;
+    for(const uint32_t id : removed)
+    {
+        if(const auto found = plants.find(id); found != plants.end())
+        {
+            going.push_back(found->second.body.get());
+        }
+    }
+    if(going.empty())
+    {
+        return;
+    }
+    std::sort(going.begin(), going.end());
+    wake_bodies_touching(*world.dynamics_world, going);
+    for(const uint32_t id : removed)
+    {
+        if(const auto found = plants.find(id); found != plants.end())
+        {
+            world.dynamics_world->removeRigidBody(found->second.body.get());
+            plants.erase(found);
+        }
+    }
+}
+
+/// Moves @p held where @p plant now stands, waking the bodies it leaves and the ones it comes into.
+void move_plant_body(btDynamicsWorld& world, bullet::world::foliage_collider& held, const btTransform& plant)
+{
+    wake_bodies_around(world, *held.body);
+    held.body->setWorldTransform(plant * held.local);
+    world.updateSingleAabb(held.body.get());
+    wake_bodies_around(world, *held.body);
+}
+
+/// The static body of @p collider of @p entity's plants in @p world, standing at @p plant on @p group, with the default
+/// surface, as a body without a material has; none for a plant without a shape.
+auto make_plant_body(bullet::world& world, entt::handle entity, const physical_foliage_collider& collider, const btTransform& plant, int group)
+    -> hpp::optional<bullet::world::foliage_collider>
+{
+    btTransform local;
+    auto shape = make_foliage_shape(world, collider, local);
+    if(!shape)
+    {
+        return hpp::nullopt;
+    }
+    const physics_material surface{};
+    btRigidBody::btRigidBodyConstructionInfo info(0.0f, nullptr, shape.get());
+    info.m_friction = surface.friction;
+    info.m_restitution = surface.restitution;
+    info.m_rollingFriction = surface.rolling_resistance;
+    auto body = std::make_shared<btRigidBody>(info);
+    body->setUserIndex2(bullet::encode_combine_modes(surface.friction_combine, surface.restitution_combine));
+    body->setWorldTransform(plant * local);
+    body->setUserIndex(int(entity.entity()));
+    body->setUserPointer(&world);
+    world.dynamics_world->addRigidBody(body.get(), group, -1);
+    wake_bodies_around(*world.dynamics_world, *body);
+    return bullet::world::foliage_collider{std::move(shape), std::move(body), local};
+}
+} // namespace
+
+void bullet_backend::update_foliage_colliders(entt::handle entity,
+                                              const std::vector<physical_foliage_collider>& added,
+                                              const std::vector<uint32_t>& removed)
+{
+    auto* world = entity.registry()->ctx().find<bullet::world>();
+    if(world == nullptr || !world->dynamics_world)
+    {
+        return;
+    }
+    auto& plants = world->foliage[entity.entity()];
+    remove_plant_bodies(*world, plants, removed);
+    const int group = entity.all_of<layer_component>() ? entity.get<layer_component>().layers.mask : int(layer_reserved::default_layer);
+    for(const auto& collider : added)
+    {
+        const btTransform plant(bullet::to_bullet(collider.rotation), bullet::to_bullet(collider.position));
+        if(const auto held = plants.find(collider.id); held != plants.end())
+        {
+            move_plant_body(*world->dynamics_world, held->second, plant);
+        }
+        else if(auto made = make_plant_body(*world, entity, collider, plant, group))
+        {
+            plants.emplace(collider.id, std::move(*made));
+        }
+    }
+}
+
+void bullet_backend::remove_foliage_colliders(entt::handle entity)
+{
+    auto* world = entity.registry()->ctx().find<bullet::world>();
+    if(world == nullptr || !world->dynamics_world)
+    {
+        return;
+    }
+    auto found = world->foliage.find(entity.entity());
+    if(found == world->foliage.end())
+    {
+        return;
+    }
+    // The contact graph tracks a pair only between entities that both have a body (find_contact_links): a Foliage
+    // entity has none of its own, so no pair with its plants is owed an exit. On an entity that has a body, its pairs end
+    // at the next step, or by the destroy funnel when the entity is destroyed.
+    std::vector<uint32_t> every;
+    for(const auto& plant : found->second)
+    {
+        every.push_back(plant.first);
+    }
+    remove_plant_bodies(*world, found->second, every);
+    world->foliage.erase(found);
 }
 
 void bullet_backend::on_create_cc_component(entt::registry& r, entt::entity e)
@@ -3916,7 +4192,7 @@ void bullet_backend::on_play_end(rtti::context& ctx)
     registry.on_destroy<bullet::character_controller>().disconnect<&on_destroy_bullet_cc_component>();
     registry.on_destroy<bullet::rigidbody>().disconnect<&on_destroy_bullet_rigidbody_component>();
 
-    // The terrains' bodies leave the world before it goes.
+    // The terrains' and the plants' bodies leave the world before it goes.
     for(auto& entry : world.terrains)
     {
         for(const auto& body : entry.second.bodies)
@@ -3925,6 +4201,15 @@ void bullet_backend::on_play_end(rtti::context& ctx)
         }
     }
     world.terrains.clear();
+    for(auto& entry : world.foliage)
+    {
+        for(const auto& plant : entry.second)
+        {
+            world.dynamics_world->removeRigidBody(plant.second.body.get());
+        }
+    }
+    world.foliage.clear();
+    world.foliage_hulls.clear();
 
     registry.ctx().erase<bullet::world>();
 }

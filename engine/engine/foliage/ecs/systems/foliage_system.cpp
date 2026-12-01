@@ -1,9 +1,12 @@
 #include "foliage_system.h"
 
 #include <engine/ecs/components/id_component.h>
+#include <engine/ecs/ecs.h>
 #include <engine/ecs/scene.h>
 #include <engine/engine.h>
+#include <engine/events.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
+#include <engine/foliage/foliage_collision.h>
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/foliage/foliage_query.h>
@@ -14,6 +17,8 @@
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
+#include <engine/physics/ecs/systems/physics_system.h>
+#include <engine/profiler/profiler.h>
 #include <engine/rendering/model.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/threading/threader.h>
@@ -202,13 +207,41 @@ auto get_terrain_id(const terrain_component& terrain) -> hpp::uuid
 
 } // namespace
 
-foliage_system::foliage_system() = default;
+foliage_system::foliage_system() : colliders_(std::make_unique<foliage_colliders>())
+{
+}
 foliage_system::~foliage_system() = default;
 
 auto foliage_system::init(rtti::context& ctx) -> bool
 {
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
+    auto& ev = ctx.get_cached<events>();
+    // After the physics makes its world at 10; before it tears the world down at -10.
+    ev.on_play_begin.connect(sentinel_, 5, this, &foliage_system::on_play_begin);
+    ev.on_play_end.connect(sentinel_, -5, this, &foliage_system::on_play_end);
     return true;
+}
+
+void foliage_system::on_play_begin(rtti::context& /*ctx*/)
+{
+    colliders_->reset();
+}
+
+void foliage_system::on_play_end(rtti::context& /*ctx*/)
+{
+    colliders_->reset();
+}
+
+void foliage_system::on_destroy_component(entt::registry& r, entt::entity e)
+{
+    auto& ctx = engine::context();
+    if(!ctx.has<foliage_system>() || !ctx.has<ecs>() || !ctx.get_cached<ecs>().is_main_registry(r))
+    {
+        return;
+    }
+    // Paused or running, the physics world holds the colliders until play ends.
+    auto* physics = ctx.has<physics_system>() ? ctx.get_cached<physics_system>().get_backend() : nullptr;
+    ctx.get_cached<foliage_system>().colliders_->remove(entt::handle(r, e), physics);
 }
 
 auto foliage_system::deinit(rtti::context& ctx) -> bool
@@ -232,10 +265,11 @@ auto foliage_system::deinit(rtti::context& ctx) -> bool
     }
     retired_rings_.clear();
     meshes_.clear();
+    colliders_->reset();
     return true;
 }
 
-void foliage_system::on_frame_update(scene& scn, const frame_times& /*times*/)
+void foliage_system::on_frame_update(scene& scn, const frame_times& times)
 {
     auto& registry = *scn.registry;
     auto view = registry.view<foliage_component>();
@@ -262,6 +296,16 @@ void foliage_system::on_frame_update(scene& scn, const frame_times& /*times*/)
                 (void)type->mesh_asset.try_get();
             }
         }
+    }
+    auto& ctx = engine::context();
+    if(&scn != &ctx.get_cached<ecs>().get_scene())
+    {
+        return;
+    }
+    if(auto* physics = physics_system::find_running_backend(ctx))
+    {
+        APP_SCOPE_PERF("Foliage/Colliders");
+        colliders_->update(scn, *physics, project_density_, times.scaled.count());
     }
 }
 

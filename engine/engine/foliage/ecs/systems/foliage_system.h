@@ -5,6 +5,7 @@
 #include <engine/assets/asset_handle.h>
 #include <engine/frame_times.h>
 
+#include <entt/entity/fwd.hpp>
 #include <hpp/uuid.hpp>
 #include <math/math.h>
 
@@ -31,6 +32,7 @@ class terrain_component;
 class foliage_scatter_ring;
 class foliage_gpu_store;
 class foliage_store;
+class foliage_colliders;
 struct foliage_type;
 struct foliage_scatter_source;
 struct foliage_select_input;
@@ -114,8 +116,12 @@ public:
     auto init(rtti::context& ctx) -> bool;
     auto deinit(rtti::context& ctx) -> bool;
 
-    /// Starts the loads of every Foliage component's types and store in @p scn, so they are there when drawn.
+    /// Starts the loads of every Foliage component's types and store in @p scn, so they are there when drawn, and while
+    /// the simulation runs gives the main scene's plants near moving bodies their colliders (foliage_colliders).
     void on_frame_update(scene& scn, const frame_times& times);
+
+    /// Takes away the colliders of a Foliage component that goes.
+    static void on_destroy_component(entt::registry& r, entt::entity e);
 
     /**
      * @brief The draw input of @p component's plants of @p source for this frame, for the view @p view (one view's
@@ -166,6 +172,10 @@ public:
     auto find_store(const asset_handle<foliage_store>& handle) const -> std::shared_ptr<const foliage_store>;
 
 private:
+    /// The physics world is made or torn down with play: the plants' colliders start over.
+    void on_play_begin(rtti::context& ctx);
+    void on_play_end(rtti::context& ctx);
+
     struct mesh_cache_entry
     {
         std::weak_ptr<mesh> mesh_ptr;
@@ -246,6 +256,7 @@ private:
     auto get_scatter_job_budget() -> uint32_t&;
 
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
+    std::unique_ptr<foliage_colliders> colliders_;
     std::map<hpp::uuid, std::unique_ptr<foliage_gpu_store>> gpu_stores_;
     std::map<const mesh*, mesh_cache_entry> meshes_;
     std::map<scatter_key, scatter_entry> scatter_;

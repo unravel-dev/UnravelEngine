@@ -21,6 +21,7 @@
 #include <engine/rendering/ecs/components/trail_component.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
+#include <engine/foliage/ecs/systems/foliage_system.h>
 #include <engine/terrain/ecs/systems/terrain_system.h>
 #include <engine/audio/ecs/components/audio_listener_component.h>
 
@@ -503,6 +504,7 @@ scene::scene(const std::string& tag_name)
     on_update<terrain_hole_component>(*registry).connect<&owned_component::on_create_component<terrain_hole_component>>();
     on_construct<foliage_component>(*registry).connect<&owned_component::on_create_component<foliage_component>>();
     on_update<foliage_component>(*registry).connect<&owned_component::on_create_component<foliage_component>>();
+    on_destroy<foliage_component>(*registry).connect<&foliage_system::on_destroy_component>();
     on_destroy<particle_emitter_component>(*registry).connect<&particle_emitter_component::on_destroy_component>();
 
     // Activation must refresh a probe whose product cubemaps were released while inactive.

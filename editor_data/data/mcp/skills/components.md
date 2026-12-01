@@ -844,7 +844,21 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   its cheaper far form, the frame nearest the view instead of a blend of three;
   foliage_bake_impostor {types} saves each type with
   use_impostor on, queues the bakes and lists what is still pending (call it
-  with no types until that list is empty).
+  with no types until that list is empty). far_canopy (on by default) keeps a
+  leafy type's forests past where its plants stop drawing, as a canopy over the
+  terrain in the colour its impostor's bake gives it. collision (none, trunk or
+  convex) makes its plants collide while the physics runs: trunk is a capsule
+  where the mesh's trunk stands, up to half its height or to where its leaf
+  cards start if higher (trees);
+  convex is the convex hull of the mesh (rocks, stumps; not a set of separate
+  stones, which one hull would join). The colliders are made only near
+  dynamic bodies, characters and falling ragdolls, and released when they
+  leave; a ray or cast that hits a plant reports the Foliage entity (a body
+  touching one raises no collision callback, as with a terrain), a ray far
+  from every body passes through the plants, a plant hidden while playing
+  collides no more from the next frame, and the plants Around Camera rules
+  grow never collide.
+  assets_get_mesh_info's trunk_bounds shows the trunk a mesh's compile found.
 - Wind (wind_component): the scene's first active one bends grass and sways
   plants: direction (degrees, 0 = +X, 90 = +Z), speed (m/s: 2 breeze, 6 fresh,
   12 strong), gust_strength (0 to 1), gust_size (metres across the waves that

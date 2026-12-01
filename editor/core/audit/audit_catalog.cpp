@@ -546,6 +546,18 @@ auto make_rules() -> std::vector<rule>
                     "Bake the impostor again: the type inspector's Bake Impostor button, or saving the type in the editor.",
                     {},
                     false});
+    list.push_back({rules::FOLIAGE_COLLISION_NO_SHAPE,
+                    "Collision Without Its Shape",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "A Foliage Type collides by its trunk or its convex hull, but its mesh's compile measured neither: "
+                    "it measures none for a mesh with bones or morph targets, and no hull for a flat mesh. Bodies and "
+                    "characters pass through its plants.",
+                    "Give the type a mesh without bones or morph targets, a Convex type a mesh with volume, or set its "
+                    "Collision to None.",
+                    {},
+                    false});
     list.push_back({rules::FOLIAGE_DISTANCE_SCALE,
                     "Foliage Drawn Farther Than Its Types Ask",
                     severity::info,

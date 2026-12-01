@@ -75,6 +75,10 @@ public:
 
     void set_terrain_colliders(entt::handle entity, const physical_terrain& terrain) override;
     void remove_terrain_colliders(entt::handle entity) override;
+    void update_foliage_colliders(entt::handle entity,
+                                  const std::vector<physical_foliage_collider>& added,
+                                  const std::vector<uint32_t>& removed) override;
+    void remove_foliage_colliders(entt::handle entity) override;
 
     auto get_world_stats() const -> world_stats override;
     void clear_kinematic_velocities(physics_component& comp) override;

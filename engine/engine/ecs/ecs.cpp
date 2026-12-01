@@ -37,4 +37,9 @@ auto ecs::get_scene() const -> const scene&
     return scene_;
 }
 
+auto ecs::is_main_registry(const entt::registry& registry) const -> bool
+{
+    return scene_.registry.get() == &registry;
+}
+
 } // namespace unravel

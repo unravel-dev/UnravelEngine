@@ -48,6 +48,9 @@ struct ecs
      */
     auto get_scene() const -> const scene&;
 
+    /// Whether @p registry is the main scene's: the one physics and the systems that feed it work on.
+    auto is_main_registry(const entt::registry& registry) const -> bool;
+
 private:
     /**
      * @brief The scene managed by the ECS.

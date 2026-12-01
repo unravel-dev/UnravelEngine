@@ -28,6 +28,17 @@ class material;
 /// The most levels of detail a foliage type draws, its impostor included.
 constexpr uint32_t FOLIAGE_MAX_LODS = 8;
 
+/// How a Foliage Type's plants collide with the bodies that come near them (foliage_collision.h).
+enum class foliage_collision : uint8_t
+{
+    /// They do not: bodies and characters pass through.
+    none,
+    /// Their trunk does: a capsule standing where the mesh's trunk is (mesh::get_trunk_bounds), for trees.
+    trunk,
+    /// Their whole shape does: the convex hull of the mesh, for rocks and boulders.
+    convex,
+};
+
 /**
  * @struct foliage_type
  * @brief One kind of plant or rock that a Foliage component places many of (a .foliage asset): its mesh with the mesh's
@@ -147,6 +158,8 @@ struct foliage_type
     /// The plant's colour seen from afar, linear, from its impostor's bake (get_foliage_impostor_far_colour); its alpha
     /// is 1 once baked, 0 before.
     math::vec4 impostor_far_colour{0.0f};
+    /// How the plants collide with bodies near them while the physics runs: never, by their trunk, or by their hull.
+    foliage_collision collision = foliage_collision::none;
 };
 
 /// The least share of its pixels a fading plant keeps: a dither of 0 would draw it whole (lod_params.x of 0).

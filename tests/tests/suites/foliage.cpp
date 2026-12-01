@@ -47,12 +47,18 @@
  *   - the wind a view draws with comes from the scene's first active Wind, its values kept in their ranges, and still
  *     air without one; a type's answer to it holds its bend, flutter, mesh height and wind distance;
  *   - a type's Base Shade reaches the shaders as the log2 of the light its plants' base gets, held to its range, 0 for
- *     a type that draws an impostor, and is kept through a JSON and a binary round trip.
+ *     a type that draws an impostor, and is kept through a JSON and a binary round trip;
+ *   - a plant collides only within the margin past what a body (asleep or awake, led by its speed) and the plant reach,
+ *     at the body's height, kept a while longer once made; each colliding plant gets its type's shape where it is
+ *     drawn, thinned and hidden plants none; on Box3D and Bullet a trunk is a capsule and a rock its mesh's hull, which
+ *     rays hit and bodies rest on, reporting the Foliage entity; the colliders follow the bodies, a felled tree, a tree
+ *     shown again as its body leaves and a type that stops colliding.
  */
 
 #include "../tests.h"
 
 #include <engine/foliage/ecs/components/foliage_component.h>
+#include <engine/foliage/foliage_collision.h>
 #include <engine/foliage/foliage_cull_constants.h>
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_far_canopy.h>
@@ -63,7 +69,13 @@
 #include <engine/foliage/foliage_renderer.h>
 #include <engine/foliage/foliage_scatter.h>
 #include <engine/ecs/components/transform_component.h>
+#include <engine/ecs/ecs.h>
+#include <engine/ecs/scene.h>
+#include <engine/engine.h>
 #include <engine/meta/ecs/components/wind_component.hpp>
+#include <engine/physics/backend/physics_backend.h>
+#include <engine/physics/ecs/components/physics_component.h>
+#include <engine/rendering/mesh.h>
 #include <engine/rendering/ecs/components/wind_component.h>
 #include <engine/rendering/wind.h>
 
@@ -3092,6 +3104,17 @@ void test_wind_round_trips()
     check(!distant_kept.far_canopy && distant_kept.impostor_far_colour == distant.impostor_far_colour && !distant_binary.far_canopy &&
               distant_binary.impostor_far_colour == distant.impostor_far_colour,
           "a Foliage Type keeps its Far Canopy and its baked far colour, in a scene file and in a binary document");
+
+    for(const auto collision : {foliage_collision::trunk, foliage_collision::convex})
+    {
+        foliage_type colliding;
+        colliding.collision = collision;
+        const auto kept = round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(colliding);
+        const auto binary = round_trip<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(colliding);
+        check(kept.collision == collision && binary.collision == collision,
+              "a Foliage Type keeps its Collision, in a scene file and in a binary document");
+    }
+    check(foliage_type{}.collision == foliage_collision::none, "a new Foliage Type's plants do not collide");
 }
 
 /// The far canopy: the colour the impostor's bake gives it, which types join it, and its weight, the complement of the
@@ -3240,6 +3263,430 @@ void test_far_canopy()
 #endif
 }
 
+/// The trunk of the collision tests' plants: 0.3 m across each way from its middle, 2 m tall.
+const math::bbox COLLISION_TRUNK(math::vec3(-0.3f, 0.0f, -0.3f), math::vec3(0.3f, 2.0f, 0.3f));
+
+/// A 2 m box standing on its origin (a rock), its trunk box @p trunk (empty for none) and, with @p has_hull, its corners
+/// as its hull points, loaded in system memory and registered as @p name for the plants of a test to collide by.
+auto make_collision_mesh(const std::string& name, const math::bbox& trunk, bool has_hull = true) -> asset_handle<mesh>
+{
+    mesh::load_data data;
+    data.vertex_format.begin(bgfx::RendererType::Noop).add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float).end();
+    data.vertex_count = 8;
+    data.vertex_data.assign(size_t(data.vertex_count) * data.vertex_format.getStride(), 0u);
+    data.bbox.reset();
+    for(uint32_t corner = 0; corner < 8; ++corner)
+    {
+        const float position[4] = {corner & 1u ? 1.0f : -1.0f, corner & 2u ? 2.0f : 0.0f, corner & 4u ? 1.0f : -1.0f, 0.0f};
+        bgfx::vertexPack(position, false, bgfx::Attrib::Position, data.vertex_format, data.vertex_data.data(), corner);
+        data.bbox.add_point(math::vec3(position[0], position[1], position[2]));
+        if(has_hull)
+        {
+            data.hull_points.emplace_back(position[0], position[1], position[2]);
+        }
+    }
+    // The six sides, two triangles each.
+    const uint32_t faces[12][3] = {{0, 2, 1}, {1, 2, 3}, {4, 5, 6}, {5, 7, 6}, {0, 1, 4}, {1, 5, 4},
+                                   {2, 6, 3}, {3, 6, 7}, {0, 4, 2}, {2, 4, 6}, {1, 3, 5}, {3, 7, 5}};
+    for(const auto& face : faces)
+    {
+        auto& triangle = data.triangle_data.emplace_back();
+        triangle.data_group_id = 0;
+        triangle.indices[0] = face[0];
+        triangle.indices[1] = face[1];
+        triangle.indices[2] = face[2];
+    }
+    data.triangle_count = uint32_t(data.triangle_data.size());
+    auto& submesh = data.submeshes.emplace_back();
+    submesh.data_group_id = 0;
+    submesh.vertex_start = 0;
+    submesh.vertex_count = data.vertex_count;
+    submesh.face_start = 0;
+    submesh.face_count = data.triangle_count;
+    data.trunk_bbox = trunk;
+    auto made = std::make_shared<mesh>();
+    if(!made->load_mesh(std::move(data), false))
+    {
+        return {};
+    }
+    auto& am = engine::context().get_cached<asset_manager>();
+    const std::string key = "engine:/embedded/foliage_test/" + name + ".mesh";
+    am.unload_asset<mesh>(key);
+    return am.get_asset_from_instance<mesh>(key, made);
+}
+
+/// The index of the cell of @p store at grid place (@p x, @p z), which it holds.
+auto get_test_cell(const foliage_store& store, int32_t x, int32_t z) -> size_t
+{
+    const int index = store.find_cell(x, z);
+    require(index >= 0, "the test store holds the cell it reads");
+    return size_t(index);
+}
+
+/// The ids of @p plants, in their order.
+auto get_colliding_ids(const std::vector<foliage_colliding_plant>& plants) -> std::vector<uint32_t>
+{
+    std::vector<uint32_t> ids;
+    for(const auto& plant : plants)
+    {
+        ids.push_back(plant.id);
+    }
+    return ids;
+}
+
+/// Which plants collide: those within the margin past what a body and the plant reach, at its height and across cells;
+/// held ones a while longer; larger plants farther; thinned and hidden ones never; a moved and scaled component's
+/// plants where they stand.
+void test_collision_plants()
+{
+    foliage_store store;
+    std::vector<foliage_placement> plants = {make_plant(math::vec3(5.0f, 0.0f, 5.0f)),
+                                             make_plant(math::vec3(12.0f, 0.0f, 5.0f)),
+                                             make_plant(math::vec3(33.0f, 0.0f, 5.0f)),
+                                             make_plant(math::vec3(60.0f, 0.0f, 60.0f), 0.0f, 3.0f),
+                                             make_plant(math::vec3(70.0f, 0.0f, 60.0f)),
+                                             make_plant(math::vec3(100.0f, 0.0f, 100.0f), 0.0f, 1.0f, 1)};
+    store.add(plants);
+    foliage_collision_shape trunk;
+    trunk.kind = foliage_collision::trunk;
+    trunk.trunk = COLLISION_TRUNK;
+    trunk.reach = 1.0f;
+    // Type 1 does not collide.
+    const std::vector<foliage_collision_shape> shapes = {trunk, foliage_collision_shape{}};
+    const math::mat4 identity(1.0f);
+    const auto find = [&](const std::vector<foliage_collision_body>& bodies,
+                          const std::vector<uint32_t>& held,
+                          const math::mat4& world,
+                          float density,
+                          const std::unordered_set<uint32_t>* hidden)
+    {
+        std::vector<foliage_colliding_plant> out;
+        find_foliage_colliding_plants(store, world, bodies, shapes, density, hidden, held, out);
+        return get_colliding_ids(out);
+    };
+    const auto nearby = [&](const std::vector<foliage_collision_body>& bodies, const std::vector<uint32_t>& held)
+    {
+        return find(bodies, held, identity, 1.0f, nullptr);
+    };
+    const auto awake = [](const math::vec3& position)
+    {
+        return foliage_collision_body{position, 0.5f};
+    };
+    const uint32_t first = plants[0].id;
+    const std::vector<uint32_t> none;
+    // An awake body 0.5 m across and plants reaching 1 m: the plants within 5.5 m collide.
+    check(nearby({awake(math::vec3(5.0f, 1.0f, 9.0f))}, none) == std::vector<uint32_t>{first},
+          "a body makes the plant within its margin collide, and not the one past it");
+    check(nearby({awake(math::vec3(30.0f, 1.0f, 5.0f))}, none) == std::vector<uint32_t>{plants[2].id},
+          "a body near a cell's edge makes the plants of the next cell collide");
+    check(nearby({awake(math::vec3(5.0f, 1.0f, 13.0f))}, none).empty(), "a plant 8 m away does not start colliding");
+    check(nearby({awake(math::vec3(5.0f, 1.0f, 13.0f))}, {first}) == std::vector<uint32_t>{first},
+          "a plant that collides keeps colliding within twice the margin");
+    check(nearby({awake(math::vec3(5.0f, 1.0f, 16.0f))}, {first}).empty(), "a plant that collides stops past twice the margin");
+    check(nearby({awake(math::vec3(5.0f, 60.0f, 5.0f))}, none).empty(), "a body far above the plants makes none collide");
+    check(nearby({}, {first}).empty(), "without bodies no plant collides");
+    check(nearby({awake(math::vec3(60.0f, 1.0f, 67.0f)), awake(math::vec3(70.0f, 1.0f, 67.0f))}, none) == std::vector<uint32_t>{plants[3].id},
+          "a plant three times larger collides three times farther from its middle");
+    check(nearby({awake(math::vec3(100.0f, 0.0f, 100.0f))}, none).empty(), "a plant of a type that does not collide never does");
+    const std::unordered_set<uint32_t> felled = {first};
+    check(find({awake(math::vec3(5.0f, 1.0f, 6.0f))}, none, identity, 0.0f, nullptr).empty() &&
+              find({awake(math::vec3(5.0f, 1.0f, 6.0f))}, none, identity, 1.0f, &felled).empty(),
+          "a plant the density thins or that is hidden does not collide");
+    const auto both = nearby({awake(math::vec3(8.0f, 1.0f, 5.0f))}, none);
+    check(both.size() == 2 && std::is_sorted(both.begin(), both.end()), "the plants that collide come sorted by id");
+    // A component moved 100 m along x and doubled: the first plant stands at (110, 0, 10) and reaches 2 m.
+    const math::mat4 world = glm::scale(glm::translate(math::mat4(1.0f), math::vec3(100.0f, 0.0f, 0.0f)), math::vec3(2.0f));
+    check(find({awake(math::vec3(110.0f, 1.0f, 16.0f))}, none, world, 1.0f, nullptr) == std::vector<uint32_t>{first},
+          "a moved and scaled component's plants collide where they stand, as far as they reach there");
+}
+
+/// What a colliding plant gets: its type's shape, where it is drawn, turned and scaled as drawn.
+void test_collision_colliders()
+{
+    const auto rock_mesh = make_collision_mesh("collision_rock", COLLISION_TRUNK);
+    require(static_cast<bool>(rock_mesh), "the collision test mesh is made");
+    const auto rock = rock_mesh.get();
+
+    foliage_type grass;
+    grass.mesh_asset = rock_mesh;
+    foliage_type tree = grass;
+    tree.collision = foliage_collision::trunk;
+    foliage_type boulder = grass;
+    boulder.collision = foliage_collision::convex;
+    check(make_foliage_collision_shape(grass, rock.get()).kind == foliage_collision::none, "a type that does not collide has no shape");
+    check(make_foliage_collision_shape(tree, nullptr).kind == foliage_collision::none, "a type without its mesh has no shape");
+    const auto trunk = make_foliage_collision_shape(tree, rock.get());
+    check(trunk.kind == foliage_collision::trunk && trunk.trunk.min == COLLISION_TRUNK.min && trunk.trunk.max == COLLISION_TRUNK.max &&
+              !trunk.hull,
+          "a Trunk type collides by its mesh's trunk");
+    check_near(trunk.reach, math::length(math::vec3(0.3f, 2.0f, 0.3f)), 1e-5f, "a trunk reaches as far as its box's farthest corner");
+    const auto hull = make_foliage_collision_shape(boulder, rock.get());
+    check(hull.kind == foliage_collision::convex && hull.hull == rock_mesh && !hull.trunk.is_populated(),
+          "a Convex type collides by its mesh's hull");
+    check_near(hull.reach, math::length(math::vec3(1.0f, 2.0f, 1.0f)), 1e-5f, "a hull reaches as far as its mesh's farthest corner");
+    const auto unmeasured = make_collision_mesh("collision_unmeasured", math::bbox{}, false);
+    check(make_foliage_collision_shape(tree, unmeasured.get().get()).kind == foliage_collision::none &&
+              make_foliage_collision_shape(boulder, unmeasured.get().get()).kind == foliage_collision::none,
+          "a type whose mesh's compile found no trunk or no hull points has no shape to collide by");
+
+    foliage_store store;
+    std::vector<foliage_placement> plants;
+    for(int index = 0; index < 60; ++index)
+    {
+        plants.push_back(make_plant(math::vec3(float(index % 8) * 3.0f + 1.0f, 0.5f, float(index / 8) * 3.0f + 1.0f),
+                                    float(index) * 0.7f,
+                                    0.5f + float(index % 5) * 0.25f,
+                                    uint16_t(index % 3)));
+    }
+    store.add(plants);
+    const std::vector<foliage_collision_shape> shapes = {make_foliage_collision_shape(grass, rock.get()), trunk, hull};
+    const math::mat4 world = glm::rotate(glm::translate(math::mat4(1.0f), math::vec3(10.0f, 2.0f, -4.0f)), 0.4f, math::vec3(0.0f, 1.0f, 0.0f));
+    // A body reaching over every plant.
+    const std::vector<foliage_collision_body> everywhere = {{math::vec3(20.0f, 2.0f, 6.0f), 100.0f}};
+    std::vector<foliage_colliding_plant> found;
+    find_foliage_colliding_plants(store, world, everywhere, shapes, 1.0f, nullptr, {}, found);
+    size_t colliding = 0;
+    bool placed = true;
+    for(const auto& plant : plants)
+    {
+        if(plant.type == 0)
+        {
+            continue;
+        }
+        ++colliding;
+        const auto match = std::find_if(found.begin(), found.end(), [&](const foliage_colliding_plant& c) { return c.id == plant.id; });
+        if(match == found.end())
+        {
+            placed = false;
+            continue;
+        }
+        const auto& cell = store.get_cells()[match->cell];
+        const auto collider = make_foliage_collider(store, *match, world, shapes[plant.type]);
+        const auto drawn = foliage_to_world(world, store.decode(cell, cell.instances[match->instance]));
+        placed = placed && collider.id == plant.id && math::length(collider.position - drawn.position) < 1e-4f &&
+                 std::abs(collider.scale - drawn.scale) < 1e-5f && std::abs(math::dot(collider.rotation, drawn.rotation)) > 0.99999f &&
+                 (plant.type == 1 ? collider.trunk.is_populated() && !collider.hull : collider.hull == rock_mesh && !collider.trunk.is_populated());
+    }
+    check(found.size() == colliding && colliding > 0 && placed,
+          "each colliding plant gets its type's shape where it is drawn, turned and scaled as drawn; the others none");
+}
+
+/// What a ray cast from @p origin along @p direction for 30 m hits, as an entity and a distance; a null entity and -1 for
+/// nothing.
+auto cast_test_ray(physics_backend& backend, const math::vec3& origin, const math::vec3& direction) -> std::pair<entt::entity, float>
+{
+    const auto hit = backend.ray_cast(origin, direction, 30.0f, -1, false);
+    return hit ? std::make_pair(hit->entity, hit->distance) : std::make_pair(entt::entity{entt::null}, -1.0f);
+}
+
+/// On @p type, a trunk collider is a capsule in the trunk's box at the plant's scale and a hull the mesh's hull: rays
+/// hit them reporting the Foliage entity, a body rests on the hull, and taking them away clears the way.
+void test_collision_backend(rtti::context& ctx, physics_backend_type type, const char* name)
+{
+    const auto rock_mesh = make_collision_mesh("collision_backend_rock", COLLISION_TRUNK);
+    require(static_cast<bool>(rock_mesh), "the collision test mesh is made");
+    auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
+    auto backend = create_physics_backend(type);
+    backend->init();
+    const math::vec3 origin(3000.0f, 0.0f, 3000.0f);
+    auto plants = scene::create_entity(registry, "plants");
+    (void)plants.get_or_emplace<active_component>();
+    auto ball = scene::create_entity(registry, "ball");
+    ball.get<transform_component>().set_position_global(origin + math::vec3(10.0f, 5.0f, 0.0f));
+    (void)ball.get_or_emplace<active_component>();
+    auto& body = ball.emplace<physics_component>();
+    body.set_body_type(rigidbody_type::dynamic);
+    body.set_is_using_gravity(true);
+    physics_compound_shape compound;
+    physics_sphere_shape sphere;
+    sphere.radius = 0.5f;
+    compound.shape = sphere;
+    body.set_shapes({compound});
+    backend->on_play_begin(ctx);
+
+    physical_foliage_collider tree;
+    tree.id = 7;
+    tree.position = origin;
+    tree.scale = 2.0f;
+    tree.trunk = COLLISION_TRUNK;
+    physical_foliage_collider rock;
+    rock.id = 9;
+    rock.position = origin + math::vec3(10.0f, 0.0f, 0.0f);
+    rock.rotation = math::angleAxis(0.3f, math::vec3(0.0f, 1.0f, 0.0f));
+    rock.hull = rock_mesh;
+    backend->update_foliage_colliders(plants, {tree, rock}, {});
+    const delta_t dt(1.0f / 60.0f);
+    const auto step = [&](int count)
+    {
+        for(int i = 0; i < count; ++i)
+        {
+            backend->sync_to_physics(ctx, dt);
+            backend->simulate(dt);
+            backend->sync_from_physics(ctx);
+            backend->dispatch_contacts(ctx);
+        }
+    };
+    step(1);
+    const math::vec3 along_x(1.0f, 0.0f, 0.0f);
+    const auto trunk_hit = cast_test_ray(*backend, origin + math::vec3(-5.0f, 1.0f, 0.0f), along_x);
+    check(trunk_hit.first == plants.entity(), std::string(name) + ": a ray hits a trunk and reports the Foliage entity");
+    check_near(trunk_hit.second, 4.4f, 0.02f, std::string(name) + ": a trunk is as wide as its box at the plant's scale");
+    check(cast_test_ray(*backend, origin + math::vec3(-5.0f, 4.5f, 0.0f), along_x).first != plants.entity(),
+          std::string(name) + ": a ray over the trunk's top passes");
+    const auto rock_hit = cast_test_ray(*backend, origin + math::vec3(5.0f, 1.0f, 0.0f), along_x);
+    check(rock_hit.first == plants.entity(), std::string(name) + ": a ray hits a rock's hull and reports the Foliage entity");
+    // The rock's face toward the ray is turned 0.3 radians: the ray meets it 1 / cos(0.3) m before the rock's middle.
+    check_near(rock_hit.second, 5.0f - 1.0f / std::cos(0.3f), 0.03f, std::string(name) + ": a rock's hull stands where the plant is turned");
+    step(180);
+    check_near(ball.get<transform_component>().get_position_global().y - origin.y, 2.5f, 0.03f,
+               std::string(name) + ": a ball dropped on a rock rests on its hull");
+    // The ball has fallen asleep on the rock: taking the rock's collider away wakes it, and it falls.
+    backend->update_foliage_colliders(plants, {}, {rock.id});
+    step(60);
+    check(ball.get<transform_component>().get_position_global().y - origin.y < 0.0f,
+          std::string(name) + ": a ball asleep on a rock falls once the rock's collider goes");
+    backend->update_foliage_colliders(plants, {rock}, {});
+    // A plant that has its collider, sent again 1 m along x, is moved there.
+    physical_foliage_collider moved = tree;
+    moved.position = origin + math::vec3(1.0f, 0.0f, 0.0f);
+    backend->update_foliage_colliders(plants, {moved}, {});
+    check_near(cast_test_ray(*backend, origin + math::vec3(-5.0f, 1.0f, 0.0f), along_x).second, 5.4f, 0.02f,
+               std::string(name) + ": a plant sent again where it stands now is moved there");
+    backend->update_foliage_colliders(plants, {tree}, {});
+
+    backend->update_foliage_colliders(plants, {}, {tree.id});
+    const auto passed = cast_test_ray(*backend, origin + math::vec3(-5.0f, 1.0f, 0.0f), along_x);
+    check(passed.first == plants.entity() && passed.second > 10.0f, std::string(name) + ": a plant taken away lets a ray pass to the next");
+    backend->remove_foliage_colliders(plants);
+    check(cast_test_ray(*backend, origin + math::vec3(5.0f, 1.0f, 0.0f), along_x).first != plants.entity(),
+          std::string(name) + ": taking a component's colliders away takes every one");
+
+    backend->on_play_end(ctx);
+    scene::destroy_entity(ball);
+    scene::destroy_entity(plants);
+    backend->deinit();
+}
+
+/// The colliders follow the bodies: the plants near a ball collide and the far ones do not; the ball moved away takes
+/// them along; a felled tree and a type that stops colliding lose theirs.
+void test_collision_follows_bodies(rtti::context& ctx)
+{
+    const auto trunk_mesh = make_collision_mesh("collision_follow_tree", COLLISION_TRUNK);
+    require(static_cast<bool>(trunk_mesh), "the collision test mesh is made");
+    auto& am = ctx.get_cached<asset_manager>();
+    auto tree = std::make_shared<foliage_type>();
+    tree->mesh_asset = trunk_mesh;
+    tree->collision = foliage_collision::trunk;
+    const std::string type_key = "engine:/embedded/foliage_test/collision_tree.foliage";
+    am.unload_asset<foliage_type>(type_key);
+    const auto tree_type = am.get_asset_from_instance<foliage_type>(type_key, tree);
+    auto store = std::make_shared<foliage_store>();
+    std::vector<foliage_placement> plants = {make_plant(math::vec3(2.0f, 0.0f, 0.0f)), make_plant(math::vec3(70.0f, 0.0f, 0.0f))};
+    store->add(plants);
+    const std::string store_key = "engine:/embedded/foliage_test/collision.finst";
+    am.unload_asset<foliage_store>(store_key);
+    const auto store_handle = am.get_asset_from_instance<foliage_store>(store_key, store);
+
+    auto& scn = ctx.get_cached<ecs>().get_scene();
+    auto& registry = *scn.registry;
+    auto backend = create_physics_backend(physics_backend_type::box3d);
+    backend->init();
+    const math::vec3 origin(-3000.0f, 0.0f, 3000.0f);
+    auto forest = scene::create_entity(registry, "forest");
+    forest.get<transform_component>().set_position_global(origin);
+    (void)forest.get_or_emplace<active_component>();
+    auto& component = forest.emplace<foliage_component>();
+    component.set_types({tree_type});
+    component.set_store(store_handle);
+    auto ball = scene::create_entity(registry, "ball");
+    ball.get<transform_component>().set_position_global(origin + math::vec3(0.0f, 0.5f, 0.0f));
+    (void)ball.get_or_emplace<active_component>();
+    auto& body = ball.emplace<physics_component>();
+    body.set_body_type(rigidbody_type::dynamic);
+    body.set_is_using_gravity(false);
+    physics_compound_shape compound;
+    physics_sphere_shape sphere;
+    sphere.radius = 0.5f;
+    compound.shape = sphere;
+    body.set_shapes({compound});
+    backend->on_play_begin(ctx);
+    const delta_t dt(1.0f / 60.0f);
+    foliage_colliders colliders;
+    const auto update = [&]()
+    {
+        colliders.update(scn, *backend, 1.0f, dt.count());
+        backend->sync_to_physics(ctx, dt);
+        backend->simulate(dt);
+        backend->sync_from_physics(ctx);
+        backend->dispatch_contacts(ctx);
+    };
+    const math::vec3 along_z(0.0f, 0.0f, 1.0f);
+    const auto hits_tree = [&](float x)
+    {
+        return cast_test_ray(*backend, origin + math::vec3(x, 1.0f, -10.0f), along_z).first == forest.entity();
+    };
+
+    update();
+    check(hits_tree(2.0f) && !hits_tree(70.0f), "the tree beside the ball collides and the far one does not");
+    forest.get<transform_component>().set_position_global(origin + math::vec3(1.0f, 0.0f, 0.0f));
+    update();
+    check(hits_tree(3.0f) && !hits_tree(2.0f), "a moved forest's colliders move with it");
+    forest.get<transform_component>().set_position_global(origin);
+    update();
+    ball.get<transform_component>().set_position_global(origin + math::vec3(70.0f, 0.5f, 4.0f));
+    update();
+    check(!hits_tree(2.0f) && hits_tree(70.0f), "the ball moved away takes the colliders along");
+
+    const uint32_t far_id = store->decode_cell(get_test_cell(*store, 2, 0)).front().id;
+    component.hide_instance(far_id);
+    update();
+    check(!hits_tree(70.0f), "a felled tree loses its collider");
+    component.show_instance(far_id);
+    update();
+    check(hits_tree(70.0f), "a tree shown again collides again");
+    // Shown again in the update the ball leaves it: the tree gets no collider, and keeps none once hidden again.
+    component.hide_instance(far_id);
+    update();
+    component.show_instance(far_id);
+    ball.get<transform_component>().set_position_global(origin + math::vec3(2.0f, 0.5f, 4.0f));
+    update();
+    component.hide_instance(far_id);
+    update();
+    component.show_instance(far_id);
+    update();
+    check(hits_tree(2.0f) && !hits_tree(70.0f), "a tree shown again as the ball leaves it gets no collider");
+    ball.get<transform_component>().set_position_global(origin + math::vec3(70.0f, 0.5f, 4.0f));
+    update();
+    tree->collision = foliage_collision::none;
+    update();
+    check(!hits_tree(70.0f), "a type that stops colliding loses its colliders");
+
+    // A ball 9 m from the near tree, past the margin: at rest it makes the tree collide only when asleep beside it, and
+    // flying at it the tree collides ahead of it.
+    tree->collision = foliage_collision::trunk;
+    ball.get<transform_component>().set_position_global(origin + math::vec3(11.0f, 0.5f, 0.0f));
+    body.set_velocity_internal(math::vec3(0.0f));
+    colliders.update(scn, *backend, 1.0f, dt.count());
+    check(!hits_tree(2.0f), "a ball at rest past the margin makes the tree not collide");
+    body.set_velocity_internal(math::vec3(-100.0f, 0.0f, 0.0f));
+    colliders.update(scn, *backend, 1.0f, dt.count());
+    check(hits_tree(2.0f), "a ball flying at the tree makes it collide before it is within the margin");
+    // Asleep 5 m from the tree, past what a smaller margin would keep, the ball keeps it colliding.
+    tree->collision = foliage_collision::none;
+    colliders.update(scn, *backend, 1.0f, dt.count());
+    tree->collision = foliage_collision::trunk;
+    ball.get<transform_component>().set_position_global(origin + math::vec3(7.5f, 0.5f, 0.0f));
+    body.set_velocity_internal(math::vec3(0.0f));
+    body.set_sleeping_internal(true);
+    colliders.update(scn, *backend, 1.0f, dt.count());
+    check(hits_tree(2.0f), "a sleeping ball makes the plants within the margin collide");
+
+    backend->on_play_end(ctx);
+    scene::destroy_entity(ball);
+    scene::destroy_entity(forest);
+    backend->deinit();
+}
+
 void run_foliage_suite(rtti::context& ctx)
 {
     RUN_CASE(test_instance_encoding());
@@ -3277,6 +3724,11 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_gi_canopy());
     RUN_CASE(test_gi_canopy_shader_math());
     RUN_CASE(test_far_canopy());
+    RUN_CASE(test_collision_plants());
+    RUN_CASE(test_collision_colliders());
+    RUN_CASE(test_collision_backend(ctx, physics_backend_type::box3d, "Box3D"));
+    RUN_CASE(test_collision_backend(ctx, physics_backend_type::bullet, "Bullet"));
+    RUN_CASE(test_collision_follows_bodies(ctx));
     RUN_CASE(test_far_impostor_shaders());
 }
 

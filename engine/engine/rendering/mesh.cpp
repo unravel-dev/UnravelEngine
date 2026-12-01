@@ -288,6 +288,8 @@ void mesh::dispose()
     canopy_bbox_.reset();
     canopy_normals_ = 0.0f;
     canopy_leaf_area_ = 0.0f;
+    trunk_bbox_ = {};
+    hull_points_.clear();
 }
 
 namespace
@@ -570,6 +572,8 @@ auto mesh::load_mesh(load_data&& data, bool hardware_copy) -> bool
     canopy_bbox_ = data.canopy_bbox;
     canopy_normals_ = data.canopy_normals;
     canopy_leaf_area_ = data.canopy_leaf_area;
+    trunk_bbox_ = data.trunk_bbox;
+    hull_points_ = std::move(data.hull_points);
     result &= set_vertex_source(std::move(data.vertex_data), data.vertex_count, data.vertex_format);
     result &= set_primitives(std::move(data.triangle_data));
     result &= set_submeshes(data.submeshes);
@@ -3116,6 +3120,220 @@ auto find_canopy_bounds(const mesh::load_data& data, const std::vector<math::mat
     return bounds;
 }
 
+/// The share of a plant's height above its foot where its trunk is measured: above the flare of its roots, below most
+/// of its branches.
+constexpr float TRUNK_BAND_LOW = 0.02f;
+constexpr float TRUNK_BAND_HIGH = 0.2f;
+/// The slices the band is measured in, each a share of the plant's height: the trunk is the narrowest of them, between
+/// the whorls of branches that widen the others.
+constexpr float TRUNK_SLICE = 0.02f;
+/// The fewest points a slice is measured from.
+constexpr size_t TRUNK_SLICE_POINTS = 6;
+/// Which of the distances from the trunk's middle measured in a slice is its radius: most of the bark, past a stray
+/// root or twig.
+constexpr float TRUNK_RADIUS_RANK = 0.75f;
+/// The least trunk radius, in metres.
+constexpr float TRUNK_MIN_RADIUS = 0.02f;
+
+/// A trunk measured in one slice: its middle across (x, z) and its radius.
+struct trunk_slice
+{
+    math::vec2 middle{0.0f};
+    float radius = 0.0f;
+};
+
+/// The middle of @p points across, and the distance from it that TRUNK_RADIUS_RANK of them keep.
+auto measure_trunk_slice(const std::vector<math::vec2>& points) -> trunk_slice
+{
+    trunk_slice slice;
+    for(const auto& point : points)
+    {
+        slice.middle += point;
+    }
+    slice.middle /= float(points.size());
+    std::vector<float> distances;
+    distances.reserve(points.size());
+    for(const auto& point : points)
+    {
+        distances.push_back(math::length(point - slice.middle));
+    }
+    const auto rank = distances.begin() + std::ptrdiff_t(float(distances.size() - 1) * TRUNK_RADIUS_RANK);
+    std::nth_element(distances.begin(), rank, distances.end());
+    slice.radius = *rank;
+    return slice;
+}
+
+/// The narrowest slice of @p points (root space) between TRUNK_BAND_LOW and TRUNK_BAND_HIGH of @p height above @p foot,
+/// of those holding TRUNK_SLICE_POINTS points; else the points below TRUNK_BAND_HIGH measured as one, for a trunk with
+/// few vertices.
+auto measure_trunk(const std::vector<math::vec3>& points, float foot, float height) -> trunk_slice
+{
+    const auto slices = size_t(std::lround((TRUNK_BAND_HIGH - TRUNK_BAND_LOW) / TRUNK_SLICE));
+    std::vector<std::vector<math::vec2>> sliced(slices);
+    std::vector<math::vec2> low;
+    for(const auto& point : points)
+    {
+        const float share = height > 0.0f ? (point.y - foot) / height : 0.0f;
+        if(share <= TRUNK_BAND_HIGH)
+        {
+            low.emplace_back(point.x, point.z);
+        }
+        const float slice = std::floor((share - TRUNK_BAND_LOW) / TRUNK_SLICE);
+        if(slice >= 0.0f && slice < float(slices))
+        {
+            sliced[size_t(slice)].emplace_back(point.x, point.z);
+        }
+    }
+    trunk_slice narrowest;
+    bool found = false;
+    for(const auto& slice_points : sliced)
+    {
+        if(slice_points.size() < TRUNK_SLICE_POINTS)
+        {
+            continue;
+        }
+        const auto slice = measure_trunk_slice(slice_points);
+        if(!found || slice.radius < narrowest.radius)
+        {
+            narrowest = slice;
+            found = true;
+        }
+    }
+    return found ? narrowest : measure_trunk_slice(low);
+}
+
+/**
+ * @brief The box of a plant's trunk in @p data's root space: the vertices of the submeshes that are not its canopy
+ * (all of them without leaf cards, @p canopy: get_canopy_submeshes), placed by @p nodes, measured in the narrowest thin
+ * slice just above their foot (measure_trunk): their middle across, and the distance from it most of them keep. It
+ * reaches from the foot up to half the plant's height, or up to the canopy's bottom @p canopy_bottom where the canopy
+ * starts higher (a palm): the trunk goes on inside a canopy that starts low. The plant's top is the trunk's or the
+ * canopy's @p canopy_top, the higher. Empty without vertices.
+ */
+auto find_trunk_bounds(const mesh::load_data& data,
+                       const std::vector<bool>& canopy,
+                       const std::vector<math::mat4>& nodes,
+                       float canopy_bottom,
+                       float canopy_top) -> math::bbox
+{
+    // With separate leaf cards the other submeshes are the trunk and branches; without, every submesh is.
+    const bool has_separate_cards = std::any_of(canopy.begin(), canopy.end(), [](bool is_canopy) { return !is_canopy; });
+    std::vector<bool> is_trunk(canopy.size());
+    for(size_t index = 0; index < canopy.size(); ++index)
+    {
+        is_trunk[index] = has_separate_cards ? !canopy[index] : true;
+    }
+    const auto placed_by = find_canopy_vertex_submeshes(data, is_trunk);
+    std::vector<math::vec3> points;
+    for(uint32_t vertex = 0; vertex < data.vertex_count; ++vertex)
+    {
+        if(placed_by[vertex] < nodes.size())
+        {
+            points.push_back(math::vec3(nodes[placed_by[vertex]] * math::vec4(read_canopy_position(data, vertex), 1.0f)));
+        }
+    }
+    if(points.empty())
+    {
+        return {};
+    }
+    float foot = std::numeric_limits<float>::max();
+    float crown = std::numeric_limits<float>::lowest();
+    for(const auto& point : points)
+    {
+        foot = std::min(foot, point.y);
+        crown = std::max(crown, point.y);
+    }
+    const float height = std::max(canopy_top, crown) - foot;
+    const auto measured = measure_trunk(points, foot, height);
+    const math::vec2 middle = measured.middle;
+    const float radius = std::max(measured.radius, TRUNK_MIN_RADIUS);
+    const float top = std::max(canopy_bottom, foot + 0.5f * height);
+    return math::bbox(math::vec3(middle.x - radius, foot, middle.y - radius), math::vec3(middle.x + radius, top, middle.y + radius));
+}
+
+/// The directions the hull points are measured in, spread evenly over the sphere.
+constexpr uint32_t HULL_DIRECTIONS = 128;
+/// The least thickness hull points enclose, as a share of their span: thinner points (a card, a flat slab of
+/// vertices) make no hull.
+constexpr float HULL_MIN_THICKNESS = 1.0e-3f;
+
+/// Whether @p points enclose a volume: the farthest of them from the plane through three spread ones is off it by
+/// HULL_MIN_THICKNESS of their span.
+auto encloses_volume(const std::vector<math::vec3>& points) -> bool
+{
+    const auto farthest_from = [&](const auto& distance)
+    {
+        return *std::max_element(points.begin(),
+                                 points.end(),
+                                 [&](const math::vec3& a, const math::vec3& b) { return distance(a) < distance(b); });
+    };
+    const math::vec3 first = points.front();
+    const math::vec3 second = farthest_from([&](const math::vec3& p) { return math::length(p - first); });
+    const float span = math::length(second - first);
+    const math::vec3 along = span > 0.0f ? (second - first) / span : math::vec3(0.0f);
+    const math::vec3 third = farthest_from([&](const math::vec3& p) { return math::length(math::cross(p - first, along)); });
+    const math::vec3 normal = math::cross(second - first, third - first);
+    const float area = math::length(normal);
+    if(!(span > 0.0f) || !(area > HULL_MIN_THICKNESS * span * span))
+    {
+        return false;
+    }
+    const math::vec3 unit = normal / area;
+    const math::vec3 fourth = farthest_from([&](const math::vec3& p) { return std::abs(math::dot(p - first, unit)); });
+    return std::abs(math::dot(fourth - first, unit)) > HULL_MIN_THICKNESS * span;
+}
+
+/**
+ * @brief The vertices of @p data, placed by @p nodes (every submesh), that reach farthest in HULL_DIRECTIONS
+ * directions spread over the sphere (a Fibonacci lattice), each once, in root space: the points a convex hull around
+ * the mesh needs. Empty for fewer than four vertices, and for vertices that enclose no volume.
+ */
+auto find_hull_points(const mesh::load_data& data, const std::vector<math::mat4>& nodes) -> std::vector<math::vec3>
+{
+    const std::vector<bool> every_submesh(data.submeshes.size(), true);
+    const auto placed_by = find_canopy_vertex_submeshes(data, every_submesh);
+    std::vector<math::vec3> points;
+    for(uint32_t vertex = 0; vertex < data.vertex_count; ++vertex)
+    {
+        if(placed_by[vertex] < nodes.size())
+        {
+            points.push_back(math::vec3(nodes[placed_by[vertex]] * math::vec4(read_canopy_position(data, vertex), 1.0f)));
+        }
+    }
+    if(points.size() < 4)
+    {
+        return {};
+    }
+    const float golden_angle = math::pi<float>() * (3.0f - std::sqrt(5.0f));
+    std::vector<size_t> farthest(HULL_DIRECTIONS, 0);
+    for(uint32_t index = 0; index < HULL_DIRECTIONS; ++index)
+    {
+        const float y = 1.0f - 2.0f * (float(index) + 0.5f) / float(HULL_DIRECTIONS);
+        const float across = std::sqrt(std::max(1.0f - y * y, 0.0f));
+        const float turn = golden_angle * float(index);
+        const math::vec3 direction(across * std::cos(turn), y, across * std::sin(turn));
+        float reach = std::numeric_limits<float>::lowest();
+        for(size_t point = 0; point < points.size(); ++point)
+        {
+            const float along = math::dot(points[point], direction);
+            if(along > reach)
+            {
+                reach = along;
+                farthest[index] = point;
+            }
+        }
+    }
+    std::sort(farthest.begin(), farthest.end());
+    farthest.erase(std::unique(farthest.begin(), farthest.end()), farthest.end());
+    std::vector<math::vec3> hull;
+    hull.reserve(farthest.size());
+    for(const size_t point : farthest)
+    {
+        hull.push_back(points[point]);
+    }
+    return hull.size() >= 4 && encloses_volume(hull) ? hull : std::vector<math::vec3>{};
+}
+
 /// Vertex @p vertex's tangent frame, each axis normalized, or zero where @p data has none for it.
 auto read_canopy_frame(const mesh::load_data& data, uint32_t vertex) -> canopy_vertex_frame
 {
@@ -3276,6 +3494,8 @@ void mesh::bake_canopy(load_data& data, const std::vector<bool>& cards, float no
     data.canopy_bbox = math::bbox{};
     data.canopy_normals = 0.0f;
     data.canopy_leaf_area = 0.0f;
+    data.trunk_bbox = math::bbox{};
+    data.hull_points.clear();
     if(!can_bake_canopy(data))
     {
         return;
@@ -3285,6 +3505,12 @@ void mesh::bake_canopy(load_data& data, const std::vector<bool>& cards, float no
     const auto placed_by = find_canopy_vertex_submeshes(data, canopy);
     data.canopy_bbox = find_canopy_bounds(data, nodes, placed_by);
     data.canopy_leaf_area = find_canopy_leaf_area(data, cards, nodes);
+    // A canopy of leaf cards starts where the trunk ends; without cards the whole mesh is the canopy.
+    const bool has_cards = data.canopy_leaf_area > 0.0f;
+    const float canopy_bottom = has_cards && data.canopy_bbox.is_populated() ? data.canopy_bbox.min.y : std::numeric_limits<float>::lowest();
+    const float canopy_top = data.canopy_bbox.is_populated() ? data.canopy_bbox.max.y : std::numeric_limits<float>::lowest();
+    data.trunk_bbox = find_trunk_bounds(data, canopy, nodes, canopy_bottom, canopy_top);
+    data.hull_points = find_hull_points(data, nodes);
     const float strength = std::isfinite(normals) ? std::clamp(normals, 0.0f, 1.0f) : 0.0f;
     if(strength > 0.0f && data.canopy_bbox.is_populated() && bend_canopy_normals(data, canopy, nodes, placed_by, data.canopy_bbox, strength) > 0)
     {
@@ -3510,6 +3736,16 @@ auto mesh::get_canopy_normals() const -> float
 auto mesh::get_canopy_leaf_area() const -> float
 {
     return canopy_leaf_area_;
+}
+
+auto mesh::get_trunk_bounds() const -> const math::bbox&
+{
+    return trunk_bbox_;
+}
+
+auto mesh::get_hull_points() const -> const std::vector<math::vec3>&
+{
+    return hull_points_;
 }
 
 auto mesh::get_canopy_inverse_radii(const math::bbox& canopy) -> math::vec3

@@ -503,6 +503,15 @@ public:
         ///< The area of the leaf cards' faces at full detail in the mesh's root space, one side counted (mesh::bake_canopy):
         ///< the plant's leaf area, which its canopy spreads through. 0 without separate cards.
         float canopy_leaf_area = 0.0f;
+        ///< The box of a plant's trunk in the mesh's root space (mesh::bake_canopy): square across, its half width the
+        ///< trunk's radius, from the trunk's foot up to half the plant's height, or to where its canopy starts if that is
+        ///< higher; what a Foliage Type's trunk collider is.
+        ///< Empty for a mesh with bones or morph targets.
+        math::bbox trunk_bbox{};
+        ///< The vertices that reach farthest in a spread of directions, each once, in the mesh's root space
+        ///< (mesh::bake_canopy): the points a convex hull around the whole mesh needs, what a Foliage Type's convex
+        ///< collider is made from. Empty for a mesh with bones or morph targets.
+        std::vector<math::vec3> hull_points;
 
         ///< Additional LOD levels (LOD 1, 2, 3, ...) with simplified index buffers
         std::vector<lod_load_data> lods;
@@ -1138,6 +1147,13 @@ public:
     /// The leaf cards' area at full detail, one side counted (load_data::canopy_leaf_area); 0 without separate cards.
     auto get_canopy_leaf_area() const -> float;
 
+    /// The box of the plant's trunk in the mesh's root space (load_data::trunk_bbox); empty without one.
+    auto get_trunk_bounds() const -> const math::bbox&;
+
+    /// The points a convex hull around the whole mesh needs, in its root space (load_data::hull_points); empty
+    /// without them.
+    auto get_hull_points() const -> const std::vector<math::vec3>&;
+
     /**
      * @brief Gets the preparation status for this mesh.
      *
@@ -1578,6 +1594,10 @@ protected:
     float canopy_normals_ = 0.0f;
     ///< The leaf cards' area at full detail (load_data::canopy_leaf_area).
     float canopy_leaf_area_ = 0.0f;
+    ///< The plant's trunk (load_data::trunk_bbox).
+    math::bbox trunk_bbox_{};
+    ///< The points of the mesh's convex hull (load_data::hull_points).
+    std::vector<math::vec3> hull_points_;
     ///< Signed distance field baked at asset compile time, in object space. Consumed by the
     ///< GI tracer; invalid when the asset has none.
     std::vector<mesh_sdf> submesh_sdfs_;

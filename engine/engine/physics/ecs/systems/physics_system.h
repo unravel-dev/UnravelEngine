@@ -195,6 +195,9 @@ public:
     auto get_backend() -> physics_backend*;
     auto get_backend() const -> const physics_backend*;
 
+    /// The backend of the scene's physics while the simulation runs; null in edit mode or without a physics system.
+    static auto find_running_backend(rtti::context& ctx) -> physics_backend*;
+
 private:
     void on_frame_update(rtti::context& ctx, const frame_times& times);
     /// After every script: shows again the ragdolls whose character a script moved since the fixed steps.
