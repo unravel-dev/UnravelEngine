@@ -12,6 +12,7 @@
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
 #include <engine/rendering/material.h>
+#include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
@@ -65,6 +66,18 @@ void take_foliage_impostor(foliage_type_draw& draw)
 /// Jobs every ring together queues in one render frame at most: a flight over new ground fills its cells over a few
 /// frames instead of crowding the thread pool.
 constexpr uint32_t FOLIAGE_SCATTER_JOBS_PER_FRAME = 32;
+
+/// Whether a material of @p materials lights by the Foliage shading model.
+auto is_any_foliage_shaded(const std::vector<std::shared_ptr<material>>& materials) -> bool
+{
+    return std::any_of(materials.begin(),
+                       materials.end(),
+                       [](const std::shared_ptr<material>& mat)
+                       {
+                           const auto* graph = mat ? mat->safe_cast<graph_material>() : nullptr;
+                           return graph != nullptr && graph->get_shading_model() == material_shading_model::foliage;
+                       });
+}
 
 /// Whether every type of @p types is loaded: a ring grows with its types' placement settings, so it waits for them.
 auto are_types_loaded(const std::vector<foliage_type_draw>& types) -> bool
@@ -536,6 +549,7 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
                 draw.materials[slot] = mat;
             }
         }
+        draw.is_foliage_shaded = is_any_foliage_shaded(draw.materials);
         // Its size on screen and its height are the full-detail level's; culling holds every level.
         const auto& detail = draw.mesh_ptr->get_detail_bounds();
         take_foliage_impostor(draw);

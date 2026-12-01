@@ -1483,6 +1483,69 @@ void test_select_type_bounds()
 #endif
 }
 
+/// lighting.sh's EncodeGBufferSubsurfaceAlpha: the 8-bit alpha of the G-buffer's subsurface target.
+auto encode_subsurface_alpha(float opacity, float foliage) -> uint8_t
+{
+    const float curve = 1.0f - std::sqrt(1.0f - std::clamp(opacity, 0.0f, 1.0f));
+    const float steps = foliage > 0.5f ? 128.0f + std::floor(curve * 126.0f + 0.5f) : std::floor(curve * 127.0f + 0.5f);
+    // The render target stores the nearest of its 256 levels.
+    return uint8_t(std::floor(steps / 255.0f * 255.0f + 0.5f));
+}
+
+/// lighting.sh's DecodeGBufferSubsurfaceAlpha.
+auto decode_subsurface_alpha(uint8_t stored, float& foliage) -> float
+{
+    const float steps = std::floor(float(stored) / 255.0f * 255.0f + 0.5f);
+    foliage = steps >= 127.5f && steps <= 254.5f ? 1.0f : 0.0f;
+    const float curve = foliage > 0.5f ? (steps - 128.0f) / 126.0f : std::min(steps, 127.0f) / 127.0f;
+    const float remaining = 1.0f - curve;
+    return 1.0f - remaining * remaining;
+}
+
+void test_foliage_shading_packing()
+{
+    // The subsurface target's alpha holds the opacity in 127 steps of 1 - sqrt(1 - opacity) and the Foliage shading
+    // model above them.
+    bool round_trips = true;
+    for(const float model : {0.0f, 1.0f})
+    {
+        const int last = model > 0.5f ? 126 : 127;
+        for(int step = 0; step <= last; ++step)
+        {
+            const float remaining = 1.0f - float(step) / float(last);
+            const float opacity = 1.0f - remaining * remaining;
+            float foliage = -1.0f;
+            const float decoded = decode_subsurface_alpha(encode_subsurface_alpha(opacity, model), foliage);
+            round_trips = round_trips && foliage == model && std::abs(decoded - opacity) < 1e-5f;
+        }
+    }
+    check(round_trips, "every opacity step and both shading models survive the 8-bit target");
+    float foliage = -1.0f;
+    check(decode_subsurface_alpha(0, foliage) == 0.0f && foliage == 0.0f, "a target cleared to 0 reads Default Lit without opacity");
+    check(decode_subsurface_alpha(255, foliage) == 1.0f && foliage == 0.0f,
+          "a target cleared to 255 (the G-buffer's clear) reads Default Lit at an opacity of 1");
+    check(std::abs(decode_subsurface_alpha(encode_subsurface_alpha(1.0f, 1.0f), foliage) - 1.0f) < 1e-6f && foliage == 1.0f,
+          "a Foliage surface keeps an opacity of 1");
+    // The steps are finest near an opacity of 1, where the subsurface shadow's density changes fastest.
+    const float near_one = decode_subsurface_alpha(encode_subsurface_alpha(0.98f, 0.0f), foliage);
+    check(std::abs(near_one - 0.98f) < 0.5f / 255.0f, "an opacity near 1 keeps its value finer than an 8-bit step");
+#ifdef GI_TESTS_SHADER_DIR
+    // The shaders pack as the mirror above does, and every reader decodes through lighting.sh.
+    const std::string shaders = GI_TESTS_SHADER_DIR;
+    const auto lighting = read_text(shaders + "/lighting.sh");
+    const auto bake = read_text(shaders + "/foliage/fs_foliage_impostor_bake.eshader");
+    check(lighting.find("#define GBUFFER_SUBSURFACE_ALPHA_STEPS 127.0") != std::string::npos &&
+              lighting.find("#define GBUFFER_SUBSURFACE_FOLIAGE_BASE 128.0") != std::string::npos &&
+              lighting.find("#define GBUFFER_SUBSURFACE_FOLIAGE_STEPS 126.0") != std::string::npos &&
+              lighting.find("float curve = 1.0 - sqrt(1.0 - saturate(opacity));") != std::string::npos &&
+              lighting.find("step(GBUFFER_SUBSURFACE_FOLIAGE_BASE - 0.5, steps) * step(steps, 254.5)") != std::string::npos &&
+              lighting.find("EncodeGBufferSubsurfaceAlpha(data.subsurface_opacity, data.foliage)") != std::string::npos,
+          "the G-buffer packs the opacity and the shading model as the mirror does");
+    check(bake.find("DecodeGBufferSubsurfaceAlpha(subsurface.a).x") != std::string::npos,
+          "the impostor bake stores the plain opacity, not the packed alpha its mips would blend");
+#endif
+}
+
 void test_scatter_sources(rtti::context& ctx)
 {
     auto& am = ctx.get_cached<asset_manager>();
@@ -2424,6 +2487,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_gpu_layout());
     RUN_CASE(test_lod_choice());
     RUN_CASE(test_select_type_bounds());
+    RUN_CASE(test_foliage_shading_packing());
     RUN_CASE(test_view_selection());
     RUN_CASE(test_thinning());
     RUN_CASE(test_distance_thinning());

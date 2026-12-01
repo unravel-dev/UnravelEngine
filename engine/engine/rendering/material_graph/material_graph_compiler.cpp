@@ -3649,6 +3649,16 @@ private:
         result_.blend_mode = find_material_blend_mode(get_checked_setting(index, *find_material_setting_def(def, MATERIAL_BLEND_MODE_SETTING)))
                                  .value_or(material_blend_mode::opaque);
         result_.shading_model = get_material_shading_model(*state.node);
+        const auto* model_setting = find_material_graph_setting(*state.node, MATERIAL_SHADING_MODEL_SETTING);
+        if(model_setting != nullptr && *model_setting == get_material_shading_model_key(material_shading_model::foliage) &&
+           result_.shading_model != material_shading_model::foliage)
+        {
+            report(material_graph_severity::warning,
+                   state.node->id,
+                   MATERIAL_SHADING_MODEL_SETTING,
+                   fmt::format("Foliage lights only surfaces drawn before the lighting: with this Blend Mode the surface lights as {}.",
+                               get_material_shading_model_label(result_.shading_model)));
+        }
         result_.preserve_specular =
             get_checked_setting(index, *find_material_setting_def(def, MATERIAL_PRESERVE_SPECULAR_SETTING)) == MATERIAL_PRESERVE_SPECULAR_ON;
         const bool can_be_order_independent = is_material_blend_mode_order_dependent(result_.blend_mode);
@@ -3692,6 +3702,10 @@ private:
         if(result_.shading_model == material_shading_model::unlit)
         {
             defines_.push_back("#define MATERIAL_UNLIT 1");
+        }
+        if(result_.shading_model == material_shading_model::foliage)
+        {
+            defines_.push_back("#define MATERIAL_FOLIAGE 1");
         }
         collect_particle_use(index);
         if(result_.particle_use && is_output_normal_given(index))

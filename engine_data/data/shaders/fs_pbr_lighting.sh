@@ -62,6 +62,7 @@ GBufferDataSubsurface DecodeLightingSubsurfaceTexel(ivec2 texel)
     GBufferDataSubsurface subsurface;
     subsurface.subsurface_color = vec3_splat(0.0);
     subsurface.subsurface_opacity = 0.0;
+    subsurface.foliage = 0.0;
     return subsurface;
 #endif
 }
@@ -988,11 +989,19 @@ vec4 pbr_light(vec2 texcoord0, vec2 fragCoord)
     // Receivers with a subsurface colour also get the light that crossed the material in front of
     // them, attenuated by its extinction.
     bool has_subsurface = max(data.subsurface_color.x, max(data.subsurface_color.y, data.subsurface_color.z)) > 0.0;
+    // A Foliage surface is thin: its diffuse light wraps past the terminator, and its subsurface colour lets the light
+    // reaching its other side through (FoliageShadingDirect, FoliageTransmission).
+    bool is_foliage = data.foliage > 0.5;
+    float facing_NoL = dot(normalize(N), area_light.DiffuseL);
+    bool transmits = has_subsurface && data.subsurface_opacity < 1.0;
+    bool is_foliage_lit = is_foliage && (facing_NoL > -FOLIAGE_DIFFUSE_WRAP || transmits);
     // Outside the light's range and cone, or facing away without a subsurface colour to carry
     // light through, the light adds nothing whatever the shadow says: skip the shadow map taps
     // (and, for a local light, the blend). The cascade coverage view still needs them.
+    bool faces_away = NoL <= 0.0 && (is_foliage ? !is_foliage_lit : !has_subsurface);
+    bool is_unlit = light_mask <= 0.0 || faces_away;
     BRANCH
-    if(u_shadowMapShowCoverage <= 0.0 && (light_mask <= 0.0 || (NoL <= 0.0 && !has_subsurface)))
+    if(u_shadowMapShowCoverage <= 0.0 && is_unlit)
     {
 #if POINT_LIGHT || SPOT_LIGHT
         discard;
@@ -1001,19 +1010,27 @@ vec4 pbr_light(vec2 texcoord0, vec2 fragCoord)
 #endif
     }
     float subsurface_density = 0.0;
-    if(has_subsurface)
+    vec3 shadow_normal = N;
+    if(is_foliage)
+    {
+        // Thin: both sides take the shadow of the side facing the light, with no material to cross.
+        shadow_normal = facing_NoL < 0.0 ? -N : N;
+    }
+    else if(has_subsurface)
     {
         subsurface_density = SubsurfaceDensityFromOpacity(data.subsurface_opacity);
     }
-    ShadowTerms shadow = CalculateShadowTerms(world_position, N, L, precisionNormal, fragCoord, subsurface_density, colorCoverage);
+    ShadowTerms shadow = CalculateShadowTerms(world_position, shadow_normal, L, precisionNormal, fragCoord, subsurface_density, colorCoverage);
     float surface_shadow = shadow.surface;
     float subsurface_shadow = shadow.transmission;
     // Contact shadows: skipped where they cannot change the result (unlit, already fully
-    // shadowed, sky). They shadow the transmission too.
+    // shadowed, sky). They shadow the transmission too. A Foliage surface lit from behind takes none: its ray toward the
+    // light runs behind the leaf itself.
 #if PBR_CONTACT_SHADOWS
     float contact_shadow_length = u_light_data.w;
+    bool is_lit_from_behind = is_foliage && facing_NoL < 0.0;
     BRANCH
-    if(contact_shadow_length > 0.0 && NoL > 0.0 && surface_shadow > CONTACT_SHADOW_SKIP_BELOW && !isFarDepth(data.depth01))
+    if(contact_shadow_length > 0.0 && NoL > 0.0 && !is_lit_from_behind && surface_shadow > CONTACT_SHADOW_SKIP_BELOW && !isFarDepth(data.depth01))
     {
 #if DIRECTIONAL_LIGHT
         const float light_distance = 1.0e6;
@@ -1034,6 +1051,14 @@ vec4 pbr_light(vec2 texcoord0, vec2 fragCoord)
     float base_attenuation = intensity * light_mask * area_light.Falloff;
     float surface_attenuation = base_attenuation * surface_shadow;
     float subsurface_attenuation = base_attenuation * subsurface_shadow;
+
+    BRANCH
+    if(is_foliage)
+    {
+        vec3 foliage_lighting = FoliageShadingDirect(diffuse_color, specular_color, filtered_roughness, area_light, V, N, data.ambient_occlusion) +
+                                FoliageTransmission(data.subsurface_color, data.subsurface_opacity, area_light.DiffuseL, V, N);
+        return vec4(light_color * (surface_attenuation * foliage_lighting) + colorCoverage * u_shadowMapShowCoverage, 1.0);
+    }
 
     vec3 direct_surface_lighting = StandardShadingDirect(diffuse_color, specular_color, filtered_roughness, area_light, V, N, data.ambient_occlusion);
     // The hue follows the shadow map's transmittance alone; contact and cloud shadows only dim it.
@@ -1062,6 +1087,21 @@ vec4 pbr_light(vec2 texcoord0, vec2 fragCoord)
 }
 
 #if PBR_INDIRECT
+/// The colour the ambient light reaching a surface shows through it in, which joins its diffuse lobe: a Default Lit
+/// surface's subsurface colour, a Foliage surface's transmitted colour as far as light reaches its back
+/// (FoliageBackIrradianceShare, at most @p max_back_share), black without a subsurface colour.
+vec3 IndirectSubsurfaceColor(GBufferData data, vec3 N, float max_back_share)
+{
+    vec3 color = data.subsurface_color;
+    BRANCH
+    if(data.foliage > 0.5)
+    {
+        vec3 share = min(FoliageBackIrradianceShare(s_irradiance, N), vec3_splat(max_back_share));
+        color = FoliageTransmittedColor(data.subsurface_color, data.subsurface_opacity) * share;
+    }
+    return color;
+}
+
 #if PBR_INDIRECT_SCREEN_INPUTS
 // Separate indirect lighting + emissive pass (rendered once as a fullscreen quad, not per-light)
 vec4 pbr_indirect(vec2 texcoord0, vec2 fragCoord)
@@ -1149,7 +1189,9 @@ vec4 pbr_indirect(vec2 texcoord0, vec2 fragCoord)
 
     // The subsurface colour joins the diffuse lobe for indirect light (black without one), as the surface cache's
     // albedo carries it for the light other surfaces bounce off this one.
-    vec3 indirect_diffuse_color = data.diffuse_color + data.subsurface_color;
+    // A Foliage leaf's back takes on more than its front only by the environment's own measure: where the GI resolved
+    // the front, the sky's ratio knows nothing of what the canopy blocks.
+    vec3 indirect_diffuse_color = data.diffuse_color + IndirectSubsurfaceColor(data, N, mix(FOLIAGE_MAX_BACK_SHARE, 1.0, gi_served));
     vec3 indirect_lighting = StandardShadingIndirect(indirect_diffuse_color, indirect_diffuse, data.specular_color, indirect_specular, s_tex6, indirect_filtered_roughness, V, N);
     return vec4(indirect_lighting + data.emissive_color * pre_exposure_from_gpu(pre_exposure_gpu), 1.0f);
 }
@@ -1205,7 +1247,7 @@ vec4 pbr_indirect(vec2 texcoord0, vec2 fragCoord)
     vec3 probe_layer = CompleteProbeLayer(ResolveProbeLayer(probe_texel, u_probe_layer_params), environment_specular);
     vec3 indirect_specular = probe_layer * (occlusion * MultiBounceAOGain(occlusion, data.specular_color));
     // As in the full pass: the subsurface colour joins the diffuse lobe (black without one).
-    vec3 indirect_diffuse_color = data.diffuse_color + data.subsurface_color;
+    vec3 indirect_diffuse_color = data.diffuse_color + IndirectSubsurfaceColor(data, N, FOLIAGE_MAX_BACK_SHARE);
     vec3 indirect_lighting = StandardShadingIndirect(indirect_diffuse_color, indirect_diffuse, data.specular_color, indirect_specular, s_tex6, filtered_roughness, V, N);
     return vec4(indirect_lighting + data.emissive_color * pre_exposure_from_gpu(pre_exposure_gpu), 1.0);
 }

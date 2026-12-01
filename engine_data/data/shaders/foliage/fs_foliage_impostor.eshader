@@ -140,6 +140,8 @@ void main()
 	gbuffer.metallic = 0.0;
 	gbuffer.subsurface_color = saturate(subsurface.rgb);
 	gbuffer.subsurface_opacity = saturate(subsurface.a);
+	// The type's leaves light as Foliage where they let light through; its bark and the like keep Default Lit.
+	gbuffer.foliage = u_impostor_params.w * step(1e-3, max(gbuffer.subsurface_color.r, max(gbuffer.subsurface_color.g, gbuffer.subsurface_color.b)));
 
 	vec4 result[4];
 	EncodeGBuffer(gbuffer, result);

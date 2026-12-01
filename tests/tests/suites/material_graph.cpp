@@ -1544,6 +1544,29 @@ void test_blend_modes_and_shading_models()
     check(contains(opaque_unlit.shader, "#define MATERIAL_UNLIT 1") && !contains(opaque_unlit.shader, "MATERIAL_FORWARD") &&
               !opaque_unlit.is_translucent(),
           "an Opaque Unlit surface draws in the G-buffer");
+    // Foliage lights in the G-buffer alone: drawn after the lighting, a surface lights as Default Lit.
+    set_material_graph_setting(graph.nodes[output_index], MATERIAL_SHADING_MODEL_SETTING, get_material_shading_model_key(material_shading_model::foliage));
+    check(find_material_shading_model("foliage") == material_shading_model::foliage &&
+              std::string(get_material_shading_model_label(material_shading_model::foliage)) == "Foliage",
+          "Foliage is a Shading Model by its key and label");
+    const auto opaque_foliage = compile_material_graph(graph);
+    check(opaque_foliage.shading_model == material_shading_model::foliage && contains(opaque_foliage.shader, "#define MATERIAL_FOLIAGE 1") &&
+              !contains(opaque_foliage.shader, "MATERIAL_UNLIT") && is_material_output_pin_used(graph.nodes[output_index], "subsurface_color") &&
+              is_material_output_pin_used(graph.nodes[output_index], "base_color"),
+          "an Opaque Foliage surface marks the G-buffer and reads every lit channel and its subsurface");
+    set_material_graph_blend_mode(graph, material_blend_mode::translucent);
+    const auto translucent_foliage = compile_material_graph(graph);
+    const bool warns_foliage = std::any_of(translucent_foliage.diagnostics.begin(),
+                                           translucent_foliage.diagnostics.end(),
+                                           [](const material_graph_diagnostic& diagnostic)
+                                           {
+                                               return diagnostic.severity == material_graph_severity::warning &&
+                                                      diagnostic.message.find("lights as Default Lit") != std::string::npos;
+                                           });
+    check(translucent_foliage.shading_model == material_shading_model::default_lit && !contains(translucent_foliage.shader, "MATERIAL_FOLIAGE") &&
+              warns_foliage,
+          "a Translucent Foliage surface lights as Default Lit, and the compile says so");
+    set_material_graph_setting(graph.nodes[output_index], MATERIAL_SHADING_MODEL_SETTING, get_material_shading_model_key(material_shading_model::unlit));
     set_material_graph_blend_mode(graph, material_blend_mode::dithered);
     const auto dithered = compile_material_graph(graph);
     check(contains(dithered.shader, "#define MATERIAL_DITHERED 1") && !contains(dithered.shader, "MATERIAL_FORWARD") && dithered.is_translucent() &&

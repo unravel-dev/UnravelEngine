@@ -63,6 +63,9 @@ struct foliage_type_draw
     std::shared_ptr<gfx::texture> impostor_subsurface;
     /// The level that draws the impostor (foliage_lod_table::impostor_lod); FOLIAGE_NO_IMPOSTOR when it draws none.
     uint8_t impostor_lod = FOLIAGE_NO_IMPOSTOR;
+    /// A material of its mesh lights by the Foliage shading model: its impostor's texels with a subsurface colour light so
+    /// too (the atlases keep no shading model; bark and the like have no subsurface colour).
+    bool is_foliage_shaded = false;
     /// How the type answers the wind (get_foliage_type_wind, foliage_wind.sh's u_foliage_wind): its Wind Bend, its Wind
     /// Flutter and its Wind Distance (very far for none).
     math::vec4 wind{0.0f};

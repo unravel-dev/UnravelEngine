@@ -197,6 +197,8 @@ public enum MaterialShadingModel
     DefaultLit,
     /// <summary>Shows its Emissive alone.</summary>
     Unlit,
+    /// <summary>Thin leaves and blades: light passes through them in their Subsurface Color.</summary>
+    Foliage,
 }
 
 /// <summary>

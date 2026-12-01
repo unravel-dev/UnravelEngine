@@ -7,7 +7,8 @@
  * from the mesh's centre toward the eye, in mesh space (y up).
  *
  * u_impostor_params: x = frames along each side, y = 1 for the upper half of the directions only, z = the radius of
- * the mesh's bounds sphere, w unused. u_impostor_center: the centre of that sphere in mesh space.
+ * the mesh's bounds sphere, w = 1 when a material of the type lights by the Foliage shading model (the impostor's texels
+ * with a subsurface colour light so). u_impostor_center: the centre of that sphere in mesh space.
  *
  * The atlases (rows top down, a frame per tile, frames along each side):
  *   color:      base colour times its occlusion (sRGB), coverage in alpha;

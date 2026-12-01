@@ -189,6 +189,15 @@ result to go back.
   "on") keeps highlights and reflections at full strength under a low Opacity,
   as clear glass shows them; taa_response (0-1, default 0.5) lowers TAA's
   history under translucency-pass surfaces so moving ones do not smear.
+- Setting shading_model "foliage" (leaves, needles, blades): light reaching
+  one side shows through the other in subsurface_color, less of it the higher
+  subsurface_opacity (0 thin, 1 nothing through); its diffuse light softens
+  past the edge of its lit side, and ambient_occlusion dims its highlights too
+  (a canopy's inner leaves). Opaque and dithered surfaces only: a see-through
+  blend or a particle lights as default_lit, and so does every surface where
+  the subsurface feature limit is off. Change shading_model and the
+  Subsurface Color parameter in one material_graph_set: a property write in
+  between saves the graph the material had before.
 - Translucency-pass surfaces sort by object: where a large surface surrounds
   smaller ones (water under a boat's windows), set the Model's sort_priority
   (lower draws first, behind; the scale particle emitters use).

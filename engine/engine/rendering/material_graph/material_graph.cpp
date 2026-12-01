@@ -190,6 +190,7 @@ struct material_shading_model_names
 constexpr std::array<material_shading_model_names, MATERIAL_SHADING_MODEL_COUNT> MATERIAL_SHADING_MODEL_NAMES = {{
     {material_shading_model::default_lit, "default_lit", "Default Lit"},
     {material_shading_model::unlit, "unlit", "Unlit"},
+    {material_shading_model::foliage, "foliage", "Foliage"},
 }};
 
 /// Whether @p output blends without sorting (Order Independent on a blend that takes it).
@@ -642,7 +643,11 @@ auto get_material_shading_model(const material_graph_node& output) -> material_s
     {
         return material_shading_model::default_lit;
     }
-    return find_material_shading_model(*value).value_or(material_shading_model::default_lit);
+    const auto model = find_material_shading_model(*value).value_or(material_shading_model::default_lit);
+    // Foliage is a G-buffer model: what draws after the lighting (a see-through blend, a particle among them) lights as
+    // Default Lit.
+    const bool is_forward = is_material_blend_mode_forward(get_material_blend_mode(output));
+    return model == material_shading_model::foliage && is_forward ? material_shading_model::default_lit : model;
 }
 
 auto get_material_graph_shading_model(const material_graph& graph) -> material_shading_model

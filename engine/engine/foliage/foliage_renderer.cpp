@@ -188,7 +188,10 @@ void foliage_impostor_resources::bind(const foliage_type_draw& type) const
     const auto& bounds = type.mesh_ptr->get_bounds();
     const auto layout = get_foliage_impostor_layout(*type.type);
     gfx::set_uniform(u_impostor_params,
-                     math::vec4(float(layout.frames), layout.upper_half ? 1.0f : 0.0f, math::length(bounds.get_extents()), 0.0f));
+                     math::vec4(float(layout.frames),
+                                layout.upper_half ? 1.0f : 0.0f,
+                                math::length(bounds.get_extents()),
+                                type.is_foliage_shaded ? 1.0f : 0.0f));
     gfx::set_uniform(u_impostor_center, math::vec4(bounds.get_center(), 0.0f));
     gfx::set_texture(s_impostor_color, 0, type.impostor_color);
     gfx::set_texture(s_impostor_normal, 1, type.impostor_normal);

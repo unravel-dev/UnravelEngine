@@ -15,6 +15,8 @@
  *                               specular; AO 0 takes the indirect light) and glows with its Emissive
  *   MATERIAL_SPECULAR_WORKFLOW  the surface is diffuse, specular and glossiness, converted to the G-buffer's base
  *                               color, metallic and roughness (mg_specular_to_metallic)
+ *   MATERIAL_FOLIAGE            the surface lights by the Foliage shading model (thin transmission, wrapped diffuse,
+ *                               occluded highlights): marked in the subsurface attachment's alpha (EncodeGBuffer)
  * Opacity Mask Clip and Camera Fade Distance are the surface's. A plant darkens toward its base as its type's Base Shade
  * says (v_lod_params.z), in every variant. The "foliage" variant (FOLIAGE_GROUND) draws plants: a far one takes on the
  * ground under it (foliage/foliage_ground.sh).
@@ -142,6 +144,11 @@ void main()
 	gbuffer.metallic = saturate(s.metallic);
 	gbuffer.subsurface_color = saturate(s.subsurface_color);
 	gbuffer.subsurface_opacity = saturate(s.subsurface_opacity);
+#if MATERIAL_FOLIAGE
+	gbuffer.foliage = 1.0;
+#else
+	gbuffer.foliage = 0.0;
+#endif
 	// The plants around a plant shade its lower part: its colour darkens under every light by v_lod_params.z, the share
 	// of the light that reaches this point of it (1 on every other surface). Its specular stays.
 	gbuffer.base_color *= v_lod_params.z;
@@ -157,8 +164,20 @@ void main()
 		gbuffer.world_normal = normalize(mix(gbuffer.world_normal, ground.normal, ground.share));
 		gbuffer.roughness = mix(gbuffer.roughness, ground.roughness, ground.share);
 		gbuffer.metallic = gbuffer.metallic * (1.0 - ground.share);
+#if MATERIAL_FOLIAGE
+		// A Foliage pixel lights as the ground does (Default Lit, nothing through it) as far as the ground has taken
+		// over, dithered by another pattern than the clips above (they kept the pixels of theirs); the others keep their
+		// subsurface whole, so the light through the plant fades with the share, as its colour does.
+		if(ground.share > dither5x5(gl_FragCoord.xy))
+		{
+			gbuffer.foliage = 0.0;
+			gbuffer.subsurface_color = vec3_splat(0.0);
+			gbuffer.subsurface_opacity = 0.0;
+		}
+#else
 		gbuffer.subsurface_color = gbuffer.subsurface_color * (1.0 - ground.share);
 		gbuffer.subsurface_opacity = gbuffer.subsurface_opacity * (1.0 - ground.share);
+#endif
 	}
 #endif
 

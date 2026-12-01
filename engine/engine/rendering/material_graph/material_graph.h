@@ -257,23 +257,26 @@ auto is_material_blend_mode_forward(material_blend_mode mode) -> bool;
 auto is_material_blend_mode_order_dependent(material_blend_mode mode) -> bool;
 
 /**
- * @brief Which light a surface takes: the Surface Output's Shading Model. Unlit shows its Emissive alone. The values
- * are saved in compiled materials: append only.
+ * @brief Which light a surface takes: the Surface Output's Shading Model. Unlit shows its Emissive alone. Foliage is
+ * for thin leaves and blades: light passes through them in their Subsurface Color, their diffuse light wraps past the
+ * terminator, and their Ambient Occlusion dims their highlights too; a surface drawn after the lighting (a see-through
+ * Blend Mode, a particle) lights as Default Lit. The values are saved in compiled materials: append only.
  */
 enum class material_shading_model : uint8_t
 {
     default_lit,
     unlit,
+    foliage,
 };
 
-inline constexpr uint32_t MATERIAL_SHADING_MODEL_COUNT = 2;
+inline constexpr uint32_t MATERIAL_SHADING_MODEL_COUNT = 3;
 
-/// The Surface Output's setting naming its Shading Model ("default_lit", "unlit"); "default_lit" by default.
+/// The Surface Output's setting naming its Shading Model ("default_lit", "unlit", "foliage"); "default_lit" by default.
 inline constexpr const char* MATERIAL_SHADING_MODEL_SETTING = "shading_model";
 
-/// The key a Surface Output's MATERIAL_SHADING_MODEL_SETTING stores for @p model ("default_lit", "unlit").
+/// The key a Surface Output's MATERIAL_SHADING_MODEL_SETTING stores for @p model ("default_lit", "unlit", "foliage").
 auto get_material_shading_model_key(material_shading_model model) -> const char*;
-/// The name the editor shows for @p model ("Default Lit", "Unlit").
+/// The name the editor shows for @p model ("Default Lit", "Unlit", "Foliage").
 auto get_material_shading_model_label(material_shading_model model) -> const char*;
 /// The Shading Model a setting value names; none for an unknown key.
 auto find_material_shading_model(hpp::string_view key) -> hpp::optional<material_shading_model>;

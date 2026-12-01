@@ -60,6 +60,8 @@ struct GBufferDataSubsurface
 {
     vec3 subsurface_color;
     float subsurface_opacity;
+    /// 1 for a surface of the Foliage shading model, else 0.
+    float foliage;
 };
 
 struct GBufferDataDepth
@@ -79,6 +81,8 @@ struct GBufferData
     float metallic;
     vec3 subsurface_color;
     float subsurface_opacity;
+    /// 1 for a surface of the Foliage shading model, else 0.
+    float foliage;
     float depth;
     float depth01;
 
@@ -216,6 +220,35 @@ float F0RGBToMetallic(vec3 F0)
     return F0ToMetallic(F0RGBToF0(F0));
 }
 
+/// The subsurface attachment's alpha (8 bits) holds the shading model and the subsurface opacity, as 1 - sqrt(1 - opacity)
+/// (finest near an opacity of 1, where the subsurface shadow's density, SubsurfaceDensityFromOpacity, changes fastest):
+/// 0 to 127 a Default Lit surface's in 127 steps, 128 to 254 a Foliage one's in 126, and 255 Default Lit at an opacity
+/// of 1, so both values the target is cleared to (0 and 255) read Default Lit.
+#define GBUFFER_SUBSURFACE_ALPHA_STEPS 127.0
+#define GBUFFER_SUBSURFACE_FOLIAGE_BASE 128.0
+#define GBUFFER_SUBSURFACE_FOLIAGE_STEPS 126.0
+
+/// The subsurface attachment's alpha for @p opacity on a surface of the Foliage shading model (@p foliage 1) or not (0).
+float EncodeGBufferSubsurfaceAlpha(float opacity, float foliage)
+{
+    float curve = 1.0 - sqrt(1.0 - saturate(opacity));
+    float steps = foliage > 0.5 ? GBUFFER_SUBSURFACE_FOLIAGE_BASE + floor(curve * GBUFFER_SUBSURFACE_FOLIAGE_STEPS + 0.5)
+                                : floor(curve * GBUFFER_SUBSURFACE_ALPHA_STEPS + 0.5);
+    return steps / 255.0;
+}
+
+/// The subsurface opacity (x) and the Foliage shading model (y: 1, or 0 for Default Lit) the subsurface attachment's
+/// @p alpha holds. Returned by value: shaderc miscompiles out-parameters.
+vec2 DecodeGBufferSubsurfaceAlpha(float alpha)
+{
+    float steps = floor(alpha * 255.0 + 0.5);
+    float foliage = step(GBUFFER_SUBSURFACE_FOLIAGE_BASE - 0.5, steps) * step(steps, 254.5);
+    float curve = foliage > 0.5 ? (steps - GBUFFER_SUBSURFACE_FOLIAGE_BASE) / GBUFFER_SUBSURFACE_FOLIAGE_STEPS
+                                : min(steps, GBUFFER_SUBSURFACE_ALPHA_STEPS) / GBUFFER_SUBSURFACE_ALPHA_STEPS;
+    float remaining = 1.0 - curve;
+    return vec2(1.0 - remaining * remaining, foliage);
+}
+
 // base_color enters LINEAR (materials sample sRGB-flagged textures, hardware
 // decodes) and is stored sRGB-encoded: the target is an sRGB RGBA8 format, which
 // encodes on write and decodes on every read in the texture unit (8-bit linear
@@ -226,7 +259,7 @@ void EncodeGBuffer(in GBufferData data, inout vec4 result[4])
     result[0] = vec4(saturate(data.base_color), data.ambient_occlusion);
     result[1] = vec4(encodeNormalOctahedron(data.world_normal), data.metallic, data.roughness);
     result[2] = vec4(data.emissive_color, 0.0f);
-    result[3] = vec4(data.subsurface_color, data.subsurface_opacity);
+    result[3] = vec4(data.subsurface_color, EncodeGBufferSubsurfaceAlpha(data.subsurface_opacity, data.foliage));
 }
 
 
@@ -350,15 +383,26 @@ GBufferDataEmissive DecodeGBufferEmissiveTexel(
     return data;
 }
 
+// Integer texel for UV; clamps so texcoord==1 stays on the last texel (avoids out-of-range with floor).
+ivec2 GBufferTexelCoord(vec2 texcoord, sampler2D sizeRefSampler)
+{
+    ivec2 dim = textureSize(sizeRefSampler, 0);
+    vec2 f = texcoord * vec2(dim) - vec2_splat(1e-4);
+    return clamp(ivec2(floor(f)), ivec2(0, 0), dim - ivec2(1, 1));
+}
+
 GBufferDataSubsurface DecodeGBufferSubsurface(
     vec2 texcoord,
     sampler2D subsurfaceTex)
 {
     GBufferDataSubsurface data;
-    vec4 data3 = texture2D(subsurfaceTex, texcoord);   // subsurface_color, subsurface_opacity
+    // The nearest texel: its alpha packs the opacity with the shading model, which a filtered read would blend.
+    vec4 data3 = texelFetch(subsurfaceTex, GBufferTexelCoord(texcoord, subsurfaceTex), 0);   // subsurface_color, subsurface_opacity and shading model
 
     data.subsurface_color = data3.xyz;
-    data.subsurface_opacity = data3.w;
+    vec2 opacity_and_model = DecodeGBufferSubsurfaceAlpha(data3.w);
+    data.subsurface_opacity = opacity_and_model.x;
+    data.foliage = opacity_and_model.y;
 
     return data;
 }
@@ -368,10 +412,12 @@ GBufferDataSubsurface DecodeGBufferSubsurfaceTexel(
     sampler2D subsurfaceTex)
 {
     GBufferDataSubsurface data;
-    vec4 data3 = texelFetch(subsurfaceTex, texel, 0);   // subsurface_color, subsurface_opacity
+    vec4 data3 = texelFetch(subsurfaceTex, texel, 0);   // subsurface_color, subsurface_opacity and shading model
 
     data.subsurface_color = data3.xyz;
-    data.subsurface_opacity = data3.w;
+    vec2 opacity_and_model = DecodeGBufferSubsurfaceAlpha(data3.w);
+    data.subsurface_opacity = opacity_and_model.x;
+    data.foliage = opacity_and_model.y;
 
     return data;
 }
@@ -434,6 +480,7 @@ GBufferData ConstructGBuffer(
     data.emissive_color = emissive.emissive_color;
     data.subsurface_color = subsurface.subsurface_color;
     data.subsurface_opacity = subsurface.subsurface_opacity;
+    data.foliage = subsurface.foliage;
     data.depth01 = depth.depth01;
     data.depth = depth.depth;
     data.diffuse_color = ComputeDiffuseColor(data.base_color, data.metallic);
@@ -448,14 +495,6 @@ GBufferData DecodeGBuffer(vec2 texcoord, sampler2D tex0, sampler2D tex1, sampler
                             DecodeGBufferEmissive(texcoord, tex2),
                             DecodeGBufferSubsurface(texcoord, tex3),
                             DecodeGBufferDepth(texcoord, tex4));
-}
-
-// Integer texel for UV; clamps so texcoord==1 stays on the last texel (avoids out-of-range with floor).
-ivec2 GBufferTexelCoord(vec2 texcoord, sampler2D sizeRefSampler)
-{
-    ivec2 dim = textureSize(sizeRefSampler, 0);
-    vec2 f = texcoord * vec2(dim) - vec2_splat(1e-4);
-    return clamp(ivec2(floor(f)), ivec2(0, 0), dim - ivec2(1, 1));
 }
 
 // Deferred lighting: sample each G-buffer attachment at a single texel (no bilinear blend).
@@ -546,7 +585,7 @@ GBufferData DecodeGBufferSimple(
     data.depth = data4.depth;
     data.diffuse_color = ComputeDiffuseColor(data.base_color, data.metallic);
     data.specular_color = ComputeF0(0.5f, data.base_color, data.metallic);
-    // The following fields are not filled: emissive_color, subsurface_color, subsurface_opacity
+    // The following fields are not filled: emissive_color, subsurface_color, subsurface_opacity, foliage
     return data;
 }
 
@@ -886,6 +925,7 @@ float EnergyNormalization(float a2, float VoH, AreaLight Light)
 // 2: Oren-Nayar
 // 3: Gotanda
 // 4: GGX_Rough
+// Foliage's diffuse (FoliageShadingDirect) is Lambert's: keep it in step with a model changed here.
 #define PHYSICAL_DIFFUSE	0
 
 // Microfacet distribution function
@@ -956,6 +996,32 @@ vec3 eval_irradiance_sh_scaled(sampler2D coeff_tex, vec3 N, vec3 band_scale)
 vec3 eval_irradiance_sh(sampler2D coeff_tex, vec3 N)
 {
     return eval_irradiance_sh_scaled(coeff_tex, N, vec3_splat(1.0));
+}
+
+/// The irradiance of the full cosine lobes around N (front) and around -N (back).
+struct SHIrradianceBothSides
+{
+    vec3 front;
+    vec3 back;
+};
+
+/// SHIrradianceBothSides from one read of the SH: the back's odd band (band 1) changes sign, its even bands do not.
+/// Returned by value: shaderc miscompiles out-parameters.
+SHIrradianceBothSides eval_irradiance_sh_both_sides(sampler2D coeff_tex, vec3 N)
+{
+    float x = N.x, y = N.y, z = N.z;
+    float A0 = PI, A1 = (2.0 * PI) / 3.0, A2 = PI * 0.25;
+    vec3 even = texelFetch(coeff_tex, ivec2(0, 0), 0).rgb * (A0 * 0.282095);
+    vec3 odd = texelFetch(coeff_tex, ivec2(1, 0), 0).rgb * (A1 * 0.488603 * y) + texelFetch(coeff_tex, ivec2(2, 0), 0).rgb * (A1 * 0.488603 * z) +
+               texelFetch(coeff_tex, ivec2(3, 0), 0).rgb * (A1 * 0.488603 * x);
+    even += texelFetch(coeff_tex, ivec2(4, 0), 0).rgb * (A2 * 1.092548 * x * z) + texelFetch(coeff_tex, ivec2(5, 0), 0).rgb * (A2 * 1.092548 * y * z) +
+            texelFetch(coeff_tex, ivec2(6, 0), 0).rgb * (A2 * 1.092548 * x * y) +
+            texelFetch(coeff_tex, ivec2(7, 0), 0).rgb * (A2 * 0.315392 * (3.0 * z * z - 1.0)) +
+            texelFetch(coeff_tex, ivec2(8, 0), 0).rgb * (A2 * 0.546274 * (x * x - y * y));
+    SHIrradianceBothSides result;
+    result.front = even + odd;
+    result.back = even - odd;
+    return result;
 }
 
 /// The band factors of eval_irradiance_sh_cone: the cosine lobe restricted to the cone whose cosine-weighted solid
@@ -1745,6 +1811,38 @@ vec3 StandardShadingDirect(
     return (DiffuseLighting * EnergyPreservationFactor * DirectAO) + specular;
 }
 
+/// How far either side of the terminator a Foliage surface's diffuse light softens, as a cosine: N.L of -0.3 still
+/// gets a little, and from 0.3 up it is Lambert's.
+#define FOLIAGE_DIFFUSE_WRAP 0.3
+
+/// The diffuse cosine of a Foliage surface lit by @p Light: the light's own (its shape included), or where it is less,
+/// the cosine to the light's direction wrapped past the terminator as a sphere's horizon wraps it
+/// (SphereHorizonCosWrap: a parabola meeting Lambert's N.L with the same slope at FOLIAGE_DIFFUSE_WRAP, 0 at its
+/// negative), at the light's own scale (a segment's vector irradiance is shorter than 1). A lit leaf keeps its light, a
+/// card turning away darkens smoothly.
+float FoliageSoftNoL(AreaLight Light, vec3 N)
+{
+    float Scale = sqrt(0.5 + 0.5 * Light.LineCosSubtended);
+    float Wrapped = SphereHorizonCosWrap(dot(N, Light.DiffuseL), Square(FOLIAGE_DIFFUSE_WRAP));
+    return max(Light.NoL, Scale * Wrapped);
+}
+
+/// The direct light on a Foliage surface's own side, its cosine terms included: Default Lit's diffuse with a soft
+/// terminator (FoliageSoftNoL), and the Default Lit highlight dimmed by the specular occlusion of its Ambient Occlusion
+/// (a canopy's inner leaves).
+vec3 FoliageShadingDirect(vec3 DiffuseColor, vec3 SpecularColor, float LightingRoughness, AreaLight Light, vec3 V, vec3 N, float AO)
+{
+    N = normalize(N);
+#if APPLY_AO_TO_DIRECT
+    DiffuseColor *= AO;
+#endif
+    vec3 DiffuseLighting = Diffuse_Lambert(DiffuseColor) * FoliageSoftNoL(Light, N);
+    vec3 SpecularLighting = StandardShadingDirect(vec3_splat(0.0), SpecularColor, LightingRoughness, Light, V, N, 1.0) * Light.NoL;
+    float Roughness = MakeRoughnessSafe(LightingRoughness);
+    float SpecularOcclusion = GetSpecularOcclusion(max(dot(N, V), 1e-5), Roughness * Roughness, AO);
+    return DiffuseLighting + SpecularLighting * SpecularOcclusion;
+}
+
 /// The screen-space ambient occlusion (GTAO, or ASSAO when GTAO is off) at its intensity.
 /// Without either pass the texture reads white (visibility 1).
 float ScreenSpaceAO(float Visibility, float Intensity)
@@ -2003,6 +2101,38 @@ vec3 SubsurfaceShadingTwoSided( vec3 SubsurfaceColor, vec3 L, vec3 V, vec3 N )
     float d = ( VoL * a2 - VoL ) * VoL + 1.0f;	// 2 mad
     float GGX = (a2 / PI) / (d * d);		// 2 mul, 1 rcp
     return NoL * GGX * SubsurfaceColor;
+}
+
+/// The colour a thin Foliage surface lets light through in: its Subsurface Color less what its Subsurface Opacity
+/// blocks.
+vec3 FoliageTransmittedColor(vec3 SubsurfaceColor, float Opacity)
+{
+    return SubsurfaceColor * (1.0 - saturate(Opacity));
+}
+
+/// The light a thin Foliage surface lets through from its other side (two-sided transmission), its cosine terms
+/// included: its transmitted colour over the back side's wrapped cosine and a scatter lobe around the light seen
+/// through it.
+vec3 FoliageTransmission(vec3 SubsurfaceColor, float Opacity, vec3 L, vec3 V, vec3 N)
+{
+    return SubsurfaceShadingTwoSided(FoliageTransmittedColor(SubsurfaceColor, Opacity), L, V, normalize(N));
+}
+
+/// The share of the ambient light reaching a Foliage surface's back where the environment says nothing (it is black).
+#define FOLIAGE_UNKNOWN_BACK_SHARE 0.5
+/// The most light a Foliage surface's back takes on, as a multiple of what reaches its front: a leaf facing the dark
+/// ground has the sky at its back, but a front lit by almost nothing would turn the ratio into noise.
+#define FOLIAGE_MAX_BACK_SHARE 4.0
+
+/// The ambient light reaching a Foliage surface's back as a share of what reaches its front, per channel, up to
+/// FOLIAGE_MAX_BACK_SHARE: the environment's irradiance about -N over that about N (FOLIAGE_UNKNOWN_BACK_SHARE without
+/// an environment). The indirect light is resolved for the front alone.
+vec3 FoliageBackIrradianceShare(sampler2D coeff_tex, vec3 N)
+{
+    SHIrradianceBothSides sides = eval_irradiance_sh_both_sides(coeff_tex, N);
+    vec3 share = clamp(max(sides.back, vec3_splat(0.0)) / max(sides.front, vec3_splat(1e-4)), vec3_splat(0.0), vec3_splat(FOLIAGE_MAX_BACK_SHARE));
+    float has_environment = step(1e-4, max(sides.front.x, max(sides.front.y, sides.front.z)));
+    return mix(vec3_splat(FOLIAGE_UNKNOWN_BACK_SHARE), share, has_environment);
 }
 
 #define REFLECTION_CAPTURE_ROUGHEST_MIP 1.0

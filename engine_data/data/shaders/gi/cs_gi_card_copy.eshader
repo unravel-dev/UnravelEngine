@@ -8,7 +8,7 @@
  * card's linear depth: 0 at its front plane, 1 at its back, cleared to 1). The surface cache stores per texel:
  *  - albedo: sqrt of the diffuse colour, BaseColor (1 - Metallic) + 0.45 x lerp(0.04, BaseColor, Metallic)
  *    (the share of the specular colour a fully rough surface scatters diffusely) + the subsurface colour (black for
- *    a material without one), a = 1 where the card sees a surface;
+ *    a material without one; a Foliage surface's transmitted colour), a = 1 where the card sees a surface;
  *  - normal: the octahedral normal in the card's axes (GiEncodeCardNormal);
  *  - emissive: linear emissive radiance;
  *  - depth: the card depth, 1 where nothing was captured;
@@ -81,7 +81,13 @@ void main()
 	vec3 base_color = rt0.xyz;
 	float metallic = rt1.z;
 	vec3 specular_color = mix(vec3_splat(GI_DIELECTRIC_F0), base_color, metallic);
-	vec3 subsurface_color = texelFetch(s_gi_capture_rt3, capture_texel, 0).xyz;
+	vec4 rt3 = texelFetch(s_gi_capture_rt3, capture_texel, 0);
+	vec2 opacity_and_model = DecodeGBufferSubsurfaceAlpha(rt3.a);
+	// A Foliage surface passes on the light it lets through, less what its opacity blocks, from its other side at the
+	// share the deferred pass takes where the environment says nothing: a card does not know which way the leaf faces.
+	vec3 subsurface_color = opacity_and_model.y > 0.5
+								? FoliageTransmittedColor(rt3.rgb, opacity_and_model.x) * FOLIAGE_UNKNOWN_BACK_SHARE
+								: rt3.rgb;
 	vec3 diffuse_color = base_color * (1.0 - metallic) + GI_FULLY_ROUGH_SPECULAR * specular_color + subsurface_color;
 	float coverage = covered ? 1.0 : 0.0;
 	float card_depth = covered ? depth : 1.0;

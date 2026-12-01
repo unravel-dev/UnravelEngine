@@ -412,7 +412,12 @@ auto make_output_node() -> material_node_def
     }
     shading_model.default_value = get_material_shading_model_key(material_shading_model::default_lit);
     shading_model.tooltip = "Default Lit takes the scene's light. Unlit shows its Emissive alone, with no light, shadow "
-                            "or reflection on it, and the GI still sees its Emissive as light.";
+                            "or reflection on it, and the GI still sees its Emissive as light. Foliage is for thin "
+                            "leaves and blades: light reaching one side shows through the other in its Subsurface "
+                            "Color, less of it the higher its Subsurface Opacity, its light wraps softly past the "
+                            "edge of its lit side, and its Ambient Occlusion dims its highlights too. A see-through "
+                            "Blend Mode or a particle lights as Default Lit, and so does every surface where the "
+                            "Subsurface limit is off.";
     material_setting_def preserve_specular;
     preserve_specular.name = MATERIAL_PRESERVE_SPECULAR_SETTING;
     preserve_specular.label = "Preserve Specular";
