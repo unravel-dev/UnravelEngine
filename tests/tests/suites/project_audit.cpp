@@ -558,6 +558,28 @@ void test_duplicate_files(const fs::path& folder)
           "the group is named by its first key and lists the others");
 }
 
+void test_web_phone_settings_rule()
+{
+    audit::input in;
+    auto lowered = make_profile("Web", target_platform::web, {});
+    auto everywhere = make_profile("Web Everywhere", target_platform::web, {});
+    everywhere.deploy.web.lowers_settings_on_phones = false;
+    auto android = make_profile("Android", target_platform::android, {});
+    android.deploy.web.lowers_settings_on_phones = false;
+    in.profiles = {lowered, everywhere, android};
+    std::size_t reported = 0;
+    for(const auto& item : check_with(in, &audit::detail::check_settings))
+    {
+        if(item.rule == audit::rules::WEB_PHONES_RUN_PROFILE)
+        {
+            ++reported;
+            check(item.profiles == std::vector<std::string>{"Web Everywhere"} && item.level == audit::severity::info,
+                  "a web profile whose phones run its own settings is info, on that profile");
+        }
+    }
+    check_eq(reported, 1, "only the web profile that does not lower its settings on phones is reported");
+}
+
 void test_settings_rules()
 {
     unravel::settings base;
@@ -1928,6 +1950,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_heavy_morph_rule());
         RUN_CASE(test_duplicate_files(temp / "duplicates"));
         RUN_CASE(test_settings_rules());
+        RUN_CASE(test_web_phone_settings_rule());
         RUN_CASE(test_scene_rules());
         RUN_CASE(test_foliage_mesh_rule());
         RUN_CASE(test_foliage_cost_rules());

@@ -198,6 +198,11 @@ struct web_deploy_settings
     /// phones and tablets that read no BC. A packed build ships each set in a pack of its own and the page downloads
     /// one; the same format as texture_compression ships one set.
     deploy_texture_compression phone_texture_compression{deploy_texture_compression::astc};
+    /// Whether the game runs with lower settings in the browser of a phone or tablet: the profile's, lowered to the
+    /// values a new phone profile starts with (apply_phone_runtime_values). The deploy writes them beside the
+    /// profile's (PHONE_SETTINGS_FILE_NAME) and the page tells the game it runs on a phone. Off: the profile's own
+    /// everywhere.
+    bool lowers_settings_on_phones{true};
 };
 
 /// The open project's folder, which a relative deploy location lies in.

@@ -15,6 +15,7 @@
 #include <deploy/folders.h>
 #include <deploy/icon_image.h>
 #include <deploy/keys.h>
+#include <deploy/profile.h>
 #include <deploy/profile_cache.h>
 #include <deploy/protocol_data.h>
 #include <deploy/releases.h>
@@ -645,21 +646,41 @@ void deploy_dependencies(const deploy_plan& plan)
     remove_stale_binaries(plan.output, shipped);
 }
 
-/// The settings the game loads: the project settings with the profile's overrides and its build section.
-/// Nothing else ships in the folder, so neither profiles nor files left from an earlier build reach the game.
+/// Whether the build ships the settings a phone's browser runs it with (PHONE_SETTINGS_FILE_NAME).
+auto ships_phone_settings(const deploy_plan& plan) -> bool
+{
+    return is_web(plan) && plan.params.web.lowers_settings_on_phones;
+}
+
+/// Writes @p value as the settings file @p name of the build's settings folder.
+void write_settings_file(const deploy_plan& plan, const char* name, const settings& value)
+{
+    const auto file = plan.settings_folder / name;
+    if(!asset_writer::atomic_save_to_file(file.string(), value))
+    {
+        throw std::runtime_error(fmt::format("Writing {} failed", file.generic_string()));
+    }
+}
+
+/// The settings the game loads: the project settings with the profile's overrides and its build section, and for a
+/// web build that lowers its settings on phones, those lowered for a phone's browser. Nothing else ships in the
+/// folder, so neither profiles nor files left from an earlier build reach the game.
 void deploy_settings_file(const deploy_plan& plan)
 {
     fs::error_code ec;
     fs::create_directories(plan.settings_folder, ec);
-    const auto file = plan.settings_folder / SETTINGS_FILE;
-    if(!asset_writer::atomic_save_to_file(file.string(), plan.runtime_settings))
+    write_settings_file(plan, SETTINGS_FILE, plan.runtime_settings);
+    const bool has_phone_settings = ships_phone_settings(plan);
+    if(has_phone_settings)
     {
-        throw std::runtime_error(fmt::format("Writing {} failed", file.generic_string()));
+        auto phone_settings = plan.runtime_settings;
+        deployment::apply_phone_runtime_values(phone_settings);
+        write_settings_file(plan, PHONE_SETTINGS_FILE_NAME, phone_settings);
     }
     prune_folder_or_throw(plan.settings_folder,
-                          [](const fs::path& name)
+                          [has_phone_settings](const fs::path& name)
                           {
-                              return name == SETTINGS_FILE;
+                              return name == SETTINGS_FILE || (has_phone_settings && name == PHONE_SETTINGS_FILE_NAME);
                           });
 }
 

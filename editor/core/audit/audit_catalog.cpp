@@ -674,6 +674,17 @@ auto make_rules() -> std::vector<rule>
                       "Fixed timesteps that step more often than this are reported.",
                       {120, 120, 120}}},
                     true});
+    list.push_back({rules::WEB_PHONES_RUN_PROFILE,
+                    "Phones Run a Web Profile's Own Settings",
+                    severity::info,
+                    to_mask(area::gpu),
+                    rule_source::settings,
+                    "The web profile runs its own settings in the browsers of phones and tablets too, whose graphics "
+                    "processors draw a computer's frame several times slower.",
+                    "Turn on Lower Settings On Phones in the profile's Deploy settings, unless the game measures fine on "
+                    "the slowest phone it targets.",
+                    {},
+                    true});
 
     // Scripts: what code reachable from the update methods does every time it runs.
     // What every script rule's finding means and does not: static analysis sees what code can run, not how often.

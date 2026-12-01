@@ -91,6 +91,19 @@ void check_physics_rate(rule_context& context, const profile_record& profile)
     context.add(std::move(item));
 }
 
+void check_web_phone_settings(rule_context& context, const profile_record& profile)
+{
+    if(profile.platform != target_platform::web || profile.deploy.web.lowers_settings_on_phones)
+    {
+        return;
+    }
+    auto item = context.make(rules::WEB_PHONES_RUN_PROFILE,
+                             {subject_kind::profile, profile.name, "Lower Settings On Phones", {}, 0},
+                             "Lower Settings On Phones is off: phones and tablets run the profile's own settings.");
+    item.profiles.push_back(profile.name);
+    context.add(std::move(item));
+}
+
 } // namespace
 
 void check_settings(rule_context& context)
@@ -100,6 +113,7 @@ void check_settings(rule_context& context)
         check_costlier_than_start(context, profile);
         check_default_compression(context, profile);
         check_physics_rate(context, profile);
+        check_web_phone_settings(context, profile);
     }
 }
 

@@ -10,7 +10,9 @@ import {
   decideGraphics,
   describeFailure,
   isFallbackReason,
+  isPhoneBrowser,
   isSoftwareRendererName,
+  makeDeviceArguments,
   makeGraphicsArguments,
   probeWebGL2,
   probeWebGPU,
@@ -146,4 +148,32 @@ test('the page reads the forced API from graphics= or the engine arguments and p
   assert.deepEqual(makeGraphicsArguments({ backend: WEBGL2, reason: 'no_adapter' }),
     ['--graphics', WEBGL2, '--graphics-fallback', 'no_adapter']);
   assert.deepEqual(makeGraphicsArguments({ backend: WEBGL2, reason: 'none' }), ['--graphics', WEBGL2]);
+});
+
+test('the page tells the game it runs in the browser of a phone or tablet', () => {
+  const ANDROID_CHROME = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
+  const ANDROID_TABLET = 'Mozilla/5.0 (Linux; Android 14; SM-X910) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+  const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.7 Mobile/15E148 Safari/604.1';
+  const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.7 Safari/605.1.15';
+  const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+  const DESKTOP_SITE = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+  const CHROMEBOOK = 'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
+  assert.equal(isPhoneBrowser({ userAgent: ANDROID_CHROME, userAgentData: { mobile: true } }), true);
+  assert.equal(isPhoneBrowser({ userAgent: ANDROID_TABLET, userAgentData: { mobile: false } }), true, 'an Android tablet');
+  assert.equal(isPhoneBrowser({ userAgent: IPHONE }), true);
+  assert.equal(isPhoneBrowser({ userAgent: MAC, maxTouchPoints: 5 }), true, 'an iPad, which names itself a Mac');
+  assert.equal(isPhoneBrowser({ userAgent: MAC, maxTouchPoints: 0 }), false);
+  assert.equal(isPhoneBrowser({ userAgent: WINDOWS, userAgentData: { mobile: false }, maxTouchPoints: 10 }), false,
+    'a computer with a touch screen');
+  assert.equal(isPhoneBrowser({ userAgent: DESKTOP_SITE, userAgentData: { mobile: false, platform: 'Android' }, maxTouchPoints: 5 }),
+    true, 'an Android tablet showing the desktop site');
+  assert.equal(isPhoneBrowser({ userAgent: DESKTOP_SITE, maxTouchPoints: 5 }), true,
+    'and one whose browser gives no hints');
+  assert.equal(isPhoneBrowser({ userAgent: DESKTOP_SITE, userAgentData: { mobile: false, platform: 'Linux' } }), false,
+    'a Linux computer');
+  assert.equal(isPhoneBrowser({ userAgent: CHROMEBOOK, userAgentData: { mobile: false, platform: 'Chrome OS' }, maxTouchPoints: 10 }),
+    false, 'a Chromebook with a touch screen');
+  assert.equal(isPhoneBrowser({}), false);
+  assert.deepEqual(makeDeviceArguments({ userAgent: IPHONE }), ['--phone']);
+  assert.deepEqual(makeDeviceArguments({ userAgent: WINDOWS }), []);
 });

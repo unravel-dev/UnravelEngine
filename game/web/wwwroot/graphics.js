@@ -4,8 +4,11 @@
 // Graphics settings write. Every check runs before the download and leaves the game canvas untouched: a canvas keeps the first
 // kind of context it gives out, and the engine creates its own on it.
 //
-// decideGraphics and readGraphicsArguments use no browser API, and the probes take the browser's objects as arguments,
-// so game/web/tests checks them in Node.
+// The page also tells the game whether it runs in the browser of a phone or tablet, where the build's phone settings
+// apply (isPhoneBrowser).
+//
+// decideGraphics and readGraphicsArguments use no browser API, and the probes and isPhoneBrowser take the browser's
+// objects as arguments, so game/web/tests checks them in Node.
 
 export const WEBGPU = 'webgpu';
 export const WEBGL2 = 'webgl2';
@@ -240,6 +243,34 @@ export function readGraphicsArguments(search) {
     args.push(arg);
   }
   return { args, forced: forced === WEBGPU || forced === WEBGL2 ? forced : null };
+}
+
+/// The engine's argument that runs the game with the build's phone settings (game.cpp's --phone).
+export const PHONE_ARGUMENT = '--phone';
+
+/**
+ * Whether `navigator` is the browser of a phone or tablet, whose graphics processor runs the build's phone settings: the
+ * browser says so, its user agent names a phone or tablet, or it shows a computer's page on a touch screen: an iPad,
+ * whose Safari names itself a Mac, or an Android tablet, whose Chrome names itself a Linux computer for the desktop
+ * site it shows by default. A Linux computer with a touch screen is taken for one too: it names itself the same way.
+ */
+export function isPhoneBrowser(navigator) {
+  const hints = navigator.userAgentData;
+  if (hints?.mobile === true || hints?.platform === 'Android') {
+    return true;
+  }
+  const agent = navigator.userAgent ?? '';
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(agent)) {
+    return true;
+  }
+  const isTouchScreen = (navigator.maxTouchPoints ?? 0) > 1;
+  const isComputerPage = /Macintosh/.test(agent) || (/Linux/.test(agent) && !/CrOS/.test(agent));
+  return isTouchScreen && isComputerPage;
+}
+
+/// The engine's arguments for the device `navigator` runs on: --phone in the browser of a phone or tablet.
+export function makeDeviceArguments(navigator) {
+  return isPhoneBrowser(navigator) ? [PHONE_ARGUMENT] : [];
 }
 
 /// The engine's arguments that start `choice`.

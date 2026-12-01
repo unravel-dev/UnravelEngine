@@ -64,6 +64,7 @@ constexpr const char* COSTLIER_THAN_START = "settings.costlier_than_start";
 constexpr const char* TEXTURE_DEFAULT_UNCOMPRESSED = "settings.texture_default_uncompressed";
 constexpr const char* AUDIO_DEFAULT_UNCOMPRESSED = "settings.audio_default_uncompressed";
 constexpr const char* PHYSICS_RATE = "settings.physics_rate";
+constexpr const char* WEB_PHONES_RUN_PROFILE = "settings.web_phones_run_profile";
 constexpr const char* CODE_FIND_ENTITY = "code.find_entity";
 constexpr const char* CODE_CAST_ALL = "code.cast_all";
 constexpr const char* CODE_LINQ = "code.linq";

@@ -37,6 +37,8 @@ namespace unravel
 namespace
 {
 constexpr const char* SETTINGS_PATH = "app:/settings/settings.cfg";
+/// The folder of the settings files a build runs with.
+constexpr const char* SETTINGS_FOLDER = "app:/settings/";
 /// The folder of the log and the crash log. The install folder may not be writable (a Steam library of another
 /// user, a read-only drive), and an update or a file check treats files there as foreign.
 constexpr const char* LOGS_PATH = "user:/logs";
@@ -49,6 +51,10 @@ constexpr int NO_DEBUG_PASS = -1;
 /// The option that turns graphics features off over the project's settings, and what separates their names.
 constexpr const char* GRAPHICS_OFF_OPTION = "graphics-off";
 constexpr char GRAPHICS_OFF_SEPARATOR = ',';
+
+/// The option the page of a web build passes in the browser of a phone or tablet: the game runs with the build's
+/// phone settings (PHONE_SETTINGS_FILE_NAME) where it has them.
+constexpr const char* PHONE_OPTION = "phone";
 
 #if UNRAVEL_PLATFORM_EMSCRIPTEN
 /// The option the page names the packs with that it downloaded straight into the player's memory, by their paths
@@ -315,6 +321,25 @@ auto mount_asset_packs(const std::string& protocol) -> bool
     }
     return mount_set_pack(protocol, root, ex::TEXTURE_SET_NAMES) && mount_set_pack(protocol, root, ex::SHADER_SET_NAMES);
 }
+
+/// The settings file the game runs with: the build's phone settings when the page says it runs in a phone's browser
+/// (--phone) and the build has them, else its settings.
+auto find_settings_file(const cmd_line::parser& parser) -> fs::path
+{
+    bool is_phone = false;
+    parser.try_get(PHONE_OPTION, is_phone);
+    if(is_phone)
+    {
+        const auto phone_settings = fs::resolve_protocol(std::string(SETTINGS_FOLDER) + PHONE_SETTINGS_FILE_NAME);
+        if(fs::is_readable_file(phone_settings))
+        {
+            APPLOG_INFO("The game runs with the build's phone settings ({}) in a phone's browser.", PHONE_SETTINGS_FILE_NAME);
+            return phone_settings;
+        }
+    }
+    return fs::resolve_protocol(SETTINGS_PATH);
+}
+
 } // namespace
 
 REFLECTION_REGISTRATION
@@ -366,6 +391,11 @@ auto game::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
                                      "Turn graphics features off for this run only, as a comma-separated list (gi, ssr, "
                                      "ssil, ao, bloom, fog, taa, aa, soft_shadows, contact_shadows, subsurface, clouds, "
                                      "detailed_indirect, full_precision).");
+    parser.set_optional<bool>("",
+                              PHONE_OPTION,
+                              false,
+                              "Run with the build's phone settings where it has them. The page of a web build passes it "
+                              "in the browser of a phone or tablet.");
 
     return true;
 }
@@ -420,7 +450,7 @@ auto game::init(const cmd_line::parser& parser) -> bool
 
     // Full settings load now that asset databases can resolve handles.
     ls.begin_module("Game Settings");
-    if(!ls.check(init_settings(ctx)))
+    if(!ls.check(init_settings(ctx, parser)))
     {
         return false;
     }
@@ -549,10 +579,10 @@ auto load_asset_index(asset_manager& am, const std::string& protocol) -> bool
     return false;
 }
 
-auto game::init_settings(rtti::context& ctx) -> bool
+auto game::init_settings(rtti::context& ctx, const cmd_line::parser& parser) -> bool
 {
     auto& s = ctx.add<settings>();
-    const auto settings_path = fs::resolve_protocol(SETTINGS_PATH);
+    const auto settings_path = find_settings_file(parser);
     if(!load_from_file(settings_path.string(), s))
     {
         fail_start(fmt::format("Failed to load project settings {}", settings_path.string()));

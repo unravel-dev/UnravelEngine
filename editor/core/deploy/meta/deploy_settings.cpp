@@ -651,6 +651,20 @@ REFLECT(web_deploy_settings)
                             "A packed build puts each set in a pack of its own, and the page downloads\n"
                             "only the set the graphics card reads. The same format as the Texture Format\n"
                             "ships one set, which a browser that cannot read it decodes when it loads."},
+        })
+        .data<&web_deploy_settings::lowers_settings_on_phones>("lowers_settings_on_phones"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "lowers_settings_on_phones"},
+            entt::attribute{"pretty_name", "Lower Settings On Phones"},
+            entt::attribute{"tooltip",
+                            "Run the game with lower settings in the browser of a phone or tablet, whose\n"
+                            "graphics processor draws a computer's frame several times slower.\n\n"
+                            "On: this profile's settings, lowered to the values a new Android profile starts\n"
+                            "with: no global illumination, screen space effects, volumetric fog or clouds,\n"
+                            "soft or contact shadows and subsurface, FXAA in place of temporal anti-aliasing,\n"
+                            "smaller shadow maps, fewer bloom mips, and half the plants drawn to a little over\n"
+                            "half the distance. The textures and the materials stay as this profile cooks them.\n"
+                            "Off: this profile's settings in every browser."},
         });
 }
 
@@ -662,6 +676,7 @@ SAVE(web_deploy_settings)
     try_save(ar, ser20::make_nvp("run_graphics", obj.run_graphics));
     try_save(ar, ser20::make_nvp("texture_compression", obj.texture_compression));
     try_save(ar, ser20::make_nvp("phone_texture_compression", obj.phone_texture_compression));
+    try_save(ar, ser20::make_nvp("lowers_settings_on_phones", obj.lowers_settings_on_phones));
 }
 SAVE_INSTANTIATE(web_deploy_settings, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(web_deploy_settings, ser20::oarchive_binary_t);
@@ -674,6 +689,7 @@ LOAD(web_deploy_settings)
     try_load(ar, ser20::make_nvp("run_graphics", obj.run_graphics));
     try_load(ar, ser20::make_nvp("texture_compression", obj.texture_compression));
     try_load(ar, ser20::make_nvp("phone_texture_compression", obj.phone_texture_compression));
+    try_load(ar, ser20::make_nvp("lowers_settings_on_phones", obj.lowers_settings_on_phones));
 }
 LOAD_INSTANTIATE(web_deploy_settings, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(web_deploy_settings, ser20::iarchive_binary_t);

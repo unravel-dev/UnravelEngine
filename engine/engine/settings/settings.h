@@ -27,6 +27,11 @@
 namespace unravel
 {
 
+/// The settings a web build runs with in the browser of a phone or tablet, beside settings.cfg in its settings folder
+/// (app:/settings): its profile's, lowered (web_deploy_settings::lowers_settings_on_phones). The page passes the game
+/// --phone there.
+constexpr const char* PHONE_SETTINGS_FILE_NAME = "phone_settings.cfg";
+
 struct settings
 {
     struct app_settings

@@ -225,7 +225,9 @@ auto describe_dropped(const std::string& profile, const std::string& file, const
                        join_names(dropped));
 }
 
-/// The values a new Android profile starts with: what a phone's GPU affords at frame rate.
+/// The values a new Android profile starts with: what a phone's GPU affords at frame rate. Besides what a running game
+/// applies (apply_phone_runtime_values), what the deploy cooks: smaller textures, and the cheaper input of every
+/// Quality Switch.
 void set_android_starting_values(settings& resolved)
 {
     auto& texture = resolved.assets.texture;
@@ -234,6 +236,14 @@ void set_android_starting_values(settings& resolved)
     {
         texture.default_max_size = ANDROID_DEFAULT_MAX_TEXTURE_SIZE;
     }
+    resolved.graphics.material_quality = material_graph_quality::low;
+    apply_phone_runtime_values(resolved);
+}
+
+} // namespace
+
+void apply_phone_runtime_values(settings& resolved)
+{
     // The global illumination's full tiers and its default atlas (about 538 MB) are a desktop's.
     auto& gi = resolved.global_illumination;
     gi.global_illumination_quality = gi_project_settings::quality_level::high;
@@ -270,8 +280,6 @@ void set_android_starting_values(settings& resolved)
     limits.decal_surface_channels = false;
     // See-through surfaces are lit by the two brightest nearby lights: each one lights every pixel they cover again.
     limits.translucent_lights = std::min(limits.translucent_lights, ANDROID_TRANSLUCENT_LIGHTS);
-    // The cheaper input of every Quality Switch.
-    resolved.graphics.material_quality = material_graph_quality::low;
     // A reflection probe face renders the scene again: fewer faces a frame keep the frames of a bake closer to the
     // others on a phone's GPU.
     resolved.graphics.reflection_probe_faces_per_frame =
@@ -284,6 +292,9 @@ void set_android_starting_values(settings& resolved)
     // Still shadows: swaying ones draw the nearest cascades again every frame while the wind blows.
     foliage.shadow_wind_distance = 0.0f;
 }
+
+namespace
+{
 
 /// The values a new Web profile starts with. Global illumination is off: it runs only where the browser's GPU has
 /// texture-formats-tier2 (its read-write atlases are RGBA16F there) and binds 8 storage images per shader stage, and

@@ -28,7 +28,11 @@ struct game
      */
     static void open_log(const cmd_line::parser& parser);
     static auto prepare_boot_config(rtti::context& ctx, const cmd_line::parser& parser) -> bool;
-    static auto init_settings(rtti::context& ctx) -> bool;
+    /**
+     * @brief Loads the settings the game runs with: the build's, or with --phone the phone settings a web build ships
+     *        for the browsers of phones and tablets (PHONE_SETTINGS_FILE_NAME).
+     */
+    static auto init_settings(rtti::context& ctx, const cmd_line::parser& parser) -> bool;
     /**
      * @brief Creates the main window, hidden, before the graphics backend is initialized on it.
      */

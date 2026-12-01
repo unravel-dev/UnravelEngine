@@ -50,6 +50,7 @@ const {
   decideGraphics,
   describeFailure,
   isFallbackReason,
+  makeDeviceArguments,
   makeGraphicsArguments,
   probeWebGL2,
   probeWebGPU,
@@ -913,7 +914,7 @@ async function start(manifest) {
   creepProgress(ENGINE_CREEP_END, (last ? last.engine_ms : DEFAULT_ENGINE_START_MS) * ENGINE_CREEP_SLACK);
   await nextFrames(2);
   const engineBegin = performance.now();
-  const engineArguments = [...args, ...makeGraphicsArguments(graphics)];
+  const engineArguments = [...args, ...makeGraphicsArguments(graphics), ...makeDeviceArguments(navigator)];
   if (memoryFiles.length > 0) {
     engineArguments.push(MEMORY_FILES_ARGUMENT, memoryFiles.join('|'));
   }

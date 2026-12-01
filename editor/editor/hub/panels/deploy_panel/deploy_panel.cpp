@@ -1453,7 +1453,7 @@ void deploy_panel::draw_web_section(rtti::context& ctx)
     {
         result |= inspect_profile_properties(ctx, web, {"fallback_notice"_hs, "help_link"_hs, "run_graphics"_hs});
     }
-    result |= inspect_profile_properties(ctx, web, {"texture_compression"_hs});
+    result |= inspect_profile_properties(ctx, web, {"texture_compression"_hs, "lowers_settings_on_phones"_hs});
     if(result.edit_finished)
     {
         auto& pm = ctx.get_cached<project_manager>();

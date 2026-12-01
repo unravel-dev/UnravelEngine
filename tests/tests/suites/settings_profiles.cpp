@@ -1457,6 +1457,8 @@ void test_web_profile(const fs::path& root)
     check(deployment::get_web_texture_sets(web.web) == std::vector<compression>{compression::astc},
           "a phone format the same as the texture format ships one set");
     web.web.phone_texture_compression = unravel::deploy_texture_compression::etc2;
+    check(web.web.lowers_settings_on_phones, "a web profile lowers its settings in the browsers of phones by default");
+    web.web.lowers_settings_on_phones = false;
     check(web.web.graphics == unravel::web_graphics::webgpu && web.web.fallback_notice == unravel::web_fallback_notice::tell &&
               web.web.run_graphics == unravel::web_run_graphics::automatic,
           "a web profile renders with WebGPU only and, once WebGL 2 is allowed, tells the player when it stands in");
@@ -1472,6 +1474,8 @@ void test_web_profile(const fs::path& root)
     check(list.profiles.size() == 1 && list.profiles.front().web.texture_compression == unravel::deploy_texture_compression::astc &&
               list.profiles.front().web.phone_texture_compression == unravel::deploy_texture_compression::etc2,
           "with its texture formats");
+    check(list.profiles.size() == 1 && !list.profiles.front().web.lowers_settings_on_phones,
+          "and whether it lowers its settings on phones");
     check(list.profiles.size() == 1 && list.profiles.front().web.graphics == unravel::web_graphics::webgpu_then_webgl2 &&
               list.profiles.front().web.fallback_notice == unravel::web_fallback_notice::ask &&
               list.profiles.front().web.help_link == "https://example.com/webgpu" &&
@@ -1485,6 +1489,46 @@ void test_web_profile(const fs::path& root)
           "a web deploy cooks its textures to the profile's formats");
 }
 
+void test_phone_runtime_values()
+{
+    std::printf("test_phone_runtime_values\n");
+    settings base;
+    base.assets.texture.default_max_size = texture_importer_meta::texture_size::size_4096;
+    base.graphics.material_quality = unravel::material_graph_quality::high;
+    base.graphics.foliage.density_scale = 1.0f;
+    base.graphics.foliage.distance_scale = 1.5f;
+    auto phone = base;
+    deployment::apply_phone_runtime_values(phone);
+    const auto& limits = phone.graphics.limits;
+    check(!limits.global_illumination && !limits.screen_space_reflections && !limits.screen_space_indirect_lighting &&
+              !limits.ambient_occlusion && !limits.volumetric_fog && !limits.soft_shadows && !limits.contact_shadows &&
+              !limits.subsurface && !limits.volumetric_clouds && !limits.detailed_indirect_lighting &&
+              !limits.full_precision_light_targets && limits.max_anti_aliasing == unravel::anti_aliasing_limit::fxaa,
+          "a phone's browser runs without the effects a new Android profile starts without");
+    check(phone.graphics.foliage.density_scale < base.graphics.foliage.density_scale &&
+              phone.graphics.foliage.distance_scale < 1.0f && phone.graphics.foliage.shadow_wind_distance == 0.0f,
+          "with fewer plants drawn less far, their shadows still");
+    check(phone.graphics.reflection_probe_faces_per_frame < base.graphics.reflection_probe_faces_per_frame &&
+              phone.graphics.particles.force_half_resolution,
+          "fewer reflection probe faces a frame and particles at half resolution");
+    check(phone.assets.texture.default_max_size == base.assets.texture.default_max_size &&
+              phone.graphics.material_quality == base.graphics.material_quality,
+          "while the textures and the materials stay as the profile cooks them");
+    auto android = deployment::resolve_settings(base, deployment::make_profile("Android", target_platform::android, base));
+    android.assets = base.assets;
+    android.graphics.material_quality = base.graphics.material_quality;
+    android.build = phone.build;
+    check(android == phone, "the same values a new Android profile starts with, but for what a deploy cooks");
+    auto lower = base;
+    lower.graphics.foliage.density_scale = 0.1f;
+    lower.graphics.limits.max_bloom_mips = 2;
+    lower.graphics.reflection_probe_faces_per_frame = 1;
+    deployment::apply_phone_runtime_values(lower);
+    check(lower.graphics.foliage.density_scale == 0.1f && lower.graphics.limits.max_bloom_mips == 2 &&
+              lower.graphics.reflection_probe_faces_per_frame == 1,
+          "and none it lowers is raised where the profile asks for less");
+}
+
 void run_settings_profiles_suite(rtti::context& ctx)
 {
     const auto temp = get_temp_folder();
@@ -1493,6 +1537,7 @@ void run_settings_profiles_suite(rtti::context& ctx)
     try
     {
         RUN_CASE(test_document_paths());
+        RUN_CASE(test_phone_runtime_values());
         RUN_CASE(test_sparse_overrides());
         RUN_CASE(test_profile_files(temp / "files"));
         RUN_CASE(test_legacy_project(temp / "legacy"));
