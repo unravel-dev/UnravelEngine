@@ -1,21 +1,26 @@
 [variants]
 // default: one thread a draw writes its arguments and adds its instances to the view's total.
 default
+// reveal: the default for the first of two passes (foliage_gpu_cull_layout), which also writes the second pass's
+// dispatch (a thread a plant the first pass put aside) and empties the second pass's draws until it writes theirs.
+reveal                    FOLIAGE_DRAW_REVEAL
 // total: one thread writes the total into a 1 x 1 RGBA8 image, a byte a channel, for the statistics to read back.
 total                     FOLIAGE_DRAW_TOTAL
 
 [code]
 /*
- * Turns the record counts cs_foliage_cull.eshader left into a foliage view's indexed indirect draws
+ * Turns the record counts cs_foliage_cull.eshader or cs_foliage_occlusion.eshader left into a foliage view's indexed
+ * indirect draws
  * (foliage_gpu_cull.h): one draw a (face, type, level, submesh), its instances the records of its run, at most the
  * run's size. The plants drawn, counted once a draw as the CPU path counts them, add up in the counter after the
- * keys'.
+ * first pass's keys.
  */
 
 #include "../bgfx_compute.sh"
 #include "foliage_cull_constants.sh"
 
-/// x = draws, y = the counter the total adds up in.
+/// x = draws, y = the counter the total adds up in, z = the counter of the pass's first key, w = the argument of its
+/// first draw.
 uniform vec4 u_foliage_draw_args;
 
 #if FOLIAGE_DRAW_TOTAL
@@ -40,10 +45,32 @@ BUFFER_RW(s_foliage_counters, uint, 1);
 BUFFER_RO(s_foliage_runs, uint, 2);
 BUFFER_WO(s_foliage_draw_args, uvec4, 3);
 
+#if FOLIAGE_DRAW_REVEAL
+/// x = the counter of the plants the first pass put aside, y = the argument of the second pass's dispatch, z = the
+/// argument of the second pass's first draw.
+uniform vec4 u_foliage_draw_reveal;
+
+/// The second pass's dispatch: a group of FOLIAGE_CULL_GROUP threads for every so many plants put aside, folded into
+/// rows of FOLIAGE_CULL_ROW_GROUPS groups as the cull folds its chunks.
+void write_reveal_dispatch()
+{
+	uint hidden = s_foliage_counters[uint(u_foliage_draw_reveal.x)];
+	uint groups = (hidden + uint(FOLIAGE_CULL_GROUP) - 1u) / uint(FOLIAGE_CULL_GROUP);
+	uint rows = (groups + uint(FOLIAGE_CULL_ROW_GROUPS) - 1u) / uint(FOLIAGE_CULL_ROW_GROUPS);
+	dispatchIndirect(s_foliage_draw_args, uint(u_foliage_draw_reveal.y), min(groups, uint(FOLIAGE_CULL_ROW_GROUPS)), max(rows, 1u), 1u);
+}
+#endif
+
 NUM_THREADS(64, 1, 1)
 void main()
 {
 	uint draw = gl_GlobalInvocationID.x;
+#if FOLIAGE_DRAW_REVEAL
+	if(draw == 0u)
+	{
+		write_reveal_dispatch();
+	}
+#endif
 	if(draw >= uint(u_foliage_draw_args.x))
 	{
 		return;
@@ -52,12 +79,19 @@ void main()
 	uint key = s_foliage_draws[row];
 	uint index_count = s_foliage_draws[row + 1u];
 	uint first_index = s_foliage_draws[row + 2u];
-	uint instances = min(s_foliage_counters[key], s_foliage_runs[key * uint(FOLIAGE_RUN_UINTS) + 1u]);
+	uint instances = min(s_foliage_counters[uint(u_foliage_draw_args.z) + key], s_foliage_runs[key * uint(FOLIAGE_RUN_UINTS) + 1u]);
 	// drawIndexedIndirect's layout (bgfx_compute.sh) without its argument base: a mesh's index buffer is a static
 	// buffer of its own, so the first index is absolute. The run's first record is where the draw's instance data
 	// starts (bgfx::setInstanceDataBuffer), so the first instance is 0.
-	s_foliage_draw_args[draw * 2u] = uvec4(index_count, instances, first_index, 0u);
-	s_foliage_draw_args[draw * 2u + 1u] = uvec4(0u, 0u, 0u, 0u);
+	uint argument = uint(u_foliage_draw_args.w) + draw;
+	s_foliage_draw_args[argument * 2u] = uvec4(index_count, instances, first_index, 0u);
+	s_foliage_draw_args[argument * 2u + 1u] = uvec4(0u, 0u, 0u, 0u);
+#if FOLIAGE_DRAW_REVEAL
+	// The second pass's twin draws nothing until its own arguments are written.
+	uint twin = uint(u_foliage_draw_reveal.z) + draw;
+	s_foliage_draw_args[twin * 2u] = uvec4(index_count, 0u, first_index, 0u);
+	s_foliage_draw_args[twin * 2u + 1u] = uvec4(0u, 0u, 0u, 0u);
+#endif
 	uint previous;
 	atomicFetchAndAdd(s_foliage_counters[uint(u_foliage_draw_args.y)], instances, previous);
 }

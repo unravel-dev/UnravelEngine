@@ -7,11 +7,11 @@
 #include <cstdint>
 
 /*
- * Single owner of what the GPU cull of foliage shares with its kernels (foliage/cs_foliage_cull.eshader and
- * cs_foliage_draw_args.eshader): the tables the CPU writes, laid out as the structs below, and the constants the
- * kernels read them with. The shader mirror is engine_data/data/shaders/foliage/foliage_cull_constants.sh; the
- * foliage suite parses it and fails on a value that differs, and on a FOLIAGE_ define there that
- * FOLIAGE_CULL_CONSTANTS does not own.
+ * Single owner of what the GPU cull of foliage shares with its kernels (foliage/foliage_cull.sh, which
+ * cs_foliage_cull.eshader and cs_foliage_occlusion.eshader include, and cs_foliage_draw_args.eshader): the tables
+ * the CPU writes, laid out as the structs below, and the constants the kernels read them with. The shader mirror is
+ * engine_data/data/shaders/foliage/foliage_cull_constants.sh; the foliage suite parses it and fails on a value that
+ * differs, and on a FOLIAGE_ define there that FOLIAGE_CULL_CONSTANTS does not own.
  */
 
 namespace unravel

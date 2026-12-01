@@ -16,6 +16,9 @@
  *   - plants a cell holds keep their bytes through edits that fit its box (no drift);
  *   - the GPU layout uploads only changed cells, keeps a cell in its slot while it fits, moves one that outgrows it
  *     and never lets two slots overlap;
+ *   - a GPU cull's two passes keep their counters, records and arguments apart; the occlusion test reads a farthest
+ *     depth no nearer than any pixel a plant's screen rectangle holds, at the finest mip where it spans two texels,
+ *     on odd-sized pyramids, as the shader's own lines do;
  *   - a plant's level follows the models' screen size steps, two levels dither with complementary parameters inside the
  *     fade band, a plant fades out just above the Cull Screen Size and is gone below it;
  *   - a view selects the plants in its frustum and large enough on screen, each record naming its plant;
@@ -1445,13 +1448,213 @@ void test_gpu_cull_constants_mirror()
         check(is_owned, name + " in foliage_cull_constants.sh is owned by foliage_cull_constants.h");
     }
     // The kernels size their groups and planes by the mirror, not by literals.
+    const auto plant_test = read_text(shaders + "/foliage/foliage_cull.sh");
     const auto cull = read_text(shaders + "/foliage/cs_foliage_cull.eshader");
-    check(cull.find("NUM_THREADS(FOLIAGE_CULL_GROUP, 1, 1)") != std::string::npos &&
-              cull.find("u_foliage_cull_planes[FOLIAGE_CULL_PLANES]") != std::string::npos &&
-              cull.find("foliage_cull_constants.sh") != std::string::npos,
-          "cs_foliage_cull.eshader takes its group size and plane count from the mirror");
+    const auto occlusion = read_text(shaders + "/foliage/cs_foliage_occlusion.eshader");
+    check(plant_test.find("u_foliage_cull_planes[FOLIAGE_CULL_PLANES]") != std::string::npos &&
+              plant_test.find("#include \"foliage_cull_constants.sh\"") != std::string::npos,
+          "foliage_cull.sh takes its plane count from the mirror");
+    for(const auto* kernel : {&cull, &occlusion})
+    {
+        check(kernel->find("NUM_THREADS(FOLIAGE_CULL_GROUP, 1, 1)") != std::string::npos &&
+                  kernel->find("#include \"foliage_cull.sh\"") != std::string::npos,
+              "the cull kernels take their group size from the mirror and their test from foliage_cull.sh");
+    }
+    const auto occlusion_define = occlusion.find("#define FOLIAGE_CULL_OCCLUSION 1");
+    check(occlusion_define != std::string::npos && occlusion_define < occlusion.find("#include \"foliage_cull.sh\""),
+          "cs_foliage_occlusion.eshader turns the occlusion test on before it includes foliage_cull.sh");
     const auto args = read_text(shaders + "/foliage/cs_foliage_draw_args.eshader");
     check(args.find("foliage_cull_constants.sh") != std::string::npos, "cs_foliage_draw_args.eshader reads the mirror");
+#endif
+}
+
+void test_gpu_cull_two_pass_layout()
+{
+    // One pass: the counters, records and arguments the plan and its draws need, nothing after them.
+    foliage_gpu_cull_layout layout{12, 500, 7, false};
+    check(layout.get_counter_count() == 13 && layout.get_record_capacity() == 500 && layout.get_args_capacity() == 7 &&
+              layout.get_drawn_counter() == 12,
+          "one pass holds a counter a key and the plants drawn, the plan's records and an argument a draw");
+    // Two passes: the second's counters, records and arguments after the first's, the dispatch after every draw, and no
+    // two of them share a slot.
+    layout.has_occlusion = true;
+    std::set<uint32_t> counters;
+    for(uint32_t key = 0; key < layout.key_count; ++key)
+    {
+        counters.insert(key);
+        counters.insert(layout.get_revealed_counter_base() + key);
+    }
+    counters.insert(layout.get_drawn_counter());
+    counters.insert(layout.get_hidden_counter());
+    check(counters.size() == 2 * layout.key_count + 2 && *counters.rbegin() < layout.get_counter_count(),
+          "the two passes' counters, the plants drawn and the plants put aside each have a counter of their own");
+    check(layout.get_revealed_record_base() >= layout.record_count && layout.get_revealed_record_base() + layout.record_count <= layout.get_record_capacity(),
+          "the second pass's records lie after the first's, as many as the first's");
+    check(layout.get_revealed_draw_base() >= layout.draw_count && layout.get_revealed_draw_base() + layout.draw_count <= layout.get_reveal_dispatch() &&
+              layout.get_reveal_dispatch() < layout.get_args_capacity(),
+          "the second pass's arguments lie after the first's, and its dispatch after them");
+#ifdef GI_TESTS_SHADER_DIR
+    // The variants the culler loads.
+    const std::string shaders = GI_TESTS_SHADER_DIR;
+    const auto occlusion = read_text(shaders + "/foliage/cs_foliage_occlusion.eshader");
+    const auto args = read_text(shaders + "/foliage/cs_foliage_draw_args.eshader");
+    const std::regex revealed_variant(R"(\nrevealed\s+FOLIAGE_CULL_REVEALED\s*\n)");
+    const std::regex reveal_variant(R"(\nreveal\s+FOLIAGE_DRAW_REVEAL\s*\n)");
+    check(std::regex_search(occlusion, revealed_variant) && std::regex_search(args, reveal_variant),
+          "the occlusion kernel has its revealed variant, the argument kernel its reveal variant");
+#endif
+}
+
+/// A mip of a farthest-depth pyramid, row by row.
+struct depth_mip
+{
+    int width = 0;
+    int height = 0;
+    std::vector<float> depth;
+
+    auto at(int x, int y) const -> float
+    {
+        return depth[size_t(y) * size_t(width) + size_t(x)];
+    }
+};
+
+/// The farthest-depth pyramid cs_hiz_generate copies @p base into and cs_hiz_downsample's farthest variant reduces:
+/// each texel the farthest (the least, camera depth being reversed) of the 2 x 2 texels under it, 3 along an odd
+/// dimension of the mip above, down to 1 x 1.
+auto make_farthest_pyramid(const depth_mip& base) -> std::vector<depth_mip>
+{
+    std::vector<depth_mip> pyramid{base};
+    while(pyramid.back().width > 1 || pyramid.back().height > 1)
+    {
+        const auto& input = pyramid.back();
+        depth_mip mip{std::max(input.width >> 1, 1), std::max(input.height >> 1, 1), {}};
+        mip.depth.resize(size_t(mip.width) * size_t(mip.height));
+        const int footprint_x = 2 + (input.width & 1);
+        const int footprint_y = 2 + (input.height & 1);
+        for(int y = 0; y < mip.height; ++y)
+        {
+            for(int x = 0; x < mip.width; ++x)
+            {
+                float farthest = 1.0f;
+                for(int dy = 0; dy < footprint_y; ++dy)
+                {
+                    for(int dx = 0; dx < footprint_x; ++dx)
+                    {
+                        farthest = std::min(farthest, input.at(std::min(x * 2 + dx, input.width - 1), std::min(y * 2 + dy, input.height - 1)));
+                    }
+                }
+                mip.depth[size_t(y) * size_t(mip.width) + size_t(x)] = farthest;
+            }
+        }
+        pyramid.push_back(std::move(mip));
+    }
+    return pyramid;
+}
+
+/// The farthest depth foliage_is_occluded (foliage/foliage_cull.sh) reads for a box whose corners project to the
+/// normalized device rectangle @p low to @p high (y up), line by line as the shader does; @p mip_used receives the mip
+/// it reads. 2, past any depth, for a box wholly off the screen, which the shader never hides.
+auto read_occlusion_rectangle(const std::vector<depth_mip>& pyramid, math::vec2 low, math::vec2 high, int& mip_used) -> float
+{
+    if(low.x >= 1.0f || low.y >= 1.0f || high.x <= -1.0f || high.y <= -1.0f)
+    {
+        return 2.0f;
+    }
+    const math::vec2 size(float(pyramid.front().width), float(pyramid.front().height));
+    const math::vec2 texel_low = math::clamp(math::vec2(low.x * 0.5f + 0.5f, 0.5f - high.y * 0.5f) * size, math::vec2(0.0f), size);
+    const math::vec2 texel_high = math::clamp(math::vec2(high.x * 0.5f + 0.5f, 0.5f - low.y * 0.5f) * size, math::vec2(0.0f), size);
+    const math::vec2 extent = texel_high - texel_low;
+    const float largest = std::max(std::max(extent.x, extent.y), 1.0f);
+    int mip = int(std::ceil(std::log2(largest)));
+    mip += largest > float(1 << mip) ? 1 : 0;
+    mip = std::clamp(mip, 0, int(pyramid.size()) - 1);
+    const auto& level = pyramid[size_t(mip)];
+    const float to_mip = 1.0f / float(1 << mip);
+    const int first_x = std::min(int(texel_low.x * to_mip), level.width - 1);
+    const int first_y = std::min(int(texel_low.y * to_mip), level.height - 1);
+    const int last_x = std::min(int(texel_high.x * to_mip), level.width - 1);
+    const int last_y = std::min(int(texel_high.y * to_mip), level.height - 1);
+    mip_used = mip;
+    return std::min(std::min(level.at(first_x, first_y), level.at(last_x, first_y)), std::min(level.at(first_x, last_y), level.at(last_x, last_y)));
+}
+
+void test_occlusion_pyramid_coverage()
+{
+    // An odd-sized depth image: every mip but the last has an odd dimension somewhere.
+    std::mt19937 random(20261201u);
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    depth_mip base{37, 23, {}};
+    base.depth.resize(size_t(base.width) * size_t(base.height));
+    for(auto& depth : base.depth)
+    {
+        depth = unit(random);
+    }
+    const auto pyramid = make_farthest_pyramid(base);
+    check(pyramid.size() == 6 && pyramid.back().width == 1 && pyramid.back().height == 1, "a 37 x 23 pyramid has six mips down to 1 x 1");
+    // The depth a rectangle reads is never nearer than a pixel whose centre it holds (row 0 at the top, at y = 1):
+    // what it hides is hidden there.
+    const auto pixel_centre = [&](int x, int y)
+    {
+        return math::vec2((float(x) + 0.5f) / float(base.width) * 2.0f - 1.0f, 1.0f - (float(y) + 0.5f) / float(base.height) * 2.0f);
+    };
+    bool is_conservative = true;
+    bool spans_two_texels = true;
+    std::uniform_real_distribution<float> corner(-1.3f, 1.1f);
+    std::uniform_real_distribution<float> extent(0.0f, 1.6f);
+    for(int sample = 0; sample < 20000; ++sample)
+    {
+        const math::vec2 low(corner(random), corner(random));
+        const math::vec2 high = low + math::vec2(extent(random), extent(random) * (sample % 3 == 0 ? 0.03f : 1.0f));
+        float farthest_covered = 2.0f;
+        for(int y = 0; y < base.height; ++y)
+        {
+            for(int x = 0; x < base.width; ++x)
+            {
+                const auto centre = pixel_centre(x, y);
+                if(centre.x >= low.x && centre.x <= high.x && centre.y >= low.y && centre.y <= high.y)
+                {
+                    farthest_covered = std::min(farthest_covered, base.at(x, y));
+                }
+            }
+        }
+        int mip = 0;
+        const float read = read_occlusion_rectangle(pyramid, low, high, mip);
+        is_conservative = is_conservative && read <= farthest_covered;
+        if(read > 1.0f)
+        {
+            continue;
+        }
+        // The rectangle's size on the screen in texels of mip 0: a mip coarser than needed reads farther depths.
+        const float width = (std::min(high.x, 1.0f) - std::max(low.x, -1.0f)) * 0.5f * float(base.width);
+        const float height = (std::min(high.y, 1.0f) - std::max(low.y, -1.0f)) * 0.5f * float(base.height);
+        spans_two_texels = spans_two_texels && (mip == 0 || float(1 << (mip - 1)) < std::max(width, height) * 1.0001f);
+    }
+    check(is_conservative, "a rectangle reads a depth no nearer than any pixel whose centre it holds, at odd mip sizes too");
+    check(spans_two_texels, "a rectangle is read at the finest mip where it spans two texels each way");
+    // A plant inside one pixel is read at mip 0, its own pixel's depth: row 7 from the top is above the middle.
+    int mip = -1;
+    const auto centre = pixel_centre(10, 7);
+    const float one_pixel = read_occlusion_rectangle(pyramid, centre - math::vec2(0.01f), centre + math::vec2(0.01f), mip);
+    check(mip == 0 && one_pixel == base.at(10, 7), "a rectangle inside one pixel reads that pixel at mip 0");
+#ifdef GI_TESTS_SHADER_DIR
+    // The model above is the shader's own lines.
+    const auto shader = read_text(std::string(GI_TESTS_SHADER_DIR) + "/foliage/foliage_cull.sh");
+    const char* lines[] = {
+        "if(any(greaterThanEqual(low, vec2_splat(1.0))) || any(lessThanEqual(high, vec2_splat(-1.0))))",
+        "vec2 texel_low = clamp(vec2(low.x * 0.5 + 0.5, 0.5 - high.y * 0.5) * size, vec2_splat(0.0), size);",
+        "vec2 texel_high = clamp(vec2(high.x * 0.5 + 0.5, 0.5 - low.y * 0.5) * size, vec2_splat(0.0), size);",
+        "float largest = max(max(extent.x, extent.y), 1.0);",
+        "int mip = int(ceil(log2(largest)));",
+        "mip += largest > float(1 << mip) ? 1 : 0;",
+        "ivec2 last_texel = max(ivec2(size) >> mip, ivec2(1, 1)) - ivec2(1, 1);",
+        "ivec2 first = min(ivec2(texel_low * to_mip), last_texel);",
+        "ivec2 last = min(ivec2(texel_high * to_mip), last_texel);",
+        "return isDepthNearer(farthest, nearest);",
+    };
+    for(const char* line : lines)
+    {
+        check(shader.find(line) != std::string::npos, std::string("foliage_cull.sh reads the pyramid as the model does: ") + line);
+    }
 #endif
 }
 
@@ -2634,6 +2837,8 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_gpu_shadow_cull_plan());
     RUN_CASE(test_gpu_cull_keys_and_cells());
     RUN_CASE(test_gpu_cull_constants_mirror());
+    RUN_CASE(test_gpu_cull_two_pass_layout());
+    RUN_CASE(test_occlusion_pyramid_coverage());
     RUN_CASE(test_scatter_sources(ctx));
     RUN_CASE(test_ground_sink());
     RUN_CASE(test_scatter_cells());

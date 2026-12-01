@@ -1,12 +1,19 @@
+[variants]
+// default: each texel the nearest depth under it, for the screen traces that march the pyramid.
+default
+// farthest: each texel the farthest depth under it, for occlusion tests (foliage_gpu_culler).
+farthest                  HIZ_FARTHEST
+
 [code]
 /*
  * Hi-Z Buffer Downsampling Compute Shader
  * Reads from previous mip level and writes to current mip level
  * Input and output mip levels are set by the C++ code via gfx::set_image
  *
- * Each output texel takes the closest depth of every input texel its uv range overlaps. A tracer that maps a
- * screen uv to texel uv x textureSize(mip) (the GI screen traces) sees that range reach into a third input
- * texel along an odd input dimension; without it the coarse texel would miss geometry the ray then skips.
+ * Each output texel takes the closest depth (the farthest with HIZ_FARTHEST) of every input texel its uv range
+ * overlaps. A tracer that maps a screen uv to texel uv x textureSize(mip) (the GI screen traces) sees that range reach
+ * into a third input texel along an odd input dimension; without it the coarse texel would miss geometry the ray then
+ * skips, and an occlusion test would miss the depth of the odd texel its rectangle covers.
  */
 
 #include "../bgfx_compute.sh"
@@ -41,8 +48,13 @@ void main()
     ivec2 footprint = ivec2(2 + (inputSize.x & 1), 2 + (inputSize.y & 1));
     ivec2 inputCoord = coord * 2;
     
-    // The nearest depth of the footprint, for conservative occlusion testing
-    float nearest = DEPTH_FAR;
+    // The nearest depth of the footprint (the farthest with HIZ_FARTHEST): what a ray may hit at the latest there, or
+    // what a surface must lie behind to be hidden everywhere there.
+#if HIZ_FARTHEST
+    float reduced = DEPTH_NEAR;
+#else
+    float reduced = DEPTH_FAR;
+#endif
     for (int y = 0; y < 3; ++y)
     {
         for (int x = 0; x < 3; ++x)
@@ -50,11 +62,15 @@ void main()
             if (x < footprint.x && y < footprint.y)
             {
                 ivec2 texel = min(inputCoord + ivec2(x, y), lastInput);
-                nearest = nearerDepth(nearest, imageLoad(s_hiz_input, texel).r);
+#if HIZ_FARTHEST
+                reduced = fartherDepth(reduced, imageLoad(s_hiz_input, texel).r);
+#else
+                reduced = nearerDepth(reduced, imageLoad(s_hiz_input, texel).r);
+#endif
             }
         }
     }
     
     // Store result
-    imageStore(s_hiz_output, coord, vec4(nearest, 0.0, 0.0, 1.0));
+    imageStore(s_hiz_output, coord, vec4(reduced, 0.0, 0.0, 1.0));
 } 

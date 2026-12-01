@@ -814,8 +814,43 @@ private:
     };
     /// The run's Foliage components in view and their plants this view draws (foliage_draws_).
     void collect_foliage(const run_context& run);
-    /// Draws foliage_draws_ into the G-buffer @p pass binds.
+    /// Draws foliage_draws_ into the G-buffer @p pass binds. A camera run's GPU cull tests occlusion against the
+    /// pyramid the view's last frame left, and its draws' twins of the second pass go into the views made for it
+    /// (foliage_occlusion_views_).
     void submit_foliage(gfx::render_pass& pass, const camera& camera);
+    /**
+     * @brief After the G-buffer's phases: a camera run keeps the occlusion pyramid of the depth drawn, which next
+     * frame's first pass tests against, and runs the second pass of the culls whose first tested occlusion, against
+     * it; then the plants drawn are counted.
+     */
+    void finish_foliage_g_buffer(const run_context& run);
+    /// The pyramid the current camera run's last frame left, or null.
+    auto find_foliage_occlusion() const -> const foliage_occlusion*;
+    /// Whether the current run tests its plants' occlusion this frame: a camera run with plants culled on the GPU on a
+    /// device that tests occlusion, with view ids left for foliage_occlusion_views_ before the frame's run out.
+    auto can_test_foliage_occlusion() const -> bool;
+    /**
+     * @brief Makes the views a camera run's occlusion test runs in after the G-buffer view @p camera draws foliage in,
+     * when it can test occlusion (can_test_foliage_occlusion): the pyramid's two, and when the last frame left a
+     * pyramid the second pass's cull and its draws, bound to the G-buffer.
+     * @return The pyramid the first pass tests against, or null.
+     */
+    auto make_foliage_occlusion_views(const camera& camera) -> const foliage_occlusion*;
+    /**
+     * @brief Builds the current camera run's pyramid from its G-buffer's depth in foliage_occlusion_views_ and keeps
+     * it with how the depth was drawn. Without the views, or when it cannot be built, the run keeps none, so next
+     * frame's first pass tests nothing; the texture is left to release_unused, so plants coming back into view soon
+     * find it.
+     * @return The pyramid built, or null.
+     */
+    auto keep_foliage_occlusion(const run_context& run) -> const foliage_occlusion*;
+    /// Dispatches the second pass of this run's culls that tested occlusion, against @p occlusion (null: every plant
+    /// put aside is drawn), into the view made for it.
+    void dispatch_foliage_second_pass(const run_context& run, const foliage_occlusion* occlusion);
+    /// Adds the plants the GPU drew to the statistics and reads this run's count back while they ask.
+    void count_gpu_foliage();
+    /// Whether any of this run's entries of foliage_draws_ answers @p predicate.
+    auto any_foliage_draw(bool (*predicate)(const foliage_view_draw&)) const -> bool;
     /**
      * @brief The ground a camera run's far plants take on (foliage_ground_): when a type it draws blends into the
      * ground (foliage_type::ground_blend), the scene's terrains drawn from above with their materials around the camera,
@@ -1585,6 +1620,19 @@ private:
     };
     /// Shared with the readbacks in flight, which may land after the pipeline is gone.
     std::shared_ptr<foliage_count_sample> foliage_gpu_counts_ = std::make_shared<foliage_count_sample>();
+    /// Whether this run's GPU-culled views count the plants they draw (are_foliage_gpu_counts_requested).
+    bool foliage_counts_drawn_ = false;
+    /// The views of a camera run's occlusion test, made in order right after the G-buffer view that draws foliage, so
+    /// that they run before every view made later: the second pass's draws are submitted with the first's.
+    struct foliage_occlusion_views
+    {
+        bgfx::ViewId pyramid_generate = 0;
+        bgfx::ViewId pyramid_downsample = 0;
+        /// The second pass's cull and draws: UINT16_MAX while the last frame left no pyramid to test against.
+        bgfx::ViewId cull = UINT16_MAX;
+        bgfx::ViewId draws = UINT16_MAX;
+    };
+    hpp::optional<foliage_occlusion_views> foliage_occlusion_views_;
     /// The impostor bake's second step (foliage/fs_foliage_impostor_bake.eshader) and the capture targets it reads.
     std::unique_ptr<gpu_program> impostor_bake_program_;
     gfx::program::uniform_ptr s_impostor_capture_color_;

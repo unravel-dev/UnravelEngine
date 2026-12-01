@@ -229,6 +229,12 @@ struct foliage_indirect_call
     foliage_cull_run run;
     /// The draw's index among the view's arguments.
     uint32_t draw = 0;
+    /// The view of its twin, the same draw of the second pass of an occlusion test (foliage_gpu_cull_layout), or
+    /// UINT16_MAX for none: submit_foliage_draw submits the twin there with every binding of this one but its
+    /// instances, which start at record @ref revealed_first, and its argument, @ref revealed_draw.
+    bgfx::ViewId revealed_view = UINT16_MAX;
+    uint32_t revealed_first = 0;
+    uint32_t revealed_draw = 0;
 };
 
 /// One component's plants as one view draws them: its draw input, and the selection made for the view on the CPU or
@@ -281,19 +287,21 @@ struct foliage_bucket_submit
 ENGINE_EXPORT void make_foliage_gpu_draws(foliage_view_draw& draw);
 
 /// Submits the draw set up so far into view @p view with @p program: directly when @p call is null, else as @p call's
-/// indirect draw.
+/// indirect draw, and its twin when it has one.
 ENGINE_EXPORT void submit_foliage_draw(bgfx::ViewId view, bgfx::ProgramHandle program, const foliage_indirect_call* call);
 
 /**
  * @brief Draws a GPU-culled view (draw.gpu_cull, after its dispatch), @p face's draws alone when @p face is not
  * negative: for each draw, binds the mesh or the impostor quad, the store and the run's records as instance data, sets
- * the foliage uniforms and calls @p how's submit with the draw's indirect call.
- * @return How many draws it submitted.
+ * the foliage uniforms and calls @p how's submit with the draw's indirect call. When the cull tested occlusion, each
+ * draw's twin of the second pass goes into view @p revealed_view (UINT16_MAX: the cull did not test it).
+ * @return How many draws it submitted, the twins included.
  */
 ENGINE_EXPORT auto submit_foliage_gpu_draws(const foliage_view_draw& draw,
                                             const foliage_draw_uniforms& uniforms,
                                             int face,
-                                            const foliage_bucket_submit& how) -> uint32_t;
+                                            const foliage_bucket_submit& how,
+                                            bgfx::ViewId revealed_view = UINT16_MAX) -> uint32_t;
 
 /**
  * @brief Draws the records of @p selection's buckets into @p view, @p face's alone when @p face is not negative: for

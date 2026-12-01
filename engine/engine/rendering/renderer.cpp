@@ -260,7 +260,8 @@ renderer::renderer(rtti::context& ctx, cmd_line::parser& parser)
                                      "comma-separated list (compute, draw_indirect, dispatch_indirect, image_rw, "
                                      "blend_independent, typed_image_loads, extended_storage_formats, "
                                      "vertex_storage_buffers, depth_blit, bindings<count> such as bindings8, "
-                                     "format:<name>:<write|read|render|msaa|mips|all> such as format:rg11b10f:write).");
+                                     "format:<name>:<write|read|render|msaa|mips|all> such as format:rg11b10f:write, "
+                                     "feature:<key> such as feature:foliage_occlusion for one rendering feature).");
     parser.set_optional<std::string>("W",
                                      "window",
                                      "",
@@ -448,6 +449,18 @@ void apply_device_caps_mask_option(const cmd_line::parser& parser)
     for(const auto& name : unknown_names)
     {
         APPLOG_WARNING("--gfx-disable names no graphics feature called '{}'.", name);
+    }
+    for(const auto& name : mask.dropped_features)
+    {
+        if(find_render_feature_by_key(name) == render_feature::count)
+        {
+            std::string keys;
+            for(std::size_t index = 0; index < static_cast<std::size_t>(render_feature::count); ++index)
+            {
+                keys += (index == 0 ? "" : ", ") + std::string(get_render_feature_key(static_cast<render_feature>(index)));
+            }
+            APPLOG_WARNING("--gfx-disable names no rendering feature called '{}'. The features are: {}.", name, keys);
+        }
     }
     gfx::set_device_caps_mask(mask);
 }

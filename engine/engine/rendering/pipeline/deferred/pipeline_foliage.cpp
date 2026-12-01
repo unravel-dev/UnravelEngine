@@ -284,6 +284,43 @@ auto deferred::prepare_foliage_draw(entt::registry& registry,
            draw.gpu->is_ready();
 }
 
+namespace
+{
+/// The render view's data and texture of the occlusion pyramid its last frame left (foliage_occlusion).
+constexpr const char* FOLIAGE_OCCLUSION_DATA = "FOLIAGE_OCCLUSION";
+constexpr const char* FOLIAGE_OCCLUSION_TEXTURE = "FOLIAGE_OCCLUSION";
+
+/// The views a camera run's occlusion test makes (deferred::foliage_occlusion_views).
+constexpr bgfx::ViewId FOLIAGE_OCCLUSION_VIEW_COUNT = 4;
+
+/// Whether @p draw is culled on the GPU this frame.
+auto is_gpu_culled(const foliage_view_draw& draw) -> bool
+{
+    return draw.gpu_cull.is_used;
+}
+
+/// Whether @p draw's GPU cull was dispatched this frame.
+auto has_gpu_cull_dispatch(const foliage_view_draw& draw) -> bool
+{
+    return draw.gpu_cull.is_used && draw.gpu_cull.buffers != nullptr;
+}
+
+/// Whether @p draw's GPU cull tested occlusion, so plants it hid wait for a second pass.
+auto has_second_pass(const foliage_view_draw& draw) -> bool
+{
+    return has_gpu_cull_dispatch(draw) && draw.gpu_cull.buffers->layout.has_occlusion;
+}
+
+/// What a camera's GPU cull tests against: its frustum, the eye that picks the levels, and @p occlusion when given.
+auto make_foliage_camera_cull(const camera& camera, bool counts_drawn, const foliage_occlusion* occlusion)
+    -> foliage_gpu_culler::cull_view
+{
+    const foliage_shadow_faces faces{&camera.get_frustum(), 1, false, 0};
+    const foliage_select_view eye{camera.get_position(), get_foliage_focal(camera), nullptr};
+    return {eye, faces, false, counts_drawn, occlusion};
+}
+} // namespace
+
 auto deferred::get_foliage_sources(const run_context& run) -> hpp::span<const foliage_draw_source>
 {
     static constexpr foliage_draw_source all[] = {foliage_draw_source::store, foliage_draw_source::around_camera};
@@ -317,6 +354,8 @@ void deferred::select_foliage_draw(foliage_view_draw& draw, const foliage_select
 void deferred::collect_foliage(const run_context& run)
 {
     foliage_draw_count_ = 0;
+    foliage_counts_drawn_ = false;
+    foliage_occlusion_views_.reset();
     // What no view drew for a while goes, also once no Foliage component is left to draw.
     engine::context().get_cached<foliage_system>().release_idle();
     auto& registry = *run.scn.registry;
@@ -394,21 +433,20 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
     {
         return submit_foliage_impostor(pass, type, is_far, call);
     };
-    const bool counts_drawn = are_foliage_gpu_counts_requested() && foliage_gpu_counts_->pending == 0;
-    bool is_any_on_gpu = false;
+    foliage_counts_drawn_ = are_foliage_gpu_counts_requested() && foliage_gpu_counts_->pending == 0;
+    const auto* occlusion = make_foliage_occlusion_views(camera);
+    const auto cull = make_foliage_camera_cull(camera, foliage_counts_drawn_, occlusion);
+    const bgfx::ViewId revealed_view = foliage_occlusion_views_ ? foliage_occlusion_views_->draws : UINT16_MAX;
     for(size_t index = 0; index < foliage_draw_count_; ++index)
     {
         auto& draw = *foliage_draws_[index];
         if(draw.gpu_cull.is_used)
         {
             // The cull runs in this pass's view, before its draws.
-            const foliage_shadow_faces faces{&camera.get_frustum(), 1, false, 0};
-            const foliage_select_view eye{camera.get_position(), get_foliage_focal(camera), nullptr};
-            draw.gpu_cull.buffers = foliage_culler_.dispatch(pass.id, draw, draw.gpu_cull.plan, draw.gpu_cull.table, {eye, faces, false, counts_drawn});
+            draw.gpu_cull.buffers = foliage_culler_.dispatch(pass.id, draw, draw.gpu_cull.plan, draw.gpu_cull.table, cull);
             if(draw.gpu_cull.buffers != nullptr)
             {
-                is_any_on_gpu = true;
-                stats_.foliage_draws += submit_foliage_gpu_draws(draw, foliage_uniforms_, -1, how);
+                stats_.foliage_draws += submit_foliage_gpu_draws(draw, foliage_uniforms_, -1, how, revealed_view);
                 continue;
             }
             // Kernels that could not run this frame leave the view to the CPU.
@@ -418,16 +456,137 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
         }
         submit_cpu_foliage(draw, how);
     }
-    if(is_any_on_gpu)
+    program.program->end();
+}
+
+auto deferred::find_foliage_occlusion() const -> const foliage_occlusion*
+{
+    if(current_run_ == nullptr || !current_run_->is_camera_run())
     {
-        // The plants the GPU drew come back a few frames later, and only while the statistics are shown.
-        stats_.drawn_foliage_instances += foliage_gpu_counts_->last;
-        if(counts_drawn)
+        return nullptr;
+    }
+    const auto* occlusion = current_run_->rview.data().try_get<foliage_occlusion>(FOLIAGE_OCCLUSION_DATA);
+    return occlusion != nullptr && occlusion->pyramid ? occlusion : nullptr;
+}
+
+auto deferred::any_foliage_draw(bool (*predicate)(const foliage_view_draw&)) const -> bool
+{
+    return std::any_of(foliage_draws_.begin(),
+                       foliage_draws_.begin() + std::ptrdiff_t(foliage_draw_count_),
+                       [predicate](const std::unique_ptr<foliage_view_draw>& draw)
+                       {
+                           return predicate(*draw);
+                       });
+}
+
+auto deferred::can_test_foliage_occlusion() const -> bool
+{
+    const bool is_camera_run = current_run_ != nullptr && current_run_->is_camera_run();
+    // The views must follow the G-buffer view's in one frame: ids running out between them would flush it.
+    const bool has_view_ids = gfx::render_pass::get_passes_left() >= FOLIAGE_OCCLUSION_VIEW_COUNT;
+    return is_camera_run && has_view_ids && any_foliage_draw(&is_gpu_culled) && foliage_culler_.can_test_occlusion();
+}
+
+auto deferred::make_foliage_occlusion_views(const camera& camera) -> const foliage_occlusion*
+{
+    foliage_occlusion_views_.reset();
+    if(!can_test_foliage_occlusion())
+    {
+        return nullptr;
+    }
+    foliage_occlusion_views views;
+    views.pyramid_generate = gfx::render_pass("Hi-Z/Farthest Generate").id;
+    views.pyramid_downsample = gfx::render_pass("Hi-Z/Farthest Downsample").id;
+    const auto* occlusion = find_foliage_occlusion();
+    if(occlusion != nullptr)
+    {
+        views.cull = gfx::render_pass("Foliage/Revealed Cull").id;
+        // The second pass draws as the G-buffer view does.
+        gfx::render_pass draws("Foliage/Revealed");
+        camera.set_pass_view_proj(draws, camera.get_projection());
+        const auto& run = *current_run_;
+        draws.bind(run.rview.fbo_get(run.params.limits.subsurface ? "GBUFFER" : "GBUFFER_NO_SUBSURFACE").get());
+        views.draws = draws.id;
+    }
+    foliage_occlusion_views_ = views;
+    return occlusion;
+}
+
+auto deferred::keep_foliage_occlusion(const run_context& run) -> const foliage_occlusion*
+{
+    const auto& gbuffer = run.rview.fbo_find("GBUFFER");
+    if(!foliage_occlusion_views_ || !gbuffer)
+    {
+        run.rview.data().remove(FOLIAGE_OCCLUSION_DATA);
+        return nullptr;
+    }
+    APP_SCOPE_PERF("Rendering/Foliage/Occlusion Pyramid");
+    // R32F for the depth's precision, a full mip chain, compute-written and read texel by texel.
+    const auto& pyramid = run.rview.tex_acquire(FOLIAGE_OCCLUSION_TEXTURE,
+                                                {.size = run.render_size,
+                                                 .format = bgfx::TextureFormat::R32F,
+                                                 .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_POINT |
+                                                          BGFX_SAMPLER_UVW_CLAMP,
+                                                 .has_mips = true});
+    hiz_pass::run_params params;
+    params.depth_buffer = gbuffer->get_texture(4);
+    params.output_hiz = pyramid;
+    params.farthest = true;
+    params.views = std::array<bgfx::ViewId, 2>{foliage_occlusion_views_->pyramid_generate, foliage_occlusion_views_->pyramid_downsample};
+    if(!hiz_pass_.run(run.rview, params))
+    {
+        run.rview.data().remove(FOLIAGE_OCCLUSION_DATA);
+        return nullptr;
+    }
+    auto& occlusion = run.rview.data().get_or_emplace<foliage_occlusion>(FOLIAGE_OCCLUSION_DATA);
+    occlusion.pyramid = pyramid;
+    occlusion.view_proj = run.cam.get_view_projection_relative().get_matrix();
+    occlusion.eye = run.cam.get_position();
+    return &occlusion;
+}
+
+void deferred::finish_foliage_g_buffer(const run_context& run)
+{
+    if(run.is_camera_run())
+    {
+        const auto* occlusion = keep_foliage_occlusion(run);
+        dispatch_foliage_second_pass(run, occlusion);
+        foliage_occlusion_views_.reset();
+    }
+    count_gpu_foliage();
+}
+
+void deferred::dispatch_foliage_second_pass(const run_context& run, const foliage_occlusion* occlusion)
+{
+    if(!foliage_occlusion_views_ || foliage_occlusion_views_->cull == UINT16_MAX)
+    {
+        return;
+    }
+    // The twins the first pass submitted draw what this leaves them, in the view after it.
+    gfx::render_pass pass(foliage_occlusion_views_->cull, "Foliage/Revealed Cull");
+    const auto cull = make_foliage_camera_cull(run.cam, foliage_counts_drawn_, nullptr);
+    for(size_t index = 0; index < foliage_draw_count_; ++index)
+    {
+        const auto& draw = *foliage_draws_[index];
+        if(has_second_pass(draw))
         {
-            read_back_gpu_foliage_counts();
+            foliage_culler_.dispatch_revealed(pass.id, *draw.gpu_cull.buffers, draw, draw.gpu_cull.plan, cull, occlusion);
         }
     }
-    program.program->end();
+}
+
+void deferred::count_gpu_foliage()
+{
+    if(!any_foliage_draw(&has_gpu_cull_dispatch))
+    {
+        return;
+    }
+    // The plants the GPU drew come back a few frames later, and only while the statistics are shown.
+    stats_.drawn_foliage_instances += foliage_gpu_counts_->last;
+    if(foliage_counts_drawn_)
+    {
+        read_back_gpu_foliage_counts();
+    }
 }
 
 auto deferred::get_foliage_ground_reach(const camera& cam) const -> float
@@ -513,7 +672,8 @@ void deferred::submit_foliage_velocity(gfx::render_pass& pass, const math::trans
         turbulence = draw.wind.values[1].z;
         if(draw.gpu_cull.is_used)
         {
-            drawn += submit_foliage_gpu_draws(draw, foliage_uniforms_, -1, how);
+            // The second pass's twins into this same view.
+            drawn += submit_foliage_gpu_draws(draw, foliage_uniforms_, -1, how, pass.id);
             continue;
         }
         // The instances the G-buffer drew the CPU selection with this frame.

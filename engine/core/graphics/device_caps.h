@@ -47,6 +47,9 @@ struct device_caps
     /// Blits of depth textures. bgfx's OpenGL ES blit without a copy-image extension (WebGL 2) copies through a
     /// color attachment, which a depth texture cannot be; bgfx does not report which blit a device has.
     bool has_depth_blit{};
+    /// The GPU renders in tiles and stores and reloads the targets of every pass (a phone's). bgfx does not report it:
+    /// an Android device is taken for one.
+    bool renders_in_tiles{};
     /// The resources a compute dispatch binds: stages at or above it are not bound.
     std::uint8_t max_compute_bindings{};
     /// The storage images one shader stage binds. bgfx reports no such limit (its WebGPU backend reports 16 compute
@@ -59,6 +62,8 @@ struct device_caps
     std::uint8_t max_frame_buffer_attachments{};
     /// BGFX_CAPS_FORMAT_TEXTURE_* per texture format.
     std::array<std::uint32_t, bgfx::TextureFormat::Count> formats{};
+    /// Rendering features turned off by name whatever the device runs (device_caps_mask::dropped_features).
+    std::vector<std::string> dropped_features;
 
     /// Whether @p format has every one of @p caps (BGFX_CAPS_FORMAT_TEXTURE_*).
     auto has_format_caps(bgfx::TextureFormat::Enum format, std::uint32_t caps) const -> bool;
@@ -104,6 +109,9 @@ struct device_caps_mask
     std::uint8_t max_compute_bindings{};
     /// BGFX_CAPS_FORMAT_TEXTURE_* removed from single formats.
     std::vector<std::pair<bgfx::TextureFormat::Enum, std::uint32_t>> dropped_format_caps;
+    /// Rendering features turned off by name (feature:<key>, the key of the engine's render feature table, such as
+    /// foliage_occlusion).
+    std::vector<std::string> dropped_features;
 
     auto is_empty() const -> bool;
 };
@@ -111,9 +119,11 @@ struct device_caps_mask
 /**
  * @brief Reads a --gfx-disable value: comma-separated names among compute, draw_indirect, dispatch_indirect,
  * image_rw, blend_independent, typed_image_loads, extended_storage_formats, vertex_storage_buffers, depth_blit,
- * bindings<count> (for example bindings8) and format:<name>:<write|read|render|msaa|mips|all> (for example
- * format:rg11b10f:write).
- * @param unknown_names Receives each name that matched nothing.
+ * bindings<count> (for example bindings8), format:<name>:<write|read|render|msaa|mips|all> (for example
+ * format:rg11b10f:write) and feature:<key> (for example feature:foliage_occlusion), which turns one rendering feature
+ * off.
+ * @param unknown_names Receives each name that matched nothing. A feature's name is taken as given: the engine checks
+ * it against its features.
  */
 auto parse_device_caps_mask(hpp::string_view text, std::vector<std::string>& unknown_names) -> device_caps_mask;
 

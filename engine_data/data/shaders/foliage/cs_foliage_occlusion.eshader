@@ -1,0 +1,36 @@
+[variants]
+// default: the first pass, as cs_foliage_cull's default, except that a plant hidden behind the farthest-depth pyramid of
+// the view's last frame is put aside instead of drawn.
+default
+// revealed: the second pass, one thread a plant the first put aside, tested again against the pyramid of this frame's
+// depth: the ones it does not hide go to the second half of the counters and records (foliage_gpu_cull_layout).
+revealed                  FOLIAGE_CULL_REVEALED
+
+[code]
+/*
+ * A camera's foliage cull in two passes (foliage_gpu_cull.h): the first tests each plant of the visible cells against
+ * the farthest-depth pyramid of the view's last frame and puts the hidden ones aside; once the view's opaque surfaces
+ * are drawn the pyramid is built again from this frame's depth, and the second tests the plants put aside against it
+ * and appends the ones it does not hide to the second half of the counters and records. A plant the first test hides
+ * wrongly (the camera moved, or what stood in front went away) is drawn by the second in the same frame.
+ */
+
+#define FOLIAGE_CULL_OCCLUSION 1
+#include "foliage_cull.sh"
+
+NUM_THREADS(FOLIAGE_CULL_GROUP, 1, 1)
+void main()
+{
+	uint group = gl_WorkGroupID.y * uint(FOLIAGE_CULL_ROW_GROUPS) + gl_WorkGroupID.x;
+#if FOLIAGE_CULL_REVEALED
+	// One thread a plant put aside, in groups folded into rows as the chunks' are.
+	uint slot = group * uint(FOLIAGE_CULL_GROUP) + gl_LocalInvocationID.x;
+	if(slot >= min(s_foliage_counters[uint(u_foliage_cull_pass.z)], uint(u_foliage_cull_pass.w)))
+	{
+		return;
+	}
+	foliage_cull_plant(s_foliage_hidden[slot], 0u);
+#else
+	foliage_cull_chunk(group, gl_LocalInvocationID.x);
+#endif
+}

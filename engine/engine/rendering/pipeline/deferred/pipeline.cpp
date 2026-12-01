@@ -503,6 +503,7 @@ void deferred::render_geometry(const run_context& run)
             run_g_buffer_pass(others, run.cam, run.rview, run.params.limits, run.dt, g_buffer_phase::after_decals);
         }
     }
+    finish_foliage_g_buffer(run);
     run_velocity_pass(visibility_set, run.cam, run.rview, run.render_size);
     run_screen_ao_pass(run.cam, run.rview, run.dt, run.params);
     run_post_process_mask_pass(run, visible);

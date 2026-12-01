@@ -69,6 +69,8 @@ namespace Unravel.Core
         GpuMorphTargets = 21,
         /// <summary>Foliage is culled and its levels chosen on the GPU; without it the CPU culls it.</summary>
         GpuFoliageCulling = 22,
+        /// <summary>The GPU foliage cull leaves out plants hidden behind nearer surfaces. Without it they are drawn.</summary>
+        FoliageOcclusionCulling = 23,
     }
 
     /// <summary>

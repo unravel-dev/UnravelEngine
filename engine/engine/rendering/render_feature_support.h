@@ -51,6 +51,7 @@ enum class render_feature : std::uint8_t
     temporal_probe,
     morph_compute,
     gpu_foliage_culling,
+    foliage_occlusion,
 
     count
 };
@@ -104,6 +105,8 @@ struct render_feature_requirements
 {
     /// The feature's name in logs and the editor, capitalized.
     const char* name{};
+    /// The name --gfx-disable turns it off by (feature:<key>): its render_feature value's name.
+    const char* key{};
     /// What renders instead when the feature is unavailable, as a sentence.
     const char* fallback{};
     /// The feature @ref fallback names, if any (render_feature::count for none): while it is unavailable too, its
@@ -114,6 +117,9 @@ struct render_feature_requirements
     bool needs_dispatch_indirect{};
     bool needs_blend_independent{};
     bool needs_vertex_storage_buffers{};
+    /// Off on a GPU that renders in tiles (gfx::device_caps::renders_in_tiles): the feature splits a pass in two, and
+    /// such a GPU stores and reloads every target of each pass.
+    bool avoids_tiled_gpus{};
     /// The highest binding stage of the feature's compute shaders, plus one.
     std::uint8_t compute_bindings{};
     /// The most storage images one of the feature's shaders binds; 0 for a feature that fits WebGPU's core limit
@@ -129,6 +135,12 @@ struct render_feature_requirements
 
 /// The device needs of @p feature.
 ENGINE_EXPORT auto get_render_feature_requirements(render_feature feature) -> const render_feature_requirements&;
+
+/// The name --gfx-disable turns @p feature off by (feature:<key>): render_feature_requirements::key.
+ENGINE_EXPORT auto get_render_feature_key(render_feature feature) -> hpp::string_view;
+
+/// The feature whose get_render_feature_key is @p key, or render_feature::count for none.
+ENGINE_EXPORT auto find_render_feature_by_key(hpp::string_view key) -> render_feature;
 
 /**
  * @brief The feature an engine compute shader belongs to, or render_feature::count for one of no feature.

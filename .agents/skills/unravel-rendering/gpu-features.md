@@ -50,8 +50,9 @@ WebGPU change, and the shader buffers and skinned draws that keep vertex shaders
 
 - `--gfx-disable=<names>` masks the snapshot: `compute`, `draw_indirect`, `dispatch_indirect`, `image_rw`,
   `blend_independent`, `typed_image_loads`, `extended_storage_formats`, `vertex_storage_buffers`, `depth_blit`,
-  `bindings<count>` (`bindings8`), `format:<name>:<write|read|render|msaa|mips|all>`. Compute programs fail to
-  build under `compute`, as on a real device.
+  `bindings<count>` (`bindings8`), `format:<name>:<write|read|render|msaa|mips|all>`, and `feature:<key>` for one
+  rendering feature alone (`render_feature_requirements::key`, the enum value's name: `feature:foliage_occlusion`).
+  Compute programs fail to build under `compute`, as on a real device.
 - Device profiles: D3D11 feature level 11_0 is `bindings8,image_rw,typed_image_loads`; a phone without
   multi-draw is `draw_indirect`; WebGL-like vertex shaders are `vertex_storage_buffers` (also with `-r opengl`).
 - Run the Scene and Game views and the debug views with the mask, and check the unavailable features show their

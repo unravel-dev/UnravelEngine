@@ -8,7 +8,8 @@
  * What it pins, on synthetic devices:
  *   - a device with every capability runs every feature, and its limits are the defaults;
  *   - a D3D11 feature level 11_0 device (8 compute bindings, no typed loads) loses the features that bind more;
- *   - a Vulkan device without multi-draw indirect (the S21) loses only the GPU particle culling;
+ *   - a Vulkan device without multi-draw indirect (the S21) loses only the GPU particle and foliage culling (and the
+ *     foliage occlusion test, which culls on the GPU);
  *   - a device without Vulkan's extended storage formats loses the features that write them;
  *   - WebGPU reads and writes only texture-formats-tier2's list (never rg11b10f), and GI asks for its WebGPU format;
  *   - soft shadows need 32-bit float filtering: never on WebGPU or OpenGL ES, on Vulkan where the format builds mips;
@@ -23,8 +24,9 @@
  *   - a WebGL 2 device (OpenGL ES 3.0) meets the minimum requirements without compute, loses every compute feature
  *     and creates no engine compute shader, not even one of no feature;
  *   - a feature whose dependency is unavailable is unavailable, and says why;
+ *   - foliage occlusion goes alone without indirect dispatches, on a GPU that renders in tiles, or turned off by its key;
  *   - the --gfx-disable names parse into the mask they describe;
- *   - every requirement entry has a name and a fallback sentence.
+ *   - every requirement entry has a name, a key of its own and a fallback sentence.
  */
 
 #include "../tests.h"
@@ -44,6 +46,7 @@
 #include <cctype>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <fstream>
 #include <regex>
 #include <sstream>
@@ -163,13 +166,14 @@ void test_feature_level_11_0()
 
 void test_vulkan_without_multi_draw()
 {
-    std::printf("a Vulkan device without multi-draw indirect loses only the GPU particle and foliage culling\n");
+    std::printf("a Vulkan device without multi-draw indirect loses only the GPU particle and foliage culling and occlusion\n");
     const auto support = render_feature_support::resolve(make_s21_caps());
     const char* device = "S21";
     for(std::size_t index = 0; index < static_cast<std::size_t>(render_feature::count); ++index)
     {
         const auto feature = static_cast<render_feature>(index);
-        const bool draws_indirect = feature == render_feature::gpu_particles_indirect || feature == render_feature::gpu_foliage_culling;
+        const bool draws_indirect = feature == render_feature::gpu_particles_indirect || feature == render_feature::gpu_foliage_culling ||
+                                    feature == render_feature::foliage_occlusion;
         check_available(support, feature, !draws_indirect, device);
     }
 }
@@ -266,6 +270,9 @@ void test_shaders_of_unavailable_features()
           "the longest prefix decides: gi/cs_gi_feedback_copy belongs to the page feedback");
     check(find_shader_render_feature("ssr/cs_hiz_downsample") == render_feature::hiz, "ssr/cs_hiz_downsample belongs to Hi-Z");
     check(find_shader_render_feature("cs_clear_uints") == render_feature::count, "cs_clear_uints belongs to no feature");
+    check(find_shader_render_feature("foliage/cs_foliage_occlusion") == render_feature::foliage_occlusion &&
+              find_shader_render_feature("foliage/cs_foliage_cull") == render_feature::gpu_foliage_culling,
+          "the occlusion kernels belong to foliage occlusion, the cull's to GPU foliage culling");
     // A WebGPU device without texture-formats-tier1 has no 16-bit normalized formats, which GI writes.
     auto caps = make_desktop_caps();
     caps.renderer = bgfx::RendererType::WebGPU;
@@ -325,7 +332,8 @@ void test_no_vertex_storage_buffers()
         const bool needs_vertex_storage = feature == render_feature::vertex_storage_buffers ||
                                           feature == render_feature::particle_storage_buffers ||
                                           feature == render_feature::gpu_particles_indirect ||
-                                          feature == render_feature::gpu_foliage_culling;
+                                          feature == render_feature::gpu_foliage_culling ||
+                                          feature == render_feature::foliage_occlusion;
         check_available(support, feature, !needs_vertex_storage, "no vertex storage");
     }
     check(support.get_status(render_feature::gpu_foliage_culling).reason.rfind("It depends on Vertex storage buffers.", 0) == 0,
@@ -452,6 +460,7 @@ constexpr std::array<std::pair<render_feature, const char*>, static_cast<std::si
         {render_feature::temporal_probe, "TemporalStabilityProbe"},
         {render_feature::morph_compute, "GpuMorphTargets"},
         {render_feature::gpu_foliage_culling, "GpuFoliageCulling"},
+        {render_feature::foliage_occlusion, "FoliageOcclusionCulling"},
     }};
 
 /// The members of C# enum @p name in @p source by their values.
@@ -537,6 +546,36 @@ void test_dependency_reason()
     check(reason.find("R32F") != std::string::npos, "no R32F images: SSR carries the format the dependency lacks");
 }
 
+void test_foliage_occlusion_alone()
+{
+    std::printf("foliage occlusion goes without indirect dispatches, on a tiled GPU or by name, the GPU foliage cull stays\n");
+    gfx::device_caps_mask no_dispatch;
+    no_dispatch.drops_dispatch_indirect = true;
+    const auto without_dispatch = render_feature_support::resolve(gfx::apply_device_caps_mask(make_desktop_caps(), no_dispatch));
+    check_available(without_dispatch, render_feature::foliage_occlusion, false, "no indirect dispatches");
+    check_available(without_dispatch, render_feature::gpu_foliage_culling, true, "no indirect dispatches");
+    check(!without_dispatch.runs_shader("engine:/data/shaders/foliage/cs_foliage_occlusion.eshader") &&
+              without_dispatch.runs_shader("engine:/data/shaders/foliage/cs_foliage_cull.eshader"),
+          "no indirect dispatches: the occlusion kernels stay empty, the cull's are created");
+    auto tiled = make_desktop_caps();
+    tiled.renders_in_tiles = true;
+    const auto on_tiles = render_feature_support::resolve(tiled);
+    check_available(on_tiles, render_feature::foliage_occlusion, false, "tiled GPU");
+    check_available(on_tiles, render_feature::gpu_foliage_culling, true, "tiled GPU");
+    std::vector<std::string> unknown;
+    const auto by_key = gfx::parse_device_caps_mask("feature:foliage_occlusion", unknown);
+    const auto turned_off = render_feature_support::resolve(gfx::apply_device_caps_mask(make_desktop_caps(), by_key));
+    check(unknown.empty() && by_key.dropped_features == std::vector<std::string>{"foliage_occlusion"} && !by_key.is_empty(),
+          "feature:<key> turns a feature off by its key");
+    check_available(turned_off, render_feature::foliage_occlusion, false, "feature:foliage_occlusion");
+    check_available(turned_off, render_feature::gpu_foliage_culling, true, "feature:foliage_occlusion");
+    check(turned_off.get_status(render_feature::foliage_occlusion).reason == "It is turned off with --gfx-disable.",
+          "a feature turned off by its key says so");
+    check(find_render_feature_by_key("gpu_foliage_culling") == render_feature::gpu_foliage_culling &&
+              find_render_feature_by_key("no_such_feature") == render_feature::count,
+          "a key finds its feature, and nothing else does");
+}
+
 void test_render_target_sample_counts()
 {
     auto caps = make_desktop_caps();
@@ -593,13 +632,25 @@ void test_limits_intersection()
 
 void test_requirement_entries()
 {
-    std::printf("every requirement entry has a name and a fallback sentence\n");
+    std::printf("every requirement entry has a name, a key of its own and a fallback sentence\n");
+    std::set<std::string> keys;
     for(std::size_t index = 0; index < static_cast<std::size_t>(render_feature::count); ++index)
     {
-        const auto& needs = get_render_feature_requirements(static_cast<render_feature>(index));
+        const auto feature = static_cast<render_feature>(index);
+        const auto& needs = get_render_feature_requirements(feature);
         const std::string name = needs.name != nullptr ? needs.name : "";
+        const std::string key = needs.key != nullptr ? needs.key : "";
         const std::string fallback = needs.fallback != nullptr ? needs.fallback : "";
         check(!name.empty(), "feature " + std::to_string(index) + " has a name");
+        const bool is_identifier = !key.empty() && std::all_of(key.begin(),
+                                                               key.end(),
+                                                               [](char character)
+                                                               {
+                                                                   return (character >= 'a' && character <= 'z') ||
+                                                                          (character >= '0' && character <= '9') || character == '_';
+                                                               });
+        check(is_identifier && keys.insert(key).second && find_render_feature_by_key(key) == feature,
+              name + " has a key of its own in lower case and underscores, which finds it");
         check(!fallback.empty() && fallback.back() == '.', name + " has a fallback sentence");
         check(needs.compute_bindings <= ALL_COMPUTE_BINDINGS, name + " binds no more than any backend offers");
     }
@@ -621,6 +672,7 @@ void run_render_feature_support_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_script_enums_mirror_the_engine());
     RUN_CASE(test_webgl2_device());
     RUN_CASE(test_dependency_reason());
+    RUN_CASE(test_foliage_occlusion_alone());
     RUN_CASE(test_render_target_sample_counts());
     RUN_CASE(test_mask_parsing());
     RUN_CASE(test_limits_intersection());

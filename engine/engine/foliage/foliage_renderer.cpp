@@ -429,17 +429,32 @@ void submit_foliage_draw(bgfx::ViewId view, bgfx::ProgramHandle program, const f
         bgfx::submit(view, program, 0, BGFX_DISCARD_ALL);
         return;
     }
-    gfx::submit_indirect(view, program, call->args, call->draw, 1, 0, BGFX_DISCARD_ALL);
+    if(call->revealed_view == UINT16_MAX)
+    {
+        gfx::submit_indirect(view, program, call->args, call->draw, 1, 0, BGFX_DISCARD_ALL);
+        return;
+    }
+    // The twin keeps this draw's bindings, state and uniform range (bgfx keeps them for the next submit until a discard
+    // of its state), which are what costs to set up: only its instances and its argument differ. The uniforms set once
+    // for the first draw's view (camera position, clip planes) hold in the twin's too: the views between set none.
+    gfx::submit_indirect(view, program, call->args, call->draw, 1, 0, BGFX_DISCARD_NONE);
+    bgfx::setInstanceDataBuffer(call->records, call->revealed_first, call->run.size);
+    gfx::submit_indirect(call->revealed_view, program, call->args, call->revealed_draw, 1, 0, BGFX_DISCARD_ALL);
 }
 
-auto submit_foliage_gpu_draws(const foliage_view_draw& draw, const foliage_draw_uniforms& uniforms, int face, const foliage_bucket_submit& how)
-    -> uint32_t
+auto submit_foliage_gpu_draws(const foliage_view_draw& draw,
+                              const foliage_draw_uniforms& uniforms,
+                              int face,
+                              const foliage_bucket_submit& how,
+                              bgfx::ViewId revealed_view) -> uint32_t
 {
     const auto* buffers = draw.gpu_cull.buffers;
     if(draw.gpu == nullptr || !draw.gpu->is_ready() || buffers == nullptr)
     {
         return 0;
     }
+    const auto& layout = buffers->layout;
+    const bool has_twins = layout.has_occlusion && revealed_view != UINT16_MAX;
     uint32_t submitted = 0;
     const uint32_t base = draw.gpu->get_instance_base();
     const auto& draws = draw.gpu_cull.draws;
@@ -463,6 +478,13 @@ auto submit_foliage_gpu_draws(const foliage_view_draw& draw, const foliage_draw_
         call.args = buffers->args;
         call.run = entry.run;
         call.draw = index;
+        if(has_twins)
+        {
+            // The second pass's records and arguments lie after the first's.
+            call.revealed_view = revealed_view;
+            call.revealed_first = layout.get_revealed_record_base() + entry.run.first;
+            call.revealed_draw = layout.get_revealed_draw_base() + index;
+        }
         uniforms.submit(base, draw.world, entry.node, is_impostor ? nullptr : &type, draw.wind, how.band);
         draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
         if(is_impostor)
@@ -478,7 +500,7 @@ auto submit_foliage_gpu_draws(const foliage_view_draw& draw, const foliage_draw_
             is_impostor ? how.submit_impostor(type, entry.lod == type.far_impostor_lod, &call) : how.submit(*entry.mat, &call);
         if(is_submitted)
         {
-            ++submitted;
+            submitted += has_twins ? 2 : 1;
         }
         else
         {

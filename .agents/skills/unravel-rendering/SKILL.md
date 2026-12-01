@@ -270,8 +270,9 @@ Pipeline, targets and draws:
 - Foliage culls on the GPU where `render_feature::gpu_foliage_culling` is available (`foliage_gpu_cull.h`): the CPU
   keeps the cell pass and lays out one run of records a (face, type, level) sized from the cells' per-type counts
   and the levels each cell can reach between its nearest and farthest point (`plan_foliage_gpu_cull`),
-  `foliage/cs_foliage_cull.eshader` repeats select_foliage's per-plant rules (thinning, distance, LOD with
-  transitions, fade-out, frustum; shadows: one level plus the bias, nested faces) and appends records, and
+  `foliage/foliage_cull.sh` (in `cs_foliage_cull.eshader`) repeats select_foliage's per-plant rules (thinning,
+  distance, LOD with transitions, fade-out, frustum; shadows: one level plus the bias, nested faces) and appends
+  records, and
   `cs_foliage_draw_args.eshader` writes one indirect draw a run and submesh. The tables' layouts and the kernels'
   constants have one owner, `foliage_cull_constants.h`, mirrored by `foliage/foliage_cull_constants.sh` (the foliage
   suite checks both ways). The draws bind their run as instance data (`setInstanceDataBuffer` of the records
@@ -281,8 +282,23 @@ Pipeline, targets and draws:
   uses of one buffer would both see the last. A dispatch that cannot run leaves that view to the CPU. Devices
   without indirect draws (phones on Vulkan without multi-draw indirect, WebGL 2) keep the CPU path, and
   `--gfx-disable draw_indirect` forces it for A/B checks: the plants drawn match the CPU path's up to float rounding
-  at a boundary. The drawn count is read back only while a statistics view asks (`request_foliage_gpu_counts`): a
-  readback makes the GPU wait.
+  at a boundary, once occlusion is off too (it draws fewer). The drawn count is read back only while a statistics
+  view asks (`request_foliage_gpu_counts`): a readback makes the GPU wait.
+- A camera run's GPU cull also tests occlusion where `render_feature::foliage_occlusion` is available
+  (`foliage/cs_foliage_occlusion.eshader`; the per-plant test both kernels share is `foliage/foliage_cull.sh`): the
+  first pass hides plants behind the farthest-depth pyramid of the view's last frame (`hiz_pass` with
+  `run_params::farthest`, kept in the render view as "FOLIAGE_OCCLUSION" with the matrix its depth was drawn with) and
+  lists them; after the G-buffer's phases `finish_foliage_g_buffer` builds this frame's pyramid and tests the list
+  again, into a second half of the counters, records and arguments (`foliage_gpu_cull_layout`). The second pass's
+  draws are twins of the first's (`foliage_indirect_call::revealed_view`), submitted with `BGFX_DISCARD_NONE` so bgfx
+  keeps their bindings and uniforms; replaying the submit path for them costs the main thread as much as the first
+  pass. The pyramid's views, the second cull's and the twins' are made when the first pass is submitted, so they run
+  right after the G-buffer view and before any view made later. A plant the first pass hides wrongly is drawn by the
+  second in the same frame. The statistics count the twins as draws. `--gfx-disable feature:foliage_occlusion` turns
+  occlusion alone off for A/B checks. The test reads the plant's bounds, so a material moving vertices past them
+  (World Position Offset) can be hidden at an occluder's edge as at the screen's. Phones go without it
+  (`render_feature_requirements::avoids_tiled_gpus`): the twins' view splits the G-buffer pass, which a tiled GPU
+  pays a store and reload of every target for; measure on a phone before turning it on there.
 - Particle sprites, trails and ribbons are shaded by materials alone (skill `unravel-materials`): the particle pass
   owns the quads, the sort and the particle data on stages 0-4 and 7, and a material's graph the rest. The overdraw
   view is the one fixed particle program left (`fs_particle_overdraw.eshader`).

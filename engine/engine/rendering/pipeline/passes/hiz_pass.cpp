@@ -32,31 +32,39 @@ auto hiz_pass::init(rtti::context& ctx) -> bool
     // Cache uniforms using the uniforms_cache pattern
     hiz_generate_.cache_uniforms();
     hiz_downsample_.cache_uniforms();
+    hiz_downsample_farthest_.cache_uniforms();
 
     // Create compute programs using gpu_program for compute shaders
     hiz_generate_.program = std::make_shared<gpu_program>(cs_hiz_generate);
     hiz_downsample_.program = std::make_shared<gpu_program>(cs_hiz_downsample);
+    hiz_downsample_farthest_.program = std::make_shared<gpu_program>(cs_hiz_downsample, "farthest");
 
+    // The farthest variant serves the foliage occlusion test alone, which checks run's answer: without it the screen
+    // traces' pyramid still builds.
     return hiz_generate_.program->is_valid() && hiz_downsample_.program->is_valid();
 }
 
-void hiz_pass::run(gfx::render_view& rview, const run_params& params)
+auto hiz_pass::run(gfx::render_view& rview, const run_params& params) -> bool
 {
     // Validate input parameters
     const auto& depth_buffer = params.depth_buffer;
     const auto& output_hiz = params.output_hiz;
     if (!depth_buffer || !output_hiz)
     {
-        return;
+        return false;
     }
     // Without its programs (a device without compute) the pyramid is not written; the pipeline turns its readers
     // off on such a device (render_feature::hiz), so nothing reads the unwritten texture.
     // begin() links a program whose shader loaded after init.
-    if(!hiz_generate_.program || !hiz_generate_.program->begin() || !hiz_downsample_.program ||
-       !hiz_downsample_.program->begin())
+    auto& downsample = params.farthest ? hiz_downsample_farthest_ : hiz_downsample_;
+    if(!hiz_generate_.program || !hiz_generate_.program->begin() || !downsample.program || !downsample.program->begin())
     {
-        return;
+        return false;
     }
+    const auto make_pass = [&](size_t step, const char* name)
+    {
+        return params.views ? gfx::render_pass((*params.views)[step], name) : gfx::render_pass(name);
+    };
 
     const uint32_t hiz_width = output_hiz->info.width;
     const uint32_t hiz_height = output_hiz->info.height;
@@ -64,7 +72,7 @@ void hiz_pass::run(gfx::render_view& rview, const run_params& params)
 
     // 1) Generate Hi-Z mip 0 from depth buffer
     {
-        gfx::render_pass pass("Hi-Z/Generate Compute Pass");
+        const auto pass = make_pass(0, params.farthest ? "Hi-Z/Farthest Generate" : "Hi-Z/Generate Compute Pass");
 
         // Set input depth texture using gfx utilities
         gfx::set_texture(hiz_generate_.s_depth, 0, depth_buffer);
@@ -87,7 +95,7 @@ void hiz_pass::run(gfx::render_view& rview, const run_params& params)
     // 2) Generate remaining mip levels using compute shaders - optimized batching
     if (num_mips > 1)
     {
-        gfx::render_pass pass("Hi-Z/Downsample Compute Pass");
+        const auto pass = make_pass(1, params.farthest ? "Hi-Z/Farthest Downsample" : "Hi-Z/Downsample Compute Pass");
 
         for (uint32_t mip = 1; mip < num_mips; ++mip)
         {
@@ -110,17 +118,18 @@ void hiz_pass::run(gfx::render_view& rview, const run_params& params)
                                         static_cast<float>(current_mip_height),
                                         static_cast<float>(input_mip_width),
                                         static_cast<float>(input_mip_height));
-            gfx::set_uniform(hiz_downsample_.u_hiz_params, hiz_params);
+            gfx::set_uniform(downsample.u_hiz_params, hiz_params);
 
             // Dispatch compute shader with 8x8 thread groups
             uint32_t num_groups_x = compute_group_count(current_mip_width, HIZ_GROUP_SIZE);
             uint32_t num_groups_y = compute_group_count(current_mip_height, HIZ_GROUP_SIZE);
-            gfx::dispatch(pass.id, hiz_downsample_.program->native_handle(), num_groups_x, num_groups_y, 1);
+            gfx::dispatch(pass.id, downsample.program->native_handle(), num_groups_x, num_groups_y, 1);
         }
 
         // End the program once after all dispatches
-        hiz_downsample_.program->end();
+        downsample.program->end();
     }
+    return true;
 }
 
 } // namespace unravel

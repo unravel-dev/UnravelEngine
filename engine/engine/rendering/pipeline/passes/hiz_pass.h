@@ -5,8 +5,11 @@
 #include <engine/rendering/camera.h>
 #include <graphics/texture.h>
 #include <graphics/render_pass.h>
+#include <hpp/optional.hpp>
 #include <hpp/small_vector.hpp>
 #include <bgfx/bgfx.h>
+
+#include <array>
 
 namespace unravel
 {
@@ -18,13 +21,20 @@ public:
     {
         gfx::texture::ptr depth_buffer;   ///< Source depth buffer
         gfx::texture::ptr output_hiz;     ///< Output Hi-Z texture (must be R32F or R16F format with mips)
+        /// Each texel of the coarser mips holds the farthest depth under it instead of the nearest: a surface behind
+        /// it is hidden everywhere there (occlusion tests), where the nearest is what a marched ray may hit.
+        bool farthest = false;
+        /// The views to build mip 0 and then the coarser mips in, made earlier so that the views made in between run
+        /// after them; without them the pass makes its own.
+        hpp::optional<std::array<bgfx::ViewId, 2>> views;
     };
 
     /// Must be called once (after bgfx::init() and after `asset_manager` is registered in context).
     auto init(rtti::context& ctx) -> bool;
 
     /// Executes the Hi-Z generation: generates mip chain from depth buffer using compute shaders
-    void run(gfx::render_view& rview, const run_params& params);
+    /// @return Whether it wrote the pyramid: false without an input, an output or the programs.
+    auto run(gfx::render_view& rview, const run_params& params) -> bool;
 
 private:
     /// Hi-Z generation compute program using uniforms_cache pattern
@@ -55,6 +65,7 @@ private:
 
     hiz_generate_program hiz_generate_;     ///< Initial Hi-Z generation compute program
     hiz_downsample_program hiz_downsample_; ///< Hi-Z downsampling compute program
+    hiz_downsample_program hiz_downsample_farthest_; ///< Its farthest-depth variant (run_params::farthest)
 };
 
 } // namespace unravel 

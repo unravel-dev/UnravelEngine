@@ -228,6 +228,17 @@ auto parse_mask_name(hpp::string_view name, device_caps_mask& mask) -> bool
     {
         return parse_format_name(name, mask);
     }
+    constexpr hpp::string_view feature_prefix = "feature:";
+    if(name.starts_with(feature_prefix))
+    {
+        const auto feature = name.substr(feature_prefix.size());
+        if(feature.empty())
+        {
+            return false;
+        }
+        mask.dropped_features.emplace_back(feature);
+        return true;
+    }
     if(name.starts_with("bindings"))
     {
         return parse_bindings_name(name, mask);
@@ -328,7 +339,7 @@ auto device_caps_mask::is_empty() const -> bool
     return !drops_compute && !drops_draw_indirect && !drops_dispatch_indirect && !drops_image_read_write &&
            !drops_blend_independent && !drops_typed_image_loads && !drops_extended_storage_formats &&
            !drops_vertex_storage_buffers && !drops_depth_blit && max_compute_bindings == 0 &&
-           dropped_format_caps.empty();
+           dropped_format_caps.empty() && dropped_features.empty();
 }
 
 auto parse_device_caps_mask(hpp::string_view text, std::vector<std::string>& unknown_names) -> device_caps_mask
@@ -366,6 +377,7 @@ auto make_device_caps(const bgfx::Caps& caps) -> device_caps
     result.has_blend_independent = 0 != (caps.supported & BGFX_CAPS_BLEND_INDEPENDENT);
     result.has_vertex_storage_buffers = caps.rendererType != bgfx::RendererType::OpenGLES;
     result.has_depth_blit = caps.rendererType != bgfx::RendererType::OpenGLES;
+    result.renders_in_tiles = UNRAVEL_PLATFORM_ANDROID != 0;
     result.max_compute_bindings =
         static_cast<std::uint8_t>(std::min<std::uint32_t>(caps.limits.maxComputeBindings, UINT8_MAX));
     result.max_storage_textures_per_stage = result.max_compute_bindings;
@@ -412,6 +424,7 @@ auto apply_device_caps_mask(device_caps caps, const device_caps_mask& mask) -> d
     {
         clear_format_caps(caps, format, cleared);
     }
+    caps.dropped_features.insert(caps.dropped_features.end(), mask.dropped_features.begin(), mask.dropped_features.end());
     return caps;
 }
 
@@ -525,7 +538,7 @@ auto describe_device_caps(const device_caps& caps) -> std::string
                        (caps.has_dispatch_indirect ? "yes" : "no") + ", independent blend " +
                        (caps.has_blend_independent ? "yes" : "no") + ", vertex storage buffers " +
                        (caps.has_vertex_storage_buffers ? "yes" : "no") + ", depth blits " +
-                       (caps.has_depth_blit ? "yes" : "no") + ".";
+                       (caps.has_depth_blit ? "yes" : "no") + ", tiled rendering " + (caps.renders_in_tiles ? "yes" : "no") + ".";
     return text;
 }
 

@@ -112,12 +112,16 @@ constexpr const char* FOLIAGE_CULL_SHADERS[] = {"foliage/cs_foliage_"};
 constexpr image_need FOLIAGE_CULL_IMAGES[] = {{bgfx::TextureFormat::RGBA8}};
 /// The cull reads the foliage store as a storage buffer, as the FOLIAGE vertex shaders do with storage buffers.
 constexpr render_feature FOLIAGE_CULL_DEPENDS[] = {render_feature::vertex_storage_buffers};
+/// The occlusion kernels test plants against a farthest-depth pyramid the Hi-Z shaders build.
+constexpr render_feature FOLIAGE_OCCLUSION_DEPENDS[] = {render_feature::gpu_foliage_culling, render_feature::hiz};
+constexpr const char* FOLIAGE_OCCLUSION_SHADERS[] = {"foliage/cs_foliage_occlusion"};
 
 /// Every compute binding stage a backend offers (D3D11 at feature level 11_1, D3D12, Vulkan, GL, Metal).
 constexpr std::uint8_t ALL_COMPUTE_BINDINGS = 16;
 
 constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_FEATURE_REQUIREMENTS = {{
     {.name = "Global illumination",
+     .key = "global_illumination",
      .fallback = "Scenes light with their reflection probes and sky only.",
      .needs_compute = true,
      .needs_dispatch_indirect = true,
@@ -127,6 +131,7 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .render_targets = GI_TARGETS,
      .shader_prefixes = GI_SHADERS},
     {.name = "GI reflection page feedback",
+     .key = "gi_page_feedback",
      .fallback = "GI reflections keep their default page resolution.",
      .needs_compute = true,
      .compute_bindings = 3,
@@ -134,12 +139,14 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .depends_on = GI_PAGE_FEEDBACK_DEPENDS,
      .shader_prefixes = GI_PAGE_FEEDBACK_SHADERS},
     {.name = "Hierarchical depth",
+     .key = "hiz",
      .fallback = "Screen space reflections and indirect lighting turn off.",
      .needs_compute = true,
      .compute_bindings = 2,
      .images = HIZ_IMAGES,
      .shader_prefixes = HIZ_SHADERS},
     {.name = "Screen space reflections",
+     .key = "screen_space_reflections",
      .fallback = "Reflections come from reflection probes only.",
      .needs_compute = true,
      .compute_bindings = 4,
@@ -148,6 +155,7 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .depends_on = SCREEN_TRACE_DEPENDS,
      .shader_prefixes = SSR_SHADERS},
     {.name = "Screen space indirect lighting",
+     .key = "screen_space_indirect_lighting",
      .fallback = "Indirect lighting comes from probes only.",
      .needs_compute = true,
      .compute_bindings = 7,
@@ -156,6 +164,7 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .depends_on = SCREEN_TRACE_DEPENDS,
      .shader_prefixes = SSIL_SHADERS},
     {.name = "Ground truth ambient occlusion",
+     .key = "gtao",
      .fallback = "ASSAO renders the ambient occlusion instead.",
      .fallback_feature = render_feature::assao,
      .needs_compute = true,
@@ -163,53 +172,65 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .images = GTAO_IMAGES,
      .shader_prefixes = GTAO_SHADERS},
     {.name = "Adaptive screen space ambient occlusion",
+     .key = "assao",
      .fallback = "Scenes render without screen space ambient occlusion.",
      .needs_compute = true,
      .compute_bindings = 8,
      .images = ASSAO_IMAGES,
      .shader_prefixes = ASSAO_SHADERS},
     {.name = "Auto exposure",
+     .key = "auto_exposure",
      .fallback = "Cameras keep a fixed exposure.",
      .needs_compute = true,
      .compute_bindings = 6,
      .images = AUTO_EXPOSURE_IMAGES,
      .shader_prefixes = AUTO_EXPOSURE_SHADERS},
     {.name = "Local exposure",
+     .key = "local_exposure",
      .fallback = "Cameras expose the whole image alike.",
      .needs_compute = true,
      .compute_bindings = 2,
      .images = LOCAL_EXPOSURE_IMAGES,
      .shader_prefixes = LOCAL_EXPOSURE_SHADERS},
     {.name = "GPU pre-exposure",
+     .key = "gpu_pre_exposure",
      .fallback = "Lighting renders at an exposure of one before the tone mapping.",
      .needs_compute = true,
      .compute_bindings = 3,
      .images = PRE_EXPOSURE_IMAGES,
      .shader_prefixes = PRE_EXPOSURE_SHADERS},
     {.name = "Sky irradiance",
+     .key = "irradiance_sh",
      .fallback = "The sky lights scenes with a flat ambient color.",
      .needs_compute = true,
      .compute_bindings = 3,
      .images = IRRADIANCE_IMAGES,
      .shader_prefixes = IRRADIANCE_SHADERS},
     {.name = "Reflection probe filtering",
+     .key = "reflection_probe_prefilter",
      .fallback = "Reflection probes keep sharp, unfiltered mips.",
      .needs_compute = true,
      .compute_bindings = 2,
      .images = PREFILTER_IMAGES,
      .shader_prefixes = PREFILTER_SHADERS},
     {.name = "Volumetric fog",
+     .key = "volumetric_fog",
      .fallback = "Fog renders without volumetric lighting.",
      .needs_compute = true,
      .compute_bindings = 13,
      .images = FOG_IMAGES,
      .shader_prefixes = FOG_SHADERS},
-    {.name = "Cloud shadows", .fallback = "Clouds cast no shadows.", .render_targets = CLOUD_SHADOW_TARGETS},
+    {.name = "Cloud shadows",
+     .key = "cloud_shadow",
+     .fallback = "Clouds cast no shadows.",
+     .render_targets = CLOUD_SHADOW_TARGETS},
     {.name = "Vertex storage buffers",
+     .key = "vertex_storage_buffers",
      .fallback = "Vertex shaders read bone palettes and particle data from textures.",
      .needs_compute = true,
      .needs_vertex_storage_buffers = true},
     {.name = "Particle storage buffers",
+     .key = "particle_storage_buffers",
      .fallback = "Particles read their data from textures, and the CPU writes new particles, culls and sorts them.",
      .needs_compute = true,
      .needs_vertex_storage_buffers = true,
@@ -217,30 +238,39 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .depends_on = PARTICLE_STORAGE_DEPENDS,
      .shader_prefixes = PARTICLE_SHADERS},
     {.name = "GPU particle culling and sorting",
+     .key = "gpu_particles_indirect",
      .fallback = "Particles are culled and sorted on the CPU.",
      .needs_compute = true,
      .needs_draw_indirect = true,
      .depends_on = PARTICLES_INDIRECT_DEPENDS},
     {.name = "Particle reactive mask",
+     .key = "particle_reactive_mask",
      .fallback = "Temporal anti-aliasing treats particles like the rest of the scene.",
      .needs_blend_independent = true},
-    {.name = "Soft shadows", .fallback = "Soft shadows filter with PCF.", .render_targets = SOFT_SHADOW_TARGETS},
+    {.name = "Soft shadows",
+     .key = "soft_shadows",
+     .fallback = "Soft shadows filter with PCF.",
+     .render_targets = SOFT_SHADOW_TARGETS},
     {.name = "UI multisampling",
+     .key = "ui_msaa",
      .fallback = "UI layers render without multisampling.",
      .render_targets = UI_MSAA_TARGETS},
     {.name = "Temporal stability probe",
+     .key = "temporal_probe",
      .fallback = "The temporal stability measurement is not available.",
      .needs_compute = true,
      .compute_bindings = 9,
      .images = TEMPORAL_PROBE_IMAGES,
      .shader_prefixes = TEMPORAL_PROBE_SHADERS},
     {.name = "GPU morph targets",
+     .key = "morph_compute",
      .fallback = "Morph targets deform on the CPU, which uploads the vertices they move in every frame their weights "
                  "change.",
      .needs_compute = true,
      .compute_bindings = 4,
      .shader_prefixes = MORPH_SHADERS},
     {.name = "GPU foliage culling",
+     .key = "gpu_foliage_culling",
      .fallback = "Foliage is culled and its levels chosen on the CPU, which copies the drawn plants' records every frame.",
      .needs_compute = true,
      .needs_draw_indirect = true,
@@ -248,6 +278,15 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .images = FOLIAGE_CULL_IMAGES,
      .depends_on = FOLIAGE_CULL_DEPENDS,
      .shader_prefixes = FOLIAGE_CULL_SHADERS},
+    {.name = "Foliage occlusion culling",
+     .key = "foliage_occlusion",
+     .fallback = "Plants hidden behind nearer surfaces are drawn too.",
+     .needs_compute = true,
+     .needs_dispatch_indirect = true,
+     .avoids_tiled_gpus = true,
+     .compute_bindings = 8,
+     .depends_on = FOLIAGE_OCCLUSION_DEPENDS,
+     .shader_prefixes = FOLIAGE_OCCLUSION_SHADERS},
 }};
 
 constexpr auto get_render_feature_index(render_feature feature) -> std::size_t
@@ -357,6 +396,10 @@ auto find_missing_capability(const gfx::device_caps& caps, const render_feature_
     {
         return "This GPU cannot read storage buffers in vertex shaders.";
     }
+    if(needs.avoids_tiled_gpus && caps.renders_in_tiles)
+    {
+        return "This GPU renders in tiles, so the pass this feature splits in two would store and reload every target.";
+    }
     if(needs.compute_bindings > caps.max_compute_bindings)
     {
         return "This GPU binds " + std::to_string(caps.max_compute_bindings) +
@@ -424,6 +467,24 @@ auto find_shader_render_feature(hpp::string_view shader) -> render_feature
     return best;
 }
 
+auto get_render_feature_key(render_feature feature) -> hpp::string_view
+{
+    return get_render_feature_requirements(feature).key;
+}
+
+auto find_render_feature_by_key(hpp::string_view key) -> render_feature
+{
+    for(std::size_t index = 0; index < RENDER_FEATURE_COUNT; ++index)
+    {
+        const auto feature = static_cast<render_feature>(index);
+        if(get_render_feature_key(feature) == key)
+        {
+            return feature;
+        }
+    }
+    return render_feature::count;
+}
+
 auto render_feature_support::resolve(const gfx::device_caps& caps) -> render_feature_support
 {
     render_feature_support support;
@@ -438,7 +499,13 @@ auto render_feature_support::resolve(const gfx::device_caps& caps) -> render_fea
                                                          {
                                                              return !support.is_available(dependency);
                                                          });
-        if(unavailable_dependency != needs.depends_on.end())
+        const auto key = get_render_feature_key(static_cast<render_feature>(index));
+        const bool is_turned_off = std::find(caps.dropped_features.begin(), caps.dropped_features.end(), key) != caps.dropped_features.end();
+        if(is_turned_off)
+        {
+            status.reason = "It is turned off with --gfx-disable.";
+        }
+        else if(unavailable_dependency != needs.depends_on.end())
         {
             const auto& dependency = get_render_feature_requirements(*unavailable_dependency);
             status.reason = std::string("It depends on ") + dependency.name + ". " +
