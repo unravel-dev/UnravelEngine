@@ -137,6 +137,23 @@ Update gates (what refreshes each store):
 - Reflection temporal: 12 frames, 2 for mirrors.
 - A camera without GI releases the surface cache, the radiance cache and its distance field; they rebuild when
   GI returns.
+- Plants' canopies: plants are neither SDF instances nor cards. A camera running GI keeps a canopy volume
+  (`foliage_gi_canopy.h`, 2 m voxels in a 256 x 128 x 256 m box with a full mip chain): each tree's leaf cards'
+  area (`mesh::get_canopy_leaf_area`, baked with the canopy box) spread through its canopy ellipsoid as an
+  extinction, splatted on the GPU from the foliage stores (the plants each component draws: its density and hidden
+  plants count). The box follows the camera across in 8 m steps, held while the eye stays within half a step of it,
+  and in height holds every canopy of its column when they fit, so a camera high above a forest keeps it. A store
+  edit re-plans the column on the CPU; the GPU rebuilds only when the planned cells' content, the box, a component's
+  world, density or hidden plants, a type's mesh or a kernel changes, with buffers that last one build. A device
+  whose foliage stores are textures has none. Plants under `FOLIAGE_GI_MIN_HEIGHT` stay out. The screen probes'
+  far-field and hit stages, the radiance cache's probe rays and the cards' radiosity rays multiply what they find by
+  `GiCanopyTransmittance` (`gi/gi_canopy.sh`: a sample a texel up to 8 over the stretch between the canopies'
+  heights, from the mip whose texels match the stride; an includer that defines no `GI_CANOPY_STAGE` passes freely),
+  and the card direct lighting dims every shadowed light by it. A viewer's new canopy relights the cards whose
+  lights pass through its old or new box (taken as moved occluders), so a forest floor is not lit as open ground. A plant's Canopy Occlusion
+  darkens its own crown in the G-buffer on top of this: a type tuned for the look without GI may want less of it.
+  The reflections read no canopy (the tracer has no stage left). `gi_set_experiment_flags` bit 45
+  (`experiment_no_foliage_canopy`) turns it off for A/B checks.
 
 Settings: per volume, `gi_settings` on the Global Illumination component (groups diffuse, reflections,
 ambient_occlusion, scene, distance_field; the quality knobs follow UE's quality formulas); per project,

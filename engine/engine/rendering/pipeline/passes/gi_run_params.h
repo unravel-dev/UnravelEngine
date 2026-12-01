@@ -1,6 +1,7 @@
 #pragma once
 
 #include <engine/rendering/camera.h>
+#include <engine/rendering/gi/gi_canopy.h>
 #include <engine/rendering/gi/gi_project_settings.h>
 #include <engine/rendering/gi/gi_settings.h>
 #include <engine/rendering/gi/surface_cache_system.h>
@@ -59,6 +60,8 @@ struct gi_run_params
     surface_cache_system* surface_cache{};
     /// This camera's global distance field.
     surface_cache_view* view_cache{};
+    /// The canopy the rays that leave the screen pass through; none lets them through freely.
+    gi_canopy canopy{};
     /// The view's scene-colour pre-exposure: every GI target is in pre-exposed space.
     pre_exposure_state pre_exposure{};
     gi_settings settings{};

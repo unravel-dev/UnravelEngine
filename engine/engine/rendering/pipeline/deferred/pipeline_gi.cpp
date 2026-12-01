@@ -499,6 +499,7 @@ auto deferred::make_gi_run_params(const camera& camera, gfx::render_view& rview,
     params.pre_exposure = get_pre_exposure(rview);
     params.surface_cache = &engine::context().get_cached<surface_cache_system>();
     params.view_cache = rview.data().try_get<surface_cache_view>(surface_cache_view::view_key);
+    params.canopy = find_foliage_gi_canopy(rview);
     params.gi_surface_cache = &gi_surface_cache_pass_;
     params.surface_cache_feedback = gi_surface_cache_pass_.get_feedback();
     const auto& ctx = engine::context();
@@ -562,6 +563,7 @@ void deferred::run_gi_surface_cache(const camera& camera,
     // This frame's environment SH: the irradiance pass runs before GI.
     inputs.environment_sh = rview.tex_find("IRRADIANCE_SH");
     inputs.view_exposure = get_pre_exposure(rview);
+    inputs.canopy = find_foliage_gi_canopy(rview);
     gi_surface_cache_pass_.light(inputs);
 }
 

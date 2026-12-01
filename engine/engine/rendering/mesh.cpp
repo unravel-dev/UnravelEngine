@@ -287,6 +287,7 @@ void mesh::dispose()
     detail_bbox_.reset();
     canopy_bbox_.reset();
     canopy_normals_ = 0.0f;
+    canopy_leaf_area_ = 0.0f;
 }
 
 namespace
@@ -568,6 +569,7 @@ auto mesh::load_mesh(load_data&& data, bool hardware_copy) -> bool
     detail_bbox_ = data.detail_bbox;
     canopy_bbox_ = data.canopy_bbox;
     canopy_normals_ = data.canopy_normals;
+    canopy_leaf_area_ = data.canopy_leaf_area;
     result &= set_vertex_source(std::move(data.vertex_data), data.vertex_count, data.vertex_format);
     result &= set_primitives(std::move(data.triangle_data));
     result &= set_submeshes(data.submeshes);
@@ -3081,6 +3083,24 @@ auto read_canopy_position(const mesh::load_data& data, uint32_t vertex) -> math:
     return {value[0], value[1], value[2]};
 }
 
+/// The area of the faces of @p data's leaf cards (@p cards) in its root space (@p nodes), one side counted.
+auto find_canopy_leaf_area(const mesh::load_data& data, const std::vector<bool>& cards, const std::vector<math::mat4>& nodes)
+    -> float
+{
+    double area = 0.0;
+    for_each_submesh_face(data,
+                          [&](size_t submesh) { return submesh < cards.size() && cards[submesh] && submesh < nodes.size(); },
+                          [&](const auto& corners, size_t submesh)
+                          {
+                              const auto& node = nodes[submesh];
+                              const math::vec3 a(node * math::vec4(read_canopy_position(data, corners[0]), 1.0f));
+                              const math::vec3 b(node * math::vec4(read_canopy_position(data, corners[1]), 1.0f));
+                              const math::vec3 c(node * math::vec4(read_canopy_position(data, corners[2]), 1.0f));
+                              area += 0.5 * double(math::length(math::cross(b - a, c - a)));
+                          });
+    return float(area);
+}
+
 /// The box the vertices of the canopy fill in @p data's root space (@p placed_by: find_canopy_vertex_submeshes).
 auto find_canopy_bounds(const mesh::load_data& data, const std::vector<math::mat4>& nodes, const std::vector<size_t>& placed_by)
     -> math::bbox
@@ -3255,6 +3275,7 @@ void mesh::bake_canopy(load_data& data, const std::vector<bool>& cards, float no
 {
     data.canopy_bbox = math::bbox{};
     data.canopy_normals = 0.0f;
+    data.canopy_leaf_area = 0.0f;
     if(!can_bake_canopy(data))
     {
         return;
@@ -3263,6 +3284,7 @@ void mesh::bake_canopy(load_data& data, const std::vector<bool>& cards, float no
     const auto nodes = get_canopy_submesh_nodes(data);
     const auto placed_by = find_canopy_vertex_submeshes(data, canopy);
     data.canopy_bbox = find_canopy_bounds(data, nodes, placed_by);
+    data.canopy_leaf_area = find_canopy_leaf_area(data, cards, nodes);
     const float strength = std::isfinite(normals) ? std::clamp(normals, 0.0f, 1.0f) : 0.0f;
     if(strength > 0.0f && data.canopy_bbox.is_populated() && bend_canopy_normals(data, canopy, nodes, placed_by, data.canopy_bbox, strength) > 0)
     {
@@ -3483,6 +3505,11 @@ auto mesh::get_canopy_bounds() const -> const math::bbox&
 auto mesh::get_canopy_normals() const -> float
 {
     return canopy_normals_;
+}
+
+auto mesh::get_canopy_leaf_area() const -> float
+{
+    return canopy_leaf_area_;
 }
 
 auto mesh::get_canopy_inverse_radii(const math::bbox& canopy) -> math::vec3

@@ -18,6 +18,9 @@
 #define SDF_CLIPMAP_COVERAGE_STAGE 10
 #define SDF_CLIPMAP_MIP_STAGE 9
 #include "gi/gi_global_sdf.sh"
+/// The canopy the radiosity rays pass through (gi/gi_canopy.sh).
+#define GI_CANOPY_STAGE 12
+#include "gi/gi_canopy.sh"
 
 IMAGE2D_WO(s_gi_radiosity_trace_out, rg11b10f, 0);
 SAMPLER2D(s_gi_card_depth, 1);
@@ -81,6 +84,8 @@ void main()
 	GiSdfHit hit = GiTraceGlobalSdf(origin, direction, GI_RADIOSITY_MIN_TRACE_DISTANCE,
 	                                      GI_RADIOSITY_MAX_TRACE_DISTANCE, true);
 	vec3 radiance = vec3_splat(0.0);
+	// The canopy dims what the ray finds on the way.
+	float canopy_jitter = GiCanopyJitter(vec2(out_texel), u_gi_card_lighting.w);
 	BRANCH
 	if(hit.hit)
 	{
@@ -90,12 +95,14 @@ void main()
 		vec4 cards = GiSampleGlobalSdfHit(surface, surface_normal, voxel_extent, s_gi_card_final);
 		if(cards.w > 0.0)
 		{
-			radiance = cards.xyz / cards.w * smoothstep(1.5 * voxel_extent, 2.0 * voxel_extent, hit.t);
+			radiance = cards.xyz / cards.w * smoothstep(1.5 * voxel_extent, 2.0 * voxel_extent, hit.t) *
+			           GiCanopyTransmittance(origin, direction, GI_RADIOSITY_MIN_TRACE_DISTANCE, hit.t, canopy_jitter);
 		}
 	}
 	else
 	{
-		radiance = eval_radiance_sh(s_gi_env_sh, direction);
+		radiance = eval_radiance_sh(s_gi_env_sh, direction) *
+		           GiCanopyTransmittance(origin, direction, GI_RADIOSITY_MIN_TRACE_DISTANCE, GI_RADIOSITY_MAX_TRACE_DISTANCE, canopy_jitter);
 	}
 	float brightest = max(radiance.x, max(radiance.y, radiance.z));
 	if(brightest > u_gi_radiosity_max_ray_intensity)

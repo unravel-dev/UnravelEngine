@@ -207,6 +207,8 @@ private:
         gfx::program::uniform_ptr s_gi_probe_moving;
         /// Last frame's view projection and the velocity buffer (gi_motion.sh).
         gi_pass::motion_uniforms motion;
+        /// The canopy the far-field stages' rays pass through (gi_canopy.sh).
+        gi_pass::canopy_uniforms canopy;
 
         void cache_uniforms();
     } uniforms_;

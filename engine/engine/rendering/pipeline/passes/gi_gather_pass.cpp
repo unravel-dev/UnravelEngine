@@ -49,6 +49,9 @@ constexpr uint8_t trace_output_stage = 5;
 /// generation takes pre_exposure.sh's default; the far-field stages read it from the environment SH (s_gi_env_sh).
 constexpr uint8_t trace_screen_pre_exposure_stage = 7;
 constexpr uint8_t integrate_pre_exposure_stage = 7;
+/// The stage the far-field stages read the canopy at (cs_gi_probe_trace.eshader's GI_CANOPY_STAGE). The screen stage
+/// reads motion there (GI_VELOCITY_STAGE); the far-field stages read none.
+constexpr uint8_t trace_canopy_stage = 12;
 /// The stage of the rays the screen pass leaves to the far-field pass, in each (cs_gi_probe_trace.eshader).
 constexpr uint8_t trace_rays_screen_stage = 3;
 constexpr uint8_t trace_rays_far_field_stage = 1;
@@ -56,7 +59,7 @@ constexpr uint8_t trace_hits_stage = 2;
 constexpr uint8_t trace_args_count_stage = 0;
 constexpr uint8_t trace_args_output_stage = 1;
 /// The uints per ray of b_gi_trace_rays (cs_gi_probe_trace.eshader GI_TRACE_RAY_STRIDE).
-constexpr uint32_t trace_ray_stride = 4;
+constexpr uint32_t trace_ray_stride = 5;
 
 /// The variant of a probe program: @p pass (cs_gi_probe_trace.eshader's far_field, say) at @p resolution, each empty when
 /// the program has none.
@@ -146,6 +149,7 @@ void gi_gather_pass::uniforms::cache_uniforms()
     cache_uniform(nullptr, u_gi_visualize_traces, "u_gi_visualize_traces", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, s_gi_probe_moving, "s_gi_probe_moving", bgfx::UniformType::Sampler);
     motion.cache_uniforms();
+    canopy.cache_uniforms();
 }
 
 gi_gather_pass::~gi_gather_pass()
@@ -553,6 +557,7 @@ void gi_gather_pass::run_trace(const gi_run_params& params,
     dispatch_trace_args(pass.id, trace_rays_, far_field_args_);
     programs_->trace_far_field->begin();
     bind_trace_inputs(params, layout, targets, radiance_cache_ready);
+    uniforms_.canopy.bind(trace_canopy_stage, params.canopy, experiments_);
     bind_image(trace_output_stage, targets.trace_radiance, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
     bgfx::setBuffer(trace_rays_far_field_stage, trace_rays_, bgfx::Access::ReadWrite);
     bgfx::setBuffer(trace_hits_stage, trace_hits_, bgfx::Access::ReadWrite);
@@ -564,6 +569,7 @@ void gi_gather_pass::run_trace(const gi_run_params& params,
     dispatch_trace_args(hit_pass.id, trace_hits_, hit_args_);
     programs_->trace_hit_shade->begin();
     bind_trace_inputs(params, layout, targets, radiance_cache_ready);
+    uniforms_.canopy.bind(trace_canopy_stage, params.canopy, experiments_);
     bind_image(trace_output_stage, targets.trace_radiance, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
     bgfx::setBuffer(trace_rays_far_field_stage, trace_rays_, bgfx::Access::Read);
     bgfx::setBuffer(trace_hits_stage, trace_hits_, bgfx::Access::Read);
@@ -604,6 +610,7 @@ void gi_gather_pass::run_visualize_traces(const gi_run_params& params,
     gfx::render_pass far_pass("GI/Visualize Traces Far Field");
     far_pass.set_view_proj(params.cam->get_view(), params.cam->get_projection_unjittered());
     bind_trace_inputs(params, layout, targets, radiance_cache_ready);
+    uniforms_.canopy.bind(trace_canopy_stage, params.canopy, experiments_);
     bgfx::setBuffer(trace_output_stage, visualized_traces_, bgfx::Access::ReadWrite);
     gfx::dispatch(far_pass.id, programs_->trace_visualize_far->native_handle(), 1, 1, 1);
     programs_->trace_visualize_far->end();

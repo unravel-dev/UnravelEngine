@@ -500,6 +500,9 @@ public:
         ///< How far bake_canopy bent the leaf cards' normals toward the canopy's (0 to 1; 0 when it bent none): what an
         ///< impostor baked from the mesh shows.
         float canopy_normals = 0.0f;
+        ///< The area of the leaf cards' faces at full detail in the mesh's root space, one side counted (mesh::bake_canopy):
+        ///< the plant's leaf area, which its canopy spreads through. 0 without separate cards.
+        float canopy_leaf_area = 0.0f;
 
         ///< Additional LOD levels (LOD 1, 2, 3, ...) with simplified index buffers
         std::vector<lod_load_data> lods;
@@ -1132,6 +1135,9 @@ public:
     /// How far the leaf cards' normals were bent toward the canopy's when the mesh was imported (load_data::canopy_normals).
     auto get_canopy_normals() const -> float;
 
+    /// The leaf cards' area at full detail, one side counted (load_data::canopy_leaf_area); 0 without separate cards.
+    auto get_canopy_leaf_area() const -> float;
+
     /**
      * @brief Gets the preparation status for this mesh.
      *
@@ -1570,6 +1576,8 @@ protected:
     math::bbox canopy_bbox_;
     ///< How far the leaf cards' normals were bent toward the canopy's (load_data::canopy_normals).
     float canopy_normals_ = 0.0f;
+    ///< The leaf cards' area at full detail (load_data::canopy_leaf_area).
+    float canopy_leaf_area_ = 0.0f;
     ///< Signed distance field baked at asset compile time, in object space. Consumed by the
     ///< GI tracer; invalid when the asset has none.
     std::vector<mesh_sdf> submesh_sdfs_;

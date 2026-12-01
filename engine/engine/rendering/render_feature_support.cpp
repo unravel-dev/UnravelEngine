@@ -29,11 +29,14 @@ constexpr image_need GI_IMAGES[] = {
     {bgfx::TextureFormat::R32F, gfx::texture_dimension::two_d, image_access::read_write},
     {bgfx::TextureFormat::R8, gfx::texture_dimension::three_d},
     {bgfx::TextureFormat::RGBA16, gfx::texture_dimension::three_d},
+    // The foliage canopy volume (foliage_gi_canopy.h).
+    {bgfx::TextureFormat::R16, gfx::texture_dimension::three_d},
 };
 constexpr render_target_need GI_TARGETS[] = {{bgfx::TextureFormat::RGBA8},
                                              {bgfx::TextureFormat::RGBA16F},
                                              {bgfx::TextureFormat::D32F}};
-constexpr const char* GI_SHADERS[] = {"gi/"};
+/// The GI's own and the foliage canopy volume its rays pass through (foliage_gi_canopy.h).
+constexpr const char* GI_SHADERS[] = {"gi/", "foliage/cs_foliage_gi_canopy"};
 constexpr const char* MORPH_SHADERS[] = {"morph/"};
 /// The most storage images one GI shader binds, above WebGPU's core 4.
 constexpr std::uint8_t GI_STORAGE_TEXTURES_PER_STAGE = 8;

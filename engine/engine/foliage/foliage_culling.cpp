@@ -3,6 +3,8 @@
 #include <engine/foliage/foliage_query.h>
 #include <concurrency/parallel.h>
 
+#include <base/hash.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -757,6 +759,64 @@ void plan_foliage_gpu_cull(const foliage_select_input& input, const foliage_sele
                                capacities[make_foliage_run_key(0, entry.type, lod, type_count)] += entry.count;
                            }
                        });
+}
+
+auto plan_foliage_gi_canopy(const foliage_store& store,
+                            const std::vector<foliage_cell_info>& infos,
+                            const std::vector<uint32_t>* cell_first,
+                            const math::mat4& world,
+                            const math::bbox& box,
+                            const std::vector<float>& reaches,
+                            std::vector<foliage_cull_chunk>& out) -> foliage_gi_canopy_cells
+{
+    out.clear();
+    foliage_gi_canopy_cells planned;
+    const auto& cells = store.get_cells();
+    if(infos.size() != cells.size())
+    {
+        return planned;
+    }
+    std::size_t hash = 0;
+    foliage_select_input input;
+    input.store = &store;
+    input.cell_first = cell_first;
+    std::vector<uint32_t> first_storage;
+    const auto& firsts = foliage_cell_firsts(input, first_storage);
+    for(size_t c = 0; c < cells.size(); ++c)
+    {
+        // The farthest a canopy standing in the cell reaches from where its plant stands.
+        float reach = 0.0f;
+        for(const auto& entry : infos[c].types)
+        {
+            if(entry.type < reaches.size())
+            {
+                reach = std::max(reach, reaches[entry.type] * entry.max_scale);
+            }
+        }
+        const auto& cell = cells[c];
+        if(!(reach > 0.0f) || cell.instances.empty())
+        {
+            continue;
+        }
+        const auto cell_box = foliage_transform_box(world, cell.box_min - math::vec3(reach), cell.box_min + cell.box_size + math::vec3(reach));
+        const bool overlaps = math::all(math::lessThanEqual(cell_box.min, box.max)) && math::all(math::lessThanEqual(box.min, cell_box.max));
+        if(!overlaps)
+        {
+            continue;
+        }
+        planned.filled.add_point(cell_box.min);
+        planned.filled.add_point(cell_box.max);
+        const uint32_t first = c < firsts.size() ? firsts[c] : 0u;
+        utils::hash_combine(hash, infos[c].hash);
+        utils::hash_combine(hash, first);
+        const auto plants = uint32_t(cell.instances.size());
+        for(uint32_t offset = 0; offset < plants; offset += FOLIAGE_CULL_GROUP)
+        {
+            out.push_back({first + offset, std::min(FOLIAGE_CULL_GROUP, plants - offset), 0u, 0u});
+        }
+    }
+    planned.hash = out.empty() ? 0u : (hash != 0 ? uint64_t(hash) : 1u);
+    return planned;
 }
 
 void plan_foliage_gpu_shadow_cull(const foliage_select_input& input,

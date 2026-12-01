@@ -273,4 +273,26 @@ ENGINE_EXPORT void plan_foliage_gpu_shadow_cull(const foliage_select_input& inpu
                                                 const foliage_shadow_faces& faces,
                                                 foliage_gpu_cull_plan& out);
 
+/// The cells plan_foliage_gi_canopy planned: the world box their canopies can fill (empty for none) and what they hold,
+/// their content (foliage_cell_info::hash) and first GPU indices; 0 for none.
+struct foliage_gi_canopy_cells
+{
+    math::bbox filled;
+    uint64_t hash = 0;
+};
+
+/**
+ * @brief The chunks of the cells of @p store (their infos @p cells, first GPU indices @p cell_first or null to count
+ * them in order, placed by @p world) whose plants' canopies can reach the world box @p box, into @p out: the cells
+ * holding a type of reach @p reaches (by type index: how far a plant of scale 1 reaches from where it stands, in the
+ * component's space; 0 for a type with no canopy) grown by it at the cell's largest scale, which overlap the box.
+ */
+ENGINE_EXPORT auto plan_foliage_gi_canopy(const foliage_store& store,
+                                          const std::vector<foliage_cell_info>& cells,
+                                          const std::vector<uint32_t>* cell_first,
+                                          const math::mat4& world,
+                                          const math::bbox& box,
+                                          const std::vector<float>& reaches,
+                                          std::vector<foliage_cull_chunk>& out) -> foliage_gi_canopy_cells;
+
 } // namespace unravel

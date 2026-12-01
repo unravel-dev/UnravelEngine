@@ -335,11 +335,12 @@ inline auto get_format_version<unravel::mesh>() -> uint64_t
     //     beside the box of every level, so its size on screen and its height measure the object as drawn up close.
     // 37: a mesh keeps the box its leaf cards fill, or its own without them (canopy_bbox), and Canopy Normals bends
     //     their normals toward it.
+    // 38: a mesh keeps its leaf cards' area at full detail (canopy_leaf_area), which GI spreads through its canopy.
     //
     // NOTE: the compiled asset is a function of the BAKE ALGORITHM, not only of the source
     // mesh. Any change to mesh_sdf_baker that alters its output needs a bump here, or existing
     // projects silently keep the field produced by the previous code. The same holds for the card builder.
-    return 37;
+    return 38;
 }
 
 template<>

@@ -6,7 +6,8 @@
  * Per covered texel: its world position from the card (page UV rectangle + card depth) and every light's
  * Lambert irradiance with a binary global-SDF shadow ray (start bias (1 + 2 (1 - N.L)) voxel extents of each
  * level the ray samples, the expansion ramping in from there; local lights stop one extent short of the
- * light). Directional lights take the cloud layer's shadow as the deferred light does (cloud_shadow.sh). With more
+ * light). Directional lights take the cloud layer's shadow as the deferred light does (cloud_shadow.sh), and every
+ * shadowed light the plants' canopy on the way (gi_canopy.sh), which the distance field leaves out. With more
  * than GI_CARD_CULL_MIN_LIGHTS lights a tile culls them first: its texels' world bounds, then a bit per light
  * whose range reaches them; the texels add the marked lights in index order - a culled light adds exactly 0, so the
  * sum is the full loop's. Direct lighting keeps no history: every texel of a
@@ -23,6 +24,9 @@
 #define SDF_CLIPMAP_MIP_STAGE 14
 #include "gi/gi_global_sdf.sh"
 #include "gi/gpu_lights.sh"
+/// The canopy a light passes through to a card.
+#define GI_CANOPY_STAGE 6
+#include "gi/gi_canopy.sh"
 
 IMAGE2D_WO(s_gi_direct_out, GI_BOUNCE_ATLAS_FORMAT, 0);
 IMAGE2D_WO(s_gi_final_out, rgba16f, 1);
@@ -76,7 +80,13 @@ float GiShadowVisibility(vec3 position, vec3 normal, vec3 to_light, float light_
 	float end_bias = is_local ? GI_GLOBAL_SDF_SHADOW_RAY_BIAS : 0.0;
 	GiSdfHit hit = GiTraceGlobalSdfBiased(position, to_light, 0.0, t_max, true, GiShadowRayBias(normal, to_light),
 	                                            end_bias);
-	return hit.hit ? 0.0 : 1.0;
+	BRANCH
+	if(hit.hit)
+	{
+		return 0.0;
+	}
+	// The canopy at its mean along the way: direct lighting keeps no history to average a jitter over.
+	return GiCanopyTransmittance(position, to_light, 0.0, t_max, 0.5);
 }
 
 /// One light's shadowed Lambert irradiance at a card texel: a local

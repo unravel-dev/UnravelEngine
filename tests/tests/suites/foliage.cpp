@@ -55,6 +55,7 @@
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_cull_constants.h>
 #include <engine/foliage/foliage_culling.h>
+#include <engine/foliage/foliage_gi_canopy.h>
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/foliage/foliage_impostor.h>
 #include <engine/foliage/foliage_query.h>
@@ -2705,6 +2706,274 @@ auto get_canopy_light(const std::array<math::vec4, 2>& canopy, const math::vec3&
     return std::exp2(canopy[0].w * depth);
 }
 
+void test_gi_canopy()
+{
+    // A canopy of 100 square metres of leaf cards in a 4 x 4 x 2 m box: half of it leaves, spread through the inscribed
+    // ellipsoid, losing half the light per unit of leaf area along a ray.
+    const math::bbox canopy(math::vec3(-2.0f, 3.0f, -1.0f), math::vec3(2.0f, 7.0f, 1.0f));
+    const auto shape = get_foliage_gi_canopy_shape(canopy, 100.0f, 8.0f);
+    const float volume = 4.0f / 3.0f * math::pi<float>() * 2.0f * 2.0f * 1.0f;
+    check(std::abs(shape.extinction - 0.5f * 0.5f * 100.0f / volume) < 1e-4f && shape.centre == math::vec3(0.0f, 5.0f, 0.0f) &&
+              shape.radii == math::vec3(2.0f, 2.0f, 1.0f),
+          "a canopy's extinction is the leaf projection times its leaves' area over the inscribed ellipsoid's volume");
+    check(get_foliage_gi_canopy_shape(canopy, 100.0f, 1.5f).extinction == 0.0f &&
+              get_foliage_gi_canopy_shape(canopy, 0.0f, 8.0f).extinction == 0.0f &&
+              get_foliage_gi_canopy_shape(math::bbox{}, 100.0f, 8.0f).extinction == 0.0f,
+          "a plant under the GI height, without leaf cards or without a canopy stays out of GI");
+
+    // The box is centred on the eye and moves in whole steps: it holds still while the eye moves within one.
+    const math::vec3 box_min = get_foliage_gi_canopy_box_min(math::vec3(10.0f, 5.0f, -3.0f), 1.0f, 0.0f);
+    check(box_min == math::vec3(-120.0f, -64.0f, -136.0f) && get_foliage_gi_canopy_box_min(math::vec3(12.0f, 6.0f, -1.0f), 1.0f, 0.0f) == box_min &&
+              get_foliage_gi_canopy_box_min(math::vec3(18.0f, 5.0f, -3.0f), 1.0f, 0.0f) != box_min,
+          "the canopy box is centred on the eye in whole steps of FOLIAGE_GI_CANOPY_SNAP");
+    // In height it holds every canopy when they fit: a camera high above a forest keeps the forest's canopy.
+    check(get_foliage_gi_canopy_box_min(math::vec3(10.0f, 400.0f, -3.0f), 100.0f, 180.0f).y == 96.0f &&
+              get_foliage_gi_canopy_box_min(math::vec3(10.0f, -50.0f, -3.0f), 100.0f, 180.0f).y == 96.0f,
+          "the canopy box holds every canopy that fits in its height, wherever the eye is");
+    // Canopies taller than the box: centred on the eye within them, its top over the highest or its bottom under the lowest.
+    check(get_foliage_gi_canopy_box_min(math::vec3(0.0f, 300.0f, 0.0f), 0.0f, 500.0f).y == 232.0f &&
+              get_foliage_gi_canopy_box_min(math::vec3(0.0f, -50.0f, 0.0f), 0.0f, 500.0f).y == 0.0f &&
+              get_foliage_gi_canopy_box_min(math::vec3(0.0f, 1000.0f, 0.0f), 0.0f, 500.0f).y == 376.0f,
+          "a canopy box shorter than its canopies follows the eye within them, in whole steps");
+    // A box the volume has stays while the eye wanders within half a step past the band that chose it, so an eye that
+    // sways across a step's edge does not rebuild the volume every frame.
+    const auto held = hpp::optional<math::vec3>(box_min);
+    check(get_foliage_gi_canopy_box_min(math::vec3(18.0f, 5.0f, -3.0f), 1.0f, 0.0f, held) == box_min &&
+              get_foliage_gi_canopy_box_min(math::vec3(5.0f, -1.0f, -6.0f), 1.0f, 0.0f, held) == box_min,
+          "a held canopy box stays while the eye is within half a step past its band");
+    check(get_foliage_gi_canopy_box_min(math::vec3(21.0f, 5.0f, -3.0f), 1.0f, 0.0f, held) == math::vec3(-112.0f, -64.0f, -136.0f) &&
+              get_foliage_gi_canopy_box_min(math::vec3(10.0f, 5.0f, -13.0f), 1.0f, 0.0f, held) == math::vec3(-120.0f, -64.0f, -144.0f),
+          "and moves to the eye's band once the eye goes farther");
+    check(get_foliage_gi_canopy_box_min(math::vec3(14.0f, 5.0f, -3.0f), 1.0f, 0.0f, hpp::optional<math::vec3>(math::vec3(-112.0f, -64.0f, -136.0f))).x ==
+              -112.0f,
+          "an eye back across the edge it crossed keeps the box it moved to");
+    check(get_foliage_gi_canopy_box_min(math::vec3(10.0f, 400.0f, -3.0f), 100.0f, 180.0f, held).y == 96.0f &&
+              get_foliage_gi_canopy_box_min(math::vec3(0.0f, 1000.0f, 0.0f), 0.0f, 500.0f, hpp::optional<math::vec3>(math::vec3(0.0f, 232.0f, 0.0f))).y ==
+                  376.0f,
+          "a held box still holds every canopy that fits, and stays between the canopies' heights");
+    // An eye wandering at random stays well inside the box it holds: 124 to 140 m from its corner across, 60 to 76 m up.
+    hpp::optional<math::vec3> wandering;
+    math::vec3 eye(3.0f, 7.0f, -2.0f);
+    bool stays_inside = true;
+    for(int step = 0; step < 2000; ++step)
+    {
+        eye += math::vec3(std::sin(float(step) * 1.7f) * 3.0f, std::sin(float(step) * 0.9f) * 2.0f, std::cos(float(step) * 1.3f) * 3.0f);
+        wandering = get_foliage_gi_canopy_box_min(eye, 1.0f, 0.0f, wandering);
+        const math::vec3 inside = eye - *wandering;
+        stays_inside = stays_inside && inside.x >= 124.0f && inside.x < 140.0f && inside.z >= 124.0f && inside.z < 140.0f && inside.y >= 60.0f &&
+                       inside.y < 76.0f;
+    }
+    check(stays_inside, "an eye that keeps its box stays within a step of the box's centre");
+
+    // The cells planned: those holding a type with a canopy whose reach comes into the box.
+    foliage_store store;
+    std::vector<foliage_placement> plants;
+    for(int i = 0; i < 70; ++i)
+    {
+        // 70 trees in the first cell, two chunks of them.
+        plants.push_back(make_plant(math::vec3(1.0f + float(i % 10) * 2.0f, 0.0f, 1.0f + float(i / 10) * 2.0f), 0.0f, 1.0f, 0));
+    }
+    // Grass alone in the next cell, and a tree far away.
+    plants.push_back(make_plant(math::vec3(40.0f, 0.0f, 1.0f), 0.0f, 1.0f, 1));
+    plants.push_back(make_plant(math::vec3(300.0f, 0.0f, 300.0f), 0.0f, 1.0f, 0));
+    // A tree just outside the box whose canopy reaches into it.
+    plants.push_back(make_plant(math::vec3(1.0f, 0.0f, -40.0f), 0.0f, 2.0f, 0));
+    store.add(plants);
+    auto infos = make_infos(store);
+    // Each cell in a slot of its own in the GPU store, as foliage_gpu_store places them.
+    std::vector<uint32_t> slots;
+    for(size_t c = 0; c < infos.size(); ++c)
+    {
+        slots.push_back(uint32_t(c) * 1024u);
+    }
+    const math::bbox box(math::vec3(-10.0f, -10.0f, -36.0f), math::vec3(80.0f, 30.0f, 30.0f));
+    std::vector<foliage_cull_chunk> chunks;
+    const auto planned_cells = plan_foliage_gi_canopy(store, infos, &slots, math::mat4(1.0f), box, {3.0f, 0.0f}, chunks);
+    const auto& filled = planned_cells.filled;
+    uint32_t planned = 0;
+    for(const auto& chunk : chunks)
+    {
+        planned += chunk.count;
+    }
+    check(chunks.size() == 3 && planned == 71,
+          "the canopy plans the cells of the trees whose canopies reach the box, the far tree's and the grass's left out");
+    // The trees stand at height 0: those of scale 1 reach 3 m, the one of scale 2 6 m.
+    check(filled.is_populated() && filled.min.y <= -6.0f && filled.min.y > -7.0f && filled.max.y >= 6.0f && filled.max.y < 7.0f,
+          "the plan answers the heights the planned cells' canopies can fill");
+    std::vector<foliage_cull_chunk> none;
+    const auto unreached = plan_foliage_gi_canopy(store, infos, &slots, math::mat4(1.0f), math::bbox(math::vec3(1000.0f), math::vec3(1100.0f)), {3.0f, 0.0f}, none);
+    check(!unreached.filled.is_populated() && unreached.hash == 0 && none.empty(), "a box no canopy reaches plans nothing and spans no height");
+
+    // The planned cells' content: an edit of a cell no canopy of the box comes from leaves it, one of a planned cell
+    // changes it, so only the latter rebuilds the volume.
+    check(planned_cells.hash != 0, "the plan answers the content of the cells it planned");
+    std::vector<foliage_placement> far_plant = {make_plant(math::vec3(302.0f, 0.0f, 302.0f), 0.0f, 1.0f, 0)};
+    store.add(far_plant);
+    infos = make_infos(store);
+    std::vector<foliage_cull_chunk> replanned;
+    check(infos.size() == slots.size() &&
+              plan_foliage_gi_canopy(store, infos, &slots, math::mat4(1.0f), box, {3.0f, 0.0f}, replanned).hash == planned_cells.hash &&
+              replanned.size() == chunks.size(),
+          "a plant added to a cell whose canopies stay out of the box leaves the planned cells' content as it was");
+    std::vector<foliage_placement> near_plant = {make_plant(math::vec3(3.0f, 0.0f, 25.0f), 0.0f, 1.0f, 0)};
+    store.add(near_plant);
+    infos = make_infos(store);
+    check(infos.size() == slots.size() &&
+              plan_foliage_gi_canopy(store, infos, &slots, math::mat4(1.0f), box, {3.0f, 0.0f}, replanned).hash != planned_cells.hash,
+          "a plant added to a planned cell changes it");
+
+    // What changes from frame to frame without a new plan: the component's density and its hidden plants, in any order.
+    foliage_gi_canopy_source source;
+    const std::unordered_set<uint32_t> hidden_a = {1u, 4u};
+    const std::unordered_set<uint32_t> hidden_b = {2u, 3u};
+    std::unordered_set<uint32_t> hidden_c;
+    hidden_c.insert(4u);
+    hidden_c.insert(1u);
+    const uint64_t shown = get_foliage_gi_canopy_draw_key(source);
+    source.hidden = &hidden_a;
+    const uint64_t some_hidden = get_foliage_gi_canopy_draw_key(source);
+    source.hidden = &hidden_c;
+    const uint64_t same_hidden = get_foliage_gi_canopy_draw_key(source);
+    source.hidden = &hidden_b;
+    const uint64_t other_hidden = get_foliage_gi_canopy_draw_key(source);
+    source.hidden = &hidden_a;
+    source.density = 0.5f;
+    const uint64_t thinned = get_foliage_gi_canopy_draw_key(source);
+    check(some_hidden != shown && same_hidden == some_hidden && other_hidden != some_hidden && thinned != some_hidden,
+          "a source's draw key changes with its density and its hidden plants, not with the hidden set's order");
+#ifdef GI_TESTS_SHADER_DIR
+    // The splat counts the plants the component draws (select_foliage): those its density keeps, none hidden.
+    const auto splat = read_text(std::string(GI_TESTS_SHADER_DIR) + "/foliage/cs_foliage_gi_canopy.eshader");
+    check(splat.find("if(density < 1.0 && foliage_thinning_rank(w3) >= density)") != std::string::npos &&
+              splat.find("if(foliage_canopy_is_hidden(w3))") != std::string::npos,
+          "the canopy leaves out the plants the component's density thins out and those hidden at run time");
+#endif
+}
+
+/// The canopy kernels' and GiCanopyTransmittance's math, through mirrors of their lines (the runner compiles no shader).
+void test_gi_canopy_shader_math()
+{
+    // A crown of semi-axes 4, 2 and 3 m, turned 45 degrees about y and tilted: the voxels the splat looks through span
+    // its exact half extents, the length of each row of the matrix of its semi-axes.
+    const math::mat3 turn = math::mat3(math::rotate(math::mat4(1.0f), math::radians(45.0f), math::vec3(0.0f, 1.0f, 0.0f)) *
+                                       math::rotate(math::mat4(1.0f), math::radians(20.0f), math::vec3(1.0f, 0.0f, 0.0f)));
+    const math::vec3 axis0 = turn[0] * 4.0f;
+    const math::vec3 axis1 = turn[1] * 2.0f;
+    const math::vec3 axis2 = turn[2] * 3.0f;
+    const math::vec3 reach = math::sqrt(axis0 * axis0 + axis1 * axis1 + axis2 * axis2);
+    math::vec3 farthest(0.0f);
+    for(int a = 0; a <= 180; ++a)
+    {
+        for(int b = 0; b < 360; ++b)
+        {
+            const float theta = math::radians(float(a));
+            const float phi = math::radians(float(b));
+            const math::vec3 unit(std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi));
+            farthest = math::max(farthest, math::abs(axis0 * unit.x + axis1 * unit.y + axis2 * unit.z));
+        }
+    }
+    check(math::all(math::lessThan(math::abs(reach - farthest), math::vec3(0.01f))),
+          "the splat's half extents are the crown's: no voxel test is spent past it");
+
+    // The resolve's mips on a grid of 8 x 2 x 8, whose height runs out at the first mip: each mip voxel is the mean of
+    // the finest voxels it covers.
+    const math::ivec3 finest(8, 2, 8);
+    const auto mip_size = [&](int mip)
+    {
+        return math::max(math::ivec3(finest.x >> mip, finest.y >> mip, finest.z >> mip), math::ivec3(1));
+    };
+    const auto cover = [&](const math::ivec3& voxel, int mip)
+    {
+        return math::min((voxel + 1) * (1 << mip), finest) - math::min(voxel * (1 << mip), finest);
+    };
+    const auto index = [](const math::ivec3& voxel, const math::ivec3& size)
+    {
+        return size_t((voxel.z * size.y + voxel.y) * size.x + voxel.x);
+    };
+    std::vector<std::vector<float>> mips(1);
+    for(int i = 0; i < finest.x * finest.y * finest.z; ++i)
+    {
+        mips[0].push_back(float((i * 37) % 11) * 0.25f);
+    }
+    bool are_means = true;
+    for(int mip = 1; mip < 4; ++mip)
+    {
+        const math::ivec3 size = mip_size(mip);
+        const math::ivec3 finer_size = mip_size(mip - 1);
+        mips.emplace_back(size_t(size.x * size.y * size.z), 0.0f);
+        for(int z = 0; z < size.z; ++z)
+        {
+            for(int y = 0; y < size.y; ++y)
+            {
+                for(int x = 0; x < size.x; ++x)
+                {
+                    const math::ivec3 voxel(x, y, z);
+                    const math::ivec3 first = voxel * 2;
+                    const math::ivec3 last = math::min(first + 1, finer_size - 1);
+                    float sum = 0.0f;
+                    for(int fz = first.z; fz <= last.z; ++fz)
+                    {
+                        for(int fy = first.y; fy <= last.y; ++fy)
+                        {
+                            for(int fx = first.x; fx <= last.x; ++fx)
+                            {
+                                const math::ivec3 finer(fx, fy, fz);
+                                const math::ivec3 finer_cover = cover(finer, mip - 1);
+                                sum += mips[size_t(mip - 1)][index(finer, finer_size)] * float(finer_cover.x * finer_cover.y * finer_cover.z);
+                            }
+                        }
+                    }
+                    const math::ivec3 own = cover(voxel, mip);
+                    const float mean = sum / float(own.x * own.y * own.z);
+                    mips[size_t(mip)][index(voxel, size)] = mean;
+                    // The mean of the finest voxels it covers, counted one by one.
+                    const math::ivec3 low = voxel * (1 << mip);
+                    const math::ivec3 high = math::min(low + (1 << mip), finest);
+                    float direct = 0.0f;
+                    int count = 0;
+                    for(int fz = low.z; fz < high.z; ++fz)
+                    {
+                        for(int fy = low.y; fy < high.y; ++fy)
+                        {
+                            for(int fx = low.x; fx < high.x; ++fx)
+                            {
+                                direct += mips[0][index(math::ivec3(fx, fy, fz), finest)];
+                                ++count;
+                            }
+                        }
+                    }
+                    are_means = are_means && std::abs(mean - direct / float(count)) < 1e-4f;
+                }
+            }
+        }
+    }
+    check(are_means, "each mip voxel holds the mean of the finest voxels it covers, past the mip the height runs out at");
+
+    // The ray's samples: a texel each, at most GI_CANOPY_STEPS, over its stretch between the canopies' heights.
+    const auto steps = [](float length, float voxel)
+    {
+        return std::clamp(std::ceil(length / voxel), 1.0f, 8.0f);
+    };
+    check(steps(1.0f, 2.0f) == 1.0f && steps(5.0f, 2.0f) == 3.0f && steps(300.0f, 2.0f) == 8.0f,
+          "a short ray takes a sample a texel, a long one GI_CANOPY_STEPS");
+#ifdef GI_TESTS_SHADER_DIR
+    const std::string shaders = GI_TESTS_SHADER_DIR;
+    const auto kernels = read_text(shaders + "/foliage/cs_foliage_gi_canopy.eshader");
+    const auto tracer = read_text(shaders + "/gi/gi_canopy.sh");
+    check(kernels.find("vec3 reach = sqrt(axis0 * axis0 + axis1 * axis1 + axis2 * axis2);") != std::string::npos,
+          "the splat's half extents are the mirror's");
+    check(kernels.find("return min((_voxel + ivec3(1, 1, 1)) << _mip, finest) - min(_voxel << _mip, finest);") != std::string::npos &&
+              kernels.find("ivec3 last = min(first + ivec3(1, 1, 1), finer_size - ivec3(1, 1, 1));") != std::string::npos &&
+              kernels.find("sum += mean * float(finer_cover.x * finer_cover.y * finer_cover.z);") != std::string::npos &&
+              kernels.find("extinction = sum / float(cover.x * cover.y * cover.z);") != std::string::npos,
+          "the resolve's means are the mirror's");
+    check(tracer.find("float steps = clamp(ceil((t_end - t_start) * u_gi_canopy_params.x), 1.0, float(GI_CANOPY_STEPS));") != std::string::npos &&
+              tracer.find("vec3 to_low = (vec3(0.0, u_gi_canopy_params.z, 0.0) - origin) * inverse;") != std::string::npos &&
+              tracer.find("vec3 to_high = (vec3(1.0, u_gi_canopy_params.w, 1.0) - origin) * inverse;") != std::string::npos,
+          "the tracer's samples and stretch are the mirror's");
+#endif
+}
+
 void test_canopy_occlusion()
 {
     const math::bbox canopy(math::vec3(-2.0f, 3.0f, -1.0f), math::vec3(2.0f, 7.0f, 1.0f));
@@ -2849,6 +3118,8 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_wind_round_trips());
     RUN_CASE(test_base_shade());
     RUN_CASE(test_canopy_occlusion());
+    RUN_CASE(test_gi_canopy());
+    RUN_CASE(test_gi_canopy_shader_math());
     RUN_CASE(test_far_impostor_shaders());
 }
 

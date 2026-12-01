@@ -18,6 +18,9 @@
 #define SDF_CLIPMAP_COVERAGE_STAGE 10
 #define SDF_CLIPMAP_MIP_STAGE 9
 #include "gi/gi_global_sdf.sh"
+/// The canopy the probes' rays pass through (gi/gi_canopy.sh).
+#define GI_CANOPY_STAGE 12
+#include "gi/gi_canopy.sh"
 #include "gi/gi_radiance_cache_common.sh"
 #include "gi/gi_constants.sh"
 
@@ -39,14 +42,17 @@ SAMPLER3D(s_gi_object_grid, 15);
 uniform vec4 u_gi_hit_lighting;
 #define u_gi_hits_read_surface_cache (u_gi_hit_lighting.x > 0.5)
 
-/// One probe ray's cached-lighting radiance and hit distance (GI_RADIANCE_CACHE_NO_HIT on a miss).
+/// One probe ray's cached-lighting radiance, dimmed by the canopy on the way, and hit distance
+/// (GI_RADIANCE_CACHE_NO_HIT on a miss).
 vec4 GiRcTraceRay(vec3 origin, vec3 direction, float t_min, GiSdfDither dither)
 {
 	GiSdfHit hit =
 	    GiTraceGlobalSdfDithered(origin, direction, t_min, u_gi_max_trace_distance, false, 0.0, 0.0, 1.0, dither);
+	float canopy_jitter = GiCanopyJitter(dither.coord, dither.frame_mod);
 	if(!hit.hit)
 	{
-		vec3 sky = eval_radiance_sh(s_gi_env_sh, direction) * GI_CACHED_LIGHTING_PRE_EXPOSURE;
+		vec3 sky = eval_radiance_sh(s_gi_env_sh, direction) * GI_CACHED_LIGHTING_PRE_EXPOSURE *
+		           GiCanopyTransmittance(origin, direction, t_min, u_gi_max_trace_distance, canopy_jitter);
 		return vec4(sky, GI_RADIANCE_CACHE_NO_HIT);
 	}
 	vec3 radiance = vec3_splat(0.0);
@@ -61,7 +67,7 @@ vec4 GiRcTraceRay(vec3 origin, vec3 direction, float t_min, GiSdfDither dither)
 			vec4 cards = GiSampleGlobalSdfHit(surface, surface_normal, 0.5 * hit.voxel, s_gi_card_final);
 			if(cards.w > 0.0)
 			{
-				radiance = cards.xyz / cards.w;
+				radiance = cards.xyz / cards.w * GiCanopyTransmittance(origin, direction, t_min, hit.t, canopy_jitter);
 			}
 		}
 	}

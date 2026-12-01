@@ -1,0 +1,308 @@
+[variants]
+// default: the splat, a thread a plant of the planned chunks: its canopy's extinction into the sums of the voxels its
+// ellipsoid holds.
+default
+// resolve: a thread a voxel of one mip turns the sums into the mip GI samples (R16, the mean extinction over its
+// maximum), finest first.
+resolve                   FOLIAGE_GI_CANOPY_RESOLVE
+
+[code]
+/*
+ * Fills a camera's canopy volume (foliage_gi_canopy.h), the extinction GI rays meet through plants' leaves
+ * (gi/gi_canopy.sh). A plant's canopy is an ellipsoid of even extinction (get_foliage_gi_canopy_shape) at its place,
+ * turn and scale; the splat spreads its whole canopy (extinction times volume) over the voxels whose centres it holds,
+ * or puts it in the voxel at its centre when it holds none, so a canopy smaller than a voxel still blocks its share.
+ * A canopy across the box's edge keeps the density it has whole: only its voxels inside the box are written.
+ */
+
+#include "../bgfx_compute.sh"
+#include "foliage_cull_constants.sh"
+#include "foliage_plant.sh"
+
+/// xyz = voxels a side of the finest mip, w = their edge in metres.
+uniform vec4 u_foliage_gi_canopy_grid;
+
+/// The index of voxel @p _voxel among a mip's @p _size voxels, x fastest.
+uint foliage_canopy_voxel_index(ivec3 _voxel, ivec3 _size)
+{
+	return uint((_voxel.z * _size.y + _voxel.y) * _size.x + _voxel.x);
+}
+
+#if FOLIAGE_GI_CANOPY_RESOLVE
+
+/// Every mip's voxels, finest first: the splat's sums, then each coarser mip's mean (both in fixed point).
+BUFFER_RW(s_foliage_gi_canopy_sums, uint, 0);
+/// The mip of the volume this pass writes.
+IMAGE3D_WO(s_foliage_gi_canopy_volume, r16, 1);
+
+/// x = the mip, y = where its voxels start among the sums, z = where the finer mip's start, w = 1 / the extinction
+/// the volume's 1 stands for.
+uniform vec4 u_foliage_gi_canopy_mip;
+
+/// The voxels of mip @p _mip along each axis.
+ivec3 foliage_canopy_mip_size(int _mip)
+{
+	return max(ivec3(u_foliage_gi_canopy_grid.xyz) >> _mip, ivec3(1, 1, 1));
+}
+
+/// The finest voxels voxel @p _voxel of mip @p _mip covers along each axis: fewer along a side that runs out of
+/// finest voxels before the mip's.
+ivec3 foliage_canopy_cover(ivec3 _voxel, int _mip)
+{
+	ivec3 finest = ivec3(u_foliage_gi_canopy_grid.xyz);
+	return min((_voxel + ivec3(1, 1, 1)) << _mip, finest) - min(_voxel << _mip, finest);
+}
+
+NUM_THREADS(8, 8, 4)
+void main()
+{
+	int mip = int(u_foliage_gi_canopy_mip.x);
+	ivec3 size = foliage_canopy_mip_size(mip);
+	ivec3 voxel = ivec3(gl_GlobalInvocationID);
+	if(any(greaterThanEqual(voxel, size)))
+	{
+		return;
+	}
+	float scale = 1.0 / float(FOLIAGE_GI_CANOPY_FIXED_POINT);
+	float extinction = 0.0;
+	BRANCH
+	if(mip == 0)
+	{
+		extinction = float(s_foliage_gi_canopy_sums[foliage_canopy_voxel_index(voxel, size)]) * scale;
+	}
+	else
+	{
+		// The mean of the finer voxels this one covers, each weighed by the finest voxels it covers.
+		ivec3 finer_size = foliage_canopy_mip_size(mip - 1);
+		uint finer_first = uint(u_foliage_gi_canopy_mip.z);
+		ivec3 first = voxel * 2;
+		ivec3 last = min(first + ivec3(1, 1, 1), finer_size - ivec3(1, 1, 1));
+		float sum = 0.0;
+		for(int z = first.z; z <= last.z; ++z)
+		{
+			for(int y = first.y; y <= last.y; ++y)
+			{
+				for(int x = first.x; x <= last.x; ++x)
+				{
+					ivec3 finer = ivec3(x, y, z);
+					ivec3 finer_cover = foliage_canopy_cover(finer, mip - 1);
+					float mean = float(s_foliage_gi_canopy_sums[finer_first + foliage_canopy_voxel_index(finer, finer_size)]) * scale;
+					sum += mean * float(finer_cover.x * finer_cover.y * finer_cover.z);
+				}
+			}
+		}
+		ivec3 cover = foliage_canopy_cover(voxel, mip);
+		extinction = sum / float(cover.x * cover.y * cover.z);
+		s_foliage_gi_canopy_sums[uint(u_foliage_gi_canopy_mip.y) + foliage_canopy_voxel_index(voxel, size)] =
+			uint(extinction * float(FOLIAGE_GI_CANOPY_FIXED_POINT) + 0.5);
+	}
+	imageStore(s_foliage_gi_canopy_volume, voxel, vec4_splat(saturate(extinction * u_foliage_gi_canopy_mip.w)));
+}
+
+#else
+
+/// The GPU store: 4 uints an element (foliage_gpu_store.h).
+BUFFER_RO(s_foliage_store, uint, 0);
+/// foliage_cull_chunk a chunk of a cell whose canopies reach the box.
+BUFFER_RO(s_foliage_chunks, uint, 1);
+/// FOLIAGE_GI_CANOPY_TYPE_UINTS a type: its canopy's centre, its extinction, its radii, unused (floats as bits).
+BUFFER_RO(s_foliage_gi_canopy_types, uint, 2);
+/// The finest voxels' extinction, FOLIAGE_GI_CANOPY_FIXED_POINT a unit.
+BUFFER_RW(s_foliage_gi_canopy_sums, uint, 3);
+/// The ids of the plants hidden at run time, ascending.
+BUFFER_RO(s_foliage_gi_canopy_hidden, uint, 4);
+
+/// xyz = the box's minimum corner in world space.
+uniform vec4 u_foliage_gi_canopy_box;
+/// The component's space to world.
+uniform mat4 u_foliage_gi_canopy_world;
+/// x = the element the store's plants start at, y = types, z = chunks, w = the density drawn (thinning).
+uniform vec4 u_foliage_gi_canopy_params;
+/// x = the ids s_foliage_gi_canopy_hidden holds.
+uniform vec4 u_foliage_gi_canopy_hidden;
+
+/// The most voxels a canopy spans along an axis: a bound on a thread's work, past any tree's size. A wider crown keeps
+/// the voxels around its centre, its whole canopy spread over them.
+#define FOLIAGE_GI_CANOPY_MAX_SPAN 24
+
+/// Float @p _field of type @p _type's row.
+float foliage_canopy_type_float(uint _type, uint _field)
+{
+	return uintBitsToFloat(s_foliage_gi_canopy_types[_type * uint(FOLIAGE_GI_CANOPY_TYPE_UINTS) + _field]);
+}
+
+/// Whether the plant with id @p _id is hidden at run time: a binary search of s_foliage_gi_canopy_hidden.
+bool foliage_canopy_is_hidden(uint _id)
+{
+	uint low = 0u;
+	uint high = uint(u_foliage_gi_canopy_hidden.x);
+	while(low < high)
+	{
+		uint middle = (low + high) / 2u;
+		uint id = s_foliage_gi_canopy_hidden[middle];
+		if(id == _id)
+		{
+			return true;
+		}
+		if(id < _id)
+		{
+			low = middle + 1u;
+		}
+		else
+		{
+			high = middle;
+		}
+	}
+	return false;
+}
+
+/// Whether the centre of voxel @p _voxel lies in the ellipsoid at @p _centre whose world semi-axes are
+/// @p _inverse_rows' inverse (rows of the inverse of the matrix taking the unit sphere onto it).
+bool foliage_canopy_holds(ivec3 _voxel, vec3 _centre, vec3 _inverse_row0, vec3 _inverse_row1, vec3 _inverse_row2)
+{
+	vec3 offset = u_foliage_gi_canopy_box.xyz + (vec3(_voxel) + 0.5) * u_foliage_gi_canopy_grid.w - _centre;
+	vec3 unit = vec3(dot(_inverse_row0, offset), dot(_inverse_row1, offset), dot(_inverse_row2, offset));
+	return dot(unit, unit) <= 1.0;
+}
+
+NUM_THREADS(FOLIAGE_CULL_GROUP, 1, 1)
+void main()
+{
+	uint chunk = gl_WorkGroupID.y * uint(FOLIAGE_CULL_ROW_GROUPS) + gl_WorkGroupID.x;
+	if(chunk >= uint(u_foliage_gi_canopy_params.z))
+	{
+		return;
+	}
+	uint first = s_foliage_chunks[chunk * uint(FOLIAGE_CHUNK_UINTS)];
+	uint plants = s_foliage_chunks[chunk * uint(FOLIAGE_CHUNK_UINTS) + 1u];
+	if(gl_LocalInvocationID.x >= plants)
+	{
+		return;
+	}
+	uint word = foliage_plant_first_word(uint(u_foliage_gi_canopy_params.x), first + gl_LocalInvocationID.x);
+	uint w0 = s_foliage_store[word];
+	uint w1 = s_foliage_store[word + 1u];
+	uint w2 = s_foliage_store[word + 2u];
+	uint w3 = s_foliage_store[word + 3u];
+	uint w4 = s_foliage_store[word + 4u];
+	uint w5 = s_foliage_store[word + 5u];
+	uint type = foliage_plant_type(w5);
+	if(type >= uint(u_foliage_gi_canopy_params.y))
+	{
+		return;
+	}
+	// The plants the component draws: those its density keeps, none hidden (select_foliage).
+	float density = u_foliage_gi_canopy_params.w;
+	if(density < 1.0 && foliage_thinning_rank(w3) >= density)
+	{
+		return;
+	}
+	if(foliage_canopy_is_hidden(w3))
+	{
+		return;
+	}
+	float extinction = foliage_canopy_type_float(type, 3u);
+	if(!(extinction > 0.0))
+	{
+		return;
+	}
+	vec3 canopy_centre = vec3(foliage_canopy_type_float(type, 0u), foliage_canopy_type_float(type, 1u), foliage_canopy_type_float(type, 2u));
+	vec3 radii = vec3(foliage_canopy_type_float(type, 4u), foliage_canopy_type_float(type, 5u), foliage_canopy_type_float(type, 6u));
+
+	// The plant's place, turn and scale (foliage_instance.sh's foliage_plant_matrix, without thinning's widening).
+	uint cell_word = foliage_cell_first_word(w4);
+	vec3 box_min = uintBitsToFloat(uvec3(s_foliage_store[cell_word], s_foliage_store[cell_word + 1u], s_foliage_store[cell_word + 2u]));
+	vec3 box_size = uintBitsToFloat(uvec3(s_foliage_store[cell_word + 4u], s_foliage_store[cell_word + 5u], s_foliage_store[cell_word + 6u]));
+	vec3 position = foliage_plant_position(box_min, box_size, w0, w1);
+	float yaw = foliage_plant_yaw(w1);
+	float scale = foliage_plant_scale(w2);
+	vec3 up = foliage_plant_up(w2);
+	float k = 1.0 / max(1.0 + up.y, 0.000001);
+	float ax = up.z;
+	float az = -up.x;
+	vec3 align0 = vec3(1.0 - az * az * k, az, ax * az * k);
+	vec3 align1 = vec3(-az, up.y, ax);
+	vec3 align2 = vec3(ax * az * k, -ax, 1.0 - ax * ax * k);
+	float c = cos(yaw);
+	float s = sin(yaw);
+	vec3 column0 = (c * align0 - s * align2) * scale;
+	vec3 column1 = align1 * scale;
+	vec3 column2 = (s * align0 + c * align2) * scale;
+
+	// The ellipsoid in world space: its centre and the matrix taking the unit sphere onto it (its semi-axes).
+	vec3 local_centre = position + column0 * canopy_centre.x + column1 * canopy_centre.y + column2 * canopy_centre.z;
+	vec3 centre = mul(u_foliage_gi_canopy_world, vec4(local_centre, 1.0)).xyz;
+	vec3 axis0 = mul(u_foliage_gi_canopy_world, vec4(column0 * radii.x, 0.0)).xyz;
+	vec3 axis1 = mul(u_foliage_gi_canopy_world, vec4(column1 * radii.y, 0.0)).xyz;
+	vec3 axis2 = mul(u_foliage_gi_canopy_world, vec4(column2 * radii.z, 0.0)).xyz;
+	float determinant = dot(axis0, cross(axis1, axis2));
+	if(!(abs(determinant) > 1e-9))
+	{
+		return;
+	}
+	vec3 inverse_row0 = cross(axis1, axis2) / determinant;
+	vec3 inverse_row1 = cross(axis2, axis0) / determinant;
+	vec3 inverse_row2 = cross(axis0, axis1) / determinant;
+	// The whole canopy: its extinction per metre at this scale (a plant of world scale s spreads s^2 the leaves through
+	// s^3 the volume) times its volume, 4/3 pi |det|.
+	float world_scale = pow(abs(determinant) / max(radii.x * radii.y * radii.z, 1e-9), 1.0 / 3.0);
+	float whole = extinction / max(world_scale, 1e-4) * (4.0 / 3.0 * 3.14159265 * abs(determinant));
+
+	// The ellipsoid's half extents along the world axes (each the length of a row of the matrix of its semi-axes), the
+	// voxels they span, at most FOLIAGE_GI_CANOPY_MAX_SPAN centred on the crown's, and those of them in the volume.
+	vec3 reach = sqrt(axis0 * axis0 + axis1 * axis1 + axis2 * axis2);
+	ivec3 size = ivec3(u_foliage_gi_canopy_grid.xyz);
+	float voxel = u_foliage_gi_canopy_grid.w;
+	vec3 centre_grid = (centre - u_foliage_gi_canopy_box.xyz) / voxel;
+	ivec3 centre_voxel = ivec3(floor(centre_grid));
+	ivec3 window_low = ivec3(floor(centre_grid + 0.5)) - ivec3(FOLIAGE_GI_CANOPY_MAX_SPAN / 2, FOLIAGE_GI_CANOPY_MAX_SPAN / 2, FOLIAGE_GI_CANOPY_MAX_SPAN / 2);
+	ivec3 window_high = window_low + ivec3(FOLIAGE_GI_CANOPY_MAX_SPAN - 1, FOLIAGE_GI_CANOPY_MAX_SPAN - 1, FOLIAGE_GI_CANOPY_MAX_SPAN - 1);
+	ivec3 spans_low = max(ivec3(floor((centre - reach - u_foliage_gi_canopy_box.xyz) / voxel)), window_low);
+	ivec3 spans_high = min(ivec3(floor((centre + reach - u_foliage_gi_canopy_box.xyz) / voxel)), window_high);
+	ivec3 low = max(spans_low, ivec3(0, 0, 0));
+	ivec3 high = min(spans_high, size - ivec3(1, 1, 1));
+	if(any(greaterThan(low, high)))
+	{
+		return;
+	}
+	// Counted over the whole ellipsoid, in the volume or not, so a canopy across the box's edge keeps its density.
+	uint held = 0u;
+	for(int z = spans_low.z; z <= spans_high.z; ++z)
+	{
+		for(int y = spans_low.y; y <= spans_high.y; ++y)
+		{
+			for(int x = spans_low.x; x <= spans_high.x; ++x)
+			{
+				held += foliage_canopy_holds(ivec3(x, y, z), centre, inverse_row0, inverse_row1, inverse_row2) ? 1u : 0u;
+			}
+		}
+	}
+	// The extinction of a voxel the canopy fills: the whole canopy over the voxels it holds, in fixed point.
+	float voxel_volume = voxel * voxel * voxel;
+	BRANCH
+	if(held == 0u)
+	{
+		if(all(greaterThanEqual(centre_voxel, ivec3(0, 0, 0))) && all(lessThan(centre_voxel, size)))
+		{
+			atomicAdd(s_foliage_gi_canopy_sums[foliage_canopy_voxel_index(centre_voxel, size)],
+			          uint(whole / voxel_volume * float(FOLIAGE_GI_CANOPY_FIXED_POINT) + 0.5));
+		}
+		return;
+	}
+	uint share = uint(whole / (float(held) * voxel_volume) * float(FOLIAGE_GI_CANOPY_FIXED_POINT) + 0.5);
+	for(int z = low.z; z <= high.z; ++z)
+	{
+		for(int y = low.y; y <= high.y; ++y)
+		{
+			for(int x = low.x; x <= high.x; ++x)
+			{
+				if(foliage_canopy_holds(ivec3(x, y, z), centre, inverse_row0, inverse_row1, inverse_row2))
+				{
+					atomicAdd(s_foliage_gi_canopy_sums[foliage_canopy_voxel_index(ivec3(x, y, z), size)], share);
+				}
+			}
+		}
+	}
+}
+
+#endif

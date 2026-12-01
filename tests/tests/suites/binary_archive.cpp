@@ -122,6 +122,7 @@ auto make_mesh_data() -> mesh::load_data
     data.detail_bbox = math::bbox(math::vec3(-1.5f, 0.0f, -1.5f), math::vec3(1.5f, 5.0f, 1.5f));
     data.canopy_bbox = math::bbox(math::vec3(-1.25f, 2.0f, -1.0f), math::vec3(1.25f, 5.0f, 1.0f));
     data.canopy_normals = 0.6f;
+    data.canopy_leaf_area = 12.5f;
     return data;
 }
 
@@ -137,7 +138,7 @@ auto is_same_mesh_data(const mesh::load_data& lhs, const mesh::load_data& rhs) -
        lhs.gi_source_geometry.positions != rhs.gi_source_geometry.positions ||
        lhs.gi_source_geometry.indices != rhs.gi_source_geometry.indices || !is_same_box(lhs.bbox, rhs.bbox) ||
        !is_same_box(lhs.detail_bbox, rhs.detail_bbox) || !is_same_box(lhs.canopy_bbox, rhs.canopy_bbox) ||
-       lhs.canopy_normals != rhs.canopy_normals)
+       lhs.canopy_normals != rhs.canopy_normals || lhs.canopy_leaf_area != rhs.canopy_leaf_area)
     {
         return false;
     }

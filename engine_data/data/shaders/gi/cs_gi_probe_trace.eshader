@@ -108,6 +108,11 @@ SAMPLER2D(s_gi_env_sh, 3);
 #define SDF_CLIPMAP_COVERAGE_STAGE 10
 #define SDF_CLIPMAP_MIP_STAGE 9
 #include "gi/gi_global_sdf.sh"
+#ifdef GI_TRACE_FAR_STAGES
+/// The canopy the far stages' rays pass through, at the screen stage's motion stage.
+#define GI_CANOPY_STAGE 12
+#endif
+#include "gi/gi_canopy.sh"
 #include "gi/gi_radiance_cache_common.sh"
 #include "gi/gi_constants.sh"
 #include "gi/gi_pre_exposure.sh"
@@ -137,9 +142,9 @@ SAMPLER2D(s_gi_rc_final, 8);
 #if !defined(GI_VISUALIZING_TRACES)
 /// The rays the screen pass leaves to the far-field pass: [0] = their count, then GI_TRACE_RAY_STRIDE uints per ray
 /// - its trace texel (x | y << 16) and the distance the screen vouched for (float bits); the far-field pass replaces
-/// the distance with a distance-field hit's march state for the hit pass (t, then the hit field and voxel in the next
-/// two slots), or -1 without one.
-#define GI_TRACE_RAY_STRIDE 4
+/// the distance with a distance-field hit's march state for the hit pass (t, then the hit field, voxel and the share
+/// of its light the canopy lets through in the next three slots), or -1 without one.
+#define GI_TRACE_RAY_STRIDE 5
 #if defined(GI_TRACE_SCREEN_STAGE)
 BUFFER_RW(b_gi_trace_rays, uint, 3);
 #elif defined(GI_TRACE_FAR_FIELD)
@@ -317,7 +322,8 @@ GiFieldSurface GiMarchDistanceField(vec3 position, vec3 normal, vec3 direction, 
 
 /// The surface cache at a distance-field hit, faded against self-lighting; a hit no card covers is black. The march
 /// stops short of the surface by its expansion and the surface cache is a surface store, so the hit moves onto the
-/// surface; its normal is the field's gradient where the march stopped (GiTraceGlobalSdfDithered's).
+/// surface; its normal is the field's gradient where the march stopped (GiTraceGlobalSdfDithered's). The canopy on the
+/// way is the caller's (GiFarFieldTrace's hit_transmittance).
 vec3 GiShadeFieldSurface(GiFieldSurface surface)
 {
 	vec3 radiance = vec3_splat(0.0);
@@ -546,12 +552,13 @@ GiRayResult GiScreenResult(GiScreenRay screen)
 #endif
 
 #ifdef GI_TRACE_FAR_STAGES
-/// What the far-field stages found before the distance field's shading: a hit leaves its radiance black and its
-/// surface to GiShadeFieldSurface.
+/// What the far-field stages found before the distance field's shading: a hit leaves its radiance black, its surface
+/// to GiShadeFieldSurface, and the share of its light the canopy lets through on the way.
 struct GiFarFieldTrace
 {
 	GiRayResult result;
 	GiFieldSurface surface;
+	float hit_transmittance;
 };
 
 /// Stages 2 and 3 for @p ray, resuming before the distance @p vouched the screen vouched for, unshaded.
@@ -572,22 +579,31 @@ GiFarFieldTrace GiTraceFarFieldUnshaded(GiProbeRay ray, float vouched)
 	    GiSdfMakeDither(vec2(ray.screen_tile * GI_PROBE_TRACE_RES + ray.texel), u_gi_frame_mod);
 	GiFarFieldTrace trace;
 	trace.surface = GiMarchDistanceField(ray.position, ray.normal, ray.direction, t_start, ray.near_field, dither);
+	trace.hit_transmittance = 1.0;
 	result.hit = trace.surface.hit;
 	result.source.y = result.hit ? 1.0 : 0.0;
 	result.sdf_start = vec3(saturate(t_start / max(ray.near_field, 1e-4)), result.source.y, 0.0);
+	// The canopy dims what the ray finds on its own stretch: up to its hit, the radiance cache's hand-off, or the sky.
+	float canopy_jitter = GiCanopyJitter(dither.coord, u_gi_frame_mod);
 	BRANCH
-	if(!result.hit)
+	if(result.hit)
+	{
+		trace.hit_transmittance = GiCanopyTransmittance(trace.surface.origin, ray.direction, t_start, trace.surface.t, canopy_jitter);
+	}
+	else
 	{
 		if(ray.cache_clipmap < GI_RADIANCE_CACHE_CLIPMAPS)
 		{
 			GiRcSample far_field = GiRcSampleInterpolated(ray.position, ray.direction, ray.cache_clipmap);
-			result.radiance = GiCachedToView(far_field.radiance);
+			result.radiance = GiCachedToView(far_field.radiance) *
+			                  GiCanopyTransmittance(trace.surface.origin, ray.direction, t_start, ray.near_field, canopy_jitter);
 			result.filter_distance = far_field.hit_distance;
 			result.source.z = 1.0;
 		}
 		else
 		{
-			result.radiance = eval_radiance_sh(s_gi_env_sh, ray.direction) * u_pre_exposure_value;
+			result.radiance = eval_radiance_sh(s_gi_env_sh, ray.direction) * u_pre_exposure_value *
+			                  GiCanopyTransmittance(trace.surface.origin, ray.direction, t_start, u_gi_max_trace_distance, canopy_jitter);
 			result.filter_distance = u_gi_max_trace_distance;
 		}
 	}
@@ -602,7 +618,7 @@ GiRayResult GiTraceFarField(GiProbeRay ray, float vouched)
 	BRANCH
 	if(trace.surface.hit)
 	{
-		trace.result.radiance = GiShadeFieldSurface(trace.surface);
+		trace.result.radiance = GiShadeFieldSurface(trace.surface) * trace.hit_transmittance;
 	}
 	return trace.result;
 }
@@ -754,6 +770,7 @@ void main()
 		{
 			b_gi_trace_rays[slot + 2u] = floatBitsToUint(trace.surface.hit_field);
 			b_gi_trace_rays[slot + 3u] = floatBitsToUint(trace.surface.voxel);
+			b_gi_trace_rays[slot + 4u] = floatBitsToUint(trace.hit_transmittance);
 			atomicFetchAndAdd(s_gi_hits, 1u, hit_index);
 		}
 		else
@@ -793,11 +810,12 @@ void main()
 	surface.t = t;
 	surface.hit_field = uintBitsToFloat(b_gi_trace_rays[slot + 2u]);
 	surface.voxel = uintBitsToFloat(b_gi_trace_rays[slot + 3u]);
+	float transmittance = uintBitsToFloat(b_gi_trace_rays[slot + 4u]);
 	// A distance-field hit keeps the near field as its filter distance (GiTraceFarFieldUnshaded).
 	float keep = u_gi_keep_stage == 0 || u_gi_keep_stage == 2 ? 1.0 : 0.0;
 	bool moving = GiIsFieldHitMoving(surface, ray.record.x);
 	imageStore(i_gi_trace_radiance, ray.trace_texel,
-	           vec4(GiShadeFieldSurface(surface) * keep, GiEncodeTraceDistance(ray.near_field, moving)));
+	           vec4(GiShadeFieldSurface(surface) * transmittance * keep, GiEncodeTraceDistance(ray.near_field, moving)));
 }
 #endif
 #else

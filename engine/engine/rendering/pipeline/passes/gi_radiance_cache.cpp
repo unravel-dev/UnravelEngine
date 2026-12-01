@@ -92,6 +92,7 @@ void gi_radiance_cache::uniforms::cache_uniforms()
     cache_uniform(nullptr, s_gi_rc_final, "s_gi_rc_final", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_sdf_clipmap, "s_sdf_clipmap", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_sdf_clipmap_coverage, "s_sdf_clipmap_coverage", bgfx::UniformType::Sampler);
+    canopy.cache_uniforms();
     cache_uniform(nullptr, s_sdf_clipmap_mip, "s_sdf_clipmap_mip", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, u_gi_rc_points, "u_gi_rc_points", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_rc_sh_params, "u_gi_rc_sh_params", bgfx::UniformType::Vec4);
@@ -634,6 +635,9 @@ void gi_radiance_cache::run_trace(const frame_inputs& inputs) const
     const uint64_t experiments = params.surface_cache ? params.surface_cache->get_experiment_flags() : 0u;
     gfx::set_texture(uniforms_.s_sdf_clipmap_coverage, 10, gi_pass::get_sdf_coverage(clipmap_gpu, experiments));
     gfx::set_texture(uniforms_.s_sdf_clipmap_mip, 9, clipmap_gpu.get_mip_texture());
+    // cs_gi_rc_trace.eshader's GI_CANOPY_STAGE.
+    constexpr uint8_t canopy_stage = 12;
+    uniforms_.canopy.bind(canopy_stage, params.canopy, experiments);
     if(params.gi_surface_cache != nullptr)
     {
         params.gi_surface_cache->bind_for_sampling(13, 14, 15, true);

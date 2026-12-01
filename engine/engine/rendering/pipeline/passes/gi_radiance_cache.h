@@ -2,6 +2,7 @@
 
 #include <engine/rendering/gi/gi_pass_constants.h>
 #include <engine/rendering/gpu_program.h>
+#include <engine/rendering/pipeline/passes/gi_pass_common.h>
 #include <engine/rendering/pipeline/passes/gi_run_params.h>
 
 #include <graphics/texture.h>
@@ -162,6 +163,8 @@ private:
         gfx::program::uniform_ptr s_sdf_clipmap_mip;
         gfx::program::uniform_ptr u_gi_rc_points;
         gfx::program::uniform_ptr u_gi_rc_sh_params;
+        /// The canopy the probes' rays pass through (gi_canopy.sh).
+        gi_pass::canopy_uniforms canopy;
 
         void cache_uniforms();
     } uniforms_;

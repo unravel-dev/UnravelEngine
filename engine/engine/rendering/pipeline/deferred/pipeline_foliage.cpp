@@ -290,6 +290,9 @@ namespace
 constexpr const char* FOLIAGE_OCCLUSION_DATA = "FOLIAGE_OCCLUSION";
 constexpr const char* FOLIAGE_OCCLUSION_TEXTURE = "FOLIAGE_OCCLUSION";
 
+/// The render view's data holding its canopy volume (foliage_gi_canopy_volume).
+constexpr const char* FOLIAGE_GI_CANOPY_DATA = "FOLIAGE_GI_CANOPY";
+
 /// The views a camera run's occlusion test makes (deferred::foliage_occlusion_views).
 constexpr bgfx::ViewId FOLIAGE_OCCLUSION_VIEW_COUNT = 4;
 
@@ -356,6 +359,7 @@ void deferred::collect_foliage(const run_context& run)
     foliage_draw_count_ = 0;
     foliage_counts_drawn_ = false;
     foliage_occlusion_views_.reset();
+    foliage_gi_canopy_sources_.clear();
     // What no view drew for a while goes, also once no Foliage component is left to draw.
     engine::context().get_cached<foliage_system>().release_idle();
     auto& registry = *run.scn.registry;
@@ -370,6 +374,7 @@ void deferred::collect_foliage(const run_context& run)
     select_view.focal = get_foliage_focal(run.cam);
     select_view.frustum = &run.cam.get_frustum();
     const auto wind = get_foliage_wind_field(registry, select_view.eye, engine::context().get_cached<foliage_system>().get_shadow_wind_distance());
+    const bool wants_canopy = wants_foliage_gi_canopy(run);
     for(const auto entity : view)
     {
         if(!pipeline::is_on_rendered_layer(registry, entity, run.render_mask))
@@ -381,6 +386,12 @@ void deferred::collect_foliage(const run_context& run)
             auto& draw = acquire_foliage_draw(foliage_draws_, foliage_draw_count_);
             if(prepare_foliage_draw(registry, entity, source, select_view, draw))
             {
+                // GI's canopy takes the component whatever the camera sees of it.
+                auto canopy_source = wants_canopy ? make_foliage_gi_canopy_source(draw) : hpp::nullopt;
+                if(canopy_source)
+                {
+                    foliage_gi_canopy_sources_.push_back(std::move(*canopy_source));
+                }
                 apply_foliage_wind(draw, wind);
                 apply_foliage_thinning(draw, select_view.focal);
                 select_foliage_draw(draw, select_view);
@@ -457,6 +468,30 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
         submit_cpu_foliage(draw, how);
     }
     program.program->end();
+}
+
+auto deferred::wants_foliage_gi_canopy(const run_context& run) -> bool
+{
+    gi_settings gi;
+    return run.is_camera_run() && resolve_gi_settings(run.params, gi);
+}
+
+void deferred::update_foliage_gi_canopy(const run_context& run)
+{
+    // A view without GI, or whose scene has no plant that enters it, keeps no volume.
+    if(!wants_foliage_gi_canopy(run) || foliage_gi_canopy_sources_.empty())
+    {
+        run.rview.data().remove(FOLIAGE_GI_CANOPY_DATA);
+        return;
+    }
+    auto& volume = run.rview.data().get_or_emplace<foliage_gi_canopy_volume>(FOLIAGE_GI_CANOPY_DATA);
+    foliage_gi_canopy_.update(volume, foliage_gi_canopy_sources_, run.cam.get_position());
+}
+
+auto deferred::find_foliage_gi_canopy(const gfx::render_view& rview) -> gi_canopy
+{
+    const auto* volume = rview.data().try_get<foliage_gi_canopy_volume>(FOLIAGE_GI_CANOPY_DATA);
+    return volume != nullptr ? volume->get_canopy() : gi_canopy{};
 }
 
 auto deferred::find_foliage_occlusion() const -> const foliage_occlusion*

@@ -16,9 +16,9 @@
  *   - a level of pieces of mixed sizes passes over a piece that does not fit what is left of its budget for the
  *     smaller ones after it, so it lands at its budget;
  *   - mesh::find_card_submeshes tells the submesh of leaf cards from the trunk;
- *   - mesh::bake_canopy finds the box the leaf cards fill in the mesh's root space (the whole mesh's without cards),
- *     bends their normals and tangent frames toward its ellipsoid's and leaves the trunk, and a mesh with morph
- *     targets, alone.
+ *   - mesh::bake_canopy finds the box the leaf cards fill in the mesh's root space (the whole mesh's without cards) and
+ *     the cards' area there (none without cards), bends their normals and tangent frames toward its ellipsoid's and
+ *     leaves the trunk, and a mesh with morph targets, alone.
  */
 
 #include "../tests.h"
@@ -532,6 +532,27 @@ auto is_same_trunk(const mesh::load_data& lhs, const mesh::load_data& rhs) -> bo
            std::memcmp(lhs.vertex_data.data(), rhs.vertex_data.data(), bytes) == 0;
 }
 
+/// The area of the faces of the submeshes @p cards marks in @p data, each corner placed by @p node.
+auto get_test_card_area(const mesh::load_data& data, const std::vector<bool>& cards, const math::mat4& node) -> double
+{
+    double area = 0.0;
+    for(size_t s = 0; s < data.submeshes.size(); ++s)
+    {
+        if(s >= cards.size() || !cards[s])
+        {
+            continue;
+        }
+        const auto& submesh = data.submeshes[s];
+        for(uint32_t face = uint32_t(submesh.face_start); face < uint32_t(submesh.face_start) + submesh.face_count; ++face)
+        {
+            const auto& corners = data.triangle_data[face].indices;
+            const auto at = [&](int corner) { return math::vec3(node * math::vec4(read_tree_position(data, corners[corner]), 1.0f)); };
+            area += 0.5 * double(math::length(math::cross(at(1) - at(0), at(2) - at(0))));
+        }
+    }
+    return area;
+}
+
 void test_canopy()
 {
     // The canopy is the box of the needles alone; at 0 nothing bends.
@@ -546,6 +567,10 @@ void test_canopy()
     check(plain.canopy_bbox.min == needles.min && plain.canopy_bbox.max == needles.max,
           "the canopy is the box the leaf cards fill, the trunk left out");
     check(plain.vertex_data == original && plain.canopy_normals == 0.0f, "Canopy Normals of 0 keeps every normal");
+    const auto plain_cards = mesh::find_card_submeshes(plain);
+    const double card_area = get_test_card_area(plain, plain_cards, math::mat4(1.0f));
+    check(card_area > 0.0 && std::abs(double(plain.canopy_leaf_area) - card_area) <= 1e-4 * card_area,
+          "the leaf area is the leaf cards' faces' area, one side counted, the trunk left out");
 
     // Every needle bends toward the canopy's ellipsoid, turned out of it first: most needles face up, so the ones under
     // the middle turn over. The trunk keeps its normals.
@@ -585,6 +610,9 @@ void test_canopy()
     }
     check(is_near(placed.canopy_bbox.min, moved.min, 1e-4f) && is_near(placed.canopy_bbox.max, moved.max, 1e-4f),
           "the canopy of cards under a node is the box they fill in the mesh's root space");
+    const double placed_area = get_test_card_area(placed, mesh::find_card_submeshes(placed), node);
+    check(std::abs(double(placed.canopy_leaf_area) - placed_area) <= 1e-4 * placed_area && placed.canopy_leaf_area > unplaced.canopy_leaf_area,
+          "the leaf area of cards under a stretching node is their area where the node places them");
     check(same_normals, "cards under a turned and stretched node bend as the same cards at the root do");
 
     // A plant without separate leaf cards is canopy whole: a sphere's normals, bent toward the sphere's, stay its own.
@@ -603,6 +631,7 @@ void test_canopy()
               is_near(sphere.canopy_bbox.min, sphere.bbox.min, 1e-4f) && is_near(sphere.canopy_bbox.max, sphere.bbox.max, 1e-4f) &&
               keeps_normals && sphere.canopy_normals == 1.0f,
           "a mesh without separate leaf cards is canopy whole, and a sphere's normals bent toward it stay its own");
+    check(sphere.canopy_leaf_area == 0.0f, "a mesh without separate leaf cards has no leaf area");
 
     // A leaf has no front: a card turned over bends to the same normal, so the bend is continuous where a leaf turns
     // edge-on to the canopy.

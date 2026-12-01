@@ -15,6 +15,7 @@
 #include <engine/rendering/material_graph/graph_material_programs.h>
 #include <engine/terrain/terrain_renderer.h>
 #include <engine/foliage/foliage_impostor.h>
+#include <engine/foliage/foliage_gi_canopy.h>
 #include <engine/foliage/foliage_renderer.h>
 #include <hpp/optional.hpp>
 #include <hpp/span.hpp>
@@ -1605,6 +1606,17 @@ private:
         -> bool;
     /// Culls foliage on the GPU where the device can (render_feature::gpu_foliage_culling).
     foliage_gpu_culler foliage_culler_;
+    /// Fills a camera's canopy volume, which GI's rays pass through (foliage_gi_canopy.h).
+    foliage_gi_canopy_builder foliage_gi_canopy_;
+    /// The run's Foliage components that enter GI, whatever its camera sees of them (collect_foliage).
+    std::vector<foliage_gi_canopy_source> foliage_gi_canopy_sources_;
+    /// Whether @p run fills a canopy volume: a camera run with GI.
+    auto wants_foliage_gi_canopy(const run_context& run) -> bool;
+    /// Brings the camera run's canopy volume up to date from its Foliage components while GI runs, and drops it while
+    /// GI does not; after collect_foliage, before the lighting.
+    void update_foliage_gi_canopy(const run_context& run);
+    /// The canopy volume a camera run's GI reads (gi_canopy), or none.
+    static auto find_foliage_gi_canopy(const gfx::render_view& rview) -> gi_canopy;
     /// Whether @p draw is culled on the GPU this frame: the culler is ready and nothing of it is hidden at run time.
     auto uses_gpu_foliage_cull(const foliage_view_draw& draw) const -> bool;
     /// Draws @p draw's CPU selection with @p how.

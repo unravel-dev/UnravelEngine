@@ -2,6 +2,7 @@
 
 #include <engine/rendering/camera.h>
 #include <engine/rendering/default_textures.h>
+#include <engine/rendering/gi/gi_canopy.h>
 #include <engine/rendering/gi/gi_pass_constants.h>
 #include <engine/rendering/gi/gi_project_settings.h>
 #include <engine/rendering/gi/gi_settings.h>
@@ -358,6 +359,9 @@ inline constexpr uint64_t experiment_epic_adaptive_probes = 1ull << 43u;
 /// Experiment toggle of the screen probe interpolation at the High tier: the four probes blended instead of one drawn
 /// (the A/B of has_stochastic_probe_interpolation).
 inline constexpr uint64_t experiment_blended_probe_interpolation = 1ull << 44u;
+/// Experiment toggle (gi_set_experiment_flags): GI rays pass through plants' canopies (gi/gi_canopy.sh) as if none
+/// stood there.
+inline constexpr uint64_t experiment_no_foliage_canopy = 1ull << 45u;
 
 /// Frames the shaders' frame index (u_gi_frame.x) counts before it restarts: every reader takes it modulo a divisor
 /// of this (8, 64, the R2 sequence's 4096 - sampling.sh SAMPLING_R2_PERIOD), and a float holds it exactly forever.
@@ -377,6 +381,45 @@ inline auto get_sdf_march_experiments(uint64_t experiments) -> uint32_t
            ((experiments & experiment_searched_sdf_normal) != 0u ? 4u : 0u) |
            ((experiments & experiment_searched_sdf_march) != 0u ? 8u : 0u);
 }
+
+/// Whether GI's rays pass through @p canopy: it holds a volume and @p experiments do not turn it off.
+inline auto is_canopy_bound(const gi_canopy& canopy, uint64_t experiments) -> bool
+{
+    return canopy.volume && (experiments & experiment_no_foliage_canopy) == 0u;
+}
+
+/// The uniforms of a GI tracer that reads the canopy (gi/gi_canopy.sh at its GI_CANOPY_STAGE).
+struct canopy_uniforms : uniforms_cache
+{
+    gfx::program::uniform_ptr s_gi_canopy;
+    gfx::program::uniform_ptr u_gi_canopy_box_min;
+    gfx::program::uniform_ptr u_gi_canopy_box_scale;
+    gfx::program::uniform_ptr u_gi_canopy_params;
+
+    /// Registers them, before the programs that read them are made (uniforms_cache's order contract).
+    void cache_uniforms()
+    {
+        cache_uniform(nullptr, s_gi_canopy, "s_gi_canopy", bgfx::UniformType::Sampler);
+        cache_uniform(nullptr, u_gi_canopy_box_min, "u_gi_canopy_box_min", bgfx::UniformType::Vec4);
+        cache_uniform(nullptr, u_gi_canopy_box_scale, "u_gi_canopy_box_scale", bgfx::UniformType::Vec4);
+        cache_uniform(nullptr, u_gi_canopy_params, "u_gi_canopy_params", bgfx::UniformType::Vec4);
+    }
+
+    /// Binds @p canopy at @p stage: without one, or under experiment_no_foliage_canopy among @p experiments, the rays
+    /// pass freely.
+    void bind(uint8_t stage, const gi_canopy& canopy, uint64_t experiments) const
+    {
+        const bool is_bound = is_canopy_bound(canopy, experiments);
+        gfx::set_texture(s_gi_canopy, stage, is_bound ? canopy.volume : default_textures::get().white_texture_3d());
+        gfx::set_uniform(u_gi_canopy_box_min, math::vec4(canopy.box_min, is_bound ? 1.0f : 0.0f));
+        const math::vec3 scale = 1.0f / math::max(canopy.box_size, math::vec3(1e-3f));
+        gfx::set_uniform(u_gi_canopy_box_scale, math::vec4(scale, canopy.max_extinction));
+        // The canopies' heights in the box's unit space.
+        const float low = math::clamp((canopy.canopy_low - canopy.box_min.y) * scale.y, 0.0f, 1.0f);
+        const float high = math::clamp((canopy.canopy_high - canopy.box_min.y) * scale.y, 0.0f, 1.0f);
+        gfx::set_uniform(u_gi_canopy_params, math::vec4(1.0f / math::max(canopy.voxel, 1e-3f), canopy.max_lod, low, high));
+    }
+};
 
 /// The global SDF coverage a GI tracer binds at its SDF_CLIPMAP_COVERAGE_STAGE (gi/sdf_clipmap.sh): the clipmap's,
 /// or everything covered when it has none or under experiment_no_sdf_coverage.

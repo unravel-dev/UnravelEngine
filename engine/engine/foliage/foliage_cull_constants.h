@@ -29,6 +29,11 @@ constexpr uint32_t FOLIAGE_CULL_TYPE_CASTS_SHADOWS = 2;
 /// The words of a plant in the GPU store (foliage_gpu_store.h), and of a cell's box at the store's start.
 constexpr uint32_t FOLIAGE_STORE_PLANT_WORDS = 6;
 constexpr uint32_t FOLIAGE_STORE_CELL_WORDS = 8;
+/// The words of a type's row in the GI canopy splat (cs_foliage_gi_canopy.eshader): its canopy's centre, its
+/// extinction, its radii, and one unused.
+constexpr uint32_t FOLIAGE_GI_CANOPY_TYPE_UINTS = 8;
+/// What the splat's sums count a unit of extinction as: fixed point, as atomic sums of floats are not everywhere.
+constexpr uint32_t FOLIAGE_GI_CANOPY_FIXED_POINT = 4096;
 
 /// A chunk of a visible cell's plants the cull tests (foliage_gpu_cull_plan::chunks).
 struct foliage_cull_chunk
@@ -141,6 +146,8 @@ inline constexpr foliage_cull_constant FOLIAGE_CULL_CONSTANTS[] = {
     {"FOLIAGE_TYPE_THINNING_KEEP", offsetof(foliage_cull_type_row, thinning_keep) / 4},
     {"FOLIAGE_THINNING_FADE", FOLIAGE_THINNING_FADE},
     {"FOLIAGE_SHADOW_MIN_PRESENCE", FOLIAGE_SHADOW_MIN_PRESENCE},
+    {"FOLIAGE_GI_CANOPY_TYPE_UINTS", FOLIAGE_GI_CANOPY_TYPE_UINTS},
+    {"FOLIAGE_GI_CANOPY_FIXED_POINT", FOLIAGE_GI_CANOPY_FIXED_POINT},
 };
 
 } // namespace unravel

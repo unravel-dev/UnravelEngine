@@ -299,6 +299,8 @@ Pipeline, targets and draws:
   (World Position Offset) can be hidden at an occluder's edge as at the screen's. Phones go without it
   (`render_feature_requirements::avoids_tiled_gpus`): the twins' view splits the G-buffer pass, which a tiled GPU
   pays a store and reload of every target for; measure on a phone before turning it on there.
+- Trees reach GI as a canopy volume its rays pass through, not as instances or cards (gi.md, "Plants' canopies";
+  `foliage_gi_canopy.h`): a change to a plant mesh's leaf cards or canopy box changes it.
 - Particle sprites, trails and ribbons are shaded by materials alone (skill `unravel-materials`): the particle pass
   owns the quads, the sort and the particle data on stages 0-4 and 7, and a material's graph the rest. The overdraw
   view is the one fixed particle program left (`fs_particle_overdraw.eshader`).

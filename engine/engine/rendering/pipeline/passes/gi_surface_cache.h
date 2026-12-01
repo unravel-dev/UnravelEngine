@@ -118,6 +118,8 @@ public:
         gfx::texture::ptr environment_sh;
         ///< The view's pre-exposure, which scales the radiosity rays' maximum intensity into cached units.
         pre_exposure_state view_exposure{};
+        ///< The lighting camera's canopy, which the lights and the radiosity rays pass through (gi_canopy.sh).
+        gi_canopy canopy{};
     };
 
     /// The debug views of fs_gi_scene_debug.eshader: the scene views, which show the cards at the global distance
@@ -348,6 +350,8 @@ private:
         gfx::program::uniform_ptr s_sdf_atlas;
         gfx::program::uniform_ptr s_sdf_clipmap;
         gfx::program::uniform_ptr s_sdf_clipmap_coverage;
+        /// The canopy the radiosity rays pass through (gi_canopy.sh).
+        gi_pass::canopy_uniforms canopy;
         gfx::program::uniform_ptr s_sdf_clipmap_mip;
         gfx::program::uniform_ptr s_gi_card_indirect;
         gfx::program::uniform_ptr s_gi_radiosity_frames;
@@ -375,6 +379,10 @@ private:
         std::array<field_level_record, global_sdf_clipmap::level_count> field_levels;
         bool has_field = false;
         uint64_t frame = 0;
+        ///< The revision of the canopy its card lighting last passed through (gi_canopy::revision), 0 for none, and
+        ///< that canopy's box between its canopies' heights, empty for none.
+        uint64_t canopy_revision = 0;
+        math::bbox canopy_box;
     };
 
     /// A viewer's share of the light tile words: tiles [first, first + count).
@@ -392,6 +400,10 @@ private:
      *        would keep the old shadow.
      */
     auto collect_direct_lighting_changes(const surface_cache_system& gi_scene) -> gi_scene::direct_lighting_changes;
+
+    /// Notes the canopy viewer @p viewer_key lights its cards through: another than last time relights, at the next
+    /// update, the cards whose lights pass through its box or the last one's (canopy_changes_).
+    void note_canopy(const void* viewer_key, const gi_canopy& canopy);
 
     /// Starts the frame's schedule over the viewers recorded this frame (@p frame) or the last (older records go):
     /// their keys in scheduled_viewers_; returns the viewers.
@@ -482,6 +494,9 @@ private:
     std::unordered_map<const void*, std::array<uint64_t, global_sdf_clipmap::level_count>> previous_compose_serials_;
     uint64_t previous_cloud_signature_ = 0;
     bool has_previous_lighting_inputs_ = false;
+    /// The boxes of the canopies the viewers changed since the last update, which collect_direct_lighting_changes takes
+    /// as moved occluders (note_canopy).
+    std::vector<math::bbox> canopy_changes_;
     /// This frame's cloud shadow (set_cloud_shadow).
     cloud_shadow cloud_shadow_{};
     /// The cameras running the GI with this cache (add_user / remove_user).

@@ -258,6 +258,7 @@ void gi_surface_cache::uniforms::cache_uniforms()
     cache_uniform(nullptr, s_sdf_atlas, "s_sdf_atlas", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_sdf_clipmap, "s_sdf_clipmap", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_sdf_clipmap_coverage, "s_sdf_clipmap_coverage", bgfx::UniformType::Sampler);
+    canopy.cache_uniforms();
     cache_uniform(nullptr, s_sdf_clipmap_mip, "s_sdf_clipmap_mip", bgfx::UniformType::Sampler);
 }
 
@@ -556,6 +557,9 @@ auto gi_surface_cache::collect_direct_lighting_changes(const surface_cache_syste
     gi_scene::direct_lighting_changes changes;
     changes.all = !has_previous_lighting_inputs_ || gi_scene.has_global_lighting_change() ||
                   (experiment_flags_ & gi_pass::experiment_no_direct_page_skip) != 0u;
+    // A canopy that changed dims the lights through its box, as an occluder that moved there would.
+    changes.occluders = std::move(canopy_changes_);
+    canopy_changes_.clear();
     // The lights, matched by entity: a changed, added or removed directional light relights everything, a local light
     // its reach before and after.
     const auto& light_buffer = gi_scene.get_light_buffer();
@@ -1108,6 +1112,9 @@ void gi_surface_cache::dispatch_direct(const lighting_inputs& inputs, uint32_t f
                      cloud_shadow_.map ? cloud_shadow_.map : default_textures::get().white_texture());
     gfx::set_uniform(uniforms_.u_cloudShadow, cloud_shadow_.placement);
     gfx::set_uniform(uniforms_.u_cloudShadow2, cloud_shadow_.layer);
+    // cs_gi_card_lighting.eshader's GI_CANOPY_STAGE.
+    constexpr uint8_t canopy_stage = 6;
+    uniforms_.canopy.bind(canopy_stage, inputs.canopy, experiment_flags_);
     bgfx::setBuffer(8, light_tile_buffer_, bgfx::Access::Read);
     bgfx::setBuffer(9, scene_buffer_, bgfx::Access::Read);
     gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
@@ -1152,6 +1159,9 @@ void gi_surface_cache::dispatch_radiosity(const lighting_inputs& inputs, uint32_
         bgfx::setBuffer(6, scene_buffer_, bgfx::Access::Read);
         gfx::set_texture(uniforms_.s_gi_card_final, 7, final_atlas_);
         inputs.object_grid->bind(8, card_bias_scale_);
+        // cs_gi_radiosity_trace.eshader's GI_CANOPY_STAGE.
+        constexpr uint8_t canopy_stage = 12;
+        uniforms_.canopy.bind(canopy_stage, inputs.canopy, experiment_flags_);
         gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
         gfx::set_uniform(uniforms_.u_sdf_clipmap_params, clipmap_gpu.get_sampling_params());
         gfx::set_uniform(uniforms_.u_gi_surface_cache, get_surface_cache_params());
@@ -1200,6 +1210,33 @@ void gi_surface_cache::dispatch_radiosity(const lighting_inputs& inputs, uint32_
     }
 }
 
+void gi_surface_cache::note_canopy(const void* viewer_key, const gi_canopy& canopy)
+{
+    const bool is_bound = gi_pass::is_canopy_bound(canopy, experiment_flags_);
+    const uint64_t revision = is_bound ? canopy.revision : 0u;
+    auto& record = viewers_.at(viewer_key);
+    if(record.canopy_revision == revision)
+    {
+        return;
+    }
+    if(record.canopy_box.is_populated())
+    {
+        canopy_changes_.push_back(record.canopy_box);
+    }
+    record.canopy_revision = revision;
+    // The box between the canopies' heights: only there do leaves dim a light.
+    const float low = math::max(canopy.box_min.y, canopy.canopy_low);
+    const float high = math::min(canopy.box_min.y + canopy.box_size.y, canopy.canopy_high);
+    const bool has_leaves = is_bound && low <= high;
+    record.canopy_box = has_leaves ? math::bbox(math::vec3(canopy.box_min.x, low, canopy.box_min.z),
+                                                math::vec3(canopy.box_min.x + canopy.box_size.x, high, canopy.box_min.z + canopy.box_size.z))
+                                   : math::bbox{};
+    if(record.canopy_box.is_populated())
+    {
+        canopy_changes_.push_back(record.canopy_box);
+    }
+}
+
 void gi_surface_cache::light(const lighting_inputs& inputs, const void* viewer_key)
 {
     const auto scheduled = std::find(scheduled_viewers_.begin(), scheduled_viewers_.end(), viewer_key);
@@ -1216,6 +1253,7 @@ void gi_surface_cache::light(const lighting_inputs& inputs, const void* viewer_k
     }
     APP_SCOPE_PERF("GI/Card Lighting");
     lit_viewers_[viewer] = 1u;
+    note_canopy(viewer_key, inputs.canopy);
     const tile_range& direct = direct_ranges_[viewer];
     const tile_range& radiosity = radiosity_ranges_[viewer];
     if(direct.count + radiosity.count == 0 || (is_lit_ && (experiment_flags_ & experiment_freeze_card_lighting) != 0u))
