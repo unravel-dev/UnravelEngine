@@ -139,7 +139,7 @@ auto get_load_tail_size() -> std::uint32_t
 
 auto driver_pages_gpu_memory() -> bool
 {
-    return !(BX_PLATFORM_LINUX || BX_PLATFORM_ANDROID);
+    return !(BX_PLATFORM_LINUX | BX_PLATFORM_ANDROID);
 }
 
 auto get_safety_margin(std::uint64_t hard_limit_bytes, bool without_driver_paging) -> std::uint64_t
