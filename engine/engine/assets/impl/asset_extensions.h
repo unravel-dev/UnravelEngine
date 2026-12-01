@@ -331,11 +331,13 @@ inline auto get_format_version<unravel::mesh>() -> uint64_t
     //     level that is not smaller is left out instead of ending the chain, a submesh split at nearly every vertex
     //     that stalls on its seams is simplified again across them, and Preserve Area thins and grows leaf cards with
     //     vertex copies after the mesh's own vertices; the GI bakes those leaf cards from full detail.
+    // 36: a mesh whose coarser levels grow their pieces (Preserve Area) keeps its full-detail level's box (detail_bbox)
+    //     beside the box of every level, so its size on screen and its height measure the object as drawn up close.
     //
     // NOTE: the compiled asset is a function of the BAKE ALGORITHM, not only of the source
     // mesh. Any change to mesh_sdf_baker that alters its output needs a bump here, or existing
     // projects silently keep the field produced by the previous code. The same holds for the card builder.
-    return 35;
+    return 36;
 }
 
 template<>

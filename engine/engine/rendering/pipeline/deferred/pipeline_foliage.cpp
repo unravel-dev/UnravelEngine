@@ -82,6 +82,8 @@ auto make_foliage_shadow_key(const foliage_component& component,
         {
             key = foliage_mix_key(key, select.lods.screen_sizes.data(), select.lods.screen_sizes.size() * sizeof(float));
         }
+        // Not the sway margin: still plants cast the same shadow whatever margin chose them (a wider one only tests more
+        // of them), and the swaying band's key holds the wind's clock.
         const float type_settings[7] = {select.lods.cull_screen_size,
                                         select.lods.fade_width,
                                         select.max_distance,
@@ -702,15 +704,24 @@ void deferred::add_foliage_shadow_caster(const foliage_component& component, fol
         return;
     }
     float reach = 0.0f;
+    float swing = 0.0f;
     for(size_t t = 0; t < draw.types.size(); ++t)
     {
-        // The types that sway in their shadows (apply_foliage_wind).
+        // The types that sway in their shadows (apply_foliage_wind), as far as the wind swings them, drawn as wide as
+        // thinning draws them.
         const auto& type = draw.input.types[t];
-        reach = draw.types[t].wind.w > 0.5f ? std::max(reach, type.radius + math::length(type.center)) : reach;
+        if(draw.types[t].wind.w > 0.5f)
+        {
+            const float widening = type.lods.get_max_thinning_widening();
+            reach = std::max(reach, type.get_swaying_reach() * widening);
+            swing = std::max(swing, std::max(type.sway_margin, 0.0f) * widening);
+        }
     }
-    const float world_scale = std::max({math::length(math::vec3(draw.world[0])), math::length(math::vec3(draw.world[1])), math::length(math::vec3(draw.world[2]))});
-    const float stretch = draw.wind.shadow_distance + reach * std::max(draw.input.store->get_max_scale(), 1.0f) * world_scale;
-    const math::bbox swaying_bounds(math::max(bounds.min, camera_position - math::vec3(stretch)), math::min(bounds.max, camera_position + math::vec3(stretch)));
+    const float plant_scale = std::max(draw.input.store->get_max_scale(), 1.0f) * get_foliage_world_max_scale(draw.world);
+    const float stretch = draw.wind.shadow_distance + reach * plant_scale;
+    const math::vec3 outer(swing * plant_scale);
+    const math::bbox swaying_bounds(math::max(bounds.min - outer, camera_position - math::vec3(stretch)),
+                                    math::min(bounds.max + outer, camera_position + math::vec3(stretch)));
     const bool has_swaying_bounds = swaying_bounds.min.x <= swaying_bounds.max.x && swaying_bounds.min.y <= swaying_bounds.max.y &&
                                     swaying_bounds.min.z <= swaying_bounds.max.z;
     auto& still = add_caster(foliage_shadow_band::still, key, bounds);

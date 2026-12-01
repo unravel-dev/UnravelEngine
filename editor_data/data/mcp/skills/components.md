@@ -385,7 +385,7 @@ turbulence_strength 0.3, scale growing 1 -> 2.6, gray fading alpha); sparks
   cylinder primitive is 1 m across but 2 m tall (Y from -1 to 1), so a scaled
   cylinder primitive needs [{"type":"cylinder","length":2}]. A shape written with its own type
   keeps the fields you leave out.
-- For meshes, set center/extends from the model AABB (assets_get_mesh_info), or
+- For meshes, set center/extends from the model AABB (assets_get_mesh_info's detail_bounds), or
   use a mesh shape. A convex mesh shape of a detailed mesh keeps its outermost
   points (at most 128 hull faces on the default backend): close to the mesh,
   not exact, so a primitive is better where one fits. A flat mesh makes no

@@ -166,9 +166,11 @@ void test_preserve_area()
         keeps_cards = keeps_cards && lod.submeshes[1].face_count == TREE_CARD_COUNT * 2;
     }
     check(keeps_cards, "without Preserve Area every level keeps every leaf card");
+    check(!plain.detail_bbox.is_populated(), "levels that grow nothing leave the full-detail box to the mesh's box");
 
     auto tree = make_tree_load_data();
     const uint32_t vertex_count = tree.vertex_count;
+    const math::bbox full_detail = tree.bbox;
     const float card_area = 0.2f * 0.2f * float(TREE_CARD_COUNT);
     const auto configs = mesh::generate_default_lod_configs(tree, 0.01f);
     lod_options options;
@@ -193,6 +195,34 @@ void test_preserve_area()
         are_copies_bounded = are_copies_bounded && tree.bbox.contains_point(read_tree_position(tree, v), 1e-4f);
     }
     check(are_copies_bounded, "the mesh's bounds hold the grown cards");
+    // The full-detail level keeps its own box: sizes on screen and heights measure the plant as drawn up close.
+    check(tree.detail_bbox.min == full_detail.min && tree.detail_bbox.max == full_detail.max,
+          "the full-detail box is the mesh's box before the grown cards");
+    check(tree.bbox.contains_point(tree.detail_bbox.min, 0.0f) && tree.bbox.contains_point(tree.detail_bbox.max, 0.0f),
+          "the box of every level holds the full-detail box");
+    check(math::length(tree.bbox.get_extents()) > math::length(tree.detail_bbox.get_extents()),
+          "grown cards reach past the full-detail level");
+    mesh grown;
+    auto loaded = make_tree_load_data();
+    mesh::generate_lods_for_load_data(loaded, configs, options);
+    check(grown.load_mesh(std::move(loaded), false), "the grown tree loads");
+    check(grown.get_detail_bounds().min == full_detail.min && grown.get_detail_bounds().max == full_detail.max,
+          "a loaded mesh answers its full-detail box");
+    check(grown.get_bounds().min == tree.bbox.min && grown.get_bounds().max == tree.bbox.max,
+          "and keeps the box of every level for culling");
+    // Load data made without its box: the full-detail box is its own vertices', not the grown cards'.
+    auto unbounded = make_tree_load_data();
+    unbounded.bbox.reset();
+    mesh::generate_lods_for_load_data(unbounded, configs, options);
+    check(unbounded.detail_bbox.min == full_detail.min && unbounded.detail_bbox.max == full_detail.max,
+          "load data without a box measures its own vertices as the full-detail level");
+
+    mesh plain_mesh;
+    auto plain_loaded = make_tree_load_data();
+    mesh::generate_lods_for_load_data(plain_loaded, mesh::generate_default_lod_configs(plain_loaded, 0.01f));
+    check(plain_mesh.load_mesh(std::move(plain_loaded), false), "the plain tree loads");
+    check(plain_mesh.get_detail_bounds().min == plain.bbox.min && plain_mesh.get_detail_bounds().max == plain.bbox.max,
+          "a mesh without grown levels measures its own box");
 
     // Each level halves the cards and grows the kept ones to keep the canopy's area, up to the growth limit.
     uint32_t previous_cards = TREE_CARD_COUNT * 2;

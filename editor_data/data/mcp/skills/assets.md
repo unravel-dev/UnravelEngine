@@ -15,7 +15,8 @@ order: 50
   all). Results are [{key, uid, type}] up to limit; truncated says more
   matched.
 - assets_get_batch resolves key <-> uid; assets_get_mesh_info returns a mesh's
-  local AABB, its vertex channels and its morph targets (name, default weight,
+  local AABB (detail_bounds for its size and placement, bounds for every level
+  culling tests), its vertex channels and its morph targets (name, default weight,
   vertices moved); assets_list_embedded_primitives lists the built-in meshes, which
   are the assets engine:/data/meshes/<name>.emesh.
 - assets_create_folder makes folders in the data folder.

@@ -304,7 +304,8 @@ ENGINE_EXPORT auto submit_foliage_buckets(const foliage_view_draw& draw,
  */
 ENGINE_EXPORT auto alloc_foliage_instances(const foliage_selection& selection, bgfx::InstanceDataBuffer& instances) -> uint32_t;
 
-/// The world box of every plant of @p input, with their reach; an empty box for none.
+/// The world box of every plant of @p input as it stands, with their reach (not their swing: a still caster's box
+/// does not follow the wind); an empty box for none.
 ENGINE_EXPORT auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox;
 
 } // namespace unravel

@@ -1196,8 +1196,11 @@ void register_asset_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "assets_get_mesh_info",
          .description =
-             "A mesh asset by key or uid: its local bounds (min, max, center, extents: its pivot and units, to place "
-             "it on a floor and pick its scale), vertex and triangle counts, triangles per LOD, material slots (the "
+             "A mesh asset by key or uid. detail_bounds is the local box of its full-detail level (min, max, center, "
+             "extents): its pivot and units, to place it on a floor and pick its scale, and what a Foliage Type "
+             "measures its plants' size and height by. bounds holds every level's vertices, what culling and a "
+             "model's LOD measure, larger where coarser levels grow their pieces under Preserve Area. It also lists "
+             "vertex and triangle counts, triangles per LOD, material slots (the "
              "indices scene_set_model_materials_batch takes) with their default materials, submeshes, the bones "
              "of a skinned mesh (which needs an Animation component to play clips), and the vertex channels the "
              "source file has: vertex_colors (without them every vertex is white) and uv_sets (1 or 2; with 1 the "
@@ -1242,12 +1245,13 @@ void register_asset_tools(mcp_tool_registry& registry)
                                                          target.max_displacement));
                  }
              }
-             return {.text = fmt::format(R"({{"key":{},"uid":{},"bounds":{},"vertices":{},"triangles":{},"lod_triangles":[{}],)"
+             return {.text = fmt::format(R"({{"key":{},"uid":{},"bounds":{},"detail_bounds":{},"vertices":{},"triangles":{},"lod_triangles":[{}],)"
                                          R"("material_slots":{},"default_materials":{},"submeshes":{},"skinned_submeshes":{},"bones":{},)"
                                          R"("vertex_colors":{},"uv_sets":{},"morph_targets":[{}],"morphed_vertices":{}}})",
                                          make_json_string(handle.id()),
                                          make_json_string(hpp::to_string(handle.uid())),
                                          bbox_to_json(data.get_bounds()),
+                                         bbox_to_json(data.get_detail_bounds()),
                                          data.get_vertex_count(),
                                          data.get_face_count(),
                                          fmt::join(lod_faces, ","),

@@ -132,9 +132,12 @@ void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field
     {
         auto& type = draw.types[t];
         auto& select = draw.input.types[t];
-        const float reach = select.radius + math::length(select.center);
-        select.sway_margin = get_foliage_sway_margin(type, field, reach);
-        type.wind.w = select.sway_margin > 0.0f && reach * plant_scale * world_scale <= FOLIAGE_SHADOW_SWAY_MAX_REACH ? 1.0f : 0.0f;
+        // Every level's vertices swing, the ones coarser levels grow included (the boxes grow by the margin,
+        // get_swaying_reach). Whether the plant sways in its shadow goes by its size as drawn up close: small plants do,
+        // trees do not.
+        select.sway_margin = get_foliage_sway_margin(type, field, select.get_reach());
+        const float size = select.radius + math::length(select.center);
+        type.wind.w = select.sway_margin > 0.0f && size * plant_scale * world_scale <= FOLIAGE_SHADOW_SWAY_MAX_REACH ? 1.0f : 0.0f;
     }
 }
 
@@ -486,7 +489,7 @@ auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
             if(entry.type < input.types.size())
             {
                 const auto& type = input.types[entry.type];
-                reach = std::max(reach, (type.radius + math::length(type.center)) * entry.max_scale * type.lods.get_max_thinning_widening());
+                reach = std::max(reach, type.get_reach() * entry.max_scale * type.lods.get_max_thinning_widening());
             }
         }
         const math::vec3 low = cell.box_min - math::vec3(reach);

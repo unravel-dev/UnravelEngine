@@ -120,7 +120,9 @@ audio_source, particle_emitter, line, trail, text, ui_document.
 ## Placing meshes correctly
 
 Imported meshes have arbitrary pivots and units. Before placing, call
-assets_get_mesh_info for the local AABB, then:
+assets_get_mesh_info for the local AABB (its detail_bounds: the mesh as drawn
+up close; bounds also holds what coarser levels grow, for plants imported with
+Preserve Area), then:
 
 - ground objects: y = floor_top - min_y * scale
 - centered pivots (min_y negative): raise by -min_y * scale

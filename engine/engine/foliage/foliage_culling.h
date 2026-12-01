@@ -7,6 +7,7 @@
 
 #include <math/math.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <unordered_set>
 #include <utility>
@@ -36,21 +37,60 @@ struct foliage_cell_info
 /// The info of cell @p cell of @p store.
 ENGINE_EXPORT auto make_foliage_cell_info(const foliage_store& store, size_t cell) -> foliage_cell_info;
 
+/// The distance from @p point to the farthest corner of @p box.
+inline auto get_foliage_farthest_from_box(const math::vec3& point, const math::bbox& box) -> float
+{
+    return math::length(math::max(math::abs(point - box.min), math::abs(point - box.max)));
+}
+
 /// A type as the culling sees it, prepared once a frame from its asset and mesh.
 struct foliage_select_type
 {
     /// Its mesh is loaded: plants of a type that is not are skipped.
     bool is_drawn = false;
     foliage_lod_table lods;
-    /// The centre of the mesh's bounds and the length of their half extents: the sphere a model's LOD measures.
+    /// The centre of the mesh's full-detail bounds (mesh::get_detail_bounds) and the length of their half extents: the
+    /// sphere its size on screen is measured by.
     math::vec3 center{0.0f};
     float radius = 0.0f;
+    /// The radius about center of the sphere that holds every level of the mesh (mesh::get_bounds): coarser levels
+    /// that grow their pieces reach past the full-detail one, and the frustum and the cells test all of them.
+    float cull_radius = 0.0f;
     /// Metres per unit of the plant's scale its vertices can swing past its sphere in the wind blowing now
     /// (get_foliage_sway_margin): the sphere it is culled by grows by as much.
     float sway_margin = 0.0f;
     float max_distance = 0.0f;
     bool casts_shadows = false;
     float shadow_distance = 0.0f;
+
+    /// The radius about center of the sphere that holds every level: cull_radius, never less than radius (a type filled
+    /// without set_bounds is culled by the sphere it is measured by).
+    auto get_cull_radius() const -> float
+    {
+        return std::max(cull_radius, radius);
+    }
+
+    /// Metres per unit of the plant's scale its vertices reach from its origin, at any level, standing still.
+    auto get_reach() const -> float
+    {
+        return get_cull_radius() + math::length(center);
+    }
+
+    /// get_reach and how far the wind blowing now swings the vertices past it (sway_margin): what a cell's box and a
+    /// caster's box grow by, as a plant's own sphere does.
+    auto get_swaying_reach() const -> float
+    {
+        return get_reach() + std::max(sway_margin, 0.0f);
+    }
+
+    /// Sets center, radius and cull_radius from the mesh's full-detail box @p detail and the box of every level
+    /// @p every_level (mesh::get_detail_bounds, mesh::get_bounds).
+    void set_bounds(const math::bbox& detail, const math::bbox& every_level)
+    {
+        center = detail.get_center();
+        radius = math::length(detail.get_extents());
+        cull_radius = get_foliage_farthest_from_box(center, every_level);
+    }
 };
 
 /// One component's plants as the culling reads them.

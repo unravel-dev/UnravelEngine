@@ -38,13 +38,6 @@ auto foliage_distance_to_box(const math::vec3& point, const math::bbox& box) -> 
     return math::length(point - nearest);
 }
 
-/// The distance from @p point to the farthest corner of @p box.
-auto foliage_farthest_from_box(const math::vec3& point, const math::bbox& box) -> float
-{
-    const math::vec3 far_corner = math::max(math::abs(point - box.min), math::abs(point - box.max));
-    return math::length(far_corner);
-}
-
 /// What the per-plant loop reads of a type, with the world scale folded in.
 struct foliage_type_frame
 {
@@ -71,7 +64,7 @@ auto foliage_make_type_frames(const foliage_select_input& input, float world_sca
         frame.casts_shadows = type.casts_shadows;
         frame.radius = type.radius * world_scale;
         const float off_axis = std::sqrt(type.center.x * type.center.x + type.center.z * type.center.z);
-        frame.cull_radius = (type.radius + off_axis + std::max(type.sway_margin, 0.0f)) * world_scale;
+        frame.cull_radius = (type.get_cull_radius() + off_axis + std::max(type.sway_margin, 0.0f)) * world_scale;
         frame.centre_height = type.center.y;
         if(type.max_distance > 0.0f)
         {
@@ -110,7 +103,7 @@ auto foliage_cell_bounds(const foliage_select_input& input,
         const auto& lods = input.types[type].lods;
         const auto& source = input.types[type];
         // As wide as thinning draws the plants it keeps.
-        reach = std::max(reach, (source.radius + math::length(source.center)) * scale * lods.get_max_thinning_widening());
+        reach = std::max(reach, source.get_swaying_reach() * scale * lods.get_max_thinning_widening());
         float distance = lods.cull_screen_size > 0.0f ? focal * frame.radius * scale * input.distance_scale / lods.cull_screen_size
                                                       : std::numeric_limits<float>::max();
         distance = std::min(distance, std::sqrt(frame.max_distance_squared));
@@ -255,7 +248,7 @@ auto foliage_find_view_cells(const foliage_select_input& input, const std::vecto
         {
             continue;
         }
-        visible.push_back({uint32_t(c), 0, nearest, foliage_farthest_from_box(view.eye, box)});
+        visible.push_back({uint32_t(c), 0, nearest, get_foliage_farthest_from_box(view.eye, box)});
     }
     return visible;
 }
@@ -294,7 +287,7 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
     for(const auto& type : input.types)
     {
         // As wide as thinning draws the plants it keeps.
-        reach = std::max(reach, (type.radius + math::length(type.center)) * type.lods.get_max_thinning_widening());
+        reach = std::max(reach, type.get_swaying_reach() * type.lods.get_max_thinning_widening());
     }
     reach *= std::max(input.store->get_max_scale(), 1.0f);
     const math::bbox local = foliage_transform_box(glm::inverse(input.world), drawn.min, drawn.max);
@@ -339,7 +332,7 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
         mask &= faces.drawn;
         if(mask != 0)
         {
-            visible.push_back({uint32_t(c), mask, nearest, foliage_farthest_from_box(view.eye, box)});
+            visible.push_back({uint32_t(c), mask, nearest, get_foliage_farthest_from_box(view.eye, box)});
         }
     }
     return visible;

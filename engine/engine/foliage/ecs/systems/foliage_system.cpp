@@ -77,6 +77,45 @@ auto are_types_loaded(const std::vector<foliage_type_draw>& types) -> bool
                        });
 }
 
+/// Whether a mesh of @p types is still loading, as prepare_types found them.
+auto is_any_mesh_loading(const std::vector<foliage_type_draw>& types) -> bool
+{
+    return std::any_of(types.begin(),
+                       types.end(),
+                       [](const foliage_type_draw& draw)
+                       {
+                           return draw.is_mesh_loading;
+                       });
+}
+
+/// Leaves out of @p sources the ones whose type of @p types has no mesh (still loading, failed, or not named): it draws
+/// nothing, and thinning measures its mesh.
+void remove_foliage_sources_without_mesh(std::vector<foliage_scatter_source>& sources, const std::vector<foliage_type_draw>& types)
+{
+    sources.erase(std::remove_if(sources.begin(),
+                                 sources.end(),
+                                 [&types](const foliage_scatter_source& source)
+                                 {
+                                     return source.type >= types.size() || types[source.type].mesh_ptr == nullptr;
+                                 }),
+                  sources.end());
+}
+
+/// The loaded type of @p types that @p handle names in @p palette (the two in the same order); null when none.
+auto find_foliage_palette_type(const std::vector<asset_handle<foliage_type>>& palette,
+                               const std::vector<foliage_type_draw>& types,
+                               const asset_handle<foliage_type>& handle) -> const foliage_type*
+{
+    for(size_t t = 0; t < palette.size() && t < types.size(); ++t)
+    {
+        if(palette[t].uid() == handle.uid())
+        {
+            return types[t].type.get();
+        }
+    }
+    return nullptr;
+}
+
 /// Whether @p a and @p b name the same types in the same order.
 auto is_same_palette(const std::vector<asset_handle<foliage_type>>& a, const std::vector<asset_handle<foliage_type>>& b) -> bool
 {
@@ -108,7 +147,10 @@ auto get_scatter_key(uint64_t rules_key,
     for(const auto& draw : types)
     {
         const auto& type = *draw.type;
-        const float values[] = {type.scale_range.x,
+        // The key follows the mesh's full-detail size, which thinning measures (apply_foliage_scatter_thinning).
+        const float mesh_radius = draw.mesh_ptr ? math::length(draw.mesh_ptr->get_detail_bounds().get_extents()) : 0.0f;
+        const float values[] = {mesh_radius,
+                                type.scale_range.x,
                                 type.scale_range.y,
                                 type.align_to_normal,
                                 type.sink,
@@ -336,6 +378,34 @@ auto foliage_system::get_scatter_entry(const foliage_component& component, const
     return entry;
 }
 
+void foliage_system::refresh_scatter_sources(scatter_entry& entry,
+                                            const foliage_component& component,
+                                            const terrain_component& terrain,
+                                            const std::vector<foliage_type_draw>& types,
+                                            const foliage_select_input& input,
+                                            float density,
+                                            float distance,
+                                            float focal)
+{
+    const uint64_t key = get_scatter_key(entry.rules_key, terrain, types, density, distance, focal);
+    if(key == entry.key && entry.sources)
+    {
+        return;
+    }
+    const auto resolve = [&](const asset_handle<foliage_type>& handle)
+    {
+        return find_foliage_palette_type(entry.palette, types, handle);
+    };
+    auto sources = make_foliage_ring_sources(component.get_placement_rules(), resolve, entry.palette, terrain.get_layers().size(), distance);
+    remove_foliage_sources_without_mesh(sources, types);
+    apply_foliage_scatter_thinning(sources, input.types, focal, distance);
+    entry.sources = std::make_shared<const std::vector<foliage_scatter_source>>(std::move(sources));
+    // Past the most plants a ring holds, the rules grow thinner, keeping a part of their plants.
+    const double estimate = estimate_foliage_ring_count(*terrain.get_data(), *entry.sources);
+    entry.density = estimate > FOLIAGE_MAX_RING_PLANTS ? density * float(FOLIAGE_MAX_RING_PLANTS / estimate) : density;
+    entry.key = key;
+}
+
 void foliage_system::retire(std::unique_ptr<foliage_scatter_ring> ring)
 {
     if(ring)
@@ -375,6 +445,7 @@ auto foliage_system::prepare_around_camera(const foliage_component& component,
         if(!is_same_palette(palette, entry.palette))
         {
             entry.ring->reset();
+            entry.sources.reset();
             entry.palette = std::move(palette);
         }
         entry.rules_key = rules_key;
@@ -384,6 +455,7 @@ auto foliage_system::prepare_around_camera(const foliage_component& component,
     if(terrain_id != entry.terrain_id)
     {
         entry.ring->reset();
+        entry.sources.reset();
         entry.terrain_id = terrain_id;
     }
     const bool any_drawn = prepare_types(entry.palette, component.casts_shadows, input, types);
@@ -399,27 +471,13 @@ auto foliage_system::prepare_around_camera(const foliage_component& component,
     if(entry.updated_frame != frame && are_types_loaded(types))
     {
         entry.updated_frame = frame;
-        const uint64_t key = get_scatter_key(rules_key, *terrain, types, density, distance, focal);
-        if(key != entry.key || !entry.sources)
+        // Thinning measures the meshes. A ring without sources (new, or emptied by another palette or terrain) gets them
+        // at once for the types whose meshes are there, and a late mesh joins when it arrives (its size is in the key).
+        // A ring with sources keeps them while a mesh reloads, and they are made again once it is back, only if that
+        // changed them.
+        if(!entry.sources || !is_any_mesh_loading(types))
         {
-            const auto resolve = [&](const asset_handle<foliage_type>& handle) -> const foliage_type*
-            {
-                for(size_t t = 0; t < entry.palette.size() && t < types.size(); ++t)
-                {
-                    if(entry.palette[t].uid() == handle.uid())
-                    {
-                        return types[t].type.get();
-                    }
-                }
-                return nullptr;
-            };
-            auto sources = make_foliage_ring_sources(component.get_placement_rules(), resolve, entry.palette, terrain->get_layers().size(), distance);
-            apply_foliage_scatter_thinning(sources, input.types, focal, distance);
-            entry.sources = std::make_shared<const std::vector<foliage_scatter_source>>(std::move(sources));
-            // Past the most plants a ring holds, the rules grow thinner, keeping a part of their plants.
-            const double estimate = estimate_foliage_ring_count(*terrain->get_data(), *entry.sources);
-            entry.density = estimate > FOLIAGE_MAX_RING_PLANTS ? density * float(FOLIAGE_MAX_RING_PLANTS / estimate) : density;
-            entry.key = key;
+            refresh_scatter_sources(entry, component, *terrain, types, input, density, distance, focal);
         }
         auto& pool = *engine::context().get_cached<threader>().pool;
         entry.ring->update(terrain->get_data(), entry.sources, entry.key, entry.density, local, get_scatter_job_budget(), pool);
@@ -459,6 +517,8 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
             continue;
         }
         draw.mesh_ptr = draw.type->mesh_asset.try_get();
+        // A mesh still loading reads null; a failed one, the empty mesh; a handle without a load never loads.
+        draw.is_mesh_loading = !draw.mesh_ptr && draw.type->mesh_asset.is_valid();
         if(!draw.mesh_ptr || asset_handle<mesh>::is_empty(draw.mesh_ptr))
         {
             draw.mesh_ptr.reset();
@@ -476,19 +536,19 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
                 draw.materials[slot] = mat;
             }
         }
-        const auto& bounds = draw.mesh_ptr->get_bounds();
+        // Its size on screen and its height are the full-detail level's; culling holds every level.
+        const auto& detail = draw.mesh_ptr->get_detail_bounds();
         take_foliage_impostor(draw);
         const bool with_impostor = draw.impostor_color != nullptr;
         select.is_drawn = true;
         select.lods.prepare(*draw.type, std::min(draw.mesh_ptr->get_lod_count(), FOLIAGE_MAX_LODS), with_impostor);
         draw.impostor_lod = with_impostor ? select.lods.impostor_lod : FOLIAGE_NO_IMPOSTOR;
-        select.center = bounds.get_center();
-        select.radius = math::length(bounds.get_extents());
+        select.set_bounds(detail, draw.mesh_ptr->get_bounds());
         select.max_distance = draw.type->max_distance;
         select.casts_shadows = draw.type->casts_shadows && casts_shadows;
         select.shadow_distance = draw.type->shadow_distance;
         draw.wind = get_foliage_type_wind(*draw.type);
-        draw.shape = get_foliage_type_shape(bounds);
+        draw.shape = get_foliage_type_shape(detail);
         draw.base_light = get_foliage_type_base_light(*draw.type);
         select.sway_margin = 0.0f;
         any_drawn = true;

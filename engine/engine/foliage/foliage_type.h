@@ -33,8 +33,10 @@ constexpr uint32_t FOLIAGE_MAX_LODS = 8;
  * @brief One kind of plant or rock that a Foliage component places many of (a .foliage asset): its mesh with the mesh's
  * levels of detail, its materials, how far and how small it is drawn, its shadow, and how a brush places it.
  *
- * Sizes on screen are shares of the view's height covered by the plant's bounding sphere, as a model's Cull Screen Size
- * and LOD screen sizes are, so a type draws the levels and fades out where a model of its mesh would.
+ * Sizes on screen are shares of the view's height covered by the bounding sphere of the mesh's full-detail level
+ * (mesh::get_detail_bounds), as a model's Cull Screen Size and LOD screen sizes are, so a type draws the levels and
+ * fades out where a model of its mesh would. A mesh whose coarser levels grow their pieces (Preserve Area) is the
+ * exception: a model measures the box of every level, the plant the size it is drawn at up close.
  */
 struct foliage_type
 {

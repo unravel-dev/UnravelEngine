@@ -23,7 +23,8 @@ uniform vec4 u_wind_field[4];
 /// The drawn type's answer to the wind (foliage_type_draw::wind): (bend, flutter, wind distance in metres, 1 when it
 /// sways in its shadow).
 uniform vec4 u_foliage_wind;
-/// The drawn type's mesh (foliage_type_draw::shape): (its lowest y, 1 / its height, its height, 0).
+/// The drawn type's mesh as drawn up close (foliage_type_draw::shape, its full-detail box): (its lowest y, 1 / its
+/// height, its height, the y of its centre, where the cull measures the plant from).
 uniform vec4 u_foliage_shape;
 
 /// Seconds the clock wraps at (WIND_CLOCK_PERIOD) and gust sizes the gusts' travel wraps at (WIND_GUST_PERIOD).
@@ -73,7 +74,9 @@ vec3 foliage_wind_offset(vec3 _base, vec3 _world_base, vec3 _up, float _height, 
 	vec4 response = u_foliage_wind;
 	float distance = length(_world_base - u_wind_field[3].xyz);
 	float fade = clamp((response.z - distance) / max(response.z * 0.2, 0.001), 0.0, 1.0);
-	float share = clamp(_share, 0.0, 1.5);
+	// A vertex above the full-detail level's top (a card a coarser level grew) sways as the top does, so the plant moves
+	// alike at every level and within the margin its cull sphere grows by (get_foliage_sway_margin).
+	float share = clamp(_share, 0.0, 1.0);
 	if(fade <= 0.0 || share <= 0.0)
 	{
 		return vec3_splat(0.0);

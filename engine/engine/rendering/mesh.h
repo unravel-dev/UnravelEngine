@@ -489,7 +489,11 @@ public:
         ///< Root node of the armature.
         std::unique_ptr<armature_node> root_node = nullptr;
 
+        ///< The box holding every vertex any level draws.
         math::bbox bbox{};
+        ///< The box of the full-detail level, set when coarser levels grow past it (lod_options::preserve_area grows
+        ///< kept pieces about their centres); empty when it is bbox.
+        math::bbox detail_bbox{};
 
         ///< Additional LOD levels (LOD 1, 2, 3, ...) with simplified index buffers
         std::vector<lod_load_data> lods;
@@ -1091,11 +1095,18 @@ public:
     auto get_submeshes(uint32_t lod_index = 0) const -> const submesh_array_t&;
     auto get_submesh(uint32_t submesh_index = 0, uint32_t lod_index = 0) const -> const submesh*;
     /**
-     * @brief Gets the local bounding box for this mesh.
+     * @brief Gets the local bounding box for this mesh: every vertex any of its levels draws, what culling tests.
      *
      * @return const math::bbox& The bounding box.
      */
     auto get_bounds() const -> const math::bbox&;
+
+    /**
+     * @brief The local box of the mesh's full-detail level: the object as it is drawn up close, what a Foliage Type
+     * measures its size on screen and its height by (a model measures get_bounds). Coarser levels that keep fewer pieces
+     * and grow them (lod_options::preserve_area) reach past it; get_bounds holds them too.
+     */
+    auto get_detail_bounds() const -> const math::bbox&;
 
     /**
      * @brief Gets the preparation status for this mesh.
@@ -1507,6 +1518,8 @@ protected:
     bool optimize_mesh_ = false;
     ///< Axis aligned bounding box describing object dimensions in object space.
     math::bbox bbox_;
+    ///< The full-detail level's box when coarser levels grow past it (load_data::detail_bbox); empty when it is bbox_.
+    math::bbox detail_bbox_;
     ///< Signed distance field baked at asset compile time, in object space. Consumed by the
     ///< GI tracer; invalid when the asset has none.
     std::vector<mesh_sdf> submesh_sdfs_;

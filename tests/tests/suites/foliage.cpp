@@ -139,6 +139,7 @@ auto make_select_type(uint32_t lod_count, float cull = 0.01f, float fade = 0.15f
     select.lods.prepare(type, lod_count);
     select.center = math::vec3(0.0f, 5.0f, 0.0f);
     select.radius = math::length(math::vec3(2.0f, 5.0f, 2.0f));
+    select.cull_radius = select.radius;
     select.casts_shadows = true;
     return select;
 }
@@ -1193,6 +1194,8 @@ void test_gpu_cull_plan_bounds()
         input.types[1].max_distance = 150.0f;
         input.types[2].center = math::vec3(0.4f, 1.0f, -0.3f);
         input.types[2].radius = 1.5f;
+        // Coarser levels that grow past the full-detail one: culled by a wider sphere than their size is measured by.
+        input.types[2].cull_radius = 2.1f;
         input.density = round % 2 == 0 ? 1.0f : 0.7f;
         input.distance_scale = 0.6f + unit(random) * 0.9f;
         input.world = math::translate(math::mat4(1.0f), math::vec3(-50.0f, 10.0f, 30.0f)) *
@@ -1447,6 +1450,37 @@ auto make_scatter_source(float density, uint32_t salt) -> foliage_scatter_source
     source.salt = salt;
     source.flags = foliage_flag_generated;
     return source;
+}
+
+void test_select_type_bounds()
+{
+    // A clump whose coarser levels grow their blades past the full-detail level: its size is the full-detail box, the
+    // sphere it is culled by holds every level about the same centre.
+    const math::bbox detail(math::vec3(-0.3f, 0.0f, -0.3f), math::vec3(0.3f, 0.5f, 0.3f));
+    const math::bbox every_level(math::vec3(-0.9f, -0.3f, -0.8f), math::vec3(0.6f, 1.2f, 0.6f));
+    foliage_select_type type;
+    type.set_bounds(detail, every_level);
+    check(type.center == math::vec3(0.0f, 0.25f, 0.0f), "the plant is measured about the full-detail box's centre");
+    check_near(type.radius, math::length(math::vec3(0.3f, 0.25f, 0.3f)), 1e-6f, "its size is the full-detail box's");
+    check_near(type.cull_radius, math::length(math::vec3(0.9f, 0.95f, 0.8f)), 1e-6f,
+               "it is culled by a sphere about that centre holding every level");
+    check_near(type.get_reach(), type.get_cull_radius() + 0.25f, 1e-6f, "its vertices reach the cull sphere's far side from its origin");
+    type.sway_margin = 0.4f;
+    check_near(type.get_swaying_reach(), type.get_reach() + 0.4f, 1e-6f, "in the wind its boxes grow by the swing, as its sphere does");
+    type.sway_margin = 0.0f;
+    type.set_bounds(detail, detail);
+    check(type.get_cull_radius() == type.radius, "a mesh whose levels grow nothing is culled by the sphere it is measured by");
+    type.set_bounds(detail, math::bbox(math::vec3(-0.1f), math::vec3(0.1f)));
+    check(type.get_cull_radius() == type.radius, "the cull sphere never shrinks below the full-detail one");
+    foliage_select_type by_hand;
+    by_hand.radius = 0.7f;
+    check(by_hand.get_cull_radius() == 0.7f && by_hand.get_reach() == 0.7f, "a type filled by hand is culled by the sphere it is measured by");
+#ifdef GI_TESTS_SHADER_DIR
+    // A grown card above the full-detail top sways as the top does: within the margin the cull sphere grows by.
+    const auto wind = read_text(std::string(GI_TESTS_SHADER_DIR) + "/foliage/foliage_wind.sh");
+    check(wind.find("clamp(_share, 0.0, 1.0)") != std::string::npos,
+          "the wind holds a vertex's height share at the full-detail level's top");
+#endif
 }
 
 void test_scatter_sources(rtti::context& ctx)
@@ -2389,6 +2423,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_edits_keep_other_plants_bytes());
     RUN_CASE(test_gpu_layout());
     RUN_CASE(test_lod_choice());
+    RUN_CASE(test_select_type_bounds());
     RUN_CASE(test_view_selection());
     RUN_CASE(test_thinning());
     RUN_CASE(test_distance_thinning());

@@ -26,6 +26,7 @@ class scene;
 class mesh;
 class material;
 class foliage_component;
+class terrain_component;
 class foliage_scatter_ring;
 class foliage_gpu_store;
 class foliage_store;
@@ -50,6 +51,8 @@ struct foliage_type_draw
 {
     std::shared_ptr<foliage_type> type;
     std::shared_ptr<mesh> mesh_ptr;
+    /// Its mesh is still loading (a mesh that failed, or that the type does not name, never loads).
+    bool is_mesh_loading = false;
     /// The material of each of the mesh's slots: the type's, else the mesh's imported one; null while loading.
     std::vector<std::shared_ptr<material>> materials;
     /// Each level's submesh node transforms (model root relative), by level and submesh.
@@ -211,6 +214,16 @@ private:
      * the view anew: their cells are kept), else a new one.
      */
     auto get_scatter_entry(const foliage_component& component, const void* view, const math::vec3& eye) -> scatter_entry&;
+    /// Gives @p entry the sources its ring grows @p component's Around Camera rules by on @p terrain, with @p types at
+    /// @p density, @p distance and @p focal, when what they are made from changed: none for a type without its mesh.
+    void refresh_scatter_sources(scatter_entry& entry,
+                                 const foliage_component& component,
+                                 const terrain_component& terrain,
+                                 const std::vector<foliage_type_draw>& types,
+                                 const foliage_select_input& input,
+                                 float density,
+                                 float distance,
+                                 float focal);
     /// Hands @p ring to retired_rings_ until its jobs are done.
     void retire(std::unique_ptr<foliage_scatter_ring> ring);
     /// The jobs the rings may still queue this render frame.

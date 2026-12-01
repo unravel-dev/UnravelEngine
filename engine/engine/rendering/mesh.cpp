@@ -284,6 +284,7 @@ void mesh::dispose()
 
     // Reset structures
     bbox_.reset();
+    detail_bbox_.reset();
 }
 
 namespace
@@ -562,6 +563,7 @@ auto mesh::load_mesh(load_data&& data, bool hardware_copy) -> bool
         gi_source_geometry_ = std::make_shared<const sdf_source_geometry>(std::move(data.gi_source_geometry));
     }
     result &= set_bounding_box(data.bbox);
+    detail_bbox_ = data.detail_bbox;
     result &= set_vertex_source(std::move(data.vertex_data), data.vertex_count, data.vertex_format);
     result &= set_primitives(std::move(data.triangle_data));
     result &= set_submeshes(data.submeshes);
@@ -2720,13 +2722,24 @@ auto reduce_lod_cards(const lod_simplify_source& source,
     return result;
 }
 
-/// Adds the grown copies to the mesh's vertices and bounds.
+/// Adds the grown copies to the mesh's vertices and bounds. The full-detail level keeps its own box (detail_bbox) where
+/// they reach past it, and an empty one, meaning bbox, where they do not.
 void append_lod_vertex_copies(mesh::load_data& data, const lod_vertex_copies& copies)
 {
+    // Load data made without its box bounds its own vertices, so the full-detail box is theirs.
+    if(copies.count > 0 && !data.bbox.is_populated())
+    {
+        for(uint32_t v = 0; v < data.vertex_count; ++v)
+        {
+            data.bbox.add_point(read_lod_position(data, copies, v));
+        }
+    }
+    const math::bbox detail = data.bbox;
     for(uint32_t i = 0; i < copies.count; ++i)
     {
         data.bbox.add_point(read_lod_position(data, copies, data.vertex_count + i));
     }
+    data.detail_bbox = data.bbox != detail ? detail : math::bbox{};
     data.vertex_data.insert(data.vertex_data.end(), copies.vertices.begin(), copies.vertices.end());
     data.vertex_count += copies.count;
 }
@@ -3150,6 +3163,11 @@ auto mesh::get_non_skinned_submeshes_indices(uint32_t data_group_id, uint32_t lo
 auto mesh::get_bounds() const -> const math::bbox&
 {
     return bbox_;
+}
+
+auto mesh::get_detail_bounds() const -> const math::bbox&
+{
+    return detail_bbox_.is_populated() ? detail_bbox_ : bbox_;
 }
 
 auto mesh::get_status() const -> mesh_status
