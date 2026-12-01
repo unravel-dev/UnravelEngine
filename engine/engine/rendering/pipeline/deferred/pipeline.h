@@ -442,8 +442,9 @@ public:
         gfx::texture::ptr prev_depth;
     };
     /// Collects into gi_reflection_layer_models_ the models whose surfaces draw in the front layer of a @p size view of
-    /// @p camera: with GI Reflections, marked in the radiance cache, and at least gi_reflection_layer_min_pixels on
-    /// screen; [@p region_min, @p region_max) is the box they cover. False when there is none.
+    /// @p camera: with GI Reflections, collected by the run's GI (translucent_gi_marked_), and at least
+    /// gi_reflection_layer_min_pixels on screen; [@p region_min, @p region_max) is the box they cover. False when there
+    /// is none.
     auto collect_gi_reflection_layer(const camera& camera, const usize32_t& size, math::ivec2& region_min, math::ivec2& region_max)
         -> bool;
     /// The front layer's targets at @p size, advancing its depth ping-pong.
@@ -601,8 +602,9 @@ private:
     /// Whether a surface of the translucency pass draws its motion: Write Velocity, or a Depth Prepass, whose depth
     /// replaces the scene's.
     static auto writes_translucent_velocity(const graph_material& graph) -> bool;
-    /// Whether a surface of @p graph on translucent_models_[@p index] draws its "gi" variant this run: it has one, the
-    /// run's GI updated the radiance cache with its probes' SH, and the model's points were marked.
+    /// Whether a surface of @p graph on translucent_models_[@p index] draws its "gi" variant this run: it has one, and the
+    /// run's GI updated the radiance cache with its probes' SH and collected the model (collect_translucent_gi_points),
+    /// its points marked where they fit.
     auto draws_with_gi(const graph_material& graph, size_t index) const -> bool;
     /// Whether a surface of @p graph on translucent_models_[@p index] draws its "gi_reflect" variant this run: it draws
     /// its "gi" variant, has GI Reflections, and the view's reflections are the GI's. It reads the front layer's traces
@@ -620,19 +622,23 @@ private:
                                         const gfx::texture::ptr& opaque_depth,
                                         const math::vec4& layer_target) -> bool;
     /// Adds the points of a model with @p bounds to translucent_gi_points_, coarser when it is too large for its share,
-    /// and only those that fit when even the coarsest does not (the finest clipmap's, nearest the camera, first): false,
-    /// adding none, when no share is left.
-    auto add_translucent_gi_points(const math::bbox& bounds, const math::vec3& eye) -> bool;
+    /// and only those that fit when even the coarsest does not (the finest clipmap's, nearest the camera, first); none
+    /// when no share is left or the model lies past the radiance cache's reach.
+    void add_translucent_gi_points(const math::bbox& bounds, const math::vec3& eye);
     /// Adds the points of an emitter whose particles fill @p bounds (gi_radiance_cache::make_volume_points), leaving
     /// out the ones whose probes the run's other emitters mark already: false, adding none, when the box has none, has
     /// more than max_gi_points_per_model, or what it adds passes the frame's points or the emitters' probes
     /// (max_particle_gi_probes).
     auto add_particle_gi_points(const math::bbox& bounds, const math::vec3& eye) -> bool;
     /// The world points the radiance cache keeps probes around for what the run draws outside the G-buffer and lights
-    /// with it: its lit see-through models, the nearest to @p eye first, each whole or not at all, then its particle
-    /// emitters (collect_particle_gi_points). In translucent_gi_points_ (gi_run_params::surface_points); null when
-    /// there is none.
+    /// with it: its lit see-through models, the nearest to @p eye first, each with the points that fit
+    /// (add_translucent_gi_points), then its particle emitters (collect_particle_gi_points). In translucent_gi_points_
+    /// (gi_run_params::surface_points); null when there is none. Marks every model with GI variants
+    /// (translucent_gi_marked_).
     auto collect_translucent_gi_points(const math::vec3& eye) -> const std::vector<math::vec4>*;
+    /// Whether a see-through model of the run reads the radiance cache (collect_translucent_gi_points marked one), with
+    /// points or without (gi_run_params::has_surface_readers).
+    auto has_translucent_gi_readers() const -> bool;
     /// Adds the points of the run's particle emitters whose Ambient Light is Global Illumination, the nearest to
     /// @p eye first, each whole or not at all, from what the models left, and names the ones that fit to the particle
     /// pass (set_particle_gi_emitters).
@@ -1701,8 +1707,8 @@ private:
     /// Where the mesh being drawn stands: its terrain, and the page of its tiles there, are the ones the blend nodes
     /// read. A batch takes its first instance's place. None for a draw without one: the camera's.
     hpp::optional<math::vec3> terrain_blend_point_;
-    /// collect_translucent_gi_points' points, kept for the GI's frame; which of translucent_models_ they mark (1); and
-    /// its scratch lists.
+    /// collect_translucent_gi_points' points, kept for the GI's frame; which of translucent_models_ draw their GI
+    /// variants (1), with points or without; and its scratch lists.
     std::vector<math::vec4> translucent_gi_points_;
     std::vector<char> translucent_gi_marked_;
     std::vector<std::pair<float, size_t>> translucent_gi_order_;

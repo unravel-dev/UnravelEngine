@@ -1380,7 +1380,9 @@ auto deferred::collect_translucent_gi_points(const math::vec3& eye) -> const std
     particle_gi_candidates_.clear();
     particle_gi_marked_.clear();
     particle_gi_marks_.clear();
-    // The nearest models first: past the budget, the farthest go without and take the sky's light, whole.
+    // The nearest models first: past the budget, the farthest get no points and their lookups take the sky's light. Every
+    // model with GI variants draws them, its traced reflections with them, near or far: a lake past the radiance cache's
+    // reach keeps its reflections, and none switches between the two looks as the camera moves.
     auto& order = translucent_gi_order_;
     order.clear();
     for(size_t i = 0; i < translucent_models_.size(); ++i)
@@ -1395,13 +1397,21 @@ auto deferred::collect_translucent_gi_points(const math::vec3& eye) -> const std
     for(const auto& [distance, index] : order)
     {
         const auto& bounds = translucent_models_[index].entity.get<model_component>().get_world_bounds();
-        if(add_translucent_gi_points(bounds, eye))
-        {
-            translucent_gi_marked_[index] = 1;
-        }
+        add_translucent_gi_points(bounds, eye);
+        translucent_gi_marked_[index] = 1;
     }
     collect_particle_gi_points(eye);
     return translucent_gi_points_.empty() ? nullptr : &translucent_gi_points_;
+}
+
+auto deferred::has_translucent_gi_readers() const -> bool
+{
+    return std::any_of(translucent_gi_marked_.begin(),
+                       translucent_gi_marked_.end(),
+                       [](char is_marked)
+                       {
+                           return is_marked != 0;
+                       });
 }
 
 void deferred::collect_particle_gi_points(const math::vec3& eye)
@@ -1447,12 +1457,11 @@ auto deferred::add_particle_gi_points(const math::bbox& bounds, const math::vec3
     return particle_gi_marks_.add(candidates, points_left, max_particle_gi_probes, translucent_gi_points_);
 }
 
-auto deferred::add_translucent_gi_points(const math::bbox& bounds, const math::vec3& eye) -> bool
+void deferred::add_translucent_gi_points(const math::bbox& bounds, const math::vec3& eye)
 {
     // A cell apart, else two or four cells apart for a model too large for its share. A model larger still (a lake)
     // keeps the points of the widest spacing that fit, the finest clipmap's first: the radiance cache lights its part
-    // near the camera, the rest takes the sky's light, and it still draws its GI variants with their traced
-    // reflections. Left out, it would draw without them.
+    // near the camera, the rest takes the sky's light.
     const size_t budget = std::min(gi_radiance_cache::max_surface_points - translucent_gi_points_.size(), max_gi_points_per_model);
     for(const float spacing : {1.0f, 2.0f, 4.0f})
     {
@@ -1463,7 +1472,6 @@ auto deferred::add_translucent_gi_points(const math::bbox& bounds, const math::v
         }
     }
     translucent_gi_points_.insert(translucent_gi_points_.end(), translucent_gi_model_points_.begin(), translucent_gi_model_points_.end());
-    return !translucent_gi_model_points_.empty();
 }
 
 auto deferred::get_order_independent_key(const math::vec3& eye) const -> translucent_mesh_list::key

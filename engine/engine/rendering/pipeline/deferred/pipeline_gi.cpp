@@ -236,8 +236,8 @@ auto deferred::collect_gi_reflection_layer(const camera& camera, const usize32_t
     layer_models.clear();
     for(size_t i = 0; i < translucent_models_.size(); ++i)
     {
-        // Only a model that draws its "gi" variants reads the traces (draws_with_gi): its radiance cache points were
-        // marked.
+        // Only a model that draws its "gi" variants reads the traces (draws_with_gi): every model with them does once
+        // the run's GI collected it.
         const bool is_marked = i < translucent_gi_marked_.size() && translucent_gi_marked_[i] != 0;
         if(!translucent_reads_[i].has_gi_reflections || !is_marked)
         {
@@ -511,6 +511,7 @@ auto deferred::make_gi_run_params(const camera& camera, gfx::render_view& rview,
     params.camera_cut = has_camera_cut(camera);
     params.global_lighting_change = params.surface_cache->has_global_lighting_change();
     params.surface_points = collect_translucent_gi_points(camera.get_position());
+    params.has_surface_readers = has_translucent_gi_readers();
     return params;
 }
 

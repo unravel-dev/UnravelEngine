@@ -745,7 +745,7 @@ auto gi_radiance_cache::update(const frame_inputs& inputs) -> bool
     run_filter();
     // The SH runs from the first frame surfaces read it: the whole pool that frame (its probes were traced while nothing
     // projected them), then the traced probes every frame, so surfaces coming back into view find it current.
-    if(serves_surfaces && (has_surface_points(inputs) || has_surfaces_))
+    if(serves_surfaces && (inputs.has_surface_readers || has_surface_points(inputs) || has_surfaces_))
     {
         run_sh(!has_surfaces_);
         has_surfaces_ = true;

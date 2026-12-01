@@ -83,6 +83,9 @@ struct gi_run_params
     /// World points (xyz) of the lit surfaces outside the G-buffer that read the radiance cache this frame: the cache
     /// keeps probes around them (gi_radiance_cache::frame_inputs::surface_points). Null for none.
     const std::vector<math::vec4>* surface_points = nullptr;
+    /// Whether lit surfaces outside the G-buffer read the radiance cache this frame, with points or without
+    /// (gi_radiance_cache::frame_inputs::has_surface_readers).
+    bool has_surface_readers = false;
 };
 
 } // namespace unravel

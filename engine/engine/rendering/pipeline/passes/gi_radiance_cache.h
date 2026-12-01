@@ -43,6 +43,9 @@ public:
         /// World points (xyz) of the lit surfaces outside the G-buffer that read the cache this frame
         /// (bind_for_surfaces): each marks the probes around it. Null or empty marks none.
         const std::vector<math::vec4>* surface_points{};
+        /// Whether surfaces outside the G-buffer read the cache this frame, with points or without: one past the
+        /// cache's reach marks none and reads the probes there are.
+        bool has_surface_readers{};
     };
 
     /// The most surface points a frame marks (frame_inputs::surface_points): about a quarter of the probe pool at most,
@@ -108,8 +111,8 @@ public:
         std::vector<probe> merged_;
     };
 
-    /// Whether the probes' SH is kept for surfaces (bind_for_surfaces): from the first frame that marked surface
-    /// points.
+    /// Whether the probes' SH is kept for surfaces (bind_for_surfaces): from the first frame surfaces read the cache
+    /// (frame_inputs::has_surface_readers) or marked surface points.
     auto has_surface_sh() const -> bool
     {
         return has_surfaces_;
