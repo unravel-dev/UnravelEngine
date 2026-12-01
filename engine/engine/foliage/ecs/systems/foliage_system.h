@@ -64,6 +64,9 @@ struct foliage_type_draw
     std::shared_ptr<gfx::texture> impostor_subsurface;
     /// The level that draws the impostor (foliage_lod_table::impostor_lod); FOLIAGE_NO_IMPOSTOR when it draws none.
     uint8_t impostor_lod = FOLIAGE_NO_IMPOSTOR;
+    /// The level that draws the impostor's far form (foliage_lod_table::far_impostor_lod); FOLIAGE_NO_IMPOSTOR when it
+    /// draws none.
+    uint8_t far_impostor_lod = FOLIAGE_NO_IMPOSTOR;
     /// A material of its mesh lights by the Foliage shading model: its impostor's texels with a subsurface colour light so
     /// too (the atlases keep no shading model; bark and the like have no subsurface colour).
     bool is_foliage_shaded = false;
@@ -81,6 +84,12 @@ struct foliage_type_draw
     /// Its canopy as the shaders read it (get_foliage_type_canopy, foliage_canopy.sh's u_foliage_canopy); all 0 (all
     /// the ambient light everywhere) without Canopy Occlusion or a canopy.
     std::array<math::vec4, 2> canopy{};
+
+    /// Whether level @p lod draws the impostor, in its full form or its far one.
+    auto is_impostor_lod(uint32_t lod) const -> bool
+    {
+        return lod == impostor_lod || lod == far_impostor_lod;
+    }
 
     /// Whether its plants sway in a wind blowing with @p turbulence (0 to 1): it bends, or it flutters in a turbulent
     /// wind.

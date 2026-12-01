@@ -123,7 +123,7 @@ auto get_default_foliage_lod_screen_sizes(uint32_t lod_count) -> std::vector<flo
 
 void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count, bool with_impostor)
 {
-    // The impostor takes the last level a draw can name.
+    // The impostor takes the last level a draw can name, and its far form the one after it where one is left.
     lod_count = std::clamp(lod_count, 1u, with_impostor ? FOLIAGE_MAX_LODS - 1u : FOLIAGE_MAX_LODS);
     screen_sizes = get_default_foliage_lod_screen_sizes(lod_count);
     // The type's own sizes replace the defaults level by level; a size larger than the one before it is held at that.
@@ -159,10 +159,23 @@ void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count, bo
         impostor_lod = uint8_t(lod_count);
         screen_sizes.push_back(std::min(size, screen_sizes.back()));
         ++lod_count;
+        // Its far form takes over below the Far Impostor Screen Size, while that is above the cull size.
+        const float far_size = std::isfinite(type.far_impostor_screen_size) ? type.far_impostor_screen_size : 0.0f;
+        if(far_size > cull_screen_size && far_size < screen_sizes.back() && lod_count < FOLIAGE_MAX_LODS)
+        {
+            far_impostor_lod = uint8_t(lod_count);
+            screen_sizes.push_back(far_size);
+            ++lod_count;
+        }
+        else
+        {
+            far_impostor_lod = uint8_t(lod_count);
+        }
     }
     else
     {
         impostor_lod = uint8_t(lod_count);
+        far_impostor_lod = uint8_t(lod_count);
     }
     this->lod_count = uint8_t(lod_count);
 }
@@ -210,6 +223,17 @@ auto has_current_foliage_impostor(const foliage_type& type, const math::bbox& me
 {
     return type.use_impostor && type.impostor_color && type.impostor_normal && type.impostor_subsurface &&
            type.impostor_source == get_foliage_impostor_source(type, mesh_bounds, mesh_canopy_normals);
+}
+
+auto has_foliage_far_impostor(const foliage_type& type, uint32_t mesh_lod_count) -> bool
+{
+    if(!type.use_impostor)
+    {
+        return false;
+    }
+    foliage_lod_table lods;
+    lods.prepare(type, mesh_lod_count, true);
+    return lods.far_impostor_lod < lods.lod_count;
 }
 
 auto get_foliage_slot_material(const foliage_type& type, const std::vector<asset_handle<material>>& imported, size_t slot)

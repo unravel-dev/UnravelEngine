@@ -272,6 +272,16 @@ REFLECT(foliage_type)
             entt::attribute{"step", 0.001f},
             entt::attribute{"predicate", uses_impostor},
         })
+        .data<&foliage_type::far_impostor_screen_size>("far_impostor_screen_size"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "far_impostor_screen_size"},
+            entt::attribute{"pretty_name", "Far Impostor Screen Size"},
+            entt::attribute{"tooltip", "Below this share of the view's height the impostor draws its far form, which reads a third of the textures: the one of its frames nearest the view instead of a blend of three. At that size the blend does not show. 0, or a size not between the Cull Screen Size and the Impostor Screen Size, keeps the full impostor down to the cull size."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.001f},
+            entt::attribute{"predicate", uses_impostor},
+        })
         .data<&foliage_type::impostor_frames>("impostor_frames"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "impostor_frames"},
@@ -343,6 +353,7 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("max_slope", obj.max_slope));
     try_save(ar, ser20::make_nvp("use_impostor", obj.use_impostor));
     try_save(ar, ser20::make_nvp("impostor_screen_size", obj.impostor_screen_size));
+    try_save(ar, ser20::make_nvp("far_impostor_screen_size", obj.far_impostor_screen_size));
     try_save(ar, ser20::make_nvp("impostor_frames", obj.impostor_frames));
     try_save(ar, ser20::make_nvp("impostor_upper_half", obj.impostor_upper_half));
     try_save(ar, ser20::make_nvp("impostor_frame_size", obj.impostor_frame_size));
@@ -383,6 +394,7 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("max_slope", obj.max_slope));
     try_load(ar, ser20::make_nvp("use_impostor", obj.use_impostor));
     try_load(ar, ser20::make_nvp("impostor_screen_size", obj.impostor_screen_size));
+    try_load(ar, ser20::make_nvp("far_impostor_screen_size", obj.far_impostor_screen_size));
     try_load(ar, ser20::make_nvp("impostor_frames", obj.impostor_frames));
     try_load(ar, ser20::make_nvp("impostor_upper_half", obj.impostor_upper_half));
     try_load(ar, ser20::make_nvp("impostor_frame_size", obj.impostor_frame_size));

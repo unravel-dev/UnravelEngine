@@ -1,6 +1,8 @@
 [variants]
 // default: the G-buffer, as a plant's mesh writes it.
 default
+// far: the impostor's far form (foliage_lod_table::far_impostor_lod): the frame that weighs most, not a blend of three.
+far                       IMPOSTOR_FAR
 // shadow*: the depth a shadow map stores (shadowmaps/packdepth/fs_shadowmaps_packdepth.eshader's variants).
 shadow                    IMPOSTOR_SHADOW
 shadow_linear             IMPOSTOR_SHADOW LINEAR
@@ -29,6 +31,9 @@ vec3 v_wbitangent
  * depth is the surface's, not the quad's: lighting finds the crown where the mesh has it, so a crown shades its own
  * far side and casts a shadow as deep as its mesh. Where that surface lies in the canopy decides its ambient light, as
  * the mesh's vertices decide it (foliage_canopy.sh).
+ *
+ * The far form (IMPOSTOR_FAR), for plants too small on screen for a blend to show, reads the one frame that weighs most:
+ * a third of the reads. A shadow keeps the blend.
  */
 #include "../common.sh"
 #include "../lighting.sh"
@@ -78,10 +83,24 @@ vec4 impostor_surface_clip(float _along, vec3 _ray, vec3 _world, vec3 _world_ray
 	return mul(u_viewProj, vec4(surface, 1.0));
 }
 
+/// @p _along, a distance along the eye's ray @p _ray from the quad's point @p _point to the surface, kept within the
+/// bounds sphere (a ray grazing a frame's plane would push it far out).
+float impostor_clamp_along(float _along, vec3 _point, vec3 _ray)
+{
+	float to_centre = dot(u_impostor_center.xyz - _point, _ray);
+	return clamp(_along, to_centre - u_impostor_params.z, to_centre + u_impostor_params.z);
+}
+
 void main()
 {
 	vec3 ray = normalize(v_obj_pos - v_obj_eye);
 	vec3 weights = vec3(v_frame2_weights.z, v_frame2_weights.w, 1.0 - v_frame2_weights.z - v_frame2_weights.w);
+#if IMPOSTOR_FAR
+	vec2 frame = weights.x >= max(weights.y, weights.z) ? v_frames01.xy : (weights.y >= weights.z ? v_frames01.zw : v_frame2_weights.xy);
+	float along;
+	vec2 uv0 = impostor_frame_texel(frame, v_obj_pos, ray, along);
+	vec4 color = texture2D(s_impostor_color, uv0);
+#else
 	float along0;
 	float along1;
 	float along2;
@@ -92,6 +111,7 @@ void main()
 	vec4 color1 = texture2D(s_impostor_color, uv1);
 	vec4 color2 = texture2D(s_impostor_color, uv2);
 	vec4 color = color0 * weights.x + color1 * weights.y + color2 * weights.z;
+#endif
 
 	// Clipped at the coverage the atlas keeps, dithered about it, and dithered by the LOD transition.
 	float dither = ign16x16(gl_FragCoord.xy);
@@ -104,12 +124,12 @@ void main()
 		discard;
 	}
 
-	// The surface's depth: the distances along the ray of the frames that cover this texel, blended by their weights,
-	// and kept within the bounds sphere (a ray grazing a frame's plane would push it far out).
+	// The surface's depth: the distances along the ray of the frames that cover this texel, blended by their weights.
+#if !IMPOSTOR_FAR
 	vec3 cover = weights * vec3(color0.a, color1.a, color2.a);
 	float along = dot(cover, vec3(along0, along1, along2)) / max(cover.x + cover.y + cover.z, 0.0001);
-	float to_centre = dot(u_impostor_center.xyz - v_obj_pos, ray);
-	along = clamp(along, to_centre - u_impostor_params.z, to_centre + u_impostor_params.z);
+#endif
+	along = impostor_clamp_along(along, v_obj_pos, ray);
 	vec4 clip = impostor_surface_clip(along, v_obj_pos - v_obj_eye, v_wpos, v_wray);
 	gl_FragDepth = saturate(clip.z / clip.w);
 
@@ -125,21 +145,29 @@ void main()
 	gl_FragColor = vec4(depth, 0.0, 0.0, 0.0);
 #endif
 #else
+#if IMPOSTOR_FAR
+	vec4 normal0 = texture2D(s_impostor_normal, uv0);
+	vec3 mesh_normal = normalize(decodeNormalOctahedron(normal0.xy));
+	float roughness = normal0.z;
+	vec4 subsurface = texture2D(s_impostor_subsurface, uv0);
+#else
 	vec4 normal0 = texture2D(s_impostor_normal, uv0);
 	vec4 normal1 = texture2D(s_impostor_normal, uv1);
 	vec4 normal2 = texture2D(s_impostor_normal, uv2);
 	vec3 mesh_normal = decodeNormalOctahedron(normal0.xy) * weights.x + decodeNormalOctahedron(normal1.xy) * weights.y +
 					   decodeNormalOctahedron(normal2.xy) * weights.z;
 	mesh_normal = normalize(mesh_normal);
+	float roughness = normal0.z * weights.x + normal1.z * weights.y + normal2.z * weights.z;
 	vec4 subsurface = texture2D(s_impostor_subsurface, uv0) * weights.x + texture2D(s_impostor_subsurface, uv1) * weights.y +
 					  texture2D(s_impostor_subsurface, uv2) * weights.z;
+#endif
 
 	GBufferData gbuffer;
 	gbuffer.base_color = color.rgb;
 	// The bake folds the material's occlusion into the colour; the canopy's is the surface point's in the mesh.
 	gbuffer.ambient_occlusion = foliage_canopy_light(v_obj_pos + ray * along);
 	gbuffer.world_normal = normalize(v_wtangent * mesh_normal.x + v_wbitangent * mesh_normal.y + v_wnormal * mesh_normal.z);
-	gbuffer.roughness = saturate(normal0.z * weights.x + normal1.z * weights.y + normal2.z * weights.z);
+	gbuffer.roughness = saturate(roughness);
 	gbuffer.emissive_color = vec3_splat(0.0);
 	gbuffer.metallic = 0.0;
 	gbuffer.subsurface_color = saturate(subsurface.rgb);

@@ -873,6 +873,7 @@ auto deferred::init(rtti::context& ctx) -> bool
     foliage_ground_pack_program_ = load_program("vs_clip_quad", default_variant, "foliage/fs_foliage_ground_pack", default_variant);
 
     foliage_impostor_program_ = load_program("foliage/vs_foliage_impostor", default_variant, "foliage/fs_foliage_impostor", default_variant);
+    foliage_far_impostor_program_ = load_program("foliage/vs_foliage_impostor", default_variant, "foliage/fs_foliage_impostor", "far");
     // Built at the first bake: the game never bakes.
     constexpr bool is_built_by_bake = false;
     impostor_bake_program_ = load_program("vs_clip_quad", default_variant, "foliage/fs_foliage_impostor_bake", default_variant, is_built_by_bake);

@@ -51,6 +51,7 @@ constexpr const char* MESH_FOLIAGE_AREA = "mesh.foliage_preserve_area";
 constexpr const char* FOLIAGE_DISTANCE_SCALE = "foliage.distance_scale";
 constexpr const char* FOLIAGE_CULL_SIZE = "foliage.small_cull_size";
 constexpr const char* FOLIAGE_IMPOSTOR_STALE = "foliage.impostor_not_baked";
+constexpr const char* FOLIAGE_NO_FAR_IMPOSTOR = "foliage.impostor_no_far_form";
 constexpr const char* FOLIAGE_RULE_PLACES_NOTHING = "foliage.rule_places_nothing";
 constexpr const char* FOLIAGE_CAMERA_RULES_COST = "foliage.camera_rules_cost";
 constexpr const char* FOLIAGE_THINNING_EDGE = "foliage.thinning_edge";

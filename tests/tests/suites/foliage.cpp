@@ -86,6 +86,7 @@
 #include <limits>
 #include <map>
 #include <random>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -391,6 +392,7 @@ void test_impostor_frames()
     foliage_type type;
     type.use_impostor = true;
     type.impostor_screen_size = 0.05f;
+    type.far_impostor_screen_size = 0.0f;
     foliage_lod_table table;
     table.prepare(type, 3, true);
     check(table.lod_count == 4 && table.impostor_lod == 3 && table.screen_sizes.size() == 4,
@@ -411,7 +413,54 @@ void test_impostor_frames()
     check(table.lod_count == 2 && table.impostor_lod == 1, "an impostor above level 1's size leaves level 0 alone before it");
     type.impostor_screen_size = 0.05f;
     table.prepare(type, 3, false);
-    check(table.lod_count == 3 && table.impostor_lod == 3, "without an impostor the levels are the mesh's alone");
+    check(table.lod_count == 3 && table.impostor_lod == 3 && table.far_impostor_lod == 3,
+          "without an impostor the levels are the mesh's alone");
+    table.prepare(type, 3, true);
+    check(table.lod_count == 4 && table.far_impostor_lod == 4, "a Far Impostor Screen Size of 0 draws the full impostor to the cull size");
+
+    // Below the Far Impostor Screen Size the impostor draws its far form, the level after it.
+    type.far_impostor_screen_size = 0.02f;
+    table.prepare(type, 3, true);
+    check(table.lod_count == 5 && table.impostor_lod == 3 && table.far_impostor_lod == 4 &&
+              std::abs(table.screen_sizes.back() - 0.02f) < 1e-6f,
+          "the far form is the level after the impostor, at its own screen size");
+    check(table.choose(0.03f).draws[0].lod == 3 && table.choose(0.015f).draws[0].lod == 4,
+          "a plant above the far size draws the impostor, below it the far form");
+    const auto handover = table.choose(0.02f);
+    check(handover.count == 2 && handover.draws[0].lod == 3 && handover.draws[1].lod == 4,
+          "the impostor dithers into its far form across their boundary");
+    type.far_impostor_screen_size = 0.08f;
+    table.prepare(type, 3, true);
+    check(table.lod_count == 4 && table.far_impostor_lod == 4, "a far size above the impostor's draws no far form");
+    type.far_impostor_screen_size = 0.005f;
+    table.prepare(type, 3, true);
+    check(table.lod_count == 4 && table.far_impostor_lod == 4, "a far size below the cull size draws no far form");
+    // A mesh whose levels all draw above the impostor keeps them, and the far form takes the level left after it.
+    type.far_impostor_screen_size = 0.02f;
+    type.lod_screen_sizes = {1.0f, 0.5f, 0.4f, 0.3f, 0.2f, 0.15f, 0.1f};
+    table.prepare(type, 6, true);
+    check(table.lod_count == FOLIAGE_MAX_LODS && table.impostor_lod == 6 && table.far_impostor_lod == 7,
+          "six levels above the impostor keep their places, and the impostor and its far form take the last two");
+    table.prepare(type, 7, true);
+    check(table.lod_count == FOLIAGE_MAX_LODS && table.impostor_lod == 7 && table.far_impostor_lod == FOLIAGE_MAX_LODS,
+          "seven keep theirs too, and with no level left the impostor draws to the cull size");
+    type.lod_screen_sizes.clear();
+    type.far_impostor_screen_size = 0.02f;
+    type.cull_screen_size = 0.01f;
+    check(has_foliage_far_impostor(type, 3), "a type has a far form while its mesh's levels leave one for it");
+    type.lod_screen_sizes = {1.0f, 0.5f, 0.4f, 0.3f, 0.2f, 0.15f, 0.1f};
+    check(!has_foliage_far_impostor(type, 7), "seven levels above the impostor leave none for its far form");
+    type.lod_screen_sizes.clear();
+    type.use_impostor = false;
+    check(!has_foliage_far_impostor(type, 3), "a type without an impostor has no far form");
+    type.use_impostor = true;
+    foliage_type_draw far_draw;
+    far_draw.impostor_lod = 3;
+    far_draw.far_impostor_lod = 4;
+    check(far_draw.is_impostor_lod(3) && far_draw.is_impostor_lod(4) && !far_draw.is_impostor_lod(2) &&
+              !foliage_type_draw{}.is_impostor_lod(0),
+          "a draw tells the impostor's levels from the mesh's");
+    type.far_impostor_screen_size = 0.0f;
     const math::bbox bounds(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 5.0f, 1.0f));
     check(!has_current_foliage_impostor(type, bounds, 0.0f), "a type without its atlases has no current impostor");
     const auto source = get_foliage_impostor_source(type, bounds, 0.0f);
@@ -1106,8 +1155,10 @@ void test_gpu_cull_plan()
     // The type table: flags, level count and sizes as the kernel reads them.
     const auto& row = plan.types[1];
     check((row.flags_and_levels & FOLIAGE_CULL_TYPE_DRAWN) != 0 && (row.flags_and_levels & FOLIAGE_CULL_TYPE_CASTS_SHADOWS) != 0 &&
-              (row.flags_and_levels >> 8u) == 4u && row.screen_sizes[0] == input.types[1].lods.screen_sizes[0],
-          "a type's row carries its flags, its levels (the impostor's included) and their sizes");
+              (row.flags_and_levels >> 8u) == input.types[1].lods.lod_count &&
+              input.types[1].lods.lod_count > input.types[1].lods.far_impostor_lod &&
+              row.screen_sizes[0] == input.types[1].lods.screen_sizes[0],
+          "a type's row carries its flags, its levels (the impostor's and its far form's included) and their sizes");
     // A plant hidden at run time keeps the view on the CPU.
     const std::unordered_set<uint32_t> hidden = {1u};
     input.hidden = &hidden;
@@ -2425,6 +2476,25 @@ void test_base_shade()
     check(get_foliage_type_base_light(type) == 0.0f, "a type that draws an impostor is not shaded: its impostor is baked unshaded");
 }
 
+/// The impostor's far form (foliage_lod_table::far_impostor_lod) is a variant of the impostor's pixel shader that reads
+/// the frame that weighs most and still writes its surface's depth.
+void test_far_impostor_shaders()
+{
+#ifdef GI_TESTS_SHADER_DIR
+    const std::string shaders = GI_TESTS_SHADER_DIR;
+    const auto pixel = read_text(shaders + "/foliage/fs_foliage_impostor.eshader");
+    std::smatch far_block;
+    const bool has_far_block =
+        std::regex_search(pixel, far_block, std::regex(R"(#if IMPOSTOR_FAR\s+vec2 frame = weights\.x >= max\(weights\.y, weights\.z\))"));
+    const auto far_start = has_far_block ? size_t(far_block.position(0)) : std::string::npos;
+    check(std::regex_search(pixel, std::regex(R"(\n\s*far\s+IMPOSTOR_FAR\s*\n)")) && has_far_block &&
+              pixel.find("gl_FragDepth = saturate(clip.z / clip.w);", far_start) != std::string::npos,
+          "the impostor's pixel shader has the far form's variant, which reads the frame that weighs most and writes depth");
+#else
+    check(false, "the far form's shader is checked against the engine's shader sources (GI_TESTS_SHADER_DIR)");
+#endif
+}
+
 /// foliage_canopy.sh's foliage_canopy_light with u_foliage_canopy set to @p canopy.
 auto get_canopy_light(const std::array<math::vec4, 2>& canopy, const math::vec3& point) -> float
 {
@@ -2529,14 +2599,17 @@ void test_wind_round_trips()
     thinning.ground_blend = 0.8f;
     thinning.base_shade = 0.6f;
     thinning.canopy_occlusion = 0.4f;
+    thinning.far_impostor_screen_size = 0.015f;
     const auto kept = round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(thinning);
     check(kept.thinning_screen_size == 0.04f && kept.thinning_keep == 0.3f && kept.ground_blend == 0.8f && kept.base_shade == 0.6f &&
-              kept.canopy_occlusion == 0.4f,
-          "a Foliage Type keeps how it thins, how dark its base is and how dark its canopy's middle is");
+              kept.canopy_occlusion == 0.4f && kept.far_impostor_screen_size == 0.015f,
+          "a Foliage Type keeps how it thins, how dark its base and its canopy's middle are and where its impostor's far form "
+          "starts");
     const auto binary = round_trip<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(thinning);
     check(binary.thinning_screen_size == 0.04f && binary.thinning_keep == 0.3f && binary.ground_blend == 0.8f &&
-              binary.base_shade == 0.6f && binary.canopy_occlusion == 0.4f,
-          "a Foliage Type keeps how it thins, how dark its base is and how dark its canopy's middle is in a binary document");
+              binary.base_shade == 0.6f && binary.canopy_occlusion == 0.4f && binary.far_impostor_screen_size == 0.015f,
+          "a Foliage Type keeps how it thins, how dark its base and its canopy's middle are and where its impostor's far form "
+          "starts in a binary document");
 }
 
 void run_foliage_suite(rtti::context& ctx)
@@ -2571,6 +2644,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_wind_round_trips());
     RUN_CASE(test_base_shade());
     RUN_CASE(test_canopy_occlusion());
+    RUN_CASE(test_far_impostor_shaders());
 }
 
 } // namespace

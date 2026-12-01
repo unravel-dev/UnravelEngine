@@ -322,7 +322,7 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
         {
             continue;
         }
-        if(bucket.lod == type.impostor_lod)
+        if(type.is_impostor_lod(bucket.lod))
         {
             if(how.impostor == nullptr || !how.submit_impostor || how.band == foliage_shadow_band::swaying)
             {
@@ -333,7 +333,7 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
             draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
             how.impostor->bind(type);
             bgfx::setInstanceDataBuffer(&instances, bucket.first, count);
-            if(how.submit_impostor(type, nullptr))
+            if(how.submit_impostor(type, bucket.lod == type.far_impostor_lod, nullptr))
             {
                 drawn += count;
                 if(draw_count != nullptr)
@@ -393,7 +393,7 @@ void make_foliage_gpu_draws(foliage_view_draw& draw)
         entry.lod = uint8_t(parts.lod);
         entry.face = uint8_t(parts.face);
         entry.run = run;
-        if(entry.lod == type.impostor_lod)
+        if(type.is_impostor_lod(entry.lod))
         {
             // The impostor quad: two triangles of a static index buffer of its own.
             constexpr uint32_t quad_indices = 6;
@@ -474,7 +474,8 @@ auto submit_foliage_gpu_draws(const foliage_view_draw& draw, const foliage_draw_
             type.mesh_ptr->bind_render_buffers_for_submesh(static_cast<const mesh::submesh*>(entry.submesh), entry.lod);
         }
         bgfx::setInstanceDataBuffer(call.records, call.run.first, call.run.size);
-        const bool is_submitted = is_impostor ? how.submit_impostor(type, &call) : how.submit(*entry.mat, &call);
+        const bool is_submitted =
+            is_impostor ? how.submit_impostor(type, entry.lod == type.far_impostor_lod, &call) : how.submit(*entry.mat, &call);
         if(is_submitted)
         {
             ++submitted;

@@ -119,6 +119,10 @@ struct foliage_type
     bool use_impostor = false;
     /// Below this screen size a plant draws as its impostor.
     float impostor_screen_size = 0.05f;
+    /// Below this screen size the impostor draws its far form (foliage_lod_table::far_impostor_lod): the one of its
+    /// frames nearest the view instead of a blend of three, a third of the texture reads. 0, or a size not between the
+    /// Cull Screen Size and the Impostor Screen Size, keeps the full impostor down to the cull size.
+    float far_impostor_screen_size = 0.02f;
     /// Frames along each side of the impostor's atlases (get_foliage_impostor_layout), at most
     /// FOLIAGE_MAX_IMPOSTOR_FRAMES.
     uint32_t impostor_frames = 8;
@@ -195,6 +199,11 @@ ENGINE_EXPORT auto get_foliage_impostor_source(const foliage_type& type, const m
 ENGINE_EXPORT auto has_current_foliage_impostor(const foliage_type& type, const math::bbox& mesh_bounds, float mesh_canopy_normals)
     -> bool;
 
+/// Whether @p type, drawing a mesh of @p mesh_lod_count levels, draws its impostor's far form
+/// (foliage_lod_table::far_impostor_lod): Impostor is on, its Far Impostor Screen Size lies between its Cull Screen Size
+/// and its Impostor Screen Size, and a level is left for it after the mesh's.
+ENGINE_EXPORT auto has_foliage_far_impostor(const foliage_type& type, uint32_t mesh_lod_count) -> bool;
+
 /// The material slot @p slot of @p type draws with: the type's own, else the mesh's imported one (@p imported), else
 /// the default surface, as a model's slot draws.
 ENGINE_EXPORT auto get_foliage_slot_material(const foliage_type& type,
@@ -269,7 +278,10 @@ struct foliage_lod_table
     uint8_t lod_count = 1;
 
     /// The level that draws the impostor, after the mesh levels kept; lod_count when the type draws none.
-    uint8_t impostor_lod = 0;
+    uint8_t impostor_lod = 1;
+    /// The level that draws the impostor's far form (foliage_type::far_impostor_screen_size), after the impostor's, when
+    /// a level is left for it; lod_count when the type draws none.
+    uint8_t far_impostor_lod = 1;
 
     /// The screen size below which the plants thin out (foliage_type::thinning_screen_size), above cull_screen_size;
     /// 0 when they do not.
@@ -278,7 +290,8 @@ struct foliage_lod_table
     float thinning_keep = 1.0f;
 
     /// Fills the table for a mesh of @p lod_count levels, and with @p with_impostor an impostor level that takes over
-    /// at the type's Impostor Screen Size, after the mesh levels that draw above it (the ones below are left out).
+    /// at the type's Impostor Screen Size, after the mesh levels that draw above it (the ones below are left out), and
+    /// the impostor's far form's level after it, from the type's Far Impostor Screen Size.
     ENGINE_EXPORT void prepare(const foliage_type& type, uint32_t lod_count, bool with_impostor = false);
 
     /**

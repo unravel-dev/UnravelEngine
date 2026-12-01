@@ -522,6 +522,19 @@ auto make_rules() -> std::vector<rule>
                     "Bake the impostor: the type inspector's Bake Impostor button, or saving the type in the editor.",
                     {},
                     false});
+    list.push_back({rules::FOLIAGE_NO_FAR_IMPOSTOR,
+                    "Impostor Without Its Far Form",
+                    severity::info,
+                    to_mask(area::gpu),
+                    rule_source::scenes,
+                    "A Foliage Type draws its impostor down to its cull size without the far form: its Far Impostor "
+                    "Screen Size is 0, or not between its Cull Screen Size and its Impostor Screen Size, or its mesh's "
+                    "levels leave no level for it. Its smallest plants blend three frames of the impostor, three times "
+                    "the texture reads of the far form, where the blend no longer shows.",
+                    "Set the type's Far Impostor Screen Size between its Cull Screen Size and its Impostor Screen Size: "
+                    "0.02 suits most plants.",
+                    {},
+                    false});
     list.push_back({rules::FOLIAGE_DISTANCE_SCALE,
                     "Foliage Drawn Farther Than Its Types Ask",
                     severity::info,

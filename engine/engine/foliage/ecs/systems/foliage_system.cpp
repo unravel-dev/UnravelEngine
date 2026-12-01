@@ -43,6 +43,7 @@ void take_foliage_impostor(foliage_type_draw& draw)
     draw.impostor_normal.reset();
     draw.impostor_subsurface.reset();
     draw.impostor_lod = FOLIAGE_NO_IMPOSTOR;
+    draw.far_impostor_lod = FOLIAGE_NO_IMPOSTOR;
     if(!has_current_foliage_impostor(*draw.type, draw.mesh_ptr->get_bounds(), draw.mesh_ptr->get_canopy_normals()))
     {
         return;
@@ -557,6 +558,8 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
         select.is_drawn = true;
         select.lods.prepare(*draw.type, std::min(draw.mesh_ptr->get_lod_count(), FOLIAGE_MAX_LODS), with_impostor);
         draw.impostor_lod = with_impostor ? select.lods.impostor_lod : FOLIAGE_NO_IMPOSTOR;
+        const bool with_far_impostor = with_impostor && select.lods.far_impostor_lod < select.lods.lod_count;
+        draw.far_impostor_lod = with_far_impostor ? select.lods.far_impostor_lod : FOLIAGE_NO_IMPOSTOR;
         select.set_bounds(detail, draw.mesh_ptr->get_bounds());
         select.max_distance = draw.type->max_distance;
         select.casts_shadows = draw.type->casts_shadows && casts_shadows;

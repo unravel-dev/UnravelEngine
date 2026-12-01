@@ -2434,18 +2434,25 @@ void inspect_foliage_impostor_bake(rtti::context& ctx, const asset_handle<foliag
 }
 
 /// Puts on the rows of @p type what its mesh makes of them: a Canopy Occlusion over a mesh without a canopy darkens
-/// nothing.
+/// nothing, and a Far Impostor Screen Size that leaves no far form changes nothing.
 void add_foliage_type_notes(row_notes& notes, const foliage_type& type)
 {
-    if(!(type.canopy_occlusion > 0.0f) || !type.mesh_asset)
+    auto mesh_ptr = type.mesh_asset ? type.mesh_asset.try_get() : nullptr;
+    if(!mesh_ptr || asset_handle<mesh>::is_empty(mesh_ptr))
     {
         return;
     }
-    auto mesh_ptr = type.mesh_asset.try_get();
-    if(mesh_ptr && !asset_handle<mesh>::is_empty(mesh_ptr) && !mesh_ptr->get_canopy_bounds().is_populated())
+    if(type.canopy_occlusion > 0.0f && !mesh_ptr->get_canopy_bounds().is_populated())
     {
         notes.add("canopy_occlusion",
                   {true, "The mesh has no canopy, so nothing darkens. A mesh with bones or morph targets has none."});
+    }
+    if(type.use_impostor && type.far_impostor_screen_size > 0.0f && !has_foliage_far_impostor(type, mesh_ptr->get_lod_count()))
+    {
+        notes.add("far_impostor_screen_size",
+                  {true,
+                   "No far form is drawn: it needs a size between the Cull Screen Size and the Impostor Screen Size, and "
+                   "a level left after the mesh's."});
     }
 }
 } // namespace

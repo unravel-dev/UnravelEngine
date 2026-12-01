@@ -258,8 +258,8 @@ ENGINE_EXPORT void for_each_foliage_submesh(const foliage_type_draw& type,
 
 /// How submit_foliage_buckets and submit_foliage_gpu_draws draw: a submesh through @p submit(material, call), which
 /// begins the program, sets its state and submits with submit_foliage_draw (false skips it), and an impostor through
-/// @p submit_impostor(type, call) after @p impostor binds it; without them impostors are skipped. @p call is null for a
-/// direct draw, else the indirect draw to submit.
+/// @p submit_impostor(type, is_far, call) after @p impostor binds it, is_far for its far form; without them impostors are
+/// skipped. @p call is null for a direct draw, else the indirect draw to submit.
 struct foliage_bucket_submit
 {
     /// The types drawn: all without it.
@@ -270,7 +270,7 @@ struct foliage_bucket_submit
     uint8_t max_lod = 0xff;
     std::function<bool(const material&, const foliage_indirect_call*)> submit;
     const foliage_impostor_resources* impostor = nullptr;
-    std::function<bool(const foliage_type_draw&, const foliage_indirect_call*)> submit_impostor;
+    std::function<bool(const foliage_type_draw&, bool, const foliage_indirect_call*)> submit_impostor;
 };
 
 /**
@@ -299,7 +299,8 @@ ENGINE_EXPORT auto submit_foliage_gpu_draws(const foliage_view_draw& draw,
  * @brief Draws the records of @p selection's buckets into @p view, @p face's alone when @p face is not negative: for
  * each bucket and submesh, binds the mesh, the store and the bucket's records out of @p instances, sets the foliage
  * uniforms and calls @p how.submit(material); a bucket of a type's impostor level binds the impostor quad and calls
- * @p how.submit_impostor(type). Buckets past the records @p instances holds (alloc_foliage_instances) are cut to them.
+ * @p how.submit_impostor(type, is_far, nullptr), its far form's level too. Buckets past the records @p instances holds
+ * (alloc_foliage_instances) are cut to them.
  * @return How many plants it drew, counted once per submesh drawn.
  */
 ENGINE_EXPORT auto submit_foliage_buckets(const foliage_view_draw& draw,

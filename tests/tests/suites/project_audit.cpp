@@ -1122,6 +1122,70 @@ void test_foliage_impostor_rule(rtti::context& ctx)
           "the issue offers to bake the impostor");
 }
 
+void test_foliage_far_impostor_rule(rtti::context& ctx)
+{
+    audit::input in;
+    in.scan.ran = true;
+    auto& am = ctx.get_cached<unravel::asset_manager>();
+    auto atlas = am.get_asset_from_instance<gfx::texture>("engine:/embedded/project_audit_test/far_impostor_atlas",
+                                                          std::make_shared<gfx::texture>());
+    atlas.get();
+    audit::asset_record tree;
+    tree.key = "app:/data/Trees/fir.gltf";
+    tree.uid = unravel::generate_uuid();
+    tree.importer = std::make_shared<unravel::mesh_importer_meta>();
+    tree.facts.mesh = audit::mesh_facts{};
+    tree.facts.mesh->lods = 3;
+    tree.facts.mesh->bounds = math::bbox(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 6.0f, 1.0f));
+    in.assets.push_back(tree);
+    const auto make_type = [&](const std::string& key, bool impostor, float far_size, bool is_baked = true)
+    {
+        auto definition = std::make_shared<unravel::foliage_type>();
+        definition->use_impostor = impostor;
+        definition->impostor_screen_size = 0.05f;
+        definition->cull_screen_size = 0.005f;
+        definition->far_impostor_screen_size = far_size;
+        if(is_baked)
+        {
+            definition->impostor_color = atlas;
+            definition->impostor_normal = atlas;
+            definition->impostor_subsurface = atlas;
+            definition->impostor_source =
+                unravel::get_foliage_impostor_source(*definition, tree.facts.mesh->bounds, tree.facts.mesh->canopy_normals);
+        }
+        audit::foliage_type_use use;
+        use.type = key;
+        use.mesh = tree.uid;
+        use.definition = definition;
+        return use;
+    };
+    const auto with_far = make_type("app:/data/Trees/with far.foliage", true, 0.02f);
+    const auto without = make_type("app:/data/Trees/without.foliage", true, 0.0f);
+    const auto above = make_type("app:/data/Trees/above.foliage", true, 0.08f);
+    const auto meshes_only = make_type("app:/data/Trees/meshes only.foliage", false, 0.0f);
+    // An impostor that never draws (its size not above the cull size) has no far form to ask for, and an unbaked one
+    // is reported as unbaked alone.
+    auto never = make_type("app:/data/Trees/never.foliage", true, 0.0f);
+    auto never_definition = std::make_shared<unravel::foliage_type>(*never.definition);
+    never_definition->impostor_screen_size = 0.004f;
+    never_definition->impostor_source =
+        unravel::get_foliage_impostor_source(*never_definition, tree.facts.mesh->bounds, tree.facts.mesh->canopy_normals);
+    never.definition = never_definition;
+    const auto unbaked = make_type("app:/data/Trees/unbaked.foliage", true, 0.0f, false);
+    in.scan.foliage_types = {with_far, without, above, meshes_only, never, unbaked};
+    const auto issues = check_with(in, &audit::detail::check_scenes);
+    const auto reported = [&](const std::string& key)
+    {
+        return std::any_of(issues.begin(),
+                           issues.end(),
+                           [&](const audit::issue& found) { return found.rule == audit::rules::FOLIAGE_NO_FAR_IMPOSTOR && found.where.key == key; });
+    };
+    check(count_rule(issues, audit::rules::FOLIAGE_NO_FAR_IMPOSTOR) == 2 && reported(without.type) && reported(above.type),
+          "an impostor type with a Far Impostor Screen Size of 0, or one above its impostor's, is reported; one with a far "
+          "form, a type without an impostor, one whose impostor never draws and one not baked are not");
+    check(count_rule(issues, audit::rules::FOLIAGE_IMPOSTOR_STALE) == 1, "the type not baked is reported as not baked");
+}
+
 void test_foliage_thinning_edge()
 {
     audit::input in;
@@ -1763,6 +1827,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_foliage_thinning_edge());
         RUN_CASE(test_alpha_coverage_rule());
         RUN_CASE(test_foliage_impostor_rule(ctx));
+        RUN_CASE(test_foliage_far_impostor_rule(ctx));
         RUN_CASE(test_foliage_rule_problems());
         RUN_CASE(test_wind_rule());
         RUN_CASE(test_code_grouping());

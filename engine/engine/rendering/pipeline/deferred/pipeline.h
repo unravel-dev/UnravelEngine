@@ -1561,10 +1561,13 @@ private:
     /// The impostors' quad, uniforms and samplers, their G-buffer program and their shadow programs by [linear][vsm].
     foliage_impostor_resources foliage_impostor_;
     std::unique_ptr<gpu_program> foliage_impostor_program_;
+    /// The impostor's far form (foliage_lod_table::far_impostor_lod): the frame that weighs most, not a blend of three.
+    std::unique_ptr<gpu_program> foliage_far_impostor_program_;
     std::array<std::array<std::unique_ptr<gpu_program>, 2>, 2> foliage_impostor_shadow_programs_;
     /// Draws the impostor of @p type that submit_foliage_buckets or submit_foliage_gpu_draws bound into the G-buffer
     /// @p pass binds, directly or as @p call's indirect draw.
-    auto submit_foliage_impostor(gfx::render_pass& pass, const foliage_type_draw& type, const foliage_indirect_call* call) -> bool;
+    auto submit_foliage_impostor(gfx::render_pass& pass, const foliage_type_draw& type, bool is_far, const foliage_indirect_call* call)
+        -> bool;
     /// Culls foliage on the GPU where the device can (render_feature::gpu_foliage_culling).
     foliage_gpu_culler foliage_culler_;
     /// Whether @p draw is culled on the GPU this frame: the culler is ready and nothing of it is hidden at run time.

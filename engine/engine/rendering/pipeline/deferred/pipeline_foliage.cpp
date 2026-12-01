@@ -253,7 +253,8 @@ auto deferred::foliage_shadow_caster::make_shadow_submit(const shadow_own_draw& 
         return true;
     };
     how.impostor = &owner->foliage_impostor_;
-    how.submit_impostor = [owner = owner, target, complete](const foliage_type_draw& /*type*/, const foliage_indirect_call* call)
+    // A shadow has no far form: the far impostor casts as the impostor does, as deep as its surface.
+    how.submit_impostor = [owner = owner, target, complete](const foliage_type_draw& /*type*/, bool /*is_far*/, const foliage_indirect_call* call)
     {
         auto& program = owner->foliage_impostor_shadow_programs_[target->linear ? 1 : 0][target->vsm ? 1 : 0];
         if(!program || !program->begin())
@@ -389,9 +390,9 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
         return true;
     };
     how.impostor = &foliage_impostor_;
-    how.submit_impostor = [&](const foliage_type_draw& type, const foliage_indirect_call* call)
+    how.submit_impostor = [&](const foliage_type_draw& type, bool is_far, const foliage_indirect_call* call)
     {
-        return submit_foliage_impostor(pass, type, call);
+        return submit_foliage_impostor(pass, type, is_far, call);
     };
     const bool counts_drawn = are_foliage_gpu_counts_requested() && foliage_gpu_counts_->pending == 0;
     bool is_any_on_gpu = false;
@@ -583,9 +584,13 @@ auto deferred::uses_gpu_foliage_cull(const foliage_view_draw& draw) const -> boo
     return foliage_culler_.can_cull() && can_cull_foliage_on_gpu(draw.input);
 }
 
-auto deferred::submit_foliage_impostor(gfx::render_pass& pass, const foliage_type_draw& type, const foliage_indirect_call* call) -> bool
+auto deferred::submit_foliage_impostor(gfx::render_pass& pass, const foliage_type_draw& type, bool is_far, const foliage_indirect_call* call)
+    -> bool
 {
-    if(!foliage_impostor_program_ || !foliage_impostor_program_->begin())
+    // The far form draws as the full impostor while its program is not there (an older compiled cache).
+    const bool has_far = is_far && foliage_far_impostor_program_ && foliage_far_impostor_program_->begin();
+    auto& program = has_far ? foliage_far_impostor_program_ : foliage_impostor_program_;
+    if(!has_far && (!program || !program->begin()))
     {
         return false;
     }
@@ -593,8 +598,8 @@ auto deferred::submit_foliage_impostor(gfx::render_pass& pass, const foliage_typ
     const auto& surface = type.materials.empty() || !type.materials.front() ? model::default_material().get() : type.materials.front();
     const uint64_t state = surface ? surface->get_render_states(true, true, true) : BGFX_STATE_DEFAULT;
     bgfx::setState(get_foliage_impostor_state(state));
-    submit_foliage_draw(pass.id, foliage_impostor_program_->native_handle(), call);
-    foliage_impostor_program_->end();
+    submit_foliage_draw(pass.id, program->native_handle(), call);
+    program->end();
     return true;
 }
 

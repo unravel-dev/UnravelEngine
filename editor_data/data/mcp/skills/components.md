@@ -840,7 +840,9 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   far plant as an impostor (one quad showing the mesh baked from
   impostor_frames x impostor_frames directions, at most 16, each frame
   impostor_frame_size texels and the atlas at most 4096) below
-  impostor_screen_size; foliage_bake_impostor {types} saves each type with
+  impostor_screen_size, and below far_impostor_screen_size (0.02; 0 for none)
+  its cheaper far form, the frame nearest the view instead of a blend of three;
+  foliage_bake_impostor {types} saves each type with
   use_impostor on, queues the bakes and lists what is still pending (call it
   with no types until that list is empty).
 - Wind (wind_component): the scene's first active one bends grass and sways

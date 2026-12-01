@@ -254,8 +254,27 @@ void check_coverage_textures(rule_context& context, const document_scan& scan)
     }
 }
 
-/// The Foliage Types with Impostor on whose bake is missing or shows what they drew before: another mesh or material,
-/// other frame settings, or their mesh in other bounds.
+/// Whether @p type's impostor draws at all: its Impostor Screen Size is above its Cull Screen Size.
+auto is_foliage_impostor_drawn(const foliage_type& type) -> bool
+{
+    return type.impostor_screen_size > type.cull_screen_size;
+}
+
+/// What the finding of a type drawing no far form says of it (FOLIAGE_NO_FAR_IMPOSTOR).
+auto get_foliage_far_impostor_finding(const foliage_type& type) -> std::string
+{
+    if(!(type.far_impostor_screen_size > 0.0f))
+    {
+        return "The Foliage Type draws its impostor down to its cull size: its Far Impostor Screen Size is 0.";
+    }
+    return fmt::format("The Foliage Type draws its impostor down to its cull size: its Far Impostor Screen Size of {:g} is not "
+                       "between its Cull Screen Size and its Impostor Screen Size, or its mesh's levels leave none for it.",
+                       type.far_impostor_screen_size);
+}
+
+/// The Foliage Types with Impostor on whose bake is missing or shows what they drew before (another mesh or material,
+/// other frame settings, or their mesh in other bounds), and those with a current bake whose impostor draws no far
+/// form, the mesh's levels counted as its full detail and the ones generated.
 void check_foliage_impostors(rule_context& context, const document_scan& scan)
 {
     std::map<std::string, const asset_record*> meshes;
@@ -278,6 +297,12 @@ void check_foliage_impostors(rule_context& context, const document_scan& scan)
         const auto& mesh_facts = *mesh->second->facts.mesh;
         if(has_current_foliage_impostor(*type.definition, mesh_facts.bounds, mesh_facts.canopy_normals))
         {
+            if(is_foliage_impostor_drawn(*type.definition) && !has_foliage_far_impostor(*type.definition, mesh_facts.lods + 1))
+            {
+                context.add(context.make(rules::FOLIAGE_NO_FAR_IMPOSTOR,
+                                         make_document_subject(type.type, {}, {}),
+                                         get_foliage_far_impostor_finding(*type.definition)));
+            }
             continue;
         }
         auto item = context.make(rules::FOLIAGE_IMPOSTOR_STALE,
