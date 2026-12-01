@@ -2212,6 +2212,18 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
             return false;
         }
     }
+    // The leaf cards, read from the full-detail triangles (the levels leave them as they are), where the canopy or the
+    // GI reads them. The canopy is baked before the levels, so they and the pieces Preserve Area grows carry its bent
+    // normals.
+    const bool preserves_area = importer->model.generate_lods && importer->model.lod_preserve_area;
+    const bool has_canopy = has_geometry && mesh::can_bake_canopy(data);
+    const auto card_submeshes =
+        has_canopy || (has_geometry && preserves_area) ? mesh::find_card_submeshes(data) : std::vector<bool>{};
+    if(has_canopy)
+    {
+        APP_SCOPE_PERF("Bake Canopy");
+        mesh::bake_canopy(data, card_submeshes, importer->model.canopy_normals);
+    }
     // Generate LODs offline during compilation (no GPU buffers created)
     if(importer->model.generate_lods && has_geometry)
     {
@@ -2227,9 +2239,7 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
     }
     // Preserve Area grows the leaf cards of every generated level, so the GI reads those submeshes at full detail: their
     // distance fields and surface cards follow the plant as it is drawn near, not its far stand-in.
-    const auto full_detail_submeshes = importer->model.generate_lods && importer->model.lod_preserve_area
-                                           ? mesh::find_card_submeshes(data)
-                                           : std::vector<bool>{};
+    const auto full_detail_submeshes = preserves_area ? card_submeshes : std::vector<bool>{};
     const auto get_gi_lod = [&full_detail_submeshes](size_t submesh, uint32_t lod) -> uint32_t
     {
         return submesh < full_detail_submeshes.size() && full_detail_submeshes[submesh] ? 0u : lod;

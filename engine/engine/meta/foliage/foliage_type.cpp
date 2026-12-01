@@ -143,6 +143,15 @@ REFLECT(foliage_type)
             entt::attribute{"step", 0.01f},
             entt::attribute{"predicate", draws_no_impostor},
         })
+        .data<&foliage_type::canopy_occlusion>("canopy_occlusion"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "canopy_occlusion"},
+            entt::attribute{"pretty_name", "Canopy Occlusion"},
+            entt::attribute{"tooltip", "How much of the light from the sky and the surroundings the middle of the canopy loses, so the inner leaves of a crown and the branches among them are darker than the outer ones, up close and as an impostor. That light falls off from the canopy's surface inward as through an even canopy. The canopy is the rounded shape the mesh's leaf cards fill, or the whole mesh for a plant without separate leaf cards. It is the leaves' ambient occlusion, so their highlights and the sunlight they scatter dim with it too, while the sunlight falling on them is left to the shadows. 0 leaves the plant as its material makes it."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", FOLIAGE_MAX_CANOPY_OCCLUSION},
+            entt::attribute{"step", 0.01f},
+        })
         .data<&foliage_type::casts_shadows>("casts_shadows"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "casts_shadows"},
@@ -348,6 +357,7 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("thinning_keep", obj.thinning_keep));
     try_save(ar, ser20::make_nvp("ground_blend", obj.ground_blend));
     try_save(ar, ser20::make_nvp("base_shade", obj.base_shade));
+    try_save(ar, ser20::make_nvp("canopy_occlusion", obj.canopy_occlusion));
     // Changes here should be reflected in ex::get_format_version<foliage_type>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_type, ser20::oarchive_associative_t);
@@ -387,6 +397,7 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("thinning_keep", obj.thinning_keep));
     try_load(ar, ser20::make_nvp("ground_blend", obj.ground_blend));
     try_load(ar, ser20::make_nvp("base_shade", obj.base_shade));
+    try_load(ar, ser20::make_nvp("canopy_occlusion", obj.canopy_occlusion));
 }
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_binary_t);

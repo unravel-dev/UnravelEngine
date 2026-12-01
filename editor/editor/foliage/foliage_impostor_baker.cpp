@@ -339,7 +339,7 @@ void foliage_impostor_baker::start_next(rtti::context& ctx)
     {
         pipeline_ = std::make_unique<rendering::deferred>();
     }
-    const auto source = has_mesh ? get_foliage_impostor_source(*type, mesh_ptr->get_bounds()) : 0;
+    const auto source = has_mesh ? get_foliage_impostor_source(*type, mesh_ptr->get_bounds(), mesh_ptr->get_canopy_normals()) : 0;
     const auto frames = request.layout.frames;
     auto* pool = ctx.get_cached<threader>().pool.get();
     const auto finished = finished_;

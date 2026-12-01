@@ -27,11 +27,15 @@ vec3 v_wbitangent
  * surface that frame shows, clipped by their coverage with the LOD dither a masked surface has, then written as the
  * plant's mesh writes the G-buffer (its normal turned by the plant's axes), or as a shadow map's depth. Either way the
  * depth is the surface's, not the quad's: lighting finds the crown where the mesh has it, so a crown shades its own
- * far side and casts a shadow as deep as its mesh.
+ * far side and casts a shadow as deep as its mesh. Where that surface lies in the canopy decides its ambient light, as
+ * the mesh's vertices decide it (foliage_canopy.sh).
  */
 #include "../common.sh"
 #include "../lighting.sh"
 #include "foliage_impostor.sh"
+#if !IMPOSTOR_SHADOW
+#include "foliage_canopy.sh"
+#endif
 
 SAMPLER2D(s_impostor_color, 0);
 SAMPLER2D(s_impostor_normal, 1);
@@ -132,8 +136,8 @@ void main()
 
 	GBufferData gbuffer;
 	gbuffer.base_color = color.rgb;
-	// The bake folds the occlusion into the colour.
-	gbuffer.ambient_occlusion = 1.0;
+	// The bake folds the material's occlusion into the colour; the canopy's is the surface point's in the mesh.
+	gbuffer.ambient_occlusion = foliage_canopy_light(v_obj_pos + ray * along);
 	gbuffer.world_normal = normalize(v_wtangent * mesh_normal.x + v_wbitangent * mesh_normal.y + v_wnormal * mesh_normal.z);
 	gbuffer.roughness = saturate(normal0.z * weights.x + normal1.z * weights.y + normal2.z * weights.z);
 	gbuffer.emissive_color = vec3_splat(0.0);

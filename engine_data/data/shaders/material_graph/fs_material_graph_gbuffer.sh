@@ -18,7 +18,8 @@
  *   MATERIAL_FOLIAGE            the surface lights by the Foliage shading model (thin transmission, wrapped diffuse,
  *                               occluded highlights): marked in the subsurface attachment's alpha (EncodeGBuffer)
  * Opacity Mask Clip and Camera Fade Distance are the surface's. A plant darkens toward its base as its type's Base Shade
- * says (v_lod_params.z), in every variant. The "foliage" variant (FOLIAGE_GROUND) draws plants: a far one takes on the
+ * says (v_lod_params.z), and the middle of its canopy loses ambient light as its type's Canopy Occlusion says
+ * (v_lod_params.w), in every variant. The "foliage" variant (FOLIAGE_GROUND) draws plants: a far one takes on the
  * ground under it (foliage/foliage_ground.sh).
  */
 
@@ -137,7 +138,9 @@ void main()
 	// Not named "buffer": that is a reserved word in GLSL 4.30, the OpenGL shader baseline.
 	GBufferData gbuffer;
 	gbuffer.base_color = s.base_color;
-	gbuffer.ambient_occlusion = saturate(s.ambient_occlusion);
+	// v_lod_params.w: the share of the ambient light a plant's canopy lets reach this point of it (1 on every other
+	// surface).
+	gbuffer.ambient_occlusion = saturate(s.ambient_occlusion) * v_lod_params.w;
 	gbuffer.world_normal = world_normal;
 	gbuffer.roughness = saturate(s.roughness);
 	gbuffer.emissive_color = max(s.emissive, vec3_splat(0.0));

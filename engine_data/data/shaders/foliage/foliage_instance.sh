@@ -11,10 +11,12 @@
  * place, turn and scale, then the drawn submesh's node (u_foliage_node), as foliage_rotation builds the turn on the CPU.
  * A type that thins out with distance widens the plants it keeps across their up axis (u_foliage_thinning), so they cover
  * the ground as all of them did. The wind (foliage_wind.sh) then pushes the vertex. A type with a Base Shade darkens its
- * plants toward their base (foliage_base_light).
+ * plants toward their base (foliage_base_light), and one with a Canopy Occlusion the middle of their canopy in ambient
+ * light (foliage_canopy.sh).
  */
 
 #include "../shader_buffer.sh"
+#include "foliage_canopy.sh"
 #include "foliage_plant.sh"
 #include "foliage_wind.sh"
 

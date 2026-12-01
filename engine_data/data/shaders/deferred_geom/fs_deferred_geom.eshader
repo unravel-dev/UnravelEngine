@@ -11,7 +11,7 @@ vec3 v_wnormal
 vec3 v_wtangent
 vec3 v_wbitangent
 vec2 v_texcoord0
-vec3 v_lod_params
+vec4 v_lod_params
 #ifdef MATERIAL_GRAPH_INSTANCE_MATERIAL
 flat vec4 v_material0
 flat vec4 v_material1

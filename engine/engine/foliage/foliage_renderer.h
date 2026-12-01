@@ -87,6 +87,15 @@ ENGINE_EXPORT auto get_foliage_type_shape(const math::bbox& bounds) -> math::vec
 ENGINE_EXPORT auto get_foliage_type_base_light(const foliage_type& type) -> float;
 
 /**
+ * @brief The canopy of a plant of @p type whose mesh's canopy fills @p canopy (mesh::get_canopy_bounds) as the
+ * shaders read it (foliage_type_draw::canopy, foliage/foliage_canopy.sh's u_foliage_canopy): [0] the canopy's centre in
+ * the mesh's root space and, in w, the log2 of the share of the ambient light its middle gets, 1 - the type's Canopy
+ * Occlusion held to 0..FOLIAGE_MAX_CANOPY_OCCLUSION; [1] one over its radii (mesh::get_canopy_inverse_radii). All 0,
+ * which leaves every point all the light, without Canopy Occlusion or a canopy.
+ */
+ENGINE_EXPORT auto get_foliage_type_canopy(const foliage_type& type, const math::bbox& canopy) -> std::array<math::vec4, 2>;
+
+/**
  * @brief The thinning of type @p type (its asset @p asset) as a view of focal scale @p focal sees it
  * (foliage_type_draw::thinning, foliage/foliage_instance.sh's u_foliage_thinning): x and y such that a plant of scale s at
  * distance d from the camera is saturate(x * d / s - y) through it, as foliage_lod_table::get_thinning_progress
@@ -157,6 +166,7 @@ struct ENGINE_EXPORT foliage_draw_uniforms
     gfx::program::uniform_ptr u_foliage_shape;
     gfx::program::uniform_ptr u_wind_field;
     gfx::program::uniform_ptr u_foliage_thinning;
+    gfx::program::uniform_ptr u_foliage_canopy;
     gfx::program::uniform_ptr u_foliage_ground;
     gfx::program::uniform_ptr s_foliage_instances;
     gfx::program::uniform_ptr s_foliage_ground;
@@ -169,13 +179,15 @@ struct ENGINE_EXPORT foliage_draw_uniforms
 struct ENGINE_EXPORT foliage_impostor_resources
 {
     void create();
-    /// Binds the quad, and @p type's atlases and uniforms, for the next draw.
+    /// Binds the quad, and @p type's atlases and uniforms (its canopy among them: an impostor stands still, so the
+    /// plant's own uniforms are submitted without its type), for the next draw.
     void bind(const foliage_type_draw& type) const;
 
     gfx::vertex_buffer::ptr quad_vertices;
     gfx::index_buffer::ptr quad_indices;
     gfx::program::uniform_ptr u_impostor_params;
     gfx::program::uniform_ptr u_impostor_center;
+    gfx::program::uniform_ptr u_foliage_canopy;
     gfx::program::uniform_ptr s_impostor_color;
     gfx::program::uniform_ptr s_impostor_normal;
     gfx::program::uniform_ptr s_impostor_subsurface;

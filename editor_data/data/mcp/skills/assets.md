@@ -119,6 +119,17 @@ inside the project).
   normal maps agree on. audit_run reports a normal map that
   still reads green down once compiled (rule texture.normal_green_down), and
   audit_fix sets its normal_y.
+- Plants: model.lod_preserve_area keeps a crown's area in its far levels (a
+  Foliage Type turns it on for its mesh), and model.canopy_normals (0 to 1)
+  bends the normals of the leaf cards toward the rounded shape of the canopy
+  they fill, so a crown lights as one mass with a lit and a shaded side
+  (trees and bushes about 0.5 to 0.7; 0 keeps the file's normals). Both apply
+  when the mesh imports again. Then bake the impostors of the types drawing
+  it again (foliage_bake_impostor): until then their far plants draw the
+  coarsest level.
+  assets_get_mesh_info's canopy_bounds is the box the leaf cards fill (the
+  whole mesh for a shrub or fern modelled without separate cards; none for a
+  mesh without one, such as a mesh with bones or morph targets).
 
 ## Meshes for the global illumination
 

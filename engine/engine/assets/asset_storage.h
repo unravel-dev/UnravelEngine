@@ -205,6 +205,9 @@ struct mesh_importer_meta : crtp_meta_type<mesh_importer_meta, asset_importer_me
         ///< Lower LODs drop part of the small separate pieces a submesh is made of and grow the rest to keep its area
         ///< (lod_options::preserve_area).
         bool lod_preserve_area{false};
+        ///< 0 to 1: how far the normals of leaf cards (the whole mesh without separate cards) bend toward the rounded
+        ///< shape of the canopy they fill (mesh::bake_canopy).
+        float canopy_normals{0.0f};
     } model;
 
     ///< Signed distance field bake, consumed by the surface cache GI tracer. The field is

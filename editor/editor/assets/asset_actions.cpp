@@ -155,7 +155,8 @@ auto save_foliage_type(rtti::context& ctx, const asset_handle<foliage_type>& typ
     const auto& definition = *type.get();
     auto mesh_ptr = definition.mesh_asset ? definition.mesh_asset.try_get() : nullptr;
     const bool is_mesh_loaded = mesh_ptr && !asset_handle<mesh>::is_empty(mesh_ptr);
-    const bool is_current = is_mesh_loaded && has_current_foliage_impostor(definition, mesh_ptr->get_bounds());
+    const bool is_current =
+        is_mesh_loaded && has_current_foliage_impostor(definition, mesh_ptr->get_bounds(), mesh_ptr->get_canopy_normals());
     if(definition.use_impostor && !is_current && ctx.has<foliage_impostor_baker>())
     {
         ctx.get_cached<foliage_impostor_baker>().request(type);

@@ -67,6 +67,8 @@ struct mesh_facts
     std::uint32_t card_submeshes{};
     /// The box the mesh is drawn in: where an impostor's frames are placed.
     math::bbox bounds{};
+    /// How far its leaf cards' normals were bent toward its canopy (mesh::get_canopy_normals): what an impostor shows.
+    float canopy_normals{};
 };
 
 /// What the run read from an asset's compiled file.

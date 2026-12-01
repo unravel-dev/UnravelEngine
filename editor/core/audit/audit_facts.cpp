@@ -138,6 +138,7 @@ auto read_mesh_facts(const fs::path& file) -> hpp::optional<mesh_facts>
     const auto cards = mesh::find_card_submeshes(data);
     facts.card_submeshes = static_cast<std::uint32_t>(std::count(cards.begin(), cards.end(), true));
     facts.bounds = data.bbox;
+    facts.canopy_normals = data.canopy_normals;
     return facts;
 }
 

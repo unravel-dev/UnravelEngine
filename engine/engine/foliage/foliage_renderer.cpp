@@ -36,6 +36,7 @@ void foliage_draw_uniforms::create()
     cache.cache_uniform(nullptr, u_foliage_shape, "u_foliage_shape", bgfx::UniformType::Vec4);
     cache.cache_uniform(nullptr, u_wind_field, "u_wind_field", bgfx::UniformType::Vec4, 4);
     cache.cache_uniform(nullptr, u_foliage_thinning, "u_foliage_thinning", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_foliage_canopy, "u_foliage_canopy", bgfx::UniformType::Vec4, 2);
     cache.cache_uniform(nullptr, u_foliage_ground, "u_foliage_ground", bgfx::UniformType::Vec4, 2);
     // The texture storage's sampler (shader_buffer); a storage buffer needs none, and the name costs nothing there.
     cache.cache_uniform(nullptr, s_foliage_instances, "s_foliage_instances", bgfx::UniformType::Sampler);
@@ -57,6 +58,8 @@ void foliage_draw_uniforms::submit(uint32_t instance_base,
     gfx::set_uniform(u_foliage_shape, type != nullptr ? type->shape : math::vec4(0.0f, 1.0f, 1.0f, 0.0f));
     gfx::set_uniform(u_wind_field, &field.values[0], 4);
     gfx::set_uniform(u_foliage_thinning, type != nullptr ? type->thinning : math::vec4(0.0f));
+    const std::array<math::vec4, 2> no_canopy{};
+    gfx::set_uniform(u_foliage_canopy, type != nullptr ? type->canopy.data() : no_canopy.data(), 2);
 }
 
 void foliage_draw_uniforms::bind_ground(const foliage_ground_map& map, uint8_t stage) const
@@ -109,6 +112,17 @@ auto get_foliage_type_base_light(const foliage_type& type) -> float
         return 0.0f;
     }
     return std::log2(1.0f - std::clamp(type.base_shade, 0.0f, FOLIAGE_MAX_BASE_SHADE));
+}
+
+auto get_foliage_type_canopy(const foliage_type& type, const math::bbox& canopy) -> std::array<math::vec4, 2>
+{
+    const float occlusion =
+        std::isfinite(type.canopy_occlusion) ? std::clamp(type.canopy_occlusion, 0.0f, FOLIAGE_MAX_CANOPY_OCCLUSION) : 0.0f;
+    if(!(occlusion > 0.0f) || !canopy.is_populated())
+    {
+        return {};
+    }
+    return {math::vec4(canopy.get_center(), std::log2(1.0f - occlusion)), math::vec4(mesh::get_canopy_inverse_radii(canopy), 0.0f)};
 }
 
 auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_field& field, float reach) -> float
@@ -171,6 +185,7 @@ void foliage_impostor_resources::create()
     uniforms_cache cache;
     cache.cache_uniform(nullptr, u_impostor_params, "u_impostor_params", bgfx::UniformType::Vec4);
     cache.cache_uniform(nullptr, u_impostor_center, "u_impostor_center", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_foliage_canopy, "u_foliage_canopy", bgfx::UniformType::Vec4, 2);
     cache.cache_uniform(nullptr, s_impostor_color, "s_impostor_color", bgfx::UniformType::Sampler);
     cache.cache_uniform(nullptr, s_impostor_normal, "s_impostor_normal", bgfx::UniformType::Sampler);
     cache.cache_uniform(nullptr, s_impostor_subsurface, "s_impostor_subsurface", bgfx::UniformType::Sampler);
@@ -193,6 +208,7 @@ void foliage_impostor_resources::bind(const foliage_type_draw& type) const
                                 math::length(bounds.get_extents()),
                                 type.is_foliage_shaded ? 1.0f : 0.0f));
     gfx::set_uniform(u_impostor_center, math::vec4(bounds.get_center(), 0.0f));
+    gfx::set_uniform(u_foliage_canopy, type.canopy.data(), 2);
     gfx::set_texture(s_impostor_color, 0, type.impostor_color);
     gfx::set_texture(s_impostor_normal, 1, type.impostor_normal);
     gfx::set_texture(s_impostor_subsurface, 2, type.impostor_subsurface);

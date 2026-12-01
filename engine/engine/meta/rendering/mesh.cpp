@@ -482,6 +482,8 @@ SAVE(mesh::load_data)
     try_save(ar, ser20::make_nvp("root_node", obj.root_node));
     try_save(ar, ser20::make_nvp("bbox", obj.bbox));
     try_save(ar, ser20::make_nvp("detail_bbox", obj.detail_bbox));
+    try_save(ar, ser20::make_nvp("canopy_bbox", obj.canopy_bbox));
+    try_save(ar, ser20::make_nvp("canopy_normals", obj.canopy_normals));
     try_save(ar, ser20::make_nvp("skin_is_prepared", obj.skin_is_prepared));
     try_save(ar, ser20::make_nvp("bone_palette_bones", obj.bone_palette_bones));
     try_save(ar, ser20::make_nvp("lods", obj.lods));
@@ -516,6 +518,8 @@ LOAD(mesh::load_data)
     try_load(ar, ser20::make_nvp("root_node", obj.root_node));
     try_load(ar, ser20::make_nvp("bbox", obj.bbox));
     try_load(ar, ser20::make_nvp("detail_bbox", obj.detail_bbox));
+    try_load(ar, ser20::make_nvp("canopy_bbox", obj.canopy_bbox));
+    try_load(ar, ser20::make_nvp("canopy_normals", obj.canopy_normals));
     try_load(ar, ser20::make_nvp("skin_is_prepared", obj.skin_is_prepared));
     try_load(ar, ser20::make_nvp("bone_palette_bones", obj.bone_palette_bones));
     try_load(ar, ser20::make_nvp("lods", obj.lods));

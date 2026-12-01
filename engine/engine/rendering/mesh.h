@@ -494,6 +494,12 @@ public:
         ///< The box of the full-detail level, set when coarser levels grow past it (lod_options::preserve_area grows
         ///< kept pieces about their centres); empty when it is bbox.
         math::bbox detail_bbox{};
+        ///< The box a plant's leaf cards fill in the mesh's root space, or the whole mesh without separate cards
+        ///< (mesh::bake_canopy), whose inscribed ellipsoid is its canopy; empty for a mesh with bones or morph targets.
+        math::bbox canopy_bbox{};
+        ///< How far bake_canopy bent the leaf cards' normals toward the canopy's (0 to 1; 0 when it bent none): what an
+        ///< impostor baked from the mesh shows.
+        float canopy_normals = 0.0f;
 
         ///< Additional LOD levels (LOD 1, 2, 3, ...) with simplified index buffers
         std::vector<lod_load_data> lods;
@@ -1109,6 +1115,24 @@ public:
     auto get_detail_bounds() const -> const math::bbox&;
 
     /**
+     * @brief The box the mesh's leaf cards fill in its root space (find_card_submeshes), or the whole mesh's for a plant
+     * modelled without separate cards (bake_canopy), whose inscribed ellipsoid is the plant's canopy: what canopy
+     * normals bend toward and what a Foliage Type's Canopy Occlusion darkens toward the middle of. Empty when the mesh
+     * has none, as one with bones or morph targets has none.
+     */
+    auto get_canopy_bounds() const -> const math::bbox&;
+
+    /**
+     * @brief One over the radii of the canopy's ellipsoid, the one inscribed in @p canopy (get_canopy_bounds): its
+     * half-extents, none under 5% of the widest, so a canopy as flat as one layer of cards still has a direction out of
+     * it everywhere.
+     */
+    static auto get_canopy_inverse_radii(const math::bbox& canopy) -> math::vec3;
+
+    /// How far the leaf cards' normals were bent toward the canopy's when the mesh was imported (load_data::canopy_normals).
+    auto get_canopy_normals() const -> float;
+
+    /**
      * @brief Gets the preparation status for this mesh.
      *
      * @return mesh_status The preparation status.
@@ -1285,6 +1309,28 @@ public:
      * full-detail triangles, so a compiled mesh answers as its source did.
      */
     static auto find_card_submeshes(const load_data& data) -> std::vector<bool>;
+
+    /**
+     * @brief Finds the canopy of @p data, the box its leaf cards fill in its root space (load_data::canopy_bbox), the
+     * trunk and branches left out; a plant modelled without separate cards (a shrub or a fern as one mass) is canopy
+     * whole. Bends the canopy's normals toward the canopy's shape by @p normals (0 to 1; load_data::canopy_normals
+     * records it once a normal was bent): the normal of the canopy's ellipsoid where a vertex lies, projected on the
+     * line of the vertex's normal (a two-sided leaf has no front), is mixed with the ellipsoid's normal, and the tangent
+     * frame turns with it. A vertex the trunk or branches share keeps its own, as does one without a normal. The crown
+     * then lights as one rounded mass instead of as flat cards. Made for two-sided leaves, whose back face mirrors the
+     * normal. A mesh with bones or morph targets keeps its normals and gets no canopy.
+     *
+     * Run before the levels are generated, so they and the pieces Preserve Area grows carry the bent normals.
+     *
+     * @param data The mesh, its normals changed in place.
+     * @param cards Its leaf card submeshes: find_card_submeshes(data); none make the whole mesh the canopy.
+     * @param normals How far the normals bend, 0 to 1.
+     */
+    static void bake_canopy(load_data& data, const std::vector<bool>& cards, float normals);
+
+    /// Whether bake_canopy finds a canopy in @p data: whole vertex and triangle data with positions, and no bones or morph
+    /// targets.
+    static auto can_bake_canopy(const load_data& data) -> bool;
 
     /**
      * @brief Restores LOD levels from load_data into the mesh.
@@ -1520,6 +1566,10 @@ protected:
     math::bbox bbox_;
     ///< The full-detail level's box when coarser levels grow past it (load_data::detail_bbox); empty when it is bbox_.
     math::bbox detail_bbox_;
+    ///< The box the leaf cards fill (load_data::canopy_bbox); empty when the mesh has none.
+    math::bbox canopy_bbox_;
+    ///< How far the leaf cards' normals were bent toward the canopy's (load_data::canopy_normals).
+    float canopy_normals_ = 0.0f;
     ///< Signed distance field baked at asset compile time, in object space. Consumed by the
     ///< GI tracer; invalid when the asset has none.
     std::vector<mesh_sdf> submesh_sdfs_;

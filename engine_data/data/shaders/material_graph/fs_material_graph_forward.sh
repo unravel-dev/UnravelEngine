@@ -156,7 +156,8 @@ void main()
 	                                   ComputeDiffuseColor(base_color, metallic),
 	                                   ComputeF0(0.5, base_color, metallic),
 	                                   roughness,
-	                                   saturate(s.ambient_occlusion),
+	                                   // The ambient light a plant's canopy lets reach the point (1 on every other surface).
+	                                   saturate(s.ambient_occlusion) * v_lod_params.w,
 	                                   gpu_pre_exposure.x);
 	vec3 diffuse_light = light.diffuse;
 	vec3 specular_light = light.specular;

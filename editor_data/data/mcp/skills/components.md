@@ -826,7 +826,14 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   0.25, ground_blend 0.8). base_shade (0 to 0.95) darkens a plant's colour
   toward its base, where the plants around it shade it, under every light and
   without a shadow pass; its highlights stay (grass that casts no shadow: about
-  0.5; a type with use_impostor is not shaded). The sun Light's contact_shadow
+  0.5; a type with use_impostor is not shaded). canopy_occlusion (0 to 0.95)
+  takes that share of the light from the sky and the surroundings from the
+  middle of the canopy the mesh's leaf cards fill, falling off from its surface
+  inward, so a crown's inner leaves are darker than its outer ones, up close
+  and as an impostor; it is their ambient occlusion, so their highlights and
+  the sunlight they scatter dim too, while the sunlight falling on them is
+  left to the shadows (trees and bushes about 0.5 to 0.7;
+  the canopy of a plant without separate leaf cards is the whole mesh). The sun Light's contact_shadow
   adds the blades' own small shadows on the ground. How it sways in the scene's Wind: wind_bend (0 to 2; grass 1,
   shrubs 0.5, trees 0.2, rocks 0), wind_flutter (0 to 1) and wind_distance
   (metres past which it stands still; 0 as far as drawn). use_impostor draws a

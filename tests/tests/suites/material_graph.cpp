@@ -1949,8 +1949,9 @@ void test_mesh_varyings()
               stand_in.size() == mesh.size(),
           "a surface and the stand-in read exactly what the mesh, terrain and graph vertex shaders write:" + unwritten);
     const auto lod = read.find("v_lod_params");
-    check(lod != read.end() && lod->second == "vec3" && read.count("v_pos") == 0,
-          "v_lod_params carries the share of the light a plant's base gets as its z, and no unread clip position is read");
+    check(lod != read.end() && lod->second == "vec4" && read.count("v_pos") == 0,
+          "v_lod_params carries the share of the light a plant's base gets as its z and the share of the ambient light its "
+          "canopy lets through as its w, and no unread clip position is read");
 }
 
 /// Emitters batch by what their materials bind: two materials of one code and the same values draw together, and any

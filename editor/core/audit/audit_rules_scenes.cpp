@@ -275,7 +275,8 @@ void check_foliage_impostors(rule_context& context, const document_scan& scan)
             context.count_unread();
             continue;
         }
-        if(has_current_foliage_impostor(*type.definition, mesh->second->facts.mesh->bounds))
+        const auto& mesh_facts = *mesh->second->facts.mesh;
+        if(has_current_foliage_impostor(*type.definition, mesh_facts.bounds, mesh_facts.canopy_normals))
         {
             continue;
         }

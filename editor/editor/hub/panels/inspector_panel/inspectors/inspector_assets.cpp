@@ -2419,7 +2419,7 @@ void inspect_foliage_impostor_bake(rtti::context& ctx, const asset_handle<foliag
     ImGui::PushStyleColor(ImGuiCol_Text, imgui_style::get_muted_text_color_u32());
     const char* state = is_pending ? "The impostor is being baked."
                       : !is_mesh_loaded ? "The mesh is loading."
-                      : has_current_foliage_impostor(*type, mesh_ptr->get_bounds())
+                      : has_current_foliage_impostor(*type, mesh_ptr->get_bounds(), mesh_ptr->get_canopy_normals())
                           ? "The impostor shows what the type draws."
                           : "The impostor is not baked from what the type draws: far plants draw the coarsest LOD.";
     ImGui::TextWrapped("%s", state);
@@ -2431,6 +2431,22 @@ void inspect_foliage_impostor_bake(rtti::context& ctx, const asset_handle<foliag
     }
     ImGui::EndDisabled();
     ImGui::SetItemTooltipEx("%s", "Draws the mesh from every frame again and writes the impostor's atlases beside the type.");
+}
+
+/// Puts on the rows of @p type what its mesh makes of them: a Canopy Occlusion over a mesh without a canopy darkens
+/// nothing.
+void add_foliage_type_notes(row_notes& notes, const foliage_type& type)
+{
+    if(!(type.canopy_occlusion > 0.0f) || !type.mesh_asset)
+    {
+        return;
+    }
+    auto mesh_ptr = type.mesh_asset.try_get();
+    if(mesh_ptr && !asset_handle<mesh>::is_empty(mesh_ptr) && !mesh_ptr->get_canopy_bounds().is_populated())
+    {
+        notes.add("canopy_occlusion",
+                  {true, "The mesh has no canopy, so nothing darkens. A mesh with bones or morph targets has none."});
+    }
 }
 } // namespace
 
@@ -2451,6 +2467,11 @@ auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
         entt::meta_any data_var;
         if(data_var_proxy.impl->getter(data_var))
         {
+            row_notes notes(data_var.base().data());
+            if(const auto* type = data_var.try_cast<foliage_type>())
+            {
+                add_foliage_type_notes(notes, *type);
+            }
             result |= ::unravel::inspect_var(ctx, data_var, data_var_proxy);
         }
     }

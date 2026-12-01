@@ -15,12 +15,16 @@
  *     indices that reach the copied vertices, the same every time;
  *   - a level of pieces of mixed sizes passes over a piece that does not fit what is left of its budget for the
  *     smaller ones after it, so it lands at its budget;
- *   - mesh::find_card_submeshes tells the submesh of leaf cards from the trunk.
+ *   - mesh::find_card_submeshes tells the submesh of leaf cards from the trunk;
+ *   - mesh::bake_canopy finds the box the leaf cards fill in the mesh's root space (the whole mesh's without cards),
+ *     bends their normals and tangent frames toward its ellipsoid's and leaves the trunk, and a mesh with morph
+ *     targets, alone.
  */
 
 #include "../tests.h"
 
 #include <engine/rendering/mesh.h>
+#include <engine/rendering/morph_targets.h>
 
 #include <array>
 #include <cmath>
@@ -37,32 +41,49 @@ namespace
 
 /// Faces in the needle submesh of make_tree_load_data.
 constexpr uint32_t TREE_CARD_COUNT = 2000;
+/// Vertices of the trunk of make_tree_load_data, which come first: sides times rings.
+constexpr uint32_t TREE_TRUNK_VERTICES = 16 * 33;
 
 void pack_tree_vertex(mesh::load_data& data, uint32_t vertex, const math::vec3& position, const math::vec3& normal,
-                      float u, float v)
+                      float u, float v, const math::vec3& tangent = math::vec3(1.0f, 0.0f, 0.0f),
+                      const math::vec3& bitangent = math::vec3(0.0f, 1.0f, 0.0f))
 {
     const float packed_position[4] = {position.x, position.y, position.z, 0.0f};
     const float packed_normal[4] = {normal.x, normal.y, normal.z, 0.0f};
     const float packed_uv[4] = {u, v, 0.0f, 0.0f};
+    const float packed_tangent[4] = {tangent.x, tangent.y, tangent.z, 0.0f};
+    const float packed_bitangent[4] = {bitangent.x, bitangent.y, bitangent.z, 0.0f};
     bgfx::vertexPack(packed_position, false, bgfx::Attrib::Position, data.vertex_format, data.vertex_data.data(), vertex);
     bgfx::vertexPack(packed_normal, false, bgfx::Attrib::Normal, data.vertex_format, data.vertex_data.data(), vertex);
     bgfx::vertexPack(packed_uv, false, bgfx::Attrib::TexCoord0, data.vertex_format, data.vertex_data.data(), vertex);
+    if(data.vertex_format.has(bgfx::Attrib::Tangent))
+    {
+        bgfx::vertexPack(packed_tangent, false, bgfx::Attrib::Tangent, data.vertex_format, data.vertex_data.data(), vertex);
+        bgfx::vertexPack(packed_bitangent, false, bgfx::Attrib::Bitangent, data.vertex_format, data.vertex_data.data(), vertex);
+    }
     data.bbox.add_point(position);
 }
 
 /// A tree the way plant models are built: an open trunk tube, and a canopy of separate leaf cards (two triangles,
-/// four vertices each, every vertex on an open edge) around it.
-auto make_tree_load_data() -> mesh::load_data
+/// four vertices each, every vertex on an open edge) around it. With @p with_frames its vertices carry tangents and
+/// bitangents, a card's along its two sides.
+auto make_tree_load_data(bool with_frames = false) -> mesh::load_data
 {
     mesh::load_data data;
     data.vertex_format.begin(bgfx::RendererType::Noop)
         .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
         .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float)
-        .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
-        .end();
+        .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float);
+    if(with_frames)
+    {
+        data.vertex_format.add(bgfx::Attrib::Tangent, 3, bgfx::AttribType::Float)
+            .add(bgfx::Attrib::Bitangent, 3, bgfx::AttribType::Float);
+    }
+    data.vertex_format.end();
     constexpr uint32_t sides = 16;
     constexpr uint32_t rings = 33;
     const uint32_t trunk_vertices = sides * rings;
+    static_assert(sides * rings == TREE_TRUNK_VERTICES, "the trunk's vertices come first");
     data.vertex_count = trunk_vertices + TREE_CARD_COUNT * 4;
     data.vertex_data.assign(size_t(data.vertex_count) * data.vertex_format.getStride(), 0u);
     data.bbox.reset();
@@ -118,10 +139,12 @@ auto make_tree_load_data() -> mesh::load_data
         const math::vec3 across = math::normalize(math::cross(normal, math::vec3(1.0f, 0.0f, 0.0f))) * 0.1f;
         const math::vec3 along = math::cross(normal, across);
         const uint32_t first = trunk_vertices + card * 4;
-        pack_tree_vertex(data, first + 0, centre - across - along, normal, 0.0f, 0.0f);
-        pack_tree_vertex(data, first + 1, centre + across - along, normal, 1.0f, 0.0f);
-        pack_tree_vertex(data, first + 2, centre + across + along, normal, 1.0f, 1.0f);
-        pack_tree_vertex(data, first + 3, centre - across + along, normal, 0.0f, 1.0f);
+        const math::vec3 tangent = math::normalize(across);
+        const math::vec3 bitangent = math::normalize(along);
+        pack_tree_vertex(data, first + 0, centre - across - along, normal, 0.0f, 0.0f, tangent, bitangent);
+        pack_tree_vertex(data, first + 1, centre + across - along, normal, 1.0f, 0.0f, tangent, bitangent);
+        pack_tree_vertex(data, first + 2, centre + across + along, normal, 1.0f, 1.0f, tangent, bitangent);
+        pack_tree_vertex(data, first + 3, centre - across + along, normal, 0.0f, 1.0f, tangent, bitangent);
         add_face(1, first + 0, first + 1, first + 2);
         add_face(1, first + 0, first + 2, first + 3);
     }
@@ -130,11 +153,16 @@ auto make_tree_load_data() -> mesh::load_data
     return data;
 }
 
+auto read_tree_attribute(const mesh::load_data& data, bgfx::Attrib::Enum attrib, uint32_t vertex) -> math::vec3
+{
+    float value[4];
+    bgfx::vertexUnpack(value, attrib, data.vertex_format, data.vertex_data.data(), vertex);
+    return {value[0], value[1], value[2]};
+}
+
 auto read_tree_position(const mesh::load_data& data, uint32_t vertex) -> math::vec3
 {
-    float position[4];
-    bgfx::vertexUnpack(position, bgfx::Attrib::Position, data.vertex_format, data.vertex_data.data(), vertex);
-    return {position[0], position[1], position[2]};
+    return read_tree_attribute(data, bgfx::Attrib::Position, vertex);
 }
 
 /// Surface area of one submesh of a generated level.
@@ -452,12 +480,195 @@ void test_seams_everywhere()
               std::to_string(data.triangle_count));
 }
 
+/// The normal of the ellipsoid inscribed in @p canopy at @p point: the gradient of its equation.
+auto get_test_canopy_outward(const math::bbox& canopy, const math::vec3& point) -> math::vec3
+{
+    const math::vec3 inverse_radii = mesh::get_canopy_inverse_radii(canopy);
+    return math::normalize((point - canopy.get_center()) * inverse_radii * inverse_radii);
+}
+
+auto is_near(const math::vec3& lhs, const math::vec3& rhs, float tolerance) -> bool
+{
+    return math::length(lhs - rhs) <= tolerance;
+}
+
+/// Whether the leaf card vertices of @p bent carry the normal of the canopy's ellipsoid projected on the line of the
+/// card's normal (@p reference holds the cards' own), mixed with the ellipsoid's by @p strength, and a tangent frame
+/// square to it.
+auto has_canopy_normals(const mesh::load_data& bent, const mesh::load_data& reference, float strength) -> bool
+{
+    for(uint32_t vertex = TREE_TRUNK_VERTICES; vertex < bent.vertex_count; ++vertex)
+    {
+        const math::vec3 outward = get_test_canopy_outward(bent.canopy_bbox, read_tree_position(bent, vertex));
+        const math::vec3 own = math::normalize(read_tree_attribute(reference, bgfx::Attrib::Normal, vertex));
+        const math::vec3 expected = math::normalize(own * (math::dot(own, outward) * (1.0f - strength)) + outward * strength);
+        const math::vec3 normal = read_tree_attribute(bent, bgfx::Attrib::Normal, vertex);
+        if(!is_near(normal, expected, 1e-4f))
+        {
+            return false;
+        }
+        if(!bent.vertex_format.has(bgfx::Attrib::Tangent))
+        {
+            continue;
+        }
+        const math::vec3 tangent = read_tree_attribute(bent, bgfx::Attrib::Tangent, vertex);
+        const math::vec3 bitangent = read_tree_attribute(bent, bgfx::Attrib::Bitangent, vertex);
+        const math::vec3 old_bitangent = read_tree_attribute(reference, bgfx::Attrib::Bitangent, vertex);
+        const bool is_square = std::abs(math::length(tangent) - 1.0f) < 1e-4f && std::abs(math::dot(tangent, normal)) < 1e-4f &&
+                               is_near(math::abs(bitangent), math::abs(math::cross(normal, tangent)), 1e-4f);
+        if(!is_square || math::dot(bitangent, old_bitangent) < 0.0f)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Whether the trunk's vertices (the first TREE_TRUNK_VERTICES) of @p lhs and @p rhs are the same bytes.
+auto is_same_trunk(const mesh::load_data& lhs, const mesh::load_data& rhs) -> bool
+{
+    const size_t bytes = size_t(TREE_TRUNK_VERTICES) * lhs.vertex_format.getStride();
+    return lhs.vertex_data.size() >= bytes && rhs.vertex_data.size() >= bytes &&
+           std::memcmp(lhs.vertex_data.data(), rhs.vertex_data.data(), bytes) == 0;
+}
+
+void test_canopy()
+{
+    // The canopy is the box of the needles alone; at 0 nothing bends.
+    auto plain = make_tree_load_data();
+    math::bbox needles;
+    for(uint32_t vertex = TREE_TRUNK_VERTICES; vertex < plain.vertex_count; ++vertex)
+    {
+        needles.add_point(read_tree_position(plain, vertex));
+    }
+    const auto original = plain.vertex_data;
+    mesh::bake_canopy(plain, mesh::find_card_submeshes(plain), 0.0f);
+    check(plain.canopy_bbox.min == needles.min && plain.canopy_bbox.max == needles.max,
+          "the canopy is the box the leaf cards fill, the trunk left out");
+    check(plain.vertex_data == original && plain.canopy_normals == 0.0f, "Canopy Normals of 0 keeps every normal");
+
+    // Every needle bends toward the canopy's ellipsoid, turned out of it first: most needles face up, so the ones under
+    // the middle turn over. The trunk keeps its normals.
+    const auto reference = make_tree_load_data(true);
+    for(const float strength : {1.0f, 0.5f})
+    {
+        auto bent = make_tree_load_data(true);
+        mesh::bake_canopy(bent, mesh::find_card_submeshes(bent), strength);
+        check(has_canopy_normals(bent, reference, strength) && is_same_trunk(bent, reference) && bent.canopy_normals == strength,
+              "Canopy Normals of " + std::to_string(strength) +
+                  " mixes the canopy's normal, projected on the line of each leaf card's normal, with the canopy's, "
+                  "and turns the tangent frame with it; the trunk keeps its own");
+    }
+
+    // Under a node the canopy is found where the node places the cards, and the normals bend as they did, carried back
+    // into the node's space: a quarter turn and a stretch along y leave the ellipsoid's normals the cards' own way.
+    auto unplaced = make_tree_load_data(true);
+    mesh::bake_canopy(unplaced, mesh::find_card_submeshes(unplaced), 1.0f);
+    auto placed = make_tree_load_data(true);
+    placed.root_node = std::make_unique<mesh::armature_node>();
+    placed.root_node->submeshes = {0, 1};
+    placed.root_node->local_transform.set_rotation(math::vec3(0.0f, 0.0f, -1.0f), math::vec3(0.0f, 1.0f, 0.0f), math::vec3(1.0f, 0.0f, 0.0f));
+    placed.root_node->local_transform.set_scale(math::vec3(1.0f, 2.0f, 1.0f));
+    const math::mat4 node = placed.root_node->local_transform.get_matrix();
+    math::bbox moved;
+    for(uint32_t vertex = TREE_TRUNK_VERTICES; vertex < placed.vertex_count; ++vertex)
+    {
+        moved.add_point(math::vec3(node * math::vec4(read_tree_position(placed, vertex), 1.0f)));
+    }
+    mesh::bake_canopy(placed, mesh::find_card_submeshes(placed), 1.0f);
+    bool same_normals = true;
+    for(uint32_t vertex = TREE_TRUNK_VERTICES; vertex < placed.vertex_count; ++vertex)
+    {
+        same_normals = same_normals && is_near(read_tree_attribute(placed, bgfx::Attrib::Normal, vertex),
+                                               read_tree_attribute(unplaced, bgfx::Attrib::Normal, vertex),
+                                               1e-3f);
+    }
+    check(is_near(placed.canopy_bbox.min, moved.min, 1e-4f) && is_near(placed.canopy_bbox.max, moved.max, 1e-4f),
+          "the canopy of cards under a node is the box they fill in the mesh's root space");
+    check(same_normals, "cards under a turned and stretched node bend as the same cards at the root do");
+
+    // A plant without separate leaf cards is canopy whole: a sphere's normals, bent toward the sphere's, stay its own.
+    auto sphere = make_split_sphere_load_data();
+    auto sphere_reference = make_split_sphere_load_data();
+    const auto sphere_cards = mesh::find_card_submeshes(sphere);
+    mesh::bake_canopy(sphere, sphere_cards, 1.0f);
+    bool keeps_normals = true;
+    for(uint32_t vertex = 0; vertex < sphere.vertex_count; ++vertex)
+    {
+        keeps_normals = keeps_normals && is_near(read_tree_attribute(sphere, bgfx::Attrib::Normal, vertex),
+                                                 math::normalize(read_tree_attribute(sphere_reference, bgfx::Attrib::Normal, vertex)),
+                                                 2e-2f);
+    }
+    check(std::none_of(sphere_cards.begin(), sphere_cards.end(), [](bool card) { return card; }) &&
+              is_near(sphere.canopy_bbox.min, sphere.bbox.min, 1e-4f) && is_near(sphere.canopy_bbox.max, sphere.bbox.max, 1e-4f) &&
+              keeps_normals && sphere.canopy_normals == 1.0f,
+          "a mesh without separate leaf cards is canopy whole, and a sphere's normals bent toward it stay its own");
+
+    // A leaf has no front: a card turned over bends to the same normal, so the bend is continuous where a leaf turns
+    // edge-on to the canopy.
+    auto turned = make_tree_load_data(true);
+    for(uint32_t vertex = TREE_TRUNK_VERTICES; vertex < turned.vertex_count; ++vertex)
+    {
+        const math::vec3 normal = -read_tree_attribute(turned, bgfx::Attrib::Normal, vertex);
+        const float packed[4] = {normal.x, normal.y, normal.z, 0.0f};
+        bgfx::vertexPack(packed, false, bgfx::Attrib::Normal, turned.vertex_format, turned.vertex_data.data(), vertex);
+    }
+    auto upright = make_tree_load_data(true);
+    mesh::bake_canopy(turned, mesh::find_card_submeshes(turned), 0.3f);
+    mesh::bake_canopy(upright, mesh::find_card_submeshes(upright), 0.3f);
+    bool is_two_sided = true;
+    for(uint32_t vertex = TREE_TRUNK_VERTICES; vertex < turned.vertex_count; ++vertex)
+    {
+        is_two_sided = is_two_sided && is_near(read_tree_attribute(turned, bgfx::Attrib::Normal, vertex),
+                                               read_tree_attribute(upright, bgfx::Attrib::Normal, vertex),
+                                               1e-4f);
+    }
+    check(is_two_sided, "cards turned over bend to the same normals: a leaf's normal counts as a line");
+
+    // Tangents the file left out (zero) stay out, so the mesh still works them out when it loads.
+    auto untangented = make_tree_load_data(true);
+    const float zero[4] = {};
+    for(uint32_t vertex = 0; vertex < untangented.vertex_count; ++vertex)
+    {
+        bgfx::vertexPack(zero, false, bgfx::Attrib::Tangent, untangented.vertex_format, untangented.vertex_data.data(), vertex);
+        bgfx::vertexPack(zero, false, bgfx::Attrib::Bitangent, untangented.vertex_format, untangented.vertex_data.data(), vertex);
+    }
+    mesh::bake_canopy(untangented, mesh::find_card_submeshes(untangented), 1.0f);
+    bool keeps_no_tangents = true;
+    for(uint32_t vertex = TREE_TRUNK_VERTICES; vertex < untangented.vertex_count; ++vertex)
+    {
+        const math::vec3 outward = get_test_canopy_outward(untangented.canopy_bbox, read_tree_position(untangented, vertex));
+        keeps_no_tangents = keeps_no_tangents && read_tree_attribute(untangented, bgfx::Attrib::Tangent, vertex) == math::vec3(0.0f) &&
+                            read_tree_attribute(untangented, bgfx::Attrib::Bitangent, vertex) == math::vec3(0.0f) &&
+                            is_near(read_tree_attribute(untangented, bgfx::Attrib::Normal, vertex), outward, 1e-4f);
+    }
+    check(keeps_no_tangents, "a card without tangents bends its normal and makes up no tangent frame");
+
+    // A vertex the trunk shares with the leaf cards (welded where a branch meets its leaves) keeps its normal.
+    auto welded = make_tree_load_data();
+    const uint32_t shared_vertex = TREE_TRUNK_VERTICES;
+    welded.triangle_data[0].indices[0] = shared_vertex;
+    const math::vec3 shared_normal = read_tree_attribute(welded, bgfx::Attrib::Normal, shared_vertex);
+    mesh::bake_canopy(welded, mesh::find_card_submeshes(welded), 1.0f);
+    check(read_tree_attribute(welded, bgfx::Attrib::Normal, shared_vertex) == shared_normal &&
+              read_tree_attribute(welded, bgfx::Attrib::Normal, shared_vertex + 1) != shared_normal,
+          "a leaf card vertex the trunk shares keeps its normal; the card's others bend");
+
+    // A mesh whose vertices morph keeps its normals and gets no canopy.
+    auto morphing = make_tree_load_data();
+    morphing.morph_targets.targets.emplace_back();
+    mesh::bake_canopy(morphing, mesh::find_card_submeshes(morphing), 1.0f);
+    check(!morphing.canopy_bbox.is_populated() && morphing.vertex_data == original && morphing.canopy_normals == 0.0f,
+          "a mesh with morph targets keeps its normals and gets no canopy");
+}
+
 void run_mesh_lods_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_small_pieces_drop());
     RUN_CASE(test_seams_everywhere());
     RUN_CASE(test_preserve_area());
     RUN_CASE(test_mixed_pieces_fill_the_budget());
+    RUN_CASE(test_canopy());
 }
 
 } // namespace

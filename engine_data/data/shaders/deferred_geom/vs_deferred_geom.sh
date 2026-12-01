@@ -81,17 +81,22 @@ void main()
     v_texcoord0 = a_texcoord0;
     // x: the LOD transition's dither; y: how much of the ground's look a plant takes on as it thins out
     // (fs_material_graph_gbuffer.sh's ground); z: the share of the light that reaches the vertex, which darkens a
-    // plant toward its base (its type's Base Shade) and is 1 on everything else.
+    // plant toward its base (its type's Base Shade); w: the share of the ambient light that reaches it inside the
+    // plant's canopy (its type's Canopy Occlusion, at its point in the mesh's root space). z and w are 1 on everything
+    // else.
 #if SKINNED_INSTANCED
-    v_lod_params = vec3(i_data0.z, 0.0, 1.0);
+    v_lod_params = vec4(i_data0.z, 0.0, 1.0, 1.0);
 #elif SKINNED_BAKED_INSTANCED
-    v_lod_params = vec3(i_data3.z, 0.0, 1.0);
+    v_lod_params = vec4(i_data3.z, 0.0, 1.0, 1.0);
 #elif FOLIAGE
-    v_lod_params = vec3(i_data0.y, u_foliage_thinning.w * thinning_progress, foliage_base_light(a_position));
+    v_lod_params = vec4(i_data0.y,
+                        u_foliage_thinning.w * thinning_progress,
+                        foliage_base_light(a_position),
+                        foliage_canopy_light(mul(u_foliage_node, vec4(a_position, 1.0)).xyz));
 #elif INSTANCED
-    v_lod_params = vec3(i_data3.w, 0.0, 1.0);
+    v_lod_params = vec4(i_data3.w, 0.0, 1.0, 1.0);
 #else
-    v_lod_params = vec3(u_lod_params.xy, 1.0);
+    v_lod_params = vec4(u_lod_params.xy, 1.0, 1.0);
 #endif
 
 #if MATERIAL_OBJECT_DATA

@@ -285,6 +285,8 @@ void mesh::dispose()
     // Reset structures
     bbox_.reset();
     detail_bbox_.reset();
+    canopy_bbox_.reset();
+    canopy_normals_ = 0.0f;
 }
 
 namespace
@@ -564,6 +566,8 @@ auto mesh::load_mesh(load_data&& data, bool hardware_copy) -> bool
     }
     result &= set_bounding_box(data.bbox);
     detail_bbox_ = data.detail_bbox;
+    canopy_bbox_ = data.canopy_bbox;
+    canopy_normals_ = data.canopy_normals;
     result &= set_vertex_source(std::move(data.vertex_data), data.vertex_count, data.vertex_format);
     result &= set_primitives(std::move(data.triangle_data));
     result &= set_submeshes(data.submeshes);
@@ -2965,6 +2969,307 @@ auto is_lod_level_kept(uint32_t faces, uint32_t previous_faces) -> bool
 }
 } // namespace
 
+namespace
+{
+/// A vertex's tangent frame, unit vectors in its node's space; an axis the vertex does not carry (zero in the file, or
+/// no attribute) is zero.
+struct canopy_vertex_frame
+{
+    math::vec3 normal{0.0f};
+    math::vec3 tangent{0.0f};
+    math::vec3 bitangent{0.0f};
+};
+
+/// Each submesh's node in @p data's root space; identity for a submesh no node names.
+auto get_canopy_submesh_nodes(const mesh::load_data& data) -> std::vector<math::mat4>
+{
+    std::vector<math::transform> transforms(data.submeshes.size());
+    accumulate_submesh_node_transforms(data.root_node, math::transform{}, transforms);
+    std::vector<math::mat4> nodes;
+    nodes.reserve(transforms.size());
+    for(const auto& transform : transforms)
+    {
+        nodes.push_back(transform.get_matrix());
+    }
+    return nodes;
+}
+
+/// The submeshes @p data's canopy is made of: its leaf cards (@p cards), or every submesh of a plant modelled without
+/// separate cards (a shrub or a fern as one mass).
+auto get_canopy_submeshes(const mesh::load_data& data, const std::vector<bool>& cards) -> std::vector<bool>
+{
+    const bool has_cards = std::any_of(cards.begin(), cards.end(), [](bool card) { return card; });
+    return has_cards ? cards : std::vector<bool>(data.submeshes.size(), true);
+}
+
+/// Calls @p visit(corners, submesh) for each face of each submesh @p wanted(submesh) takes whose corners are all
+/// vertices of @p data.
+template<typename Wanted, typename Visit>
+void for_each_submesh_face(const mesh::load_data& data, Wanted&& wanted, Visit&& visit)
+{
+    for(size_t s = 0; s < data.submeshes.size(); ++s)
+    {
+        const auto& submesh = data.submeshes[s];
+        if(!wanted(s) || submesh.face_start < 0)
+        {
+            continue;
+        }
+        const uint32_t face_end = std::min(uint32_t(submesh.face_start) + submesh.face_count, data.triangle_count);
+        for(uint32_t face = uint32_t(submesh.face_start); face < face_end; ++face)
+        {
+            const auto& corners = data.triangle_data[face].indices;
+            const bool is_whole = std::all_of(corners.begin(), corners.end(), [&](uint32_t vertex) { return vertex < data.vertex_count; });
+            if(is_whole)
+            {
+                visit(corners, s);
+            }
+        }
+    }
+}
+
+/// Whether submesh @p submesh is one of the canopy's (@p canopy marks them).
+auto is_canopy_submesh(const std::vector<bool>& canopy, size_t submesh) -> bool
+{
+    return submesh < canopy.size() && canopy[submesh];
+}
+
+/// For each vertex of @p data, the canopy submesh whose node places it (the first of the canopy's to reach it);
+/// data.submeshes.size() for a vertex outside the canopy.
+auto find_canopy_vertex_submeshes(const mesh::load_data& data, const std::vector<bool>& canopy) -> std::vector<size_t>
+{
+    std::vector<size_t> placed_by(data.vertex_count, data.submeshes.size());
+    for_each_submesh_face(data,
+                          [&](size_t submesh) { return is_canopy_submesh(canopy, submesh); },
+                          [&](const auto& corners, size_t submesh)
+                          {
+                              for(const uint32_t vertex : corners)
+                              {
+                                  placed_by[vertex] = std::min(placed_by[vertex], submesh);
+                              }
+                          });
+    return placed_by;
+}
+
+/// The vertices of the canopy that keep their normals: those a submesh outside it shares (the trunk and branches where
+/// they meet the leaves), and those two of its submeshes place under different nodes (@p nodes), which one bend cannot
+/// suit. @p placed_by is find_canopy_vertex_submeshes.
+auto find_fixed_canopy_vertices(const mesh::load_data& data,
+                                const std::vector<bool>& canopy,
+                                const std::vector<math::mat4>& nodes,
+                                const std::vector<size_t>& placed_by) -> std::vector<bool>
+{
+    std::vector<bool> fixed(data.vertex_count, false);
+    for_each_submesh_face(data,
+                          [](size_t) { return true; },
+                          [&](const auto& corners, size_t submesh)
+                          {
+                              for(const uint32_t vertex : corners)
+                              {
+                                  const size_t first = placed_by[vertex];
+                                  const bool is_outside = !is_canopy_submesh(canopy, submesh);
+                                  fixed[vertex] = fixed[vertex] || is_outside || (first < nodes.size() && nodes[first] != nodes[submesh]);
+                              }
+                          });
+    return fixed;
+}
+
+/// Where vertex @p vertex of @p data lies in its node's space.
+auto read_canopy_position(const mesh::load_data& data, uint32_t vertex) -> math::vec3
+{
+    float value[4] = {};
+    bgfx::vertexUnpack(value, bgfx::Attrib::Position, data.vertex_format, data.vertex_data.data(), vertex);
+    return {value[0], value[1], value[2]};
+}
+
+/// The box the vertices of the canopy fill in @p data's root space (@p placed_by: find_canopy_vertex_submeshes).
+auto find_canopy_bounds(const mesh::load_data& data, const std::vector<math::mat4>& nodes, const std::vector<size_t>& placed_by)
+    -> math::bbox
+{
+    math::bbox bounds;
+    for(uint32_t vertex = 0; vertex < data.vertex_count; ++vertex)
+    {
+        if(placed_by[vertex] < nodes.size())
+        {
+            bounds.add_point(math::vec3(nodes[placed_by[vertex]] * math::vec4(read_canopy_position(data, vertex), 1.0f)));
+        }
+    }
+    return bounds;
+}
+
+/// Vertex @p vertex's tangent frame, each axis normalized, or zero where @p data has none for it.
+auto read_canopy_frame(const mesh::load_data& data, uint32_t vertex) -> canopy_vertex_frame
+{
+    const auto read = [&](bgfx::Attrib::Enum attrib) -> math::vec3
+    {
+        if(!data.vertex_format.has(attrib))
+        {
+            return math::vec3(0.0f);
+        }
+        float value[4] = {};
+        bgfx::vertexUnpack(value, attrib, data.vertex_format, data.vertex_data.data(), vertex);
+        const math::vec3 axis(value[0], value[1], value[2]);
+        const float length = math::length(axis);
+        return length > 1e-6f ? axis / length : math::vec3(0.0f);
+    };
+    return {read(bgfx::Attrib::Normal), read(bgfx::Attrib::Tangent), read(bgfx::Attrib::Bitangent)};
+}
+
+/// Stores @p frame's axes as vertex @p vertex's; a zero axis is left as it is, so a tangent the file left out is still
+/// worked out when the mesh loads.
+void write_canopy_frame(mesh::load_data& data, uint32_t vertex, const canopy_vertex_frame& frame)
+{
+    const auto write = [&](bgfx::Attrib::Enum attrib, const math::vec3& axis)
+    {
+        if(data.vertex_format.has(attrib) && math::length(axis) > 0.0f)
+        {
+            const math::vec4 value(axis, 0.0f);
+            bgfx::vertexPack(math::value_ptr(value), true, attrib, data.vertex_format, data.vertex_data.data(), vertex);
+        }
+    };
+    write(bgfx::Attrib::Normal, frame.normal);
+    write(bgfx::Attrib::Tangent, frame.tangent);
+    write(bgfx::Attrib::Bitangent, frame.bitangent);
+}
+
+/// The normal of the ellipsoid inscribed in @p bounds (of inverse radii @p inverse_radii) at root point @p point, in
+/// the space of the node @p node places vertices from: the gradient of the ellipsoid's equation, carried by the node's
+/// transpose as normals are carried back. Zero at the middle, where it has no direction.
+auto get_canopy_outward(const math::bbox& bounds, const math::vec3& inverse_radii, const math::vec3& point, const math::mat4& node)
+    -> math::vec3
+{
+    const math::vec3 scaled = (point - bounds.get_center()) * inverse_radii;
+    const math::vec3 gradient = scaled * inverse_radii;
+    const math::vec3 local = math::transpose(math::mat3(node)) * gradient;
+    const float length = math::length(local);
+    return length > 1e-6f ? local / length : math::vec3(0.0f);
+}
+
+/// For each vertex of the canopy, the canopy's normal where it lies (get_canopy_outward) in its node's space; zero
+/// outside the canopy.
+auto find_canopy_outwards(const mesh::load_data& data,
+                          const std::vector<math::mat4>& nodes,
+                          const std::vector<size_t>& placed_by,
+                          const math::bbox& bounds) -> std::vector<math::vec3>
+{
+    const math::vec3 inverse_radii = mesh::get_canopy_inverse_radii(bounds);
+    std::vector<math::vec3> outwards(data.vertex_count, math::vec3(0.0f));
+    for(uint32_t vertex = 0; vertex < data.vertex_count; ++vertex)
+    {
+        if(placed_by[vertex] < nodes.size())
+        {
+            const auto& node = nodes[placed_by[vertex]];
+            const math::vec3 point(node * math::vec4(read_canopy_position(data, vertex), 1.0f));
+            outwards[vertex] = get_canopy_outward(bounds, inverse_radii, point, node);
+        }
+    }
+    return outwards;
+}
+
+/// The normal a vertex of normal @p normal bends to toward @p outward (unit vectors) by @p strength (above 0): the
+/// canopy's normal projected on the line of the vertex's normal, mixed with the canopy's normal. A two-sided leaf has no
+/// front, so its normal counts as a line: the projection turns it out of the canopy, as far as the two agree, and the
+/// bend is continuous wherever a leaf turns edge-on to the canopy. The canopy's share never falls below @p strength, so
+/// the two never cancel.
+auto bend_canopy_normal(const math::vec3& normal, const math::vec3& outward, float strength) -> math::vec3
+{
+    return math::normalize(normal * (math::dot(normal, outward) * (1.0f - strength)) + outward * strength);
+}
+
+/// A unit vector square to @p axis (a unit vector), from the world axis least along it.
+auto get_canopy_perpendicular(const math::vec3& axis) -> math::vec3
+{
+    const math::vec3 abs_axis = math::abs(axis);
+    const math::vec3 helper = abs_axis.x <= abs_axis.y && abs_axis.x <= abs_axis.z ? math::vec3(1.0f, 0.0f, 0.0f)
+                              : abs_axis.y <= abs_axis.z                          ? math::vec3(0.0f, 1.0f, 0.0f)
+                                                                                  : math::vec3(0.0f, 0.0f, 1.0f);
+    return math::normalize(math::cross(axis, helper));
+}
+
+/// @p frame with its normal bent toward @p outward by @p strength (bend_canopy_normal). The tangent is made square to
+/// the new normal and the bitangent kept on its side, each only where the vertex has one.
+auto bend_canopy_frame(const canopy_vertex_frame& frame, const math::vec3& outward, float strength) -> canopy_vertex_frame
+{
+    canopy_vertex_frame bent;
+    bent.normal = bend_canopy_normal(frame.normal, outward, strength);
+    if(math::length(frame.tangent) > 0.0f)
+    {
+        math::vec3 tangent = frame.tangent - bent.normal * math::dot(bent.normal, frame.tangent);
+        if(!(math::length(tangent) > 1e-4f) && math::length(frame.bitangent) > 0.0f)
+        {
+            // The old tangent lies along the new normal: the bitangent gives the surface's other axis.
+            tangent = math::cross(frame.bitangent, bent.normal);
+        }
+        bent.tangent = math::length(tangent) > 1e-4f ? math::normalize(tangent) : get_canopy_perpendicular(bent.normal);
+    }
+    if(math::length(bent.tangent) > 0.0f && math::length(frame.bitangent) > 0.0f)
+    {
+        const math::vec3 bitangent = math::cross(bent.normal, bent.tangent);
+        bent.bitangent = math::dot(bitangent, frame.bitangent) < 0.0f ? -bitangent : bitangent;
+    }
+    else
+    {
+        bent.bitangent = frame.bitangent;
+    }
+    return bent;
+}
+
+/// Bends the normals of the canopy's vertices (@p placed_by: find_canopy_vertex_submeshes) toward the canopy @p bounds
+/// by @p strength (bend_canopy_frame), but those that keep theirs (find_fixed_canopy_vertices) and those without a
+/// normal, which the mesh works out when it loads. Returns how many it bent.
+auto bend_canopy_normals(mesh::load_data& data,
+                         const std::vector<bool>& canopy,
+                         const std::vector<math::mat4>& nodes,
+                         const std::vector<size_t>& placed_by,
+                         const math::bbox& bounds,
+                         float strength) -> uint32_t
+{
+    const auto fixed = find_fixed_canopy_vertices(data, canopy, nodes, placed_by);
+    const auto outwards = find_canopy_outwards(data, nodes, placed_by, bounds);
+    uint32_t bent = 0;
+    for(uint32_t vertex = 0; vertex < data.vertex_count; ++vertex)
+    {
+        if(fixed[vertex] || !(math::length(outwards[vertex]) > 0.0f))
+        {
+            continue;
+        }
+        const auto frame = read_canopy_frame(data, vertex);
+        if(math::length(frame.normal) > 0.0f)
+        {
+            write_canopy_frame(data, vertex, bend_canopy_frame(frame, outwards[vertex], strength));
+            ++bent;
+        }
+    }
+    return bent;
+}
+} // namespace
+
+auto mesh::can_bake_canopy(const load_data& data) -> bool
+{
+    // Bones and morph targets keep normals of their own.
+    const bool has_data = data.vertex_count > 0 && data.triangle_count > 0 && data.triangle_data.size() >= data.triangle_count &&
+                          data.vertex_data.size() >= size_t(data.vertex_count) * data.vertex_format.getStride();
+    return has_data && data.morph_targets.empty() && !data.skin_data.has_bones() && data.vertex_format.has(bgfx::Attrib::Position);
+}
+
+void mesh::bake_canopy(load_data& data, const std::vector<bool>& cards, float normals)
+{
+    data.canopy_bbox = math::bbox{};
+    data.canopy_normals = 0.0f;
+    if(!can_bake_canopy(data))
+    {
+        return;
+    }
+    const auto canopy = get_canopy_submeshes(data, cards);
+    const auto nodes = get_canopy_submesh_nodes(data);
+    const auto placed_by = find_canopy_vertex_submeshes(data, canopy);
+    data.canopy_bbox = find_canopy_bounds(data, nodes, placed_by);
+    const float strength = std::isfinite(normals) ? std::clamp(normals, 0.0f, 1.0f) : 0.0f;
+    if(strength > 0.0f && data.canopy_bbox.is_populated() && bend_canopy_normals(data, canopy, nodes, placed_by, data.canopy_bbox, strength) > 0)
+    {
+        data.canopy_normals = strength;
+    }
+}
+
 auto mesh::find_card_submeshes(const load_data& data) -> std::vector<bool>
 {
     const bool can_read = data.vertex_count > 0 && data.triangle_count > 0 && data.triangle_data.size() >= data.triangle_count &&
@@ -3168,6 +3473,25 @@ auto mesh::get_bounds() const -> const math::bbox&
 auto mesh::get_detail_bounds() const -> const math::bbox&
 {
     return detail_bbox_.is_populated() ? detail_bbox_ : bbox_;
+}
+
+auto mesh::get_canopy_bounds() const -> const math::bbox&
+{
+    return canopy_bbox_;
+}
+
+auto mesh::get_canopy_normals() const -> float
+{
+    return canopy_normals_;
+}
+
+auto mesh::get_canopy_inverse_radii(const math::bbox& canopy) -> math::vec3
+{
+    // The least radius as a share of the widest.
+    constexpr float min_radius_share = 0.05f;
+    const math::vec3 extents = canopy.get_extents();
+    const float least = std::max(std::max(extents.x, std::max(extents.y, extents.z)) * min_radius_share, 1e-6f);
+    return 1.0f / math::max(extents, math::vec3(least));
 }
 
 auto mesh::get_status() const -> mesh_status

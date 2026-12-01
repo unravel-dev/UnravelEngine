@@ -118,7 +118,16 @@ auto make_mesh_data() -> mesh::load_data
         data.gi_source_geometry.positions.emplace_back(float(i), float(i) * 0.5f, -float(i));
         data.gi_source_geometry.indices.push_back(i);
     }
+    data.bbox = math::bbox(math::vec3(-2.0f, 0.0f, -2.0f), math::vec3(2.0f, 6.0f, 2.0f));
+    data.detail_bbox = math::bbox(math::vec3(-1.5f, 0.0f, -1.5f), math::vec3(1.5f, 5.0f, 1.5f));
+    data.canopy_bbox = math::bbox(math::vec3(-1.25f, 2.0f, -1.0f), math::vec3(1.25f, 5.0f, 1.0f));
+    data.canopy_normals = 0.6f;
     return data;
+}
+
+auto is_same_box(const math::bbox& lhs, const math::bbox& rhs) -> bool
+{
+    return lhs.min == rhs.min && lhs.max == rhs.max;
 }
 
 auto is_same_mesh_data(const mesh::load_data& lhs, const mesh::load_data& rhs) -> bool
@@ -126,7 +135,9 @@ auto is_same_mesh_data(const mesh::load_data& lhs, const mesh::load_data& rhs) -
     if(lhs.vertex_count != rhs.vertex_count || lhs.vertex_data != rhs.vertex_data ||
        lhs.triangle_count != rhs.triangle_count || lhs.triangle_data.size() != rhs.triangle_data.size() ||
        lhs.gi_source_geometry.positions != rhs.gi_source_geometry.positions ||
-       lhs.gi_source_geometry.indices != rhs.gi_source_geometry.indices)
+       lhs.gi_source_geometry.indices != rhs.gi_source_geometry.indices || !is_same_box(lhs.bbox, rhs.bbox) ||
+       !is_same_box(lhs.detail_bbox, rhs.detail_bbox) || !is_same_box(lhs.canopy_bbox, rhs.canopy_bbox) ||
+       lhs.canopy_normals != rhs.canopy_normals)
     {
         return false;
     }
@@ -195,7 +206,7 @@ void test_packed_mesh_round_trip()
     const auto binary = save_binary_mesh(data);
     mesh::load_data from_binary;
     check(load_binary_mesh(binary, from_binary), "the binary mesh loads");
-    check(is_same_mesh_data(from_binary, data), "and holds the triangles, bone weights and GI source geometry saved");
+    check(is_same_mesh_data(from_binary, data), "and holds the triangles, bone weights, GI source geometry, boxes and canopy saved");
 
     const auto json = save_json_mesh(data);
     mesh::load_data from_json;

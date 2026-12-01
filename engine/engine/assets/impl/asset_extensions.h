@@ -333,11 +333,13 @@ inline auto get_format_version<unravel::mesh>() -> uint64_t
     //     vertex copies after the mesh's own vertices; the GI bakes those leaf cards from full detail.
     // 36: a mesh whose coarser levels grow their pieces (Preserve Area) keeps its full-detail level's box (detail_bbox)
     //     beside the box of every level, so its size on screen and its height measure the object as drawn up close.
+    // 37: a mesh keeps the box its leaf cards fill, or its own without them (canopy_bbox), and Canopy Normals bends
+    //     their normals toward it.
     //
     // NOTE: the compiled asset is a function of the BAKE ALGORITHM, not only of the source
     // mesh. Any change to mesh_sdf_baker that alters its output needs a bump here, or existing
     // projects silently keep the field produced by the previous code. The same holds for the card builder.
-    return 36;
+    return 37;
 }
 
 template<>
@@ -368,7 +370,8 @@ inline auto get_format_version<unravel::material>() -> uint64_t
     //     keeps the stage it reads the ground at.
     // 27: a mesh's pixels read the share of the light a plant's base gets (v_lod_params.z) and not the clip position
     //     (v_pos), which nothing read.
-    return 27;
+    // 28: and the share of the ambient light a plant's canopy lets through (v_lod_params.w).
+    return 28;
 }
 
 template<>
@@ -403,7 +406,8 @@ inline auto get_format_version<unravel::foliage_type>() -> uint64_t
 {
     // 3: the impostor settings and the handles of its baked atlases. 4: how it sways in the wind.
     // 5: how it thins out and takes the ground's colour far away. 6: how dark its plants are at their base.
-    return 6;
+    // 7: how dark the middle of its canopy is in ambient light.
+    return 7;
 }
 
 template<>

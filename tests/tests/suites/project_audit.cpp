@@ -1087,7 +1087,8 @@ void test_foliage_impostor_rule(rtti::context& ctx)
             definition->impostor_color = atlas;
             definition->impostor_normal = atlas;
             definition->impostor_subsurface = atlas;
-            definition->impostor_source = unravel::get_foliage_impostor_source(*definition, tree.facts.mesh->bounds);
+            definition->impostor_source =
+                unravel::get_foliage_impostor_source(*definition, tree.facts.mesh->bounds, tree.facts.mesh->canopy_normals);
         }
         audit::foliage_type_use use;
         use.type = key;
@@ -1101,7 +1102,7 @@ void test_foliage_impostor_rule(rtti::context& ctx)
     auto moved = make_type("app:/data/Trees/spruce.foliage", true);
     auto moved_definition = std::make_shared<unravel::foliage_type>(*moved.definition);
     moved_definition->impostor_source =
-        unravel::get_foliage_impostor_source(*moved_definition, math::bbox(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 4.0f, 1.0f)));
+        unravel::get_foliage_impostor_source(*moved_definition, math::bbox(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 4.0f, 1.0f)), 0.0f);
     moved.definition = moved_definition;
     in.scan.foliage_types = {unbaked, current, moved};
     const auto issues = check_with(in, &audit::detail::check_scenes);

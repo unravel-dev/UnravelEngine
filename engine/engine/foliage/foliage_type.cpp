@@ -167,7 +167,7 @@ void foliage_lod_table::prepare(const foliage_type& type, uint32_t lod_count, bo
     this->lod_count = uint8_t(lod_count);
 }
 
-auto get_foliage_impostor_source(const foliage_type& type, const math::bbox& mesh_bounds) -> uint64_t
+auto get_foliage_impostor_source(const foliage_type& type, const math::bbox& mesh_bounds, float mesh_canopy_normals) -> uint64_t
 {
     uint64_t hash = XXH3_64bits("foliage_impostor", 16);
     const auto mix_bytes = [&hash](const void* data, size_t size)
@@ -197,13 +197,19 @@ auto get_foliage_impostor_source(const foliage_type& type, const math::bbox& mes
                                              int32_t(std::lround(extents.y * 1e4f)),
                                              int32_t(std::lround(extents.z * 1e4f))};
     mix_bytes(settings.data(), sizeof(settings));
+    // A mesh whose normals were not bent adds nothing: its fingerprint is that of its uid, materials, frames and bounds.
+    if(mesh_canopy_normals > 0.0f)
+    {
+        const int32_t canopy_normals = int32_t(std::lround(mesh_canopy_normals * 1e4f));
+        mix_bytes(&canopy_normals, sizeof(canopy_normals));
+    }
     return hash;
 }
 
-auto has_current_foliage_impostor(const foliage_type& type, const math::bbox& mesh_bounds) -> bool
+auto has_current_foliage_impostor(const foliage_type& type, const math::bbox& mesh_bounds, float mesh_canopy_normals) -> bool
 {
     return type.use_impostor && type.impostor_color && type.impostor_normal && type.impostor_subsurface &&
-           type.impostor_source == get_foliage_impostor_source(type, mesh_bounds);
+           type.impostor_source == get_foliage_impostor_source(type, mesh_bounds, mesh_canopy_normals);
 }
 
 auto get_foliage_slot_material(const foliage_type& type, const std::vector<asset_handle<material>>& imported, size_t slot)

@@ -43,7 +43,7 @@ void take_foliage_impostor(foliage_type_draw& draw)
     draw.impostor_normal.reset();
     draw.impostor_subsurface.reset();
     draw.impostor_lod = FOLIAGE_NO_IMPOSTOR;
-    if(!has_current_foliage_impostor(*draw.type, draw.mesh_ptr->get_bounds()))
+    if(!has_current_foliage_impostor(*draw.type, draw.mesh_ptr->get_bounds(), draw.mesh_ptr->get_canopy_normals()))
     {
         return;
     }
@@ -564,6 +564,7 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
         draw.wind = get_foliage_type_wind(*draw.type);
         draw.shape = get_foliage_type_shape(detail);
         draw.base_light = get_foliage_type_base_light(*draw.type);
+        draw.canopy = get_foliage_type_canopy(*draw.type, draw.mesh_ptr->get_canopy_bounds());
         select.sway_margin = 0.0f;
         any_drawn = true;
     }

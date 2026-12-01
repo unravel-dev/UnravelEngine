@@ -8,6 +8,7 @@
 #include <hpp/uuid.hpp>
 #include <math/math.h>
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -77,6 +78,9 @@ struct foliage_type_draw
     /// Its Base Shade as the shaders read it (get_foliage_type_base_light, u_foliage_params.w): the log2 of the share of
     /// the light its plants' lowest point gets; 0 for all of it.
     float base_light = 0.0f;
+    /// Its canopy as the shaders read it (get_foliage_type_canopy, foliage_canopy.sh's u_foliage_canopy); all 0 (all
+    /// the ambient light everywhere) without Canopy Occlusion or a canopy.
+    std::array<math::vec4, 2> canopy{};
 
     /// Whether its plants sway in a wind blowing with @p turbulence (0 to 1): it bends, or it flutters in a turbulent
     /// wind.

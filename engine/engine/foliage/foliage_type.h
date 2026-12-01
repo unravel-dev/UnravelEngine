@@ -73,6 +73,13 @@ struct foliage_type
     /// lost; the colour and subsurface colour darken so for every light (not the specular), without a shadow pass. A
     /// type that draws an impostor (use_impostor) is not shaded: its impostor is baked without it.
     float base_shade = 0.0f;
+    /// 0 to FOLIAGE_MAX_CANOPY_OCCLUSION: how much of the light from the sky and the surroundings the middle of the
+    /// plant's canopy loses, the ellipsoid its mesh's leaf cards fill, or the whole mesh without separate cards
+    /// (mesh::get_canopy_bounds). That light falls off from the canopy's surface inward as through an even canopy, so a
+    /// crown's inner leaves and the branches among them are darker than its outer ones, up close and as an impostor. It
+    /// is their ambient occlusion: their highlights and the sunlight they scatter dim with it too, while the sunlight
+    /// falling on them is left to the shadows. A mesh with bones or morph targets has no canopy.
+    float canopy_occlusion = 0.0f;
 
     /// The plant casts a shadow.
     bool casts_shadows = true;
@@ -144,6 +151,9 @@ constexpr float FOLIAGE_MIN_THINNING_KEEP = 0.05f;
 /// The darkest a type's Base Shade makes its plants' base: some light always reaches it.
 constexpr float FOLIAGE_MAX_BASE_SHADE = 0.95f;
 
+/// The most a type's Canopy Occlusion takes of the ambient light at its canopy's middle: some always reaches it.
+constexpr float FOLIAGE_MAX_CANOPY_OCCLUSION = 0.95f;
+
 /// The least share of its pixels a plant that thinning leaves out keeps and still casts its shadow: a shadow has no
 /// dither, so a plant casts while it is mostly there.
 constexpr float FOLIAGE_SHADOW_MIN_PRESENCE = 0.5f;
@@ -172,15 +182,18 @@ constexpr uint32_t FOLIAGE_MAX_IMPOSTOR_FRAMES = 16;
 ENGINE_EXPORT auto get_foliage_impostor_layout(const foliage_type& type) -> foliage_impostor_layout;
 
 /**
- * @brief The fingerprint of what @p type's impostor is baked from: its mesh and materials, its frame settings and the
- * bounds of the mesh it draws now (@p mesh_bounds), which place the frames. The same on every platform (XXH3), so a
- * bake made in one editor is current in every build.
+ * @brief The fingerprint of what @p type's impostor is baked from: its mesh and materials, its frame settings, the
+ * bounds of the mesh it draws now (@p mesh_bounds), which place the frames, and how far the mesh's leaf cards were bent
+ * toward its canopy (@p mesh_canopy_normals, mesh::get_canopy_normals), which the normals show. The same on every
+ * platform (XXH3), so a bake made in one editor is current in every build.
  */
-ENGINE_EXPORT auto get_foliage_impostor_source(const foliage_type& type, const math::bbox& mesh_bounds) -> uint64_t;
+ENGINE_EXPORT auto get_foliage_impostor_source(const foliage_type& type, const math::bbox& mesh_bounds, float mesh_canopy_normals)
+    -> uint64_t;
 
 /// Whether @p type draws an impostor: Impostor is on and its atlases were baked from what it draws now, its mesh at
-/// @p mesh_bounds.
-ENGINE_EXPORT auto has_current_foliage_impostor(const foliage_type& type, const math::bbox& mesh_bounds) -> bool;
+/// @p mesh_bounds with its leaf cards bent by @p mesh_canopy_normals.
+ENGINE_EXPORT auto has_current_foliage_impostor(const foliage_type& type, const math::bbox& mesh_bounds, float mesh_canopy_normals)
+    -> bool;
 
 /// The material slot @p slot of @p type draws with: the type's own, else the mesh's imported one (@p imported), else
 /// the default surface, as a model's slot draws.

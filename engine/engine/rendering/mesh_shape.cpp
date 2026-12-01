@@ -248,6 +248,8 @@ auto build_shape_load_data(const mesh_shape& shape, mesh::load_data& data) -> bo
     data.submeshes = shape_build::read_submeshes(source);
     data.material_count = uint32_t(source.get_data_groups_count());
     data.bbox = source.get_bounds();
+    // A shape has no separate leaf cards: its canopy is the whole of it, as mesh::bake_canopy finds for such a mesh.
+    data.canopy_bbox = data.bbox;
     if(const sdf_source_geometry* gi_geometry = source.get_gi_source_geometry())
     {
         data.gi_source_geometry = *gi_geometry;

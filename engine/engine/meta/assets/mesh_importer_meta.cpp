@@ -177,6 +177,21 @@ REFLECT(mesh_importer_meta)
                             "a tree keeps its canopy at a distance instead of thinning out. A Foliage Type turns it "
                             "on for the mesh it draws."},
             entt::attribute{"predicate", generates_lods},
+        })
+        .data<&mesh_importer_meta::model_meta::canopy_normals>("canopy_normals"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "canopy_normals"},
+            entt::attribute{"pretty_name", "Canopy Normals"},
+            entt::attribute{"tooltip",
+                            "How far the normals of leaf cards and needles bend toward the rounded shape of the canopy "
+                            "they fill, so a crown lights as one mass with a lit and a shaded side instead of as many "
+                            "flat cards. The trunk and branches keep theirs, and a plant without separate leaf cards, "
+                            "such as a shrub modelled as one mass, bends whole. At 1 every card takes the canopy's "
+                            "normal where it lies, and at 0 the file's normals stay. Made for two-sided leaves. A mesh "
+                            "with bones or morph targets keeps its normals."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.01f},
         });
 
     // Register mesh_importer_meta::sdf_meta with entt
@@ -462,6 +477,7 @@ SAVE(mesh_importer_meta::model_meta)
     try_save(ar, ser20::make_nvp("generate_lods", obj.generate_lods));
     try_save(ar, ser20::make_nvp("lod_target_error", obj.lod_target_error));
     try_save(ar, ser20::make_nvp("lod_preserve_area", obj.lod_preserve_area));
+    try_save(ar, ser20::make_nvp("canopy_normals", obj.canopy_normals));
     try_save(ar, ser20::make_nvp("import_meshes", obj.import_meshes));
 }
 SAVE_INSTANTIATE(mesh_importer_meta::model_meta, ser20::oarchive_associative_t);
@@ -481,6 +497,7 @@ LOAD(mesh_importer_meta::model_meta)
     try_load(ar, ser20::make_nvp("generate_lods", obj.generate_lods));
     try_load(ar, ser20::make_nvp("lod_target_error", obj.lod_target_error));
     try_load(ar, ser20::make_nvp("lod_preserve_area", obj.lod_preserve_area));
+    try_load(ar, ser20::make_nvp("canopy_normals", obj.canopy_normals));
     try_load(ar, ser20::make_nvp("import_meshes", obj.import_meshes));
 }
 LOAD_INSTANTIATE(mesh_importer_meta::model_meta, ser20::iarchive_associative_t);

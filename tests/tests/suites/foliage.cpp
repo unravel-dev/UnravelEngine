@@ -413,13 +413,16 @@ void test_impostor_frames()
     table.prepare(type, 3, false);
     check(table.lod_count == 3 && table.impostor_lod == 3, "without an impostor the levels are the mesh's alone");
     const math::bbox bounds(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 5.0f, 1.0f));
-    check(!has_current_foliage_impostor(type, bounds), "a type without its atlases has no current impostor");
-    const auto source = get_foliage_impostor_source(type, bounds);
-    check(get_foliage_impostor_source(type, bounds) == source, "the fingerprint of the same type and bounds is the same");
+    check(!has_current_foliage_impostor(type, bounds, 0.0f), "a type without its atlases has no current impostor");
+    const auto source = get_foliage_impostor_source(type, bounds, 0.0f);
+    check(get_foliage_impostor_source(type, bounds, 0.0f) == source, "the fingerprint of the same type and bounds is the same");
     const math::bbox taller(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 6.0f, 1.0f));
-    check(get_foliage_impostor_source(type, taller) != source, "a mesh in other bounds asks for a new bake");
+    check(get_foliage_impostor_source(type, taller, 0.0f) != source, "a mesh in other bounds asks for a new bake");
+    const auto bent = get_foliage_impostor_source(type, bounds, 0.6f);
+    check(bent != source && get_foliage_impostor_source(type, bounds, 0.5f) != bent,
+          "a mesh whose leaf cards bend toward the canopy by another amount asks for a new bake");
     type.impostor_frames = 12;
-    check(get_foliage_impostor_source(type, bounds) != source, "a new frame count asks for a new bake");
+    check(get_foliage_impostor_source(type, bounds, 0.0f) != source, "a new frame count asks for a new bake");
     type.impostor_frames = 64;
     check(get_foliage_impostor_layout(type).frames == FOLIAGE_MAX_IMPOSTOR_FRAMES, "the frames are held at the most a bake draws");
     check(rendering::get_impostor_frame_texels(16, 512) == 256 && rendering::get_impostor_frame_texels(8, 128) == 128,
@@ -2407,7 +2410,7 @@ void test_base_shade()
     const auto vertex = read_text(shaders + "/deferred_geom/vs_deferred_geom.sh");
     const auto pixel = read_text(shaders + "/material_graph/fs_material_graph_gbuffer.sh");
     check(instance.find("exp2(u_foliage_params.w * (1.0 - saturate(foliage_height_share(_vertex))))") != std::string::npos &&
-              vertex.find("foliage_base_light(a_position));") != std::string::npos &&
+              vertex.find("foliage_base_light(a_position),") != std::string::npos &&
               pixel.find("gbuffer.base_color *= v_lod_params.z;") != std::string::npos,
           "the foliage vertex shader turns the value into the light at each vertex, which darkens the plant's colour");
 #endif
@@ -2420,6 +2423,64 @@ void test_base_shade()
     type.base_shade = 0.75f;
     type.use_impostor = true;
     check(get_foliage_type_base_light(type) == 0.0f, "a type that draws an impostor is not shaded: its impostor is baked unshaded");
+}
+
+/// foliage_canopy.sh's foliage_canopy_light with u_foliage_canopy set to @p canopy.
+auto get_canopy_light(const std::array<math::vec4, 2>& canopy, const math::vec3& point) -> float
+{
+    const float depth = 1.0f - std::clamp(math::length((point - math::vec3(canopy[0])) * math::vec3(canopy[1])), 0.0f, 1.0f);
+    return std::exp2(canopy[0].w * depth);
+}
+
+void test_canopy_occlusion()
+{
+    const math::bbox canopy(math::vec3(-2.0f, 3.0f, -1.0f), math::vec3(2.0f, 7.0f, 1.0f));
+    foliage_type type;
+    const auto none = get_foliage_type_canopy(type, canopy);
+    check(none[0] == math::vec4(0.0f) && none[1] == math::vec4(0.0f) && foliage_type_draw{}.canopy == none,
+          "a new type darkens no canopy: its uniform is all 0");
+    check(get_canopy_light(none, canopy.get_center()) == 1.0f, "and all the ambient light reaches every point");
+
+    type.canopy_occlusion = 0.75f;
+    const auto values = get_foliage_type_canopy(type, canopy);
+    check(values[0] == math::vec4(0.0f, 5.0f, 0.0f, -2.0f) && values[1] == math::vec4(0.5f, 0.5f, 1.0f, 0.0f),
+          "the uniform holds the canopy's centre, the log2 of the light at its middle and one over its radii");
+    check_near(get_canopy_light(values, canopy.get_center()), 0.25f, 1e-6f, "a Canopy Occlusion of three quarters leaves a quarter at the middle");
+    check_near(get_canopy_light(values, math::vec3(1.0f, 5.0f, 0.0f)), 0.5f, 1e-6f,
+               "half way out the light falls off as through an even canopy: half of it is lost");
+    check(get_canopy_light(values, math::vec3(2.0f, 5.0f, 0.0f)) == 1.0f && get_canopy_light(values, math::vec3(0.0f, 8.0f, 0.0f)) == 1.0f,
+          "on the canopy's surface and past it all the light reaches");
+    type.use_impostor = true;
+    check(get_foliage_type_canopy(type, canopy) == values, "a type that draws an impostor darkens its canopy too: the impostor works it out");
+
+    check(get_foliage_type_canopy(type, math::bbox{}) == none, "a mesh without leaf cards has no canopy to darken");
+    type.canopy_occlusion = 2.0f;
+    check_near(get_foliage_type_canopy(type, canopy)[0].w, std::log2(1.0f - FOLIAGE_MAX_CANOPY_OCCLUSION), 1e-6f,
+               "a Canopy Occlusion past the most is held to it");
+    type.canopy_occlusion = -1.0f;
+    check(get_foliage_type_canopy(type, canopy) == none, "a negative Canopy Occlusion darkens nothing");
+    type.canopy_occlusion = std::numeric_limits<float>::quiet_NaN();
+    check(get_foliage_type_canopy(type, canopy) == none, "a Canopy Occlusion that is not a number darkens nothing");
+#ifdef GI_TESTS_SHADER_DIR
+    // The plant's vertices and its impostor's pixels read the light at their point in the mesh's root space; the
+    // G-buffer takes it as occlusion, the mesh's from v_lod_params.w.
+    const std::string shaders = GI_TESTS_SHADER_DIR;
+    const auto include = read_text(shaders + "/foliage/foliage_canopy.sh");
+    const auto vertex = read_text(shaders + "/deferred_geom/vs_deferred_geom.sh");
+    const auto pixel = read_text(shaders + "/material_graph/fs_material_graph_gbuffer.sh");
+    const auto impostor = read_text(shaders + "/foliage/fs_foliage_impostor.eshader");
+    const auto forward = read_text(shaders + "/material_graph/fs_material_graph_forward.sh");
+    check(include.find("float depth = 1.0 - saturate(length((_point - u_foliage_canopy[0].xyz) * u_foliage_canopy[1].xyz));") !=
+                  std::string::npos &&
+              include.find("return exp2(u_foliage_canopy[0].w * depth);") != std::string::npos,
+          "the shaders' canopy light is the mirror's");
+    check(vertex.find("foliage_canopy_light(mul(u_foliage_node, vec4(a_position, 1.0)).xyz)") != std::string::npos &&
+              pixel.find("gbuffer.ambient_occlusion = saturate(s.ambient_occlusion) * v_lod_params.w;") != std::string::npos &&
+              impostor.find("gbuffer.ambient_occlusion = foliage_canopy_light(v_obj_pos + ray * along);") != std::string::npos &&
+              forward.find("saturate(s.ambient_occlusion) * v_lod_params.w,") != std::string::npos,
+          "a plant's vertices, its impostor's surface and its leaves drawn after the lighting take their light from the "
+          "canopy, as occlusion");
+#endif
 }
 
 /// @p value saved and loaded again through archives @p Out and @p In.
@@ -2467,12 +2528,15 @@ void test_wind_round_trips()
     thinning.thinning_keep = 0.3f;
     thinning.ground_blend = 0.8f;
     thinning.base_shade = 0.6f;
+    thinning.canopy_occlusion = 0.4f;
     const auto kept = round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(thinning);
-    check(kept.thinning_screen_size == 0.04f && kept.thinning_keep == 0.3f && kept.ground_blend == 0.8f && kept.base_shade == 0.6f,
-          "a Foliage Type keeps how it thins and how dark its base is");
+    check(kept.thinning_screen_size == 0.04f && kept.thinning_keep == 0.3f && kept.ground_blend == 0.8f && kept.base_shade == 0.6f &&
+              kept.canopy_occlusion == 0.4f,
+          "a Foliage Type keeps how it thins, how dark its base is and how dark its canopy's middle is");
     const auto binary = round_trip<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(thinning);
-    check(binary.thinning_screen_size == 0.04f && binary.thinning_keep == 0.3f && binary.ground_blend == 0.8f && binary.base_shade == 0.6f,
-          "a Foliage Type keeps how it thins and how dark its base is in a binary document");
+    check(binary.thinning_screen_size == 0.04f && binary.thinning_keep == 0.3f && binary.ground_blend == 0.8f &&
+              binary.base_shade == 0.6f && binary.canopy_occlusion == 0.4f,
+          "a Foliage Type keeps how it thins, how dark its base is and how dark its canopy's middle is in a binary document");
 }
 
 void run_foliage_suite(rtti::context& ctx)
@@ -2506,6 +2570,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_wind());
     RUN_CASE(test_wind_round_trips());
     RUN_CASE(test_base_shade());
+    RUN_CASE(test_canopy_occlusion());
 }
 
 } // namespace
