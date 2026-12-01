@@ -66,7 +66,9 @@ Backends (OpenGL breaks first; the other backends hide these):
   change by moving the whole scene and the camera 10 km out and comparing captures with the unmoved ones (TAA jitter
   off, so debug views compare too).
 - `gfx::render_pass::bind()` and `clear()` call `bgfx::touch`, which discards every uniform, texture, state and
-  buffer set since the last submit: bind or clear the pass first, then set per-draw state.
+  buffer set since the last submit: bind or clear the pass first, then set per-draw state. This holds for a pass of
+  another view bound in the middle of a submission too (the foliage occlusion's second view): the uniforms set before
+  it go to that later view, and the draws read whatever an earlier pass left (two-sided trunks turned black).
 - A bgfx view runs its blits, then all its compute dispatches, then its draws; `bgfx::update` of a dynamic buffer
   lands at frame start for every view. Work that must interleave takes separate views, and per-view CPU data
   takes a buffer per view.
