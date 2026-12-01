@@ -529,7 +529,8 @@ auto get_scene_draw_counts() -> scene_draw_counts
     const std::uint32_t ui_primitives = std::min(static_cast<std::uint32_t>(io.MetricsRenderIndices / 3), total_primitives);
     const std::uint32_t total_calls = stats->numDraw;
     const std::uint32_t editor_calls = std::min(static_cast<std::uint32_t>(ImGui::GetDrawCalls()), total_calls);
-    return {total_primitives - ui_primitives, total_calls - editor_calls};
+    // The device counts no triangles for indirect draws: the GPU counts those of the plants it culls.
+    return {total_primitives - ui_primitives + get_foliage_gpu_triangles(), total_calls - editor_calls};
 }
 
 namespace
@@ -546,7 +547,9 @@ void draw_scene_section()
 
     draw_row({"Triangles",
               format_count(counts.triangles),
-              "Triangles rendered for the scene, without the editor UI.\nLODs and culling bring it down."});
+              "Triangles rendered for the scene, without the editor UI.\nLODs and culling bring it down. Plants culled on\n"
+              "the GPU count the triangles their cameras draw, which come back a few frames late,\n"
+              "and not those of their shadow maps or motion vectors. GPU particles are not counted."});
     draw_row({"Draw Calls",
               fmt::format("{}", counts.draw_calls),
               "Draw commands sent to the GPU for the scene, without the editor UI.\n"
@@ -704,8 +707,6 @@ void draw_pipeline_section(const rendering::pipeline_stats& pstats)
                    pstats.terrain_draws,
                    "Terrain patches in view, and the draws they took: one for the patches of each\n"
                    "height page and patch size, and one for each patch with holes."});
-    // Culled on the GPU, plants are counted through a readback, only while a view shows the count.
-    request_foliage_gpu_counts();
     draw_pair_row({"Foliage",
                    pstats.drawn_foliage_instances,
                    pstats.foliage_draws,
@@ -889,6 +890,8 @@ void draw_content(rtti::context& ctx, const rendering::pipeline_stats& pstats, s
     {
         overlay_state.open_profiler_requested = true;
     }
+    // Plants culled on the GPU are counted through a readback, only while the statistics are shown.
+    request_foliage_gpu_counts();
     draw_frame_rate();
     draw_frame_graph(overlay_state);
     draw_timing_tiles();

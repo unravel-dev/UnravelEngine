@@ -1,0 +1,68 @@
+D3D12, Vulkan: an indirect draw counts no primitives in the stats.
+
+The CPU does not know how many primitives an indirect draw makes: its arguments are written on the GPU. D3D12 and
+Vulkan counted the draw's whole index buffer (once a draw call, whatever the arguments hold), which makes a scene of
+GPU-culled instances report tens of millions of triangles it never drew. D3D11, OpenGL and WebGPU count none; these
+two now do the same, and add none of its indices or instances either.
+
+diff --git a/src/renderer_d3d12.cpp b/src/renderer_d3d12.cpp
+--- a/src/renderer_d3d12.cpp
++++ b/src/renderer_d3d12.cpp
+@@ -11632,13 +11632,16 @@ namespace bgfx { namespace d3d12
+ 					}
+ 
+ 					uint32_t numIndices        = m_batch.draw(m_commandList, gpuAddress, gpuAddress + bx::strideAlign(m_program[currentProgram.idx].m_vsh->m_size, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT), draw);
+-					uint32_t numPrimsSubmitted = numIndices / prim.m_div - prim.m_sub;
++					// An indirect draw's arguments are written on the GPU: it counts no primitives, as on the other
++					// renderers.
++					const bool isIndirect      = isValid(draw.m_indirectBuffer);
++					uint32_t numPrimsSubmitted = isIndirect ? 0 : numIndices / prim.m_div - prim.m_sub;
+ 					uint32_t numPrimsRendered  = numPrimsSubmitted*draw.m_numInstances;
+ 
+ 					statsNumPrimsSubmitted[primIndex] += numPrimsSubmitted;
+ 					statsNumPrimsRendered[primIndex]  += numPrimsRendered;
+-					statsNumInstances[primIndex]      += draw.m_numInstances;
+-					statsNumIndices                   += numIndices;
++					statsNumInstances[primIndex]      += isIndirect ? 0 : draw.m_numInstances;
++					statsNumIndices                   += isIndirect ? 0 : numIndices;
+ 
+ 					if (hasOcclusionQuery)
+ 					{
+diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
+--- a/src/renderer_vk.cpp
++++ b/src/renderer_vk.cpp
+@@ -13336,9 +13336,13 @@ VK_DESTROY
+ 					uint32_t numPrimsSubmitted = 0;
+ 					uint32_t numIndices = 0;
+ 
++					// An indirect draw's arguments are written on the GPU: it counts no primitives, as on the other
++					// renderers.
++					const bool isIndirect = isValid(draw.m_indirectBuffer);
++
+ 					if (!isValid(draw.m_indexBuffer) )
+ 					{
+-						numPrimsSubmitted = numVertices / prim.m_div - prim.m_sub;
++						numPrimsSubmitted = isIndirect ? 0 : numVertices / prim.m_div - prim.m_sub;
+ 
+ 						if (isValid(draw.m_indirectBuffer) )
+ 						{
+@@ -13388,7 +13392,7 @@ VK_DESTROY
+ 							: draw.m_numIndices
+ 							;
+ 
+-						numPrimsSubmitted = numIndices / prim.m_div - prim.m_sub;
++						numPrimsSubmitted = isIndirect ? 0 : numIndices / prim.m_div - prim.m_sub;
+ 
+ 						if (currentState.m_indexBuffer.idx != draw.m_indexBuffer.idx
+ 						||  currentIndexFormat != indexFormat)
+@@ -13446,8 +13450,8 @@ VK_DESTROY
+ 
+ 					statsNumPrimsSubmitted[primIndex] += numPrimsSubmitted;
+ 					statsNumPrimsRendered[primIndex]  += numPrimsRendered;
+-					statsNumInstances[primIndex]      += draw.m_numInstances;
+-					statsNumIndices                   += numIndices;
++					statsNumInstances[primIndex]      += isIndirect ? 0 : draw.m_numInstances;
++					statsNumIndices                   += isIndirect ? 0 : numIndices;
+ 
+ 					if (hasOcclusionQuery)
+ 					{

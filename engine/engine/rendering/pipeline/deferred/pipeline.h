@@ -1652,14 +1652,14 @@ private:
     auto uses_gpu_foliage_cull(const foliage_view_draw& draw) const -> bool;
     /// Draws @p draw's CPU selection with @p how.
     void submit_cpu_foliage(const foliage_view_draw& draw, const foliage_bucket_submit& how);
-    /// Reads back the plants the GPU-culled entries of foliage_draws_ drew this frame, into foliage_gpu_counts_.
+    /// Reads back what the GPU-culled entries of foliage_draws_ drew this frame, into foliage_gpu_counts_.
     void read_back_gpu_foliage_counts();
-    /// The plants this pipeline's GPU-culled views drew: the last complete count, and the one being read back.
+    /// What this pipeline's GPU-culled views drew: the last complete count, and the one being read back.
     struct foliage_count_sample
     {
         uint32_t pending = 0;
-        uint32_t total = 0;
-        uint32_t last = 0;
+        foliage_gpu_drawn total;
+        foliage_gpu_drawn last;
     };
     /// Shared with the readbacks in flight, which may land after the pipeline is gone.
     std::shared_ptr<foliage_count_sample> foliage_gpu_counts_ = std::make_shared<foliage_count_sample>();

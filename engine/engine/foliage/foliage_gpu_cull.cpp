@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <mutex>
 
 namespace unravel
 {
@@ -52,6 +53,21 @@ constexpr uint32_t POOL_TRIM_FRAMES = 600;
 std::atomic<uint32_t> counts_requested_until{0};
 /// Frames a request keeps the views counting: enough for a statistics view that asks once a frame to see a count.
 constexpr uint32_t COUNT_REQUEST_FRAMES = 3;
+
+/// The triangles the views' GPU-culled plants drew, by render frame: the frame being added to, and the one before.
+struct frame_triangles
+{
+    std::mutex mutex;
+    uint32_t frame = 0;
+    uint32_t total = 0;
+    uint32_t previous_total = 0;
+};
+
+auto get_frame_triangles() -> frame_triangles&
+{
+    static frame_triangles triangles;
+    return triangles;
+}
 
 /// Makes @p handle hold at least @p wanted uints, for the kernels to read (@p access).
 void reserve_uints(bgfx::DynamicIndexBufferHandle& handle, uint32_t& capacity, uint32_t wanted, uint16_t access)
@@ -117,6 +133,34 @@ auto are_foliage_gpu_counts_requested() -> bool
 {
     const uint32_t until = counts_requested_until.load(std::memory_order_relaxed);
     return until != 0 && gfx::get_render_frame() <= until;
+}
+
+void add_foliage_gpu_triangles(uint32_t triangles)
+{
+    auto& counts = get_frame_triangles();
+    const uint32_t frame = gfx::get_render_frame();
+    std::lock_guard<std::mutex> lock(counts.mutex);
+    if(counts.frame != frame)
+    {
+        // The frame added to before is complete: this frame's previous one when no frame without views came between.
+        counts.previous_total = counts.frame + 1 == frame ? counts.total : 0;
+        counts.frame = frame;
+        counts.total = 0;
+    }
+    counts.total += triangles;
+}
+
+auto get_foliage_gpu_triangles() -> uint32_t
+{
+    auto& counts = get_frame_triangles();
+    const uint32_t frame = gfx::get_render_frame();
+    std::lock_guard<std::mutex> lock(counts.mutex);
+    if(counts.frame == frame)
+    {
+        return counts.previous_total;
+    }
+    // Nothing was added this frame yet: the last frame's total, unless no view drew plants then.
+    return counts.frame + 1 == frame ? counts.total : 0;
 }
 
 foliage_gpu_culler::buffers::~buffers()
@@ -392,7 +436,7 @@ auto foliage_gpu_culler::dispatch(uint16_t view_id,
     const bool can_count = begin_program(programs_.draw_total) && gfx::get_device_caps().can_write_image(bgfx::TextureFormat::RGBA8);
     if(view.counts_drawn && can_count && !bgfx::isValid(set.drawn))
     {
-        set.drawn = bgfx::createTexture2D(1, 1, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_POINT);
+        set.drawn = bgfx::createTexture2D(2, 1, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_POINT);
     }
     if(view.counts_drawn && can_count && !set.layout.has_occlusion)
     {
@@ -426,7 +470,8 @@ void foliage_gpu_culler::dispatch_revealed(uint16_t view_id,
     }
 }
 
-auto foliage_gpu_culler::read_drawn(uint16_t view_id, const buffers& set, std::function<void(uint32_t)> on_landed) -> bool
+auto foliage_gpu_culler::read_drawn(uint16_t view_id, const buffers& set, std::function<void(const foliage_gpu_drawn&)> on_landed)
+    -> bool
 {
     if(!bgfx::isValid(set.drawn))
     {
@@ -434,17 +479,21 @@ auto foliage_gpu_culler::read_drawn(uint16_t view_id, const buffers& set, std::f
     }
     return readTexture(view_id,
                        set.drawn,
-                       1,
+                       2,
                        1,
                        [on_landed = std::move(on_landed)](ReadbackImage&& image)
                        {
-                           if(image.pixels.size() < 4 || !on_landed)
+                           if(image.pixels.size() < 8 || !on_landed)
                            {
                                return;
                            }
-                           const auto& bytes = image.pixels;
-                           on_landed(uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8u) | (uint32_t(bytes[2]) << 16u) |
-                                     (uint32_t(bytes[3]) << 24u));
+                           const auto read_texel = [&bytes = image.pixels](size_t texel)
+                           {
+                               const uint8_t* texel_bytes = bytes.data() + 4 * texel;
+                               return uint32_t(texel_bytes[0]) | (uint32_t(texel_bytes[1]) << 8u) | (uint32_t(texel_bytes[2]) << 16u) |
+                                      (uint32_t(texel_bytes[3]) << 24u);
+                           };
+                           on_landed({read_texel(0), read_texel(1)});
                        });
 }
 

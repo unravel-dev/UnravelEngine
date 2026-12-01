@@ -1486,9 +1486,9 @@ void test_gpu_cull_two_pass_layout()
 {
     // One pass: the counters, records and arguments the plan and its draws need, nothing after them.
     foliage_gpu_cull_layout layout{12, 500, 7, false};
-    check(layout.get_counter_count() == 13 && layout.get_record_capacity() == 500 && layout.get_args_capacity() == 7 &&
+    check(layout.get_counter_count() == 14 && layout.get_record_capacity() == 500 && layout.get_args_capacity() == 7 &&
               layout.get_drawn_counter() == 12,
-          "one pass holds a counter a key and the plants drawn, the plan's records and an argument a draw");
+          "one pass holds a counter a key, the plants drawn and their triangles, the plan's records and an argument a draw");
     // Two passes: the second's counters, records and arguments after the first's, the dispatch after every draw, and no
     // two of them share a slot.
     layout.has_occlusion = true;
@@ -1499,9 +1499,11 @@ void test_gpu_cull_two_pass_layout()
         counters.insert(layout.get_revealed_counter_base() + key);
     }
     counters.insert(layout.get_drawn_counter());
+    counters.insert(layout.get_drawn_counter() + 1);
     counters.insert(layout.get_hidden_counter());
-    check(counters.size() == 2 * layout.key_count + 2 && *counters.rbegin() < layout.get_counter_count(),
-          "the two passes' counters, the plants drawn and the plants put aside each have a counter of their own");
+    check(counters.size() == 2 * layout.key_count + 3 && *counters.rbegin() < layout.get_counter_count(),
+          "the two passes' counters, the plants drawn, their triangles and the plants put aside each have a counter of "
+          "their own");
     check(layout.get_revealed_record_base() >= layout.record_count && layout.get_revealed_record_base() + layout.record_count <= layout.get_record_capacity(),
           "the second pass's records lie after the first's, as many as the first's");
     check(layout.get_revealed_draw_base() >= layout.draw_count && layout.get_revealed_draw_base() + layout.draw_count <= layout.get_reveal_dispatch() &&

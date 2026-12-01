@@ -459,7 +459,9 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
     {
         return submit_foliage_impostor(pass, type, is_far, call);
     };
-    foliage_counts_drawn_ = are_foliage_gpu_counts_requested() && foliage_gpu_counts_->pending == 0;
+    foliage_counts_drawn_ =
+        current_run_ != nullptr && current_run_->is_camera_run() && are_foliage_gpu_counts_requested() &&
+        foliage_gpu_counts_->pending == 0;
     const auto* occlusion = make_foliage_occlusion_views(camera);
     // After the occlusion's views: binding a view submits an empty draw to it, which takes every uniform set before it
     // into that later view, and the plants would read the last camera another pass set.
@@ -673,8 +675,9 @@ void deferred::finish_foliage_g_buffer(const run_context& run)
         const auto* occlusion = keep_foliage_occlusion(run);
         dispatch_foliage_second_pass(run, occlusion);
         foliage_occlusion_views_.reset();
+        // The camera's views alone count what they drew: a reflection probe's capture is no view of the statistics.
+        count_gpu_foliage();
     }
-    count_gpu_foliage();
 }
 
 void deferred::dispatch_foliage_second_pass(const run_context& run, const foliage_occlusion* occlusion)
@@ -702,8 +705,10 @@ void deferred::count_gpu_foliage()
     {
         return;
     }
-    // The plants the GPU drew come back a few frames later, and only while the statistics are shown.
-    stats_.drawn_foliage_instances += foliage_gpu_counts_->last;
+    // What the GPU drew comes back a few frames later, and only while the statistics are shown.
+    stats_.drawn_foliage_instances += foliage_gpu_counts_->last.plants;
+    stats_.drawn_foliage_gpu_triangles += foliage_gpu_counts_->last.triangles;
+    add_foliage_gpu_triangles(foliage_gpu_counts_->last.triangles);
     if(foliage_counts_drawn_)
     {
         read_back_gpu_foliage_counts();
@@ -828,7 +833,7 @@ void deferred::submit_cpu_foliage(const foliage_view_draw& draw, const foliage_b
 void deferred::read_back_gpu_foliage_counts()
 {
     auto& sample = *foliage_gpu_counts_;
-    sample.total = 0;
+    sample.total = {};
     sample.pending = 0;
     hpp::optional<gfx::render_pass> read_pass;
     for(size_t index = 0; index < foliage_draw_count_; ++index)
@@ -845,9 +850,10 @@ void deferred::read_back_gpu_foliage_counts()
         }
         const bool is_read = foliage_gpu_culler::read_drawn(read_pass->id,
                                                             *cull.buffers,
-                                                            [counts = foliage_gpu_counts_](uint32_t drawn)
+                                                            [counts = foliage_gpu_counts_](const foliage_gpu_drawn& drawn)
                                                             {
-                                                                counts->total += drawn;
+                                                                counts->total.plants += drawn.plants;
+                                                                counts->total.triangles += drawn.triangles;
                                                                 if(counts->pending > 0 && --counts->pending == 0)
                                                                 {
                                                                     counts->last = counts->total;

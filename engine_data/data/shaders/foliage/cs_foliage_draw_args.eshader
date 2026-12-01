@@ -1,10 +1,11 @@
 [variants]
-// default: one thread a draw writes its arguments and adds its instances to the view's total.
+// default: one thread a draw writes its arguments and adds its instances and their triangles to the view's totals.
 default
 // reveal: the default for the first of two passes (foliage_gpu_cull_layout), which also writes the second pass's
 // dispatch (a thread a plant the first pass put aside) and empties the second pass's draws until it writes theirs.
 reveal                    FOLIAGE_DRAW_REVEAL
-// total: one thread writes the total into a 1 x 1 RGBA8 image, a byte a channel, for the statistics to read back.
+// total: one thread writes the totals into a 2 x 1 RGBA8 image, a byte a channel, for the statistics to read back: the
+// plants, then their triangles.
 total                     FOLIAGE_DRAW_TOTAL
 
 [code]
@@ -13,14 +14,14 @@ total                     FOLIAGE_DRAW_TOTAL
  * indirect draws
  * (foliage_gpu_cull.h): one draw a (face, type, level, submesh), its instances the records of its run, at most the
  * run's size. The plants drawn, counted once a draw as the CPU path counts them, add up in the counter after the
- * first pass's keys.
+ * first pass's keys, and the triangles they make in the next: the device's statistics count none for an indirect draw.
  */
 
 #include "../bgfx_compute.sh"
 #include "foliage_cull_constants.sh"
 
-/// x = draws, y = the counter the total adds up in, z = the counter of the pass's first key, w = the argument of its
-/// first draw.
+/// x = draws, y = the counter the plants drawn add up in (their triangles in the next), z = the counter of the pass's
+/// first key, w = the argument of its first draw.
 uniform vec4 u_foliage_draw_args;
 
 #if FOLIAGE_DRAW_TOTAL
@@ -28,12 +29,19 @@ uniform vec4 u_foliage_draw_args;
 BUFFER_RO(s_foliage_counters, uint, 0);
 IMAGE2D_WO(s_foliage_drawn, rgba8, 1);
 
+/// Writes @p _total into texel @p _texel, a byte a channel.
+void store_total(int _texel, uint _total)
+{
+	vec4 bytes = vec4(float(_total & 0xFFu), float((_total >> 8u) & 0xFFu), float((_total >> 16u) & 0xFFu), float(_total >> 24u));
+	imageStore(s_foliage_drawn, ivec2(_texel, 0), bytes * (1.0 / 255.0));
+}
+
 NUM_THREADS(1, 1, 1)
 void main()
 {
-	uint total = s_foliage_counters[uint(u_foliage_draw_args.y)];
-	vec4 bytes = vec4(float(total & 0xFFu), float((total >> 8u) & 0xFFu), float((total >> 16u) & 0xFFu), float(total >> 24u));
-	imageStore(s_foliage_drawn, ivec2(0, 0), bytes * (1.0 / 255.0));
+	uint counter = uint(u_foliage_draw_args.y);
+	store_total(0, s_foliage_counters[counter]);
+	store_total(1, s_foliage_counters[counter + 1u]);
 }
 
 #else
@@ -92,8 +100,10 @@ void main()
 	s_foliage_draw_args[twin * 2u] = uvec4(index_count, 0u, first_index, 0u);
 	s_foliage_draw_args[twin * 2u + 1u] = uvec4(0u, 0u, 0u, 0u);
 #endif
+	uint counter = uint(u_foliage_draw_args.y);
 	uint previous;
-	atomicFetchAndAdd(s_foliage_counters[uint(u_foliage_draw_args.y)], instances, previous);
+	atomicFetchAndAdd(s_foliage_counters[counter], instances, previous);
+	atomicFetchAndAdd(s_foliage_counters[counter + 1u], instances * (index_count / 3u), previous);
 }
 
 #endif

@@ -2492,6 +2492,7 @@ void pipeline_stats::add_stats(const pipeline_stats& stats)
     drawn_foliage_instances += stats.drawn_foliage_instances;
     foliage_draws += stats.foliage_draws;
     visible_foliage_cells += stats.visible_foliage_cells;
+    drawn_foliage_gpu_triangles += stats.drawn_foliage_gpu_triangles;
 
     add_batch_stats(stats.batching_stats);
 }

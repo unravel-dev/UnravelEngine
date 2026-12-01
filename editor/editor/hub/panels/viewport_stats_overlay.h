@@ -37,6 +37,8 @@ struct scene_draw_counts
     std::uint32_t draw_calls{};
 };
 
+/// The last frame's draws without the editor's UI, the triangles with those the GPU counts of the plants it culls
+/// (get_foliage_gpu_triangles), which the device's statistics leave out.
 auto get_scene_draw_counts() -> scene_draw_counts;
 
 //-----------------------------------------------------------------------------

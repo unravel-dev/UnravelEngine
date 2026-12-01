@@ -903,9 +903,11 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   instances (one type per mesh, made beside the mesh with the model's materials
   and Cull Screen Size) and deletes them, as the Hierarchy's Convert to Foliage
   does.
-- stats_get counts each view's foliage {drawn, draws, cells}: plants drawn
-  (once a submesh), draws, and cells that passed the cell tests. A forest's
-  cost follows the plants in view, not the plants placed.
+- stats_get counts each view's foliage {drawn, draws, cells, gpu_triangles}:
+  plants drawn (once a submesh), draws, cells that passed the cell tests, and
+  the triangles of the plants culled on the GPU, which draw.triangles includes
+  (read back: call twice a few frames apart). A forest's cost follows the
+  plants in view, not the plants placed.
 
 ## Do
 

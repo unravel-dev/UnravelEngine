@@ -155,7 +155,7 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
     return fmt::format(
         R"({{"models":{},"submeshes":{},"skinned_models":{},"skinned_submeshes":{},"translucent_models":{},)"
         R"("translucent_submeshes":{},"lines_trails":{{"drawn":{},"draws":{}}},)"
-        R"("foliage":{{"drawn":{},"draws":{},"cells":{}}},"shadow_models":{},)"
+        R"("foliage":{{"drawn":{},"draws":{},"cells":{},"gpu_triangles":{}}},"shadow_models":{},)"
         R"("shadow_submeshes":{},"lights":{},"shadow_lights":{},"shadow_maps":{{"rendered":{},"reused":{},"restored":{}}},)"
         R"("gi":{{"cards":{},"captures":{},"material_changes":{},"direct_dirty_pages":{},"pages_used":{},)"
         R"("direct_invalidated":{}}},)"
@@ -174,6 +174,7 @@ auto pipeline_stats_json(const rendering::pipeline_stats& stats) -> std::string
         stats.drawn_foliage_instances,
         stats.foliage_draws,
         stats.visible_foliage_cells,
+        stats.drawn_foliage_gpu_triangles,
         stats.drawn_models_for_shadows + stats.drawn_skinned_models_for_shadows,
         stats.drawn_submeshes_for_shadows + stats.drawn_skinned_submeshes_for_shadows,
         stats.drawn_lights,
@@ -250,9 +251,9 @@ auto frame_stats_json(rtti::context& ctx) -> std::string
     const double gpu_ms = static_cast<double>(stats->gpuTimeEnd - stats->gpuTimeBegin) * k_milliseconds_per_second /
                           static_cast<double>(stats->gpuTimerFreq);
     const float fps = ImGui::GetIO().Framerate;
-    const auto counts = viewport_stats_overlay::get_scene_draw_counts();
     std::string error;
     const auto scene_camera = resolve_scene_camera(ctx, error);
+    const auto counts = viewport_stats_overlay::get_scene_draw_counts();
     const auto scene_view_json =
         scene_camera ? pipeline_stats_json(
                            scene_camera.get<camera_component>().get_pipeline_data().get_pipeline()->get_stats())
@@ -1283,7 +1284,8 @@ void register_editor_tools(mcp_tool_registry& registry)
              "models, lights, shadow casters, particles, decals, lines_trails and foliage (the ones in view and the draws "
              "they took) drawn and the post-process material passes run. Last frame's values; with vsync on, times "
              "include waiting for the display. Plants culled on the GPU are counted through a readback this call "
-             "starts, so a second call a few frames later reads their count.",
+             "starts, so a second call a few frames later reads their count and their triangles (foliage "
+             "gpu_triangles, part of the triangles): the device counts none for those indirect draws.",
          .input_schema_json = empty_object_schema(),
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object&) -> tool_result

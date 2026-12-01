@@ -22,8 +22,8 @@ BUFFER_RO(s_foliage_chunks, uint, 1);
 BUFFER_RO(s_foliage_types, uint, 2);
 /// foliage_cull_run a key.
 BUFFER_RO(s_foliage_runs, uint, 3);
-/// A counter a key, then the plants drawn; with occlusion the second pass's counters after them, then the plants put
-/// aside (foliage_gpu_cull_layout).
+/// A counter a key, then the plants drawn and their triangles; with occlusion the second pass's counters after them,
+/// then the plants put aside (foliage_gpu_cull_layout).
 BUFFER_RW(s_foliage_counters, uint, 4);
 /// The records the draws read as instance data (foliage_gpu_record): the index's low half, the dither, its high half.
 BUFFER_WO(s_foliage_records, vec4, 5);

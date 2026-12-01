@@ -27,12 +27,28 @@ ENGINE_EXPORT void request_foliage_gpu_counts();
 /// Whether the views of this frame count their plants (request_foliage_gpu_counts).
 ENGINE_EXPORT auto are_foliage_gpu_counts_requested() -> bool;
 
+/// Adds the triangles a view's GPU-culled plants drew, as last read back, to this frame's total
+/// (get_foliage_gpu_triangles).
+ENGINE_EXPORT void add_foliage_gpu_triangles(uint32_t triangles);
+
+/// The triangles the GPU-culled plants of the last frame's views drew, as read back while counts are requested: the
+/// device's statistics count none for their indirect draws. Like those statistics, the last frame's, of every view.
+ENGINE_EXPORT auto get_foliage_gpu_triangles() -> uint32_t;
+
+/// What a GPU cull's draws drew (foliage_gpu_culler::read_drawn): the plants, counted once a draw as the CPU path counts
+/// them, and the triangles they make.
+struct foliage_gpu_drawn
+{
+    uint32_t plants = 0;
+    uint32_t triangles = 0;
+};
+
 /**
  * @brief Where a GPU cull's counters, records and draw arguments lie in its buffers: the first pass's, then, with
  * occlusion, the second pass's after them (cs_foliage_occlusion.eshader's revealed variant).
  *
- * Counters: one a key, the plants drawn, then with occlusion one a key of the second pass and the plants the first put
- * aside. Records: the runs' (foliage_gpu_cull_plan::record_count), then as many for the second pass, whose runs lie as
+ * Counters: one a key, the plants drawn and the triangles they make, then with occlusion one a key of the second pass and
+ * the plants the first put aside. Records: the runs' (foliage_gpu_cull_plan::record_count), then as many for the second pass, whose runs lie as
  * the first's do. Arguments: one a draw, then one a draw of the second pass and the second pass's dispatch.
  */
 struct foliage_gpu_cull_layout
@@ -42,7 +58,8 @@ struct foliage_gpu_cull_layout
     uint32_t draw_count = 0;
     bool has_occlusion = false;
 
-    /// The counter the plants drawn by both passes add up in.
+    /// The counter the plants drawn by both passes add up in; the triangles they make add up in the next
+    /// (cs_foliage_draw_args.eshader).
     constexpr auto get_drawn_counter() const -> uint32_t
     {
         return key_count;
@@ -50,16 +67,16 @@ struct foliage_gpu_cull_layout
     /// The counter of the second pass's first key.
     constexpr auto get_revealed_counter_base() const -> uint32_t
     {
-        return key_count + 1;
+        return key_count + 2;
     }
     /// The counter of the plants the first pass put aside.
     constexpr auto get_hidden_counter() const -> uint32_t
     {
-        return 2 * key_count + 1;
+        return 2 * key_count + 2;
     }
     constexpr auto get_counter_count() const -> uint32_t
     {
-        return has_occlusion ? 2 * key_count + 2 : key_count + 1;
+        return has_occlusion ? 2 * key_count + 3 : key_count + 2;
     }
     /// The second pass's first record.
     constexpr auto get_revealed_record_base() const -> uint32_t
@@ -115,7 +132,7 @@ class ENGINE_EXPORT foliage_gpu_culler
 {
 public:
     /// The buffers of one use: the tables the CPU writes each frame, the counters and records the kernels write, the
-    /// draws' arguments, and the count of the plants drawn.
+    /// draws' arguments, and the counts of what they drew.
     struct buffers
     {
         buffers() = default;
@@ -132,7 +149,7 @@ public:
         bgfx::IndirectBufferHandle args = BGFX_INVALID_HANDLE;
         /// The plants the first pass put aside, by index (occlusion).
         bgfx::DynamicIndexBufferHandle hidden = BGFX_INVALID_HANDLE;
-        /// The plants the draws drew, a byte a channel of its one texel (read_drawn).
+        /// What the draws drew (read_drawn), a byte a channel of its two texels: the plants, then the triangles.
         bgfx::TextureHandle drawn = BGFX_INVALID_HANDLE;
         /// Capacities in uints, records and draws.
         uint32_t chunk_capacity = 0;
@@ -202,11 +219,11 @@ public:
                            const foliage_occlusion* occlusion);
 
     /**
-     * @brief Reads back how many plants @p set's draws drew (counted once a draw, as the CPU path counts them) through
-     * view @p view_id, which must run after the dispatch's view: @p on_landed gets the count a few frames later, from
-     * gfx::frame. Nothing reads unless the dispatch counted (cull_view::counts_drawn).
+     * @brief Reads back what @p set's draws drew through view @p view_id, which must run after the dispatch's view:
+     * @p on_landed gets the counts a few frames later, from gfx::frame. Nothing reads unless the dispatch counted
+     * (cull_view::counts_drawn).
      */
-    static auto read_drawn(uint16_t view_id, const buffers& set, std::function<void(uint32_t)> on_landed) -> bool;
+    static auto read_drawn(uint16_t view_id, const buffers& set, std::function<void(const foliage_gpu_drawn&)> on_landed) -> bool;
 
 private:
     struct programs : uniforms_cache
@@ -246,10 +263,10 @@ private:
     /// The cull kernel over @p plan's chunks of @p draw's plants: the first pass when @p set's layout has occlusion.
     void dispatch_cull(uint16_t view_id, const buffers& set, const foliage_view_draw& draw, const foliage_gpu_cull_plan& plan, const cull_view& view);
     /// The draw-argument kernel over the draws of the pass whose counters start at @p counter_base and arguments at
-    /// @p draw_base, adding the plants drawn into set's drawn counter; the first of two passes also writes the second's
-    /// dispatch and empties the second's draws until it runs.
+    /// @p draw_base, adding the plants drawn and their triangles into set's drawn counters; the first of two passes also
+    /// writes the second's dispatch and empties the second's draws until it runs.
     void dispatch_draw_args(uint16_t view_id, const buffers& set, uint32_t counter_base, uint32_t draw_base);
-    /// Writes the count of the plants drawn into set.drawn, for read_drawn.
+    /// Writes the counts of what the draws drew into set.drawn, for read_drawn.
     void dispatch_drawn_count(uint16_t view_id, const buffers& set);
 
     programs programs_;

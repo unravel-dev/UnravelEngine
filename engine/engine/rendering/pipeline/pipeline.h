@@ -157,6 +157,9 @@ struct pipeline_stats
     uint32_t drawn_foliage_instances = 0;
     uint32_t foliage_draws = 0;
     uint32_t visible_foliage_cells = 0;
+    /// The triangles of the plants culled on the GPU that the camera views drew, read back a few frames late while the
+    /// statistics are shown (request_foliage_gpu_counts): the device's statistics count none for their indirect draws.
+    uint32_t drawn_foliage_gpu_triangles = 0;
 
     // Static mesh batching statistics
     batch_stats batching_stats;
