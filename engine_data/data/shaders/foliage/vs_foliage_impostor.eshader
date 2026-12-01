@@ -30,17 +30,37 @@ vec3 v_wbitangent = vec3(0.0, 1.0, 0.0)
 [code]
 /*
  * A plant's impostor (foliage_impostor.sh): a quad through the centre of the mesh's bounds sphere, facing the eye and
- * as wide as the sphere, a_position.xy its corner in [-1, 1]. The plant comes from the store (foliage_instance.sh),
- * drawn with the identity as its node. The pixels get the quad's point and an eye in mesh space (for an orthographic
- * view, a sun's cascade, a point far back along the view from each corner, so the rays run parallel), the three
- * frames the view blends, the quad's point in the world (offset from the view origin) and the world vector from the
- * eye to it (both affine across the quad, so they interpolate exactly: the pixels place the surface they show), and
- * the rows that turn a mesh-space normal into the world (the plant's axes' inverse transpose, so a stretched Foliage
- * entity lights its impostors as its meshes).
+ * as wide as the sphere, a_position.xy its corner in [-1, 1]. A second quad (a_position.z = 1) is the trunk: on the
+ * trunk's axis from its foot up to its top (foliage_impostor_trunk), turned to the eye about the axis, as wide as the
+ * trunk or IMPOSTOR_TRUNK_MIN_PIXELS, whichever is wider, so a far plant keeps the trunk and the sparse lower crown the
+ * atlas's mips lose, and stands on the ground. Shadows, and types whose impostor draws no trunk, draw the first quad
+ * alone (get_foliage_impostor_indices); a trunk without a radius folds into the centre. The plant comes from the store
+ * (foliage_instance.sh), drawn with the identity as its node. The pixels get the quad's point and an eye in mesh space
+ * (for an orthographic view, a sun's cascade, a point far back along the view from each corner, so the rays run
+ * parallel), the three frames the view blends, the quad's point in the world (offset from the view origin) and the
+ * world vector from the eye to it (both affine across the quad, so they interpolate exactly: the pixels place the
+ * surface they show), and the rows that turn a mesh-space normal into the world (the plant's axes' inverse transpose,
+ * so a stretched Foliage entity lights its impostors as its meshes).
  */
 #include "../common.sh"
 #include "foliage_instance.sh"
 #include "foliage_impostor.sh"
+
+/// Corner @p _corner (across in x, along in y, in [-1, 1]) of the trunk's quad, seen from unit direction @p _toward_eye
+/// at @p _eye_distance metres, on a plant @p _scale times the mesh; the centre for a type whose impostor draws no trunk.
+vec3 impostor_trunk_corner(vec2 _corner, vec3 _toward_eye, float _eye_distance, float _scale)
+{
+	vec3 side = cross(vec3(0.0, 1.0, 0.0), _toward_eye);
+	float side_length = length(side);
+	side = side_length > 0.0001 ? side / side_length : vec3(1.0, 0.0, 0.0);
+	// The world size of a pixel where the trunk stands: an orthographic view's is the same everywhere.
+	bool is_orthographic = u_proj[3][3] > 0.5;
+	float pixel = 2.0 / (u_proj[1][1] * u_viewRect.w) * (is_orthographic ? 1.0 : _eye_distance);
+	float half_width = max(u_impostor_trunk.z, 0.5 * IMPOSTOR_TRUNK_MIN_PIXELS * pixel / max(_scale, 0.0001));
+	float height = mix(u_impostor_trunk.w, u_impostor_center.w, _corner.y * 0.5 + 0.5);
+	vec3 corner = vec3(u_impostor_trunk.x, height, u_impostor_trunk.y) + side * (_corner.x * half_width);
+	return u_impostor_trunk.z > 0.0 ? corner : u_impostor_center.xyz;
+}
 
 void main()
 {
@@ -69,6 +89,11 @@ void main()
 	vec3 up;
 	impostor_frame_basis(toward_eye, right, up);
 	vec3 corner = center + (right * a_position.x + up * a_position.y) * u_impostor_params.z;
+	bool is_trunk = a_position.z > 0.5;
+	if(is_trunk)
+	{
+		corner = impostor_trunk_corner(a_position.xy, toward_eye, length(to_eye), length(column0));
+	}
 
 	vec4 wpos = vec4(mulWorldOffset(model, corner), 1.0);
 	gl_Position = mul(u_viewProj, wpos);
@@ -82,7 +107,7 @@ void main()
 	v_obj_eye = obj_eye;
 	v_frames01 = frames01;
 	v_frame2_weights = vec4(frame2, weights.x, weights.y);
-	v_lod_params = vec2(i_data0.y, 0.0);
+	v_lod_params = vec2(i_data0.y, is_trunk ? 1.0 : 0.0);
 	v_wpos = wpos.xyz;
 	v_wray = mul(model, vec4(corner - obj_eye, 0.0)).xyz;
 #if !IMPOSTOR_SHADOW

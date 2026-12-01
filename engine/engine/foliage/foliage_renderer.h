@@ -172,21 +172,50 @@ struct ENGINE_EXPORT foliage_draw_uniforms
     gfx::program::uniform_ptr s_foliage_ground;
 };
 
+/// The indices of an impostor's quad, and of its quad and its trunk's (vs_foliage_impostor.eshader): two triangles each.
+constexpr uint32_t FOLIAGE_IMPOSTOR_QUAD_INDICES = 6;
+constexpr uint32_t FOLIAGE_IMPOSTOR_INDICES = 12;
+
+/// The trunk an impostor draws under its crown (foliage/foliage_impostor.sh's u_impostor_trunk): its axis in mesh space
+/// (x, z), its radius and its foot, and the height it is drawn up to.
+struct foliage_impostor_trunk
+{
+    math::vec4 axis{0.0f};
+    float top = 0.0f;
+};
+
 /**
- * @brief What an impostor draw binds beside the plant (foliage/foliage_impostor.sh): the quad, the impostor's uniforms
+ * @brief The trunk @p mesh_ref's impostor draws: the mesh's trunk (mesh::get_trunk_bounds), from its foot up to half
+ * the plant's height or a higher crown's start. None (a radius of 0) for a mesh without separate leaf cards, or a trunk
+ * shorter than it is wide.
+ */
+ENGINE_EXPORT auto get_foliage_impostor_trunk(const mesh& mesh_ref) -> foliage_impostor_trunk;
+
+/**
+ * @brief The indices an impostor draw of @p type takes: its quad's and its trunk's, or its quad's alone in a shadow map
+ * (@p is_shadow), whose depth a trunk inside the crown's shadow would not change, and for a type whose impostor draws
+ * no trunk.
+ */
+ENGINE_EXPORT auto get_foliage_impostor_indices(const foliage_type_draw& type, bool is_shadow) -> uint32_t;
+
+/**
+ * @brief What an impostor draw binds beside the plant (foliage/foliage_impostor.sh): the quads, the impostor's uniforms
  * and its atlases' samplers. Made with the other foliage uniforms, before the programs that draw impostors.
  */
 struct ENGINE_EXPORT foliage_impostor_resources
 {
     void create();
-    /// Binds the quad, and @p type's atlases and uniforms (its canopy among them: an impostor stands still, so the
-    /// plant's own uniforms are submitted without its type), for the next draw.
-    void bind(const foliage_type_draw& type) const;
+    /// Binds the quads (the first alone where get_foliage_impostor_indices says so, @p is_shadow for a shadow map), and
+    /// @p type's atlases and uniforms (its canopy among them: an impostor stands still, so the plant's own uniforms are
+    /// submitted without its type), for the next draw.
+    void bind(const foliage_type_draw& type, bool is_shadow) const;
 
+    /// The impostor's quad, then its trunk's: corners in [-1, 1] in xy, 0 or 1 in z.
     gfx::vertex_buffer::ptr quad_vertices;
     gfx::index_buffer::ptr quad_indices;
     gfx::program::uniform_ptr u_impostor_params;
     gfx::program::uniform_ptr u_impostor_center;
+    gfx::program::uniform_ptr u_impostor_trunk;
     gfx::program::uniform_ptr u_foliage_canopy;
     gfx::program::uniform_ptr s_impostor_color;
     gfx::program::uniform_ptr s_impostor_normal;
@@ -272,6 +301,8 @@ struct foliage_bucket_submit
     std::function<bool(const foliage_type_draw&)> accepts;
     /// The plants a shadow draw casts.
     foliage_shadow_band band = foliage_shadow_band::all;
+    /// Whether the draws go into a shadow map, where impostors draw their quad alone (get_foliage_impostor_indices).
+    bool is_shadow = false;
     /// The coarsest level drawn; impostors are past every level.
     uint8_t max_lod = 0xff;
     std::function<bool(const material&, const foliage_indirect_call*)> submit;
@@ -282,9 +313,10 @@ struct foliage_bucket_submit
 /**
  * @brief The draws of @p draw's GPU cull (draw.gpu_cull.plan) into draw.gpu_cull.draws and .table: for each run with
  * room, one a submesh of its type's level whose material the G-buffer draws (not one of the translucency pass), or one
- * for an impostor level.
+ * for an impostor level, with the impostor's indices for a shadow map's cull (@p is_shadow) or a camera's
+ * (get_foliage_impostor_indices).
  */
-ENGINE_EXPORT void make_foliage_gpu_draws(foliage_view_draw& draw);
+ENGINE_EXPORT void make_foliage_gpu_draws(foliage_view_draw& draw, bool is_shadow);
 
 /// Submits the draw set up so far into view @p view with @p program: directly when @p call is null, else as @p call's
 /// indirect draw, and its twin when it has one.

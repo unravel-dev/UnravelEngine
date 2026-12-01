@@ -27,6 +27,7 @@
 
 #include "../tests.h"
 
+#include <engine/foliage/foliage_renderer.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/morph_targets.h>
 
@@ -691,6 +692,29 @@ void test_trunk()
     check(loaded.load_mesh(std::move(tree), false) && loaded.get_trunk_bounds().min == baked.min && loaded.get_trunk_bounds().max == baked.max &&
               loaded.get_hull_points() == hull,
           "a loaded mesh keeps its trunk and its hull points");
+
+    // A far tree's impostor draws its trunk under the crown, from its foot up its trunk's box; a shadow map draws the
+    // crown's quad alone, and so does a type without leaf cards, which the whole impostor shows.
+    const auto impostor_trunk = get_foliage_impostor_trunk(loaded);
+    check(impostor_trunk.axis.z == baked.get_extents().x && impostor_trunk.axis.w == baked.min.y && impostor_trunk.top == baked.max.y &&
+              impostor_trunk.axis.x == baked.get_center().x && impostor_trunk.axis.y == baked.get_center().z,
+          "a tree's impostor draws its trunk on the trunk's axis, from its foot to the top of its box");
+    auto impostor_tree = make_tree_load_data();
+    mesh::bake_canopy(impostor_tree, mesh::find_card_submeshes(impostor_tree), 0.0f);
+    foliage_type_draw tree_type;
+    tree_type.mesh_ptr = std::make_shared<mesh>();
+    check(tree_type.mesh_ptr->load_mesh(std::move(impostor_tree), false) &&
+              get_foliage_impostor_indices(tree_type, false) == FOLIAGE_IMPOSTOR_INDICES &&
+              get_foliage_impostor_indices(tree_type, true) == FOLIAGE_IMPOSTOR_QUAD_INDICES,
+          "a camera draws the tree's impostor with its trunk, a shadow map without");
+    auto leafless = make_split_sphere_load_data();
+    mesh::bake_canopy(leafless, mesh::find_card_submeshes(leafless), 0.0f);
+    foliage_type_draw round_type;
+    round_type.mesh_ptr = std::make_shared<mesh>();
+    check(round_type.mesh_ptr->load_mesh(std::move(leafless), false) && get_foliage_impostor_trunk(*round_type.mesh_ptr).axis.z == 0.0f &&
+              get_foliage_impostor_indices(round_type, false) == FOLIAGE_IMPOSTOR_QUAD_INDICES &&
+              get_foliage_impostor_indices(foliage_type_draw{}, false) == FOLIAGE_IMPOSTOR_QUAD_INDICES,
+          "a mesh without leaf cards, or none, draws no trunk");
 }
 
 void test_canopy()

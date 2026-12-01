@@ -185,35 +185,75 @@ void foliage_impostor_resources::create()
     uniforms_cache cache;
     cache.cache_uniform(nullptr, u_impostor_params, "u_impostor_params", bgfx::UniformType::Vec4);
     cache.cache_uniform(nullptr, u_impostor_center, "u_impostor_center", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_impostor_trunk, "u_impostor_trunk", bgfx::UniformType::Vec4);
     cache.cache_uniform(nullptr, u_foliage_canopy, "u_foliage_canopy", bgfx::UniformType::Vec4, 2);
     cache.cache_uniform(nullptr, s_impostor_color, "s_impostor_color", bgfx::UniformType::Sampler);
     cache.cache_uniform(nullptr, s_impostor_normal, "s_impostor_normal", bgfx::UniformType::Sampler);
     cache.cache_uniform(nullptr, s_impostor_subsurface, "s_impostor_subsurface", bgfx::UniformType::Sampler);
-    // The quad's corners in [-1, 1] (vs_foliage_impostor.eshader faces it toward the eye).
+    // The quads' corners in [-1, 1], the impostor's then the trunk's (vs_foliage_impostor.eshader faces them toward the
+    // eye).
     bgfx::VertexLayout layout;
     layout.begin().add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float).end();
-    const float corners[4][3] = {{-1.0f, -1.0f, 0.0f}, {1.0f, -1.0f, 0.0f}, {1.0f, 1.0f, 0.0f}, {-1.0f, 1.0f, 0.0f}};
-    const uint16_t indices[6] = {0, 1, 2, 0, 2, 3};
+    const float corners[8][3] = {{-1.0f, -1.0f, 0.0f},
+                                 {1.0f, -1.0f, 0.0f},
+                                 {1.0f, 1.0f, 0.0f},
+                                 {-1.0f, 1.0f, 0.0f},
+                                 {-1.0f, -1.0f, 1.0f},
+                                 {1.0f, -1.0f, 1.0f},
+                                 {1.0f, 1.0f, 1.0f},
+                                 {-1.0f, 1.0f, 1.0f}};
+    const uint16_t indices[FOLIAGE_IMPOSTOR_INDICES] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
     quad_vertices = std::make_shared<gfx::vertex_buffer>(bgfx::copy(corners, sizeof(corners)), layout);
     quad_indices = std::make_shared<gfx::index_buffer>(bgfx::copy(indices, sizeof(indices)));
 }
 
-void foliage_impostor_resources::bind(const foliage_type_draw& type) const
+auto get_foliage_impostor_trunk(const mesh& mesh_ref) -> foliage_impostor_trunk
+{
+    foliage_impostor_trunk trunk;
+    const auto& box = mesh_ref.get_trunk_bounds();
+    const auto& canopy = mesh_ref.get_canopy_bounds();
+    if(!box.is_populated() || !canopy.is_populated() || !(mesh_ref.get_canopy_leaf_area() > 0.0f))
+    {
+        return trunk;
+    }
+    // Up the trunk's box: half the plant's height inside a crown that starts lower, where the atlas's mips lose its
+    // sparse lower branches with the trunk, or up to a high crown.
+    const float radius = box.get_extents().x;
+    const float top = box.max.y;
+    if(!(top > box.min.y + 2.0f * radius))
+    {
+        return trunk;
+    }
+    const math::vec3 middle = box.get_center();
+    trunk.axis = math::vec4(middle.x, middle.z, radius, box.min.y);
+    trunk.top = top;
+    return trunk;
+}
+
+auto get_foliage_impostor_indices(const foliage_type_draw& type, bool is_shadow) -> uint32_t
+{
+    const bool draws_trunk = !is_shadow && type.mesh_ptr && get_foliage_impostor_trunk(*type.mesh_ptr).axis.z > 0.0f;
+    return draws_trunk ? FOLIAGE_IMPOSTOR_INDICES : FOLIAGE_IMPOSTOR_QUAD_INDICES;
+}
+
+void foliage_impostor_resources::bind(const foliage_type_draw& type, bool is_shadow) const
 {
     const auto& bounds = type.mesh_ptr->get_bounds();
     const auto layout = get_foliage_impostor_layout(*type.type);
+    const auto trunk = get_foliage_impostor_trunk(*type.mesh_ptr);
     gfx::set_uniform(u_impostor_params,
                      math::vec4(float(layout.frames),
                                 layout.upper_half ? 1.0f : 0.0f,
                                 math::length(bounds.get_extents()),
                                 type.is_foliage_shaded ? 1.0f : 0.0f));
-    gfx::set_uniform(u_impostor_center, math::vec4(bounds.get_center(), 0.0f));
+    gfx::set_uniform(u_impostor_center, math::vec4(bounds.get_center(), trunk.top));
+    gfx::set_uniform(u_impostor_trunk, trunk.axis);
     gfx::set_uniform(u_foliage_canopy, type.canopy.data(), 2);
     gfx::set_texture(s_impostor_color, 0, type.impostor_color);
     gfx::set_texture(s_impostor_normal, 1, type.impostor_normal);
     gfx::set_texture(s_impostor_subsurface, 2, type.impostor_subsurface);
     bgfx::setVertexBuffer(0, quad_vertices->native_handle());
-    bgfx::setIndexBuffer(quad_indices->native_handle());
+    bgfx::setIndexBuffer(quad_indices->native_handle(), 0, get_foliage_impostor_indices(type, is_shadow));
 }
 
 void for_each_foliage_submesh(const foliage_type_draw& type,
@@ -331,7 +371,7 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
             // The impostor is the plant's whole mesh: no submesh node, and it stands still.
             uniforms.submit(base, draw.world, math::mat4(1.0f), nullptr, draw.wind, how.band);
             draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
-            how.impostor->bind(type);
+            how.impostor->bind(type, how.is_shadow);
             bgfx::setInstanceDataBuffer(&instances, bucket.first, count);
             if(how.submit_impostor(type, bucket.lod == type.far_impostor_lod, nullptr))
             {
@@ -373,7 +413,7 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
     return drawn;
 }
 
-void make_foliage_gpu_draws(foliage_view_draw& draw)
+void make_foliage_gpu_draws(foliage_view_draw& draw, bool is_shadow)
 {
     auto& cull = draw.gpu_cull;
     cull.draws.clear();
@@ -395,10 +435,9 @@ void make_foliage_gpu_draws(foliage_view_draw& draw)
         entry.run = run;
         if(type.is_impostor_lod(entry.lod))
         {
-            // The impostor quad: two triangles of a static index buffer of its own.
-            constexpr uint32_t quad_indices = 6;
+            // The impostor's quads, of a static index buffer of their own.
             cull.draws.push_back(entry);
-            cull.table.push_back({key, quad_indices, 0u, 0u});
+            cull.table.push_back({key, get_foliage_impostor_indices(type, is_shadow), 0u, 0u});
             continue;
         }
         for_each_foliage_submesh(type,
@@ -489,7 +528,7 @@ auto submit_foliage_gpu_draws(const foliage_view_draw& draw,
         draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
         if(is_impostor)
         {
-            how.impostor->bind(type);
+            how.impostor->bind(type, how.is_shadow);
         }
         else
         {

@@ -34,6 +34,10 @@ vec3 v_wbitangent
  *
  * The far form (IMPOSTOR_FAR), for plants too small on screen for a blend to show, reads the one frame that weighs most:
  * a third of the reads. A shadow keeps the blend.
+ *
+ * The trunk's quad (v_lod_params.y = 1, vs_foliage_impostor.eshader) reads each frame where it shows the trunk's axis
+ * at the pixel's height, from the atlas's finest mip, where the trunk is still there: it draws the trunk where the
+ * frames have it, the depth its quad's.
  */
 #include "../common.sh"
 #include "../lighting.sh"
@@ -74,6 +78,33 @@ vec2 impostor_frame_texel(vec2 _frame, vec3 _point, vec3 _ray, out float _along)
 	return impostor_frame_uv(_frame, right, up, surface);
 }
 
+/// Where frame @p _frame shows the trunk's axis at the height of mesh-space @p _point.
+vec2 impostor_trunk_texel(vec2 _frame, vec3 _point)
+{
+	vec3 toward_eye = impostor_frame_direction(_frame);
+	vec3 right;
+	vec3 up;
+	impostor_frame_basis(toward_eye, right, up);
+	return impostor_frame_uv(_frame, right, up, vec3(u_impostor_trunk.x, _point.y, u_impostor_trunk.y));
+}
+
+/// Where frame @p _frame shows the surface of the pixel at mesh-space @p _point: the trunk's axis for the trunk's quad
+/// (@p _along 0, the quad's own depth), else where the eye's ray @p _ray meets the surface (impostor_frame_texel).
+vec2 impostor_texel(vec2 _frame, vec3 _point, vec3 _ray, bool _is_trunk, out float _along)
+{
+	_along = 0.0;
+	vec2 uv;
+	if(_is_trunk)
+	{
+		uv = impostor_trunk_texel(_frame, _point);
+	}
+	else
+	{
+		uv = impostor_frame_texel(_frame, _point, _ray, _along);
+	}
+	return uv;
+}
+
 /// The clip-space position of the surface @p _along the eye's ray past the quad's point (@p _point in mesh space,
 /// @p _world in the world): the mesh-space distance carried into the world by the eye-to-point vectors, @p _ray in
 /// mesh space and @p _world_ray in the world, that the quad interpolates.
@@ -91,25 +122,44 @@ float impostor_clamp_along(float _along, vec3 _point, vec3 _ray)
 	return clamp(_along, to_centre - u_impostor_params.z, to_centre + u_impostor_params.z);
 }
 
+/// Reads into @p _result a texel of @p _sampler at @p _uv: from the finest mip for the trunk's quad (@p _is_trunk),
+/// which keeps the trunk the coarser mips lose, else at the mip the pixel spans. The two quads are separate
+/// primitives, so a pixel quad never takes both ways. A statement, not an expression: both sides of a condition would
+/// read.
+#define IMPOSTOR_READ(_result, _sampler, _uv, _is_trunk) \
+	if(_is_trunk) \
+	{ \
+		_result = texture2DLod(_sampler, _uv, 0.0); \
+	} \
+	else \
+	{ \
+		_result = texture2D(_sampler, _uv); \
+	}
+
 void main()
 {
 	vec3 ray = normalize(v_obj_pos - v_obj_eye);
 	vec3 weights = vec3(v_frame2_weights.z, v_frame2_weights.w, 1.0 - v_frame2_weights.z - v_frame2_weights.w);
+	bool is_trunk = v_lod_params.y > 0.5;
 #if IMPOSTOR_FAR
 	vec2 frame = weights.x >= max(weights.y, weights.z) ? v_frames01.xy : (weights.y >= weights.z ? v_frames01.zw : v_frame2_weights.xy);
 	float along;
-	vec2 uv0 = impostor_frame_texel(frame, v_obj_pos, ray, along);
-	vec4 color = texture2D(s_impostor_color, uv0);
+	vec2 uv0 = impostor_texel(frame, v_obj_pos, ray, is_trunk, along);
+	vec4 color;
+	IMPOSTOR_READ(color, s_impostor_color, uv0, is_trunk)
 #else
 	float along0;
 	float along1;
 	float along2;
-	vec2 uv0 = impostor_frame_texel(v_frames01.xy, v_obj_pos, ray, along0);
-	vec2 uv1 = impostor_frame_texel(v_frames01.zw, v_obj_pos, ray, along1);
-	vec2 uv2 = impostor_frame_texel(v_frame2_weights.xy, v_obj_pos, ray, along2);
-	vec4 color0 = texture2D(s_impostor_color, uv0);
-	vec4 color1 = texture2D(s_impostor_color, uv1);
-	vec4 color2 = texture2D(s_impostor_color, uv2);
+	vec2 uv0 = impostor_texel(v_frames01.xy, v_obj_pos, ray, is_trunk, along0);
+	vec2 uv1 = impostor_texel(v_frames01.zw, v_obj_pos, ray, is_trunk, along1);
+	vec2 uv2 = impostor_texel(v_frame2_weights.xy, v_obj_pos, ray, is_trunk, along2);
+	vec4 color0;
+	vec4 color1;
+	vec4 color2;
+	IMPOSTOR_READ(color0, s_impostor_color, uv0, is_trunk)
+	IMPOSTOR_READ(color1, s_impostor_color, uv1, is_trunk)
+	IMPOSTOR_READ(color2, s_impostor_color, uv2, is_trunk)
 	vec4 color = color0 * weights.x + color1 * weights.y + color2 * weights.z;
 #endif
 
@@ -146,20 +196,30 @@ void main()
 #endif
 #else
 #if IMPOSTOR_FAR
-	vec4 normal0 = texture2D(s_impostor_normal, uv0);
+	vec4 normal0;
+	vec4 subsurface;
+	IMPOSTOR_READ(normal0, s_impostor_normal, uv0, is_trunk)
+	IMPOSTOR_READ(subsurface, s_impostor_subsurface, uv0, is_trunk)
 	vec3 mesh_normal = normalize(decodeNormalOctahedron(normal0.xy));
 	float roughness = normal0.z;
-	vec4 subsurface = texture2D(s_impostor_subsurface, uv0);
 #else
-	vec4 normal0 = texture2D(s_impostor_normal, uv0);
-	vec4 normal1 = texture2D(s_impostor_normal, uv1);
-	vec4 normal2 = texture2D(s_impostor_normal, uv2);
+	vec4 normal0;
+	vec4 normal1;
+	vec4 normal2;
+	vec4 subsurface0;
+	vec4 subsurface1;
+	vec4 subsurface2;
+	IMPOSTOR_READ(normal0, s_impostor_normal, uv0, is_trunk)
+	IMPOSTOR_READ(normal1, s_impostor_normal, uv1, is_trunk)
+	IMPOSTOR_READ(normal2, s_impostor_normal, uv2, is_trunk)
+	IMPOSTOR_READ(subsurface0, s_impostor_subsurface, uv0, is_trunk)
+	IMPOSTOR_READ(subsurface1, s_impostor_subsurface, uv1, is_trunk)
+	IMPOSTOR_READ(subsurface2, s_impostor_subsurface, uv2, is_trunk)
 	vec3 mesh_normal = decodeNormalOctahedron(normal0.xy) * weights.x + decodeNormalOctahedron(normal1.xy) * weights.y +
 					   decodeNormalOctahedron(normal2.xy) * weights.z;
 	mesh_normal = normalize(mesh_normal);
 	float roughness = normal0.z * weights.x + normal1.z * weights.y + normal2.z * weights.z;
-	vec4 subsurface = texture2D(s_impostor_subsurface, uv0) * weights.x + texture2D(s_impostor_subsurface, uv1) * weights.y +
-					  texture2D(s_impostor_subsurface, uv2) * weights.z;
+	vec4 subsurface = subsurface0 * weights.x + subsurface1 * weights.y + subsurface2 * weights.z;
 #endif
 
 	GBufferData gbuffer;

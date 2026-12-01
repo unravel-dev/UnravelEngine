@@ -8,7 +8,9 @@
  *
  * u_impostor_params: x = frames along each side, y = 1 for the upper half of the directions only, z = the radius of
  * the mesh's bounds sphere, w = 1 when a material of the type lights by the Foliage shading model (the impostor's texels
- * with a subsurface colour light so). u_impostor_center: the centre of that sphere in mesh space.
+ * with a subsurface colour light so). u_impostor_center: the centre of that sphere in mesh space in xyz, and in w the
+ * height the trunk is drawn up to. u_impostor_trunk: the trunk's axis in mesh space (x, z), its radius (0 for a type
+ * whose impostor draws no trunk) and its foot (foliage_impostor_trunk).
  *
  * The atlases (rows top down, a frame per tile, frames along each side):
  *   color:      base colour times its occlusion (sRGB), coverage in alpha;
@@ -19,6 +21,10 @@
 
 uniform vec4 u_impostor_params;
 uniform vec4 u_impostor_center;
+uniform vec4 u_impostor_trunk;
+
+/// The fewest pixels across the trunk is drawn: a trunk thinner on screen than the atlas's mips keep stays a line.
+#define IMPOSTOR_TRUNK_MIN_PIXELS 1.25
 
 /// Directions whose up component passes this use the mesh's z as their frame's up (foliage_impostor.cpp).
 #define IMPOSTOR_POLE_UP 0.999

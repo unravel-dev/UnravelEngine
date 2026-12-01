@@ -169,7 +169,7 @@ void deferred::foliage_shadow_caster::select_faces(const shadow_own_draw& own, u
         }
         {
             APP_SCOPE_PERF("Rendering/Foliage/Shadow Plan/Draws");
-            make_foliage_gpu_draws(*draw);
+            make_foliage_gpu_draws(*draw, true);
         }
         // Into this face's view, before its draws: the light's other faces draw in views after it.
         APP_SCOPE_PERF("Rendering/Foliage/Shadow Plan/Dispatch");
@@ -228,6 +228,7 @@ auto deferred::foliage_shadow_caster::make_shadow_submit(const shadow_own_draw& 
     bool* complete = &is_complete;
     foliage_bucket_submit how;
     how.band = band;
+    how.is_shadow = true;
     if(band == foliage_shadow_band::swaying)
     {
         // The swaying band casts the types that sway in their shadows alone.
@@ -346,7 +347,7 @@ void deferred::select_foliage_draw(foliage_view_draw& draw, const foliage_select
     {
         draw.selection.clear();
         plan_foliage_gpu_cull(draw.input, select_view, draw.gpu_cull.plan);
-        make_foliage_gpu_draws(draw);
+        make_foliage_gpu_draws(draw, false);
         stats_.visible_foliage_cells += draw.gpu_cull.plan.visible_cells;
         if(!draw.gpu_cull.draws.empty())
         {
