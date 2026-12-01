@@ -210,6 +210,18 @@ public:
                               uint64_t state,
                               const std::function<void()>& set_values) -> uint32_t;
 
+    /**
+     * @brief Draws the patches of @p draw that @p include accepts as the far canopy's shell (foliage_far_canopy.h): the
+     * vertex shader's far_canopy variant, which lifts them by the crowns, with @p fragment's program, depth tested
+     * nearer or equal, over the terrain it rises from. @p set_values binds the far canopy's map and
+     * uniforms before each draw. The draws made.
+     */
+    auto submit_far_canopy(bgfx::ViewId view,
+                           const terrain_draw& draw,
+                           const asset_handle<gfx::shader>& fragment,
+                           const std::function<void()>& set_values,
+                           const std::function<bool(const terrain_patch&)>& include) -> uint32_t;
+
 private:
     struct patch_mesh
     {
@@ -270,6 +282,8 @@ private:
     std::array<std::array<std::unique_ptr<gpu_program>, 2>, 2> shadow_programs_;
     /// Position-only programs, by fragment shader and variant.
     std::unordered_map<std::string, std::unique_ptr<gpu_program>> position_programs_;
+    /// The far canopy's shell, made at its first draw.
+    std::unique_ptr<gpu_program> far_canopy_program_;
     std::unordered_map<uint32_t, patch_mesh> patch_meshes_;
     /// What a terrain whose layer arrays are not made yet draws: one flat layer.
     std::shared_ptr<terrain_layer_arrays> stand_in_layers_;

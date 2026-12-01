@@ -2433,14 +2433,19 @@ void inspect_foliage_impostor_bake(rtti::context& ctx, const asset_handle<foliag
     ImGui::SetItemTooltipEx("%s", "Draws the mesh from every frame again and writes the impostor's atlases beside the type.");
 }
 
-/// Puts on the rows of @p type what its mesh makes of them: a Canopy Occlusion over a mesh without a canopy darkens
-/// nothing, and a Far Impostor Screen Size that leaves no far form changes nothing.
+/// Puts on the rows of @p type what its mesh and bake make of them: a Canopy Occlusion over a mesh without a canopy
+/// darkens nothing, a Far Impostor Screen Size that leaves no far form changes nothing, and a far canopy waits for the
+/// impostor's colour.
 void add_foliage_type_notes(row_notes& notes, const foliage_type& type)
 {
     auto mesh_ptr = type.mesh_asset ? type.mesh_asset.try_get() : nullptr;
     if(!mesh_ptr || asset_handle<mesh>::is_empty(mesh_ptr))
     {
         return;
+    }
+    if(type.use_impostor && type.far_canopy && mesh_ptr->get_canopy_leaf_area() > 0.0f && !(type.impostor_far_colour.w > 0.0f))
+    {
+        notes.add("far_canopy", {true, "The far canopy shows once the impostor is baked again: the bake gives it its colour."});
     }
     if(type.canopy_occlusion > 0.0f && !mesh_ptr->get_canopy_bounds().is_populated())
     {

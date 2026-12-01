@@ -82,4 +82,11 @@ ENGINE_EXPORT void widen_foliage_impostor_roughness(const std::vector<uint8_t>& 
                                                     uint32_t frames,
                                                     uint32_t reach);
 
+/**
+ * @brief A plant's colour seen from afar (foliage_type::impostor_far_colour): the mean of the linear base colour of the
+ * covered texels of its impostor's @p color atlas (RGBA8, sRGB colour, coverage in alpha), each weighed by its
+ * coverage; its alpha is 1, or the whole is 0 when no texel is covered.
+ */
+ENGINE_EXPORT auto get_foliage_impostor_far_colour(const std::vector<uint8_t>& color) -> math::vec4;
+
 } // namespace unravel

@@ -71,6 +71,8 @@ namespace Unravel.Core
         GpuFoliageCulling = 22,
         /// <summary>The GPU foliage cull leaves out plants hidden behind nearer surfaces. Without it they are drawn.</summary>
         FoliageOcclusionCulling = 23,
+        /// <summary>Past where they stop drawing, plants stand on as a canopy over the terrain. Without it the terrain shows bare.</summary>
+        FoliageFarCanopy = 24,
     }
 
     /// <summary>

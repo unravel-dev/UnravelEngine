@@ -3,8 +3,11 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/ecs/systems/foliage_system.h>
+#include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/foliage/foliage_query.h>
+#include <engine/rendering/render_feature_support.h>
+#include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/rendering/material_graph/graph_material.h>
 
 #include <hpp/optional.hpp>
@@ -292,6 +295,11 @@ constexpr const char* FOLIAGE_OCCLUSION_TEXTURE = "FOLIAGE_OCCLUSION";
 
 /// The render view's data holding its canopy volume (foliage_gi_canopy_volume).
 constexpr const char* FOLIAGE_GI_CANOPY_DATA = "FOLIAGE_GI_CANOPY";
+/// The render view's data holding its far canopy map (foliage_far_canopy_cache).
+constexpr const char* FOLIAGE_FAR_CANOPY_DATA = "FOLIAGE_FAR_CANOPY";
+/// The stages the far canopy's shell reads its map at (foliage/foliage_far_canopy.sh, FAR_CANOPY_*_STAGE).
+constexpr uint8_t FAR_CANOPY_COLOR_STAGE = 0;
+constexpr uint8_t FAR_CANOPY_PARAMS_STAGE = 1;
 
 /// The views a camera run's occlusion test makes (deferred::foliage_occlusion_views).
 constexpr bgfx::ViewId FOLIAGE_OCCLUSION_VIEW_COUNT = 4;
@@ -360,6 +368,7 @@ void deferred::collect_foliage(const run_context& run)
     foliage_counts_drawn_ = false;
     foliage_occlusion_views_.reset();
     foliage_gi_canopy_sources_.clear();
+    foliage_far_canopy_sources_.clear();
     // What no view drew for a while goes, also once no Foliage component is left to draw.
     engine::context().get_cached<foliage_system>().release_idle();
     auto& registry = *run.scn.registry;
@@ -375,6 +384,7 @@ void deferred::collect_foliage(const run_context& run)
     select_view.frustum = &run.cam.get_frustum();
     const auto wind = get_foliage_wind_field(registry, select_view.eye, engine::context().get_cached<foliage_system>().get_shadow_wind_distance());
     const bool wants_canopy = wants_foliage_gi_canopy(run);
+    const bool wants_far_canopy = wants_foliage_far_canopy(run);
     for(const auto entity : view)
     {
         if(!pipeline::is_on_rendered_layer(registry, entity, run.render_mask))
@@ -391,6 +401,12 @@ void deferred::collect_foliage(const run_context& run)
                 if(canopy_source)
                 {
                     foliage_gi_canopy_sources_.push_back(std::move(*canopy_source));
+                }
+                // So does the far canopy.
+                auto far_canopy_source = wants_far_canopy ? make_foliage_far_canopy_source(draw) : hpp::nullopt;
+                if(far_canopy_source)
+                {
+                    foliage_far_canopy_sources_.push_back(std::move(*far_canopy_source));
                 }
                 apply_foliage_wind(draw, wind);
                 apply_foliage_thinning(draw, select_view.focal);
@@ -486,6 +502,73 @@ void deferred::update_foliage_gi_canopy(const run_context& run)
     }
     auto& volume = run.rview.data().get_or_emplace<foliage_gi_canopy_volume>(FOLIAGE_GI_CANOPY_DATA);
     foliage_gi_canopy_.update(volume, foliage_gi_canopy_sources_, run.cam.get_position());
+}
+
+void deferred::far_canopy_shell::cache_uniforms()
+{
+    cache_uniform(nullptr, s_far_canopy_color, "s_far_canopy_color", bgfx::UniformType::Sampler);
+    cache_uniform(nullptr, s_far_canopy_params, "s_far_canopy_params", bgfx::UniformType::Sampler);
+    cache_uniform(nullptr, u_far_canopy_map, "u_far_canopy_map", bgfx::UniformType::Vec4);
+    cache_uniform(nullptr, u_far_canopy_view, "u_far_canopy_view", bgfx::UniformType::Vec4);
+    cache_uniform(nullptr, u_far_canopy_dither, "u_far_canopy_dither", bgfx::UniformType::Vec4);
+}
+
+auto deferred::wants_foliage_far_canopy(const run_context& run) const -> bool
+{
+    // Without a terrain the shell has nothing to lie on; one out of view keeps the map, for when it comes back.
+    const bool has_terrain = !run.scn.registry->storage<terrain_component>().empty();
+    return run.is_camera_run() && has_terrain && get_render_feature_support().is_available(render_feature::foliage_far_canopy);
+}
+
+void deferred::update_foliage_far_canopy(const run_context& run)
+{
+    // A view without a terrain, or whose scene has no plant in the far canopy, keeps no map.
+    if(!wants_foliage_far_canopy(run) || foliage_far_canopy_sources_.empty())
+    {
+        run.rview.data().remove(FOLIAGE_FAR_CANOPY_DATA);
+        return;
+    }
+    auto& cache = run.rview.data().get_or_emplace<foliage_far_canopy_cache>(FOLIAGE_FAR_CANOPY_DATA);
+    foliage_far_canopy_.update(cache, foliage_far_canopy_sources_, run.cam.get_position());
+}
+
+void deferred::submit_foliage_far_canopy(gfx::render_pass& pass, const camera& camera)
+{
+    if(current_run_ == nullptr)
+    {
+        return;
+    }
+    const auto* cache = current_run_->rview.data().try_get<foliage_far_canopy_cache>(FOLIAGE_FAR_CANOPY_DATA);
+    if(cache == nullptr || !cache->get_map().color)
+    {
+        return;
+    }
+    APP_SCOPE_PERF("Rendering/Foliage/Far Canopy Shell");
+    const auto& map = cache->get_map();
+    const auto& cover = cache->get_cover();
+    const math::vec3 eye = camera.get_position();
+    const float focal = get_foliage_focal(camera);
+    const auto& shell = far_canopy_shell_;
+    // Golden-ratio steps of the dither's noise, frame by frame.
+    const float dither = std::fmod(float(gfx::get_render_frame() % 1024u) * 0.618034f, 1.0f);
+    const auto set_values = [&]()
+    {
+        gfx::set_texture(shell.s_far_canopy_color, FAR_CANOPY_COLOR_STAGE, map.color);
+        gfx::set_texture(shell.s_far_canopy_params, FAR_CANOPY_PARAMS_STAGE, map.params);
+        gfx::set_uniform(shell.u_far_canopy_map, math::vec4(map.corner, 1.0f / map.size, float(FOLIAGE_FAR_CANOPY_SIZE)));
+        gfx::set_uniform(shell.u_far_canopy_view, math::vec4(eye, focal));
+        gfx::set_uniform(shell.u_far_canopy_dither, math::vec4(dither, 0.0f, 0.0f, 0.0f));
+    };
+    for(size_t index = 0; index < terrain_draw_count_; ++index)
+    {
+        const auto& draw = terrain_draws_[index];
+        // Only the patches over planned plants that have started to fade.
+        const auto include = [&](const terrain_patch& patch)
+        {
+            return can_show_foliage_far_canopy(cover, terrain_renderer::get_patch_bounds(draw, patch), eye, focal);
+        };
+        terrain_renderer_.submit_far_canopy(pass.id, draw, shell.fragment, set_values, include);
+    }
 }
 
 auto deferred::find_foliage_gi_canopy(const gfx::render_view& rview) -> gi_canopy

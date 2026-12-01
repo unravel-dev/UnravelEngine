@@ -18,7 +18,7 @@
  *     decides the feature), every other shader is created;
  *   - a device without compute loses every compute feature and fails the minimum requirements;
  *   - a device without vertex-stage storage buffers (OpenGL ES) reads bone palettes and particle data from textures,
- *     its particles culled and sorted on the CPU;
+ *     its particles culled and sorted on the CPU, and has no far canopy;
  *   - where the particle storage buffers are unavailable (no compute, or no vertex storage buffers) the particle
  *     programs draw with the data texture variants vs_particle.eshader lists;
  *   - a WebGL 2 device (OpenGL ES 3.0) meets the minimum requirements without compute, loses every compute feature
@@ -333,7 +333,8 @@ void test_no_vertex_storage_buffers()
                                           feature == render_feature::particle_storage_buffers ||
                                           feature == render_feature::gpu_particles_indirect ||
                                           feature == render_feature::gpu_foliage_culling ||
-                                          feature == render_feature::foliage_occlusion;
+                                          feature == render_feature::foliage_occlusion ||
+                                          feature == render_feature::foliage_far_canopy;
         check_available(support, feature, !needs_vertex_storage, "no vertex storage");
     }
     check(support.get_status(render_feature::gpu_foliage_culling).reason.rfind("It depends on Vertex storage buffers.", 0) == 0,
@@ -342,6 +343,8 @@ void test_no_vertex_storage_buffers()
           "no vertex storage: the particle storage buffers name the vertex storage buffers they depend on");
     check(support.get_status(render_feature::gpu_particles_indirect).reason.rfind("It depends on Particle storage buffers.", 0) == 0,
           "no vertex storage: the GPU particle culling names the storage buffers it depends on");
+    check(support.get_status(render_feature::foliage_far_canopy).reason.rfind("It depends on Vertex storage buffers.", 0) == 0,
+          "no vertex storage: the far canopy names the storage buffers its splat reads the plants from");
 }
 
 /// A WebGL 2 device: OpenGL ES 3.0, so no compute, no indirect draws, no images, no vertex storage buffers and no
@@ -461,6 +464,7 @@ constexpr std::array<std::pair<render_feature, const char*>, static_cast<std::si
         {render_feature::morph_compute, "GpuMorphTargets"},
         {render_feature::gpu_foliage_culling, "GpuFoliageCulling"},
         {render_feature::foliage_occlusion, "FoliageOcclusionCulling"},
+        {render_feature::foliage_far_canopy, "FoliageFarCanopy"},
     }};
 
 /// The members of C# enum @p name in @p source by their values.

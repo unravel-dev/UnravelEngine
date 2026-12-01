@@ -455,6 +455,10 @@ void terrain_renderer::set_wanted(bool is_wanted)
     {
         entry.second->set_wanted(is_wanted);
     }
+    if(far_canopy_program_)
+    {
+        far_canopy_program_->set_wanted(is_wanted);
+    }
     if(!is_wanted)
     {
         graph_programs_.release_unused();
@@ -1059,6 +1063,33 @@ auto terrain_renderer::submit_position_only(bgfx::ViewId view,
     };
     const uint32_t draws = submit_patches(view, draw, program->native_handle(), state, BGFX_STENCIL_NONE, set_values, false, any);
     program->end();
+    return draws;
+}
+
+auto terrain_renderer::submit_far_canopy(bgfx::ViewId view,
+                                         const terrain_draw& draw,
+                                         const asset_handle<gfx::shader>& fragment,
+                                         const std::function<void()>& set_values,
+                                         const std::function<bool(const terrain_patch&)>& include) -> uint32_t
+{
+    if(!is_wanted_ || !fragment)
+    {
+        return 0;
+    }
+    if(!far_canopy_program_)
+    {
+        far_canopy_program_ = std::make_unique<gpu_program>(vertex_shader_, "far_canopy", fragment, gfx::shader::DEFAULT_VARIANT);
+    }
+    if(!far_canopy_program_->begin())
+    {
+        return 0;
+    }
+    // Nearer or equal: where the plants have barely faded the shell rises only a little over the terrain.
+    const uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_MSAA |
+                           gfx::depth_test_nearer_or_equal | BGFX_STATE_CULL_CCW;
+    const uint32_t draws =
+        submit_patches(view, draw, far_canopy_program_->native_handle(), state, BGFX_STENCIL_NONE, set_values, false, include);
+    far_canopy_program_->end();
     return draws;
 }
 

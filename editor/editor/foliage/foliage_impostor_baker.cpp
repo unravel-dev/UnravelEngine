@@ -366,6 +366,7 @@ void foliage_impostor_baker::start_next(rtti::context& ctx)
                                                                                         atlases->size,
                                                                                         frames,
                                                                                         IMPOSTOR_DILATION_PASSES);
+                                                        bake.far_colour = get_foliage_impostor_far_colour(atlases->color);
                                                         bake.color_png = encode_png(atlases->color, atlases->size);
                                                         bake.normal_png = encode_png(atlases->normal, atlases->size);
                                                         bake.subsurface_png = encode_png(atlases->subsurface, atlases->size);
@@ -432,6 +433,11 @@ void foliage_impostor_baker::take_finished(rtti::context& ctx)
         if(holds_bake)
         {
             type->impostor_source = bake.source;
+        }
+        // The far canopy's colour comes from this bake's colour atlas, while the type keeps it.
+        if(color.holds_bake)
+        {
+            type->impostor_far_colour = bake.far_colour;
         }
         // Saved as it is: through save_foliage_type an atlas kept as edited would queue the same bake again.
         if(!asset_writer::atomic_save_to_file(bake.type.id(), bake.type))

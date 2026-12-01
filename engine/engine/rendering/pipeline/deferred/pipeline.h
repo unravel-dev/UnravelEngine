@@ -15,6 +15,7 @@
 #include <engine/rendering/material_graph/graph_material_programs.h>
 #include <engine/terrain/terrain_renderer.h>
 #include <engine/foliage/foliage_impostor.h>
+#include <engine/foliage/foliage_far_canopy.h>
 #include <engine/foliage/foliage_gi_canopy.h>
 #include <engine/foliage/foliage_renderer.h>
 #include <hpp/optional.hpp>
@@ -1617,6 +1618,30 @@ private:
     void update_foliage_gi_canopy(const run_context& run);
     /// The canopy volume a camera run's GI reads (gi_canopy), or none.
     static auto find_foliage_gi_canopy(const gfx::render_view& rview) -> gi_canopy;
+    /// Fills a camera's far canopy map, which the shells over its terrains draw from (foliage_far_canopy.h).
+    foliage_far_canopy_builder foliage_far_canopy_;
+    /// The run's Foliage components with types in the far canopy, whatever its camera sees of them (collect_foliage).
+    std::vector<foliage_far_canopy_source> foliage_far_canopy_sources_;
+    /// The far canopy's shell's uniforms (foliage/foliage_far_canopy.sh) and its fragment shader.
+    struct far_canopy_shell : uniforms_cache
+    {
+        void cache_uniforms();
+
+        gfx::program::uniform_ptr s_far_canopy_color;
+        gfx::program::uniform_ptr s_far_canopy_params;
+        gfx::program::uniform_ptr u_far_canopy_map;
+        gfx::program::uniform_ptr u_far_canopy_view;
+        gfx::program::uniform_ptr u_far_canopy_dither;
+        asset_handle<gfx::shader> fragment;
+    };
+    far_canopy_shell far_canopy_shell_;
+    /// Whether @p run fills a far canopy map: a camera run that draws a terrain, where the far canopy runs.
+    auto wants_foliage_far_canopy(const run_context& run) const -> bool;
+    /// Brings the camera run's far canopy map up to date from its Foliage components, and drops it while the run wants
+    /// none; after collect_foliage, before the G-buffer.
+    void update_foliage_far_canopy(const run_context& run);
+    /// Draws the far canopy's shell over each terrain the G-buffer @p pass draws for @p camera, from the run's map.
+    void submit_foliage_far_canopy(gfx::render_pass& pass, const camera& camera);
     /// Whether @p draw is culled on the GPU this frame: the culler is ready and nothing of it is hidden at run time.
     auto uses_gpu_foliage_cull(const foliage_view_draw& draw) const -> bool;
     /// Draws @p draw's CPU selection with @p how.

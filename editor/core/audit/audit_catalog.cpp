@@ -535,6 +535,17 @@ auto make_rules() -> std::vector<rule>
                     "0.02 suits most plants.",
                     {},
                     false});
+    list.push_back({rules::FOLIAGE_FAR_CANOPY_NO_COLOUR,
+                    "Far Canopy Without Its Colour",
+                    severity::info,
+                    to_mask(area::quality),
+                    rule_source::scenes,
+                    "A Foliage Type with leaf cards has Far Canopy on, but its impostor was baked before the bake gave "
+                    "the far canopy its colour. Past where its plants stop drawing, the terrain shows bare instead of "
+                    "the forest.",
+                    "Bake the impostor again: the type inspector's Bake Impostor button, or saving the type in the editor.",
+                    {},
+                    false});
     list.push_back({rules::FOLIAGE_DISTANCE_SCALE,
                     "Foliage Drawn Farther Than Its Types Ask",
                     severity::info,

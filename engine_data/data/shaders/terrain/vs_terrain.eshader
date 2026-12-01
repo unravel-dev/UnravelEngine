@@ -7,6 +7,9 @@ shadow                  TERRAIN_SHADOW
 shadow_linear           TERRAIN_SHADOW TERRAIN_SHADOW_LINEAR
 // position: the position alone, for fragment shaders that read nothing (the editor's picking).
 position                TERRAIN_POSITION_ONLY
+// far_canopy: the far canopy's shell (foliage/foliage_far_canopy.sh), lifted by the crowns past where the plants stop
+// drawing, for foliage/fs_foliage_far_canopy.eshader.
+far_canopy              TERRAIN_FAR_CANOPY
 
 [inputs]
 vec2 a_position
@@ -21,6 +24,10 @@ float v_depth
 #else
 vec4 v_position
 #endif
+#elif TERRAIN_FAR_CANOPY
+vec3 v_wpos
+vec3 v_wnormal = vec3(0.0, 0.0, 1.0)
+vec4 v_far_canopy
 #elif !TERRAIN_POSITION_ONLY
 vec3 v_wpos
 vec3 v_wnormal = vec3(0.0, 0.0, 1.0)
@@ -33,10 +40,22 @@ vec4 v_lod_params
 [code]
 #include "../common.sh"
 #include "terrain.sh"
+#if TERRAIN_FAR_CANOPY
+#define FAR_CANOPY_COLOR_STAGE 0
+#define FAR_CANOPY_PARAMS_STAGE 1
+#include "../foliage/foliage_far_canopy.sh"
+#endif
 
 void main()
 {
     TerrainVertex vertex = terrain_vertex(a_position, i_data0, i_data1, i_data2);
+#if TERRAIN_FAR_CANOPY
+    // Lifted by the crowns as much as the plants have faded out; the pixels weigh their own share.
+    vec2 canopy_uv = far_canopy_uv(vertex.world);
+    float canopy_distance = distance(vertex.world, u_far_canopy_view.xyz);
+    FarCanopySample canopy = far_canopy_read(canopy_uv);
+    vertex.world.y += far_canopy_lift(canopy, far_canopy_weight(canopy, canopy_distance));
+#endif
     // The vertex as an offset from the view origin (view_origin.sh): the view's matrices take offsets.
     vec4 wpos = vec4(worldToViewOffset(vertex.world), 1.0);
     gl_Position = mul(u_viewProj, wpos);
@@ -46,6 +65,10 @@ void main()
 #else
     v_position = gl_Position;
 #endif
+#elif TERRAIN_FAR_CANOPY
+    v_wpos = wpos.xyz;
+    v_wnormal = vertex.normal;
+    v_far_canopy = vec4(canopy_uv, canopy_distance, 0.0);
 #elif !TERRAIN_POSITION_ONLY
     v_wpos = wpos.xyz;
     v_wnormal = vertex.normal;

@@ -118,6 +118,11 @@ constexpr render_feature FOLIAGE_CULL_DEPENDS[] = {render_feature::vertex_storag
 /// The occlusion kernels test plants against a farthest-depth pyramid the Hi-Z shaders build.
 constexpr render_feature FOLIAGE_OCCLUSION_DEPENDS[] = {render_feature::gpu_foliage_culling, render_feature::hiz};
 constexpr const char* FOLIAGE_OCCLUSION_SHADERS[] = {"foliage/cs_foliage_occlusion"};
+/// The far canopy's map: the crowns' colour and coverage, and their top, cull reach, fade start and max distance.
+constexpr image_need FOLIAGE_FAR_CANOPY_IMAGES[] = {{bgfx::TextureFormat::RGBA16F}};
+/// The splat reads the foliage store as a storage buffer.
+constexpr render_feature FOLIAGE_FAR_CANOPY_DEPENDS[] = {render_feature::vertex_storage_buffers};
+constexpr const char* FOLIAGE_FAR_CANOPY_SHADERS[] = {"foliage/cs_foliage_far_canopy"};
 
 /// Every compute binding stage a backend offers (D3D11 at feature level 11_1, D3D12, Vulkan, GL, Metal).
 constexpr std::uint8_t ALL_COMPUTE_BINDINGS = 16;
@@ -290,6 +295,14 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .compute_bindings = 8,
      .depends_on = FOLIAGE_OCCLUSION_DEPENDS,
      .shader_prefixes = FOLIAGE_OCCLUSION_SHADERS},
+    {.name = "Foliage far canopy",
+     .key = "foliage_far_canopy",
+     .fallback = "Past where they stop drawing, plants leave the bare terrain.",
+     .needs_compute = true,
+     .compute_bindings = 5,
+     .images = FOLIAGE_FAR_CANOPY_IMAGES,
+     .depends_on = FOLIAGE_FAR_CANOPY_DEPENDS,
+     .shader_prefixes = FOLIAGE_FAR_CANOPY_SHADERS},
 }};
 
 constexpr auto get_render_feature_index(render_feature feature) -> std::size_t

@@ -52,6 +52,7 @@ enum class render_feature : std::uint8_t
     morph_compute,
     gpu_foliage_culling,
     foliage_occlusion,
+    foliage_far_canopy,
 
     count
 };

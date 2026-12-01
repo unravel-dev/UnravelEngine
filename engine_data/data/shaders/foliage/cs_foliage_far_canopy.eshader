@@ -1,0 +1,277 @@
+[variants]
+// default: the splat, a thread a plant of the planned chunks: its crown into the sums of the texels it covers.
+default
+// resolve: a thread a texel turns its sums into the map the far canopy draws from.
+resolve                   FOLIAGE_FAR_CANOPY_RESOLVE
+
+[code]
+/*
+ * Fills a camera's far canopy map (foliage_far_canopy.h): seen from above, the crowns of the plants of every type with
+ * Far Canopy on, in texels of the map's square. A plant's crown is a disc of its type's crown radius at its place and
+ * scale; the splat adds its area, and its area times its colour, crown top, cull reach and fade start, to the texels
+ * whose centres the disc holds, or to the texel at its centre when it holds none: means by crown area, exact for
+ * plants of one size, the smaller of a range vanishing a little before the shell is whole and the larger a little
+ * after. It keeps each texel's greatest max distance (as the least of its inverses, 0 for a plant without one), past
+ * which every plant of it is gone. The resolve turns the sums into means, everything times the share of the texel the
+ * crowns cover (half floats, as that share), so filtering between a texel of forest and one of none blends the values
+ * and not toward 0 (foliage_far_canopy.sh divides); an inverse blends toward none.
+ */
+
+#include "../bgfx_compute.sh"
+#include "foliage_cull_constants.sh"
+#include "foliage_plant.sh"
+
+/// The max distance's inverse is kept as this over it: a half float of it stays above the denormals for any distance
+/// a view reaches, at any share of a texel.
+#define FAR_CANOPY_INVERSE_CAP 1000.0
+
+/// x = texels a side, y = a texel's edge in metres, z = 1 / its area in square metres.
+uniform vec4 u_foliage_far_canopy_grid;
+
+/// The fixed point of the sums: per square metre of crown, and per square metre times a unit of what it weighs. Each
+/// keeps a texel of a hundred large crowns within 32 bits.
+#define FAR_CANOPY_AREA_SCALE 64.0
+#define FAR_CANOPY_COLOUR_SCALE 4096.0
+#define FAR_CANOPY_TOP_SCALE 16.0
+#define FAR_CANOPY_REACH_SCALE 1.0
+
+/// The sums of a texel: area, area times red, green and blue, area times crown top, cull reach and fade start, then the
+/// least inverse of a max distance (its bits inverted, so the greatest kept is the least: a positive float's bits order
+/// as the float does).
+#define FAR_CANOPY_SUM_AREA 0u
+#define FAR_CANOPY_SUM_TOP 4u
+#define FAR_CANOPY_SUM_REACH 5u
+#define FAR_CANOPY_SUM_START 6u
+#define FAR_CANOPY_SUM_CAP 7u
+
+/// The first sum of texel @p _texel.
+uint far_canopy_sum_index(ivec2 _texel)
+{
+	return uint(_texel.y * int(u_foliage_far_canopy_grid.x) + _texel.x) * uint(FOLIAGE_FAR_CANOPY_SUMS);
+}
+
+#if FOLIAGE_FAR_CANOPY_RESOLVE
+
+BUFFER_RO(s_foliage_far_canopy_sums, uint, 0);
+/// The crowns' linear colour times the share of the texel they cover, and that share.
+IMAGE2D_WO(s_foliage_far_canopy_color, rgba16f, 1);
+/// Times the share: x = the crowns' top above their roots in metres, y = their cull reach at unit focal, z = the reach
+/// at unit focal where they start to fade, w = FAR_CANOPY_INVERSE_CAP over the greatest max distance (0 for none).
+IMAGE2D_WO(s_foliage_far_canopy_params, rgba16f, 2);
+
+NUM_THREADS(16, 16, 1)
+void main()
+{
+	ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+	int size = int(u_foliage_far_canopy_grid.x);
+	if(texel.x >= size || texel.y >= size)
+	{
+		return;
+	}
+	uint first = far_canopy_sum_index(texel);
+	float area = float(s_foliage_far_canopy_sums[first]) / FAR_CANOPY_AREA_SCALE;
+	BRANCH
+	if(!(area > 0.0))
+	{
+		imageStore(s_foliage_far_canopy_color, texel, vec4_splat(0.0));
+		imageStore(s_foliage_far_canopy_params, texel, vec4_splat(0.0));
+		return;
+	}
+	vec3 colour = vec3(float(s_foliage_far_canopy_sums[first + 1u]),
+	                   float(s_foliage_far_canopy_sums[first + 2u]),
+	                   float(s_foliage_far_canopy_sums[first + 3u])) / (FAR_CANOPY_COLOUR_SCALE * area);
+	float top = float(s_foliage_far_canopy_sums[first + FAR_CANOPY_SUM_TOP]) / (FAR_CANOPY_TOP_SCALE * area);
+	float reach = float(s_foliage_far_canopy_sums[first + FAR_CANOPY_SUM_REACH]) / (FAR_CANOPY_REACH_SCALE * area);
+	float start = float(s_foliage_far_canopy_sums[first + FAR_CANOPY_SUM_START]) / (FAR_CANOPY_REACH_SCALE * area);
+	float inverse_cap = uintBitsToFloat(~s_foliage_far_canopy_sums[first + FAR_CANOPY_SUM_CAP]);
+	float coverage = saturate(area * u_foliage_far_canopy_grid.z);
+	imageStore(s_foliage_far_canopy_color, texel, vec4(saturate(colour) * coverage, coverage));
+	imageStore(s_foliage_far_canopy_params, texel, vec4(top, reach, start, inverse_cap) * coverage);
+}
+
+#else
+
+/// The GPU store: 4 uints an element (foliage_gpu_store.h).
+BUFFER_RO(s_foliage_store, uint, 0);
+/// foliage_cull_chunk a chunk of a cell whose crowns reach the map.
+BUFFER_RO(s_foliage_chunks, uint, 1);
+/// FOLIAGE_FAR_CANOPY_TYPE_UINTS a type: its far colour (linear), its crown's radius and its top above the root at
+/// scale 1, its cull reach at unit focal at scale 1, its max distance (0 for none) and its fade width (floats as bits).
+BUFFER_RO(s_foliage_far_canopy_types, uint, 2);
+/// FOLIAGE_FAR_CANOPY_SUMS a texel (FAR_CANOPY_SUM_*).
+BUFFER_RW(s_foliage_far_canopy_sums, uint, 3);
+/// The ids of the plants hidden at run time, ascending.
+BUFFER_RO(s_foliage_far_canopy_hidden, uint, 4);
+
+/// xy = the map's minimum corner in world x and z.
+uniform vec4 u_foliage_far_canopy_box;
+/// The component's space to world.
+uniform mat4 u_foliage_far_canopy_world;
+/// x = the element the store's plants start at, y = types, z = chunks, w = the density drawn (thinning).
+uniform vec4 u_foliage_far_canopy_params;
+/// x = the ids s_foliage_far_canopy_hidden holds, y = the component's distance scale.
+uniform vec4 u_foliage_far_canopy_source;
+/// The component's world's scale: x = across (a crown's width), y = up (its top), z = its largest, by which the
+/// culling measures a plant (get_foliage_world_max_scale).
+uniform vec4 u_foliage_far_canopy_scale;
+
+/// The most texels a crown spans along an axis: a bound on a thread's work, past any tree's crown.
+#define FAR_CANOPY_MAX_SPAN 6
+
+/// Float @p _field of type @p _type's row.
+float far_canopy_type_float(uint _type, uint _field)
+{
+	return uintBitsToFloat(s_foliage_far_canopy_types[_type * uint(FOLIAGE_FAR_CANOPY_TYPE_UINTS) + _field]);
+}
+
+/// Whether the plant with id @p _id is hidden at run time: a binary search of s_foliage_far_canopy_hidden.
+bool far_canopy_is_hidden(uint _id)
+{
+	uint low = 0u;
+	uint high = uint(u_foliage_far_canopy_source.x);
+	while(low < high)
+	{
+		uint middle = (low + high) / 2u;
+		uint id = s_foliage_far_canopy_hidden[middle];
+		if(id == _id)
+		{
+			return true;
+		}
+		if(id < _id)
+		{
+			low = middle + 1u;
+		}
+		else
+		{
+			high = middle;
+		}
+	}
+	return false;
+}
+
+/// Adds a crown's share @p _area to texel @p _texel's sums, its colour, top, cull reach @p _reach and fade start
+/// @p _start weighed by it, and the inverse of its max distance @p _inverse_cap to the least the texel keeps.
+void far_canopy_add(ivec2 _texel, float _area, vec3 _colour, float _top, float _reach, float _start, float _inverse_cap)
+{
+	uint first = far_canopy_sum_index(_texel);
+	atomicAdd(s_foliage_far_canopy_sums[first + FAR_CANOPY_SUM_AREA], uint(_area * FAR_CANOPY_AREA_SCALE + 0.5));
+	atomicAdd(s_foliage_far_canopy_sums[first + 1u], uint(_area * _colour.r * FAR_CANOPY_COLOUR_SCALE + 0.5));
+	atomicAdd(s_foliage_far_canopy_sums[first + 2u], uint(_area * _colour.g * FAR_CANOPY_COLOUR_SCALE + 0.5));
+	atomicAdd(s_foliage_far_canopy_sums[first + 3u], uint(_area * _colour.b * FAR_CANOPY_COLOUR_SCALE + 0.5));
+	atomicAdd(s_foliage_far_canopy_sums[first + FAR_CANOPY_SUM_TOP], uint(_area * _top * FAR_CANOPY_TOP_SCALE + 0.5));
+	atomicAdd(s_foliage_far_canopy_sums[first + FAR_CANOPY_SUM_REACH], uint(_area * _reach * FAR_CANOPY_REACH_SCALE + 0.5));
+	atomicAdd(s_foliage_far_canopy_sums[first + FAR_CANOPY_SUM_START], uint(_area * _start * FAR_CANOPY_REACH_SCALE + 0.5));
+	atomicMax(s_foliage_far_canopy_sums[first + FAR_CANOPY_SUM_CAP], ~floatBitsToUint(_inverse_cap));
+}
+
+NUM_THREADS(FOLIAGE_CULL_GROUP, 1, 1)
+void main()
+{
+	uint chunk = gl_WorkGroupID.y * uint(FOLIAGE_CULL_ROW_GROUPS) + gl_WorkGroupID.x;
+	if(chunk >= uint(u_foliage_far_canopy_params.z))
+	{
+		return;
+	}
+	uint first = s_foliage_chunks[chunk * uint(FOLIAGE_CHUNK_UINTS)];
+	uint plants = s_foliage_chunks[chunk * uint(FOLIAGE_CHUNK_UINTS) + 1u];
+	if(gl_LocalInvocationID.x >= plants)
+	{
+		return;
+	}
+	uint word = foliage_plant_first_word(uint(u_foliage_far_canopy_params.x), first + gl_LocalInvocationID.x);
+	uint w0 = s_foliage_store[word];
+	uint w1 = s_foliage_store[word + 1u];
+	uint w2 = s_foliage_store[word + 2u];
+	uint w3 = s_foliage_store[word + 3u];
+	uint w4 = s_foliage_store[word + 4u];
+	uint w5 = s_foliage_store[word + 5u];
+	uint type = foliage_plant_type(w5);
+	if(type >= uint(u_foliage_far_canopy_params.y))
+	{
+		return;
+	}
+	float crown = far_canopy_type_float(type, 3u);
+	if(!(crown > 0.0))
+	{
+		return;
+	}
+	// The plants the component draws: those its density keeps, none hidden (select_foliage).
+	float density = u_foliage_far_canopy_params.w;
+	if(density < 1.0 && foliage_thinning_rank(w3) >= density)
+	{
+		return;
+	}
+	if(far_canopy_is_hidden(w3))
+	{
+		return;
+	}
+
+	// Where the plant stands in world space, and its scale there.
+	uint cell_word = foliage_cell_first_word(w4);
+	vec3 box_min = uintBitsToFloat(uvec3(s_foliage_store[cell_word], s_foliage_store[cell_word + 1u], s_foliage_store[cell_word + 2u]));
+	vec3 box_size = uintBitsToFloat(uvec3(s_foliage_store[cell_word + 4u], s_foliage_store[cell_word + 5u], s_foliage_store[cell_word + 6u]));
+	vec3 root = mul(u_foliage_far_canopy_world, vec4(foliage_plant_position(box_min, box_size, w0, w1), 1.0)).xyz;
+	float scale = foliage_plant_scale(w2);
+	float distance_scale = u_foliage_far_canopy_source.y;
+	float radius = crown * scale * u_foliage_far_canopy_scale.x;
+	float area = 3.14159265 * radius * radius;
+	vec3 colour = vec3(far_canopy_type_float(type, 0u), far_canopy_type_float(type, 1u), far_canopy_type_float(type, 2u));
+	// A leaning plant's crown stands lower: its top along its up axis, measured upward.
+	float top = far_canopy_type_float(type, 4u) * scale * u_foliage_far_canopy_scale.y * max(foliage_plant_up(w2).y, 0.0);
+	// Where the culling has the plant vanish (its screen size at its cull size) and start to fade (at one plus its fade
+	// width times that), per unit of the view's focal.
+	float reach = far_canopy_type_float(type, 5u) * scale * u_foliage_far_canopy_scale.z * distance_scale;
+	float start = reach / (1.0 + far_canopy_type_float(type, 7u));
+	float cap = far_canopy_type_float(type, 6u) * distance_scale;
+	float inverse_cap = cap > 0.0 ? FAR_CANOPY_INVERSE_CAP / cap : 0.0;
+
+	// The texels whose centres the crown's disc holds, at most FAR_CANOPY_MAX_SPAN a side around its centre's, and
+	// those of them in the map.
+	int size = int(u_foliage_far_canopy_grid.x);
+	float texel = u_foliage_far_canopy_grid.y;
+	vec2 centre = (root.xz - u_foliage_far_canopy_box.xy) / texel;
+	ivec2 centre_texel = ivec2(floor(centre));
+	ivec2 window_low = ivec2(floor(centre + 0.5)) - ivec2(FAR_CANOPY_MAX_SPAN / 2, FAR_CANOPY_MAX_SPAN / 2);
+	ivec2 spans_low = max(ivec2(floor(centre - radius / texel)), window_low);
+	ivec2 spans_high = min(ivec2(floor(centre + radius / texel)), window_low + ivec2(FAR_CANOPY_MAX_SPAN - 1, FAR_CANOPY_MAX_SPAN - 1));
+	ivec2 low = max(spans_low, ivec2(0, 0));
+	ivec2 high = min(spans_high, ivec2(size - 1, size - 1));
+	if(any(greaterThan(low, high)))
+	{
+		return;
+	}
+	// Counted over the whole crown, in the map or not, so a crown across the map's edge keeps its share.
+	float radius_squared = (radius / texel) * (radius / texel);
+	uint held = 0u;
+	for(int y = spans_low.y; y <= spans_high.y; ++y)
+	{
+		for(int x = spans_low.x; x <= spans_high.x; ++x)
+		{
+			vec2 offset = vec2(float(x), float(y)) + 0.5 - centre;
+			held += dot(offset, offset) <= radius_squared ? 1u : 0u;
+		}
+	}
+	BRANCH
+	if(held == 0u)
+	{
+		if(all(greaterThanEqual(centre_texel, ivec2(0, 0))) && all(lessThan(centre_texel, ivec2(size, size))))
+		{
+			far_canopy_add(centre_texel, area, colour, top, reach, start, inverse_cap);
+		}
+		return;
+	}
+	float share = area / float(held);
+	for(int y = low.y; y <= high.y; ++y)
+	{
+		for(int x = low.x; x <= high.x; ++x)
+		{
+			vec2 offset = vec2(float(x), float(y)) + 0.5 - centre;
+			if(dot(offset, offset) <= radius_squared)
+			{
+				far_canopy_add(ivec2(x, y), share, colour, top, reach, start, inverse_cap);
+			}
+		}
+	}
+}
+
+#endif

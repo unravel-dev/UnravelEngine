@@ -24,19 +24,18 @@ namespace unravel
 namespace
 {
 /// The stages cs_foliage_gi_canopy.eshader binds at: the splat's, then the resolve's.
-constexpr uint8_t SPLAT_STORE_STAGE = 0;
-constexpr uint8_t SPLAT_CHUNKS_STAGE = 1;
-constexpr uint8_t SPLAT_TYPES_STAGE = 2;
-constexpr uint8_t SPLAT_SUMS_STAGE = 3;
-constexpr uint8_t SPLAT_HIDDEN_STAGE = 4;
-constexpr uint8_t RESOLVE_SUMS_STAGE = 0;
-constexpr uint8_t RESOLVE_VOLUME_STAGE = 1;
+constexpr uint8_t GI_CANOPY_SPLAT_STORE_STAGE = 0;
+constexpr uint8_t GI_CANOPY_SPLAT_CHUNKS_STAGE = 1;
+constexpr uint8_t GI_CANOPY_SPLAT_TYPES_STAGE = 2;
+constexpr uint8_t GI_CANOPY_SPLAT_SUMS_STAGE = 3;
+constexpr uint8_t GI_CANOPY_SPLAT_HIDDEN_STAGE = 4;
+constexpr uint8_t GI_CANOPY_RESOLVE_SUMS_STAGE = 0;
+constexpr uint8_t GI_CANOPY_RESOLVE_VOLUME_STAGE = 1;
 /// Threads a group of the resolve along x and y, and along z (256 in all, WebGPU's most).
-constexpr uint32_t RESOLVE_GROUP = 8;
-constexpr uint32_t RESOLVE_GROUP_Z = 4;
+constexpr uint32_t GI_CANOPY_RESOLVE_GROUP = 8;
+constexpr uint32_t GI_CANOPY_RESOLVE_GROUP_Z = 4;
 
 using canopy_type_row = std::array<float, FOLIAGE_GI_CANOPY_TYPE_UINTS>;
-using canopy_chunks = std::vector<std::vector<foliage_cull_chunk>>;
 
 /// The voxels of mip @p mip along each axis.
 auto get_canopy_mip_size(uint32_t mip) -> math::uvec3
@@ -81,140 +80,30 @@ auto make_canopy_type_rows(const foliage_gi_canopy_source& source) -> std::vecto
     return rows;
 }
 
-/// How far from where it stands the canopy of a plant of scale 1 reaches (plan_foliage_gi_canopy), 0 outside GI.
+/// How far from where it stands the canopy of a plant of scale 1 reaches (plan_foliage_reaching_box), 0 outside GI.
 auto get_canopy_reach(const foliage_gi_canopy_shape& shape) -> float
 {
     return shape.extinction > 0.0f ? math::length(math::abs(shape.centre) + shape.radii) : 0.0f;
 }
 
-/// The reaches of @p source's types, by type index.
-auto get_canopy_reaches(const foliage_gi_canopy_source& source) -> std::vector<float>
+/// What @p source brings to a plan: its types' reaches and the hash of their rows.
+auto make_canopy_area_types(const foliage_gi_canopy_source& source) -> foliage_area_types
 {
-    std::vector<float> reaches;
-    reaches.reserve(source.shapes.size());
+    foliage_area_types types;
+    types.reaches.reserve(source.shapes.size());
+    std::size_t hash = 0;
     for(const auto& shape : source.shapes)
     {
-        reaches.push_back(get_canopy_reach(shape));
-    }
-    return reaches;
-}
-
-/// @p source's hidden ids, ascending for the splat's search; one 0 for none, a table holds at least one entry.
-auto get_sorted_hidden(const foliage_gi_canopy_source& source) -> std::vector<uint32_t>
-{
-    std::vector<uint32_t> ids;
-    if(source.hidden != nullptr)
-    {
-        ids.assign(source.hidden->begin(), source.hidden->end());
-        std::sort(ids.begin(), ids.end());
-    }
-    return ids;
-}
-
-/// A hash of @p id that spreads every bit, so a sum of them tells sets of ids apart.
-auto mix_id(uint32_t id) -> uint64_t
-{
-    uint64_t value = uint64_t(id) + 0x9e3779b97f4a7c15ull;
-    value = (value ^ (value >> 30u)) * 0xbf58476d1ce4e5b9ull;
-    value = (value ^ (value >> 27u)) * 0x94d049bb133111ebull;
-    return value ^ (value >> 31u);
-}
-
-/// Hashes a source's place in its GPU store, its world and its types' canopies into @p key: what its splat reads
-/// besides its plants.
-void hash_splat_inputs(std::size_t& key, const foliage_gi_canopy_source& source)
-{
-    utils::hash_combine(key, source.gpu->get_instance_base());
-    for(int column = 0; column < 4; ++column)
-    {
-        for(int row = 0; row < 4; ++row)
-        {
-            utils::hash_combine(key, source.world[column][row]);
-        }
-    }
-    for(const auto& shape : source.shapes)
-    {
+        types.reaches.push_back(get_canopy_reach(shape));
         for(const float value : make_canopy_type_row(shape))
         {
-            utils::hash_combine(key, value);
+            utils::hash_combine(hash, value);
         }
     }
+    types.hash = uint64_t(hash);
+    return types;
 }
 
-/// The box's corner across (x and z) for an eye at @p eye, whatever its height, @p held kept while the eye stays near.
-auto get_canopy_column(const math::vec3& eye, const hpp::optional<math::vec3>& held) -> math::vec2
-{
-    const math::vec3 corner = get_foliage_gi_canopy_box_min(eye, 1.0f, 0.0f, held);
-    return math::vec2(corner.x, corner.z);
-}
-
-/// What the plan of @p sources around the column at @p column is made from: the column and, for each source, its
-/// plants, its place in the GPU store, its world and its types' canopies; 0 for no source.
-auto make_plan_key(const std::vector<foliage_gi_canopy_source>& sources, const math::vec2& column) -> uint64_t
-{
-    if(sources.empty())
-    {
-        return 0;
-    }
-    std::size_t key = 0;
-    utils::hash_combine(key, column.x);
-    utils::hash_combine(key, column.y);
-    for(const auto& source : sources)
-    {
-        utils::hash_combine(key, source.store->get_revision());
-        hash_splat_inputs(key, source);
-    }
-    return key != 0 ? uint64_t(key) : 1u;
-}
-
-/// Plans each of @p sources into @p chunks: the chunks of its cells whose canopies reach the column at @p column at any
-/// height. Answers the world box those cells' canopies can fill, and writes what the chunks hold into @p content.
-auto plan_canopy_column(const std::vector<foliage_gi_canopy_source>& sources, const math::vec2& column, canopy_chunks& chunks, uint64_t& content)
-    -> math::bbox
-{
-    // Taller than any world: the column's every height.
-    constexpr float any_height = 1.0e7f;
-    const math::vec3 size = get_canopy_box_size();
-    const math::bbox box(math::vec3(column.x, -any_height, column.y), math::vec3(column.x + size.x, any_height, column.y + size.z));
-    chunks.assign(sources.size(), {});
-    std::size_t hash = 0;
-    utils::hash_combine(hash, column.x);
-    utils::hash_combine(hash, column.y);
-    math::bbox reached;
-    for(size_t index = 0; index < sources.size(); ++index)
-    {
-        const auto& source = sources[index];
-        const auto cells =
-            plan_foliage_gi_canopy(*source.store, *source.cells, source.cell_first, source.world, box, get_canopy_reaches(source), chunks[index]);
-        if(chunks[index].empty())
-        {
-            continue;
-        }
-        utils::hash_combine(hash, index);
-        utils::hash_combine(hash, cells.hash);
-        hash_splat_inputs(hash, source);
-        reached.add_point(cells.filled.min);
-        reached.add_point(cells.filled.max);
-    }
-    content = hash != 0 ? uint64_t(hash) : 1u;
-    return reached;
-}
-
-/// Whether @p chunks holds a chunk of any source.
-auto has_chunks(const canopy_chunks& chunks) -> bool
-{
-    return std::any_of(chunks.begin(), chunks.end(), [](const std::vector<foliage_cull_chunk>& source) { return !source.empty(); });
-}
-
-/// A table the splat reads, made for one build from @p data (one 0 when it is empty: a binding needs an entry).
-template<typename T>
-auto make_splat_table(const std::vector<T>& data) -> bgfx::IndexBufferHandle
-{
-    static constexpr uint32_t none = 0;
-    const void* bytes = data.empty() ? static_cast<const void*>(&none) : static_cast<const void*>(data.data());
-    const auto size = data.empty() ? uint32_t(sizeof(none)) : uint32_t(data.size() * sizeof(T));
-    return bgfx::createIndexBuffer(bgfx::copy(bytes, size), BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_INDEX32);
-}
 } // namespace
 
 auto get_foliage_gi_canopy_shape(const math::bbox& canopy, float leaf_area, float height) -> foliage_gi_canopy_shape
@@ -245,47 +134,11 @@ auto get_foliage_gi_canopy_shape(const mesh& mesh) -> foliage_gi_canopy_shape
 auto get_foliage_gi_canopy_box_min(const math::vec3& eye, float canopy_low, float canopy_high, const hpp::optional<math::vec3>& held)
     -> math::vec3
 {
-    const math::vec3 size = get_canopy_box_size();
-    const auto snap_down = [](float value)
-    {
-        return std::floor(value / FOLIAGE_GI_CANOPY_SNAP) * FOLIAGE_GI_CANOPY_SNAP;
-    };
-    const auto snap_up = [](float value)
-    {
-        return std::ceil(value / FOLIAGE_GI_CANOPY_SNAP) * FOLIAGE_GI_CANOPY_SNAP;
-    };
-    // The corner an eye at @p wanted chooses: @p kept while @p wanted is within half a step past its band, else its own.
-    const auto follow = [&](float wanted, hpp::optional<float> kept)
-    {
-        const bool is_near = kept && wanted - *kept >= -0.5f * FOLIAGE_GI_CANOPY_SNAP && wanted - *kept < 1.5f * FOLIAGE_GI_CANOPY_SNAP;
-        return is_near ? *kept : snap_down(wanted);
-    };
-    const math::vec3 wanted = eye - 0.5f * size;
-    const auto kept = [&](int axis) -> hpp::optional<float>
-    {
-        return held ? hpp::optional<float>((*held)[axis]) : hpp::nullopt;
-    };
-    float low = follow(wanted.y, kept(1));
-    if(canopy_low <= canopy_high)
-    {
-        // The lowest corner whose box holds the lowest canopy, and the highest whose box holds the highest.
-        const float lowest = snap_down(canopy_low);
-        const float highest = snap_up(canopy_high - size.y);
-        // Every canopy when they fit in the box's height, else the box around the eye within them.
-        low = highest <= lowest ? lowest : std::clamp(low, lowest, highest);
-    }
-    return math::vec3(follow(wanted.x, kept(0)), low, follow(wanted.z, kept(2)));
+    return get_foliage_area_box_min(eye, get_canopy_box_size(), FOLIAGE_GI_CANOPY_SNAP, canopy_low, canopy_high, held);
 }
 
 auto make_foliage_gi_canopy_source(const foliage_view_draw& draw) -> hpp::optional<foliage_gi_canopy_source>
 {
-    // The splat reads the store as a buffer, which a device whose vertex shaders read no storage buffers keeps as a
-    // texture.
-    const bool is_readable = draw.gpu != nullptr && draw.gpu->is_ready() && draw.gpu->get_buffer().get_storage() == shader_buffer_storage::buffer;
-    if(!is_readable || draw.input.store == nullptr || draw.input.cells == nullptr || !(draw.input.density > 0.0f))
-    {
-        return hpp::nullopt;
-    }
     // Looked through before anything is kept: a scene of grass alone makes no source.
     const auto enters_gi = [](const foliage_type_draw& type)
     {
@@ -295,37 +148,19 @@ auto make_foliage_gi_canopy_source(const foliage_view_draw& draw) -> hpp::option
     {
         return hpp::nullopt;
     }
+    auto area = make_foliage_area_source(draw);
+    if(!area)
+    {
+        return hpp::nullopt;
+    }
     foliage_gi_canopy_source source;
-    source.store = draw.input.store;
-    source.cells = draw.input.cells;
-    source.cell_first = draw.input.cell_first;
-    source.world = draw.input.world;
-    source.gpu = draw.gpu;
-    source.density = draw.input.density;
-    source.hidden = draw.input.hidden;
+    source.area = *area;
     source.shapes.reserve(draw.types.size());
     for(const auto& type : draw.types)
     {
         source.shapes.push_back(type.mesh_ptr ? get_foliage_gi_canopy_shape(*type.mesh_ptr) : foliage_gi_canopy_shape{});
     }
     return source;
-}
-
-auto get_foliage_gi_canopy_draw_key(const foliage_gi_canopy_source& source) -> uint64_t
-{
-    // The hidden ids in any order: a sum of their mixes.
-    uint64_t hidden = 0;
-    if(source.hidden != nullptr)
-    {
-        for(const uint32_t id : *source.hidden)
-        {
-            hidden += mix_id(id);
-        }
-    }
-    std::size_t key = 0;
-    utils::hash_combine(key, source.density);
-    utils::hash_combine(key, hidden);
-    return uint64_t(key);
 }
 
 void foliage_gi_canopy_builder::programs::cache_uniforms()
@@ -384,11 +219,25 @@ void foliage_gi_canopy_builder::update(foliage_gi_canopy_volume& volume, const s
         volume = {};
         return;
     }
-    update_plan(volume, sources, eye);
+    std::vector<foliage_area_source> areas;
+    std::vector<foliage_area_types> types;
+    areas.reserve(sources.size());
+    types.reserve(sources.size());
+    for(const auto& source : sources)
+    {
+        areas.push_back(source.area);
+        types.push_back(make_canopy_area_types(source));
+    }
+    const math::vec3 size = get_canopy_box_size();
+    const math::vec3 across = get_foliage_gi_canopy_box_min(eye, 1.0f, 0.0f, volume.box_min_);
+    {
+        APP_SCOPE_PERF("Rendering/Foliage/GI Canopy Plan");
+        volume.plan_.update(areas, types, math::vec2(across.x, across.z), math::vec2(size.x, size.z));
+    }
     const auto& plan = volume.plan_;
-    const math::vec3 box_min = get_foliage_gi_canopy_box_min(eye, plan.low, plan.high, volume.box_min_);
+    const math::vec3 box_min = get_foliage_gi_canopy_box_min(eye, plan.get_low(), plan.get_high(), volume.box_min_);
     volume.box_min_ = box_min;
-    const uint64_t key = make_volume_key(volume, sources, box_min);
+    const uint64_t key = make_foliage_area_build_key(plan, areas, box_min.y, get_kernels_revision());
     if(key == volume.key_)
     {
         return;
@@ -404,46 +253,9 @@ void foliage_gi_canopy_builder::update(foliage_gi_canopy_volume& volume, const s
     build(volume, sources, box_min);
 }
 
-void foliage_gi_canopy_builder::update_plan(foliage_gi_canopy_volume& volume,
-                                            const std::vector<foliage_gi_canopy_source>& sources,
-                                            const math::vec3& eye) const
+auto foliage_gi_canopy_builder::get_kernels_revision() const -> uint64_t
 {
-    auto& plan = volume.plan_;
-    const math::vec2 column = get_canopy_column(eye, volume.box_min_);
-    const uint64_t key = make_plan_key(sources, column);
-    if(key == plan.key)
-    {
-        return;
-    }
-    APP_SCOPE_PERF("Rendering/Foliage/GI Canopy Plan");
-    plan.key = key;
-    const math::bbox reached = plan_canopy_column(sources, column, plan.chunks, plan.content);
-    plan.low = reached.is_populated() ? reached.min.y : 1.0f;
-    plan.high = reached.is_populated() ? reached.max.y : 0.0f;
-}
-
-auto foliage_gi_canopy_builder::make_volume_key(const foliage_gi_canopy_volume& volume,
-                                                const std::vector<foliage_gi_canopy_source>& sources,
-                                                const math::vec3& box_min) const -> uint64_t
-{
-    const auto& plan = volume.plan_;
-    if(!has_chunks(plan.chunks))
-    {
-        return 0;
-    }
-    std::size_t key = std::size_t(plan.content);
-    utils::hash_combine(key, box_min.y);
-    for(size_t index = 0; index < sources.size() && index < plan.chunks.size(); ++index)
-    {
-        if(!plan.chunks[index].empty())
-        {
-            utils::hash_combine(key, get_foliage_gi_canopy_draw_key(sources[index]));
-        }
-    }
-    // A kernel loaded again builds again.
-    utils::hash_combine(key, programs_.splat->get_revision());
-    utils::hash_combine(key, programs_.resolve->get_revision());
-    return key != 0 ? uint64_t(key) : 1u;
+    return (uint64_t(programs_.splat->get_revision()) << 32u) | uint64_t(programs_.resolve->get_revision());
 }
 
 void foliage_gi_canopy_builder::build(foliage_gi_canopy_volume& volume, const std::vector<foliage_gi_canopy_source>& sources, const math::vec3& box_min)
@@ -466,11 +278,12 @@ void foliage_gi_canopy_builder::build(foliage_gi_canopy_volume& volume, const st
         gfx::render_pass pass("Foliage/GI Canopy Splat");
         // The finest mip's sums: the coarser mips' are written whole by the resolve.
         clear_.dispatch(pass.id, sums, 0, get_canopy_mip_offset(1));
-        for(size_t index = 0; index < sources.size() && index < plan.chunks.size(); ++index)
+        for(size_t index = 0; index < sources.size(); ++index)
         {
-            if(!plan.chunks[index].empty())
+            const auto& chunks = plan.get_chunks(index);
+            if(!chunks.empty())
             {
-                dispatch_splat(pass.id, sources[index], plan.chunks[index], sums, box_min);
+                dispatch_splat(pass.id, sources[index], chunks, sums, box_min);
             }
         }
         programs_.splat->end();
@@ -482,8 +295,8 @@ void foliage_gi_canopy_builder::build(foliage_gi_canopy_volume& volume, const st
     canopy.voxel = FOLIAGE_GI_CANOPY_VOXEL;
     canopy.max_lod = float(FOLIAGE_GI_CANOPY_MIPS - 1);
     canopy.max_extinction = FOLIAGE_GI_MAX_EXTINCTION;
-    canopy.canopy_low = plan.low;
-    canopy.canopy_high = plan.high;
+    canopy.canopy_low = plan.get_low();
+    canopy.canopy_high = plan.get_high();
     canopy.revision = volume.key_;
 }
 
@@ -494,22 +307,23 @@ void foliage_gi_canopy_builder::dispatch_splat(bgfx::ViewId view,
                                                const math::vec3& box_min)
 {
     const auto types = make_canopy_type_rows(source);
-    const auto hidden = get_sorted_hidden(source);
+    const auto& area = source.area;
+    const auto hidden = get_foliage_area_sorted_hidden(area);
     // The tables last this build alone, as the sums do.
-    const auto chunk_table = make_splat_table(chunks);
-    const auto type_table = make_splat_table(types);
-    const auto hidden_table = make_splat_table(hidden);
-    source.gpu->get_buffer().bind_compute(SPLAT_STORE_STAGE, bgfx::Access::Read);
-    bgfx::setBuffer(SPLAT_CHUNKS_STAGE, chunk_table, bgfx::Access::Read);
-    bgfx::setBuffer(SPLAT_TYPES_STAGE, type_table, bgfx::Access::Read);
-    bgfx::setBuffer(SPLAT_SUMS_STAGE, sums, bgfx::Access::ReadWrite);
-    bgfx::setBuffer(SPLAT_HIDDEN_STAGE, hidden_table, bgfx::Access::Read);
+    const auto chunk_table = make_foliage_area_table(chunks);
+    const auto type_table = make_foliage_area_table(types);
+    const auto hidden_table = make_foliage_area_table(hidden);
+    area.gpu->get_buffer().bind_compute(GI_CANOPY_SPLAT_STORE_STAGE, bgfx::Access::Read);
+    bgfx::setBuffer(GI_CANOPY_SPLAT_CHUNKS_STAGE, chunk_table, bgfx::Access::Read);
+    bgfx::setBuffer(GI_CANOPY_SPLAT_TYPES_STAGE, type_table, bgfx::Access::Read);
+    bgfx::setBuffer(GI_CANOPY_SPLAT_SUMS_STAGE, sums, bgfx::Access::ReadWrite);
+    bgfx::setBuffer(GI_CANOPY_SPLAT_HIDDEN_STAGE, hidden_table, bgfx::Access::Read);
     gfx::set_uniform(programs_.u_foliage_gi_canopy_grid,
                      math::vec4(float(FOLIAGE_GI_CANOPY_SIZE_X), float(FOLIAGE_GI_CANOPY_SIZE_Y), float(FOLIAGE_GI_CANOPY_SIZE_Z), FOLIAGE_GI_CANOPY_VOXEL));
     gfx::set_uniform(programs_.u_foliage_gi_canopy_box, math::vec4(box_min, 0.0f));
-    gfx::set_uniform(programs_.u_foliage_gi_canopy_world, source.world);
+    gfx::set_uniform(programs_.u_foliage_gi_canopy_world, area.world);
     gfx::set_uniform(programs_.u_foliage_gi_canopy_params,
-                     math::vec4(float(source.gpu->get_instance_base()), float(types.size()), float(chunks.size()), source.density));
+                     math::vec4(float(area.gpu->get_instance_base()), float(types.size()), float(chunks.size()), area.density));
     gfx::set_uniform(programs_.u_foliage_gi_canopy_hidden, math::vec4(float(hidden.size()), 0.0f, 0.0f, 0.0f));
     // A group a chunk, folded into rows.
     dispatch_folded_groups(view, programs_.splat->native_handle(), uint32_t(chunks.size()));
@@ -527,16 +341,16 @@ void foliage_gi_canopy_builder::dispatch_resolve(foliage_gi_canopy_volume& volum
     {
         const math::uvec3 size = get_canopy_mip_size(mip);
         const uint32_t finer_offset = mip > 0 ? get_canopy_mip_offset(mip - 1) : 0u;
-        bgfx::setBuffer(RESOLVE_SUMS_STAGE, sums, bgfx::Access::ReadWrite);
-        bgfx::setImage(RESOLVE_VOLUME_STAGE, volume.canopy_.volume->native_handle(), uint8_t(mip), bgfx::Access::Write, bgfx::TextureFormat::R16);
+        bgfx::setBuffer(GI_CANOPY_RESOLVE_SUMS_STAGE, sums, bgfx::Access::ReadWrite);
+        bgfx::setImage(GI_CANOPY_RESOLVE_VOLUME_STAGE, volume.canopy_.volume->native_handle(), uint8_t(mip), bgfx::Access::Write, bgfx::TextureFormat::R16);
         gfx::set_uniform(programs_.u_foliage_gi_canopy_grid, grid);
         gfx::set_uniform(programs_.u_foliage_gi_canopy_mip,
                          math::vec4(float(mip), float(get_canopy_mip_offset(mip)), float(finer_offset), 1.0f / FOLIAGE_GI_MAX_EXTINCTION));
         gfx::dispatch(pass.id,
                       programs_.resolve->native_handle(),
-                      compute_group_count(size.x, RESOLVE_GROUP),
-                      compute_group_count(size.y, RESOLVE_GROUP),
-                      compute_group_count(size.z, RESOLVE_GROUP_Z));
+                      compute_group_count(size.x, GI_CANOPY_RESOLVE_GROUP),
+                      compute_group_count(size.y, GI_CANOPY_RESOLVE_GROUP),
+                      compute_group_count(size.z, GI_CANOPY_RESOLVE_GROUP_Z));
     }
     programs_.resolve->end();
 }

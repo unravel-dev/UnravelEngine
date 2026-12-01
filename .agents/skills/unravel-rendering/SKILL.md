@@ -301,6 +301,13 @@ Pipeline, targets and draws:
   pays a store and reload of every target for; measure on a phone before turning it on there.
 - Trees reach GI as a canopy volume its rays pass through, not as instances or cards (gi.md, "Plants' canopies";
   `foliage_gi_canopy.h`): a change to a plant mesh's leaf cards or canopy box changes it.
+- Past where they stop drawing, plants of types with Far Canopy (impostor types with leaf cards and the far colour their
+  impostor bake records) stand on as the far canopy (`foliage_far_canopy.h`, render_feature::foliage_far_canopy): a
+  camera's map (1024 x 1024 texels of 8 m) splatted from the stores, and a shell of the terrain's own far patches
+  (vs_terrain's far_canopy variant + fs_foliage_far_canopy) lifted by the crowns and dithered in as the complement of
+  the plants' own LOD fade (same ign16x16 noise). So a type's Cull Screen Size or a component's Distance Scale can cut
+  far plants without bare hills behind them. The GI canopy and the far canopy share their planning (`foliage_area.h`:
+  sources, held boxes, plans keyed by the planned cells' content).
 - Particle sprites, trails and ribbons are shaded by materials alone (skill `unravel-materials`): the particle pass
   owns the quads, the sort and the particle data on stages 0-4 and 7, and a material's graph the rest. The overdraw
   view is the one fixed particle program left (`fs_particle_overdraw.eshader`).

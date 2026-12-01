@@ -1,6 +1,7 @@
 #include "foliage_impostor.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace unravel
@@ -191,6 +192,34 @@ void widen_foliage_impostor_roughness(const std::vector<uint8_t>& color,
             normal[texel * 4 + 2] = std::max(normal[texel * 4 + 2], widened_byte);
         }
     }
+}
+
+auto get_foliage_impostor_far_colour(const std::vector<uint8_t>& color) -> math::vec4
+{
+    // The sRGB transfer function's inverse, a table for the 256 bytes.
+    std::array<float, 256> linear{};
+    for(size_t value = 0; value < linear.size(); ++value)
+    {
+        const float encoded = float(value) / 255.0f;
+        linear[value] = encoded <= 0.04045f ? encoded / 12.92f : std::pow((encoded + 0.055f) / 1.055f, 2.4f);
+    }
+    double red = 0.0;
+    double green = 0.0;
+    double blue = 0.0;
+    double coverage = 0.0;
+    for(size_t texel = 0; texel + 3 < color.size(); texel += 4)
+    {
+        const double weight = double(color[texel + 3]) / 255.0;
+        red += weight * linear[color[texel]];
+        green += weight * linear[color[texel + 1]];
+        blue += weight * linear[color[texel + 2]];
+        coverage += weight;
+    }
+    if(!(coverage > 0.0))
+    {
+        return math::vec4(0.0f);
+    }
+    return math::vec4(float(red / coverage), float(green / coverage), float(blue / coverage), 1.0f);
 }
 
 } // namespace unravel

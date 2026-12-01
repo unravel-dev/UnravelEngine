@@ -69,6 +69,8 @@ struct mesh_facts
     math::bbox bounds{};
     /// How far its leaf cards' normals were bent toward its canopy (mesh::get_canopy_normals): what an impostor shows.
     float canopy_normals{};
+    /// Its leaf cards' area (mesh::get_canopy_leaf_area): 0 for a mesh without cards, which no far canopy takes.
+    float canopy_leaf_area{};
 };
 
 /// What the run read from an asset's compiled file.

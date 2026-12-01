@@ -214,20 +214,14 @@ void main()
 	vec3 box_min = uintBitsToFloat(uvec3(s_foliage_store[cell_word], s_foliage_store[cell_word + 1u], s_foliage_store[cell_word + 2u]));
 	vec3 box_size = uintBitsToFloat(uvec3(s_foliage_store[cell_word + 4u], s_foliage_store[cell_word + 5u], s_foliage_store[cell_word + 6u]));
 	vec3 position = foliage_plant_position(box_min, box_size, w0, w1);
-	float yaw = foliage_plant_yaw(w1);
 	float scale = foliage_plant_scale(w2);
-	vec3 up = foliage_plant_up(w2);
-	float k = 1.0 / max(1.0 + up.y, 0.000001);
-	float ax = up.z;
-	float az = -up.x;
-	vec3 align0 = vec3(1.0 - az * az * k, az, ax * az * k);
-	vec3 align1 = vec3(-az, up.y, ax);
-	vec3 align2 = vec3(ax * az * k, -ax, 1.0 - ax * ax * k);
-	float c = cos(yaw);
-	float s = sin(yaw);
-	vec3 column0 = (c * align0 - s * align2) * scale;
-	vec3 column1 = align1 * scale;
-	vec3 column2 = (s * align0 + c * align2) * scale;
+	vec3 column0;
+	vec3 column1;
+	vec3 column2;
+	foliage_plant_axes(foliage_plant_up(w2), foliage_plant_yaw(w1), column0, column1, column2);
+	column0 *= scale;
+	column1 *= scale;
+	column2 *= scale;
 
 	// The ellipsoid in world space: its centre and the matrix taking the unit sphere onto it (its semi-axes).
 	vec3 local_centre = position + column0 * canopy_centre.x + column1 * canopy_centre.y + column2 * canopy_centre.z;

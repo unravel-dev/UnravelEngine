@@ -479,6 +479,7 @@ void deferred::render_geometry(const run_context& run)
     collect_terrain(run);
     collect_foliage(run);
     update_foliage_gi_canopy(run);
+    update_foliage_far_canopy(run);
     render_foliage_ground(run);
     decal_pass_.collect(run.scn, run.cam, run.params.limits, run.render_mask);
     const hpp::span<const visibility_data> visible(visibility_set.data(), visibility_set.size());
@@ -894,6 +895,10 @@ auto deferred::init(rtti::context& ctx) -> bool
 
     foliage_culler_.init(ctx);
     foliage_gi_canopy_.init(ctx);
+    foliage_far_canopy_.init(ctx);
+    // Uniforms before programs: the terrain renderer makes the shell's program at its first draw.
+    far_canopy_shell_.cache_uniforms();
+    far_canopy_shell_.fragment = am.get_asset<gfx::shader>("engine:/data/shaders/foliage/fs_foliage_far_canopy.eshader");
 
     card_capture_program_.cache_uniforms();
     // The default surface keeps every texel anyway: the default fragment variant.
@@ -1120,6 +1125,7 @@ auto deferred::deinit(rtti::context& ctx) -> bool
     decal_pass_.deinit();
     foliage_culler_.release();
     foliage_gi_canopy_.release();
+    foliage_far_canopy_.release();
     return true;
 }
 

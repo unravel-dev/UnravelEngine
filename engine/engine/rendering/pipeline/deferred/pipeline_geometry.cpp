@@ -486,6 +486,9 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
     {
         submit_dynamic_geometry(pass, camera);
         submit_foliage(pass, camera);
+        // The far canopy's shell stands for plants, and takes no decal either. It rises over the terrains, whichever
+        // draws first.
+        submit_foliage_far_canopy(pass, camera);
     }
     // Terrains take decals: they draw with the receivers, after the models, which hide much of them from the depth test.
     if(phase != g_buffer_phase::after_decals)

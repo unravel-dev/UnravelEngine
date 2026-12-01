@@ -34,6 +34,11 @@ constexpr uint32_t FOLIAGE_STORE_CELL_WORDS = 8;
 constexpr uint32_t FOLIAGE_GI_CANOPY_TYPE_UINTS = 8;
 /// What the splat's sums count a unit of extinction as: fixed point, as atomic sums of floats are not everywhere.
 constexpr uint32_t FOLIAGE_GI_CANOPY_FIXED_POINT = 4096;
+/// The words of a type's row in the far canopy splat (cs_foliage_far_canopy.eshader): its far colour, its crown's
+/// radius and top, its cull reach at unit focal, its max distance and its fade width.
+constexpr uint32_t FOLIAGE_FAR_CANOPY_TYPE_UINTS = 8;
+/// The fixed-point sums the far canopy splat keeps for each texel of its map.
+constexpr uint32_t FOLIAGE_FAR_CANOPY_SUMS = 8;
 
 /// A chunk of a visible cell's plants the cull tests (foliage_gpu_cull_plan::chunks).
 struct foliage_cull_chunk
@@ -148,6 +153,8 @@ inline constexpr foliage_cull_constant FOLIAGE_CULL_CONSTANTS[] = {
     {"FOLIAGE_SHADOW_MIN_PRESENCE", FOLIAGE_SHADOW_MIN_PRESENCE},
     {"FOLIAGE_GI_CANOPY_TYPE_UINTS", FOLIAGE_GI_CANOPY_TYPE_UINTS},
     {"FOLIAGE_GI_CANOPY_FIXED_POINT", FOLIAGE_GI_CANOPY_FIXED_POINT},
+    {"FOLIAGE_FAR_CANOPY_TYPE_UINTS", FOLIAGE_FAR_CANOPY_TYPE_UINTS},
+    {"FOLIAGE_FAR_CANOPY_SUMS", FOLIAGE_FAR_CANOPY_SUMS},
 };
 
 } // namespace unravel

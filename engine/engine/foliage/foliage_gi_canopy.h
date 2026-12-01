@@ -1,6 +1,7 @@
 #pragma once
 #include <engine/engine_export.h>
 
+#include <engine/foliage/foliage_area.h>
 #include <engine/foliage/foliage_cull_constants.h>
 #include <engine/rendering/gi/gi_canopy.h>
 #include <engine/rendering/gpu_program.h>
@@ -14,16 +15,12 @@
 
 #include <cstdint>
 #include <memory>
-#include <unordered_set>
 #include <vector>
 
 namespace unravel
 {
 
-class foliage_gpu_store;
-class foliage_store;
 class mesh;
-struct foliage_cell_info;
 struct foliage_view_draw;
 
 /// The plants shorter than this at scale 1 (their mesh's full detail, mesh::get_detail_bounds) stay out of GI's
@@ -75,44 +72,25 @@ ENGINE_EXPORT auto get_foliage_gi_canopy_shape(const mesh& mesh) -> foliage_gi_c
 
 /**
  * @brief The minimum corner of the canopy volume's box for an eye at @p eye among plants whose canopies span heights
- * @p canopy_low to @p canopy_high around it (empty when low > high): centred on the eye across, and in height holding
- * every canopy when they fit, else centred on the eye within them; moved in steps of FOLIAGE_GI_CANOPY_SNAP. A camera
- * high above a forest keeps the forest's canopy. The box @p held the volume has stays on each axis while the eye is
- * within half a step past the band of eyes that would choose it, so an eye swaying across a step's edge does not
- * move it every frame.
+ * @p canopy_low to @p canopy_high around it (get_foliage_area_box_min with the volume's size and
+ * FOLIAGE_GI_CANOPY_SNAP): a camera high above a forest keeps the forest's canopy, and the box @p held the volume has
+ * stays while the eye is near it.
  */
 ENGINE_EXPORT auto get_foliage_gi_canopy_box_min(const math::vec3& eye,
                                                  float canopy_low,
                                                  float canopy_high,
                                                  const hpp::optional<math::vec3>& held = hpp::nullopt) -> math::vec3;
 
-/**
- * @brief One Foliage component as the canopy reads it, whatever a camera sees of it: its plants and their cells, where
- * they stand, its GPU store, its types' canopies (by type index), its density and the plants hidden at run time. The
- * pointers are the foliage system's for the frame it was made in (collect_foliage), not for longer.
- */
+/// One Foliage component as the canopy reads it (foliage_area_source), with its types' canopies by type index.
 struct foliage_gi_canopy_source
 {
-    const foliage_store* store = nullptr;
-    const std::vector<foliage_cell_info>* cells = nullptr;
-    /// The GPU index of each cell's first plant; null counts them in order.
-    const std::vector<uint32_t>* cell_first = nullptr;
-    math::mat4 world{1.0f};
-    const foliage_gpu_store* gpu = nullptr;
+    foliage_area_source area;
     std::vector<foliage_gi_canopy_shape> shapes;
-    /// foliage_component::get_density_scale: plants whose thinning rank is not below it stand out of GI too.
-    float density = 1.0f;
-    /// The ids hidden at run time (felled trees), or null.
-    const std::unordered_set<uint32_t>* hidden = nullptr;
 };
 
-/// The source of the component @p draw was prepared from (foliage_system::prepare), or none while its plants are not
-/// in a GPU store the kernels read as a buffer, or no type of it enters GI.
+/// The source of the component @p draw was prepared from (make_foliage_area_source), or none when no type of it
+/// enters GI.
 ENGINE_EXPORT auto make_foliage_gi_canopy_source(const foliage_view_draw& draw) -> hpp::optional<foliage_gi_canopy_source>;
-
-/// What of @p source the volume is built from that can change from frame to frame without a new plan: its density and
-/// its hidden plants, whatever their order.
-ENGINE_EXPORT auto get_foliage_gi_canopy_draw_key(const foliage_gi_canopy_source& source) -> uint64_t;
 
 /**
  * @class foliage_gi_canopy_volume
@@ -132,25 +110,11 @@ public:
 private:
     friend class foliage_gi_canopy_builder;
 
-    /// The plan of the sources around the box's place across (its x and z): each source's chunks of the cells whose
-    /// canopies reach that column, the heights those canopies span and what the chunks hold. Made again when a source's
-    /// plants, place, store layout or types change, or the box moves across; built again only when what it holds does.
-    struct column_plan
-    {
-        /// What it was planned from; 0 for nothing.
-        uint64_t key = 0;
-        std::vector<std::vector<foliage_cull_chunk>> chunks;
-        float low = 1.0f;
-        float high = 0.0f;
-        /// What the chunks hold: their cells' content, places in the GPU stores, worlds and types' canopies.
-        uint64_t content = 0;
-    };
-
     gi_canopy canopy_;
-    /// What the volume holds: its plan's content, its box's height, its sources' draw keys and the kernels; 0 for
-    /// nothing.
+    /// What the volume holds (make_foliage_area_build_key); 0 for nothing.
     uint64_t key_ = 0;
-    column_plan plan_;
+    /// The plan of the sources over the box's column.
+    foliage_area_plan plan_;
     /// The box last chosen, which get_foliage_gi_canopy_box_min holds while the eye stays near it.
     hpp::optional<math::vec3> box_min_;
 };
@@ -200,11 +164,8 @@ private:
 
     /// Whether the kernels can run this frame.
     auto can_build() const -> bool;
-    /// The plan of @p volume for @p sources around the column of @p eye, made again when its key changes.
-    void update_plan(foliage_gi_canopy_volume& volume, const std::vector<foliage_gi_canopy_source>& sources, const math::vec3& eye) const;
-    /// What a build of @p volume's plan for @p sources with its box's corner at @p box_min holds; 0 for nothing.
-    auto make_volume_key(const foliage_gi_canopy_volume& volume, const std::vector<foliage_gi_canopy_source>& sources, const math::vec3& box_min) const
-        -> uint64_t;
+    /// The revisions of the kernels, folded: a kernel loaded again builds again.
+    auto get_kernels_revision() const -> uint64_t;
     /// Builds @p volume from @p sources into the box at @p box_min: the sums, the splat of every planned source, the
     /// resolve into its mips.
     void build(foliage_gi_canopy_volume& volume, const std::vector<foliage_gi_canopy_source>& sources, const math::vec3& box_min);

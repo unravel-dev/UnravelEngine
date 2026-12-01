@@ -330,6 +330,21 @@ REFLECT(foliage_type)
             entt::attribute{"tooltip", "The bake's subsurface colour and opacity, a generated texture beside the type."},
             entt::attribute{"readonly_predicate", is_baked},
             entt::attribute{"predicate", uses_impostor},
+        })
+        .data<&foliage_type::far_canopy>("far_canopy"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "far_canopy"},
+            entt::attribute{"pretty_name", "Far Canopy"},
+            entt::attribute{"tooltip", "Past where they stop drawing, the plants stand on as the far canopy: the terrain under them is lifted by their crowns and takes their colour, faded in as the plants fade out, so a forest stays in view without drawing its plants, up to about 4 km from the camera. It is for meshes with leaf cards, which a rock does not have, and takes its colour from the impostor's bake."},
+            entt::attribute{"predicate", uses_impostor},
+        })
+        .data<&foliage_type::impostor_far_colour>("impostor_far_colour"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "impostor_far_colour"},
+            entt::attribute{"pretty_name", "Impostor Far Colour"},
+            entt::attribute{"tooltip", "The plant's colour seen from afar, which the far canopy shows: the impostor's colour weighed by its coverage, written by the bake."},
+            entt::attribute{"readonly_predicate", is_baked},
+            entt::attribute{"predicate", uses_impostor},
         });
 }
 
@@ -369,6 +384,8 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("ground_blend", obj.ground_blend));
     try_save(ar, ser20::make_nvp("base_shade", obj.base_shade));
     try_save(ar, ser20::make_nvp("canopy_occlusion", obj.canopy_occlusion));
+    try_save(ar, ser20::make_nvp("far_canopy", obj.far_canopy));
+    try_save(ar, ser20::make_nvp("impostor_far_colour", obj.impostor_far_colour));
     // Changes here should be reflected in ex::get_format_version<foliage_type>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_type, ser20::oarchive_associative_t);
@@ -410,6 +427,8 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("ground_blend", obj.ground_blend));
     try_load(ar, ser20::make_nvp("base_shade", obj.base_shade));
     try_load(ar, ser20::make_nvp("canopy_occlusion", obj.canopy_occlusion));
+    try_load(ar, ser20::make_nvp("far_canopy", obj.far_canopy));
+    try_load(ar, ser20::make_nvp("impostor_far_colour", obj.impostor_far_colour));
 }
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_binary_t);

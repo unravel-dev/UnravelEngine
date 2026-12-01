@@ -139,6 +139,14 @@ struct foliage_type
     /// The fingerprint of what the atlases were baked from (get_foliage_impostor_source): a bake is current while it
     /// matches.
     uint64_t impostor_source = 0;
+    /// Past where they stop drawing, the plants stand on as the far canopy (foliage_far_canopy.h): the terrain under
+    /// them lifted by their crowns and coloured by them, so a forest stays in view without drawing its plants, within
+    /// the far canopy map's square around the camera. For meshes with leaf cards (a rock has none); needs a current
+    /// impostor bake for its colour.
+    bool far_canopy = true;
+    /// The plant's colour seen from afar, linear, from its impostor's bake (get_foliage_impostor_far_colour); its alpha
+    /// is 1 once baked, 0 before.
+    math::vec4 impostor_far_colour{0.0f};
 };
 
 /// The least share of its pixels a fading plant keeps: a dither of 0 would draw it whole (lod_params.x of 0).

@@ -1186,6 +1186,66 @@ void test_foliage_far_impostor_rule(rtti::context& ctx)
     check(count_rule(issues, audit::rules::FOLIAGE_IMPOSTOR_STALE) == 1, "the type not baked is reported as not baked");
 }
 
+void test_foliage_far_canopy_rule(rtti::context& ctx)
+{
+    audit::input in;
+    in.scan.ran = true;
+    auto& am = ctx.get_cached<unravel::asset_manager>();
+    auto atlas = am.get_asset_from_instance<gfx::texture>("engine:/embedded/project_audit_test/far_canopy_atlas",
+                                                          std::make_shared<gfx::texture>());
+    atlas.get();
+    // A tree with leaf cards and a rock without.
+    const auto make_mesh = [&](const std::string& key, float leaf_area)
+    {
+        audit::asset_record mesh;
+        mesh.key = key;
+        mesh.uid = unravel::generate_uuid();
+        mesh.importer = std::make_shared<unravel::mesh_importer_meta>();
+        mesh.facts.mesh = audit::mesh_facts{};
+        mesh.facts.mesh->lods = 3;
+        mesh.facts.mesh->bounds = math::bbox(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 6.0f, 1.0f));
+        mesh.facts.mesh->canopy_leaf_area = leaf_area;
+        return mesh;
+    };
+    const auto tree = make_mesh("app:/data/Trees/fir.gltf", 12.0f);
+    const auto rock = make_mesh("app:/data/Rocks/rock.gltf", 0.0f);
+    in.assets = {tree, rock};
+    const auto make_type = [&](const std::string& key, const audit::asset_record& mesh, bool far_canopy, bool has_colour, bool is_baked = true)
+    {
+        auto definition = std::make_shared<unravel::foliage_type>();
+        definition->use_impostor = true;
+        definition->far_canopy = far_canopy;
+        definition->impostor_far_colour = has_colour ? math::vec4(0.05f, 0.08f, 0.04f, 1.0f) : math::vec4(0.0f);
+        if(is_baked)
+        {
+            definition->impostor_color = atlas;
+            definition->impostor_normal = atlas;
+            definition->impostor_subsurface = atlas;
+            definition->impostor_source =
+                unravel::get_foliage_impostor_source(*definition, mesh.facts.mesh->bounds, mesh.facts.mesh->canopy_normals);
+        }
+        audit::foliage_type_use use;
+        use.type = key;
+        use.mesh = mesh.uid;
+        use.definition = definition;
+        return use;
+    };
+    const auto old_bake = make_type("app:/data/Trees/old bake.foliage", tree, true, false);
+    const auto coloured = make_type("app:/data/Trees/coloured.foliage", tree, true, true);
+    const auto turned_off = make_type("app:/data/Trees/turned off.foliage", tree, false, false);
+    const auto stone = make_type("app:/data/Rocks/stone.foliage", rock, true, false);
+    const auto unbaked = make_type("app:/data/Trees/unbaked.foliage", tree, true, false, false);
+    in.scan.foliage_types = {old_bake, coloured, turned_off, stone, unbaked};
+    const auto issues = check_with(in, &audit::detail::check_scenes);
+    const auto found = std::find_if(issues.begin(),
+                                    issues.end(),
+                                    [](const audit::issue& issue) { return issue.rule == audit::rules::FOLIAGE_FAR_CANOPY_NO_COLOUR; });
+    check(count_rule(issues, audit::rules::FOLIAGE_FAR_CANOPY_NO_COLOUR) == 1 && found != issues.end() && found->where.key == old_bake.type,
+          "a tree whose current bake gave its far canopy no colour is reported; one with its colour, one with Far Canopy off, a "
+          "rock without leaf cards and one not baked at all are not");
+    check(found != issues.end() && found->fix == audit::fixes::BAKE_IMPOSTOR, "the issue offers to bake the impostor again");
+}
+
 void test_foliage_thinning_edge()
 {
     audit::input in;
@@ -1828,6 +1888,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_alpha_coverage_rule());
         RUN_CASE(test_foliage_impostor_rule(ctx));
         RUN_CASE(test_foliage_far_impostor_rule(ctx));
+        RUN_CASE(test_foliage_far_canopy_rule(ctx));
         RUN_CASE(test_foliage_rule_problems());
         RUN_CASE(test_wind_rule());
         RUN_CASE(test_code_grouping());

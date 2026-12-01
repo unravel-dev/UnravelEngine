@@ -1,0 +1,71 @@
+[inputs]
+vec3 v_wpos
+vec3 v_wnormal
+vec4 v_far_canopy
+
+[code]
+/*
+ * The far canopy's shell (foliage_far_canopy.sh): the terrain's far patches drawn again by terrain/vs_terrain.eshader's
+ * far_canopy variant, lifted by the crowns, and written to the G-buffer as the crowns seen from afar where the plants
+ * have faded out. The plants keep a pixel where their fixed LOD dither (fs_foliage_impostor.eshader, as
+ * fs_material_graph_gbuffer.sh) is within their presence; the shell takes exactly the others, as many of them as the
+ * crowns cover, picked by a second noise offset each frame so temporal anti-aliasing blends a partial cover. Each pixel
+ * reads its own weight, so a grove narrower than the far terrain's vertices keeps it. Its normal is the terrain's bent
+ * by the slope of the crowns' tops, so a forest's edge and its rises catch the light.
+ */
+#include "../common.sh"
+#include "../lighting.sh"
+#define FAR_CANOPY_COLOR_STAGE 0
+#define FAR_CANOPY_PARAMS_STAGE 1
+#include "foliage_far_canopy.sh"
+
+/// The share of the ambient light a far forest's surface keeps where its crowns cover the ground: the light between
+/// and under them that a shell has no room for.
+#define FAR_CANOPY_OCCLUSION 0.45
+/// The crowns' roughness seen from afar: leaves turned every way.
+#define FAR_CANOPY_ROUGHNESS 0.9
+/// The share of their colour the crowns let through as Foliage, and its opacity.
+#define FAR_CANOPY_SUBSURFACE 0.5
+#define FAR_CANOPY_SUBSURFACE_OPACITY 0.5
+
+void main()
+{
+	vec2 uv = v_far_canopy.xy;
+	FarCanopySample canopy = far_canopy_read(uv);
+	// The plants' presence is one less the shell's weight: the pixels their dither keeps are theirs.
+	float weight = far_canopy_weight(canopy, v_far_canopy.z);
+	bool is_plants = weight < 1.0 && ign16x16(gl_FragCoord.xy) <= 1.0 - weight;
+	// dither5x5 spans 1/12 to 11/12: stretched over 0 to 1, each frame shows the share the crowns cover.
+	bool is_uncovered = fract((dither5x5(gl_FragCoord.xy) - 1.0 / 12.0) * 1.2 + u_far_canopy_dither.x) >= canopy.coverage;
+	if(is_plants || is_uncovered)
+	{
+		discard;
+	}
+	// The slope of the height the crowns raise the shell to, across a texel each way.
+	float texel_uv = 1.0 / u_far_canopy_map.w;
+	float texel_metres = texel_uv / u_far_canopy_map.z;
+	float left = far_canopy_crowns(far_canopy_read(uv - vec2(texel_uv, 0.0)));
+	float right = far_canopy_crowns(far_canopy_read(uv + vec2(texel_uv, 0.0)));
+	float down = far_canopy_crowns(far_canopy_read(uv - vec2(0.0, texel_uv)));
+	float up = far_canopy_crowns(far_canopy_read(uv + vec2(0.0, texel_uv)));
+	vec2 slope = vec2(right - left, up - down) / (2.0 * texel_metres) * weight;
+	vec3 base_color = canopy.colour;
+
+	GBufferData gbuffer;
+	gbuffer.base_color = base_color;
+	gbuffer.ambient_occlusion = mix(1.0, FAR_CANOPY_OCCLUSION, canopy.coverage);
+	gbuffer.world_normal = normalize(normalize(v_wnormal) + vec3(-slope.x, 0.0, -slope.y));
+	gbuffer.roughness = FAR_CANOPY_ROUGHNESS;
+	gbuffer.emissive_color = vec3_splat(0.0);
+	gbuffer.metallic = 0.0;
+	gbuffer.subsurface_color = base_color * FAR_CANOPY_SUBSURFACE;
+	gbuffer.subsurface_opacity = FAR_CANOPY_SUBSURFACE_OPACITY;
+	gbuffer.foliage = 1.0;
+
+	vec4 result[4];
+	EncodeGBuffer(gbuffer, result);
+	gl_FragData[0] = result[0];
+	gl_FragData[1] = result[1];
+	gl_FragData[2] = result[2];
+	gl_FragData[3] = result[3];
+}

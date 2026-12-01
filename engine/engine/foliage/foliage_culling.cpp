@@ -761,16 +761,16 @@ void plan_foliage_gpu_cull(const foliage_select_input& input, const foliage_sele
                        });
 }
 
-auto plan_foliage_gi_canopy(const foliage_store& store,
-                            const std::vector<foliage_cell_info>& infos,
-                            const std::vector<uint32_t>* cell_first,
-                            const math::mat4& world,
-                            const math::bbox& box,
-                            const std::vector<float>& reaches,
-                            std::vector<foliage_cull_chunk>& out) -> foliage_gi_canopy_cells
+auto plan_foliage_reaching_box(const foliage_store& store,
+                               const std::vector<foliage_cell_info>& infos,
+                               const std::vector<uint32_t>* cell_first,
+                               const math::mat4& world,
+                               const math::bbox& box,
+                               const std::vector<float>& reaches,
+                               std::vector<foliage_cull_chunk>& out) -> foliage_reaching_cells
 {
     out.clear();
-    foliage_gi_canopy_cells planned;
+    foliage_reaching_cells planned;
     const auto& cells = store.get_cells();
     if(infos.size() != cells.size())
     {

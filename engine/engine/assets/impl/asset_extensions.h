@@ -408,7 +408,8 @@ inline auto get_format_version<unravel::foliage_type>() -> uint64_t
     // 3: the impostor settings and the handles of its baked atlases. 4: how it sways in the wind.
     // 5: how it thins out and takes the ground's colour far away. 6: how dark its plants are at their base.
     // 7: how dark the middle of its canopy is in ambient light. 8: where its impostor draws its far form.
-    return 8;
+    // 9: the far canopy and the colour the impostor's bake gives it.
+    return 9;
 }
 
 template<>

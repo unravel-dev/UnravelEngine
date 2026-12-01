@@ -55,6 +55,7 @@
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_cull_constants.h>
 #include <engine/foliage/foliage_culling.h>
+#include <engine/foliage/foliage_far_canopy.h>
 #include <engine/foliage/foliage_gi_canopy.h>
 #include <engine/foliage/foliage_gpu_store.h>
 #include <engine/foliage/foliage_impostor.h>
@@ -2788,7 +2789,7 @@ void test_gi_canopy()
     }
     const math::bbox box(math::vec3(-10.0f, -10.0f, -36.0f), math::vec3(80.0f, 30.0f, 30.0f));
     std::vector<foliage_cull_chunk> chunks;
-    const auto planned_cells = plan_foliage_gi_canopy(store, infos, &slots, math::mat4(1.0f), box, {3.0f, 0.0f}, chunks);
+    const auto planned_cells = plan_foliage_reaching_box(store, infos, &slots, math::mat4(1.0f), box, {3.0f, 0.0f}, chunks);
     const auto& filled = planned_cells.filled;
     uint32_t planned = 0;
     for(const auto& chunk : chunks)
@@ -2801,7 +2802,7 @@ void test_gi_canopy()
     check(filled.is_populated() && filled.min.y <= -6.0f && filled.min.y > -7.0f && filled.max.y >= 6.0f && filled.max.y < 7.0f,
           "the plan answers the heights the planned cells' canopies can fill");
     std::vector<foliage_cull_chunk> none;
-    const auto unreached = plan_foliage_gi_canopy(store, infos, &slots, math::mat4(1.0f), math::bbox(math::vec3(1000.0f), math::vec3(1100.0f)), {3.0f, 0.0f}, none);
+    const auto unreached = plan_foliage_reaching_box(store, infos, &slots, math::mat4(1.0f), math::bbox(math::vec3(1000.0f), math::vec3(1100.0f)), {3.0f, 0.0f}, none);
     check(!unreached.filled.is_populated() && unreached.hash == 0 && none.empty(), "a box no canopy reaches plans nothing and spans no height");
 
     // The planned cells' content: an edit of a cell no canopy of the box comes from leaves it, one of a planned cell
@@ -2812,33 +2813,33 @@ void test_gi_canopy()
     infos = make_infos(store);
     std::vector<foliage_cull_chunk> replanned;
     check(infos.size() == slots.size() &&
-              plan_foliage_gi_canopy(store, infos, &slots, math::mat4(1.0f), box, {3.0f, 0.0f}, replanned).hash == planned_cells.hash &&
+              plan_foliage_reaching_box(store, infos, &slots, math::mat4(1.0f), box, {3.0f, 0.0f}, replanned).hash == planned_cells.hash &&
               replanned.size() == chunks.size(),
           "a plant added to a cell whose canopies stay out of the box leaves the planned cells' content as it was");
     std::vector<foliage_placement> near_plant = {make_plant(math::vec3(3.0f, 0.0f, 25.0f), 0.0f, 1.0f, 0)};
     store.add(near_plant);
     infos = make_infos(store);
     check(infos.size() == slots.size() &&
-              plan_foliage_gi_canopy(store, infos, &slots, math::mat4(1.0f), box, {3.0f, 0.0f}, replanned).hash != planned_cells.hash,
+              plan_foliage_reaching_box(store, infos, &slots, math::mat4(1.0f), box, {3.0f, 0.0f}, replanned).hash != planned_cells.hash,
           "a plant added to a planned cell changes it");
 
     // What changes from frame to frame without a new plan: the component's density and its hidden plants, in any order.
-    foliage_gi_canopy_source source;
+    foliage_area_source source;
     const std::unordered_set<uint32_t> hidden_a = {1u, 4u};
     const std::unordered_set<uint32_t> hidden_b = {2u, 3u};
     std::unordered_set<uint32_t> hidden_c;
     hidden_c.insert(4u);
     hidden_c.insert(1u);
-    const uint64_t shown = get_foliage_gi_canopy_draw_key(source);
+    const uint64_t shown = get_foliage_area_draw_key(source);
     source.hidden = &hidden_a;
-    const uint64_t some_hidden = get_foliage_gi_canopy_draw_key(source);
+    const uint64_t some_hidden = get_foliage_area_draw_key(source);
     source.hidden = &hidden_c;
-    const uint64_t same_hidden = get_foliage_gi_canopy_draw_key(source);
+    const uint64_t same_hidden = get_foliage_area_draw_key(source);
     source.hidden = &hidden_b;
-    const uint64_t other_hidden = get_foliage_gi_canopy_draw_key(source);
+    const uint64_t other_hidden = get_foliage_area_draw_key(source);
     source.hidden = &hidden_a;
     source.density = 0.5f;
-    const uint64_t thinned = get_foliage_gi_canopy_draw_key(source);
+    const uint64_t thinned = get_foliage_area_draw_key(source);
     check(some_hidden != shown && same_hidden == some_hidden && other_hidden != some_hidden && thinned != some_hidden,
           "a source's draw key changes with its density and its hidden plants, not with the hidden set's order");
 #ifdef GI_TESTS_SHADER_DIR
@@ -3082,6 +3083,161 @@ void test_wind_round_trips()
               binary.base_shade == 0.6f && binary.canopy_occlusion == 0.4f && binary.far_impostor_screen_size == 0.015f,
           "a Foliage Type keeps how it thins, how dark its base and its canopy's middle are and where its impostor's far form "
           "starts in a binary document");
+
+    foliage_type distant;
+    distant.far_canopy = false;
+    distant.impostor_far_colour = math::vec4(0.1f, 0.2f, 0.05f, 1.0f);
+    const auto distant_kept = round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(distant);
+    const auto distant_binary = round_trip<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(distant);
+    check(!distant_kept.far_canopy && distant_kept.impostor_far_colour == distant.impostor_far_colour && !distant_binary.far_canopy &&
+              distant_binary.impostor_far_colour == distant.impostor_far_colour,
+          "a Foliage Type keeps its Far Canopy and its baked far colour, in a scene file and in a binary document");
+}
+
+/// The far canopy: the colour the impostor's bake gives it, which types join it, and its weight, the complement of the
+/// plants' own fade.
+void test_far_canopy()
+{
+    // A covered mid red texel and a half-covered green one: the colour is their mean weighed by coverage, in linear
+    // space (sRGB 128 is 0.2159 linear).
+    const std::vector<uint8_t> atlas = {128, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0};
+    const math::vec4 colour = get_foliage_impostor_far_colour(atlas);
+    const float half = 128.0f / 255.0f;
+    const float mid_red = std::pow((128.0f / 255.0f + 0.055f) / 1.055f, 2.4f);
+    check(std::abs(colour.r - mid_red / (1.0f + half)) < 1e-5f && std::abs(colour.g - half / (1.0f + half)) < 1e-5f && colour.b == 0.0f &&
+              colour.a == 1.0f,
+          "the far colour is the impostor's linear colour weighed by its coverage; an uncovered texel adds nothing");
+    check(get_foliage_impostor_far_colour({10, 20, 30, 0}) == math::vec4(0.0f), "an impostor with no covered texel gives no far colour");
+
+    // A tree drawn as an impostor with a baked colour joins with its crown's radius across and its top.
+    foliage_type type;
+    type.use_impostor = true;
+    type.impostor_far_colour = math::vec4(0.1f, 0.2f, 0.05f, 1.0f);
+    foliage_select_type select;
+    select.is_drawn = true;
+    select.radius = 6.0f;
+    select.lods.cull_screen_size = 0.01f;
+    select.lods.fade_width = 0.15f;
+    const math::bbox crown(math::vec3(-4.0f, 5.0f, -1.0f), math::vec3(4.0f, 15.0f, 1.0f));
+    const auto joined = make_foliage_far_canopy_type(type, select, crown);
+    check(joined.colour == math::vec3(0.1f, 0.2f, 0.05f) && std::abs(joined.crown_radius - 2.0f) < 1e-6f && joined.crown_top == 15.0f &&
+              std::abs(joined.reach - 600.0f) < 1e-3f && joined.fade_width == 0.15f && joined.max_distance == 0.0f,
+          "a type in the far canopy brings its far colour, its crown's mean radius across and its top, and its cull reach");
+    auto unbaked = type;
+    unbaked.impostor_far_colour = math::vec4(0.0f);
+    auto turned_off = type;
+    turned_off.far_canopy = false;
+    auto no_impostor = type;
+    no_impostor.use_impostor = false;
+    check(make_foliage_far_canopy_type(unbaked, select, crown).crown_radius == 0.0f &&
+              make_foliage_far_canopy_type(turned_off, select, crown).crown_radius == 0.0f &&
+              make_foliage_far_canopy_type(no_impostor, select, crown).crown_radius == 0.0f &&
+              make_foliage_far_canopy_type(type, select, math::bbox{}).crown_radius == 0.0f,
+          "a type without its baked colour, with Far Canopy off, without an impostor or without a crown stays out");
+
+    // The weight is what the plant's own dither leaves: plant and shell add up to the whole over the fade.
+    foliage_lod_table lods;
+    lods.screen_sizes = {0.5f};
+    lods.cull_screen_size = select.lods.cull_screen_size;
+    lods.fade_width = select.lods.fade_width;
+    const float focal = 1.5f;
+    const float cull_distance = focal * joined.reach;
+    // The plant starts to fade at one plus its fade width times its cull size.
+    const float start = joined.reach / (1.0f + joined.fade_width);
+    bool adds_up = true;
+    for(float distance = cull_distance * 0.8f; distance <= cull_distance * 1.05f; distance += cull_distance * 0.01f)
+    {
+        // Within the fade band the choice's one draw dithers by its param; above it the plant is whole, below it gone.
+        const float screen_size = focal * select.radius / distance;
+        const auto choice = lods.choose(screen_size);
+        const bool fades = screen_size < lods.cull_screen_size * (1.0f + lods.fade_width);
+        const float plant = choice.count == 0 ? 0.0f : fades ? choice.draws[0].param : 1.0f;
+        const float shell = get_foliage_far_canopy_weight(joined.reach, start, 0.0f, focal, distance);
+        adds_up = adds_up && std::abs(plant + shell - 1.0f) < 0.02f;
+    }
+    check(adds_up, "the far canopy shows as much as the plants have faded: the two always add up to the whole");
+    check(get_foliage_far_canopy_weight(joined.reach, start, 0.0f, focal, cull_distance * 0.5f) == 0.0f &&
+              get_foliage_far_canopy_weight(joined.reach, start, 0.0f, focal, cull_distance * 2.0f) == 1.0f &&
+              get_foliage_far_canopy_weight(joined.reach, start, 100.0f, focal, 150.0f) == 1.0f &&
+              get_foliage_far_canopy_weight(0.0f, 0.0f, 0.0f, focal, 1.0e6f) == 0.0f,
+          "no shell where the plants draw whole, all of it past their cull or max distance, none without plants");
+    // A texel's plants of other sizes: the shell rises over the band between their mean fade start and their mean cull
+    // distance, the smaller of them vanishing a little before it is whole and the larger a little after.
+    const float small_start = 300.0f;
+    const float large_reach = 900.0f;
+    check(get_foliage_far_canopy_weight(large_reach, small_start, 0.0f, focal, focal * small_start) == 0.0f &&
+              get_foliage_far_canopy_weight(large_reach, small_start, 0.0f, focal, focal * large_reach) == 1.0f &&
+              get_foliage_far_canopy_weight(large_reach, small_start, 0.0f, focal, focal * 500.0f) > 0.0f &&
+              get_foliage_far_canopy_weight(large_reach, small_start, 0.0f, focal, focal * 500.0f) < 1.0f,
+          "among plants of other sizes the shell rises from their mean fade start to their mean cull");
+
+    // The cover: a cell of forest 100 m on a side, its plants starting to fade at 200 m from a view of focal 1.5.
+    foliage_far_canopy_cover cover;
+    cover.corner = math::vec2(0.0f);
+    cover.size = 100.0f * float(FOLIAGE_FAR_CANOPY_COVER);
+    cover.start.assign(size_t(FOLIAGE_FAR_CANOPY_COVER) * FOLIAGE_FAR_CANOPY_COVER, std::numeric_limits<float>::infinity());
+    cover.cap = cover.start;
+    cover.start[0] = 200.0f / focal;
+    const math::bbox patch(math::vec3(10.0f, 0.0f, 10.0f), math::vec3(60.0f, 30.0f, 60.0f));
+    const math::bbox elsewhere(math::vec3(510.0f, 0.0f, 510.0f), math::vec3(560.0f, 30.0f, 560.0f));
+    check(!can_show_foliage_far_canopy(cover, patch, math::vec3(0.0f), focal) &&
+              can_show_foliage_far_canopy(cover, patch, math::vec3(-300.0f, 0.0f, -300.0f), focal) &&
+              !can_show_foliage_far_canopy(cover, elsewhere, math::vec3(-3000.0f, 0.0f, -3000.0f), focal),
+          "the shell draws a patch over plants that have started to fade, not one nearer, nor one without plants");
+    cover.cap[0] = 100.0f;
+    check(can_show_foliage_far_canopy(cover, patch, math::vec3(-60.0f, 0.0f, -60.0f), focal),
+          "nor does it leave a gap past a max distance nearer than the fade");
+
+    // The cover a plan of a store makes: the cell of the store's trees, grown by their crowns and two texels, holds
+    // their least fade start; a cell far from them holds none.
+    foliage_store trees;
+    std::vector<foliage_placement> grove;
+    for(int i = 0; i < 9; ++i)
+    {
+        grove.push_back(make_plant(math::vec3(200.0f + float(i % 3) * 4.0f, 0.0f, 200.0f + float(i / 3) * 4.0f), 0.0f, 1.0f, 0));
+    }
+    trees.add(grove);
+    const auto grove_infos = make_infos(trees);
+    foliage_far_canopy_source source;
+    source.area.store = &trees;
+    source.area.cells = &grove_infos;
+    source.types = {joined};
+    std::vector<foliage_area_source> areas = {source.area};
+    foliage_area_types area_types;
+    area_types.reaches = {joined.crown_radius};
+    foliage_area_plan plan;
+    const math::vec2 corner(0.0f);
+    const float size = 100.0f * float(FOLIAGE_FAR_CANOPY_COVER);
+    plan.update(areas, {area_types}, corner, math::vec2(size));
+    const auto planned = make_foliage_far_canopy_cover({source}, plan, corner, size);
+    const float expected = joined.reach / (1.0f + joined.fade_width);
+    check(plan.has_chunks() && std::abs(planned.start[size_t(2) * FOLIAGE_FAR_CANOPY_COVER + 2] - expected) < 1e-3f &&
+              planned.start[size_t(40) * FOLIAGE_FAR_CANOPY_COVER + 40] == std::numeric_limits<float>::infinity() &&
+              planned.cap[size_t(2) * FOLIAGE_FAR_CANOPY_COVER + 2] == std::numeric_limits<float>::infinity(),
+          "the cover holds the least fade start of the planned plants where they stand, none elsewhere, and no max distance");
+    // The trees' cell box, grown by a 2 m crown and two 8 m texels, reaches back past 200 m: the cell before it holds
+    // them too, as the shell filters the texels at their edge.
+    check(std::abs(planned.start[size_t(1) * FOLIAGE_FAR_CANOPY_COVER + 1] - expected) < 1e-3f,
+          "the cover reaches past the trees' crowns by the texels the shell filters");
+#ifdef GI_TESTS_SHADER_DIR
+    const std::string shaders = GI_TESTS_SHADER_DIR;
+    const auto include = read_text(shaders + "/foliage/foliage_far_canopy.sh");
+    const auto fragment = read_text(shaders + "/foliage/fs_foliage_far_canopy.eshader");
+    const auto plants = read_text(shaders + "/material_graph/fs_material_graph_gbuffer.sh");
+    check(include.find("if(_canopy.cap > 0.0 && _distance >= _canopy.cap)") != std::string::npos &&
+              include.find("canopy.cap = inverse_cap > 1e-3 ? FAR_CANOPY_INVERSE_CAP / inverse_cap : 0.0;") != std::string::npos &&
+              include.find("float over_cull = u_far_canopy_view.w * _canopy.reach / max(_distance, 1e-3);") != std::string::npos &&
+              include.find("float band = max(_canopy.reach / max(_canopy.start, 1e-3) - 1.0, 1e-3);") != std::string::npos &&
+              include.find("return 1.0 - saturate((over_cull - 1.0) / band);") != std::string::npos,
+          "the shell's weight is the mirror's");
+    const auto impostor = read_text(shaders + "/foliage/fs_foliage_impostor.eshader");
+    check(fragment.find("bool is_plants = weight < 1.0 && ign16x16(gl_FragCoord.xy) <= 1.0 - weight;") != std::string::npos &&
+              plants.find("float dither = ign16x16(gl_FragCoord.xy);") != std::string::npos &&
+              plants.find("float threshold = mix(1.0 - abs_param, abs_param, is_positive);") != std::string::npos &&
+              impostor.find("float dither = ign16x16(gl_FragCoord.xy);") != std::string::npos &&
+              impostor.find("float threshold = mix(1.0 - abs(lod_param), abs(lod_param), step(0.0, lod_param));") != std::string::npos,
+          "the shell leaves the pixels the plants' own dither keeps, mesh or impostor, with the same noise and threshold");
+#endif
 }
 
 void run_foliage_suite(rtti::context& ctx)
@@ -3120,6 +3276,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_canopy_occlusion());
     RUN_CASE(test_gi_canopy());
     RUN_CASE(test_gi_canopy_shader_math());
+    RUN_CASE(test_far_canopy());
     RUN_CASE(test_far_impostor_shaders());
 }
 

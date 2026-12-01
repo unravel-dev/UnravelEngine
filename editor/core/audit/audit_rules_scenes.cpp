@@ -273,8 +273,9 @@ auto get_foliage_far_impostor_finding(const foliage_type& type) -> std::string
 }
 
 /// The Foliage Types with Impostor on whose bake is missing or shows what they drew before (another mesh or material,
-/// other frame settings, or their mesh in other bounds), and those with a current bake whose impostor draws no far
-/// form, the mesh's levels counted as its full detail and the ones generated.
+/// other frame settings, or their mesh in other bounds), those with a current bake whose impostor draws no far form,
+/// the mesh's levels counted as its full detail and the ones generated, and those with leaf cards and Far Canopy on
+/// whose bake gave the far canopy no colour.
 void check_foliage_impostors(rule_context& context, const document_scan& scan)
 {
     std::map<std::string, const asset_record*> meshes;
@@ -302,6 +303,16 @@ void check_foliage_impostors(rule_context& context, const document_scan& scan)
                 context.add(context.make(rules::FOLIAGE_NO_FAR_IMPOSTOR,
                                          make_document_subject(type.type, {}, {}),
                                          get_foliage_far_impostor_finding(*type.definition)));
+            }
+            const bool lacks_far_colour = type.definition->far_canopy && mesh_facts.canopy_leaf_area > 0.0f &&
+                                          !(type.definition->impostor_far_colour.w > 0.0f);
+            if(lacks_far_colour)
+            {
+                auto item = context.make(rules::FOLIAGE_FAR_CANOPY_NO_COLOUR,
+                                         make_document_subject(type.type, {}, {}),
+                                         "The Foliage Type has Far Canopy on, and its impostor's bake gave the far canopy no colour.");
+                item.fix = fixes::BAKE_IMPOSTOR;
+                context.add(std::move(item));
             }
             continue;
         }

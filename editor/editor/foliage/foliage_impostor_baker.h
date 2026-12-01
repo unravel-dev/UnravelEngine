@@ -78,6 +78,8 @@ private:
         std::vector<uint8_t> color_png;
         std::vector<uint8_t> normal_png;
         std::vector<uint8_t> subsurface_png;
+        /// get_foliage_impostor_far_colour of the colour atlas.
+        math::vec4 far_colour{0.0f};
         std::string error;
     };
 

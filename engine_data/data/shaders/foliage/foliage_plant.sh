@@ -74,6 +74,24 @@ vec3 foliage_plant_up(uint _w2)
 	return normalize(vec3(px, max(1.0 - abs(px) - abs(pz), 0.0), pz));
 }
 
+/// The unit axes of a plant standing along @p _up and turned @p _yaw about it, as its matrix's columns before its scale:
+/// +Y to up along the shortest arc (foliage_rotation), then the turn about +Y (foliage_instance.sh's
+/// foliage_plant_matrix_thinning composes the same).
+void foliage_plant_axes(vec3 _up, float _yaw, out vec3 _x, out vec3 _y, out vec3 _z)
+{
+	float k = 1.0 / max(1.0 + _up.y, 0.000001);
+	float ax = _up.z;
+	float az = -_up.x;
+	vec3 align0 = vec3(1.0 - az * az * k, az, ax * az * k);
+	vec3 align1 = vec3(-az, _up.y, ax);
+	vec3 align2 = vec3(ax * az * k, -ax, 1.0 - ax * ax * k);
+	float c = cos(_yaw);
+	float s = sin(_yaw);
+	_x = c * align0 - s * align2;
+	_y = align1;
+	_z = s * align0 + c * align2;
+}
+
 /// The plant's type, from @p _w5.
 uint foliage_plant_type(uint _w5)
 {
