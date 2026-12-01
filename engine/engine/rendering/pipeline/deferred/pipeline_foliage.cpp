@@ -433,8 +433,6 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
     // until then, and without a map, with its default one.
     auto& ground_program = geom_program_foliage_ground_;
     const bool has_ground = foliage_ground_.is_ready;
-    gfx::set_uniform(program.u_camera_wpos, camera.get_position());
-    gfx::set_uniform(program.u_camera_clip_planes, pipeline::get_material_clip_planes(camera));
     foliage_bucket_submit how;
     how.submit = [&](const material& mat, const foliage_indirect_call* call)
     {
@@ -462,6 +460,10 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
     };
     foliage_counts_drawn_ = are_foliage_gpu_counts_requested() && foliage_gpu_counts_->pending == 0;
     const auto* occlusion = make_foliage_occlusion_views(camera);
+    // After the occlusion's views: binding a view submits an empty draw to it, which takes every uniform set before it
+    // into that later view, and the plants would read the last camera another pass set.
+    gfx::set_uniform(program.u_camera_wpos, camera.get_position());
+    gfx::set_uniform(program.u_camera_clip_planes, pipeline::get_material_clip_planes(camera));
     const auto cull = make_foliage_camera_cull(camera, foliage_counts_drawn_, occlusion);
     const bgfx::ViewId revealed_view = foliage_occlusion_views_ ? foliage_occlusion_views_->draws : UINT16_MAX;
     for(size_t index = 0; index < foliage_draw_count_; ++index)
