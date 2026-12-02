@@ -469,6 +469,17 @@ auto make_rules() -> std::vector<rule>
                     "a terrain or a child of one, or pick a Layer the terrain has (its Layers list counts from 0).",
                     {},
                     false});
+    list.push_back({rules::FOLIAGE_GENERATED_STALE,
+                    "Generated Plants Out Of Date",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "A Foliage component's Generated rules, the placement settings of their types, its terrain or where "
+                    "the terrain lies changed since its plants were generated. The game draws the plants the last "
+                    "Generate placed: they can float over ground sculpted since, or miss the rules' changes.",
+                    "Select the entity and press Generate on its Foliage component, then save the scene.",
+                    {},
+                    false});
     list.push_back({rules::WIND_MORE_THAN_ONE,
                     "More Than One Wind",
                     severity::warning,

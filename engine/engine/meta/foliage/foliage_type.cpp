@@ -3,6 +3,7 @@
 #include <engine/meta/assets/asset_handle.hpp>
 #include <engine/meta/core/common/basetypes.hpp>
 #include <engine/meta/core/compiled_file.hpp>
+#include <engine/meta/core/math/transform.hpp>
 #include <engine/meta/core/math/vector.hpp>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/material_graph.h>
@@ -561,6 +562,8 @@ SAVE(foliage_store)
     try_save(ar, ser20::make_nvp("thinned_max_scale", obj.get_thinned_max_scale()));
     try_save(ar, ser20::make_nvp("thinned_density", obj.get_thinned_density()));
     try_save(ar, ser20::make_nvp("erased_generated", serialization::packed(obj.get_erased_generated())));
+    try_save(ar, ser20::make_nvp("generated_key", obj.get_generated_key()));
+    try_save(ar, ser20::make_nvp("generated_placement", obj.get_generated_placement()));
     // Changes here should be reflected in ex::get_format_version<foliage_store>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_store, ser20::oarchive_associative_t);
@@ -580,6 +583,12 @@ LOAD(foliage_store)
     std::vector<uint32_t> erased_generated;
     try_load(ar, ser20::make_nvp("erased_generated", serialization::packed(erased_generated)));
     obj.set_erased_generated(std::move(erased_generated));
+    uint64_t generated_key = 0;
+    try_load(ar, ser20::make_nvp("generated_key", generated_key));
+    obj.set_generated_key(generated_key);
+    math::mat4 generated_placement(1.0f);
+    try_load(ar, ser20::make_nvp("generated_placement", generated_placement));
+    obj.set_generated_placement(generated_placement);
     obj.set_loaded_cell_size(cell_size > 0.0f ? cell_size : foliage_store::DEFAULT_CELL_SIZE);
     obj.set_next_id(next_id);
     obj.rebuild_index();

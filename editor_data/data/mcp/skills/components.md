@@ -894,7 +894,8 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   types, ids} removes them (while playing it hides them until play stops).
   Each call is one undo step. foliage_query {entity_id, center, radius, limit,
   shape} lists the nearest plants with their ids (shape column: at any height); foliage_stats {entity_id} counts them
-  by type, counts the generated plants erased by hand and says what they take on the GPU.
+  by type, counts the generated plants erased by hand, says whether the generated plants are what the rules grow now
+  (generated_plants: current, out_of_date, unknown) and what they take on the GPU.
 - In C#, FoliageComponent.FindInstances(center, radius, limit, type, shape)
   returns the drawn plants nearest first (id, type, position, rotation, up,
   yaw, scale); FindType(name) and GetTypeName(index) name the palette's types;

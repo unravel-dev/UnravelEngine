@@ -2,6 +2,7 @@
 
 #include <deploy/files.h>
 #include <editor/editing/prefab_bake.h>
+#include <editor/foliage/foliage_brush.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/missing_asset_recorder.h>
@@ -401,6 +402,24 @@ void add_foliage_rule_problems(entt::registry& registry, const std::string& docu
                                 rule.layer,
                                 layers));
             }
+        }
+    }
+}
+
+/// The Foliage components of @p registry (a document's entities) whose generated plants are not what their Generated
+/// rules grow now.
+void add_foliage_generated_problems(entt::registry& registry, const std::string& document, audit::document_scan& out)
+{
+    for(const auto entity : registry.view<foliage_component>())
+    {
+        const entt::handle handle(registry, entity);
+        if(foliage_brush_service::get_generated_state(handle, true) == foliage_generated_state::stale)
+        {
+            out.foliage_generated.push_back({document,
+                                             audit_entity_uid(handle),
+                                             make_audit_entity_path(handle),
+                                             "Its generated plants are out of date: Generate places them as its rules "
+                                             "grow now."});
         }
     }
 }
@@ -823,6 +842,7 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     add_terrain_layer_reads(registry, document.key, out);
     add_foliage_components(registry, document.key, out);
     add_foliage_rule_problems(registry, document.key, is_prefab, out);
+    add_foliage_generated_problems(registry, document.key, out);
     add_foliage_camera_rules(registry, document.key, out);
     add_wind_problems(registry, document.key, out);
     add_strip_material_problems(registry, document.key, shown_vertex_colors_, out);

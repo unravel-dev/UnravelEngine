@@ -101,6 +101,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <random>
@@ -1092,6 +1093,72 @@ void test_generated_id_collisions()
     raised[0].position.y = 2.5f;
     resolve_foliage_generated_ids(raised);
     check(raised[0].id == all[0].id, "a plant's height does not change the id its place gives it");
+}
+
+void test_generated_key()
+{
+    std::vector<foliage_scatter_source> sources(2);
+    sources[0].type = 0;
+    sources[0].density = 0.05f;
+    sources[0].salt = 11u;
+    sources[1].type = 1;
+    sources[1].density = 0.2f;
+    sources[1].salt = 12u;
+    std::vector<asset_handle<foliage_type>> palette(2);
+    const uint64_t key = get_foliage_generated_key(sources, palette, 77u);
+    check(key != 0 && key == get_foliage_generated_key(sources, palette, 77u),
+          "the same rules over the same terrain give the same key, never 0");
+    check(get_foliage_generated_key(sources, palette, 78u) != key, "another terrain bake gives another key");
+    check(get_foliage_generated_key({}, palette, 77u) != key && get_foliage_generated_key({}, palette, 77u) != 0,
+          "no rules at all give a key of their own");
+
+    const math::mat4 placement = glm::translate(math::mat4(1.0f), math::vec3(1200.0f, -40.0f, 3500.0f));
+    auto nudged = placement;
+    nudged[3][0] = std::nextafter(nudged[3][0], 2000.0f);
+    check(is_same_foliage_placement(placement, nudged), "a placement computed another way, its last bit apart, is the same");
+    check(!is_same_foliage_placement(placement, glm::translate(placement, math::vec3(0.0f, 0.5f, 0.0f))) &&
+              !is_same_foliage_placement(placement, glm::translate(placement, math::vec3(0.3f, 0.0f, 0.0f))) &&
+              !is_same_foliage_placement(placement, glm::translate(placement, math::vec3(0.0f, 0.0f, 0.01f))),
+          "a terrain moved in the component is not, a centimetre too, kilometres from its origin");
+    check(!is_same_foliage_placement(placement, glm::rotate(placement, 0.01f, math::vec3(0.0f, 1.0f, 0.0f))),
+          "nor one turned a hundredth of a radian");
+    std::vector<std::function<void(foliage_scatter_source&)>> edits = {[](auto& s) { s.density *= 2.0f; },
+                                                                       [](auto& s) { s.salt += 1u; },
+                                                                       [](auto& s) { s.layer = 3u; },
+                                                                       [](auto& s) { s.scale_range.y = 2.0f; },
+                                                                       [](auto& s) { s.sink = 0.1f; },
+                                                                       [](auto& s) { s.align_to_normal = 1.0f; },
+                                                                       [](auto& s) { s.random_yaw = false; },
+                                                                       [](auto& s) { s.min_up = 0.5f; },
+                                                                       [](auto& s) { s.height.max = 10.0f; },
+                                                                       [](auto& s) { s.cluster_size = 8.0f; },
+                                                                       [](auto& s) { s.outside_clusters = true; },
+                                                                       [](auto& s) { s.cluster_salt = 5u; }};
+    bool every_edit_counts = true;
+    for(const auto& edit : edits)
+    {
+        auto changed = sources;
+        edit(changed[1]);
+        every_edit_counts = every_edit_counts && get_foliage_generated_key(changed, palette, 77u) != key;
+    }
+    check(every_edit_counts, "every setting Generate reads changes the key");
+    auto fewer = sources;
+    fewer.pop_back();
+    check(get_foliage_generated_key(fewer, palette, 77u) != key, "a rule fewer gives another key");
+    auto reach = sources;
+    reach[1].reach = 200.0f;
+    reach[1].thinning_scale = 0.5f;
+    check(get_foliage_generated_key(reach, palette, 77u) == key, "what only Around Camera rules read leaves it");
+
+    foliage_store store;
+    store.set_generated_key(key);
+    store.set_generated_placement(placement);
+    const auto path = temp_path("foliage_generated_key.finst");
+    save_to_file_bin(path.string(), std::make_shared<foliage_store>(store));
+    auto loaded = std::make_shared<foliage_store>();
+    check(load_from_file_bin(path.string(), loaded) && loaded->get_generated_key() == key &&
+              loaded->get_generated_placement() == placement,
+          "the store keeps the key and the placement it was given");
 }
 
 void test_distance_thinning()
@@ -3933,6 +4000,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_thinned_out_store());
     RUN_CASE(test_erased_generated());
     RUN_CASE(test_generated_id_collisions());
+    RUN_CASE(test_generated_key());
     RUN_CASE(test_distance_thinning());
     RUN_CASE(test_shadow_selection());
     RUN_CASE(test_gpu_cull_plan());

@@ -1082,6 +1082,32 @@ void test_foliage_rule_problems()
           "rules that all place plants are not reported");
 }
 
+void test_foliage_generated_rule()
+{
+    audit::input in;
+    in.scan.ran = true;
+    in.scan.foliage_generated.push_back(
+        {"app:/data/Valley.spfb", "a1", "Valley", "Its generated plants are out of date: Generate places them as its rules grow now."});
+    const auto report = audit::run_audit(in, {}, {});
+    const auto found = std::count_if(report.issues.begin(),
+                                     report.issues.end(),
+                                     [](const audit::issue& item)
+                                     {
+                                         return item.rule == audit::rules::FOLIAGE_GENERATED_STALE &&
+                                                item.level == audit::severity::warning && contains(item.message, "out of date");
+                                     });
+    check_eq(found, 1, "a component whose generated plants are out of date is reported once, as a warning");
+    in.scan.foliage_generated.clear();
+    const auto clean = audit::run_audit(in, {}, {});
+    check(std::none_of(clean.issues.begin(),
+                       clean.issues.end(),
+                       [](const audit::issue& item)
+                       {
+                           return item.rule == audit::rules::FOLIAGE_GENERATED_STALE;
+                       }),
+          "current generated plants are not reported");
+}
+
 void test_foliage_impostor_rule(rtti::context& ctx)
 {
     audit::input in;
@@ -1961,6 +1987,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_foliage_far_canopy_rule(ctx));
         RUN_CASE(test_foliage_collision_rule());
         RUN_CASE(test_foliage_rule_problems());
+        RUN_CASE(test_foliage_generated_rule());
         RUN_CASE(test_wind_rule());
         RUN_CASE(test_code_grouping());
         RUN_CASE(test_code_tool(temp / "code"));

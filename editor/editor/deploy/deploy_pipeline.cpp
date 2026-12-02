@@ -1102,6 +1102,10 @@ auto deploy_project(rtti::context& ctx, const deploy_settings& params) -> deploy
         fs::remove_all(staging, ec);
         return make_failed_step(th, STEP_COOK, describe_terrain_cook_problems(terrain_cook));
     }
+    for(const auto& stale : terrain_cook.stale_foliage)
+    {
+        APPLOG_WARNING("Deploy: {}", stale);
+    }
     if(terrain_cook.files.empty())
     {
         // A game without a terrain ships none of its shaders.

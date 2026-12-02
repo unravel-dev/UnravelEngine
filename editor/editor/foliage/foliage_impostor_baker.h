@@ -6,17 +6,21 @@
 #include <engine/foliage/foliage_type.h>
 
 #include <concurrency/concurrentqueue.h>
+#include <hpp/optional.hpp>
 #include <hpp/uuid.hpp>
 
 #include <chrono>
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace unravel
 {
+
+class asset_manager;
 
 namespace rendering
 {
@@ -43,6 +47,11 @@ void dilate_foliage_impostor_atlases(std::vector<uint8_t>& color,
  * (rendering::deferred::bake_impostor), dilates the atlases on a worker, writes them as generated textures beside the
  * type (Color, Normal, Subsurface) and saves the type with their handles and the fingerprint of what they show. One
  * bake runs at a time; a type whose assets still load waits.
+ *
+ * In edit mode it also bakes again, by itself, the impostors of the types the open scene's Foliage components draw
+ * that no longer show what their plants draw (a mesh imported again, a format change): their far plants would draw
+ * meshes meanwhile. A bake is tried once for each fingerprint of what it would show, and after a while again when it
+ * did not finish.
  */
 class foliage_impostor_baker
 {
@@ -64,6 +73,16 @@ public:
 
 private:
     void on_frame_update(rtti::context& ctx, const frame_times& times);
+    /// Queues the types of the open scene's Foliage components whose impostors are out of date, every
+    /// FOLIAGE_STALE_IMPOSTOR_CHECK_SECONDS in edit mode.
+    void request_stale_types(rtti::context& ctx);
+    /// Queues @p type when its impostor is on, its mesh is loaded, its bake does not show what the mesh draws and no
+    /// atlas of it was edited by hand (a bake keeps those): once for each fingerprint of what the bake would show, and
+    /// again after FOLIAGE_STALE_IMPOSTOR_RETRY when that bake did not finish.
+    void request_if_stale(asset_manager& am, const asset_handle<foliage_type>& type);
+    /// Lets request_stale_types queue the type with uid @p uid again after FOLIAGE_STALE_IMPOSTOR_RETRY: its bake did
+    /// not finish.
+    void delay_stale_request(const hpp::uuid& uid);
     void on_frame_render(rtti::context& ctx, const frame_times& times);
     /// Starts the first queued type's bake when its assets are loaded and the GPU programs are built.
     void start_next(rtti::context& ctx);
@@ -89,6 +108,16 @@ private:
     asset_handle<foliage_type> running_;
     /// Whether the first queued type waits for its assets or programs, and since when.
     bool is_waiting_ = false;
+    /// What request_stale_types queued for a type: the fingerprint its bake would show, and, after a bake that did not
+    /// finish, when it may be queued again.
+    struct stale_request
+    {
+        uint64_t source = 0;
+        hpp::optional<std::chrono::steady_clock::time_point> retry_at;
+    };
+    /// When request_stale_types last looked, and what it queued, by type uid.
+    std::chrono::steady_clock::time_point last_stale_check_{};
+    std::map<hpp::uuid, stale_request> stale_requested_;
     std::chrono::steady_clock::time_point wait_start_{};
     /// The pipeline the bakes draw with, made at the first one.
     std::unique_ptr<rendering::deferred> pipeline_;

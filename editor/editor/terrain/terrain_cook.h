@@ -23,12 +23,16 @@ struct terrain_cook_result
     std::vector<std::string> stale;
     /// Scenes and prefabs whose terrain could not be baked.
     std::vector<std::string> failed;
+    /// One sentence per Foliage component of those scenes and prefabs whose generated plants are out of date
+    /// (foliage_generated_state::stale): the deploy ships them as the last Generate placed them.
+    std::vector<std::string> stale_foliage;
 };
 
 /**
  * @brief Bakes the terrain of every scene and prefab of the project into @p staging_root/app/.terrain, for a deploy: a
  * bake the editor already made is copied, others are made now. A terrain whose saved bake key differs from the bake
- * its modifiers make now (a scene not saved since, a heightmap image changed on disk) is reported, not shipped.
+ * its modifiers make now (a scene not saved since, a heightmap image changed on disk) is reported, not shipped. The
+ * Foliage components whose generated plants grow on those terrains are checked too (terrain_cook_result::stale_foliage).
  * @param contents What the shipped tiles carry: Box3D height fields when the game's physics is Box3D, GI data when its
  * profile lets scenes use global illumination.
  * @param left_out The assets the deploy does not ship: their scenes and prefabs are neither checked nor baked.

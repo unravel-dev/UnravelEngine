@@ -364,6 +364,8 @@ struct document_scan
     std::vector<foliage_component_use> foliage_components;
     /// The Foliage components' placement rules that place nothing, with why.
     std::vector<entity_problem> foliage_rules;
+    /// The Foliage components whose generated plants are not what their Generated rules grow now.
+    std::vector<entity_problem> foliage_generated;
     /// The Foliage components with Around Camera rules, and the most plants those grow around one camera.
     std::vector<foliage_camera_rules_use> foliage_camera_rules;
     /// The scenes with more than one active Wind component: each but the first, with why.

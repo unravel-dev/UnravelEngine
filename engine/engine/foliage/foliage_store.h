@@ -150,6 +150,28 @@ public:
     /// Sets the ids of the generated plants erased by hand (an undo, a load, a restore).
     void set_erased_generated(std::vector<uint32_t> ids);
 
+    /// The fingerprint of what the last Generate grew (get_foliage_generated_key); 0 when none recorded one.
+    auto get_generated_key() const -> uint64_t
+    {
+        return generated_key_;
+    }
+    /// Records the fingerprint of what a Generate grew; 0 forgets it.
+    void set_generated_key(uint64_t key)
+    {
+        generated_key_ = key;
+    }
+
+    /// Where the terrain lay in the component when the last Generate grew the plants: terrain to component.
+    auto get_generated_placement() const -> const math::mat4&
+    {
+        return generated_placement_;
+    }
+    /// Records where the terrain lay in the component when a Generate grew the plants.
+    void set_generated_placement(const math::mat4& placement)
+    {
+        generated_placement_ = placement;
+    }
+
     /// The id the next plant gets.
     auto get_next_id() const -> uint32_t
     {
@@ -255,6 +277,8 @@ private:
     float thinned_density_ = 1.0f;
     /// Sorted, each id once.
     std::vector<uint32_t> erased_generated_;
+    uint64_t generated_key_ = 0;
+    math::mat4 generated_placement_{1.0f};
     /// Each cell's content hash once computed, 0 until then (get_cell_hash).
     mutable std::vector<uint64_t> cell_hashes_;
     uint64_t revision_ = 1;

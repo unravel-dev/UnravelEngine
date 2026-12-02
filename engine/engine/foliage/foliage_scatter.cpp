@@ -41,6 +41,11 @@ constexpr uint32_t SALT_YAW = 0x9e3779b9u;
 constexpr uint32_t SALT_ID = 0x2545f491u;
 constexpr uint32_t SALT_CLUSTER = 0x51ed2701u;
 constexpr uint32_t SALT_ID_AGAIN = 0x6a09e667u;
+/// How far two placements may differ and still be the same: metres of place, the share of the distance far from the
+/// origin (a few float steps), and the share of a value of turn and scale (at least 1).
+constexpr float FOLIAGE_PLACEMENT_METRES = 1e-3f;
+constexpr float FOLIAGE_PLACEMENT_FAR_SHARE = 1e-6f;
+constexpr float FOLIAGE_PLACEMENT_SHARE = 1e-4f;
 constexpr uint32_t SALT_CLUSTER_SEED = 0x510e527fu;
 
 /// The value scatter_noise lies below over a share i / 16 of the ground: its distribution bunches toward 0.5, so a
@@ -474,6 +479,63 @@ void resolve_foliage_generated_ids(std::vector<foliage_placement>& plants)
             plant.id = foliage_hash32(plant.id ^ (attempt * SALT_ID_AGAIN)) | FOLIAGE_GENERATED_ID_BIT;
         }
     }
+}
+
+auto is_same_foliage_placement(const math::mat4& a, const math::mat4& b) -> bool
+{
+    for(int column = 0; column < 4; ++column)
+    {
+        for(int row = 0; row < 4; ++row)
+        {
+            const float x = a[column][row];
+            const float y = b[column][row];
+            // The place in metres, the rest turn and scale.
+            const float tolerance = column == 3 ? std::max(FOLIAGE_PLACEMENT_METRES, std::abs(x) * FOLIAGE_PLACEMENT_FAR_SHARE)
+                                                : FOLIAGE_PLACEMENT_SHARE * std::max(1.0f, std::abs(x));
+            if(!(std::abs(x - y) <= tolerance))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+auto get_foliage_generated_key(const std::vector<foliage_scatter_source>& sources,
+                               const std::vector<asset_handle<foliage_type>>& palette,
+                               uint64_t terrain_key) -> uint64_t
+{
+    const uint64_t start[] = {FOLIAGE_GENERATOR_VERSION, terrain_key, uint64_t(sources.size())};
+    uint64_t key = foliage_mix_key(0x9e3779b97f4a7c15ull, start, sizeof(start));
+    for(const auto& source : sources)
+    {
+        // Every field Generate reads, one by one: the struct's padding holds nothing. The type by its uid alone: a
+        // palette edit moves the stored plants' type indices with it.
+        const auto type = source.type < palette.size() ? palette[source.type].uid() : hpp::uuid{};
+        const auto uid = type.as_array();
+        key = foliage_mix_key(key, uid.data(), uid.size());
+        const uint32_t words[] = {source.flags,
+                                  source.layer,
+                                  uint32_t(source.random_yaw),
+                                  uint32_t(source.outside_clusters),
+                                  source.cluster_salt,
+                                  source.salt};
+        key = foliage_mix_key(key, words, sizeof(words));
+        const float values[] = {source.density,
+                                source.scale_range.x,
+                                source.scale_range.y,
+                                source.align_to_normal,
+                                source.sink,
+                                source.base_radius,
+                                source.min_up,
+                                source.max_up,
+                                source.height.min,
+                                source.height.max,
+                                source.cluster_size,
+                                source.cluster_cover};
+        key = foliage_mix_key(key, values, sizeof(values));
+    }
+    return key != 0 ? key : 1;
 }
 
 auto generate_foliage_scatter(const terrain_data& terrain, const std::vector<foliage_scatter_source>& sources) -> std::vector<foliage_placement>

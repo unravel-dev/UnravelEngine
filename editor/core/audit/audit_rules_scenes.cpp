@@ -502,6 +502,19 @@ void check_foliage_rules(rule_context& context, const document_scan& scan)
     }
 }
 
+/// The Foliage components whose generated plants are not what their rules grow now.
+void check_foliage_generated(rule_context& context, const document_scan& scan)
+{
+    for(const auto& problem : scan.foliage_generated)
+    {
+        auto item = context.make(rules::FOLIAGE_GENERATED_STALE,
+                                 make_document_subject(problem.document, problem.entity_id, problem.entity),
+                                 make_sentence(problem.message));
+        item.discriminator = problem.entity_id;
+        context.add(std::move(item));
+    }
+}
+
 void check_joints(rule_context& context, const document_scan& scan)
 {
     for(const auto& joint : scan.joints)
@@ -906,6 +919,7 @@ void check_scenes(rule_context& context)
     check_foliage_cull_sizes(context, scan);
     check_foliage_thinning_edges(context, scan);
     check_foliage_rules(context, scan);
+    check_foliage_generated(context, scan);
     check_foliage_camera_rules(context, scan);
     check_winds(context, scan);
     check_joints(context, scan);

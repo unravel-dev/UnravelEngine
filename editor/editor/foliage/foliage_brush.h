@@ -48,6 +48,41 @@ struct foliage_brush_settings
     bool invert = false;
 };
 
+/// Whether the generated plants of a Foliage component are what its Generated rules grow now.
+enum class foliage_generated_state : uint8_t
+{
+    /// Not known: no terrain or store, no Generate recorded what it grew, or a type still loads.
+    unknown,
+    /// The last Generate grew them from the rules, types and terrain as they are.
+    current,
+    /// The rules (all of them removed too), a type's placement settings, the terrain, where it lies or the generator
+    /// changed since the last Generate.
+    stale,
+};
+
+/// What a stroke puts back in its store besides the cells: the generated plants erased by hand, and the fingerprint
+/// and placement of the last Generate.
+struct foliage_store_record
+{
+    std::vector<uint32_t> erased_generated;
+    uint64_t generated_key = 0;
+    math::mat4 generated_placement{1.0f};
+
+    /// @p store's record.
+    static auto read(const foliage_store& store) -> foliage_store_record;
+    /// Gives @p store this record.
+    void apply(foliage_store& store) const;
+    auto operator==(const foliage_store_record& other) const -> bool
+    {
+        return generated_key == other.generated_key && generated_placement == other.generated_placement &&
+               erased_generated == other.erased_generated;
+    }
+    auto operator!=(const foliage_store_record& other) const -> bool
+    {
+        return !(*this == other);
+    }
+};
+
 /// What a Foliage component holds.
 struct foliage_component_stats
 {
@@ -123,6 +158,13 @@ public:
 
     /// generate, with the generated plants erased by hand grown again: one undo step.
     auto restore_erased(rtti::context& ctx, entt::handle foliage, std::string* error = nullptr) -> size_t;
+
+    /**
+     * @brief Whether @p foliage's generated plants are what its Generated rules grow now, by the fingerprint its last
+     * Generate recorded in the store. With @p loads, the store and the rules' types load now (the audit, a deploy);
+     * without, a store or type not loaded yet makes the answer unknown (an inspector drawn every frame).
+     */
+    static auto get_generated_state(entt::handle foliage, bool loads) -> foliage_generated_state;
 
     /**
      * @brief Converts the model entities among @p entities into instances of @p foliage (a Foliage component on its
@@ -211,8 +253,8 @@ private:
     /// Whether the stroke changed its component's palette, and the palette before it did: its undo step puts it back.
     bool stroke_changes_types_ = false;
     std::vector<asset_handle<foliage_type>> stroke_types_before_;
-    /// The generated plants erased by hand before the stroke: its undo step puts them back.
-    std::vector<uint32_t> stroke_erased_before_;
+    /// The store's record before the stroke: its undo step puts it back.
+    foliage_store_record stroke_record_before_;
     bool in_stroke_ = false;
     std::string stroke_name_;
     std::mt19937 random_{0x5eedu};

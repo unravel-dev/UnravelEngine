@@ -526,9 +526,10 @@ void register_foliage_tools(mcp_tool_registry& registry)
          .description =
              "What a Foliage component holds and costs: its instances, the cells they are stored in and the cell "
              "size, the count of each palette type with the type's asset, the generated plants erased by hand (which "
-             "foliage_generate leaves out), the bytes its instances take on the GPU and how many cells have been "
-             "uploaded (an edit uploads only the cells it touched). The views' drawn plants and draws are in stats_get "
-             "(each view's foliage). Read only.",
+             "foliage_generate leaves out), whether the generated plants are what the Generated rules grow now "
+             "(generated_plants: current, out_of_date, or unknown before a Generate recorded it), the bytes its "
+             "instances take on the GPU and how many cells have been uploaded (an edit uploads only the cells it "
+             "touched). The views' drawn plants and draws are in stats_get (each view's foliage). Read only.",
          .input_schema_json =
              R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"}},"required":["entity_id"]})json",
          .handler =
@@ -553,12 +554,17 @@ void register_foliage_tools(mcp_tool_registry& registry)
                  const std::string key = t < component.get_types().size() ? component.get_types()[t].id() : std::string{};
                  types += fmt::format(R"({}{{"index":{},"type":"{}","instances":{}}})", t == 0 ? "" : ",", t, json_escape(key), stats.per_type[t]);
              }
-             return {.text = fmt::format(R"({{"instances":{},"cells":{},"used_cells":{},"cell_size":{},"erased_generated":{},"gpu_bytes":{},"uploaded_cells":{},"store":"{}","types":[{}]}})",
+             const auto generated = foliage_brush_service::get_generated_state(foliage, true);
+             const char* generated_name = generated == foliage_generated_state::current ? "current"
+                                          : generated == foliage_generated_state::stale ? "out_of_date"
+                                                                                        : "unknown";
+             return {.text = fmt::format(R"({{"instances":{},"cells":{},"used_cells":{},"cell_size":{},"erased_generated":{},"generated_plants":"{}","gpu_bytes":{},"uploaded_cells":{},"store":"{}","types":[{}]}})",
                                          stats.instances,
                                          stats.cells,
                                          stats.used_cells,
                                          stats.cell_size,
                                          stats.erased_generated,
+                                         generated_name,
                                          stats.gpu_bytes,
                                          stats.uploaded_cells,
                                          json_escape(component.get_store().id()),

@@ -32,6 +32,9 @@ constexpr uint32_t FOLIAGE_ANY_LAYER = 0xffffffffu;
 constexpr float FOLIAGE_RULE_CELL_SIZE = 32.0f;
 /// The most plants one Generate places.
 constexpr double FOLIAGE_MAX_GENERATED_PLANTS = 2000000.0;
+/// The generator's version: a change of what the same rules grow raises it, so get_foliage_generated_key tells the
+/// plants an older generator grew from the ones it grows now.
+constexpr uint32_t FOLIAGE_GENERATOR_VERSION = 1;
 /// The most plants a component's Around Camera rules grow around one view's camera: past it they grow thinner, keeping
 /// a part of their plants as a lower density scale does.
 constexpr double FOLIAGE_MAX_RING_PLANTS = 1000000.0;
@@ -187,6 +190,21 @@ ENGINE_EXPORT auto generate_foliage_scatter_cell(const terrain_data& terrain,
  * id, or by taking away the one plant that shared it.
  */
 ENGINE_EXPORT void resolve_foliage_generated_ids(std::vector<foliage_placement>& plants);
+
+/**
+ * @brief The fingerprint of what a Generate grows: @p sources (their rules and their types' placement settings), the
+ * types they name (@p palette's uids at their indices) and the terrain's bake (@p terrain_key). A change of any of them,
+ * or of the generator (FOLIAGE_GENERATOR_VERSION), changes it; never 0. Where the terrain lies in the component is
+ * compared apart (is_same_foliage_placement): the same place computed another way can differ in its last bits.
+ */
+ENGINE_EXPORT auto get_foliage_generated_key(const std::vector<foliage_scatter_source>& sources,
+                                             const std::vector<asset_handle<foliage_type>>& palette,
+                                             uint64_t terrain_key) -> uint64_t;
+
+/// Whether the terrain lies in a component as it did when its plants were generated: @p a and @p b, terrain to
+/// component, agree to a millimetre of place (a millionth of the distance, far from the component's origin) and to a
+/// ten-thousandth of turn and scale.
+ENGINE_EXPORT auto is_same_foliage_placement(const math::mat4& a, const math::mat4& b) -> bool;
 
 /**
  * @brief The plants @p sources grow over all of @p terrain (terrain space), cell by cell of FOLIAGE_RULE_CELL_SIZE

@@ -2,6 +2,7 @@
 #include "inspectors.h"
 
 #include <editor/foliage/foliage_brush.h>
+#include <editor/imgui/integration/imgui_style.h>
 
 #include <engine/ecs/components/id_component.h>
 #include <engine/foliage/ecs/systems/foliage_system.h>
@@ -39,6 +40,13 @@ struct inspected_foliage_terrain
 };
 inspected_foliage_terrain g_inspected_foliage_terrain;
 
+
+/// Whether @p data's store records a Generate.
+auto has_generated_record(rtti::context& ctx, const foliage_component& data) -> bool
+{
+    const auto store = ctx.get_cached<foliage_system>().find_store(data.get_store());
+    return store && store->get_generated_key() != 0;
+}
 
 /// Draws how many generated plants of @p data were erased by hand, and the button that grows them again.
 void draw_erased_plants(rtti::context& ctx, foliage_component& data, bool is_playing)
@@ -89,6 +97,15 @@ void draw_generate_button(rtti::context& ctx, foliage_component& data)
     {
         ImGui::TextWrapped("%s", last_generate_problem.text.c_str());
     }
+    if(foliage_brush_service::get_generated_state(owner, false) == foliage_generated_state::stale)
+    {
+        draw_inspector_banner("##foliage_generated_stale",
+                              ICON_MDI_ALERT,
+                              imgui_style::get_warning_color_u32(),
+                              "Generated plants out of date",
+                              "The rules, a type's placement settings, the terrain or where it lies changed since the last "
+                              "Generate. Generate places the plants as they grow now.");
+    }
     draw_erased_plants(ctx, data, is_playing);
 }
 } // namespace
@@ -100,7 +117,8 @@ auto inspector_foliage_component::inspect(rtti::context& ctx,
                                           const entt::meta_custom& custom) -> inspect_result
 {
     auto& data = var.cast<foliage_component&>();
-    if(data.has_placement_rules(foliage_placement_mode::generated))
+    // Generate is offered while the rules grow plants into the store, and while it holds plants a Generate placed.
+    if(data.has_placement_rules(foliage_placement_mode::generated) || has_generated_record(ctx, data))
     {
         draw_generate_button(ctx, data);
     }

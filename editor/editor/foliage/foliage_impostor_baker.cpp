@@ -1,13 +1,18 @@
 #include "foliage_impostor_baker.h"
 
 #include <asset_compiler/generated_asset.h>
+#include <editor/assets/asset_actions.h>
+#include <editor/editing/editing_manager.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/assets/impl/asset_extensions.h>
+#include <engine/ecs/scene.h>
 #include <engine/events.h>
+#include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_impostor.h>
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/meta/foliage/foliage_type.hpp>
+#include <engine/play_mode.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
@@ -23,6 +28,7 @@
 #include <array>
 #include <chrono>
 #include <fstream>
+#include <set>
 
 namespace unravel
 {
@@ -32,6 +38,10 @@ namespace
 /// How long a queued type may wait for its assets and the GPU programs before its bake is given up, however fast the
 /// editor draws.
 constexpr std::chrono::seconds IMPOSTOR_MAX_WAIT{60};
+/// Seconds between the looks for the open scene's Foliage Types whose impostors are out of date.
+constexpr double FOLIAGE_STALE_IMPOSTOR_CHECK_SECONDS = 2.0;
+/// How long a type whose automatic bake did not finish waits before it is queued again.
+constexpr std::chrono::minutes FOLIAGE_STALE_IMPOSTOR_RETRY{5};
 /// Texels the dilation reaches past the plant: enough for the mips a far impostor reads.
 constexpr uint32_t IMPOSTOR_DILATION_PASSES = 16;
 
@@ -289,6 +299,96 @@ auto foliage_impostor_baker::get_pending() const -> std::vector<std::string>
 void foliage_impostor_baker::on_frame_update(rtti::context& ctx, const frame_times& /*times*/)
 {
     take_finished(ctx);
+    request_stale_types(ctx);
+}
+
+void foliage_impostor_baker::request_stale_types(rtti::context& ctx)
+{
+    const auto now = std::chrono::steady_clock::now();
+    if(now - last_stale_check_ < std::chrono::duration<double>(FOLIAGE_STALE_IMPOSTOR_CHECK_SECONDS))
+    {
+        return;
+    }
+    last_stale_check_ = now;
+    // A bake writes the project's files: none while playing.
+    if(ctx.get_cached<play_mode>().is_active())
+    {
+        return;
+    }
+    auto* scn = ctx.get_cached<editing_manager>().get_active_scene(ctx);
+    if(scn == nullptr || !scn->registry)
+    {
+        return;
+    }
+    auto& am = ctx.get_cached<asset_manager>();
+    // Each type once: components share types, and a Generate puts its rules' types in the palette.
+    std::set<hpp::uuid> seen;
+    const auto look_at = [&](const asset_handle<foliage_type>& type)
+    {
+        if(type && seen.insert(type.uid()).second)
+        {
+            request_if_stale(am, type);
+        }
+    };
+    for(const auto entity : scn->registry->view<foliage_component>())
+    {
+        // The palette, and the types the rules grow: an Around Camera rule's are not in the palette.
+        const auto& component = scn->registry->get<foliage_component>(entity);
+        for(const auto& type : component.get_types())
+        {
+            look_at(type);
+        }
+        for(const auto& rule : component.get_placement_rules())
+        {
+            look_at(rule.type);
+        }
+    }
+}
+
+void foliage_impostor_baker::delay_stale_request(const hpp::uuid& uid)
+{
+    if(auto found = stale_requested_.find(uid); found != stale_requested_.end())
+    {
+        found->second.retry_at = std::chrono::steady_clock::now() + FOLIAGE_STALE_IMPOSTOR_RETRY;
+    }
+}
+
+void foliage_impostor_baker::request_if_stale(asset_manager& am, const asset_handle<foliage_type>& type)
+{
+    // The running bake's type waits for it to end: what the bake shows is known only then.
+    const auto definition = type ? type.try_get() : nullptr;
+    if(running_.uid() == type.uid() || !definition || asset_handle<foliage_type>::is_empty(definition) ||
+       !definition->use_impostor || !definition->mesh_asset)
+    {
+        return;
+    }
+    const auto mesh_ptr = definition->mesh_asset.try_get();
+    if(!mesh_ptr || asset_handle<mesh>::is_empty(mesh_ptr) ||
+       has_current_foliage_impostor(*definition, mesh_ptr->get_bounds(), mesh_ptr->get_canopy_normals()))
+    {
+        return;
+    }
+    // Once for what the bake would show; a bake that did not finish is tried again after a while, not every look.
+    const uint64_t source = get_foliage_impostor_source(*definition, mesh_ptr->get_bounds(), mesh_ptr->get_canopy_normals());
+    const auto found = stale_requested_.find(type.uid());
+    const bool is_asked = found != stale_requested_.end() && found->second.source == source &&
+                          (!found->second.retry_at || std::chrono::steady_clock::now() < *found->second.retry_at);
+    if(is_asked)
+    {
+        return;
+    }
+    // An atlas edited by hand is kept by every bake, so the impostor stays as it is until the edit is undone.
+    for(const auto* atlas : {&definition->impostor_color, &definition->impostor_normal, &definition->impostor_subsurface})
+    {
+        if(*atlas && asset_actions::get_generated_status(am, atlas->uid()).is_edited)
+        {
+            return;
+        }
+    }
+    auto& requested = stale_requested_[type.uid()];
+    requested = {source, {}};
+    APPLOG_INFO("The impostor of {} no longer shows what its plants draw: it is baked again.", type.id());
+    request(type);
 }
 
 void foliage_impostor_baker::on_frame_render(rtti::context& ctx, const frame_times& /*times*/)
@@ -312,6 +412,7 @@ void foliage_impostor_baker::start_next(rtti::context& ctx)
     const auto give_up = [&](const std::string& reason)
     {
         APPLOG_WARNING("The impostor of {} was not baked: {}", type_handle.id(), reason);
+        delay_stale_request(type_handle.uid());
         queue_.pop_front();
         is_waiting_ = false;
     };
@@ -407,11 +508,13 @@ void foliage_impostor_baker::take_finished(rtti::context& ctx)
         if(!bake.error.empty())
         {
             APPLOG_WARNING("The impostor of {} was not baked: {}.", bake.type.id(), bake.error);
+            delay_stale_request(bake.type.uid());
             continue;
         }
         auto type = bake.type.try_get();
         if(!type || asset_handle<foliage_type>::is_empty(type))
         {
+            delay_stale_request(bake.type.uid());
             continue;
         }
         auto& am = ctx.get_cached<asset_manager>();
@@ -423,6 +526,7 @@ void foliage_impostor_baker::take_finished(rtti::context& ctx)
         if(!color.texture || !normal.texture || !subsurface.texture)
         {
             APPLOG_WARNING("The impostor of {} was baked but its atlases could not be written.", bake.type.id());
+            delay_stale_request(bake.type.uid());
             continue;
         }
         type->impostor_color = color.texture;
@@ -443,6 +547,7 @@ void foliage_impostor_baker::take_finished(rtti::context& ctx)
         if(!asset_writer::atomic_save_to_file(bake.type.id(), bake.type))
         {
             APPLOG_WARNING("The impostor of {} was baked but the type could not be saved.", bake.type.id());
+            delay_stale_request(bake.type.uid());
             continue;
         }
         if(holds_bake)

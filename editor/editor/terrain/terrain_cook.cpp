@@ -1,12 +1,14 @@
 #include "terrain_cook.h"
 
 #include <editor/editing/prefab_bake.h>
+#include <editor/foliage/foliage_brush.h>
 
 #include <engine/assets/asset_dependency_graph.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/ecs/components/tag_component.h>
 #include <engine/ecs/scene.h>
+#include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/meta/ecs/components/all_components.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/terrain/ecs/systems/terrain_system.h>
@@ -20,14 +22,37 @@ namespace unravel
 
 namespace
 {
-/// The name a message gives a terrain: its entity's tag, or "a terrain".
-auto get_terrain_name(entt::registry& registry, entt::entity entity) -> std::string
+/// The name a message gives an entity: its tag, or @p unnamed.
+auto get_cooked_entity_name(entt::registry& registry, entt::entity entity, const char* unnamed) -> std::string
 {
     if(const auto* tag = registry.try_get<tag_component>(entity); tag != nullptr && !tag->name.empty())
     {
         return "\"" + tag->name + "\"";
     }
-    return "a terrain";
+    return unnamed;
+}
+
+/// The name a message gives a terrain: its entity's tag, or "a terrain".
+auto get_terrain_name(entt::registry& registry, entt::entity entity) -> std::string
+{
+    return get_cooked_entity_name(registry, entity, "a terrain");
+}
+
+/// Adds a sentence to @p result for each Foliage component of @p registry (the document @p id) whose generated plants
+/// are out of date.
+void add_stale_foliage(entt::registry& registry, const std::string& id, terrain_cook_result& result)
+{
+    for(const auto entity : registry.view<foliage_component>())
+    {
+        if(foliage_brush_service::get_generated_state(entt::handle(registry, entity), true) == foliage_generated_state::stale)
+        {
+            result.stale_foliage.push_back(fmt::format("The generated plants of {} in {} are out of date, and ship as the "
+                                                       "last Generate placed them. Press Generate on its Foliage "
+                                                       "component and save.",
+                                                       get_cooked_entity_name(registry, entity, "a Foliage component"),
+                                                       id));
+        }
+    }
 }
 } // namespace
 
@@ -62,6 +87,7 @@ auto cook_project_terrains(rtti::context& ctx,
         {
             continue;
         }
+        add_stale_foliage(registry, id, result);
         registry.view<terrain_component>().each(
             [&](auto entity, auto&& terrain)
             {
