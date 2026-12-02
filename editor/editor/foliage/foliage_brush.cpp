@@ -14,6 +14,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
 #include <engine/engine.h>
+#include <engine/events.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/ecs/systems/foliage_system.h>
 #include <engine/foliage/foliage_gpu_store.h>
@@ -24,13 +25,18 @@
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/mesh.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
+#include <engine/terrain/terrain_data.h>
+#include <engine/threading/threader.h>
 
+#include <concurrency/parallel.h>
+#include <editor/imgui/integration/imgui.h>
 #include <filesystem/filesystem.h>
 #include <logging/logging.h>
 
 #include <entt/entity/registry.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <set>
 
@@ -92,6 +98,86 @@ auto make_generated_rule_sources(const foliage_component& component,
 auto get_terrain_to_component(const foliage_component& component, const terrain_component& terrain) -> math::mat4
 {
     return glm::inverse(get_foliage_component_world(component)) * terrain.get_terrain_to_world();
+}
+
+/// What a Generate of a component records: the fingerprint of what it grows from, and where the terrain lies in it.
+struct generated_fingerprint
+{
+    uint64_t key = 0;
+    math::mat4 placement{1.0f};
+};
+
+/// What a Generate of @p component would record now, from the bake its terrain names: nothing for a component without
+/// Generated rules. None without a terrain, or while a rule's type is not loaded (without @p loads).
+auto get_generated_fingerprint(const foliage_component& component, bool loads) -> hpp::optional<generated_fingerprint>
+{
+    const auto* terrain = find_foliage_terrain(component);
+    if(terrain == nullptr)
+    {
+        return {};
+    }
+    const auto palette = get_palette_with_rule_types(component);
+    const auto made = make_generated_rule_sources(component, *terrain, palette, loads);
+    if(!made.has_every_type)
+    {
+        return {};
+    }
+    if(!component.has_placement_rules(foliage_placement_mode::generated))
+    {
+        return generated_fingerprint{};
+    }
+    return generated_fingerprint{get_foliage_generated_key(made.sources, palette, terrain->get_bake_key()),
+                                 get_terrain_to_component(component, *terrain)};
+}
+
+/// Hands a background Generate's job back to the main thread when it goes out of scope.
+template<typename Job>
+struct generate_hand_back
+{
+    std::shared_ptr<Job>& job;
+    moodycamel::ConcurrentQueue<std::shared_ptr<Job>>& grown;
+
+    ~generate_hand_back()
+    {
+        grown.enqueue(std::move(job));
+    }
+};
+
+/// The scene of the editor that holds @p foliage: the open one or the prefab being edited; null for another.
+auto find_generate_scene(rtti::context& ctx, entt::handle foliage) -> const scene*
+{
+    auto& em = ctx.get_cached<editing_manager>();
+    for(const scene* scn : {&ctx.get_cached<ecs>().get_scene(), &em.prefab_scene})
+    {
+        if(foliage && scn->registry && scn->registry.get() == foliage.registry())
+        {
+            return scn;
+        }
+    }
+    return nullptr;
+}
+
+/// The entity of @p owner, found again in its scene; none when the scene holds it no longer.
+auto find_generate_owner(const foliage_generate_owner& owner) -> entt::handle
+{
+    return owner.in != nullptr && owner.in->registry ? find_entity_by_uuid(*owner.in->registry, owner.id) : entt::handle{};
+}
+
+/// The id of @p entity; nil without one.
+auto get_entity_id(entt::handle entity) -> hpp::uuid
+{
+    const auto* id = entity ? entity.try_get<id_component>() : nullptr;
+    return id != nullptr ? id->id : hpp::uuid{};
+}
+
+/// @p text without the period it may end with, to go inside a sentence.
+auto without_final_period(std::string text) -> std::string
+{
+    while(!text.empty() && (text.back() == '.' || text.back() == ' '))
+    {
+        text.pop_back();
+    }
+    return text;
 }
 
 /// The cells of @p store holding a generated plant.
@@ -208,6 +294,7 @@ auto foliage_same_materials(const std::vector<asset_handle<material>>& a, const 
 auto foliage_brush_service::init(rtti::context& ctx) -> bool
 {
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
+    ctx.get_cached<events>().on_frame_update.connect(sentinel_, this, &foliage_brush_service::on_frame_update);
     return true;
 }
 
@@ -215,6 +302,23 @@ auto foliage_brush_service::deinit(rtti::context& ctx) -> bool
 {
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
     changes_.clear();
+    // Shutting down, waiting for no worker: the Generates still growing stop at their next row, and the ones not back
+    // yet are kept until the process ends, so no terrain they read is let go on a worker after the renderer.
+    cancel_->store(true);
+    std::shared_ptr<generate_job> job;
+    while(grown_->try_dequeue(job))
+    {
+        in_flight_.erase(std::remove(in_flight_.begin(), in_flight_.end(), job), in_flight_.end());
+        job.reset();
+    }
+    if(!in_flight_.empty())
+    {
+        static auto* kept_to_exit = new std::vector<std::shared_ptr<generate_job>>();
+        kept_to_exit->insert(kept_to_exit->end(), in_flight_.begin(), in_flight_.end());
+        in_flight_.clear();
+    }
+    generating_.clear();
+    generate_problems_.clear();
     return true;
 }
 
@@ -799,7 +903,297 @@ auto foliage_brush_service::restore_erased(rtti::context& ctx, entt::handle foli
     return generate_rules(ctx, foliage, true, error);
 }
 
+/// What a Generate grows from, gathered on the main thread, and the plants it grew (component space).
+struct foliage_brush_service::generate_job
+{
+    /// The component's entity, by id in its scene, for a background Generate: it is found again there, as an undo or
+    /// play may have made it anew.
+    foliage_generate_owner owner;
+    /// The store the component had: the plants go to it alone.
+    asset_handle<foliage_store> store;
+    bool restores = false;
+    /// The component's palette when it started: the grown plants name types by their place in it.
+    std::vector<asset_handle<foliage_type>> start_types;
+    std::vector<asset_handle<foliage_type>> palette;
+    std::vector<foliage_scatter_source> sources;
+    /// Held until the job is back on the main thread, which lets it go: it owns the terrain's GPU copy.
+    std::shared_ptr<const terrain_data> terrain;
+    math::mat4 terrain_to_world{1.0f};
+    math::mat4 world{1.0f};
+    /// What the store records of this Generate: none for a component without Generated rules.
+    bool has_rules = false;
+    uint64_t key = 0;
+    math::mat4 placement{1.0f};
+    std::vector<foliage_placement> grown;
+    /// Why it grew none: the rules would place too many plants.
+    std::string error;
+    double seconds = 0.0;
+};
+
+void foliage_brush_service::grow_generate(generate_job& job, const std::atomic<bool>* cancel)
+{
+    const auto started = std::chrono::steady_clock::now();
+    const double estimate = estimate_foliage_scatter_count(*job.terrain, job.sources);
+    if(estimate > FOLIAGE_MAX_GENERATED_PLANTS)
+    {
+        job.error = fmt::format("The Generated rules would place about {:.0f} plants over the ground their layers cover, and one "
+                                "Generate places {:.0f} at most. Lower their Density, or choose Layers that cover less of the "
+                                "terrain.",
+                                estimate,
+                                FOLIAGE_MAX_GENERATED_PLANTS);
+        return;
+    }
+    const auto plants = generate_foliage_scatter(*job.terrain, job.sources, cancel);
+    if(cancel != nullptr && cancel->load())
+    {
+        job.error = "The plants were not grown: the editor closed.";
+        return;
+    }
+    job.grown.reserve(plants.size());
+    for(const auto& plant : plants)
+    {
+        foliage_world_instance item;
+        item.type = plant.type;
+        item.position = math::vec3(job.terrain_to_world * math::vec4(plant.position, 1.0f));
+        item.up = plant.up;
+        item.yaw = plant.yaw;
+        item.scale = plant.scale;
+        // The generator's ids: generating the same rules again gives every plant the id it had.
+        item.id = plant.id;
+        job.grown.push_back(foliage_to_local(job.world, item));
+        job.grown.back().flags = foliage_flag_generated;
+    }
+    job.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+}
+
 auto foliage_brush_service::generate_rules(rtti::context& ctx, entt::handle foliage, bool restores, std::string* error)
+    -> size_t
+{
+    std::string problem;
+    size_t placed = 0;
+    if(const auto job = prepare_generate(ctx, foliage, restores, &problem))
+    {
+        grow_generate(*job, nullptr);
+        placed = apply_generate(ctx, foliage, *job, &problem);
+    }
+    remember_generate_problem(foliage, problem);
+    if(error != nullptr)
+    {
+        *error = std::move(problem);
+    }
+    return placed;
+}
+
+auto foliage_brush_service::generate_in_background(rtti::context& ctx, entt::handle foliage, bool restores)
+    -> foliage_generate_result
+{
+    foliage_generate_result result;
+    // A background Generate finds its entity again by id in its scene: one without either grows in the foreground.
+    const auto* scn = find_generate_scene(ctx, foliage);
+    if(foliage && (!foliage.all_of<id_component>() || scn == nullptr))
+    {
+        result.placed = generate_rules(ctx, foliage, restores, &result.problem);
+        return result;
+    }
+    auto job = prepare_generate(ctx, foliage, restores, &result.problem);
+    // The plants grow on the bake the terrain holds: a new one not in place yet would make them stale when they land.
+    const auto* terrain = job ? find_foliage_terrain(foliage.get<foliage_component>()) : nullptr;
+    if(terrain != nullptr && terrain->get_data()->key != terrain->get_bake_key())
+    {
+        job.reset();
+        result.problem = "The terrain's new bake is not in place yet: Generate again in a moment.";
+    }
+    remember_generate_problem(foliage, result.problem);
+    if(!job)
+    {
+        return result;
+    }
+    job->owner = {scn, foliage.get<id_component>().id};
+    // Held here too until it is back: the last reference to its terrain then goes on the main thread. Recorded once the
+    // pool took it; it comes back on the main thread, so not before this returns.
+    const auto held = job;
+    ctx.get_cached<threader>().pool->schedule(tpp::job_desc{"Foliage Generate", ""},
+                                             [job = std::move(job), grown = grown_, cancel = cancel_]() mutable
+                                             {
+                                                 APP_SCOPE_PERF("Foliage/Generate");
+                                                 const poolstl::background_scope background;
+                                                 // However the grow ends, the job goes back whole: this thread keeps no
+                                                 // reference to the terrain, and the main thread sees it done.
+                                                 const generate_hand_back<generate_job> hand_back{job, *grown};
+                                                 try
+                                                 {
+                                                     grow_generate(*job, cancel.get());
+                                                 }
+                                                 catch(const std::exception& failure)
+                                                 {
+                                                     job->grown.clear();
+                                                     job->error = "The plants could not be grown: " +
+                                                                  without_final_period(failure.what()) + ".";
+                                                 }
+                                                 catch(...)
+                                                 {
+                                                     job->grown.clear();
+                                                     job->error = "The plants could not be grown.";
+                                                 }
+                                             });
+    in_flight_.push_back(held);
+    generating_.push_back(held->owner);
+    result.is_growing = true;
+    return result;
+}
+
+void foliage_brush_service::remember_generate_problem(entt::handle foliage, const std::string& problem)
+{
+    if(!foliage)
+    {
+        return;
+    }
+    const auto key = get_entity_id(foliage);
+    if(problem.empty())
+    {
+        generate_problems_.erase(key);
+    }
+    else
+    {
+        generate_problems_[key] = problem;
+    }
+}
+
+auto foliage_brush_service::get_generate_problem(entt::handle foliage) const -> std::string
+{
+    if(!foliage)
+    {
+        return {};
+    }
+    const auto found = generate_problems_.find(get_entity_id(foliage));
+    return found != generate_problems_.end() ? found->second : std::string{};
+}
+
+auto foliage_brush_service::is_generating(entt::handle foliage) const -> bool
+{
+    const auto* id = foliage ? foliage.try_get<id_component>() : nullptr;
+    return id != nullptr && std::any_of(generating_.begin(),
+                                        generating_.end(),
+                                        [&](const foliage_generate_owner& owner)
+                                        {
+                                            return owner.id == id->id && owner.in != nullptr && owner.in->registry &&
+                                                   owner.in->registry.get() == foliage.registry();
+                                        });
+}
+
+void foliage_brush_service::on_frame_update(rtti::context& ctx, const frame_times& /*times*/)
+{
+    // A stroke still open with no button held was let go where the Scene view did not see it: it ends here.
+    if(in_stroke_ && ImGui::GetCurrentContext() != nullptr && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+    {
+        end_stroke(ctx);
+    }
+    // The grown plants wait while the game plays, and while a stroke is painted: it stays one undo step.
+    const bool is_playing = ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active();
+    if(is_playing || in_stroke_)
+    {
+        return;
+    }
+    std::shared_ptr<generate_job> job;
+    while(grown_->try_dequeue(job))
+    {
+        generating_.erase(std::remove(generating_.begin(), generating_.end(), job->owner), generating_.end());
+        in_flight_.erase(std::remove(in_flight_.begin(), in_flight_.end(), job), in_flight_.end());
+        const auto foliage = find_generate_owner(job->owner);
+        std::string problem = get_landing_problem(foliage, *job);
+        const size_t placed = problem.empty() ? apply_generate(ctx, foliage, *job, &problem) : 0;
+        if(!problem.empty())
+        {
+            APPLOG_WARNING("{}", problem);
+        }
+        else
+        {
+            APPLOG_INFO("Generated {} plants for {} in {:.2f} s.",
+                        placed,
+                        foliage.get<foliage_component>().get_store().id(),
+                        job->seconds);
+        }
+        remember_generate_problem(foliage, problem);
+        job.reset();
+    }
+}
+
+auto foliage_brush_service::get_landing_problem(entt::handle foliage, const generate_job& job) -> std::string
+{
+    // A job's own failure and a component that is gone are apply_generate's to tell.
+    const bool is_changed = job.error.empty() && foliage && foliage.all_of<foliage_component>() && !is_same_generate_target(foliage, job);
+    return is_changed ? "The generated plants were dropped: the Foliage component, its rules, their types or its terrain "
+                        "changed while they grew. Generate again."
+                      : std::string{};
+}
+
+auto foliage_brush_service::is_same_generate_target(entt::handle foliage, const generate_job& job) -> bool
+{
+    if(!foliage || !foliage.all_of<foliage_component>())
+    {
+        return false;
+    }
+    // A component without a store when the plants started may have one now: a stroke made it, and they go to it.
+    const auto& component = foliage.get<foliage_component>();
+    const bool is_same_store = !job.store || component.get_store().uid() == job.store.uid();
+    if(!is_same_store || !is_same_palette(component.get_types(), job.start_types) ||
+       !is_same_foliage_placement(get_foliage_component_world(component), job.world))
+    {
+        return false;
+    }
+    // The types as prepare_generate read them: loaded then, a type that does not load grows with the defaults.
+    const auto now = get_generated_fingerprint(component, true);
+    return now && now->key == job.key && is_same_foliage_placement(now->placement, job.placement);
+}
+
+auto foliage_brush_service::prepare_generate(rtti::context& ctx, entt::handle foliage, bool restores, std::string* error)
+    -> std::shared_ptr<generate_job>
+{
+    const auto fail = [error](std::string reason) -> std::shared_ptr<generate_job>
+    {
+        if(error != nullptr)
+        {
+            *error = std::move(reason);
+        }
+        return nullptr;
+    };
+    if(ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active())
+    {
+        return fail("Foliage rules generate in edit mode: stop play first.");
+    }
+    if(!foliage || !foliage.all_of<foliage_component>())
+    {
+        return fail("The entity has no Foliage component.");
+    }
+    if(is_generating(foliage))
+    {
+        return fail("This component's plants are being generated: they appear once they have grown.");
+    }
+    const auto& component = foliage.get<foliage_component>();
+    const auto* terrain = find_foliage_terrain(component);
+    if(terrain == nullptr || !terrain->get_data())
+    {
+        return fail("Placement rules grow on the Terrain of the Foliage component's entity or of a parent of it. None of "
+                    "them has one, or its terrain is not baked yet.");
+    }
+    auto job = std::make_shared<generate_job>();
+    job->start_types = component.get_types();
+    job->palette = get_palette_with_rule_types(component);
+    job->sources = make_generated_rule_sources(component, *terrain, job->palette, true).sources;
+    job->store = component.get_store();
+    job->restores = restores;
+    job->terrain = terrain->get_data();
+    job->terrain_to_world = terrain->get_terrain_to_world();
+    job->world = get_foliage_component_world(component);
+    // A component without Generated rules keeps no record: there is nothing to tell its plants from. The key is the
+    // one of the bake the plants grow on: a bake just finished may not be the one the terrain holds yet.
+    job->has_rules = component.has_placement_rules(foliage_placement_mode::generated);
+    job->key = job->has_rules ? get_foliage_generated_key(job->sources, job->palette, job->terrain->key) : 0;
+    job->placement = job->has_rules ? get_terrain_to_component(component, *terrain) : math::mat4(1.0f);
+    return job;
+}
+
+auto foliage_brush_service::apply_generate(rtti::context& ctx, entt::handle foliage, const generate_job& job, std::string* error)
     -> size_t
 {
     const auto fail = [error](std::string reason) -> size_t
@@ -810,36 +1204,14 @@ auto foliage_brush_service::generate_rules(rtti::context& ctx, entt::handle foli
         }
         return 0;
     };
-    if(ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active())
+    if(!job.error.empty())
     {
-        return fail("Foliage rules generate in edit mode: stop play first.");
+        return fail(job.error);
     }
     if(!foliage || !foliage.all_of<foliage_component>())
     {
-        return fail("The entity has no Foliage component.");
+        return fail("The generated plants were dropped: their Foliage component is gone.");
     }
-    auto& component = foliage.get<foliage_component>();
-    const auto* terrain = find_foliage_terrain(component);
-    if(terrain == nullptr || !terrain->get_data())
-    {
-        return fail("Placement rules grow on the Terrain of the Foliage component's entity or of a parent of it. None of "
-                    "them has one, or its terrain is not baked yet.");
-    }
-    const auto palette = get_palette_with_rule_types(component);
-    const auto sources = make_generated_rule_sources(component, *terrain, palette, true).sources;
-    // The key of the bake the plants grow on: a bake just finished may not be the one the terrain holds yet.
-    const uint64_t generated_key = get_foliage_generated_key(sources, palette, terrain->get_data()->key);
-    const math::mat4 generated_placement = get_terrain_to_component(component, *terrain);
-    const double estimate = estimate_foliage_scatter_count(*terrain->get_data(), sources);
-    if(estimate > FOLIAGE_MAX_GENERATED_PLANTS)
-    {
-        return fail(fmt::format("The Generated rules would place about {:.0f} plants over the ground their layers cover, and one "
-                                "Generate places {:.0f} at most. Lower their Density, or choose Layers that cover less of the terrain.",
-                                estimate,
-                                FOLIAGE_MAX_GENERATED_PLANTS));
-    }
-    const auto plants = generate_foliage_scatter(*terrain->get_data(), sources);
-
     end_stroke(ctx);
     auto store = begin(ctx, foliage, error);
     if(!store)
@@ -847,44 +1219,31 @@ auto foliage_brush_service::generate_rules(rtti::context& ctx, entt::handle foli
         in_stroke_ = false;
         return 0;
     }
-    stroke_name_ = restores ? "Foliage Restore Erased" : "Foliage Generate";
-    if(restores)
+    auto& component = foliage.get<foliage_component>();
+    stroke_name_ = job.restores ? "Foliage Restore Erased" : "Foliage Generate";
+    if(job.restores)
     {
         store->set_erased_generated({});
     }
-    // A component without Generated rules keeps no record: there is nothing to tell its plants from.
-    const bool has_rules = component.has_placement_rules(foliage_placement_mode::generated);
-    store->set_generated_key(has_rules ? generated_key : 0);
-    store->set_generated_placement(has_rules ? generated_placement : math::mat4(1.0f));
-    if(!is_same_palette(palette, component.get_types()))
+    store->set_generated_key(job.key);
+    store->set_generated_placement(job.placement);
+    if(!is_same_palette(job.palette, component.get_types()))
     {
         stroke_changes_types_ = true;
         stroke_types_before_ = component.get_types();
-        component.set_types(palette);
+        component.set_types(job.palette);
     }
     // The cells of the plants generated before, and of the new ones, are remembered before either changes.
-    const math::mat4 world = get_foliage_component_world(foliage.get<foliage_component>());
-    const math::mat4 terrain_to_world = terrain->get_terrain_to_world();
     auto cells = get_generated_cells(*store);
     std::vector<foliage_placement> placements;
-    placements.reserve(plants.size());
-    for(const auto& plant : plants)
+    placements.reserve(job.grown.size());
+    for(const auto& plant : job.grown)
     {
-        if(store->is_erased_generated(plant.id))
+        if(!store->is_erased_generated(plant.id))
         {
-            continue;
+            placements.push_back(plant);
+            cells.push_back(store->get_cell_coords(plant.position));
         }
-        foliage_world_instance item;
-        item.type = plant.type;
-        item.position = math::vec3(terrain_to_world * math::vec4(plant.position, 1.0f));
-        item.up = plant.up;
-        item.yaw = plant.yaw;
-        item.scale = plant.scale;
-        // The generator's ids: generating the same rules again gives every plant the id it had.
-        item.id = plant.id;
-        placements.push_back(foliage_to_local(world, item));
-        placements.back().flags = foliage_flag_generated;
-        cells.push_back(store->get_cell_coords(placements.back().position));
     }
     remember(*store, cells);
     store->remove(math::vec3(0.0f),
@@ -1248,9 +1607,8 @@ auto foliage_brush_service::get_generated_state(entt::handle foliage, bool loads
         return foliage_generated_state::unknown;
     }
     const auto& component = foliage.get<foliage_component>();
-    const auto* terrain = find_foliage_terrain(component);
     const auto& handle = component.get_store();
-    if(terrain == nullptr || !handle)
+    if(!handle)
     {
         return foliage_generated_state::unknown;
     }
@@ -1259,16 +1617,15 @@ auto foliage_brush_service::get_generated_state(entt::handle foliage, bool loads
     {
         return foliage_generated_state::unknown;
     }
-    // A component whose Generated rules were all removed grows none: the plants the last Generate placed are stale.
-    const auto palette = get_palette_with_rule_types(component);
-    const auto made = make_generated_rule_sources(component, *terrain, palette, loads);
-    if(!made.has_every_type)
+    // A component whose Generated rules were all removed records nothing: the plants the last Generate placed are stale.
+    const auto now = get_generated_fingerprint(component, loads);
+    if(!now)
     {
         return foliage_generated_state::unknown;
     }
-    const bool is_same_key = get_foliage_generated_key(made.sources, palette, terrain->get_bake_key()) == store->get_generated_key();
-    const bool is_same_place = is_same_foliage_placement(get_terrain_to_component(component, *terrain), store->get_generated_placement());
-    return is_same_key && is_same_place ? foliage_generated_state::current : foliage_generated_state::stale;
+    const bool is_same = now->key == store->get_generated_key() &&
+                         is_same_foliage_placement(now->placement, store->get_generated_placement());
+    return is_same ? foliage_generated_state::current : foliage_generated_state::stale;
 }
 
 auto foliage_brush_service::get_stats(rtti::context& ctx, entt::handle foliage) -> foliage_component_stats

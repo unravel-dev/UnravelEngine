@@ -331,6 +331,28 @@ auto make_foliage_ring_sources(const std::vector<foliage_placement_rule>& rules,
     return sources;
 }
 
+namespace
+{
+/// get_foliage_layer_cover of each layer of a terrain, sampled once a layer: sources share layers.
+class layer_covers
+{
+public:
+    explicit layer_covers(const terrain_data& terrain) : terrain_(terrain)
+    {
+    }
+
+    auto get(uint32_t layer) -> double
+    {
+        const auto found = covers_.find(layer);
+        return found != covers_.end() ? found->second : covers_.emplace(layer, get_foliage_layer_cover(terrain_, layer)).first->second;
+    }
+
+private:
+    const terrain_data& terrain_;
+    std::unordered_map<uint32_t, double> covers_;
+};
+} // namespace
+
 auto get_foliage_layer_cover(const terrain_data& terrain, uint32_t layer) -> double
 {
     if(layer == FOLIAGE_ANY_LAYER)
@@ -354,21 +376,23 @@ auto get_foliage_layer_cover(const terrain_data& terrain, uint32_t layer) -> dou
 auto estimate_foliage_scatter_count(const terrain_data& terrain, const std::vector<foliage_scatter_source>& sources) -> double
 {
     const math::vec2 size = terrain.layout.get_size();
+    layer_covers covers(terrain);
     double count = 0.0;
     for(const auto& source : sources)
     {
-        count += double(source.density) * double(size.x) * double(size.y) * get_foliage_layer_cover(terrain, source.layer);
+        count += double(source.density) * double(size.x) * double(size.y) * covers.get(source.layer);
     }
     return count;
 }
 
 auto estimate_foliage_ring_count(const terrain_data& terrain, const std::vector<foliage_scatter_source>& sources) -> double
 {
+    layer_covers covers(terrain);
     double count = 0.0;
     for(const auto& source : sources)
     {
         const double reach = double(source.reach);
-        count += double(source.density) * math::pi<double>() * reach * reach * get_foliage_layer_cover(terrain, source.layer);
+        count += double(source.density) * math::pi<double>() * reach * reach * covers.get(source.layer);
     }
     return count;
 }
@@ -538,7 +562,9 @@ auto get_foliage_generated_key(const std::vector<foliage_scatter_source>& source
     return key != 0 ? key : 1;
 }
 
-auto generate_foliage_scatter(const terrain_data& terrain, const std::vector<foliage_scatter_source>& sources) -> std::vector<foliage_placement>
+auto generate_foliage_scatter(const terrain_data& terrain,
+                              const std::vector<foliage_scatter_source>& sources,
+                              const std::atomic<bool>* cancel) -> std::vector<foliage_placement>
 {
     std::vector<foliage_placement> plants;
     const math::vec2 size = terrain.layout.get_size();
@@ -546,6 +572,10 @@ auto generate_foliage_scatter(const terrain_data& terrain, const std::vector<fol
     const auto cells_z = int32_t(std::ceil(size.y / FOLIAGE_RULE_CELL_SIZE));
     for(int32_t z = 0; z < cells_z; ++z)
     {
+        if(cancel != nullptr && cancel->load(std::memory_order_relaxed))
+        {
+            return {};
+        }
         for(int32_t x = 0; x < cells_x; ++x)
         {
             auto cell = generate_foliage_scatter_cell(terrain, sources, sources.size(), x, z, FOLIAGE_RULE_CELL_SIZE);

@@ -4,7 +4,6 @@
 #include <editor/foliage/foliage_brush.h>
 #include <editor/imgui/integration/imgui_style.h>
 
-#include <engine/ecs/components/id_component.h>
 #include <engine/foliage/ecs/systems/foliage_system.h>
 #include <engine/play_mode.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
@@ -16,21 +15,6 @@ namespace unravel
 
 namespace
 {
-/// Why the last Generate placed nothing, and the entity it ran on: shown under that entity's button until a Generate
-/// runs again.
-struct generate_problem
-{
-    hpp::uuid entity;
-    std::string text;
-};
-generate_problem last_generate_problem;
-
-/// The id of @p entity; nil without one.
-auto get_entity_id(entt::const_handle entity) -> hpp::uuid
-{
-    const auto* id = entity ? entity.try_get<id_component>() : nullptr;
-    return id != nullptr ? id->id : hpp::uuid{};
-}
 
 /// The terrain layers the rules being drawn grow on: null while the inspected Foliage component has no terrain.
 struct inspected_foliage_terrain
@@ -49,7 +33,7 @@ auto has_generated_record(rtti::context& ctx, const foliage_component& data) -> 
 }
 
 /// Draws how many generated plants of @p data were erased by hand, and the button that grows them again.
-void draw_erased_plants(rtti::context& ctx, foliage_component& data, bool is_playing)
+void draw_erased_plants(rtti::context& ctx, foliage_component& data, bool is_playing, bool is_generating)
 {
     const auto store = ctx.get_cached<foliage_system>().find_store(data.get_store());
     const size_t erased = store ? store->get_erased_generated().size() : 0;
@@ -61,41 +45,42 @@ void draw_erased_plants(rtti::context& ctx, foliage_component& data, bool is_pla
     ImGui::TextWrapped("%zu generated plant(s) were erased by hand. Generate leaves them out whenever the rules grow "
                        "them.",
                        erased);
-    ImGui::BeginDisabled(is_playing);
+    ImGui::BeginDisabled(is_playing || is_generating);
     if(ImGui::Button("Restore Erased Plants", ImVec2(-1.0f, 0.0f)))
     {
-        std::string problem;
-        ctx.get_cached<foliage_brush_service>().restore_erased(ctx, owner, &problem);
-        last_generate_problem = {get_entity_id(owner), std::move(problem)};
+        ctx.get_cached<foliage_brush_service>().generate_in_background(ctx, owner, true);
     }
     ImGui::EndDisabled();
-    ImGui::SetItemTooltip("%s",
-                          is_playing ? "Placement rules generate in edit mode: stop play first."
-                                     : "Generates the rules again with the plants erased by hand grown back. It is one "
-                                       "undo step.");
+    const char* tooltip = is_playing      ? "Placement rules generate in edit mode: stop play first."
+                          : is_generating ? "The plants are being generated: this waits until they are in the store."
+                                          : "Generates the rules again with the plants erased by hand grown back. It is one "
+                                            "undo step.";
+    ImGui::SetItemTooltip("%s", tooltip);
 }
 
 /// Draws the Generate button of @p data and the problem of its last Generate.
 void draw_generate_button(rtti::context& ctx, foliage_component& data)
 {
     const auto owner = data.get_owner();
+    auto& brushes = ctx.get_cached<foliage_brush_service>();
     const bool is_playing = ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active();
-    ImGui::BeginDisabled(is_playing);
-    if(ImGui::Button("Generate", ImVec2(-1.0f, 0.0f)))
+    const bool is_generating = brushes.is_generating(owner);
+    ImGui::BeginDisabled(is_playing || is_generating);
+    if(ImGui::Button(is_generating ? "Generating..." : "Generate", ImVec2(-1.0f, 0.0f)))
     {
-        std::string problem;
-        ctx.get_cached<foliage_brush_service>().generate(ctx, owner, &problem);
-        last_generate_problem = {get_entity_id(owner), std::move(problem)};
+        brushes.generate_in_background(ctx, owner, false);
     }
     ImGui::EndDisabled();
-    ImGui::SetItemTooltip("%s",
-                          is_playing ? "Placement rules generate in edit mode: stop play first."
-                                     : "Places the plants of the Generated rules over the terrain, in place of the ones they placed before. "
-                                       "Painted plants stay, generated plants erased by hand stay out, and it is one "
-                                       "undo step.");
-    if(!last_generate_problem.text.empty() && last_generate_problem.entity == get_entity_id(owner))
+    const char* tooltip = is_playing      ? "Placement rules generate in edit mode: stop play first."
+                          : is_generating ? "The plants grow on a worker thread, and appear in the store once they have grown."
+                                          : "Places the plants of the Generated rules over the terrain, in place of the ones they "
+                                            "placed before. Painted plants stay, generated plants erased by hand stay out, and it "
+                                            "is one undo step.";
+    ImGui::SetItemTooltip("%s", tooltip);
+    // Why the last Generate placed nothing, until a Generate runs again.
+    if(const auto problem = brushes.get_generate_problem(owner); !problem.empty())
     {
-        ImGui::TextWrapped("%s", last_generate_problem.text.c_str());
+        ImGui::TextWrapped("%s", problem.c_str());
     }
     if(foliage_brush_service::get_generated_state(owner, false) == foliage_generated_state::stale)
     {
@@ -106,7 +91,7 @@ void draw_generate_button(rtti::context& ctx, foliage_component& data)
                               "The rules, a type's placement settings, the terrain or where it lies changed since the last "
                               "Generate. Generate places the plants as they grow now.");
     }
-    draw_erased_plants(ctx, data, is_playing);
+    draw_erased_plants(ctx, data, is_playing, is_generating);
 }
 } // namespace
 

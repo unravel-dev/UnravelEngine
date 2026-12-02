@@ -2,13 +2,17 @@
 
 #include <context/context.hpp>
 #include <engine/assets/asset_handle.h>
+#include <engine/frame_times.h>
 #include <engine/foliage/foliage_query.h>
 #include <engine/foliage/foliage_store.h>
 
+#include <concurrency/concurrentqueue.h>
 #include <entt/entity/registry.hpp>
 #include <entt/entity/handle.hpp>
+#include <hpp/uuid.hpp>
 #include <math/math.h>
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -83,6 +87,32 @@ struct foliage_store_record
     }
 };
 
+class scene;
+
+/// The entity a background Generate grows for: its id in the scene that holds it.
+struct foliage_generate_owner
+{
+    const scene* in = nullptr;
+    hpp::uuid id{};
+
+    auto operator==(const foliage_generate_owner& other) const -> bool
+    {
+        return in == other.in && id == other.id;
+    }
+};
+
+/// How foliage_brush_service::generate_in_background went.
+struct foliage_generate_result
+{
+    /// The plants grow on a worker thread: they go into the store a few frames later.
+    bool is_growing = false;
+    /// Without growing: the plants placed at once, for a component whose entity has no id or is in neither the open
+    /// scene nor the prefab being edited.
+    size_t placed = 0;
+    /// Why it neither grows nor placed any, one or more sentences.
+    std::string problem;
+};
+
 /// What a Foliage component holds.
 struct foliage_component_stats
 {
@@ -151,13 +181,29 @@ public:
      * erased by hand stay out whenever the rules grow them (foliage_store::get_erased_generated), until restore_erased.
      * A rule's type missing from the palette is added to it. The palette and the plants are one undo step. Edit mode
      * only.
-     * @return How many plants the rules placed; 0 with @p error set when there is no terrain or no store, or when the
-     * rules would place more than FOLIAGE_MAX_GENERATED_PLANTS.
+     * @return How many plants the rules placed; 0 with @p error set when there is no terrain or no store, when the
+     * rules would place more than FOLIAGE_MAX_GENERATED_PLANTS, or while a background Generate of @p foliage runs.
      */
     auto generate(rtti::context& ctx, entt::handle foliage, std::string* error = nullptr) -> size_t;
 
     /// generate, with the generated plants erased by hand grown again: one undo step.
     auto restore_erased(rtti::context& ctx, entt::handle foliage, std::string* error = nullptr) -> size_t;
+
+    /**
+     * @brief generate, or restore_erased with @p restores, with the plants grown on a worker thread: the editor keeps
+     * drawing meanwhile, and the store, the palette and the undo step change on the main thread once they have grown,
+     * when no stroke is open and the game does not play. They land only while the component, its rules, their types and
+     * its terrain are as they were when it started. Refused while one runs for @p foliage. An entity without an id
+     * or in neither the open scene nor the prefab being edited generates in the foreground.
+     */
+    auto generate_in_background(rtti::context& ctx, entt::handle foliage, bool restores) -> foliage_generate_result;
+
+    /// Whether a background Generate of @p foliage runs.
+    auto is_generating(entt::handle foliage) const -> bool;
+
+    /// Why the last Generate of @p foliage placed nothing, one or more sentences; empty when it placed its plants or
+    /// none ran.
+    auto get_generate_problem(entt::handle foliage) const -> std::string;
 
     /**
      * @brief Whether @p foliage's generated plants are what its Generated rules grow now, by the fingerprint its last
@@ -224,8 +270,27 @@ private:
     auto paint_dab(entt::handle foliage, foliage_store& store, const foliage_brush_settings& brush, const math::vec3& point) -> size_t;
     auto erase_dab(entt::handle foliage, foliage_store& store, const foliage_brush_settings& brush, const math::vec3& point, bool chosen_only)
         -> size_t;
+    /// What a Generate grows from, and once grown, the plants it puts in the store (generate_job in the .cpp).
+    struct generate_job;
     /// generate and restore_erased: @p restores grows the erased generated plants again.
     auto generate_rules(rtti::context& ctx, entt::handle foliage, bool restores, std::string* error) -> size_t;
+    /// Checks and gathers what a Generate of @p foliage grows from; null with @p error set when it cannot run.
+    auto prepare_generate(rtti::context& ctx, entt::handle foliage, bool restores, std::string* error)
+        -> std::shared_ptr<generate_job>;
+    /// Grows the plants of @p job, in its component's space: a pure function of what the job holds, so any thread
+    /// runs it.
+    static void grow_generate(generate_job& job, const std::atomic<bool>* cancel);
+    /// Keeps @p problem as the last Generate's of @p foliage; an empty one forgets it.
+    void remember_generate_problem(entt::handle foliage, const std::string& problem);
+    /// Why the plants @p job grew must not land in @p foliage (is_same_generate_target); empty when they may.
+    static auto get_landing_problem(entt::handle foliage, const generate_job& job) -> std::string;
+    /// Whether @p foliage still has the store, the palette and the place the plants of @p job were grown for, and its
+    /// rules, their types and its terrain still grow what they grew: a background Generate lands only then.
+    static auto is_same_generate_target(entt::handle foliage, const generate_job& job) -> bool;
+    /// Puts the plants @p job grew into the store of @p foliage, its component, as one undo step; how many it placed.
+    auto apply_generate(rtti::context& ctx, entt::handle foliage, const generate_job& job, std::string* error) -> size_t;
+    /// Puts in their stores the plants background Generates have grown, once no stroke is open.
+    void on_frame_update(rtti::context& ctx, const frame_times& times);
 
     /// What the brush last wrote of a store: the object it edited, the content hash of that write, and the hashes of
     /// its earlier writes.
@@ -256,6 +321,18 @@ private:
     /// The store's record before the stroke: its undo step puts it back.
     foliage_store_record stroke_record_before_;
     bool in_stroke_ = false;
+    std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
+    /// The components whose background Generate runs.
+    std::vector<foliage_generate_owner> generating_;
+    /// Why each component's last Generate placed nothing, by entity id (nil without one); none once one placed.
+    std::map<hpp::uuid, std::string> generate_problems_;
+    /// The background Generates not back yet, held so the last reference to each one's terrain goes on the main thread.
+    std::vector<std::shared_ptr<generate_job>> in_flight_;
+    /// The background Generates whose plants have grown: shared with their jobs, which hand each one back here.
+    std::shared_ptr<moodycamel::ConcurrentQueue<std::shared_ptr<generate_job>>> grown_ =
+        std::make_shared<moodycamel::ConcurrentQueue<std::shared_ptr<generate_job>>>();
+    /// Set as the editor closes: the Generates still growing stop.
+    std::shared_ptr<std::atomic<bool>> cancel_ = std::make_shared<std::atomic<bool>>(false);
     std::string stroke_name_;
     std::mt19937 random_{0x5eedu};
 };

@@ -97,6 +97,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -2322,7 +2323,20 @@ void test_scatter_cells()
     const math::vec2 size = data->layout.get_size();
     const float total = 0.02f * size.x * size.y;
     check(std::abs(float(spread.size()) - total) < total * 0.15f, "a source on every layer spreads over the whole terrain: " + std::to_string(spread.size()));
+    std::atomic<bool> go_on{false};
+    std::atomic<bool> stop{true};
+    check(generate_foliage_scatter(*data, {anywhere}, &go_on).size() == spread.size() &&
+              generate_foliage_scatter(*data, {anywhere}, &stop).empty(),
+          "a cancel flag left down grows every plant, one set grows none");
     check(std::abs(estimate_foliage_scatter_count(*data, {anywhere}) - double(total)) < 1.0, "the estimate is the density over the area");
+    // Sources sharing a layer: each counts its own density over the layer's cover, sampled once.
+    auto denser = layer;
+    denser.density *= 3.0f;
+    const double estimated_apart = estimate_foliage_scatter_count(*data, {layer}) + estimate_foliage_scatter_count(*data, {denser}) +
+                                   estimate_foliage_scatter_count(*data, {anywhere});
+    const double estimated_together = estimate_foliage_scatter_count(*data, {layer, anywhere, denser});
+    check(std::abs(estimated_together - estimated_apart) <= estimated_apart * 1e-9,
+          "the estimate of sources sharing a layer is the sum of theirs");
 
     // Heights: only between the bounds.
     auto low = make_scatter_source(0.2f, 31u);

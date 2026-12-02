@@ -7,6 +7,7 @@
 
 #include <math/math.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -208,10 +209,12 @@ ENGINE_EXPORT auto is_same_foliage_placement(const math::mat4& a, const math::ma
 
 /**
  * @brief The plants @p sources grow over all of @p terrain (terrain space), cell by cell of FOLIAGE_RULE_CELL_SIZE
- * metres, with unique ids (resolve_foliage_generated_ids): the same sources give the same ids each time.
+ * metres, with unique ids (resolve_foliage_generated_ids): the same sources give the same ids each time. @p cancel, when
+ * given, is read once a row of cells: once set, it returns no plant.
  */
-ENGINE_EXPORT auto generate_foliage_scatter(const terrain_data& terrain, const std::vector<foliage_scatter_source>& sources)
-    -> std::vector<foliage_placement>;
+ENGINE_EXPORT auto generate_foliage_scatter(const terrain_data& terrain,
+                                            const std::vector<foliage_scatter_source>& sources,
+                                            const std::atomic<bool>* cancel = nullptr) -> std::vector<foliage_placement>;
 
 /**
  * @class foliage_scatter_ring

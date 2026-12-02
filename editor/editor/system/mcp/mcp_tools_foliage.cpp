@@ -306,9 +306,12 @@ void register_foliage_tools(mcp_tool_registry& registry)
              "type missing from the palette is added to it. Generated plants erased by hand (a brush's erase, "
              "foliage_erase) stay out, unless restore_erased grows them again (the component's Restore Erased Plants "
              "button). The palette and the plants are one undo step. Edit mode only. Refuses rules that would place "
-             "more than 2 million plants. Returns how many plants the rules placed.",
+             "more than 2 million plants. Returns how many plants the rules placed. With background, the plants grow "
+             "on a worker thread as the Generate button grows them, and the call returns at once (started): they go "
+             "into the store a few frames later, and foliage_stats says generating until then (an entity without an "
+             "id generates at once and returns placed).",
          .input_schema_json =
-             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"restore_erased":{"type":"boolean","description":"Grow the generated plants erased by hand again; default false"}},"required":["entity_id"]})json",
+             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"restore_erased":{"type":"boolean","description":"Grow the generated plants erased by hand again; default false"},"background":{"type":"boolean","description":"Grow the plants on a worker thread and return at once; default false"}},"required":["entity_id"]})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -325,7 +328,20 @@ void register_foliage_tools(mcp_tool_registry& registry)
              }
              bool restore_erased = false;
              read_bool(args, "restore_erased", restore_erased);
+             bool background = false;
+             read_bool(args, "background", background);
              auto& brush = ctx.get_cached<foliage_brush_service>();
+             if(background)
+             {
+                 const auto started = brush.generate_in_background(ctx, foliage, restore_erased);
+                 if(!started.problem.empty())
+                 {
+                     return {.text = started.problem, .is_error = true};
+                 }
+                 return {.text = started.is_growing ? std::string(R"({"ok":true,"started":true})")
+                                                    : fmt::format(R"({{"ok":true,"placed":{}}})", started.placed),
+                         .is_error = false};
+             }
              const size_t placed =
                  restore_erased ? brush.restore_erased(ctx, foliage, &error) : brush.generate(ctx, foliage, &error);
              if(!error.empty())
@@ -527,7 +543,8 @@ void register_foliage_tools(mcp_tool_registry& registry)
              "What a Foliage component holds and costs: its instances, the cells they are stored in and the cell "
              "size, the count of each palette type with the type's asset, the generated plants erased by hand (which "
              "foliage_generate leaves out), whether the generated plants are what the Generated rules grow now "
-             "(generated_plants: current, out_of_date, or unknown before a Generate recorded it), the bytes its "
+             "(generated_plants: current, out_of_date, or unknown before a Generate recorded it), whether a background "
+             "Generate of it runs (generating) and why the last one placed nothing (generate_problem), the bytes its "
              "instances take on the GPU and how many cells have been uploaded (an edit uploads only the cells it "
              "touched). The views' drawn plants and draws are in stats_get (each view's foliage). Read only.",
          .input_schema_json =
@@ -558,13 +575,18 @@ void register_foliage_tools(mcp_tool_registry& registry)
              const char* generated_name = generated == foliage_generated_state::current ? "current"
                                           : generated == foliage_generated_state::stale ? "out_of_date"
                                                                                         : "unknown";
-             return {.text = fmt::format(R"({{"instances":{},"cells":{},"used_cells":{},"cell_size":{},"erased_generated":{},"generated_plants":"{}","gpu_bytes":{},"uploaded_cells":{},"store":"{}","types":[{}]}})",
+             const auto& brushes = ctx.get_cached<foliage_brush_service>();
+             const bool generating = brushes.is_generating(foliage);
+             const auto problem = brushes.get_generate_problem(foliage);
+             return {.text = fmt::format(R"({{"instances":{},"cells":{},"used_cells":{},"cell_size":{},"erased_generated":{},"generated_plants":"{}","generating":{},"generate_problem":"{}","gpu_bytes":{},"uploaded_cells":{},"store":"{}","types":[{}]}})",
                                          stats.instances,
                                          stats.cells,
                                          stats.used_cells,
                                          stats.cell_size,
                                          stats.erased_generated,
                                          generated_name,
+                                         generating ? "true" : "false",
+                                         json_escape(problem),
                                          stats.gpu_bytes,
                                          stats.uploaded_cells,
                                          json_escape(component.get_store().id()),
