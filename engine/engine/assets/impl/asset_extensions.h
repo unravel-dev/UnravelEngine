@@ -418,7 +418,8 @@ template<>
 inline auto get_format_version<unravel::foliage_store>() -> uint64_t
 {
     // 2: the largest scale of the store a deploy thinned it out of, and the density it thinned it to.
-    return 2;
+    // 3: the generated plants erased by hand.
+    return 3;
 }
 
 template<>

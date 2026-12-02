@@ -498,6 +498,40 @@ auto foliage_store::remove_thinned_out(float density) -> size_t
     return removed;
 }
 
+auto foliage_store::is_erased_generated(uint32_t id) const -> bool
+{
+    return std::binary_search(erased_generated_.begin(), erased_generated_.end(), id);
+}
+
+auto foliage_store::add_erased_generated(const std::vector<foliage_placement>& plants) -> bool
+{
+    const auto old_end = erased_generated_.size();
+    for(const auto& plant : plants)
+    {
+        if((plant.flags & foliage_flag_generated) != 0)
+        {
+            erased_generated_.push_back(plant.id);
+        }
+    }
+    if(erased_generated_.size() == old_end)
+    {
+        return false;
+    }
+    // The new ids sorted and merged in: a stroke adds a few at a time to a record that can be long.
+    const auto middle = erased_generated_.begin() + std::ptrdiff_t(old_end);
+    std::sort(middle, erased_generated_.end());
+    std::inplace_merge(erased_generated_.begin(), middle, erased_generated_.end());
+    erased_generated_.erase(std::unique(erased_generated_.begin(), erased_generated_.end()), erased_generated_.end());
+    return erased_generated_.size() != old_end;
+}
+
+void foliage_store::set_erased_generated(std::vector<uint32_t> ids)
+{
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    erased_generated_ = std::move(ids);
+}
+
 void foliage_store::set_loaded_thinning(float max_scale, float density)
 {
     thinned_max_scale_ = std::isfinite(max_scale) ? std::max(max_scale, 0.0f) : 0.0f;

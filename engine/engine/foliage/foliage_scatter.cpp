@@ -10,6 +10,7 @@
 #include <cstring>
 #include <atomic>
 #include <cmath>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace unravel
@@ -442,10 +443,42 @@ auto generate_foliage_scatter_cell(const terrain_data& terrain,
     return plants;
 }
 
+void resolve_foliage_generated_ids(std::vector<foliage_placement>& plants)
+{
+    std::unordered_map<uint32_t, uint32_t> uses;
+    uses.reserve(plants.size());
+    for(const auto& plant : plants)
+    {
+        ++uses[plant.id];
+    }
+    // The ids no other plant has are claimed first: the hashed ones take what is left.
+    std::unordered_set<uint32_t> ids;
+    ids.reserve(plants.size());
+    for(const auto& plant : plants)
+    {
+        if(uses[plant.id] == 1)
+        {
+            ids.insert(plant.id);
+        }
+    }
+    for(auto& plant : plants)
+    {
+        if(uses[plant.id] == 1)
+        {
+            continue;
+        }
+        const float place[2] = {plant.position.x, plant.position.z};
+        plant.id = uint32_t(foliage_mix_key(plant.id, place, sizeof(place))) | FOLIAGE_GENERATED_ID_BIT;
+        for(uint32_t attempt = 1; !ids.insert(plant.id).second; ++attempt)
+        {
+            plant.id = foliage_hash32(plant.id ^ (attempt * SALT_ID_AGAIN)) | FOLIAGE_GENERATED_ID_BIT;
+        }
+    }
+}
+
 auto generate_foliage_scatter(const terrain_data& terrain, const std::vector<foliage_scatter_source>& sources) -> std::vector<foliage_placement>
 {
     std::vector<foliage_placement> plants;
-    std::unordered_set<uint32_t> ids;
     const math::vec2 size = terrain.layout.get_size();
     const auto cells_x = int32_t(std::ceil(size.x / FOLIAGE_RULE_CELL_SIZE));
     const auto cells_z = int32_t(std::ceil(size.y / FOLIAGE_RULE_CELL_SIZE));
@@ -453,17 +486,11 @@ auto generate_foliage_scatter(const terrain_data& terrain, const std::vector<fol
     {
         for(int32_t x = 0; x < cells_x; ++x)
         {
-            for(auto& plant : generate_foliage_scatter_cell(terrain, sources, sources.size(), x, z, FOLIAGE_RULE_CELL_SIZE))
-            {
-                // An id two plants would share goes to the first; the later one is hashed again until it is free.
-                for(uint32_t attempt = 1; !ids.insert(plant.id).second; ++attempt)
-                {
-                    plant.id = foliage_hash32(plant.id ^ (attempt * SALT_ID_AGAIN)) | FOLIAGE_GENERATED_ID_BIT;
-                }
-                plants.push_back(plant);
-            }
+            auto cell = generate_foliage_scatter_cell(terrain, sources, sources.size(), x, z, FOLIAGE_RULE_CELL_SIZE);
+            plants.insert(plants.end(), cell.begin(), cell.end());
         }
     }
+    resolve_foliage_generated_ids(plants);
     return plants;
 }
 

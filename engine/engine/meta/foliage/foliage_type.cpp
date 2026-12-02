@@ -560,6 +560,7 @@ SAVE(foliage_store)
     try_save(ar, ser20::make_nvp("cells", const_cast<foliage_store&>(obj).get_cells_for_serialization()));
     try_save(ar, ser20::make_nvp("thinned_max_scale", obj.get_thinned_max_scale()));
     try_save(ar, ser20::make_nvp("thinned_density", obj.get_thinned_density()));
+    try_save(ar, ser20::make_nvp("erased_generated", serialization::packed(obj.get_erased_generated())));
     // Changes here should be reflected in ex::get_format_version<foliage_store>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_store, ser20::oarchive_associative_t);
@@ -576,6 +577,9 @@ LOAD(foliage_store)
     try_load(ar, ser20::make_nvp("cells", obj.get_cells_for_serialization()));
     try_load(ar, ser20::make_nvp("thinned_max_scale", thinned_max_scale));
     try_load(ar, ser20::make_nvp("thinned_density", thinned_density));
+    std::vector<uint32_t> erased_generated;
+    try_load(ar, ser20::make_nvp("erased_generated", serialization::packed(erased_generated)));
+    obj.set_erased_generated(std::move(erased_generated));
     obj.set_loaded_cell_size(cell_size > 0.0f ? cell_size : foliage_store::DEFAULT_CELL_SIZE);
     obj.set_next_id(next_id);
     obj.rebuild_index();

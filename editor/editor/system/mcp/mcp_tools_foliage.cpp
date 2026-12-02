@@ -303,10 +303,12 @@ void register_foliage_tools(mcp_tool_registry& registry)
              "Generate a Foliage component's Generated placement rules (its placement_rules property) over its terrain "
              "(the Terrain of its entity or of its nearest parent with one) into its store, as the component's Generate "
              "button does: their plants replace the ones the rules placed before, and painted plants stay. A rule's "
-             "type missing from the palette is added to it. The palette and the plants are one undo step. Edit mode "
-             "only. Refuses rules that would place more than 2 million plants. Returns how many plants the rules placed.",
+             "type missing from the palette is added to it. Generated plants erased by hand (a brush's erase, "
+             "foliage_erase) stay out, unless restore_erased grows them again (the component's Restore Erased Plants "
+             "button). The palette and the plants are one undo step. Edit mode only. Refuses rules that would place "
+             "more than 2 million plants. Returns how many plants the rules placed.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"}},"required":["entity_id"]})json",
+             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"restore_erased":{"type":"boolean","description":"Grow the generated plants erased by hand again; default false"}},"required":["entity_id"]})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -321,7 +323,11 @@ void register_foliage_tools(mcp_tool_registry& registry)
              {
                  return {.text = error, .is_error = true};
              }
-             const size_t placed = ctx.get_cached<foliage_brush_service>().generate(ctx, foliage, &error);
+             bool restore_erased = false;
+             read_bool(args, "restore_erased", restore_erased);
+             auto& brush = ctx.get_cached<foliage_brush_service>();
+             const size_t placed =
+                 restore_erased ? brush.restore_erased(ctx, foliage, &error) : brush.generate(ctx, foliage, &error);
              if(!error.empty())
              {
                  return {.text = error, .is_error = true};
@@ -519,9 +525,10 @@ void register_foliage_tools(mcp_tool_registry& registry)
         {.name = "foliage_stats",
          .description =
              "What a Foliage component holds and costs: its instances, the cells they are stored in and the cell "
-             "size, the count of each palette type with the type's asset, the bytes its instances take on the GPU and "
-             "how many cells have been uploaded (an edit uploads only the cells it touched). The views' drawn plants "
-             "and draws are in stats_get (each view's foliage). Read only.",
+             "size, the count of each palette type with the type's asset, the generated plants erased by hand (which "
+             "foliage_generate leaves out), the bytes its instances take on the GPU and how many cells have been "
+             "uploaded (an edit uploads only the cells it touched). The views' drawn plants and draws are in stats_get "
+             "(each view's foliage). Read only.",
          .input_schema_json =
              R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"}},"required":["entity_id"]})json",
          .handler =
@@ -546,11 +553,12 @@ void register_foliage_tools(mcp_tool_registry& registry)
                  const std::string key = t < component.get_types().size() ? component.get_types()[t].id() : std::string{};
                  types += fmt::format(R"({}{{"index":{},"type":"{}","instances":{}}})", t == 0 ? "" : ",", t, json_escape(key), stats.per_type[t]);
              }
-             return {.text = fmt::format(R"({{"instances":{},"cells":{},"used_cells":{},"cell_size":{},"gpu_bytes":{},"uploaded_cells":{},"store":"{}","types":[{}]}})",
+             return {.text = fmt::format(R"({{"instances":{},"cells":{},"used_cells":{},"cell_size":{},"erased_generated":{},"gpu_bytes":{},"uploaded_cells":{},"store":"{}","types":[{}]}})",
                                          stats.instances,
                                          stats.cells,
                                          stats.used_cells,
                                          stats.cell_size,
+                                         stats.erased_generated,
                                          stats.gpu_bytes,
                                          stats.uploaded_cells,
                                          json_escape(component.get_store().id()),

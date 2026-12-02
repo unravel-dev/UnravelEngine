@@ -57,6 +57,8 @@ struct foliage_component_stats
     float cell_size = 0.0f;
     /// Instances by palette entry.
     std::vector<size_t> per_type;
+    /// The generated plants erased by hand, which Generate leaves out.
+    size_t erased_generated = 0;
     /// The GPU copy of the store: bytes, and cells uploaded since it was made.
     uint64_t gpu_bytes = 0;
     uint64_t uploaded_cells = 0;
@@ -104,17 +106,23 @@ public:
     auto add_instances(rtti::context& ctx, entt::handle foliage, std::vector<foliage_world_instance>& items, std::string* error = nullptr)
         -> size_t;
 
-    /// Removes the plants whose ids are @p ids from @p foliage's store as one undo step; how many it removed.
+    /// Removes the plants whose ids are @p ids from @p foliage's store as one undo step; how many it removed. Generated
+    /// plants among them stay out when the rules generate again, as a brush's erase leaves them.
     auto erase_instances(rtti::context& ctx, entt::handle foliage, const std::vector<uint32_t>& ids) -> size_t;
 
     /**
      * @brief Generates @p foliage's Generated placement rules over its terrain (find_foliage_terrain) into its store, in
-     * place of the plants they placed before (foliage_flag_generated); painted plants stay. A rule's type missing from
-     * the palette is added to it. The palette and the plants are one undo step. Edit mode only.
+     * place of the plants they placed before (foliage_flag_generated); painted plants stay, and the generated plants
+     * erased by hand stay out whenever the rules grow them (foliage_store::get_erased_generated), until restore_erased.
+     * A rule's type missing from the palette is added to it. The palette and the plants are one undo step. Edit mode
+     * only.
      * @return How many plants the rules placed; 0 with @p error set when there is no terrain or no store, or when the
      * rules would place more than FOLIAGE_MAX_GENERATED_PLANTS.
      */
     auto generate(rtti::context& ctx, entt::handle foliage, std::string* error = nullptr) -> size_t;
+
+    /// generate, with the generated plants erased by hand grown again: one undo step.
+    auto restore_erased(rtti::context& ctx, entt::handle foliage, std::string* error = nullptr) -> size_t;
 
     /**
      * @brief Converts the model entities among @p entities into instances of @p foliage (a Foliage component on its
@@ -174,6 +182,8 @@ private:
     auto paint_dab(entt::handle foliage, foliage_store& store, const foliage_brush_settings& brush, const math::vec3& point) -> size_t;
     auto erase_dab(entt::handle foliage, foliage_store& store, const foliage_brush_settings& brush, const math::vec3& point, bool chosen_only)
         -> size_t;
+    /// generate and restore_erased: @p restores grows the erased generated plants again.
+    auto generate_rules(rtti::context& ctx, entt::handle foliage, bool restores, std::string* error) -> size_t;
 
     /// What the brush last wrote of a store: the object it edited, the content hash of that write, and the hashes of
     /// its earlier writes.
@@ -201,6 +211,8 @@ private:
     /// Whether the stroke changed its component's palette, and the palette before it did: its undo step puts it back.
     bool stroke_changes_types_ = false;
     std::vector<asset_handle<foliage_type>> stroke_types_before_;
+    /// The generated plants erased by hand before the stroke: its undo step puts them back.
+    std::vector<uint32_t> stroke_erased_before_;
     bool in_stroke_ = false;
     std::string stroke_name_;
     std::mt19937 random_{0x5eedu};

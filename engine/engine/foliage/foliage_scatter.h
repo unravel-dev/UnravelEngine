@@ -180,9 +180,17 @@ ENGINE_EXPORT auto generate_foliage_scatter_cell(const terrain_data& terrain,
                                                  float distance = 0.0f) -> std::vector<foliage_placement>;
 
 /**
+ * @brief Makes the ids of @p plants (as the generator gives them, in its order) unique. A plant whose generator id no
+ * other plant has keeps it; plants that share one each take a hash of it with their own place across the ground (x and
+ * z, which their height and lean leave alone), and a hash that is taken is hashed again, in order, until it is free.
+ * So no plant takes the id another plant had: an edit changes a plant's id only by growing a plant with its generator
+ * id, or by taking away the one plant that shared it.
+ */
+ENGINE_EXPORT void resolve_foliage_generated_ids(std::vector<foliage_placement>& plants);
+
+/**
  * @brief The plants @p sources grow over all of @p terrain (terrain space), cell by cell of FOLIAGE_RULE_CELL_SIZE
- * metres. Their ids are unique: one that two plants would share is hashed again for the later plant, in the cells'
- * order, so the same sources give the same ids each time.
+ * metres, with unique ids (resolve_foliage_generated_ids): the same sources give the same ids each time.
  */
 ENGINE_EXPORT auto generate_foliage_scatter(const terrain_data& terrain, const std::vector<foliage_scatter_source>& sources)
     -> std::vector<foliage_placement>;

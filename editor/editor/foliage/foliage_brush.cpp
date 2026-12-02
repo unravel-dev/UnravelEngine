@@ -131,7 +131,8 @@ auto foliage_same_plants(const std::vector<foliage_placement>& a, const std::vec
     return true;
 }
 
-/// A hash of every cell of @p store: what tells two contents of a store apart.
+/// A hash of every cell of @p store and of its record of erased generated plants: what tells two contents of a store
+/// apart.
 auto foliage_store_content_hash(const foliage_store& store) -> uint64_t
 {
     uint64_t hash = 0xcbf29ce484222325ull ^ store.get_cells().size();
@@ -139,7 +140,8 @@ auto foliage_store_content_hash(const foliage_store& store) -> uint64_t
     {
         hash = (hash ^ store.get_cell_hash(c)) * 0x100000001b3ull;
     }
-    return hash;
+    const auto& erased = store.get_erased_generated();
+    return erased.empty() ? hash : foliage_mix_key(hash, erased.data(), erased.size() * sizeof(uint32_t));
 }
 
 /// The most earlier writes of a store the brush tells a stale read back by.
@@ -368,6 +370,7 @@ auto foliage_brush_service::begin(rtti::context& ctx, entt::handle foliage, std:
         stroke_made_store_ = made;
         stroke_changes_types_ = false;
         stroke_types_before_.clear();
+        stroke_erased_before_ = store->get_erased_generated();
         changes_.clear();
         stroke_name_.clear();
     }
@@ -382,6 +385,10 @@ auto foliage_brush_service::begin(rtti::context& ctx, entt::handle foliage, std:
         for(const auto& [place, change] : changes_)
         {
             store->set_cell(place.first, place.second, change.after);
+        }
+        if(stroke_object_)
+        {
+            store->set_erased_generated(stroke_object_->get_erased_generated());
         }
         stroke_object_ = store;
     }
@@ -563,6 +570,7 @@ auto foliage_brush_service::erase_dab(entt::handle foliage,
                      return is_within_foliage_column(math::vec3(world * math::vec4(plant.position, 1.0f)), point, radius);
                  },
                  &removed);
+    store.add_erased_generated(removed);
     return removed.size();
 }
 
@@ -612,6 +620,9 @@ void foliage_brush_service::end_stroke(rtti::context& ctx)
     const auto types_after = changes_types && stroke_entity_ && stroke_entity_.all_of<foliage_component>()
                                  ? stroke_entity_.get<foliage_component>().get_types()
                                  : std::vector<asset_handle<foliage_type>>{};
+    auto erased_before = std::move(stroke_erased_before_);
+    auto erased_after = stroke_object_ ? stroke_object_->get_erased_generated() : erased_before;
+    const bool changes_erased = erased_after != erased_before;
     // The object the stroke edited holds its cells as it left them, even when the file was read again since: the
     // step then puts them into the object read.
     const auto edited = std::move(stroke_object_);
@@ -621,6 +632,7 @@ void foliage_brush_service::end_stroke(rtti::context& ctx)
     stroke_made_store_ = false;
     stroke_changes_types_ = false;
     stroke_types_before_.clear();
+    stroke_erased_before_.clear();
     if(edited)
     {
         record_after(*edited);
@@ -641,15 +653,26 @@ void foliage_brush_service::end_stroke(rtti::context& ctx)
         }
     }
     changes_.clear();
-    if((changes->empty() && !made_store && !changes_types) || !handle)
+    if((changes->empty() && !made_store && !changes_types && !changes_erased) || !handle)
     {
         return;
     }
     // Puts each touched cell back to its plants before or after the stroke and writes the store; a store the stroke
-    // made goes off the component before it and comes back after it, and so does a palette it changed.
-    const auto set_side =
-        [this, handle, entity, made_store, changes_types, types_before, types_after, changes = std::shared_ptr<const std::vector<change>>(changes)](
-            bool use_after)
+    // made goes off the component before it and comes back after it, and so do a palette it changed and the generated
+    // plants it erased.
+    using erased_ids = std::vector<uint32_t>;
+    auto erased =
+        std::make_shared<const std::pair<erased_ids, erased_ids>>(std::move(erased_before), std::move(erased_after));
+    const auto set_side = [this,
+                           handle,
+                           entity,
+                           made_store,
+                           changes_types,
+                           types_before,
+                           types_after,
+                           changes_erased,
+                           erased,
+                           changes = std::shared_ptr<const std::vector<change>>(changes)](bool use_after)
     {
         const auto owner = entity.resolve();
         if(changes_types && owner && owner.all_of<foliage_component>())
@@ -661,6 +684,10 @@ void foliage_brush_service::end_stroke(rtti::context& ctx)
             for(const auto& cell : *changes)
             {
                 store->set_cell(cell.x, cell.z, use_after ? cell.after : cell.before);
+            }
+            if(changes_erased)
+            {
+                store->set_erased_generated(use_after ? erased->second : erased->first);
             }
             write_store(handle);
         }
@@ -740,6 +767,17 @@ auto foliage_brush_service::add_instances(rtti::context& ctx, entt::handle folia
 
 auto foliage_brush_service::generate(rtti::context& ctx, entt::handle foliage, std::string* error) -> size_t
 {
+    return generate_rules(ctx, foliage, false, error);
+}
+
+auto foliage_brush_service::restore_erased(rtti::context& ctx, entt::handle foliage, std::string* error) -> size_t
+{
+    return generate_rules(ctx, foliage, true, error);
+}
+
+auto foliage_brush_service::generate_rules(rtti::context& ctx, entt::handle foliage, bool restores, std::string* error)
+    -> size_t
+{
     const auto fail = [error](std::string reason) -> size_t
     {
         if(error != nullptr)
@@ -782,7 +820,11 @@ auto foliage_brush_service::generate(rtti::context& ctx, entt::handle foliage, s
         in_stroke_ = false;
         return 0;
     }
-    stroke_name_ = "Foliage Generate";
+    stroke_name_ = restores ? "Foliage Restore Erased" : "Foliage Generate";
+    if(restores)
+    {
+        store->set_erased_generated({});
+    }
     if(!is_same_palette(palette, component.get_types()))
     {
         stroke_changes_types_ = true;
@@ -797,6 +839,10 @@ auto foliage_brush_service::generate(rtti::context& ctx, entt::handle foliage, s
     placements.reserve(plants.size());
     for(const auto& plant : plants)
     {
+        if(store->is_erased_generated(plant.id))
+        {
+            continue;
+        }
         foliage_world_instance item;
         item.type = plant.type;
         item.position = math::vec3(terrain_to_world * math::vec4(plant.position, 1.0f));
@@ -855,6 +901,7 @@ auto foliage_brush_service::erase_instances(rtti::context& ctx, entt::handle fol
                       return wanted.count(plant.id) != 0;
                   },
                   &removed);
+    store->add_erased_generated(removed);
     end_stroke(ctx);
     return removed.size();
 }
@@ -1167,6 +1214,7 @@ auto foliage_brush_service::get_stats(rtti::context& ctx, entt::handle foliage) 
     }
     stats.cell_size = store->get_cell_size();
     stats.cells = store->get_cells().size();
+    stats.erased_generated = store->get_erased_generated().size();
     for(const auto& cell : store->get_cells())
     {
         stats.instances += cell.instances.size();

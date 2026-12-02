@@ -138,6 +138,18 @@ public:
         return thinned_density_;
     }
 
+    /// The ids of the generated plants erased by hand, in order: generating the rules again leaves them out.
+    auto get_erased_generated() const -> const std::vector<uint32_t>&
+    {
+        return erased_generated_;
+    }
+    /// Whether the generated plant @p id was erased by hand.
+    auto is_erased_generated(uint32_t id) const -> bool;
+    /// Records the generated plants among @p plants (foliage_flag_generated) as erased by hand; whether any was new.
+    auto add_erased_generated(const std::vector<foliage_placement>& plants) -> bool;
+    /// Sets the ids of the generated plants erased by hand (an undo, a load, a restore).
+    void set_erased_generated(std::vector<uint32_t> ids);
+
     /// The id the next plant gets.
     auto get_next_id() const -> uint32_t
     {
@@ -241,6 +253,8 @@ private:
     float max_scale_ = 0.0f;
     float thinned_max_scale_ = 0.0f;
     float thinned_density_ = 1.0f;
+    /// Sorted, each id once.
+    std::vector<uint32_t> erased_generated_;
     /// Each cell's content hash once computed, 0 until then (get_cell_hash).
     mutable std::vector<uint64_t> cell_hashes_;
     uint64_t revision_ = 1;

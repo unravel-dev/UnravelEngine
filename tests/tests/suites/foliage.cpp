@@ -1007,6 +1007,93 @@ void test_thinned_out_store()
           "a store never thinned works its largest scale out from its plants when it loads");
 }
 
+void test_erased_generated()
+{
+    foliage_store store;
+    std::vector<foliage_placement> plants;
+    for(uint32_t i = 0; i < 6; ++i)
+    {
+        plants.push_back(make_plant(math::vec3(float(i) * 3.0f, 0.0f, 1.0f)));
+        // Every other plant generated, with the ids a Generate gives.
+        if(i % 2 == 0)
+        {
+            plants.back().id = FOLIAGE_GENERATED_ID_BIT | (100u - i);
+            plants.back().flags = foliage_flag_generated;
+        }
+        else
+        {
+            plants.back().flags = foliage_flag_painted;
+        }
+    }
+    store.add(plants);
+    const auto revision = store.get_revision();
+    check(store.add_erased_generated(plants), "erasing generated plants records them");
+    const uint32_t g = FOLIAGE_GENERATED_ID_BIT;
+    check(store.get_erased_generated() == std::vector<uint32_t>{g | 96u, g | 98u, g | 100u},
+          "the generated ones alone, in order: painted plants never grow again");
+    check(!store.add_erased_generated(plants), "erasing them again records nothing new");
+    check(store.is_erased_generated(g | 98u) && !store.is_erased_generated(plants[1].id),
+          "a recorded id is found, a painted one is not");
+    check(store.get_revision() == revision, "the record changes no cell");
+
+    const auto path = temp_path("foliage_erased.finst");
+    save_to_file_bin(path.string(), std::make_shared<foliage_store>(store));
+    auto loaded = std::make_shared<foliage_store>();
+    check(load_from_file_bin(path.string(), loaded) && loaded->get_erased_generated() == store.get_erased_generated(),
+          "the record is saved with the store");
+    store.set_erased_generated({g | 7u, g | 3u, g | 7u});
+    check(store.get_erased_generated() == std::vector<uint32_t>{g | 3u, g | 7u},
+          "a record set whole is put in order, each id once");
+    store.set_erased_generated({});
+    save_to_file_bin(path.string(), std::make_shared<foliage_store>(store));
+    check(load_from_file_bin(path.string(), loaded) && loaded->get_erased_generated().empty(),
+          "a store loaded again takes the record it was saved with, an empty one too");
+}
+
+void test_generated_id_collisions()
+{
+    const auto make = [](uint32_t id, float x)
+    {
+        auto plant = make_plant(math::vec3(x, 0.0f, 0.0f));
+        plant.id = FOLIAGE_GENERATED_ID_BIT | id;
+        plant.flags = foliage_flag_generated;
+        return plant;
+    };
+    // Two plants the generator gives one id, and a third.
+    const std::vector<foliage_placement> raw = {make(5u, 1.0f), make(5u, 2.0f), make(9u, 3.0f)};
+    auto all = raw;
+    resolve_foliage_generated_ids(all);
+    const uint32_t shared = FOLIAGE_GENERATED_ID_BIT | 5u;
+    check(all[0].id != all[1].id && all[0].id != shared && all[1].id != shared &&
+              (all[0].id & FOLIAGE_GENERATED_ID_BIT) != 0 && (all[1].id & FOLIAGE_GENERATED_ID_BIT) != 0,
+          "plants sharing an id each get one of their own, from their place, neither keeps the shared one");
+    check(all[2].id == (FOLIAGE_GENERATED_ID_BIT | 9u), "a plant with an id of its own keeps it");
+    auto reversed = std::vector<foliage_placement>{raw[1], raw[0], raw[2]};
+    resolve_foliage_generated_ids(reversed);
+    check(reversed[0].id == all[1].id && reversed[1].id == all[0].id && reversed[2].id == all[2].id,
+          "a plant's id does not depend on the plants before it");
+    auto without_first = std::vector<foliage_placement>{raw[1], raw[2]};
+    resolve_foliage_generated_ids(without_first);
+    check(without_first[0].id == shared && without_first[0].id != all[0].id,
+          "once the first is gone the second takes the generator's id, never the first's: an erased first plant "
+          "cannot hide the second");
+
+    // A later plant whose own id is the one the first of the pair would be hashed to keeps it.
+    const float place[2] = {1.0f, 0.0f};
+    const uint32_t hashed = uint32_t(foliage_mix_key(shared, place, sizeof(place))) | FOLIAGE_GENERATED_ID_BIT;
+    require(hashed == all[0].id, "the first of the pair took the hash of its place");
+    auto taken = raw;
+    taken.push_back(make(hashed & ~FOLIAGE_GENERATED_ID_BIT, 4.0f));
+    resolve_foliage_generated_ids(taken);
+    check(taken[3].id == hashed && taken[0].id != hashed && taken[0].id != taken[1].id,
+          "a plant keeps an id no other plant was given, whoever else hashes to it");
+    // Sink and lean change a plant's height alone: its id stays.
+    auto raised = raw;
+    raised[0].position.y = 2.5f;
+    resolve_foliage_generated_ids(raised);
+    check(raised[0].id == all[0].id, "a plant's height does not change the id its place gives it");
+}
+
 void test_distance_thinning()
 {
     // The table: nothing thins above the Thinning Screen Size, all of the thinning is done at the cull size, and it runs
@@ -3844,6 +3931,8 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_view_selection());
     RUN_CASE(test_thinning());
     RUN_CASE(test_thinned_out_store());
+    RUN_CASE(test_erased_generated());
+    RUN_CASE(test_generated_id_collisions());
     RUN_CASE(test_distance_thinning());
     RUN_CASE(test_shadow_selection());
     RUN_CASE(test_gpu_cull_plan());

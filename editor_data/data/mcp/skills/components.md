@@ -876,7 +876,9 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   max_distance (60 without one), never stored: grass, ferns, flowers. mode
   generated places them into the store with foliage_generate {entity_id}, which
   replaces the plants the rules placed before and keeps painted ones (one undo
-  step; at most 2 million plants). A rule's plants come from the rule itself, so
+  step; at most 2 million plants). Generated plants erased by hand stay out of
+  later Generates; foliage_generate {entity_id, restore_erased: true} grows them
+  again. A rule's plants come from the rule itself, so
   editing one rule leaves the others' plants in place. Rules with the same seed
   and cluster_size share their clusters (a lower cluster_cover keeps to the
   heart of a higher one's): a forest's saplings and dead wood grow in its
@@ -892,7 +894,7 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   types, ids} removes them (while playing it hides them until play stops).
   Each call is one undo step. foliage_query {entity_id, center, radius, limit,
   shape} lists the nearest plants with their ids (shape column: at any height); foliage_stats {entity_id} counts them
-  by type and says what they take on the GPU.
+  by type, counts the generated plants erased by hand and says what they take on the GPU.
 - In C#, FoliageComponent.FindInstances(center, radius, limit, type, shape)
   returns the drawn plants nearest first (id, type, position, rotation, up,
   yaw, scale); FindType(name) and GetTypeName(index) name the palette's types;
