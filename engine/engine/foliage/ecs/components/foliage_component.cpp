@@ -76,7 +76,7 @@ void foliage_component::set_store(const asset_handle<foliage_store>& store)
 
 void foliage_component::set_density_scale(float scale)
 {
-    density_scale_ = std::isfinite(scale) ? std::clamp(scale, 0.0f, 1.0f) : 1.0f;
+    density_scale_ = foliage_resolve_density(scale);
 }
 
 void foliage_component::set_distance_scale(float scale)

@@ -114,10 +114,28 @@ public:
     /// How many plants the store holds.
     auto get_instance_count() const -> size_t;
 
-    /// The largest scale a plant was given, never lowered by a removal: how far a plant can reach past its cell.
+    /// How many plants a Density Scale of @p density keeps (foliage_thinning_rank below it): every plant at 1, and at
+    /// the density a thinned store was thinned to or above. Reads every plant below that.
+    auto count_kept_instances(float density) const -> size_t;
+
+    /// The largest scale a plant was given, never lowered by a removal: how far a plant can reach past its cell. A
+    /// thinned store keeps the one of the store it was thinned out of, so it reaches as that store does.
     auto get_max_scale() const -> float
     {
         return max_scale_;
+    }
+
+    /// The largest scale of the store this one was thinned out of (remove_thinned_out); 0 for a store never thinned.
+    auto get_thinned_max_scale() const -> float
+    {
+        return thinned_max_scale_;
+    }
+
+    /// The density this store was thinned to (remove_thinned_out): it holds no plant whose rank is not below it. 1 for
+    /// a store never thinned.
+    auto get_thinned_density() const -> float
+    {
+        return thinned_density_;
     }
 
     /// The id the next plant gets.
@@ -179,6 +197,15 @@ public:
     /// Drops empty cells. Indices of later cells change: callers hold none across it.
     void remove_empty_cells();
 
+    /**
+     * @brief Removes the plants a Density Scale of @p density leaves out, those whose foliage_thinning_rank is not
+     * below it, and the cells that leaves empty. The plants that stay keep their bytes and their cell its box, and the
+     * store its largest scale (get_thinned_max_scale): it draws as the whole store draws at that density. A density
+     * of 1 removes none.
+     * @return How many plants it removed.
+     */
+    auto remove_thinned_out(float density) -> size_t;
+
     /// Raises the next id to at least @p id; ids of generated plants (FOLIAGE_GENERATED_ID_BIT) leave it.
     void reserve_id(uint32_t id);
 
@@ -199,6 +226,9 @@ public:
     {
         cell_size_ = size;
     }
+    /// Sets what a loaded store was thinned out of and to, after rebuild_index: the largest scale of the whole store,
+    /// which its own largest scale is at least, and the density.
+    void set_loaded_thinning(float max_scale, float density);
 
 private:
     auto get_or_add_cell(int32_t x, int32_t z) -> size_t;
@@ -209,6 +239,8 @@ private:
     float cell_size_ = DEFAULT_CELL_SIZE;
     uint32_t next_id_ = 1;
     float max_scale_ = 0.0f;
+    float thinned_max_scale_ = 0.0f;
+    float thinned_density_ = 1.0f;
     /// Each cell's content hash once computed, 0 until then (get_cell_hash).
     mutable std::vector<uint64_t> cell_hashes_;
     uint64_t revision_ = 1;
@@ -250,9 +282,13 @@ inline auto foliage_hash_unit(uint32_t hash) -> float
 
 /**
  * @brief A plant's thinning rank, 0 to 1, from its id: a density of d keeps the plants whose rank is below d, so a
- * lower density keeps exactly a part of what a higher one keeps.
+ * lower density keeps exactly a part of what a higher one keeps. A deploy's cooked stores hold the plants it keeps at
+ * their profile's density: a change of the rank changes ex::get_format_version<foliage_store>() with it.
  */
 ENGINE_EXPORT auto foliage_thinning_rank(uint32_t id) -> float;
+
+/// A Density Scale as foliage applies it: clamped to 0 to 1, and 1 for a value that is not a finite number.
+ENGINE_EXPORT auto foliage_resolve_density(float density) -> float;
 
 /// A plant's random seed, from its id.
 ENGINE_EXPORT auto foliage_instance_seed(uint32_t id) -> uint32_t;

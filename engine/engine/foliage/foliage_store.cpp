@@ -156,6 +156,11 @@ auto foliage_thinning_rank(uint32_t id) -> float
     return foliage_hash_unit(foliage_hash32(id));
 }
 
+auto foliage_resolve_density(float density) -> float
+{
+    return std::isfinite(density) ? std::clamp(density, 0.0f, 1.0f) : 1.0f;
+}
+
 auto foliage_instance_seed(uint32_t id) -> uint32_t
 {
     return foliage_hash32(id ^ 0x9e3779b9u);
@@ -179,6 +184,24 @@ auto foliage_store::get_instance_count() const -> size_t
     for(const auto& cell : cells_)
     {
         count += cell.instances.size();
+    }
+    return count;
+}
+
+auto foliage_store::count_kept_instances(float density) const -> size_t
+{
+    density = foliage_resolve_density(density);
+    if(density >= thinned_density_)
+    {
+        return get_instance_count();
+    }
+    size_t count = 0;
+    for(const auto& cell : cells_)
+    {
+        for(const auto& instance : cell.instances)
+        {
+            count += foliage_thinning_rank(instance.id) < density ? 1 : 0;
+        }
     }
     return count;
 }
@@ -436,6 +459,50 @@ void foliage_store::remove_empty_cells()
     cells_.erase(end, cells_.end());
     rebuild_index();
     revision_ = make_foliage_revision();
+}
+
+auto foliage_store::remove_thinned_out(float density) -> size_t
+{
+    // The density as every reader of the store applies it, which keeps a plant while its rank is below it.
+    density = foliage_resolve_density(density);
+    if(density >= 1.0f)
+    {
+        return 0;
+    }
+    size_t removed = 0;
+    for(size_t index = 0; index < cells_.size(); ++index)
+    {
+        auto& instances = cells_[index].instances;
+        const auto end = std::remove_if(instances.begin(),
+                                        instances.end(),
+                                        [density](const foliage_instance& instance)
+                                        {
+                                            return foliage_thinning_rank(instance.id) >= density;
+                                        });
+        if(end == instances.end())
+        {
+            continue;
+        }
+        removed += size_t(instances.end() - end);
+        instances.erase(end, instances.end());
+        forget_hash(index);
+    }
+    // The largest scale is never lowered by a removal; it is saved, as a load works it out from the plants alone.
+    thinned_max_scale_ = std::max(thinned_max_scale_, max_scale_);
+    thinned_density_ = std::min(thinned_density_, density);
+    if(removed != 0)
+    {
+        revision_ = make_foliage_revision();
+        remove_empty_cells();
+    }
+    return removed;
+}
+
+void foliage_store::set_loaded_thinning(float max_scale, float density)
+{
+    thinned_max_scale_ = std::isfinite(max_scale) ? std::max(max_scale, 0.0f) : 0.0f;
+    thinned_density_ = foliage_resolve_density(density);
+    max_scale_ = std::max(max_scale_, thinned_max_scale_);
 }
 
 void foliage_store::reserve_id(uint32_t id)

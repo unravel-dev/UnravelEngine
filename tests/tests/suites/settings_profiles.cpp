@@ -48,11 +48,13 @@
 
 #include "../tests.h"
 
+#include <asset_compiler/asset_compiler.h>
 #include <asset_compiler/asset_manifest.h>
 #include <asset_compiler/audio_compression.h>
 #include <asset_compiler/texture_target.h>
 #include <asset_compiler/vorbis_encoder.h>
 #include <deploy/audio_variants.h>
+#include <deploy/foliage_variants.h>
 #include <deploy/profile.h>
 #include <deploy/profile_cache.h>
 #include <deploy/project_profiles.h>
@@ -62,6 +64,8 @@
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/foliage/foliage_store.h>
+#include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/meta/audio/audio_clip.hpp>
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/meta/assets/asset_importer_meta.hpp>
@@ -1416,6 +1420,147 @@ void test_audio_cook_other_sources(const fs::path& root)
     fs::remove_all(editor_compiled, ec);
 }
 
+/// The folder under the tests' app protocol the foliage test writes its stores to, and its compiled folder there.
+constexpr const char* FOLIAGE_TEST_FOLDER = "data/foliage_profile_tests";
+constexpr const char* FOLIAGE_TEST_COMPILED = "foliage_profile_tests";
+
+/// Writes a store of a grid of @p side by @p side plants to @p file, the .finst source the foliage tools write.
+void write_foliage_store(const fs::path& file, int side)
+{
+    std::vector<unravel::foliage_placement> plants;
+    for(int x = 0; x < side; ++x)
+    {
+        for(int z = 0; z < side; ++z)
+        {
+            unravel::foliage_placement plant;
+            plant.position = math::vec3(float(x) * 3.0f, 0.0f, float(z) * 3.0f);
+            plants.push_back(plant);
+        }
+    }
+    auto store = std::make_shared<unravel::foliage_store>();
+    store->add(plants);
+    fs::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    unravel::save_to_file(file.string(), store);
+}
+
+/// How many plants of the store in @p file have a thinning rank below @p density; -1 when it does not load.
+auto count_foliage_below(const fs::path& file, float density) -> int
+{
+    auto store = std::make_shared<unravel::foliage_store>();
+    if(!unravel::load_from_file_bin(file.string(), store))
+    {
+        return -1;
+    }
+    int count = 0;
+    for(const auto& cell : store->get_cells())
+    {
+        for(const auto& instance : cell.instances)
+        {
+            count += unravel::foliage_thinning_rank(instance.id) < density ? 1 : 0;
+        }
+    }
+    return count;
+}
+
+/// How many plants the store in @p file holds; -1 when it does not load.
+auto count_foliage(const fs::path& file) -> int
+{
+    return count_foliage_below(file, 2.0f);
+}
+
+void test_foliage_variants(const fs::path& root)
+{
+    std::printf("test_foliage_variants\n");
+    constexpr const char* uid = "60000000-0000-4000-8000-000000000001";
+    const auto app_root = fs::resolve_protocol("app:/");
+    const auto source = app_root / FOLIAGE_TEST_FOLDER / "meadow.finst";
+    const auto key = std::string("app:/") + FOLIAGE_TEST_FOLDER + "/meadow.finst";
+    const auto editor_compiled = fs::resolve_protocol(ex::get_compiled_directory("app")) / FOLIAGE_TEST_COMPILED;
+    fs::error_code ec;
+    fs::remove_all(app_root / FOLIAGE_TEST_FOLDER, ec);
+    fs::remove_all(editor_compiled, ec);
+    write_foliage_store(source, 20);
+    unravel::asset_database::database_t database;
+    unravel::asset_database::meta entry;
+    entry.location = key;
+    entry.meta.uid = hpp::uuid::from_string(uid).value();
+    database.emplace(entry.meta.uid, entry);
+    deploy_settings params;
+    params.profile = "Android";
+    params.deploy_target = target_platform::android;
+    settings runtime;
+    runtime.graphics.foliage.density_scale = 0.5f;
+    const auto make_plan = [&](const deployment::left_out_assets& left_out = {})
+    {
+        return deployment::make_foliage_cook_plan(root, params, runtime, database, left_out);
+    };
+    const auto variants = deployment::get_profile_foliage_folder(root, "Android", "app");
+    const auto variant = variants / FOLIAGE_TEST_COMPILED / "meadow.finst.asset";
+
+    check(!deployment::make_foliage_cook_plan(root, params, runtime, {}, {}).has_work(),
+          "a project without foliage and without foliage variants has no foliage cook");
+    auto plan = make_plan();
+    check(plan.density == 0.5f && plan.has_work(), "the plan takes the profile's foliage Density Scale");
+    auto report = deployment::cook_foliage_variants(plan);
+    check(report.failed.empty() && report.variants == 1 && report.compiled == 1, "a profile that draws fewer plants cooks a variant");
+    const int kept = count_foliage_below(source, 0.5f);
+    check(kept > 0 && kept < 400 && count_foliage(variant) == kept,
+          "it holds exactly the plants whose rank is below the density: " + std::to_string(count_foliage(variant)) + " of 400");
+    check(ac::is_foliage_instances_compiled(key, variant, 0.5f) && !ac::is_foliage_instances_compiled(key, variant),
+          "its manifest names the density, so it never passes for the editor's file");
+    report = deployment::cook_foliage_variants(make_plan());
+    check(report.compiled == 0 && report.variants == 1 && report.removed == 0, "a current variant is reused");
+
+    runtime.graphics.foliage.density_scale = 0.25f;
+    report = deployment::cook_foliage_variants(make_plan());
+    check(report.compiled == 1 && count_foliage(variant) == count_foliage_below(source, 0.25f) && count_files(variants) == 2,
+          "a lower density compiles the variant again in place");
+    write_foliage_store(source, 24);
+    report = deployment::cook_foliage_variants(make_plan());
+    check(report.compiled == 1 && count_foliage(variant) == count_foliage_below(source, 0.25f),
+          "an edited store compiles its variant again");
+
+    report = deployment::cook_foliage_variants(make_plan({fs::make_path_key(key)}));
+    check(report.variants == 0 && report.removed == 0 && is_present(variant),
+          "a left-out store is not cooked, and its variant is kept for a deploy that ships it");
+
+    // A profile that draws every plant ships the editor's own file, once it is current.
+    runtime.graphics.foliage.density_scale = 1.0f;
+    params.profile = "Desktop";
+    params.deploy_target = target_platform::desktop;
+    const auto desktop_variants = deployment::get_profile_foliage_folder(root, "Desktop", "app");
+    report = deployment::cook_foliage_variants(make_plan());
+    check(report.variants == 1 && report.compiled == 1 &&
+              count_foliage(desktop_variants / FOLIAGE_TEST_COMPILED / "meadow.finst.asset") == 576,
+          "a profile that draws every plant gets a whole variant while the editor's file is missing");
+    check(ac::compile_foliage_instances(key, editor_compiled / "meadow.finst.asset") &&
+              count_foliage(editor_compiled / "meadow.finst.asset") == 576,
+          "the editor's file compiles with every plant");
+    report = deployment::cook_foliage_variants(make_plan());
+    check(report.variants == 0 && report.compiled == 0 && count_files(desktop_variants) == 0,
+          "and ships the editor's current file, its variant deleted");
+
+    write_text(source, "not a store");
+    params.profile = "Android";
+    params.deploy_target = target_platform::android;
+    runtime.graphics.foliage.density_scale = 0.5f;
+    report = deployment::cook_foliage_variants(make_plan());
+    check(report.failed.size() == 1 && report.failed.front() == key, "a store that does not load fails its cook");
+    bool threw = false;
+    try
+    {
+        deployment::cook_foliage(make_plan());
+    }
+    catch(const std::exception&)
+    {
+        threw = true;
+    }
+    check(threw, "and the deploy step with it");
+    fs::remove_all(app_root / FOLIAGE_TEST_FOLDER, ec);
+    fs::remove_all(editor_compiled, ec);
+}
+
 void test_shader_cook(const fs::path& root)
 {
     std::printf("test_shader_cook\n");
@@ -1552,6 +1697,7 @@ void run_settings_profiles_suite(rtti::context& ctx)
         RUN_CASE(test_normal_map_variants(ctx, temp / "normal_variants"));
         RUN_CASE(test_audio_variants(temp / "audio_variants"));
         RUN_CASE(test_audio_cook_other_sources(temp / "audio_sources"));
+        RUN_CASE(test_foliage_variants(temp / "foliage_variants"));
         RUN_CASE(test_shader_cook(temp / "shaders"));
         RUN_CASE(test_web_profile(temp / "web"));
     }

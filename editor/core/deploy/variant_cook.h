@@ -11,8 +11,9 @@
 #include <unordered_set>
 #include <vector>
 
-/// What the texture, audio and shader cooks share: each brings a folder of the profile's cache in step with the
-/// assets a deploy ships, compiling on the background pool what is not current there and deleting what nothing needs.
+/// What the texture, audio, foliage and shader cooks share: each brings a folder of the profile's cache in step with
+/// the assets a deploy ships, compiling on the background pool what is not current there and deleting what nothing
+/// needs.
 namespace unravel::deployment
 {
 

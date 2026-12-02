@@ -28,6 +28,7 @@
 #include <logging/logging.h>
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <thread>
 
@@ -249,6 +250,7 @@ auto foliage_system::deinit(rtti::context& ctx) -> bool
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
     // The GPU copies hold raw bgfx handles: they go before the renderer does.
     gpu_stores_.clear();
+    kept_counts_.clear();
     for(auto& [key, entry] : scatter_)
     {
         retire(std::move(entry.ring));
@@ -621,7 +623,7 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
 void foliage_system::set_project_settings(float density, float distance, float shadow_wind_distance)
 {
     project_shadow_wind_distance_ = std::isfinite(shadow_wind_distance) ? std::clamp(shadow_wind_distance, 0.0f, 100.0f) : 0.0f;
-    project_density_ = std::isfinite(density) ? std::clamp(density, 0.0f, 1.0f) : 1.0f;
+    project_density_ = foliage_resolve_density(density);
     project_distance_ = std::isfinite(distance) ? std::max(distance, 0.0f) : 1.0f;
 }
 
@@ -643,6 +645,10 @@ void foliage_system::release_idle()
         {
             ++it;
         }
+    }
+    for(auto it = kept_counts_.begin(); it != kept_counts_.end();)
+    {
+        it = it->second.store.expired() ? kept_counts_.erase(it) : std::next(it);
     }
     for(auto it = scatter_.begin(); it != scatter_.end();)
     {
@@ -689,6 +695,21 @@ auto foliage_system::find_store(const asset_handle<foliage_store>& handle) const
     }
     const auto found = gpu_stores_.find(handle.uid());
     return found != gpu_stores_.end() ? found->second->held_store : nullptr;
+}
+
+auto foliage_system::get_kept_instance_count(const asset_handle<foliage_store>& handle) -> size_t
+{
+    const auto store = find_store(handle);
+    if(!store)
+    {
+        return 0;
+    }
+    auto& kept = kept_counts_[handle.uid()];
+    if(kept.store.lock() != store || kept.revision != store->get_revision() || kept.density != project_density_)
+    {
+        kept = {store, store->get_revision(), project_density_, store->count_kept_instances(project_density_)};
+    }
+    return kept.count;
 }
 
 auto foliage_system::find_gpu_store(const hpp::uuid& uid) const -> const foliage_gpu_store*

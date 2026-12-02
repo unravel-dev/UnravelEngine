@@ -76,6 +76,17 @@ auto is_graph_material_shader_compiled(const fs::path& key,
 auto cook_graph_material(const fs::path& key, const fs::path& output, material_graph_quality quality) -> bool;
 
 /**
+ * @brief Compiles the foliage instances at `key` (a Foliage component's store) into `output`, with a manifest beside
+ *        it, keeping the plants a foliage Density Scale of `density` draws (foliage_store::remove_thinned_out). The
+ *        editor compiles its own cache at 1, which keeps every plant; a deploy cooks a profile that draws fewer.
+ * @return False when the source does not load or the output cannot be written; the log says why.
+ */
+auto compile_foliage_instances(const fs::path& key, const fs::path& output, float density = 1.0f) -> bool;
+
+/// Whether `output` holds the foliage instances at `key` as compile_foliage_instances writes them now for `density`.
+auto is_foliage_instances_compiled(const fs::path& key, const fs::path& output, float density = 1.0f) -> bool;
+
+/**
  * @brief The import settings a source starts with, by the type its extension names; null for a type without any.
  *        A new source's .meta is written with them, so its first compile already has them.
  */

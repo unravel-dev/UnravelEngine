@@ -165,7 +165,7 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 |-------|--------|
 | `deploy library` | `editor/core/deploy/`: content selection, packing, stamps, web and Android builds |
 | `assembly references` | `editor/core/deploy/assembly_references.cpp`: the .NET assembly reader and framework trim |
-| `settings profiles` | profiles, sparse overrides, texture variant cooks, cooked web shaders |
+| `settings profiles` | profiles, sparse overrides, texture, audio and foliage variant cooks, cooked web shaders |
 | `content packages` | `.unravelpkg` export, import, update, removal |
 | `update check` | `editor/core/update_check/` and `editor/core/https/`; `--network` adds the live checks |
 | `sample catalog` | `editor/core/sample_catalog/`: samples.json, which list wins, the shipped copy and its pictures, cache, schedule, copies of samples among projects and their versions; `--network` adds the live checks |

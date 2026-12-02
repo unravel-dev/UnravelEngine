@@ -558,6 +558,8 @@ SAVE(foliage_store)
     try_save(ar, ser20::make_nvp("cell_size", obj.get_cell_size()));
     try_save(ar, ser20::make_nvp("next_id", obj.get_next_id()));
     try_save(ar, ser20::make_nvp("cells", const_cast<foliage_store&>(obj).get_cells_for_serialization()));
+    try_save(ar, ser20::make_nvp("thinned_max_scale", obj.get_thinned_max_scale()));
+    try_save(ar, ser20::make_nvp("thinned_density", obj.get_thinned_density()));
     // Changes here should be reflected in ex::get_format_version<foliage_store>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_store, ser20::oarchive_associative_t);
@@ -569,10 +571,15 @@ LOAD(foliage_store)
     uint32_t next_id = obj.get_next_id();
     try_load(ar, ser20::make_nvp("cell_size", cell_size));
     try_load(ar, ser20::make_nvp("next_id", next_id));
+    float thinned_max_scale = 0.0f;
+    float thinned_density = 1.0f;
     try_load(ar, ser20::make_nvp("cells", obj.get_cells_for_serialization()));
+    try_load(ar, ser20::make_nvp("thinned_max_scale", thinned_max_scale));
+    try_load(ar, ser20::make_nvp("thinned_density", thinned_density));
     obj.set_loaded_cell_size(cell_size > 0.0f ? cell_size : foliage_store::DEFAULT_CELL_SIZE);
     obj.set_next_id(next_id);
     obj.rebuild_index();
+    obj.set_loaded_thinning(thinned_max_scale, thinned_density);
 }
 LOAD_INSTANTIATE(foliage_store, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_store, ser20::iarchive_binary_t);
@@ -587,14 +594,14 @@ void save_to_file_bin(const std::string& absolute_path, const foliage_store::spt
     write_compiled_file(absolute_path, "foliage_store", *obj);
 }
 
-void load_from_file(const std::string& absolute_path, foliage_store::sptr& obj)
+auto load_from_file(const std::string& absolute_path, foliage_store::sptr& obj) -> bool
 {
-    load_compiled_file(absolute_path, "foliage_store", *obj);
+    return load_compiled_file(absolute_path, "foliage_store", *obj);
 }
 
-void load_from_file_bin(const std::string& absolute_path, foliage_store::sptr& obj)
+auto load_from_file_bin(const std::string& absolute_path, foliage_store::sptr& obj) -> bool
 {
-    load_compiled_file(absolute_path, "foliage_store", *obj);
+    return load_compiled_file(absolute_path, "foliage_store", *obj);
 }
 
 } // namespace unravel

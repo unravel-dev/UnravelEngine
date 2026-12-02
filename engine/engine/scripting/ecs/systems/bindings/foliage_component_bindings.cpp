@@ -132,10 +132,8 @@ auto internal_m2n_foliage_get_instance_count(entt::entity id) -> int32_t
 {
     if(auto comp = safe_get_component<foliage_component>(id))
     {
-        if(const auto store = engine::context().get_cached<foliage_system>().find_store(comp->get_store()))
-        {
-            return int32_t(std::min<size_t>(store->get_instance_count(), size_t(INT32_MAX)));
-        }
+        const size_t count = engine::context().get_cached<foliage_system>().get_kept_instance_count(comp->get_store());
+        return int32_t(std::min<size_t>(count, size_t(INT32_MAX)));
     }
     return 0;
 }

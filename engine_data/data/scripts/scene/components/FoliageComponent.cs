@@ -137,7 +137,13 @@ namespace Unravel.Core
         /// </summary>
         public bool isLoaded => internal_m2n_foliage_is_loaded(owner);
 
-        /// <summary>How many plants the component holds, hidden and thinned ones included. It is 0 until <see cref="isLoaded"/>.</summary>
+        /// <summary>
+        /// How many plants the component holds at the foliage Density Scale of the settings the game runs with
+        /// (Graphics, Foliage), hidden ones and the ones <see cref="densityScale"/> thins out included: a build holds
+        /// no others. A profile or a phone's browser with a lower density counts fewer than the editor at a higher
+        /// one. At a density below the one the build was made with, the first read after the plants load counts them
+        /// one by one. It is 0 until <see cref="isLoaded"/>.
+        /// </summary>
         public int instanceCount => internal_m2n_foliage_get_instance_count(owner);
 
         /// <summary>How many Foliage Types the component's palette holds.</summary>

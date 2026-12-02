@@ -3133,17 +3133,35 @@ auto compile<foliage_type>(asset_manager& am, const fs::path& key, const fs::pat
     return true;
 }
 
-template<>
-auto compile<foliage_store>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+namespace
+{
+/// What a compile of foliage instances records in its manifest: nothing when it keeps every plant, as the editor's
+/// compiles do, else the density it keeps.
+auto get_foliage_compile_parameters(float density) -> std::string
+{
+    density = foliage_resolve_density(density);
+    return density < 1.0f ? fmt::format("density={}", density) : std::string{};
+}
+} // namespace
+
+auto compile_foliage_instances(const fs::path& key, const fs::path& output, float density) -> bool
 {
     APP_SCOPE_PERF("Compile Foliage Instances");
-    auto absolute_path = resolve_input_file(key);
-    std::string str_input = absolute_path.string();
-    fs::error_code err;
+    const auto absolute_path = resolve_input_file(key);
+    const std::string str_input = absolute_path.string();
+    // Before the source is read: an edit during the compile leaves a manifest the source no longer matches.
+    const auto manifest = make_manifest<foliage_store>(absolute_path, get_foliage_compile_parameters(density));
     // The source is the binary document the foliage tools write; the compile reads it whole and writes it at this
     // build's format version.
     auto store = std::make_shared<foliage_store>();
-    load_from_file(str_input, store);
+    if(!load_from_file(str_input, store))
+    {
+        APPLOG_ERROR("Failed compilation of {0}: the foliage instances do not load.", str_input);
+        return false;
+    }
+    store->remove_thinned_out(density);
+    fs::error_code err;
+    fs::create_directories(output.parent_path(), err);
     asset_writer::atomic_write_file(output, [&](const fs::path& temp) -> void
     {
         save_to_file_bin(temp.string(), store);
@@ -3153,12 +3171,23 @@ auto compile<foliage_store>(asset_manager& am, const fs::path& key, const fs::pa
         APPLOG_ERROR("Failed compilation of {0} -> {1} with error: {2}", str_input, output.filename().string(), err.message());
         return false;
     }
-    if(!write_manifest_file<foliage_store>(absolute_path, output))
+    if(!write_manifest(output, manifest))
     {
         APPLOG_ERROR("Failed to write manifest for compiled foliage_store: {0}", output.string());
         return false;
     }
     return true;
+}
+
+auto is_foliage_instances_compiled(const fs::path& key, const fs::path& output, float density) -> bool
+{
+    return is_compiled_with<foliage_store>(key, output, get_foliage_compile_parameters(density));
+}
+
+template<>
+auto compile<foliage_store>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+{
+    return compile_foliage_instances(key, output);
 }
 
 template<>

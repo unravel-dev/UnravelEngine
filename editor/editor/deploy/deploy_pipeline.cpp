@@ -12,6 +12,7 @@
 #include <deploy/dependencies.h>
 #include <deploy/extras.h>
 #include <deploy/files.h>
+#include <deploy/foliage_variants.h>
 #include <deploy/folders.h>
 #include <deploy/icon_image.h>
 #include <deploy/keys.h>
@@ -63,6 +64,7 @@ constexpr const char* STEP_FOLDER = "Deploy Folder";
 constexpr const char* STEP_COOK_TEXTURES = "Cooking Textures";
 constexpr const char* STEP_COOK_ENGINE_TEXTURES = "Cooking Engine Textures";
 constexpr const char* STEP_COOK_AUDIO = "Cooking Audio";
+constexpr const char* STEP_COOK_FOLIAGE = "Cooking Foliage";
 constexpr const char* STEP_COOK_SHADERS = "Cooking Shaders";
 constexpr const char* STEP_COMPILE_SCRIPTS = "Compiling Scripts";
 constexpr const char* STEP_DEPENDENCIES = "Dependencies";
@@ -126,6 +128,8 @@ struct deploy_plan
     std::vector<texture_cook_plan> engine_textures;
     /// The project's audio clips the profile compiles differently from the editor.
     audio_cook_plan audio;
+    /// The project's foliage instances, without the plants the profile's foliage density leaves out.
+    foliage_cook_plan foliage;
     shader_cook_plan shaders;
     /// Android deploys only: the package built from the deployed data.
     android_package_plan android;
@@ -512,20 +516,25 @@ auto make_plan(rtti::context& ctx,
                                       am.get_database_snapshot("app:/"),
                                       left_out,
                                       asset_compiler::get_editor_audio_defaults());
+    plan.foliage = make_foliage_cook_plan(get_project_root(), params, plan.runtime_settings, am.get_database_snapshot("app:/"), left_out);
     plan.shaders = make_shader_cook_plan(get_project_root(),
                                          params,
                                          plan.runtime_settings,
                                          am.get_database_snapshot("engine:/"),
                                          am.get_database_snapshot("app:/"),
                                          left_out);
-    // The cooked prefabs, the texture and audio variants and the cooked shaders: no file is in two of them, so their
-    // order does not matter.
+    // The cooked prefabs, the texture, audio and foliage variants and the cooked shaders: no file is in two of them, so
+    // their order does not matter.
     const auto engine_shaders = plan.shaders.has_work() ? plan.shaders.protocols.front().variants : fs::path{};
     const auto app_shaders = plan.shaders.has_work() ? plan.shaders.protocols.back().variants : fs::path{};
     plan.app = make_protocol_job(am,
                                  data_params,
                                  CONTENT_PROTOCOL,
-                                 {staging / CONTENT_PROTOCOL, plan.textures.front().variants, plan.audio.variants, app_shaders},
+                                 {staging / CONTENT_PROTOCOL,
+                                  plan.textures.front().variants,
+                                  plan.audio.variants,
+                                  plan.foliage.variants,
+                                  app_shaders},
                                  left_out);
     plan.engine = make_protocol_job(am,
                                     data_params,
@@ -975,7 +984,7 @@ struct cook_jobs
     deploy_jobs scripts;
     /// The engine's textures and the shaders.
     deploy_jobs engine;
-    /// The project's textures, its audio, its script library and the shaders.
+    /// The project's textures, its audio, its foliage, its script library and the shaders.
     deploy_jobs app;
 };
 
@@ -987,6 +996,13 @@ auto schedule_cooks(threader& th, asset_manager& am, const std::shared_ptr<const
     const auto audio = schedule_step(th, timed(plan, {STEP_COOK_AUDIO, [plan]() { cook_audio(plan->audio); }}));
     const auto scripts = schedule_step(th, timed(plan, {STEP_COMPILE_SCRIPTS, [plan, &am]() { build_script_library(am, *plan); }}));
     cook_jobs cooks{{textures, engine_textures, audio, scripts}, {scripts}, {engine_textures}, {textures, audio, scripts}};
+    // A project without foliage has no step for it.
+    if(plan->foliage.has_work())
+    {
+        const auto foliage = schedule_step(th, timed(plan, {STEP_COOK_FOLIAGE, [plan]() { cook_foliage(plan->foliage); }}));
+        cooks.all.push_back(foliage);
+        cooks.app.push_back(foliage);
+    }
     if(plan->shaders.has_work())
     {
         const auto shaders = schedule_step(th, timed(plan, {STEP_COOK_SHADERS, [plan]() { cook_shaders(plan->shaders); }}));

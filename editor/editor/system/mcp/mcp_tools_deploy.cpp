@@ -1445,7 +1445,8 @@ void register_deploy_tools(mcp_tool_registry& registry)
              "until the editor closes and opens it in the default browser. Textures the profile compiles differently "
              "from the editor (its formats, its defaults) are cooked first (Cooking Textures and Cooking Engine "
              "Textures), so are audio clips (Cooking Audio: its audio default, a clip's own compression for its "
-             "platform) and shaders for a renderer the "
+             "platform), Foliage components' instances (Cooking Foliage: without the plants the profile's foliage "
+             "Density Scale leaves out) and shaders for a renderer the "
              "editor does not compile for (Cooking Shaders: WGSL and, with web_graphics webgpu_then_webgl2 or webgl2, GLSL ES for the web); all are kept in the project's "
              "cache/profiles/<profile> for its next deploys.",
          .input_schema_json =

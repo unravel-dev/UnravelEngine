@@ -171,6 +171,13 @@ public:
      */
     auto find_store(const asset_handle<foliage_store>& handle) const -> std::shared_ptr<const foliage_store>;
 
+    /**
+     * @brief How many plants of the store @p handle names the project's foliage Density Scale keeps, which is all a
+     * build of it holds (foliage_store::count_kept_instances); 0 before the store's first load. Counted once a change
+     * of the store or of the density and kept while the store is. Main thread.
+     */
+    auto get_kept_instance_count(const asset_handle<foliage_store>& handle) -> size_t;
+
 private:
     /// The physics world is made or torn down with play: the plants' colliders start over.
     void on_play_begin(rtti::context& ctx);
@@ -258,6 +265,16 @@ private:
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
     std::unique_ptr<foliage_colliders> colliders_;
     std::map<hpp::uuid, std::unique_ptr<foliage_gpu_store>> gpu_stores_;
+    /// The last get_kept_instance_count of each store: the store it counted (dropped with it, release_idle), its
+    /// revision and the density, and the count.
+    struct kept_count
+    {
+        std::weak_ptr<const foliage_store> store;
+        uint64_t revision = 0;
+        float density = -1.0f;
+        size_t count = 0;
+    };
+    std::map<hpp::uuid, kept_count> kept_counts_;
     std::map<const mesh*, mesh_cache_entry> meshes_;
     std::map<scatter_key, scatter_entry> scatter_;
     /// Rings let go of whose jobs still run: they go once those are done, on the main thread.

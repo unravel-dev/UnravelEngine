@@ -96,6 +96,7 @@
 #include <threadpp/thread_pool.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -866,6 +867,144 @@ void test_thinning()
     check(std::includes(full.begin(), full.end(), high.begin(), high.end()), "and of what full density keeps");
     const float share = float(low.size()) / float(full.size());
     check(std::abs(share - 0.3f) < 0.05f, "a density of 0.3 keeps about 30% of the plants: " + std::to_string(share));
+}
+
+/// The bytes of @p instance without its cell index, which a store rewrites when it drops a cell.
+auto instance_bytes(foliage_instance instance) -> std::array<uint8_t, sizeof(foliage_instance)>
+{
+    instance.cell = 0;
+    std::array<uint8_t, sizeof(foliage_instance)> bytes{};
+    std::memcpy(bytes.data(), &instance, sizeof(instance));
+    return bytes;
+}
+
+void test_thinned_out_store()
+{
+    check(foliage_resolve_density(0.4f) == 0.4f && foliage_resolve_density(-1.0f) == 0.0f && foliage_resolve_density(3.0f) == 1.0f &&
+              foliage_resolve_density(std::numeric_limits<float>::quiet_NaN()) == 1.0f &&
+              foliage_resolve_density(std::numeric_limits<float>::infinity()) == 1.0f,
+          "a density resolves to 0 to 1, and to 1 when it is no finite number");
+    const auto original = make_grid_store(48, 2.0f);
+    auto whole = original;
+    check(whole.remove_thinned_out(1.0f) == 0 && whole.remove_thinned_out(std::numeric_limits<float>::quiet_NaN()) == 0 &&
+              whole.get_revision() == original.get_revision(),
+          "a density of 1 removes no plant and changes nothing");
+
+    constexpr float density = 0.4f;
+    std::map<uint32_t, std::array<uint8_t, sizeof(foliage_instance)>> kept_bytes;
+    std::map<uint32_t, std::pair<math::vec3, math::vec3>> kept_boxes;
+    size_t out_ranked = 0;
+    for(const auto& cell : original.get_cells())
+    {
+        for(const auto& instance : cell.instances)
+        {
+            if(foliage_thinning_rank(instance.id) < density)
+            {
+                kept_bytes[instance.id] = instance_bytes(instance);
+                kept_boxes[instance.id] = {cell.box_min, cell.box_size};
+            }
+            else
+            {
+                ++out_ranked;
+            }
+        }
+    }
+    require(out_ranked > 0 && !kept_bytes.empty(), "the grid has plants on both sides of the density");
+    auto thinned = original;
+    check_eq(thinned.remove_thinned_out(density), out_ranked, "it removes every plant whose rank is not below the density");
+    check(thinned.get_revision() != original.get_revision(), "a thinned store has a new revision");
+    check_eq(thinned.get_instance_count(), kept_bytes.size(), "and keeps every other plant");
+    bool same = true;
+    bool cells_indexed = true;
+    for(size_t c = 0; c < thinned.get_cells().size(); ++c)
+    {
+        const auto& cell = thinned.get_cells()[c];
+        cells_indexed = cells_indexed && !cell.instances.empty() && thinned.find_cell(cell.x, cell.z) == int(c);
+        for(const auto& instance : cell.instances)
+        {
+            const auto bytes = kept_bytes.find(instance.id);
+            const auto box = kept_boxes.find(instance.id);
+            same = same && bytes != kept_bytes.end() && bytes->second == instance_bytes(instance) && instance.cell == c &&
+                   box->second.first == cell.box_min && box->second.second == cell.box_size;
+        }
+    }
+    check(same, "a kept plant keeps its bytes and its cell its box: it stands exactly where it stood");
+    check(cells_indexed, "no cell is left empty, and the cells are found by their place");
+    check(thinned.get_max_scale() == original.get_max_scale() && thinned.get_next_id() == original.get_next_id(),
+          "the store keeps its largest scale and its next id");
+
+    // What a reader draws at the density, or below it (a component's own Density Scale), is the same plants.
+    const auto drawn_ids = [](const foliage_store& store, float drawn_density)
+    {
+        std::set<uint32_t> ids;
+        for(const auto& plant : flatten(store))
+        {
+            if(foliage_thinning_rank(plant.id) < drawn_density)
+            {
+                ids.insert(plant.id);
+            }
+        }
+        return ids;
+    };
+    check(drawn_ids(thinned, density) == drawn_ids(original, density) &&
+              drawn_ids(thinned, density * 0.5f) == drawn_ids(original, density * 0.5f),
+          "the thinned store draws the plants the whole one draws at the density and below it");
+
+    const auto path = temp_path("foliage_thinned.finst");
+    save_to_file_bin(path.string(), std::make_shared<foliage_store>(thinned));
+    auto loaded = std::make_shared<foliage_store>();
+    check(load_from_file_bin(path.string(), loaded) && loaded->get_instance_count() == thinned.get_instance_count() &&
+              loaded->get_cells().size() == thinned.get_cells().size(),
+          "a thinned store saves and loads");
+    auto missing = std::make_shared<foliage_store>();
+    check(!load_from_file_bin(temp_path("foliage_missing.finst").string(), missing), "loading a missing store says it failed");
+
+    auto none = original;
+    check(none.remove_thinned_out(0.0f) == original.get_instance_count() && none.get_cells().empty(),
+          "a density of 0 removes every plant and every cell");
+
+    check(original.count_kept_instances(1.0f) == original.get_instance_count() &&
+              original.count_kept_instances(density) == kept_bytes.size() &&
+              original.count_kept_instances(density) == thinned.count_kept_instances(density) &&
+              thinned.count_kept_instances(density * 0.5f) == drawn_ids(original, density * 0.5f).size(),
+          "a store and its thinned copy count the same plants at the density and below it");
+
+    // The largest plant left out: the thinned store still reaches as the whole one does, saved and loaded too.
+    uint32_t tall_id = FOLIAGE_GENERATED_ID_BIT;
+    while(foliage_thinning_rank(tall_id) < density)
+    {
+        ++tall_id;
+    }
+    auto with_tall = make_grid_store(8, 2.0f);
+    std::vector<foliage_placement> tall = {make_plant(math::vec3(3.0f, 0.0f, 3.0f), 0.0f, 3.0f)};
+    tall.front().id = tall_id;
+    with_tall.add(tall);
+    require(with_tall.get_max_scale() == 3.0f, "the tall plant is the store's largest");
+    auto thinned_tall = std::make_shared<foliage_store>(with_tall);
+    thinned_tall->remove_thinned_out(density);
+    check(thinned_tall->get_max_scale() == 3.0f && thinned_tall->get_thinned_max_scale() == 3.0f &&
+              thinned_tall->get_thinned_density() == density,
+          "a thinned store keeps the largest scale of the store it was thinned out of, and its density");
+    const auto tall_path = temp_path("foliage_thinned_tall.finst");
+    save_to_file_bin(tall_path.string(), thinned_tall);
+    auto tall_loaded = std::make_shared<foliage_store>();
+    check(load_from_file_bin(tall_path.string(), tall_loaded) && tall_loaded->get_max_scale() == 3.0f &&
+              tall_loaded->get_thinned_density() == density &&
+              tall_loaded->count_kept_instances(density) == tall_loaded->get_instance_count() &&
+              tall_loaded->count_kept_instances(density * 0.5f) == with_tall.count_kept_instances(density * 0.5f),
+          "and once saved and loaded, counting every plant it holds at its density and the right ones below it");
+    auto erased_tall = std::make_shared<foliage_store>(with_tall);
+    erased_tall->remove(math::vec3(0.0f),
+                        -1.0f,
+                        [tall_id](const foliage_placement& plant)
+                        {
+                            return plant.id == tall_id;
+                        });
+    save_to_file_bin(tall_path.string(), erased_tall);
+    auto erased_loaded = std::make_shared<foliage_store>();
+    check(load_from_file_bin(tall_path.string(), erased_loaded) && erased_loaded->get_max_scale() == 1.0f &&
+              erased_loaded->get_thinned_max_scale() == 0.0f && erased_loaded->get_thinned_density() == 1.0f,
+          "a store never thinned works its largest scale out from its plants when it loads");
 }
 
 void test_distance_thinning()
@@ -3704,6 +3843,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_foliage_shading_packing());
     RUN_CASE(test_view_selection());
     RUN_CASE(test_thinning());
+    RUN_CASE(test_thinned_out_store());
     RUN_CASE(test_distance_thinning());
     RUN_CASE(test_shadow_selection());
     RUN_CASE(test_gpu_cull_plan());

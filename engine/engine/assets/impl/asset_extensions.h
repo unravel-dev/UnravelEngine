@@ -417,7 +417,8 @@ inline auto get_format_version<unravel::foliage_type>() -> uint64_t
 template<>
 inline auto get_format_version<unravel::foliage_store>() -> uint64_t
 {
-    return 1;
+    // 2: the largest scale of the store a deploy thinned it out of, and the density it thinned it to.
+    return 2;
 }
 
 template<>
