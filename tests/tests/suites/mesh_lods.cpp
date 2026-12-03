@@ -16,6 +16,8 @@
  *   - a level of pieces of mixed sizes passes over a piece that does not fit what is left of its budget for the
  *     smaller ones after it, so it lands at its budget;
  *   - mesh::find_card_submeshes tells the submesh of leaf cards from the trunk;
+ *   - get_foliage_type_branches reads where a plant's branches reach out from: its trunk's axis and radius from the
+ *     canopy's bake, its origin without a trunk;
  *   - mesh::bake_canopy finds the box the leaf cards fill in the mesh's root space (the whole mesh's without cards) and
  *     the cards' area there (none without cards), bends their normals and tangent frames toward its ellipsoid's and
  *     leaves the trunk, and a mesh with morph targets, alone;
@@ -31,6 +33,7 @@
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/morph_targets.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -558,6 +561,31 @@ auto get_test_card_area(const mesh::load_data& data, const std::vector<bool>& ca
     return area;
 }
 
+/// Where a plant's branches reach out from (get_foliage_type_branches), read from the trunk the canopy's bake finds.
+void test_branch_reach()
+{
+    // The tube stands about the y axis with a radius of 0.3; the cards reach out to the box's widest side.
+    auto tree = make_tree_load_data();
+    mesh::bake_canopy(tree, mesh::find_card_submeshes(tree), 0.0f);
+    const math::bbox box = tree.bbox;
+    auto trunkless = make_tree_load_data();
+    mesh::bake_canopy(trunkless, mesh::find_card_submeshes(trunkless), 0.0f);
+    trunkless.trunk_bbox = math::bbox{};
+    mesh loaded;
+    require(loaded.load_mesh(std::move(tree), false), "the tree loads");
+    const auto branches = get_foliage_type_branches(loaded);
+    const float reach = std::max({-box.min.x, box.max.x, -box.min.z, box.max.z});
+    check(std::abs(branches.x) < 1e-4f && std::abs(branches.y) < 1e-4f && std::abs(branches.z - 0.3f) < 1e-4f &&
+              std::abs(branches.w - 1.0f / (reach - 0.3f)) < 1e-4f,
+          "a tree's branches reach out from its trunk's side to the widest side of its box");
+    // Without a trunk (a fern, a shrub as one mass) they reach out from where the plant stands, the mesh's origin.
+    mesh fern;
+    require(fern.load_mesh(std::move(trunkless), false), "the plant without a trunk loads");
+    const auto fern_branches = get_foliage_type_branches(fern);
+    check(fern_branches.x == 0.0f && fern_branches.y == 0.0f && fern_branches.z == 0.0f && std::abs(fern_branches.w - 1.0f / reach) < 1e-4f,
+          "a plant without a trunk reaches out from its origin");
+}
+
 /// The trunk a canopy's bake finds: the tube under the leaf cards, in the root space; a mesh without cards stands on its
 /// lower half.
 void test_trunk()
@@ -863,6 +891,7 @@ void run_mesh_lods_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_mixed_pieces_fill_the_budget());
     RUN_CASE(test_canopy());
     RUN_CASE(test_trunk());
+    RUN_CASE(test_branch_reach());
 }
 
 } // namespace

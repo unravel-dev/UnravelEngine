@@ -33,6 +33,10 @@ constexpr uint8_t FOLIAGE_VELOCITY_MAX_LOD = 1;
 /// shadow (sways, or its material animates it): a tree's crown would carry its moving shadow into the far cascades,
 /// which would then be drawn again every frame. Grass, ferns and shrubs move in their shadows; trees cast still ones.
 constexpr float FOLIAGE_SHADOW_SWAY_MAX_REACH = 4.0f;
+/// How far a branch swings at a Branch Sway and a wind strength of 1, as a share of its length out from the trunk
+/// (foliage_wind.sh's FOLIAGE_BRANCH_SWING): its push is at most this much along the wind and half of it along the
+/// plant's up axis.
+constexpr float FOLIAGE_BRANCH_SWING = 0.12f;
 /// How a type moves in its shadows (foliage_type_draw::wind.w, foliage_wind.sh's u_foliage_wind.w): it casts a still
 /// shadow; it sways in its shadows while the wind blows; or its material animates its shadow (a World Position Offset
 /// or an Opacity Mask), wind or none.
@@ -81,9 +85,20 @@ struct foliage_wind_field
  */
 ENGINE_EXPORT auto get_foliage_type_wind(const foliage_type& type) -> math::vec4;
 
+/// How a plant of @p type whose branches reach out as @p branches says (get_foliage_type_branches) sways beyond its lean
+/// (foliage_type_draw::sway): its Wind Stiffness (0 to 0.95), its Branch Sway (0 to 1; 0 when the branches reach no
+/// farther than the trunk, where it would move nothing), 0 and 0.
+ENGINE_EXPORT auto get_foliage_type_sway(const foliage_type& type, const math::vec4& branches) -> math::vec4;
+
+/// Where the branches of a plant drawn with @p mesh_ref reach out from (foliage_type_draw::branches): the x and z of its
+/// trunk's axis in the mesh's root space (get_foliage_impostor_trunk: a trunk taller than it is wide under leaf cards;
+/// the mesh's origin, where the plant stands, without one), the trunk's radius (0 without one), and 1 over how far past
+/// it the full-detail box reaches across (0 when it reaches no farther).
+ENGINE_EXPORT auto get_foliage_type_branches(const mesh& mesh_ref) -> math::vec4;
+
 /// Metres per unit of a plant's scale that a plant of @p type reaching @p reach from its base (its sphere's radius plus
 /// its centre's distance) can swing in wind @p field: its bend and flutter times the strongest gust, at most twice its
-/// reach.
+/// reach, and its branches' sway over the span they reach out (foliage_type_draw::branches).
 ENGINE_EXPORT auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_field& field, float reach) -> float;
 
 /// The mesh of a type within @p bounds as the wind reads it (foliage_type_draw::shape): its lowest y, 1 over its
@@ -174,6 +189,7 @@ struct ENGINE_EXPORT foliage_draw_uniforms
     gfx::program::uniform_ptr u_foliage_node;
     gfx::program::uniform_ptr u_foliage_wind;
     gfx::program::uniform_ptr u_foliage_shape;
+    gfx::program::uniform_ptr u_foliage_sway;
     gfx::program::uniform_ptr u_wind_field;
     gfx::program::uniform_ptr u_foliage_thinning;
     gfx::program::uniform_ptr u_foliage_canopy;

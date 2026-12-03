@@ -3607,6 +3607,29 @@ void test_wind()
     draw.wind = math::vec4(0.0f);
     draw.has_animated_offset = true;
     check(draw.moves(false, 0.0f), "a type whose World Position Offset animates moves in still air too");
+    type.wind_stiffness = 2.0f;
+    type.wind_branch = -1.0f;
+    const math::vec4 reaching(0.0f, 0.0f, 0.3f, 0.5f);
+    check(get_foliage_type_sway(type, reaching) == math::vec4(0.95f, 0.0f, 0.0f, 0.0f),
+          "a type's stiffness is held to 0.95 and its branch sway to 0 or more");
+    type.wind_stiffness = 0.4f;
+    type.wind_branch = 0.5f;
+    foliage_type_draw branching;
+    branching.sway = get_foliage_type_sway(type, reaching);
+    check(branching.sway == math::vec4(0.4f, 0.5f, 0.0f, 0.0f) && branching.sways(0.0f), "a type whose branches sway sways in any wind");
+    branching.sway = get_foliage_type_sway(type, math::vec4(0.0f, 0.0f, 0.3f, 0.0f));
+    check(branching.sway.y == 0.0f && !branching.sways(0.0f), "branches that reach no farther than the trunk do not sway, and cost nothing");
+
+#ifdef GI_TESTS_SHADER_DIR
+    const auto wind_shader = read_text(std::string(GI_TESTS_SHADER_DIR) + "/foliage/foliage_wind.sh");
+    const std::string swing_define = "#define FOLIAGE_BRANCH_SWING ";
+    const auto swing_at = wind_shader.find(swing_define);
+    const float shader_swing = swing_at != std::string::npos ? std::stof(wind_shader.substr(swing_at + swing_define.size())) : 0.0f;
+    check_near(shader_swing, FOLIAGE_BRANCH_SWING, 1e-6f, "the shader swings branches as far as the cull spheres grow for (FOLIAGE_BRANCH_SWING)");
+    check(wind_shader.find("float lean = saturate((share - stiffness) / max(1.0 - stiffness, 0.05));") != std::string::npos &&
+              wind_shader.find("sway * lean * lean * (1.0 - stiffness) * reach") != std::string::npos,
+          "the part above a plant's stiff share leans as a plant that tall would: at a stiffness of 0, by the share alone");
+#endif
 
     // How the types move in their shadows: a small one moved by its offset, wind or none; a small swaying one while the
     // wind blows; a large one never (trees cast still shadows).
@@ -3642,6 +3665,19 @@ void test_wind()
               view.types[2].wind.w == FOLIAGE_SHADOW_STILL,
           "in the wind the swaying one sways in its shadows too");
     check(view.input.types[1].sway_margin > 0.0f, "and its sphere grows by its swing");
+    // Branches sway on top of the lean by their length out from the trunk, at most the span they reach over, along the
+    // wind and half as far along the up axis, which a slope can lean into the wind.
+    const float leaning = view.input.types[1].sway_margin;
+    view.types[1].sway.y = 0.5f;
+    view.types[1].branches = math::vec4(0.0f, 0.0f, 0.1f, 1.0f / 0.4f);
+    apply_foliage_wind(view, breeze);
+    const float wind_strength = breeze.values[0].z * (1.0f + breeze.values[1].x);
+    check_near(view.input.types[1].sway_margin - leaning,
+               1.5f * FOLIAGE_BRANCH_SWING * 0.5f * wind_strength * 0.4f,
+               1e-5f,
+               "a type whose branches sway grows its sphere by their farthest swing");
+    view.types[1].sway.y = 0.0f;
+    view.types[1].branches = math::vec4(0.0f);
     view.input.types[0].casts_shadows = false;
     view.input.types[1].casts_shadows = false;
     apply_foliage_wind(view, breeze);
@@ -4060,8 +4096,14 @@ void test_wind_round_trips()
     type.wind_bend = 0.7f;
     type.wind_flutter = 0.2f;
     type.wind_distance = 80.0f;
+    type.wind_stiffness = 0.4f;
+    type.wind_branch = 0.6f;
     const auto loaded = round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(type);
-    check(loaded.wind_bend == 0.7f && loaded.wind_flutter == 0.2f && loaded.wind_distance == 80.0f, "a Foliage Type keeps how it sways");
+    check(loaded.wind_bend == 0.7f && loaded.wind_flutter == 0.2f && loaded.wind_distance == 80.0f && loaded.wind_stiffness == 0.4f &&
+              loaded.wind_branch == 0.6f,
+          "a Foliage Type keeps how it sways");
+    const auto binary_type = round_trip<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(type);
+    check(binary_type.wind_stiffness == 0.4f && binary_type.wind_branch == 0.6f, "a Foliage Type keeps how stiff it stands and how its branches sway in a binary document");
 
     // And how it thins out far away, in a scene file and a binary document.
     foliage_type thinning;

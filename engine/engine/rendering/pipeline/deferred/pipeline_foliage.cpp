@@ -94,17 +94,19 @@ auto make_foliage_shadow_key(const foliage_component& component,
             key = foliage_mix_key(key, select.lods.screen_sizes.data(), select.lods.screen_sizes.size() * sizeof(float));
         }
         // Not the sway margin: still plants cast the same shadow whatever margin chose them (a wider one only tests more
-        // of them), and the swaying band's key holds what moves it. The offset's margin reaches plants into a face, and
-        // how the type moves in its shadows decides the plants the still band leaves to the swaying one.
-        const float type_settings[9] = {select.lods.cull_screen_size,
-                                        select.lods.fade_width,
-                                        select.max_distance,
-                                        select.shadow_distance,
-                                        select.casts_shadows ? 1.0f : 0.0f,
-                                        select.lods.thinning_screen_size,
-                                        select.lods.thinning_keep,
-                                        select.offset_margin,
-                                        type.wind.w};
+        // of them), and the swaying band's key holds what moves it (make_foliage_swaying_key). The offset's margin
+        // reaches plants into a face, and the type's wind distance and how it moves in its shadows decide the plants the
+        // still band leaves to the swaying one.
+        const float type_settings[10] = {select.lods.cull_screen_size,
+                                         select.lods.fade_width,
+                                         select.max_distance,
+                                         select.shadow_distance,
+                                         select.casts_shadows ? 1.0f : 0.0f,
+                                         select.lods.thinning_screen_size,
+                                         select.lods.thinning_keep,
+                                         select.offset_margin,
+                                         type.wind.z,
+                                         type.wind.w};
         key = foliage_mix_key(key, type_settings, sizeof(type_settings));
     }
     const float step[3] = {std::floor(camera.x / FOLIAGE_SHADOW_CAMERA_STEP),
@@ -113,6 +115,32 @@ auto make_foliage_shadow_key(const foliage_component& component,
     key = foliage_mix_key(key, step, sizeof(step));
     key = foliage_mix_key(key, &focal, sizeof(focal));
     return foliage_mix_key(key, &lod_bias, sizeof(lod_bias));
+}
+
+/// The key of @p draw's swaying shadow band, from its component's @p key: what moves its plants, the wind as it blows
+/// now (its clock, strength, gusts and their travel), the materials' time while one animates a type's shadows
+/// (@p is_animated), and how each type answers the wind and where its mesh bends from. A paused game holds the clocks,
+/// and the shadow still follows an edit of the Wind or of a type.
+auto make_foliage_swaying_key(uint64_t key, const foliage_view_draw& draw, bool is_animated) -> uint64_t
+{
+    const auto& field = draw.wind.values;
+    const float wind[10] = {field[0].x,
+                            field[0].y,
+                            field[0].z,
+                            field[0].w,
+                            field[1].x,
+                            field[1].y,
+                            field[1].z,
+                            field[2].x,
+                            field[2].y,
+                            is_animated ? get_material_graph_time() : 0.0f};
+    key = foliage_mix_key(key, wind, sizeof(wind));
+    for(const auto& type : draw.types)
+    {
+        const math::vec4 answer[3] = {math::vec4(type.wind.x, type.wind.y, type.sway.x, type.sway.y), type.branches, type.shape};
+        key = foliage_mix_key(key, answer, sizeof(answer));
+    }
+    return key;
 }
 
 /// Whether a plant @p draw draws moves from one frame to the next: the wind blows on a type that sways, or a World
@@ -1100,9 +1128,7 @@ void deferred::add_foliage_shadow_caster(const foliage_component& component, fol
     auto& still = add_caster(foliage_shadow_band::still, key, bounds);
     if(draw.wind.shadow_distance > 0.0f && reach > 0.0f && has_swaying_bounds)
     {
-        // Its key holds what moves it: the wind's clock, and the materials' time while one animates a type's shadows.
-        const float clocks[2] = {draw.wind.values[0].w, is_animated ? get_material_graph_time() : 0.0f};
-        auto& swaying = add_caster(foliage_shadow_band::swaying, foliage_mix_key(key, clocks, sizeof(clocks)), swaying_bounds);
+        auto& swaying = add_caster(foliage_shadow_band::swaying, make_foliage_swaying_key(key, draw, is_animated), swaying_bounds);
         swaying.selector = &still;
     }
 }

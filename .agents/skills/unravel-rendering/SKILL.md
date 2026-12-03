@@ -282,7 +282,12 @@ Pipeline, targets and draws:
   LODs keep open edges where they are, and dropping pieces below a level's error is refused when it would empty a
   submesh, so a canopy of leaf cards (every vertex on an open edge) keeps every card without it. Preserve Area drops
   whole cards in a weighted random order and grows the kept ones to keep the area; the grown cards are vertex copies
-  appended after the mesh's own vertices, which only the LOD index buffers reach.
+  appended after the mesh's own vertices, which only the LOD index buffers reach. Branch Sway reads no per-vertex
+  data: `foliage_wind.sh` moves a vertex by its offset from the trunk (`u_foliage_sway[1]`,
+  `get_foliage_type_branches`) against a direction that turns with the clock, a smooth field, so a card and the twig
+  it sits on move alike; a per-submesh or per-angle value would tear them apart. The FOLIAGE variants take no extra vertex inputs: a
+  second stream, or more attributes of the main one, costs every plant's vertex fetch in every pass; derive a
+  per-vertex value in the shader from the position and per-type uniforms instead.
 - A Foliage Type with Impostor on draws its far plants as one quad each (`foliage/vs_foliage_impostor.eshader`,
   `fs_foliage_impostor.eshader`): a level after the mesh LODs that draw above its Impostor Screen Size, the finer
   ones below it left out (`foliage_lod_table::impostor_lod`), drawn only while the type's bake is current

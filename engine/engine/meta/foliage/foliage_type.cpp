@@ -267,11 +267,29 @@ REFLECT(foliage_type)
             entt::attribute{"max", 2.0f},
             entt::attribute{"step", 0.01f},
         })
+        .data<&foliage_type::wind_stiffness>("wind_stiffness"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "wind_stiffness"},
+            entt::attribute{"pretty_name", "Wind Stiffness"},
+            entt::attribute{"tooltip", "The share of the plant's height, from its base up, that does not lean in the wind: 0 bends it from the ground as grass, about 0.4 keeps a tree's trunk upright. Its branches still sway there with Branch Sway, and its leaves still flutter."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 0.95f},
+            entt::attribute{"step", 0.01f},
+        })
         .data<&foliage_type::wind_flutter>("wind_flutter"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "wind_flutter"},
             entt::attribute{"pretty_name", "Wind Flutter"},
             entt::attribute{"tooltip", "How much the plant's blades and leaves flutter in the wind, with the Wind's Turbulence."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.01f},
+        })
+        .data<&foliage_type::wind_branch>("wind_branch"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "wind_branch"},
+            entt::attribute{"pretty_name", "Branch Sway"},
+            entt::attribute{"tooltip", "How far the plant's branches and leaf clusters sway on their own in the wind, the more the farther they hang out from the trunk, those around the plant in turn."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.01f},
@@ -422,6 +440,8 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("far_canopy", obj.far_canopy));
     try_save(ar, ser20::make_nvp("impostor_far_colour", obj.impostor_far_colour));
     try_save(ar, ser20::make_nvp("collision", obj.collision));
+    try_save(ar, ser20::make_nvp("wind_stiffness", obj.wind_stiffness));
+    try_save(ar, ser20::make_nvp("wind_branch", obj.wind_branch));
     // Changes here should be reflected in ex::get_format_version<foliage_type>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_type, ser20::oarchive_associative_t);
@@ -466,6 +486,8 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("far_canopy", obj.far_canopy));
     try_load(ar, ser20::make_nvp("impostor_far_colour", obj.impostor_far_colour));
     try_load(ar, ser20::make_nvp("collision", obj.collision));
+    try_load(ar, ser20::make_nvp("wind_stiffness", obj.wind_stiffness));
+    try_load(ar, ser20::make_nvp("wind_branch", obj.wind_branch));
 }
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_binary_t);

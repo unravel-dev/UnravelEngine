@@ -25,6 +25,7 @@
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/foliage/foliage_collision.h>
+#include <engine/foliage/foliage_renderer.h>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <editor/foliage/foliage_impostor_baker.h>
 #include <engine/meta/rendering/material.hpp>
@@ -2434,11 +2435,17 @@ void inspect_foliage_impostor_bake(rtti::context& ctx, const asset_handle<foliag
     ImGui::SetItemTooltipEx("%s", "Draws the mesh from every frame again and writes the impostor's atlases beside the type.");
 }
 
-/// Puts on the rows of @p type what its mesh and bake make of them: a Canopy Occlusion over a mesh without a canopy
-/// darkens nothing, a Far Impostor Screen Size that leaves no far form changes nothing, a far canopy waits for the
-/// impostor's colour, and a Collision whose shape the mesh's compile did not find collides with nothing.
+/// Puts on the rows of @p type what its settings, mesh and bake make of them: a Wind Stiffness without a Wind Bend
+/// changes nothing, a Branch Sway over a mesh that reaches no farther than its trunk moves nothing, a Canopy
+/// Occlusion over a mesh without a canopy darkens nothing, a Far Impostor Screen Size that leaves no far form changes
+/// nothing, a far canopy waits for the impostor's colour, and a Collision whose shape the mesh's compile did not find
+/// collides with nothing.
 void add_foliage_type_notes(row_notes& notes, const foliage_type& type)
 {
+    if(type.wind_stiffness > 0.0f && !(type.wind_bend > 0.0f))
+    {
+        notes.add("wind_stiffness", {true, "Wind Stiffness shapes the lean, so it does nothing while Wind Bend is 0."});
+    }
     auto mesh_ptr = type.mesh_asset ? type.mesh_asset.try_get() : nullptr;
     if(!mesh_ptr || asset_handle<mesh>::is_empty(mesh_ptr))
     {
@@ -2459,6 +2466,10 @@ void add_foliage_type_notes(row_notes& notes, const foliage_type& type)
                   {true,
                    "No far form is drawn: it needs a size between the Cull Screen Size and the Impostor Screen Size, and "
                    "a level left after the mesh's."});
+    }
+    if(type.wind_branch > 0.0f && mesh_ptr->get_detail_bounds().is_populated() && !(get_foliage_type_branches(*mesh_ptr).w > 0.0f))
+    {
+        notes.add("wind_branch", {true, "The branches do not sway: the mesh reaches out no farther than its trunk."});
     }
     if(type.collision != foliage_collision::none && make_foliage_collision_shape(type, mesh_ptr.get()).kind == foliage_collision::none)
     {

@@ -674,6 +674,8 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
         select.casts_shadows = draw.type->casts_shadows && casts_shadows;
         select.shadow_distance = draw.type->shadow_distance;
         draw.wind = get_foliage_type_wind(*draw.type);
+        draw.branches = get_foliage_type_branches(*draw.mesh_ptr);
+        draw.sway = get_foliage_type_sway(*draw.type, draw.branches);
         draw.shape = get_foliage_type_shape(detail);
         draw.base_light = get_foliage_type_base_light(*draw.type);
         draw.canopy = get_foliage_type_canopy(*draw.type, draw.mesh_ptr->get_canopy_bounds());

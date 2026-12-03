@@ -34,6 +34,7 @@ void foliage_draw_uniforms::create()
     cache.cache_uniform(nullptr, u_foliage_node, "u_foliage_node", bgfx::UniformType::Mat4);
     cache.cache_uniform(nullptr, u_foliage_wind, "u_foliage_wind", bgfx::UniformType::Vec4);
     cache.cache_uniform(nullptr, u_foliage_shape, "u_foliage_shape", bgfx::UniformType::Vec4);
+    cache.cache_uniform(nullptr, u_foliage_sway, "u_foliage_sway", bgfx::UniformType::Vec4, 2);
     cache.cache_uniform(nullptr, u_wind_field, "u_wind_field", bgfx::UniformType::Vec4, 4);
     cache.cache_uniform(nullptr, u_foliage_thinning, "u_foliage_thinning", bgfx::UniformType::Vec4);
     cache.cache_uniform(nullptr, u_foliage_canopy, "u_foliage_canopy", bgfx::UniformType::Vec4, 2);
@@ -56,6 +57,9 @@ void foliage_draw_uniforms::submit(uint32_t instance_base,
     gfx::set_uniform(u_foliage_node, node);
     gfx::set_uniform(u_foliage_wind, type != nullptr ? type->wind : math::vec4(0.0f));
     gfx::set_uniform(u_foliage_shape, type != nullptr ? type->shape : math::vec4(0.0f, 1.0f, 1.0f, 0.0f));
+    const std::array<math::vec4, 2> sway = type != nullptr ? std::array<math::vec4, 2>{type->sway, type->branches}
+                                                           : std::array<math::vec4, 2>{};
+    gfx::set_uniform(u_foliage_sway, sway.data(), 2);
     gfx::set_uniform(u_wind_field, &field.values[0], 4);
     gfx::set_uniform(u_foliage_thinning, type != nullptr ? type->thinning : math::vec4(0.0f));
     const std::array<math::vec4, 2> no_canopy{};
@@ -105,6 +109,35 @@ auto get_foliage_type_wind(const foliage_type& type) -> math::vec4
     return {bend, flutter, reach, 0.0f};
 }
 
+auto get_foliage_type_sway(const foliage_type& type, const math::vec4& branches) -> math::vec4
+{
+    const float stiffness = std::isfinite(type.wind_stiffness) ? std::clamp(type.wind_stiffness, 0.0f, 0.95f) : 0.0f;
+    // Branches that reach no farther than the trunk move nothing, and cost nothing.
+    const bool can_sway = branches.w > 0.0f;
+    const float branch = can_sway && std::isfinite(type.wind_branch) ? std::clamp(type.wind_branch, 0.0f, 1.0f) : 0.0f;
+    return {stiffness, branch, 0.0f, 0.0f};
+}
+
+auto get_foliage_type_branches(const mesh& mesh_ref) -> math::vec4
+{
+    const auto& detail = mesh_ref.get_detail_bounds();
+    if(!detail.is_populated())
+    {
+        return math::vec4(0.0f);
+    }
+    // A plant without separate leaf cards, or with a trunk as wide as it is tall, sways out from where it stands (the
+    // mesh's origin, which the lean swings about too), smoothly.
+    const auto trunk = get_foliage_impostor_trunk(mesh_ref);
+    const bool has_trunk = trunk.axis.z > 0.0f;
+    const math::vec2 axis = has_trunk ? math::vec2(trunk.axis.x, trunk.axis.y) : math::vec2(0.0f);
+    const float radius = has_trunk ? trunk.axis.z : 0.0f;
+    // As far as the box reaches along x or z from the axis: a round crown's edge, not its box's corner.
+    const math::vec2 reach = math::max(math::abs(math::vec2(detail.min.x, detail.min.z) - axis),
+                                       math::abs(math::vec2(detail.max.x, detail.max.z) - axis));
+    const float span = std::max(reach.x, reach.y) - radius;
+    return {axis.x, axis.y, radius, span > 1e-3f ? 1.0f / span : 0.0f};
+}
+
 auto get_foliage_type_base_light(const foliage_type& type) -> float
 {
     if(type.use_impostor || !std::isfinite(type.base_shade))
@@ -133,8 +166,13 @@ auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_f
     }
     // The strongest gust: the strength raised by the gust strength (foliage_wind.sh's wind).
     const float wind = field.values[0].z * (1.0f + field.values[1].x);
-    const float swing = type.wind.x * wind + 0.04f * type.wind.y * field.values[1].z * wind;
-    return std::min(swing, 2.0f) * reach;
+    // A flutter and a branch's push run across or along the wind and half as far along the plant's up axis, which
+    // leans on a slope (foliage_wind.sh); a branch swings by its length out from the trunk, at most the span.
+    const float flutter = 1.5f * 0.04f * type.wind.y * field.values[1].z;
+    const float swing = type.wind.x * wind + flutter * wind;
+    const float span = type.branches.w > 0.0f ? 1.0f / type.branches.w : 0.0f;
+    const float branch = 1.5f * FOLIAGE_BRANCH_SWING * type.sway.y * wind * span;
+    return std::min(swing, 2.0f) * reach + branch;
 }
 
 void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field)

@@ -118,11 +118,23 @@ mat4 foliage_instance_matrix(vec4 _instance)
 	return mul(foliage_plant_matrix(_instance), u_foliage_node);
 }
 
-/// How far up the drawn type's mesh (u_foliage_shape) mesh vertex @p _vertex stands, as a share of the mesh's height:
-/// 0 at its lowest point, 1 at its top.
+/// Where the drawn submesh's node (u_foliage_node) places mesh vertex @p _vertex in the mesh's root space.
+vec3 foliage_root_position(vec3 _vertex)
+{
+	return mul(u_foliage_node, vec4(_vertex, 1.0)).xyz;
+}
+
+/// How far up the drawn type's mesh (u_foliage_shape) the root-space position @p _root stands, as a share of the
+/// mesh's height: 0 at its lowest point, 1 at its top.
+float foliage_root_height_share(vec3 _root)
+{
+	return (_root.y - u_foliage_shape.x) * u_foliage_shape.y;
+}
+
+/// How far up the drawn type's mesh mesh vertex @p _vertex stands (foliage_root_height_share).
 float foliage_height_share(vec3 _vertex)
 {
-	return (mul(u_foliage_node, vec4(_vertex, 1.0)).y - u_foliage_shape.x) * u_foliage_shape.y;
+	return foliage_root_height_share(foliage_root_position(_vertex));
 }
 
 /// The share of the light that reaches mesh vertex @p _vertex of a plant through the plants around it: all of it at the
@@ -145,9 +157,10 @@ vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec3 _position, float _clo
 	vec3 base = mulWorldOffset(_plant, vec3_splat(0.0));
 	vec3 up_axis = mul(_plant, vec4(0.0, 1.0, 0.0, 0.0)).xyz;
 	float scale = length(up_axis);
-	float share = foliage_height_share(_vertex);
+	vec3 root = foliage_root_position(_vertex);
+	float share = foliage_root_height_share(root);
 	return foliage_wind_offset(base, viewOffsetToWorld(base), up_axis / max(scale, 0.000001), u_foliage_shape.z * scale, _position,
-	                           share, _clock, _gusts);
+	                           share, root.xz, _clock, _gusts);
 }
 
 /**

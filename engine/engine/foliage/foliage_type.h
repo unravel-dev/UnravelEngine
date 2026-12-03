@@ -119,8 +119,15 @@ struct foliage_type
     /// 0 to 2: how far the plant leans in the wind (the scene's Wind component): grass 1, shrubs 0.5, trees 0.2; 0
     /// (rocks) stands it still.
     float wind_bend = 0.0f;
+    /// 0 to 0.95: the share of the plant's height, from its base up, that does not lean in the wind: 0 bends it from the
+    /// ground (grass), about 0.4 keeps a tree's trunk upright. Its branches still sway there (wind_branch) and its leaves
+    /// still flutter.
+    float wind_stiffness = 0.0f;
     /// 0 to 1: how much its blades and leaves flutter in the wind.
     float wind_flutter = 0.0f;
+    /// 0 to 1: how far its branches and leaf clusters sway on their own in the wind, the more the farther they hang out
+    /// from the trunk, those around the plant in turn.
+    float wind_branch = 0.0f;
     /// Metres from the camera past which the plant stands still in the wind; 0 sways it as far as it is drawn. Still far
     /// plants cost no velocity draw and keep their shadows cached.
     float wind_distance = 120.0f;

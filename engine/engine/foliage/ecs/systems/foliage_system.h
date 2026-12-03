@@ -86,6 +86,13 @@ struct foliage_type_draw
     /// Its mesh as the wind reads it (get_foliage_type_shape, u_foliage_shape): its lowest y, 1 over its height, its
     /// height, and the height of the centre of its bounds.
     math::vec4 shape{0.0f, 1.0f, 1.0f, 0.0f};
+    /// How it sways beyond its lean (get_foliage_type_sway, foliage_wind.sh's u_foliage_sway[0]): its Wind Stiffness and
+    /// its Branch Sway.
+    math::vec4 sway{0.0f};
+    /// Where its branches reach out from (get_foliage_type_branches, foliage_wind.sh's u_foliage_sway[1]): the x and z of
+    /// its trunk's axis in the mesh's root space (its origin without a trunk), the trunk's radius, and 1 over how far
+    /// past it the mesh reaches.
+    math::vec4 branches{0.0f};
     /// Its thinning as the view drawing it sees it (get_foliage_type_thinning, u_foliage_thinning); all 0 when it does not thin.
     math::vec4 thinning{0.0f};
     /// Its Base Shade as the shaders read it (get_foliage_type_base_light, u_foliage_params.w): the log2 of the share of
@@ -101,11 +108,11 @@ struct foliage_type_draw
         return lod == impostor_lod || lod == far_impostor_lod;
     }
 
-    /// Whether its plants sway in a wind blowing with @p turbulence (0 to 1): it bends, or it flutters in a turbulent
-    /// wind.
+    /// Whether its plants sway in a wind blowing with @p turbulence (0 to 1): it bends, its branches sway, or it
+    /// flutters in a turbulent wind.
     auto sways(float turbulence) const -> bool
     {
-        return wind.x > 0.0f || wind.y * turbulence > 0.0f;
+        return wind.x > 0.0f || sway.y > 0.0f || wind.y * turbulence > 0.0f;
     }
 
     /// Whether its plants move from one frame to the next under a wind blowing with @p turbulence (none while

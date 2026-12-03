@@ -835,7 +835,11 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   left to the shadows (trees and bushes about 0.5 to 0.7;
   the canopy of a plant without separate leaf cards is the whole mesh). The sun Light's contact_shadow
   adds the blades' own small shadows on the ground. How it sways in the scene's Wind: wind_bend (0 to 2; grass 1,
-  shrubs 0.5, trees 0.2, rocks 0), wind_flutter (0 to 1) and wind_distance
+  shrubs 0.5, trees 0.2, rocks 0), wind_stiffness (0 to 0.95: the share of
+  the plant from its base up that does not lean; trees about 0.4),
+  wind_flutter (0 to 1), wind_branch (Branch Sway, 0 to 1: branches and leaf
+  clusters sway on their own, the more the farther they hang out from the
+  trunk) and wind_distance
   (metres past which it stands still; 0 as far as drawn). use_impostor draws a
   far plant as an impostor (one quad showing the mesh baked from
   impostor_frames x impostor_frames directions, at most 16, each frame
