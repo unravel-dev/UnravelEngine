@@ -100,6 +100,7 @@ SAVE(terrain_tile)
 {
     try_save(ar, ser20::make_nvp("atlas", serialization::packed(obj.atlas)));
     try_save(ar, ser20::make_nvp("node_bounds", serialization::packed(obj.node_bounds)));
+    try_save(ar, ser20::make_nvp("node_errors", serialization::packed(obj.node_errors)));
     try_save(ar, ser20::make_nvp("holes", serialization::packed(obj.holes)));
     try_save(ar, ser20::make_nvp("box3d_height_field", serialization::packed(obj.box3d_height_field)));
     try_save(ar, ser20::make_nvp("control", serialization::packed(obj.control)));
@@ -120,6 +121,7 @@ LOAD(terrain_tile)
 {
     try_load(ar, ser20::make_nvp("atlas", serialization::packed(obj.atlas)));
     try_load(ar, ser20::make_nvp("node_bounds", serialization::packed(obj.node_bounds)));
+    try_load(ar, ser20::make_nvp("node_errors", serialization::packed(obj.node_errors)));
     try_load(ar, ser20::make_nvp("holes", serialization::packed(obj.holes)));
     try_load(ar, ser20::make_nvp("box3d_height_field", serialization::packed(obj.box3d_height_field)));
     try_load(ar, ser20::make_nvp("control", serialization::packed(obj.control)));

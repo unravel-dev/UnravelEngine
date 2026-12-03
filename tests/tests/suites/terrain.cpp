@@ -51,6 +51,7 @@
 #include <box3d/box3d.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -149,6 +150,10 @@ auto make_small_layout() -> terrain_layout
     layout.height_max = 50.0f;
     return layout;
 }
+
+/// Error allowances a perspective view gives a selection, in metres per metre of distance: about a tenth of a pixel, two
+/// pixels and fifteen pixels of a view 1080 pixels high with a 60 degree field of view.
+constexpr std::array<terrain_error_allowance, 3> TEST_ERROR_ALLOWANCES = {{{0.0001f, 0.0f}, {0.002f, 0.0f}, {0.016f, 0.0f}}};
 
 /// Rolling hills over the whole terrain: a heightmap whose pixels follow a smooth function.
 auto make_hills_input() -> terrain_bake_input
@@ -446,7 +451,8 @@ void test_bake_is_deterministic()
     bool same = true;
     for(size_t i = 0; i < first->tiles.size(); ++i)
     {
-        same = same && first->tiles[i].atlas == second->tiles[i].atlas && first->tiles[i].node_bounds == second->tiles[i].node_bounds;
+        same = same && first->tiles[i].atlas == second->tiles[i].atlas && first->tiles[i].node_bounds == second->tiles[i].node_bounds &&
+               first->tiles[i].node_errors == second->tiles[i].node_errors;
     }
     check(same, "parallel and serial bakes make the same bytes");
 
@@ -536,6 +542,130 @@ void test_node_bounds_hold_their_samples()
         }
     }
     check_eq(size_t(outside), 0u, "every sample lies within the bounds of each node that holds it");
+}
+
+/// The height of sample (@p x, @p z) of @p tile's atlas level @p level, counted from the level's first sample.
+auto read_level_height(const terrain_layout& layout, const terrain_tile& tile, uint32_t level, int32_t x, int32_t z) -> float
+{
+    const math::uvec2 origin = layout.get_atlas_level_origin(level);
+    return layout.decode_height(tile.atlas[size_t(int32_t(origin.y) + 1 + z) * layout.get_atlas_width() + size_t(int32_t(origin.x) + 1 + x)]);
+}
+
+/// The surface atlas level @p level draws over @p tile at point (@p x, @p z), in level-0 quads from the tile's corner:
+/// its quads split along the diagonal from (1, 0) to (0, 1), as the patch mesh splits them.
+auto read_drawn_surface(const terrain_layout& layout, const terrain_tile& tile, uint32_t level, float x, float z) -> float
+{
+    const float scale = float(1u << level);
+    const int32_t last = int32_t(layout.get_atlas_level_samples(level)) - 2;
+    const int32_t cx = std::min(int32_t(x / scale), last);
+    const int32_t cz = std::min(int32_t(z / scale), last);
+    const float fx = x / scale - float(cx);
+    const float fz = z / scale - float(cz);
+    const float h00 = read_level_height(layout, tile, level, cx, cz);
+    const float h10 = read_level_height(layout, tile, level, cx + 1, cz);
+    const float h01 = read_level_height(layout, tile, level, cx, cz + 1);
+    const float h11 = read_level_height(layout, tile, level, cx + 1, cz + 1);
+    return fx + fz <= 1.0f ? h00 + (h10 - h00) * fx + (h01 - h00) * fz
+                           : h11 + (h01 - h11) * (1.0f - fx) + (h10 - h11) * (1.0f - fz);
+}
+
+/// Checks @p data's node errors against the drawn surfaces, at points between samples too: each node's error at each
+/// level holds the most its level surface lies from its level-0 surface, rounded up by less than a height step.
+/// The largest error, in metres.
+auto check_node_errors(const terrain_data& data, const std::string& what) -> float
+{
+    const terrain_layout& layout = data.layout;
+    const float step = layout.get_height_step();
+    float largest = 0.0f;
+    size_t under = 0;
+    size_t loose = 0;
+    // Samples and points a third and two thirds between them: the surfaces differ most at samples.
+    constexpr uint32_t SUBDIVISIONS = 3;
+    for(const auto& tile : data.tiles)
+    {
+        for(uint32_t level = 1; level < layout.get_atlas_level_count(); ++level)
+        {
+            for(uint32_t node_level = 0; node_level < layout.get_node_level_count(); ++node_level)
+            {
+                const uint32_t quads = terrain_layout::MIN_PATCH_QUADS << node_level;
+                const uint32_t per_edge = layout.get_nodes_per_edge(node_level);
+                for(uint32_t nz = 0; nz < per_edge; ++nz)
+                {
+                    for(uint32_t nx = 0; nx < per_edge; ++nx)
+                    {
+                        const uint32_t node = layout.get_node_level_offset(node_level) + nz * per_edge + nx;
+                        float measured = 0.0f;
+                        for(uint32_t sz = nz * quads * SUBDIVISIONS; sz <= (nz + 1) * quads * SUBDIVISIONS; ++sz)
+                        {
+                            for(uint32_t sx = nx * quads * SUBDIVISIONS; sx <= (nx + 1) * quads * SUBDIVISIONS; ++sx)
+                            {
+                                const float x = float(sx) / float(SUBDIVISIONS);
+                                const float z = float(sz) / float(SUBDIVISIONS);
+                                measured = std::max(measured, std::abs(read_drawn_surface(layout, tile, level, x, z) -
+                                                                       read_drawn_surface(layout, tile, 0, x, z)));
+                            }
+                        }
+                        const float stored = tile.get_node_error(layout, node, level);
+                        under += stored + 1.0e-3f < measured ? 1 : 0;
+                        loose += stored > measured + step + 1.0e-3f ? 1 : 0;
+                        largest = std::max(largest, stored);
+                    }
+                }
+            }
+        }
+    }
+    check_eq(under, 0u, what + ": no node's surface lies farther from level 0 than its error says");
+    check_eq(loose, 0u, what + ": each error is the most its surface lies off, rounded up by less than a height step");
+    return largest;
+}
+
+void test_node_errors_bound_the_drawn_surface()
+{
+    const auto hills = bake_terrain(make_hills_input());
+    require(hills && hills->is_complete(), "the hills bake");
+    check(check_node_errors(*hills, "hills") > 0.0f, "hills draw off level 0 at coarser levels");
+
+    terrain_bake_input flat;
+    flat.layout = make_small_layout();
+    terrain_area all;
+    all.min = math::vec2(0.0f);
+    all.max = flat.layout.get_size();
+    flat.modifiers.push_back(std::make_shared<terrain_flatten_op>(all, 5.0f, terrain_height_blend::replace, 0.0f));
+    const auto plane = bake_terrain(flat);
+    require(plane && plane->is_complete(), "the plane bakes");
+    check_eq(check_node_errors(*plane, "plane"), 0.0f, "a plane draws the same at every level");
+
+    // A 20 m spike on the plane: only the nodes that hold it, or touch the samples its filtered levels spread to, err.
+    terrain_bake_input spiked = flat;
+    terrain_area spike;
+    spike.min = math::vec2(100.0f, 30.0f);
+    spike.max = math::vec2(101.0f, 31.0f);
+    spiked.modifiers.push_back(std::make_shared<terrain_flatten_op>(spike, 25.0f, terrain_height_blend::replace, 0.0f));
+    const auto pin = bake_terrain(spiked);
+    require(pin && pin->is_complete(), "the spike bakes");
+    check(check_node_errors(*pin, "spike") > 10.0f, "a spike draws far off level 0 at coarser levels");
+    const terrain_layout& layout = pin->layout;
+    size_t far_errors = 0;
+    for(uint32_t tile = 0; tile < layout.get_tile_count(); ++tile)
+    {
+        const uint32_t tile_x = tile % layout.tiles_x;
+        const uint32_t tile_z = tile / layout.tiles_x;
+        const uint32_t per_edge = layout.get_nodes_per_edge(0);
+        for(uint32_t nz = 0; nz < per_edge; ++nz)
+        {
+            for(uint32_t nx = 0; nx < per_edge; ++nx)
+            {
+                const float x0 = float(tile_x * layout.tile_quads + nx * terrain_layout::MIN_PATCH_QUADS);
+                const float z0 = float(tile_z * layout.tile_quads + nz * terrain_layout::MIN_PATCH_QUADS);
+                const bool is_near = x0 <= 140.0f && x0 + 16.0f >= 60.0f && z0 <= 70.0f && z0 + 16.0f >= -10.0f;
+                for(uint32_t level = 1; level < layout.get_atlas_level_count(); ++level)
+                {
+                    far_errors += !is_near && pin->tiles[tile].get_node_error(layout, nz * per_edge + nx, level) > 0.0f ? 1 : 0;
+                }
+            }
+        }
+    }
+    check_eq(far_errors, 0u, "nodes far from the spike draw the plane exactly at every level");
 }
 
 void test_heightmap_sets_heights()
@@ -699,7 +829,7 @@ void test_bake_survives_its_file()
     {
         const auto& a = loaded->tiles[i];
         const auto& b = data->tiles[i];
-        same = a.atlas == b.atlas && a.node_bounds == b.node_bounds && a.holes == b.holes &&
+        same = a.atlas == b.atlas && a.node_bounds == b.node_bounds && a.node_errors == b.node_errors && a.holes == b.holes &&
                a.box3d_height_field == b.box3d_height_field && a.control == b.control;
     }
     check(same, "and every tile's bytes");
@@ -879,8 +1009,8 @@ void test_rebake_matches_a_full_bake()
     {
         const auto& a = partial->tiles[i];
         const auto& b = full->tiles[i];
-        same = same && a.atlas == b.atlas && a.node_bounds == b.node_bounds && a.holes == b.holes && a.control == b.control &&
-               a.box3d_height_field == b.box3d_height_field;
+        same = same && a.atlas == b.atlas && a.node_bounds == b.node_bounds && a.node_errors == b.node_errors &&
+               a.holes == b.holes && a.control == b.control && a.box3d_height_field == b.box3d_height_field;
         reused += first->tiles[i].atlas == b.atlas ? 1 : 0;
     }
     check(same, "baking again only the tiles a change reaches makes what a full bake makes");
@@ -1006,13 +1136,14 @@ auto check_patch_edges(const terrain_draw& draw, const std::string& where) -> si
             return;
         }
         ++edges;
-        const auto fine = terrain_renderer::get_morph_band(draw, uint32_t(std::min(a, b)));
-        const auto coarse = terrain_renderer::get_morph_band(draw, uint32_t(std::max(a, b)));
         for(const auto& point : {first, second})
         {
             const math::vec2 world(draw.origin.x + point.x * layout.sample_spacing, draw.origin.z + point.y * layout.sample_spacing);
             const float distance = terrain_renderer::get_lod_distance(draw, world);
-            cracks += distance < fine.y || distance > coarse.x ? 1 : 0;
+            // The finer has reached its reach there; the coarser has not begun to morph.
+            const float fine = terrain_renderer::get_morph_reach(draw, uint32_t(std::min(a, b)), world);
+            const float coarse = terrain_renderer::get_morph_reach(draw, uint32_t(std::max(a, b)), world);
+            cracks += distance < fine || distance > (1.0f - TERRAIN_MORPH_SHARE) * coarse ? 1 : 0;
         }
     };
     for(uint32_t z = 0; z < quads_z; ++z)
@@ -1061,18 +1192,22 @@ void test_patches_meet_on_cliffs()
             draw.data = data;
             draw.settings.patch_quads = patch;
             draw.settings.detail_distance = detail;
-            for(const math::vec3 camera : {math::vec3(195.0f, 2.0f, 80.0f),
-                                           math::vec3(170.0f, 302.0f, 80.0f),
-                                           math::vec3(120.0f, 30.0f, 140.0f),
-                                           math::vec3(120.0f, 290.0f, 80.0f),
-                                           math::vec3(-60.0f, 500.0f, 300.0f)})
+            for(const auto& allowance : TEST_ERROR_ALLOWANCES)
             {
-                renderer.select(draw, camera, nullptr);
-                const std::string where = "patch " + std::to_string(patch) + ", detail " + std::to_string(int(detail)) +
-                                          ", camera at " + std::to_string(int(camera.x)) + "," + std::to_string(int(camera.y)) +
-                                          "," + std::to_string(int(camera.z));
-                check_selection(draw, where);
-                edges += check_patch_edges(draw, where);
+                for(const math::vec3 camera : {math::vec3(195.0f, 2.0f, 80.0f),
+                                               math::vec3(170.0f, 302.0f, 80.0f),
+                                               math::vec3(120.0f, 30.0f, 140.0f),
+                                               math::vec3(120.0f, 290.0f, 80.0f),
+                                               math::vec3(-60.0f, 500.0f, 300.0f)})
+                {
+                    renderer.select(draw, camera, nullptr, allowance);
+                    const std::string where = "patch " + std::to_string(patch) + ", detail " + std::to_string(int(detail)) +
+                                              ", allowance " + std::to_string(allowance.per_distance) + ", camera at " +
+                                              std::to_string(int(camera.x)) + "," + std::to_string(int(camera.y)) + "," +
+                                              std::to_string(int(camera.z));
+                    check_selection(draw, where);
+                    edges += check_patch_edges(draw, where);
+                }
             }
         }
     }
@@ -1082,11 +1217,11 @@ void test_patches_meet_on_cliffs()
     // the ground under the camera is below.
     terrain_draw draw;
     draw.data = data;
-    renderer.select(draw, math::vec3(120.0f, 290.0f, 80.0f), nullptr);
+    renderer.select(draw, math::vec3(120.0f, 290.0f, 80.0f), nullptr, TEST_ERROR_ALLOWANCES[1]);
     const float to_top = terrain_renderer::get_lod_distance(draw, math::vec2(150.0f, 80.0f));
     check(to_top <= 30.5f, "a pad rising to a high camera is measured at its own distance, " + std::to_string(to_top) + " m");
     // Far from anything taller, a high camera's distances still count its height.
-    renderer.select(draw, math::vec3(20.0f, 50.0f, 20.0f), nullptr);
+    renderer.select(draw, math::vec3(20.0f, 50.0f, 20.0f), nullptr, TEST_ERROR_ALLOWANCES[1]);
     const float below = terrain_renderer::get_lod_distance(draw, math::vec2(20.0f, 20.0f));
     check(below >= 49.0f, "ground under a high camera is measured from its height, " + std::to_string(below) + " m");
 }
@@ -1111,7 +1246,7 @@ void test_selection_covers_the_terrain_once()
             draw.settings.detail_distance = detail;
             for(const math::vec3 camera : {math::vec3(5.0f, 2.0f, 5.0f), math::vec3(190.0f, 30.0f, 200.0f), math::vec3(-80.0f, 10.0f, 500.0f)})
             {
-                renderer.select(draw, camera, nullptr);
+                renderer.select(draw, camera, nullptr, TEST_ERROR_ALLOWANCES[1]);
                 check_selection(draw,
                                 "patch " + std::to_string(patch) + ", detail " + std::to_string(int(detail)) + ", camera at " +
                                     std::to_string(int(camera.x)) + "," + std::to_string(int(camera.z)));
@@ -1304,9 +1439,16 @@ void test_select_level_covers_the_terrain_once()
                                                       return selected.level == wanted && selected.grid_quads == patch;
                                                   });
             check(is_one_level, where + ": every patch at the level asked for, or the coarsest");
-            check(!draw.morphs && terrain_renderer::get_morph_band(draw, wanted).x > 1.0e29f, where + ": the patches do not morph");
+            const bool never_morphs = std::all_of(draw.patches.begin(),
+                                                  draw.patches.end(),
+                                                  [](const terrain_patch& selected)
+                                                  {
+                                                      return selected.reach == math::vec4(TERRAIN_NEVER_MORPHS);
+                                                  });
+            check(!draw.morphs && never_morphs && terrain_renderer::get_morph_reach(draw, wanted, math::vec2(10.0f)) == TERRAIN_NEVER_MORPHS,
+                  where + ": the patches do not morph");
         }
-        renderer.select(draw, math::vec3(5.0f, 2.0f, 5.0f), nullptr);
+        renderer.select(draw, math::vec3(5.0f, 2.0f, 5.0f), nullptr, TEST_ERROR_ALLOWANCES[1]);
         check(draw.morphs, "a camera's selection morphs again");
     }
 }
@@ -1987,6 +2129,195 @@ void test_sun_shadow_shader_constants()
     check(farthest && *farthest == TERRAIN_SUN_SHADOW_MAX_DISTANCE, "the sweep's farthest distance is TERRAIN_SUN_SHADOW_MAX_DISTANCE");
 }
 
+/// @p patch's error at its level: how far its ground drawn there lies from level 0 at most (0 at level 0).
+auto get_patch_error(const terrain_draw& draw, const terrain_patch& patch) -> float
+{
+    const terrain_layout& layout = draw.data->layout;
+    const uint32_t quads = patch.grid_quads << patch.level;
+    uint32_t node_level = 0;
+    while((terrain_layout::MIN_PATCH_QUADS << node_level) < quads)
+    {
+        ++node_level;
+    }
+    const uint32_t per_edge = layout.get_nodes_per_edge(node_level);
+    const uint32_t node = layout.get_node_level_offset(node_level) + (patch.first_z / quads) * per_edge + patch.first_x / quads;
+    return draw.data->tiles[patch.tile].get_node_error(layout, node, patch.level);
+}
+
+/// The least LOD distance of @p patch's ground.
+auto get_patch_lod_distance(const terrain_draw& draw, const terrain_patch& patch) -> float
+{
+    const math::bbox box = terrain_renderer::get_patch_bounds(draw, patch);
+    const math::vec2 nearest(std::clamp(draw.lod_camera.x, box.min.x, box.max.x), std::clamp(draw.lod_camera.z, box.min.z, box.max.z));
+    return terrain_renderer::get_lod_distance(draw, nearest);
+}
+
+void test_selection_keeps_the_error_allowance()
+{
+    // Rolling hills with noise and a flattened pad: ground that errs at every coarser level.
+    const auto data = bake_terrain(make_shaped_input());
+    require(data && data->is_complete(), "the shaped terrain bakes");
+    terrain_renderer renderer;
+    size_t over = 0;
+    size_t edges = 0;
+    // The perspective allowances, then an orthographic view's half a metre at any distance.
+    std::array<terrain_error_allowance, TEST_ERROR_ALLOWANCES.size() + 1> allowances{};
+    std::copy(TEST_ERROR_ALLOWANCES.begin(), TEST_ERROR_ALLOWANCES.end(), allowances.begin());
+    allowances.back().constant = 0.5f;
+    std::array<size_t, TEST_ERROR_ALLOWANCES.size() + 1> patches{};
+    for(size_t index = 0; index < allowances.size(); ++index)
+    {
+        const terrain_error_allowance& allowance = allowances[index];
+        for(const uint32_t patch_quads : {16u, 32u})
+        {
+            terrain_draw draw;
+            draw.data = data;
+            draw.settings.patch_quads = patch_quads;
+            draw.settings.detail_distance = 4.0f;
+            for(const math::vec3 camera : {math::vec3(20.0f, 30.0f, 20.0f), math::vec3(96.0f, 60.0f, 64.0f), math::vec3(-150.0f, 80.0f, -40.0f)})
+            {
+                renderer.select(draw, camera, nullptr, allowance);
+                const std::string where = "shaped, patch " + std::to_string(patch_quads) + ", allowance " +
+                                          std::to_string(allowance.per_distance) + " + " + std::to_string(allowance.constant) +
+                                          ", camera at " + std::to_string(int(camera.x)) + "," + std::to_string(int(camera.z));
+                check_selection(draw, where);
+                edges += check_patch_edges(draw, where);
+                for(const auto& patch : draw.patches)
+                {
+                    const float allowed = allowance.per_distance * get_patch_lod_distance(draw, patch) + allowance.constant;
+                    over += get_patch_error(draw, patch) > allowed + 1.0e-4f ? 1 : 0;
+                }
+                patches[index] += draw.patches.size();
+            }
+        }
+    }
+    check_eq(over, 0u, "every patch's ground lies within the view's allowance at its distance");
+    check(edges > 0, "the views see levels meet");
+    check(patches[0] > patches[1] && patches[1] > patches[2], "a tighter allowance draws more, smaller patches");
+}
+
+void test_ridge_refines_only_around_it()
+{
+    // A plane, and the same plane with a 20 m spike near one corner, seen from the far corner.
+    terrain_bake_input flat;
+    flat.layout = make_small_layout();
+    flat.layout.tiles_x = 8;
+    flat.layout.tiles_z = 8;
+    terrain_area all;
+    all.min = math::vec2(0.0f);
+    all.max = flat.layout.get_size();
+    flat.modifiers.push_back(std::make_shared<terrain_flatten_op>(all, 5.0f, terrain_height_blend::replace, 0.0f));
+    terrain_bake_input spiked = flat;
+    terrain_area spike;
+    spike.min = math::vec2(40.0f, 40.0f);
+    spike.max = math::vec2(41.0f, 41.0f);
+    spiked.modifiers.push_back(std::make_shared<terrain_flatten_op>(spike, 25.0f, terrain_height_blend::replace, 0.0f));
+    const auto plane = bake_terrain(flat);
+    const auto pin = bake_terrain(spiked);
+    require(plane && pin && plane->is_complete() && pin->is_complete(), "the plane and the spike bake");
+    terrain_renderer renderer;
+    const math::vec3 camera(480.0f, 20.0f, 480.0f);
+    const auto choose = [&](const std::shared_ptr<terrain_data>& data)
+    {
+        terrain_draw draw;
+        draw.data = data;
+        draw.settings.patch_quads = 16;
+        draw.settings.detail_distance = 4.0f;
+        renderer.select(draw, camera, nullptr, TEST_ERROR_ALLOWANCES[1]);
+        check_selection(draw, "spike or plane");
+        check_patch_edges(draw, "spike or plane");
+        return draw;
+    };
+    const terrain_draw flat_draw = choose(plane);
+    const terrain_draw pin_draw = choose(pin);
+    // The finest level drawn within 30 m of the spike, and the patches farther than 300 m from it.
+    const auto finest_near = [](const terrain_draw& draw)
+    {
+        uint32_t finest = 99;
+        for(const auto& patch : draw.patches)
+        {
+            const math::bbox box = terrain_renderer::get_patch_bounds(draw, patch);
+            if(box.min.x <= 70.0f && box.max.x >= 10.0f && box.min.z <= 70.0f && box.max.z >= 10.0f)
+            {
+                finest = std::min(finest, patch.level);
+            }
+        }
+        return finest;
+    };
+    const auto far_patches = [](const terrain_draw& draw)
+    {
+        std::vector<std::array<uint32_t, 5>> distant;
+        for(const auto& patch : draw.patches)
+        {
+            const math::bbox box = terrain_renderer::get_patch_bounds(draw, patch);
+            const float dx = std::max({box.min.x - 40.0f, 0.0f, 40.0f - box.max.x});
+            const float dz = std::max({box.min.z - 40.0f, 0.0f, 40.0f - box.max.z});
+            if(std::sqrt(dx * dx + dz * dz) > 300.0f)
+            {
+                distant.push_back({patch.tile, patch.level, patch.first_x, patch.first_z, patch.grid_quads});
+            }
+        }
+        return distant;
+    };
+    check(finest_near(pin_draw) < finest_near(flat_draw),
+          "the ground around the spike draws finer than the plane there, " + std::to_string(finest_near(pin_draw)) + " against " +
+              std::to_string(finest_near(flat_draw)));
+    const auto far_flat = far_patches(flat_draw);
+    check(!far_flat.empty() && far_patches(pin_draw) == far_flat, "ground far from the spike draws as the plane does");
+}
+
+void test_view_allowance_and_shared_reaches()
+{
+    // A perspective view 1000 pixels high with a 90 degree field of view: two pixels are 4 mm a metre of distance.
+    camera perspective;
+    perspective.set_viewport_size({1000, 1000});
+    perspective.set_fov(90.0f);
+    const auto wide = terrain_renderer::get_view_error_allowance(perspective, 2.0f);
+    check(std::abs(wide.per_distance - 0.004f) < 1.0e-6f && wide.constant == 0.0f,
+          "a perspective view allows its pixels through its field of view, " + std::to_string(wide.per_distance));
+    // An orthographic view 100 m high on 1000 pixels: two pixels are 0.2 m, with what it shows 70.7 m across from its
+    // middle.
+    camera flat;
+    flat.set_projection_mode(projection_mode::orthographic);
+    flat.set_viewport_size({1000, 1000});
+    flat.set_orthographic_size(50.0f);
+    const auto top = terrain_renderer::get_view_error_allowance(flat, 2.0f);
+    check(std::abs(top.constant - 0.2f) < 1.0e-6f && top.per_distance == 0.0f && std::abs(top.view_extent - 70.7107f) < 1.0e-3f,
+          "an orthographic view allows its pixels in metres, over what it shows");
+    // Pitched 30 degrees down, it shows ground 2 m along it a metre of its height above that ground.
+    const math::vec3 eye(0.0f, 100.0f, 0.0f);
+    flat.look_at(eye, eye + math::vec3(0.0f, -0.5f, std::sqrt(0.75f)), math::vec3(0.0f, 1.0f, 0.0f));
+    const auto pitched = terrain_renderer::get_view_error_allowance(flat, 2.0f);
+    check(std::abs(pitched.view_depth_per_height - 2.0f) < 1.0e-3f && pitched.view_far == flat.get_far_clip(),
+          "a pitched orthographic view measures its ground along it, " + std::to_string(pitched.view_depth_per_height));
+
+    // Views whose allowances differ by a percent share their reaches; a doubled one has its own.
+    const auto data = bake_terrain(make_shaped_input());
+    require(data && data->is_complete(), "the shaped terrain bakes");
+    terrain_renderer renderer;
+    terrain_draw first;
+    first.data = data;
+    terrain_draw second = first;
+    terrain_draw third = first;
+    renderer.select(first, math::vec3(20.0f, 30.0f, 20.0f), nullptr, {0.002f, 0.0f});
+    renderer.select(second, math::vec3(90.0f, 50.0f, 60.0f), nullptr, {0.00202f, 0.0f});
+    renderer.select(third, math::vec3(20.0f, 30.0f, 20.0f), nullptr, {0.004f, 0.0f});
+    check(first.reach_fields && first.reach_fields == second.reach_fields, "views a percent apart share their reaches");
+    check(third.reach_fields && third.reach_fields != first.reach_fields, "a view allowing twice as much has its own");
+}
+
+void test_morph_share_matches_the_shader()
+{
+    const std::string source = read_shader_source("terrain/terrain.sh");
+    if(source.empty())
+    {
+        std::printf("the shader source is not here: its morph share is not compared\n");
+        return;
+    }
+    const auto share = find_shader_number(source, R"(#define TERRAIN_MORPH_SHARE ([0-9.]+))");
+    check(share && *share == TERRAIN_MORPH_SHARE, "the vertex shader morphs over TERRAIN_MORPH_SHARE of a level's reach");
+}
+
 void run_terrain_suite(rtti::context& ctx)
 {
     RUN_CASE(test_layout_snaps_and_stores_heights());
@@ -2001,6 +2332,7 @@ void run_terrain_suite(rtti::context& ctx)
     RUN_CASE(test_rebake_matches_a_full_bake());
     RUN_CASE(test_gi_representation());
     RUN_CASE(test_node_bounds_hold_their_samples());
+    RUN_CASE(test_node_errors_bound_the_drawn_surface());
     RUN_CASE(test_heightmap_sets_heights());
     RUN_CASE(test_queries_follow_the_triangles());
     RUN_CASE(test_holes_let_queries_through());
@@ -2010,6 +2342,10 @@ void run_terrain_suite(rtti::context& ctx)
     RUN_CASE(test_selection_covers_the_terrain_once());
     RUN_CASE(test_patches_meet_on_cliffs());
     RUN_CASE(test_select_level_covers_the_terrain_once());
+    RUN_CASE(test_selection_keeps_the_error_allowance());
+    RUN_CASE(test_ridge_refines_only_around_it());
+    RUN_CASE(test_view_allowance_and_shared_reaches());
+    RUN_CASE(test_morph_share_matches_the_shader());
     RUN_CASE(test_sun_shadow_frame());
     RUN_CASE(test_sun_shadow_key());
     RUN_CASE(test_sun_shadow_needs_a_caster());

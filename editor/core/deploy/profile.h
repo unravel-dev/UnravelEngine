@@ -261,8 +261,8 @@ auto make_profile(const std::string& name, target_platform platform, const setti
 /**
  * @brief Lowers what a running game applies to the values a new phone profile starts with, where `resolved` asks for
  * more: global illumination and the effects a phone's GPU cannot afford at frame rate off, smaller shadow maps,
- * fewer bloom mips, fewer particle casts and lights, fewer reflection probe faces a frame, and half the plants to a
- * little over half the distance. What a deploy cooks (texture sizes, Material Quality) is left as it is: the settings
+ * fewer bloom mips, fewer particle casts and lights, fewer reflection probe faces a frame, half the plants to a
+ * little over half the distance, and coarser distant terrain (Pixel Error). What a deploy cooks (texture sizes, Material Quality) is left as it is: the settings
  * a web build runs with in a phone's browser (web_deploy_settings::lowers_settings_on_phones).
  */
 void apply_phone_runtime_values(settings& resolved);

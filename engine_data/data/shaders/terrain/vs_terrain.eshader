@@ -16,6 +16,7 @@ vec2 a_position
 vec4 i_data0
 vec4 i_data1
 vec4 i_data2
+vec4 i_data3
 
 [outputs]
 #if TERRAIN_SHADOW
@@ -48,7 +49,7 @@ vec4 v_lod_params
 
 void main()
 {
-    TerrainVertex vertex = terrain_vertex(a_position, i_data0, i_data1, i_data2);
+    TerrainVertex vertex = terrain_vertex(a_position, i_data0, i_data1, i_data2, i_data3);
 #if TERRAIN_FAR_CANOPY
     // Lifted by the crowns as much as the plants have faded out; the pixels weigh their own share.
     vec2 canopy_uv = far_canopy_uv(vertex.world);

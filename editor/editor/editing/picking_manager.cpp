@@ -869,7 +869,10 @@ auto picking_manager::pick_terrains(entt::registry& registry, const camera& orig
             draw.origin = terrain.get_origin();
             draw.settings = terrain.get_draw_settings();
             // The patches the view draws, in the pick camera's narrow frustum.
-            terrain_picking_.select(draw, original_camera.get_position(), &pick_camera.get_frustum());
+            terrain_picking_.select(draw,
+                                    original_camera.get_position(),
+                                    &pick_camera.get_frustum(),
+                                    terrain_renderer::get_project_error_allowance(original_camera));
             const math::vec4 color_id = get_pick_id_color(e);
             const uint64_t state =
                 BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | gfx::depth_test_nearer | BGFX_STATE_CULL_CCW;

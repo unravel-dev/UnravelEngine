@@ -60,12 +60,19 @@ public:
     std::unordered_map<uint64_t, std::shared_ptr<gfx::index_buffer>> hole_indices;
 };
 
+/// A reach no LOD distance gets to: a patch with it never morphs.
+constexpr float TERRAIN_NEVER_MORPHS = 1.0e30f;
+/// The share of a level's reach, from its far end, over which its vertices morph into the next coarser level
+/// (terrain.sh's TERRAIN_MORPH_SHARE).
+constexpr float TERRAIN_MORPH_SHARE = 0.25f;
+
 /// The terrain settings that shape what a view draws, not what is baked.
 struct terrain_draw_settings
 {
     /// Quads along a patch's edge: 16, 32 or 64.
     uint32_t patch_quads = 32;
-    /// How far from the camera the finest level reaches, in metres; each coarser level reaches twice as far.
+    /// How far from the camera the ground draws at full detail, in metres. Past it each patch draws at the coarsest
+    /// level whose ground lies within the view's error allowance (terrain_renderer::select).
     float detail_distance = 64.0f;
 };
 
@@ -84,6 +91,43 @@ struct terrain_patch
     uint32_t grid_quads = 0;
     /// Whether any of its quads is a hole.
     bool has_holes = false;
+    /// The reach of its level at its corners (first x and z, last x and first z, first x and last z, last x and z),
+    /// between which it runs bilinearly: its vertices morph into the next coarser level as their LOD distance nears it
+    /// (terrain_reach_fields). TERRAIN_NEVER_MORPHS for a patch that does not morph.
+    math::vec4 reach{TERRAIN_NEVER_MORPHS};
+};
+
+/// How far a view lets the terrain it draws lie off its full-detail ground: per_distance metres a metre of LOD distance
+/// (a perspective view's pixels through its field of view) plus constant metres (an orthographic view's pixels).
+struct terrain_error_allowance
+{
+    float per_distance = 0.0f;
+    float constant = 0.0f;
+    /// For an orthographic view, the half diagonal of what it shows, in metres: the selection lets the allowance grow
+    /// past the ground it shows (terrain_renderer::select), so ground beyond the view, which its shadows draw, coarsens.
+    /// 0 for a perspective view.
+    float view_extent = 0.0f;
+    /// For an orthographic view, how far along it the ground lies a metre of the camera's height above it (one over
+    /// the sine of its pitch down; 0 looking level or up), and its far clip, which bounds that.
+    float view_depth_per_height = 0.0f;
+    float view_far = 0.0f;
+
+    friend auto operator==(const terrain_error_allowance& a, const terrain_error_allowance& b) -> bool = default;
+};
+
+/**
+ * @brief How far each level of a view's selection reaches before the next coarser one takes over, in LOD distance
+ * (terrain_renderer::get_lod_distance): per level L below the coarsest, its reach at the corners of the grid of
+ * level-(L+1) nodes over the whole terrain, between which it runs bilinearly. A reach is at least what keeps the next
+ * level's ground within the view's error allowance there, and grows level by level so that a patch meets neighbours at
+ * most one level apart, the finer fully morphed into the coarser and the coarser not yet morphing.
+ */
+struct terrain_reach_fields
+{
+    /// Corners along x and z of each level's grid.
+    std::vector<math::uvec2> corners;
+    /// Each level's reaches at its corners, row by row along z.
+    std::vector<std::vector<float>> reach;
 };
 
 /// A terrain as a view draws it.
@@ -104,6 +148,9 @@ struct terrain_draw
     terrain_layer_params layer_params{};
     /// The patches the view's selection chose.
     std::vector<terrain_patch> patches;
+    /// The reaches the selection chose the patches by (terrain_renderer::select), shared by the views that allow the
+    /// same error; null for a selection of one level.
+    std::shared_ptr<const terrain_reach_fields> reach_fields;
     /// Whether the patches morph toward the next coarser level by their LOD distance (terrain_renderer::select); a
     /// selection of one level (terrain_renderer::select_level) draws each at its own.
     bool morphs = true;
@@ -139,8 +186,12 @@ public:
     void create_uniforms();
 
     /**
-     * @brief Chooses the patches of @p draw for a view whose LOD ranges are measured from @p camera_position, culled by
-     * @p frustum (none for shadow maps, which take what the camera sees from wherever the light is).
+     * @brief Chooses the patches of @p draw for a view whose LOD distances are measured from @p camera_position, culled
+     * by @p frustum (none for shadow maps, which take what the camera sees from wherever the light is): each patch at the
+     * coarsest level whose ground lies off the full-detail ground within @p allowance at its LOD distance
+     * (get_view_error_allowance), past the draw's Detail Distance, morphing into the next level before that one takes
+     * over (terrain_reach_fields). While a patch morphs its ground may lie up to 1 / (1 - TERRAIN_MORPH_SHARE) of the
+     * allowance off.
      *
      * A LOD distance runs across the ground from the camera and up the camera's height above the highest ground near
      * it, the same for every point at one place whatever its own height (get_lod_distance): neighbouring patches then
@@ -149,7 +200,16 @@ public:
      * near the camera, not the ground under it, keeps a slope that rises to a high camera at the detail its distance
      * asks for.
      */
-    void select(terrain_draw& draw, const math::vec3& camera_position, const math::frustum* frustum) const;
+    void select(terrain_draw& draw,
+                const math::vec3& camera_position,
+                const math::frustum* frustum,
+                const terrain_error_allowance& allowance) const;
+    /// The height error that lies within @p pixel_error pixels of @p view's image, along its height: through its field of
+    /// view a metre of distance for a perspective view; through its height in metres for an orthographic one, with the
+    /// half diagonal of what it shows.
+    static auto get_view_error_allowance(const camera& view, float pixel_error) -> terrain_error_allowance;
+    /// get_view_error_allowance with the project's Pixel Error (settings::graphics_settings::terrain_settings).
+    static auto get_project_error_allowance(const camera& view) -> terrain_error_allowance;
 
     /**
      * @brief Chooses every patch of @p draw at level @p level (or its coarsest, when it has fewer), none culled and none
@@ -160,9 +220,10 @@ public:
     /// The LOD distance of terrain point @p world_xz (world x and z) for @p draw's view: what its vertices morph by.
     static auto get_lod_distance(const terrain_draw& draw, const math::vec2& world_xz) -> float;
 
-    /// The LOD distances over which level @p level's vertices morph into the next coarser level's: x where they start,
-    /// y where they are the coarser level's. Never for a selection of one level.
-    static auto get_morph_band(const terrain_draw& draw, uint32_t level) -> math::vec2;
+    /// The reach of level @p level at terrain point @p world_xz (world x and z) for @p draw's view: the LOD distance at
+    /// which its vertices there are the next coarser level's, having morphed over the last TERRAIN_MORPH_SHARE of it.
+    /// TERRAIN_NEVER_MORPHS for the coarsest level and a selection of one level.
+    static auto get_morph_reach(const terrain_draw& draw, uint32_t level, const math::vec2& world_xz) -> float;
 
     /// The patches' world box.
     static auto get_patch_bounds(const terrain_draw& draw, const terrain_patch& patch) -> math::bbox;
@@ -238,6 +299,24 @@ public:
                            const std::function<bool(const terrain_patch&)>& include) -> uint32_t;
 
 private:
+    /// The reach fields of one terrain's data for one way of drawing it (its patch quads and Detail Distance) under one
+    /// allowance, kept while views use them.
+    struct reach_entry
+    {
+        std::weak_ptr<const terrain_data> data;
+        uint32_t patch_quads = 0;
+        float detail_distance = 0.0f;
+        terrain_error_allowance allowance;
+        std::shared_ptr<const terrain_reach_fields> fields;
+        /// The render frame a selection last took them in.
+        uint32_t used_frame = 0;
+    };
+
+    /// @p draw's reach fields under @p allowance taken in steps (a zooming view makes new ones each step, not each
+    /// frame): the kept ones when they match, made now when none do.
+    auto get_reach_fields(const terrain_draw& draw, const terrain_error_allowance& allowance) const
+        -> std::shared_ptr<const terrain_reach_fields>;
+
     struct patch_mesh
     {
         gfx::vertex_buffer::ptr vertices;
@@ -302,6 +381,9 @@ private:
     /// The far canopy's shell, made at its first draw.
     std::unique_ptr<gpu_program> far_canopy_program_;
     std::unordered_map<uint32_t, patch_mesh> patch_meshes_;
+    /// The reach fields the selections made, shared by the views and draws that allow the same error, until no
+    /// selection takes them for a while (get_reach_fields).
+    mutable std::vector<reach_entry> reach_entries_;
     /// What a terrain whose layer arrays are not made yet draws: one flat layer.
     std::shared_ptr<terrain_layer_arrays> stand_in_layers_;
     /// What bind_blend binds without a terrain: one height of 0 and one control texel of the first layer.

@@ -1653,6 +1653,7 @@ void test_phone_runtime_values()
     check(phone.graphics.foliage.density_scale < base.graphics.foliage.density_scale &&
               phone.graphics.foliage.distance_scale < 1.0f && phone.graphics.foliage.shadow_wind_distance == 0.0f,
           "with fewer plants drawn less far, their shadows still");
+    check(phone.graphics.terrain.pixel_error > base.graphics.terrain.pixel_error, "and coarser distant terrain");
     check(phone.graphics.reflection_probe_faces_per_frame < base.graphics.reflection_probe_faces_per_frame &&
               phone.graphics.particles.force_half_resolution,
           "fewer reflection probe faces a frame and particles at half resolution");

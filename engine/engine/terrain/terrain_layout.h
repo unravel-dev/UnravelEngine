@@ -122,6 +122,18 @@ struct terrain_layout
     /// Every node of a tile, all levels together.
     auto get_node_count() const -> uint32_t;
 
+    /// Where node @p node's error at atlas level @p level (from 1) is in terrain_tile::node_errors.
+    auto get_node_error_index(uint32_t node, uint32_t level) const -> size_t
+    {
+        return size_t(node) * (get_atlas_level_count() - 1) + (level - 1);
+    }
+
+    /// Every node's error at every atlas level from 1: the size of terrain_tile::node_errors.
+    auto get_node_error_count() const -> size_t
+    {
+        return size_t(get_node_count()) * (get_atlas_level_count() - 1);
+    }
+
     friend auto operator==(const terrain_layout& a, const terrain_layout& b) -> bool
     {
         return a.sample_spacing == b.sample_spacing && a.tile_quads == b.tile_quads && a.tiles_x == b.tiles_x &&

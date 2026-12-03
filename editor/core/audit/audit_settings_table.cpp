@@ -397,6 +397,22 @@ auto make_settings() -> std::vector<performance_setting>
          {
              to.graphics.foliage.shadow_wind_distance = from.graphics.foliage.shadow_wind_distance;
          }},
+        {"graphics/terrain/pixel_error",
+         "Graphics > Terrain > Pixel Error",
+         "Distant terrain drawn closer to its full-detail shape draws more triangles, on a phone's graphics processor and on a browser's.",
+         [](const settings& value)
+         {
+             // A smaller error is the costlier value.
+             return -static_cast<std::int64_t>(std::lround(value.graphics.terrain.get_pixel_error() * 10.0f));
+         },
+         [](const settings& value)
+         {
+             return fmt::format("{:.1f} px", value.graphics.terrain.get_pixel_error());
+         },
+         [](settings& to, const settings& from)
+         {
+             to.graphics.terrain.pixel_error = from.graphics.terrain.pixel_error;
+         }},
         {"graphics/limits/max_bloom_mips",
          "Graphics > Allowed Features > Max Bloom Mips",
          "Each bloom mip is two render passes.",

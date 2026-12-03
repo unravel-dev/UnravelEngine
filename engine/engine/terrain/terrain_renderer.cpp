@@ -2,7 +2,9 @@
 
 #include <engine/assets/asset_manager.h>
 #include <engine/engine.h>
+#include <engine/rendering/camera.h>
 #include <engine/rendering/material_graph/graph_material.h>
+#include <engine/settings/settings.h>
 #include <engine/terrain/ecs/systems/terrain_system.h>
 
 #include <graphics/device_caps.h>
@@ -20,14 +22,13 @@ namespace unravel
 
 namespace
 {
-/// Bytes of one instance: three vec4 (vs_terrain.eshader's i_data0..2).
-constexpr uint16_t TERRAIN_INSTANCE_STRIDE = 48;
-/// A morph distance no camera reaches: the coarsest level never morphs.
-constexpr float NEVER_MORPHS = 1.0e30f;
-/// The share of a level's distance band, from its far end, where its vertices morph toward the coarser level. At most
-/// 1 - sqrt(2) / 2: a patch reaches at most its level's reach plus its diagonal (half the reach) from the camera, and
-/// the coarser patch beside its far corner must not have begun to morph there.
-constexpr float MORPH_SHARE = 0.25f;
+/// Bytes of one instance: four vec4 (vs_terrain.eshader's i_data0..3).
+constexpr uint16_t TERRAIN_INSTANCE_STRIDE = 64;
+/// Render frames reach fields are kept without a selection taking them, and the most kept at once.
+constexpr uint32_t REACH_FIELDS_IDLE_FRAMES = 120;
+constexpr size_t MAX_REACH_ENTRIES = 8;
+/// Steps per doubling an allowance is taken in for its reach fields: about 4% apart.
+constexpr float ALLOWANCE_STEPS_PER_DOUBLING = 16.0f;
 /// The most layers one height page holds: a texture array of more is slow to create on some drivers, and WebGL 2
 /// guarantees 256.
 constexpr uint32_t MAX_PAGE_LAYERS = 256;
@@ -90,43 +91,204 @@ auto get_patch_quads(const terrain_draw_settings& settings, uint32_t tile_quads)
     return std::min(patch, tile_quads);
 }
 
-/// How far from the camera each level reaches, and where its morph starts and ends.
-struct terrain_ranges
+/// The levels a view draws a terrain at: its patches' quads, the coarsest level (a whole tile in one patch) and the
+/// layout's node level of a level-0 patch.
+struct terrain_levels
 {
     uint32_t patch_quads = 32;
     uint32_t top_level = 0;
-    std::vector<float> reach;
-    std::vector<float> morph_start;
-    std::vector<float> morph_end;
+    uint32_t node_level_base = 0;
 };
 
-auto compute_ranges(const terrain_draw& draw) -> terrain_ranges
+auto get_levels(const terrain_draw& draw) -> terrain_levels
 {
     const terrain_layout& layout = draw.data->layout;
-    terrain_ranges ranges;
-    ranges.patch_quads = get_patch_quads(draw.settings, layout.tile_quads);
-    ranges.top_level = log2_of(layout.tile_quads / ranges.patch_quads);
-    // A level must reach past twice its node's size, or a node could meet one two levels coarser.
-    const float patch_size = float(ranges.patch_quads) * layout.sample_spacing;
-    const float finest = std::max(draw.settings.detail_distance, patch_size * 2.0f);
-    const uint32_t levels = ranges.top_level + 1;
-    ranges.reach.resize(levels);
-    ranges.morph_start.resize(levels);
-    ranges.morph_end.resize(levels);
-    for(uint32_t level = 0; level < levels; ++level)
+    terrain_levels levels;
+    levels.patch_quads = get_patch_quads(draw.settings, layout.tile_quads);
+    levels.top_level = log2_of(layout.tile_quads / levels.patch_quads);
+    levels.node_level_base = log2_of(levels.patch_quads / terrain_layout::MIN_PATCH_QUADS);
+    return levels;
+}
+
+/// The reach of level @p level at terrain point (@p x, @p z), in level-0 quads from the terrain's first sample:
+/// bilinear between the corners of the level-(level+1) node it lies in (terrain_reach_fields).
+/// Whether level @p level of @p draw morphs into a coarser one: a selection by reach fields, below its coarsest level.
+auto has_morph_reach(const terrain_draw& draw, const terrain_levels& levels, uint32_t level) -> bool
+{
+    return draw.morphs && draw.reach_fields && level < levels.top_level && level < draw.reach_fields->reach.size();
+}
+
+auto read_reach(const terrain_draw& draw, const terrain_levels& levels, uint32_t level, float x, float z) -> float
+{
+    if(!has_morph_reach(draw, levels, level))
     {
-        ranges.reach[level] = finest * float(1u << level);
-        if(level == ranges.top_level)
-        {
-            ranges.morph_start[level] = NEVER_MORPHS;
-            ranges.morph_end[level] = NEVER_MORPHS;
-            continue;
-        }
-        const float previous = level > 0 ? ranges.reach[level - 1] : 0.0f;
-        ranges.morph_end[level] = ranges.reach[level];
-        ranges.morph_start[level] = ranges.reach[level] - (ranges.reach[level] - previous) * MORPH_SHARE;
+        return TERRAIN_NEVER_MORPHS;
     }
-    return ranges;
+    const math::uvec2 corners = draw.reach_fields->corners[level];
+    const auto& reach = draw.reach_fields->reach[level];
+    const float cell = float(levels.patch_quads << (level + 1));
+    const float gx = std::clamp(x / cell, 0.0f, float(corners.x - 1));
+    const float gz = std::clamp(z / cell, 0.0f, float(corners.y - 1));
+    const uint32_t cx = std::min(uint32_t(gx), corners.x - 2);
+    const uint32_t cz = std::min(uint32_t(gz), corners.y - 2);
+    const float fx = gx - float(cx);
+    const float fz = gz - float(cz);
+    const auto at = [&](uint32_t ix, uint32_t iz)
+    {
+        return reach[size_t(iz) * corners.x + ix];
+    };
+    return math::mix(math::mix(at(cx, cz), at(cx + 1, cz), fx), math::mix(at(cx, cz + 1), at(cx + 1, cz + 1), fx), fz);
+}
+
+/// The most reach of level @p level over the square of @p quads level-0 quads from terrain quad (@p x, @p z): at one of
+/// its corners, the field being bilinear over each level-(level+1) node and the square within one.
+auto get_max_reach(const terrain_draw& draw, const terrain_levels& levels, uint32_t level, uint32_t x, uint32_t z, uint32_t quads)
+    -> float
+{
+    const float x0 = float(x);
+    const float z0 = float(z);
+    const float x1 = float(x + quads);
+    const float z1 = float(z + quads);
+    return std::max({read_reach(draw, levels, level, x0, z0),
+                     read_reach(draw, levels, level, x1, z0),
+                     read_reach(draw, levels, level, x0, z1),
+                     read_reach(draw, levels, level, x1, z1)});
+}
+
+/// @p value down to a step of ALLOWANCE_STEPS_PER_DOUBLING steps a doubling, never above it: views whose allowances
+/// differ by less share their reach fields; 0 stays 0.
+auto floor_to_allowance_step(float value) -> float
+{
+    return value > 0.0f ? std::exp2(std::floor(std::log2(value) * ALLOWANCE_STEPS_PER_DOUBLING) / ALLOWANCE_STEPS_PER_DOUBLING) : 0.0f;
+}
+
+/// Share of an orthographic view's allowance the ground at the farthest it shows may add (terrain_error_allowance).
+constexpr float ORTHOGRAPHIC_EXTENT_SHARE = 0.5f;
+/// The sine of the least pitch down an orthographic view's ground is measured along: lower looks along its far clip.
+constexpr float MIN_ORTHOGRAPHIC_PITCH_SINE = 1.0e-3f;
+
+/// How far an orthographic view of @p allowance shows ground from @p draw's LOD camera: along the view to the ground
+/// under its middle (the camera's height above the ground over the sine of its pitch down, at most its far clip), and
+/// its half diagonal across.
+auto get_orthographic_reach(const terrain_draw& draw, const terrain_error_allowance& allowance) -> float
+{
+    const float along = allowance.view_depth_per_height > 0.0f
+                            ? std::min(draw.lod_camera.y * allowance.view_depth_per_height, allowance.view_far)
+                            : allowance.view_far;
+    return std::sqrt(along * along + allowance.view_extent * allowance.view_extent);
+}
+
+/**
+ * @brief The allowance @p draw's selection takes for @p view_allowance: an orthographic view's grows past the ground it
+ * shows, by ORTHOGRAPHIC_EXTENT_SHARE of its own at the farthest LOD distance it shows (get_orthographic_reach), so its
+ * pixels stay within a little more than the allowance and ground beyond the view, which its shadows draw, coarsens.
+ */
+auto get_selection_allowance(const terrain_draw& draw, const terrain_error_allowance& view_allowance) -> terrain_error_allowance
+{
+    if(view_allowance.view_extent <= 0.0f)
+    {
+        return view_allowance;
+    }
+    terrain_error_allowance allowance;
+    allowance.constant = view_allowance.constant;
+    allowance.per_distance =
+        ORTHOGRAPHIC_EXTENT_SHARE * view_allowance.constant / std::max(get_orthographic_reach(draw, view_allowance), 1.0e-3f);
+    return allowance;
+}
+
+/// The LOD distance past which @p allowance takes @p error: none where its constant part does, never where it does not
+/// and nothing grows with distance.
+auto get_error_reach(float error, const terrain_error_allowance& allowance) -> float
+{
+    const float beyond = error - allowance.constant;
+    if(beyond <= 0.0f)
+    {
+        return 0.0f;
+    }
+    return allowance.per_distance > 0.0f ? beyond / allowance.per_distance : TERRAIN_NEVER_MORPHS;
+}
+
+/// The most reach of level @p finer_level of @p fields over level-(finer_level+2) node (@p nx, @p nz) and one
+/// level-(finer_level+1) node around it: on the finer level's grid, which has twice the corners along each side.
+auto get_finer_reach_near(const terrain_reach_fields& fields, uint32_t finer_level, uint32_t nx, uint32_t nz) -> float
+{
+    const math::uvec2 corners = fields.corners[finer_level];
+    const auto& reach = fields.reach[finer_level];
+    const uint32_t x0 = nx * 2 > 0 ? nx * 2 - 1 : 0;
+    const uint32_t z0 = nz * 2 > 0 ? nz * 2 - 1 : 0;
+    const uint32_t x1 = std::min(nx * 2 + 3, corners.x - 1);
+    const uint32_t z1 = std::min(nz * 2 + 3, corners.y - 1);
+    float nearby = 0.0f;
+    for(uint32_t cz = z0; cz <= z1; ++cz)
+    {
+        for(uint32_t cx = x0; cx <= x1; ++cx)
+        {
+            nearby = std::max(nearby, reach[size_t(cz) * corners.x + cx]);
+        }
+    }
+    return nearby;
+}
+
+/**
+ * @brief The reach fields (terrain_reach_fields) of @p draw's data, patch quads and Detail Distance for a view that
+ * allows @p allowance.
+ *
+ * Level L's reach over each level-(L+1) node N is at least:
+ * - the distance at which N's ground drawn at level L+1 (its baked error) lies within the allowance;
+ * - for level 0, the draw's Detail Distance;
+ * - past level 0, (the most reach of level L-1 near N + a level-(L-1) node's diagonal) / (1 - TERRAIN_MORPH_SHARE).
+ *   A level-(L-1) patch is drawn only nearer than its level's reach, so its vertices lie within that reach plus its
+ *   diagonal: a level-L neighbour has not begun to morph there, and a finer patch meets a coarser one only fully
+ *   morphed into it, never one two levels coarser.
+ * A corner takes the most of the nodes around it, so the bilinear reach holds each bound all over each node.
+ */
+auto make_reach_fields(const terrain_draw& draw, const terrain_levels& levels, const terrain_error_allowance& allowance)
+    -> std::shared_ptr<terrain_reach_fields>
+{
+    const terrain_layout& layout = draw.data->layout;
+    auto made = std::make_shared<terrain_reach_fields>();
+    auto& fields = *made;
+    fields.corners.resize(levels.top_level);
+    fields.reach.resize(levels.top_level);
+    const uint32_t quads_x = layout.tiles_x * layout.tile_quads;
+    const uint32_t quads_z = layout.tiles_z * layout.tile_quads;
+    for(uint32_t level = 0; level < levels.top_level; ++level)
+    {
+        const uint32_t node_quads = levels.patch_quads << (level + 1);
+        const uint32_t nodes_x = quads_x / node_quads;
+        const uint32_t nodes_z = quads_z / node_quads;
+        const uint32_t per_tile = layout.tile_quads / node_quads;
+        const uint32_t node_level = levels.node_level_base + level + 1;
+        const uint32_t node_offset = layout.get_node_level_offset(node_level);
+        const math::uvec2 corners(nodes_x + 1, nodes_z + 1);
+        fields.corners[level] = corners;
+        auto& reach = fields.reach[level];
+        reach.assign(size_t(corners.x) * corners.y, 0.0f);
+        const float diagonal = level > 0 ? std::sqrt(2.0f) * float(levels.patch_quads << (level - 1)) * layout.sample_spacing : 0.0f;
+        for(uint32_t nz = 0; nz < nodes_z; ++nz)
+        {
+            for(uint32_t nx = 0; nx < nodes_x; ++nx)
+            {
+                const uint32_t tile = (nz / per_tile) * layout.tiles_x + nx / per_tile;
+                const uint32_t node = node_offset + (nz % per_tile) * per_tile + nx % per_tile;
+                float need = get_error_reach(draw.data->tiles[tile].get_node_error(layout, node, level + 1), allowance);
+                if(level == 0)
+                {
+                    need = std::max(need, draw.settings.detail_distance);
+                }
+                else
+                {
+                    need = std::max(need, (get_finer_reach_near(fields, level - 1, nx, nz) + diagonal) / (1.0f - TERRAIN_MORPH_SHARE));
+                }
+                for(uint32_t corner = 0; corner < 4; ++corner)
+                {
+                    float& value = reach[size_t(nz + (corner >> 1u)) * corners.x + nx + (corner & 1u)];
+                    value = std::max(value, need);
+                }
+            }
+        }
+    }
+    return made;
 }
 
 /// The LOD distance of the footprint of @p box (its x and z) from @p lod_camera (terrain_draw::lod_camera): the
@@ -237,17 +399,15 @@ enum class node_selection
     selected,
 };
 
-/// The quadtree selection of one view (Strugar's CDLOD): a node in reach of its level and not of the next finer one is
-/// drawn whole; one that has children in their reach hands them down and draws the quarters whose children are out of
-/// it.
+/// The quadtree selection of one view (Strugar's CDLOD, its ranges the draw's reach fields): a node in reach of its
+/// level and not of the next finer one is drawn whole; one that has children in their reach hands them down and draws
+/// the quarters whose children are out of it.
 struct terrain_selector
 {
     terrain_draw& draw;
-    const terrain_ranges& ranges;
+    const terrain_levels& levels;
     const math::frustum* frustum;
     const terrain_gpu_data* gpu;
-    /// The node level (terrain_layout's, nodes of MIN_PATCH_QUADS << level quads) of a level-0 patch.
-    uint32_t node_level_base = 0;
 
     auto has_holes(uint32_t tile, uint32_t first_x, uint32_t first_z, uint32_t quads) const -> bool
     {
@@ -289,17 +449,39 @@ struct terrain_selector
         patch.first_x = first_x;
         patch.first_z = first_z;
         patch.grid_quads = grid_quads;
-        patch.has_holes = has_holes(tile, first_x, first_z, grid_quads << level);
+        const uint32_t quads = grid_quads << level;
+        patch.has_holes = has_holes(tile, first_x, first_z, quads);
+        const terrain_layout& layout = draw.data->layout;
+        const float x0 = float((tile % layout.tiles_x) * layout.tile_quads + first_x);
+        const float z0 = float((tile / layout.tiles_x) * layout.tile_quads + first_z);
+        const float x1 = x0 + float(quads);
+        const float z1 = z0 + float(quads);
+        patch.reach = math::vec4(read_reach(draw, levels, level, x0, z0),
+                                 read_reach(draw, levels, level, x1, z0),
+                                 read_reach(draw, levels, level, x0, z1),
+                                 read_reach(draw, levels, level, x1, z1));
         draw.patches.push_back(patch);
+    }
+
+    /// The most reach of level @p level over the node of @p tile from its quad (@p first_x, @p first_z), @p quads wide.
+    auto get_node_reach(uint32_t level, uint32_t tile, uint32_t first_x, uint32_t first_z, uint32_t quads) const -> float
+    {
+        const terrain_layout& layout = draw.data->layout;
+        return get_max_reach(draw,
+                             levels,
+                             level,
+                             (tile % layout.tiles_x) * layout.tile_quads + first_x,
+                             (tile / layout.tiles_x) * layout.tile_quads + first_z,
+                             quads);
     }
 
     auto select(uint32_t tile, uint32_t level, uint32_t node_x, uint32_t node_z) -> node_selection
     {
         const terrain_layout& layout = draw.data->layout;
-        const uint32_t node_quads = ranges.patch_quads << level;
+        const uint32_t node_quads = levels.patch_quads << level;
         const uint32_t first_x = node_x * node_quads;
         const uint32_t first_z = node_z * node_quads;
-        const uint32_t node_level = node_level_base + level;
+        const uint32_t node_level = levels.node_level_base + level;
         const size_t node = layout.get_node_level_offset(node_level) + size_t(node_z) * layout.get_nodes_per_edge(node_level) + node_x;
         const math::bbox box = make_node_box(draw, tile, first_x, first_z, node_quads, node);
         if(frustum != nullptr && !frustum->test_aabb(box))
@@ -307,16 +489,16 @@ struct terrain_selector
             return node_selection::culled;
         }
         const float distance = get_box_lod_distance(draw.lod_camera, box);
-        if(level < ranges.top_level && distance > ranges.reach[level])
+        if(level < levels.top_level && distance > get_node_reach(level, tile, first_x, first_z, node_quads))
         {
             return node_selection::out_of_range;
         }
-        if(level == 0 || distance > ranges.reach[level - 1])
+        if(level == 0 || distance > get_node_reach(level - 1, tile, first_x, first_z, node_quads))
         {
-            add(tile, level, first_x, first_z, ranges.patch_quads);
+            add(tile, level, first_x, first_z, levels.patch_quads);
             return node_selection::selected;
         }
-        const uint32_t half = ranges.patch_quads / 2;
+        const uint32_t half = levels.patch_quads / 2;
         for(uint32_t child = 0; child < 4; ++child)
         {
             const uint32_t cx = node_x * 2 + (child & 1u);
@@ -381,12 +563,8 @@ auto get_patch_origin(const terrain_draw& draw, const terrain_patch& patch) -> m
             draw.origin.z + float(tile_z * layout.tile_quads + patch.first_z) * layout.sample_spacing};
 }
 
-/// Writes @p patch's instance (vs_terrain.eshader's i_data0..2) to @p out.
-void write_patch_instance(const terrain_draw& draw,
-                          const terrain_ranges& ranges,
-                          const terrain_gpu_data& gpu,
-                          const terrain_patch& patch,
-                          float* out)
+/// Writes @p patch's instance (vs_terrain.eshader's i_data0..3, terrain.sh) to @p out.
+void write_patch_instance(const terrain_draw& draw, const terrain_gpu_data& gpu, const terrain_patch& patch, float* out)
 {
     const terrain_layout& layout = draw.data->layout;
     const math::vec2 origin = get_patch_origin(draw, patch);
@@ -398,16 +576,20 @@ void write_patch_instance(const terrain_draw& draw,
     // Past the level's border of one sample.
     out[4] = float(level_origin.x + 1 + (patch.first_x >> patch.level));
     out[5] = float(level_origin.y + 1 + (patch.first_z >> patch.level));
-    out[6] = draw.morphs ? ranges.morph_start[patch.level] : NEVER_MORPHS;
-    out[7] = draw.morphs ? ranges.morph_end[patch.level] : NEVER_MORPHS;
-    out[8] = float(patch.first_x) * layout.sample_spacing;
-    out[9] = float(patch.first_z) * layout.sample_spacing;
     // The next coarser level, which the patch's vertices morph toward; the coarsest level does not morph and reads its
     // own.
     const uint32_t coarser = std::min(patch.level + 1, layout.get_atlas_level_count() - 1);
     const math::uvec2 coarser_origin = layout.get_atlas_level_origin(coarser);
-    out[10] = float(coarser_origin.x + 1 + (patch.first_x >> coarser));
-    out[11] = float(coarser_origin.y + 1 + (patch.first_z >> coarser));
+    out[6] = float(coarser_origin.x + 1 + (patch.first_x >> coarser));
+    out[7] = float(coarser_origin.y + 1 + (patch.first_z >> coarser));
+    out[8] = float(patch.first_x) * layout.sample_spacing;
+    out[9] = float(patch.first_z) * layout.sample_spacing;
+    out[10] = 0.0f;
+    out[11] = 0.0f;
+    out[12] = patch.reach.x;
+    out[13] = patch.reach.y;
+    out[14] = patch.reach.z;
+    out[15] = patch.reach.w;
 }
 } // namespace
 
@@ -470,6 +652,7 @@ void terrain_renderer::set_wanted(bool is_wanted)
     {
         graph_programs_.release_unused();
         patch_meshes_.clear();
+        reach_entries_.clear();
     }
 }
 
@@ -511,24 +694,106 @@ void terrain_renderer::set_layers(terrain_draw& draw, const std::vector<terrain_
     draw.layers = stand_in_layers_;
 }
 
-void terrain_renderer::select(terrain_draw& draw, const math::vec3& camera_position, const math::frustum* frustum) const
+void terrain_renderer::select(terrain_draw& draw,
+                              const math::vec3& camera_position,
+                              const math::frustum* frustum,
+                              const terrain_error_allowance& allowance) const
 {
     draw.patches.clear();
+    draw.reach_fields.reset();
     const auto* gpu = draw.data ? draw.data->get_gpu_data() : nullptr;
     if(!can_select(draw, gpu))
     {
         return;
     }
     const terrain_layout& layout = draw.data->layout;
-    const terrain_ranges ranges = compute_ranges(draw);
+    const terrain_levels levels = get_levels(draw);
     draw.morphs = true;
     draw.lod_camera = make_lod_camera(draw, camera_position);
-    terrain_selector selector{draw, ranges, frustum, gpu};
-    selector.node_level_base = log2_of(ranges.patch_quads / terrain_layout::MIN_PATCH_QUADS);
+    draw.reach_fields = get_reach_fields(draw, get_selection_allowance(draw, allowance));
+    terrain_selector selector{draw, levels, frustum, gpu};
     for(uint32_t tile = 0; tile < layout.get_tile_count(); ++tile)
     {
-        selector.select(tile, ranges.top_level, 0, 0);
+        selector.select(tile, levels.top_level, 0, 0);
     }
+}
+
+auto terrain_renderer::get_reach_fields(const terrain_draw& draw, const terrain_error_allowance& allowance) const
+    -> std::shared_ptr<const terrain_reach_fields>
+{
+    const uint32_t frame = gfx::get_render_frame();
+    const uint32_t patch_quads = get_levels(draw).patch_quads;
+    const terrain_error_allowance stepped{floor_to_allowance_step(allowance.per_distance), floor_to_allowance_step(allowance.constant)};
+    // Fields of data let go, or that no selection took for a while, go.
+    const auto is_idle = [frame](const reach_entry& entry)
+    {
+        return entry.data.expired() || frame - entry.used_frame > REACH_FIELDS_IDLE_FRAMES;
+    };
+    reach_entries_.erase(std::remove_if(reach_entries_.begin(), reach_entries_.end(), is_idle), reach_entries_.end());
+    // The fields of the draw's data with its patches and Detail Distance under the stepped allowance.
+    const auto is_for_draw = [&](const reach_entry& entry)
+    {
+        return entry.data.lock() == draw.data && entry.patch_quads == patch_quads &&
+               entry.detail_distance == draw.settings.detail_distance && entry.allowance == stepped;
+    };
+    for(auto& entry : reach_entries_)
+    {
+        if(is_for_draw(entry))
+        {
+            entry.used_frame = frame;
+            return entry.fields;
+        }
+    }
+    // Past the most kept, the one taken longest ago makes room, unless every one was taken this frame: views of many
+    // terrains keep them all.
+    if(reach_entries_.size() >= MAX_REACH_ENTRIES)
+    {
+        const auto oldest = std::min_element(reach_entries_.begin(),
+                                             reach_entries_.end(),
+                                             [](const reach_entry& a, const reach_entry& b)
+                                             {
+                                                 return a.used_frame < b.used_frame;
+                                             });
+        if(oldest->used_frame != frame)
+        {
+            reach_entries_.erase(oldest);
+        }
+    }
+    reach_entry entry;
+    entry.data = draw.data;
+    entry.patch_quads = patch_quads;
+    entry.detail_distance = draw.settings.detail_distance;
+    entry.allowance = stepped;
+    entry.fields = make_reach_fields(draw, get_levels(draw), stepped);
+    entry.used_frame = frame;
+    reach_entries_.push_back(entry);
+    return entry.fields;
+}
+
+auto terrain_renderer::get_view_error_allowance(const camera& view, float pixel_error) -> terrain_error_allowance
+{
+    const float height = float(std::max(view.get_viewport_size().height, 1u));
+    terrain_error_allowance allowance;
+    if(view.get_projection_mode() == projection_mode::orthographic)
+    {
+        const float half_height = view.get_ortho_size();
+        const float aspect = view.get_aspect_ratio();
+        const float down = -view.z_unit_axis().y;
+        allowance.constant = pixel_error * 2.0f * half_height / height;
+        allowance.view_extent = half_height * std::sqrt(1.0f + aspect * aspect);
+        allowance.view_depth_per_height = down > MIN_ORTHOGRAPHIC_PITCH_SINE ? 1.0f / down : 0.0f;
+        allowance.view_far = view.get_far_clip();
+        return allowance;
+    }
+    allowance.per_distance = pixel_error * 2.0f * std::tan(math::radians(view.get_fov()) * 0.5f) / height;
+    return allowance;
+}
+
+auto terrain_renderer::get_project_error_allowance(const camera& view) -> terrain_error_allowance
+{
+    const auto& ctx = engine::context();
+    const auto terrain = ctx.has<settings>() ? ctx.get<settings>().graphics.terrain : settings::graphics_settings::terrain_settings{};
+    return get_view_error_allowance(view, terrain.get_pixel_error());
 }
 
 void terrain_renderer::select_level(terrain_draw& draw, uint32_t level) const
@@ -536,17 +801,18 @@ void terrain_renderer::select_level(terrain_draw& draw, uint32_t level) const
     draw.patches.clear();
     draw.morphs = false;
     draw.lod_camera = math::vec3(0.0f);
+    draw.reach_fields.reset();
     const auto* gpu = draw.data ? draw.data->get_gpu_data() : nullptr;
     if(!can_select(draw, gpu))
     {
         return;
     }
     const terrain_layout& layout = draw.data->layout;
-    const terrain_ranges ranges = compute_ranges(draw);
-    const uint32_t chosen = std::min(level, ranges.top_level);
-    const uint32_t node_quads = ranges.patch_quads << chosen;
+    const terrain_levels levels = get_levels(draw);
+    const uint32_t chosen = std::min(level, levels.top_level);
+    const uint32_t node_quads = levels.patch_quads << chosen;
     const uint32_t per_edge = layout.tile_quads / node_quads;
-    terrain_selector selector{draw, ranges, nullptr, gpu};
+    terrain_selector selector{draw, levels, nullptr, gpu};
     draw.patches.reserve(size_t(layout.get_tile_count()) * per_edge * per_edge);
     for(uint32_t tile = 0; tile < layout.get_tile_count(); ++tile)
     {
@@ -554,7 +820,7 @@ void terrain_renderer::select_level(terrain_draw& draw, uint32_t level) const
         {
             for(uint32_t node_x = 0; node_x < per_edge; ++node_x)
             {
-                selector.add(tile, chosen, node_x * node_quads, node_z * node_quads, ranges.patch_quads);
+                selector.add(tile, chosen, node_x * node_quads, node_z * node_quads, levels.patch_quads);
             }
         }
     }
@@ -566,11 +832,14 @@ auto terrain_renderer::get_lod_distance(const terrain_draw& draw, const math::ve
     return math::length(offset);
 }
 
-auto terrain_renderer::get_morph_band(const terrain_draw& draw, uint32_t level) -> math::vec2
+auto terrain_renderer::get_morph_reach(const terrain_draw& draw, uint32_t level, const math::vec2& world_xz) -> float
 {
-    const terrain_ranges ranges = compute_ranges(draw);
-    return draw.morphs && level < ranges.morph_start.size() ? math::vec2(ranges.morph_start[level], ranges.morph_end[level])
-                                                            : math::vec2(NEVER_MORPHS);
+    if(!draw.data)
+    {
+        return TERRAIN_NEVER_MORPHS;
+    }
+    const float spacing = draw.data->layout.sample_spacing;
+    return read_reach(draw, get_levels(draw), level, (world_xz.x - draw.origin.x) / spacing, (world_xz.y - draw.origin.z) / spacing);
 }
 
 auto terrain_renderer::get_patch_bounds(const terrain_draw& draw, const terrain_patch& patch) -> math::bbox
@@ -922,8 +1191,8 @@ auto terrain_renderer::submit_patches(bgfx::ViewId view,
     {
         with_layers = false;
     }
-    const terrain_ranges ranges = compute_ranges(draw);
-    const uint32_t grids[2] = {ranges.patch_quads, ranges.patch_quads / 2};
+    const uint32_t patch_quads = get_levels(draw).patch_quads;
+    const uint32_t grids[2] = {patch_quads, patch_quads / 2};
     uint32_t draws = 0;
     std::vector<const terrain_patch*> batch;
     for(uint32_t page = 0; page < uint32_t(gpu->pages.size()); ++page)
@@ -961,7 +1230,7 @@ auto terrain_renderer::submit_patches(bgfx::ViewId view,
             bgfx::allocInstanceDataBuffer(&instances, count, TERRAIN_INSTANCE_STRIDE);
             for(uint32_t i = 0; i < count; ++i)
             {
-                write_patch_instance(draw, ranges, *gpu, *batch[i], reinterpret_cast<float*>(instances.data + i * TERRAIN_INSTANCE_STRIDE));
+                write_patch_instance(draw, *gpu, *batch[i], reinterpret_cast<float*>(instances.data + i * TERRAIN_INSTANCE_STRIDE));
             }
             const auto& mesh = get_patch_mesh(grid);
             bind_terrain(draw, *gpu, page, grid, with_layers);
@@ -1004,7 +1273,7 @@ auto terrain_renderer::submit_patches(bgfx::ViewId view,
             }
             bgfx::InstanceDataBuffer instance;
             bgfx::allocInstanceDataBuffer(&instance, 1, TERRAIN_INSTANCE_STRIDE);
-            write_patch_instance(draw, ranges, *gpu, patch, reinterpret_cast<float*>(instance.data));
+            write_patch_instance(draw, *gpu, patch, reinterpret_cast<float*>(instance.data));
             const auto& mesh = get_patch_mesh(patch.grid_quads);
             bind_terrain(draw, *gpu, page, patch.grid_quads, with_layers);
             set_values();

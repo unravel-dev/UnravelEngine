@@ -385,7 +385,7 @@ REFLECT(terrain_component)
             entt::attribute{"pretty_name", "Detail Distance"},
             entt::attribute{"min", 1.0f},
             entt::attribute{"step", 1.0f},
-            entt::attribute{"tooltip", "How far from the camera, in metres, the terrain keeps every sample. Each coarser level reaches twice as far as the one before, and the levels blend into each other where they meet."},
+            entt::attribute{"tooltip", "How far from the camera, in metres, the terrain keeps every sample. Past it each part of the terrain draws as coarse as its shape allows within Project Settings > Graphics > Terrain > Pixel Error, and the levels blend into each other where they meet."},
         })
         .data<&terrain_component::set_layers, &terrain_component::get_layers>("layers"_hs)
         .custom<entt::attributes>(entt::attributes{

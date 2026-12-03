@@ -51,6 +51,7 @@ auto reflected_rows() -> const std::vector<reflected_row>&
         {"graphics", "material_quality"},
         {"graphics", "particles"},
         {"graphics", "foliage"},
+        {"graphics", "terrain"},
         {"graphics", "eviction"},
         {"physics", "backend", true},
         {"physics", "fixed_timestep"},

@@ -248,6 +248,114 @@ auto compute_node_bounds(const terrain_layout& layout, const field_level& level0
     return bounds;
 }
 
+/// A tile's atlas level @p level as heights in metres: its samples from the tile's first, row by row, its border left
+/// out.
+auto read_atlas_level(const terrain_layout& layout, const std::vector<uint16_t>& atlas, uint32_t level) -> std::vector<float>
+{
+    const uint32_t samples = layout.get_atlas_level_samples(level);
+    const math::uvec2 origin = layout.get_atlas_level_origin(level);
+    const uint32_t width = layout.get_atlas_width();
+    std::vector<float> heights(size_t(samples) * samples);
+    for(uint32_t z = 0; z < samples; ++z)
+    {
+        for(uint32_t x = 0; x < samples; ++x)
+        {
+            heights[size_t(z) * samples + x] = layout.decode_height(atlas[size_t(origin.y + 1 + z) * width + origin.x + 1 + x]);
+        }
+    }
+    return heights;
+}
+
+/// The height of a level's surface (its @p heights, read_atlas_level, @p samples along an edge) as a patch draws it, at
+/// the tile's level-0 sample (@p x, @p z), its samples 2^@p level apart: each quad split along its diagonal from
+/// (1, 0) to (0, 1) (terrain_renderer's patch mesh).
+auto read_level_surface(const std::vector<float>& heights, uint32_t samples, uint32_t level, uint32_t x, uint32_t z) -> float
+{
+    const uint32_t scale = 1u << level;
+    const uint32_t last = samples - 2;
+    const uint32_t cell_x = std::min(x / scale, last);
+    const uint32_t cell_z = std::min(z / scale, last);
+    const float fx = float(x - cell_x * scale) / float(scale);
+    const float fz = float(z - cell_z * scale) / float(scale);
+    const auto at = [&](uint32_t ix, uint32_t iz)
+    {
+        return heights[size_t(iz) * samples + ix];
+    };
+    const float h00 = at(cell_x, cell_z);
+    const float h10 = at(cell_x + 1, cell_z);
+    const float h01 = at(cell_x, cell_z + 1);
+    const float h11 = at(cell_x + 1, cell_z + 1);
+    if(fx + fz <= 1.0f)
+    {
+        return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
+    }
+    return h11 + (h01 - h11) * (1.0f - fx) + (h10 - h11) * (1.0f - fz);
+}
+
+/**
+ * @brief How far each node's surface at each atlas level from 1 lies from its level-0 surface at most, in height steps
+ * rounded up (terrain_tile::node_errors). Every level's triangles are unions of level 0's (their diagonals run the same
+ * way through level-0 samples), so the difference is linear on each level-0 triangle and greatest at a level-0 sample:
+ * the samples of a node, its edges included, give its error exactly.
+ */
+auto compute_node_errors(const terrain_layout& layout, const std::vector<uint16_t>& atlas) -> std::vector<uint16_t>
+{
+    std::vector<uint16_t> errors(layout.get_node_error_count(), 0);
+    const float step = layout.get_height_step();
+    const auto to_steps = [step](float error)
+    {
+        return uint16_t(std::min(std::ceil(error / step), float(terrain_layout::HEIGHT_STEPS)));
+    };
+    const uint32_t blocks = layout.get_nodes_per_edge(0);
+    const uint32_t block_quads = terrain_layout::MIN_PATCH_QUADS;
+    const uint32_t samples0 = layout.get_atlas_level_samples(0);
+    const std::vector<float> level0 = read_atlas_level(layout, atlas, 0);
+    for(uint32_t level = 1; level < layout.get_atlas_level_count(); ++level)
+    {
+        const uint32_t samples = layout.get_atlas_level_samples(level);
+        const std::vector<float> heights = read_atlas_level(layout, atlas, level);
+        // The smallest nodes from their samples, each larger one from the four it holds.
+        for(uint32_t bz = 0; bz < blocks; ++bz)
+        {
+            for(uint32_t bx = 0; bx < blocks; ++bx)
+            {
+                float error = 0.0f;
+                for(uint32_t z = bz * block_quads; z <= (bz + 1) * block_quads; ++z)
+                {
+                    for(uint32_t x = bx * block_quads; x <= (bx + 1) * block_quads; ++x)
+                    {
+                        const float drawn = read_level_surface(heights, samples, level, x, z);
+                        error = std::max(error, std::abs(drawn - level0[size_t(z) * samples0 + x]));
+                    }
+                }
+                errors[layout.get_node_error_index(bz * blocks + bx, level)] = to_steps(error);
+            }
+        }
+        for(uint32_t node_level = 1; node_level < layout.get_node_level_count(); ++node_level)
+        {
+            const uint32_t per_edge = layout.get_nodes_per_edge(node_level);
+            const uint32_t below = layout.get_node_level_offset(node_level - 1);
+            const uint32_t below_edge = layout.get_nodes_per_edge(node_level - 1);
+            const uint32_t offset = layout.get_node_level_offset(node_level);
+            for(uint32_t nz = 0; nz < per_edge; ++nz)
+            {
+                for(uint32_t nx = 0; nx < per_edge; ++nx)
+                {
+                    uint16_t error = 0;
+                    for(uint32_t child = 0; child < 4; ++child)
+                    {
+                        const uint32_t cx = nx * 2 + (child & 1u);
+                        const uint32_t cz = nz * 2 + (child >> 1u);
+                        error = std::max(error, errors[layout.get_node_error_index(below + cz * below_edge + cx, level)]);
+                    }
+                    errors[layout.get_node_error_index(offset + nz * per_edge + nx, level)] = error;
+                }
+            }
+        }
+    }
+    return errors;
+}
+
 /// The tile's hole bits from the field: empty when it has none.
 auto collect_tile_holes(const terrain_layout& layout, const terrain_field& field, uint32_t tile_x, uint32_t tile_z)
     -> std::vector<uint8_t>
@@ -362,6 +470,7 @@ auto bake_tile(const terrain_bake_input& input, uint32_t tile_x, uint32_t tile_z
         write_atlas_level(layout, level, index, tile_x, tile_z, tile.atlas);
     }
     tile.node_bounds = compute_node_bounds(layout, level0, tile_x, tile_z);
+    tile.node_errors = compute_node_errors(layout, tile.atlas);
     tile.holes = collect_tile_holes(layout, field, tile_x, tile_z);
     tile.control = collect_tile_control(layout, field, tile_x, tile_z);
     tile.gi = bake_terrain_tile_gi(layout, tile, tile_x, tile_z);

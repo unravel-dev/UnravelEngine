@@ -97,6 +97,9 @@ constexpr float ANDROID_FOLIAGE_DISTANCE_SCALE = 0.6f;
 /// The foliage density and distance a new Web profile starts with: browsers on phones run it too.
 constexpr float WEB_FOLIAGE_DENSITY_SCALE = 0.75f;
 constexpr float WEB_FOLIAGE_DISTANCE_SCALE = 0.75f;
+/// The pixels distant terrain may lie off its full-detail shape in a new Android or Web profile: coarser than a
+/// desktop's, for a phone's graphics processor and a browser's.
+constexpr float PHONE_TERRAIN_PIXEL_ERROR = 4.0f;
 /// The nearby lights a see-through surface of the translucency pass is lit by on a phone or in a browser.
 constexpr int ANDROID_TRANSLUCENT_LIGHTS = 2;
 /// The casts a frame a new Android profile spends on particles that collide with physics colliders: a quarter of a
@@ -291,6 +294,8 @@ void apply_phone_runtime_values(settings& resolved)
     foliage.distance_scale = std::min(foliage.distance_scale, ANDROID_FOLIAGE_DISTANCE_SCALE);
     // Still shadows: swaying ones draw the nearest cascades again every frame while the wind blows.
     foliage.shadow_wind_distance = 0.0f;
+    // Distant terrain a little coarser: its triangles are a phone's graphics processor's too.
+    resolved.graphics.terrain.pixel_error = std::max(resolved.graphics.terrain.get_pixel_error(), PHONE_TERRAIN_PIXEL_ERROR);
 }
 
 namespace
@@ -316,6 +321,7 @@ void set_web_starting_values(settings& resolved)
     foliage.density_scale = std::min(foliage.density_scale, WEB_FOLIAGE_DENSITY_SCALE);
     foliage.distance_scale = std::min(foliage.distance_scale, WEB_FOLIAGE_DISTANCE_SCALE);
     foliage.shadow_wind_distance = 0.0f;
+    resolved.graphics.terrain.pixel_error = std::max(resolved.graphics.terrain.get_pixel_error(), PHONE_TERRAIN_PIXEL_ERROR);
 }
 
 /// The values a new profile of `platform` starts with, set on `resolved`, which holds the base.

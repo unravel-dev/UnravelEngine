@@ -598,7 +598,9 @@ void test_settings_rules()
         check(profile.start.graphics.foliage.density_scale == 0.5f && profile.start.graphics.foliage.distance_scale == 0.6f,
               "a phone profile starts with fewer plants drawn less far");
         check(profile.start.graphics.foliage.shadow_wind_distance == 0.0f, "a phone profile starts with still shadows");
+        check(profile.start.graphics.terrain.pixel_error == 4.0f, "a phone profile starts with coarser distant terrain");
         profile.resolved.graphics.foliage.density_scale = 1.0f;
+        profile.resolved.graphics.terrain.pixel_error = 1.0f;
         in.profiles.push_back(profile);
     }
     auto web = make_profile("Web", target_platform::web, {});
@@ -663,9 +665,21 @@ void test_settings_rules()
               "a foliage distance left at its start is not reported");
     }
     check_eq(foliage, 2, "each phone profile reports its raised foliage density");
+    std::size_t terrain_detail = 0;
+    for(const auto& item : issues)
+    {
+        if(item.rule == audit::rules::COSTLIER_THAN_START && item.where.key == "graphics/terrain/pixel_error")
+        {
+            ++terrain_detail;
+            check(item.fix == audit::fixes::USE_PLATFORM_START && contains(item.message, "1.0 px"),
+                  "a phone profile drawing distant terrain finer reports it with the value: " + item.message);
+        }
+    }
+    check_eq(terrain_detail, 2, "each phone profile reports its finer distant terrain");
     check(web.start.graphics.foliage.density_scale == 0.75f && web.start.graphics.foliage.distance_scale == 0.75f,
           "a browser profile starts with fewer plants drawn less far");
     check(web.start.graphics.foliage.shadow_wind_distance == 0.0f, "a browser profile starts with still shadows");
+    check(web.start.graphics.terrain.pixel_error == 4.0f, "a browser profile starts with coarser distant terrain");
     std::size_t rates = 0;
     for(const auto& item : issues)
     {

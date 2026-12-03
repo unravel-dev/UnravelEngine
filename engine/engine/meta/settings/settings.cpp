@@ -870,6 +870,35 @@ LOAD_INLINE(settings::graphics_settings::foliage_settings)
     try_load(ar, ser20::make_nvp("shadow_wind_distance", obj.shadow_wind_distance));
 }
 
+REFLECT_INLINE(settings::graphics_settings::terrain_settings)
+{
+    entt::meta_factory<settings::graphics_settings::terrain_settings>{}
+        .type("terrain_settings"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "terrain_settings"},
+            entt::attribute{"pretty_name", "Terrain"},
+        })
+        .data<&settings::graphics_settings::terrain_settings::pixel_error>("pixel_error"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "pixel_error"},
+            entt::attribute{"pretty_name", "Pixel Error"},
+            entt::attribute{"tooltip", "About how many pixels a terrain's distant ground may lie off its full-detail shape before it draws finer. Lower keeps ridges and peaks in shape far away and draws more triangles. Phones and browsers start higher."},
+            entt::attribute{"min", settings::graphics_settings::terrain_settings::min_pixel_error},
+            entt::attribute{"max", settings::graphics_settings::terrain_settings::max_pixel_error},
+            entt::attribute{"step", 0.1f},
+        });
+}
+
+SAVE_INLINE(settings::graphics_settings::terrain_settings)
+{
+    try_save(ar, ser20::make_nvp("pixel_error", obj.pixel_error));
+}
+
+LOAD_INLINE(settings::graphics_settings::terrain_settings)
+{
+    try_load(ar, ser20::make_nvp("pixel_error", obj.pixel_error));
+}
+
 REFLECT_INLINE(settings::graphics_settings)
 {
     entt::meta_factory<settings::graphics_settings>{}
@@ -969,6 +998,12 @@ REFLECT_INLINE(settings::graphics_settings)
             entt::attribute{"name", "foliage"},
             entt::attribute{"pretty_name", "Foliage"},
             entt::attribute{"tooltip", "Project-wide foliage density and distance, on top of each Foliage component's own."},
+        })
+        .data<&settings::graphics_settings::terrain>("terrain"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "terrain"},
+            entt::attribute{"pretty_name", "Terrain"},
+            entt::attribute{"tooltip", "Project-wide terrain detail: how far distant ground may draw off its full-detail shape."},
         });
 }
 
@@ -985,6 +1020,7 @@ SAVE_INLINE(settings::graphics_settings)
     try_save(ar, ser20::make_nvp("reflection_probe_faces_per_frame", obj.reflection_probe_faces_per_frame));
     try_save(ar, ser20::make_nvp("material_quality", obj.material_quality));
     try_save(ar, ser20::make_nvp("foliage", obj.foliage));
+    try_save(ar, ser20::make_nvp("terrain", obj.terrain));
 }
 
 LOAD_INLINE(settings::graphics_settings)
@@ -1000,6 +1036,7 @@ LOAD_INLINE(settings::graphics_settings)
     try_load(ar, ser20::make_nvp("reflection_probe_faces_per_frame", obj.reflection_probe_faces_per_frame));
     try_load(ar, ser20::make_nvp("material_quality", obj.material_quality));
     try_load(ar, ser20::make_nvp("foliage", obj.foliage));
+    try_load(ar, ser20::make_nvp("terrain", obj.terrain));
 }
 
 REFLECT_INLINE(material_graph_quality)

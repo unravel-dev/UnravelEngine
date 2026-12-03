@@ -36,6 +36,13 @@ struct terrain_tile
     /// The least and greatest stored height of each node, two numbers a node, every node level after the one before
     /// (terrain_layout::get_node_level_offset).
     std::vector<uint16_t> node_bounds;
+    /**
+     * How far each node's surface drawn at each coarser level lies from its level-0 surface at most, in height steps
+     * rounded up: per node (every node level, as node_bounds) one number for each atlas level from 1
+     * (terrain_layout::get_node_error_index). The renderer draws a node at a coarser level only where this error
+     * projects to no more pixels than it allows.
+     */
+    std::vector<uint16_t> node_errors;
     /// One bit per quad, row by row along z, set where the quad is a hole; empty when the tile has none.
     std::vector<uint8_t> holes;
     /// The tile's Box3D height field (b3HeightFieldData, holes and all), cooked when it was baked; empty when the
@@ -52,6 +59,10 @@ struct terrain_tile
 
     /// The stored height of sample (@p x, @p z) of level 0, both from 0 to tile_quads.
     auto get_height(const terrain_layout& layout, uint32_t x, uint32_t z) const -> uint16_t;
+
+    /// How far node @p node's surface drawn at atlas level @p level lies from its level-0 surface at most, in metres
+    /// (node_errors); 0 at level 0.
+    auto get_node_error(const terrain_layout& layout, uint32_t node, uint32_t level) const -> float;
 
     /// Whether quad (@p x, @p z) is a hole.
     auto is_hole(const terrain_layout& layout, uint32_t x, uint32_t z) const -> bool;
@@ -121,7 +132,7 @@ public:
     auto operator=(const terrain_data&) -> terrain_data& = delete;
 
     /// The version of the file format and of what a bake writes: files of another version are baked again.
-    static constexpr uint32_t FORMAT_VERSION = 5;
+    static constexpr uint32_t FORMAT_VERSION = 6;
 
     terrain_layout layout;
     /// layout.tiles_x by layout.tiles_z tiles, row by row along z.

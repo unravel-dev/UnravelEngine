@@ -156,6 +156,13 @@ Pipeline, targets and draws:
   scale, and resetting it turns the light around.
 - Shadow biases are in texels (`light.h`). The cascade a receiver reads (the smallest crop containing it,
   `fs_pbr_lighting.sh`) and the nested-cascade caster culling (`shadow.cpp`) are one contract: change both.
+- Terrain levels of detail are chosen by error (`terrain_renderer::select`): each node bakes how far its ground drawn
+  at each coarser level lies from level 0 (`terrain_tile::node_errors`), and a view's allowance (the project's Pixel
+  Error through its field of view, `get_view_error_allowance`) turns them into per-level reach fields, bilinear on the
+  next level's node corners and saturated so neighbours stay one level apart and meet crack-free (finer fully morphed,
+  coarser not morphing). Any code that selects patches passes the view's allowance; a change to the triangle split,
+  the level filter or the morph (`terrain.sh`, `TERRAIN_MORPH_SHARE`) changes what the baked errors and the "terrain"
+  suite's crack checks assume.
 - The scene's sun takes the terrains' sun shadow map (`terrain_sun_shadow.h`, `terrain_sun_shadow.sh`) beside its
   cascades, in the deferred light and the volumetric fog: inside the shadow distance only ground past what the
   answering cascade holds toward the sun (`GetTerrainSunShadowCascadeReach`: its depth of the receiver, 0.5 at its

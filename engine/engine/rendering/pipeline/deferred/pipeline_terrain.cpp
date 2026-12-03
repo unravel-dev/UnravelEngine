@@ -45,8 +45,11 @@ auto is_patch_morphing(const terrain_draw& draw, const terrain_patch& patch) -> 
     const math::vec3& camera = draw.lod_camera;
     const float dx = std::max(std::abs(box.min.x - camera.x), std::abs(box.max.x - camera.x));
     const float dz = std::max(std::abs(box.min.z - camera.z), std::abs(box.max.z - camera.z));
-    return std::sqrt(dx * dx + dz * dz + camera.y * camera.y) >= terrain_renderer::get_morph_band(draw, patch.level).x;
+    // Its vertices morph past (1 - TERRAIN_MORPH_SHARE) of its reach, which is least at a corner.
+    const float least_reach = std::min({patch.reach.x, patch.reach.y, patch.reach.z, patch.reach.w});
+    return std::sqrt(dx * dx + dz * dz + camera.y * camera.y) >= (1.0f - TERRAIN_MORPH_SHARE) * least_reach;
 }
+
 
 /// Whether @p registry has a terrain at all.
 auto has_terrains(entt::registry& registry) -> bool
@@ -79,6 +82,7 @@ void release_terrain_draws(std::vector<terrain_draw>& draws, size_t& count)
         draws[i].data.reset();
         draws[i].surface.reset();
         draws[i].layers.reset();
+        draws[i].reach_fields.reset();
     }
     count = 0;
 }
@@ -213,7 +217,7 @@ void deferred::collect_terrain(const run_context& run)
                 return;
             }
             auto& draw = acquire_terrain_draw(terrain_draws_, terrain_draw_count_, terrain);
-            terrain_renderer_.select(draw, run.cam.get_position(), &run.cam.get_frustum());
+            terrain_renderer_.select(draw, run.cam.get_position(), &run.cam.get_frustum(), terrain_renderer::get_project_error_allowance(run.cam));
             // Only a material with Terrain Layers reads the layers: no other makes their arrays.
             const auto* graph = draw.surface ? get_terrain_graph(*draw.surface) : nullptr;
             if(graph != nullptr && graph->uses_terrain_layers())
@@ -321,7 +325,7 @@ void deferred::render_foliage_ground(const run_context& run)
         const auto& terrain = registry.get<terrain_component>(entity);
         auto& draw = acquire_terrain_draw(terrain_ground_draws_, terrain_ground_draw_count_, terrain);
         // The camera's levels of detail, so the map shows the ground the view draws.
-        terrain_renderer_.select(draw, camera_position, &ground_camera.get_frustum());
+        terrain_renderer_.select(draw, camera_position, &ground_camera.get_frustum(), terrain_renderer::get_project_error_allowance(run.cam));
         const auto* graph = draw.surface ? get_terrain_graph(*draw.surface) : nullptr;
         if(graph != nullptr && graph->uses_terrain_layers())
         {
@@ -550,7 +554,7 @@ void deferred::gather_terrain_shadow_casters(const run_context& run)
             }
             auto& draw = acquire_terrain_draw(terrain_shadow_draws_, terrain_shadow_draw_count_, terrain);
             // The camera's patches, wherever the light looks from: the shadow matches the ground the camera sees.
-            terrain_renderer_.select(draw, camera_position, nullptr);
+            terrain_renderer_.select(draw, camera_position, nullptr, terrain_renderer::get_project_error_allowance(run.cam));
         });
     for(size_t index = 0; index < terrain_shadow_draw_count_; ++index)
     {
@@ -575,6 +579,8 @@ void deferred::gather_terrain_shadow_casters(const run_context& run)
                 is_morphing = is_morphing || is_patch_morphing(draw, patch);
                 const uint32_t values[4] = {patch.level, patch.first_x, patch.first_z, patch.grid_quads};
                 key = XXH3_64bits_withSeed(values, sizeof(values), key);
+                const float reach[4] = {patch.reach.x, patch.reach.y, patch.reach.z, patch.reach.w};
+                key = XXH3_64bits_withSeed(reach, sizeof(reach), key);
             }
             if(!has_patches)
             {

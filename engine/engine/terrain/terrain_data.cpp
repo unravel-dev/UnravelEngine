@@ -72,6 +72,11 @@ auto terrain_tile::get_height(const terrain_layout& layout, uint32_t x, uint32_t
     return read_atlas_level0(layout, atlas, x, z);
 }
 
+auto terrain_tile::get_node_error(const terrain_layout& layout, uint32_t node, uint32_t level) const -> float
+{
+    return level == 0 ? 0.0f : float(node_errors[layout.get_node_error_index(node, level)]) * layout.get_height_step();
+}
+
 auto terrain_tile::get_control(const terrain_layout& layout, uint32_t x, uint32_t z) const -> uint32_t
 {
     const uint32_t samples = layout.tile_quads + 1;
@@ -163,6 +168,7 @@ auto terrain_data::is_complete() const -> bool
     }
     const size_t atlas_size = size_t(layout.get_atlas_width()) * layout.get_atlas_height();
     const size_t bounds_size = size_t(layout.get_node_count()) * 2;
+    const size_t errors_size = layout.get_node_error_count();
     const size_t hole_bytes = (size_t(layout.tile_quads) * layout.tile_quads + 7) / 8;
     const size_t control_size = size_t(layout.tile_quads + 1) * (layout.tile_quads + 1);
     return std::all_of(tiles.begin(),
@@ -170,6 +176,7 @@ auto terrain_data::is_complete() const -> bool
                        [&](const terrain_tile& tile)
                        {
                            return tile.atlas.size() == atlas_size && tile.node_bounds.size() == bounds_size &&
+                                  tile.node_errors.size() == errors_size &&
                                   (tile.holes.empty() || tile.holes.size() == hole_bytes) &&
                                   (tile.control.empty() || tile.control.size() == control_size);
                        });

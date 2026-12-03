@@ -20,6 +20,8 @@
 #include <graphics/texture.h>
 #include <math/math.h>
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -162,6 +164,28 @@ struct settings
 
             friend auto operator==(const foliage_settings& lhs, const foliage_settings& rhs) -> bool = default;
         } foliage;
+
+        /// Project-wide terrain detail. The renderer applies it every frame.
+        struct terrain_settings
+        {
+            /// The range of pixel_error.
+            static constexpr float min_pixel_error = 0.5f;
+            static constexpr float max_pixel_error = 16.0f;
+
+            /// About the most pixels a terrain's ground drawn at a coarser level may lie off its full-detail shape,
+            /// through the view's field of view (min_pixel_error to max_pixel_error): lower keeps ridges and peaks
+            /// closer to their shape far away and draws more triangles.
+            float pixel_error{2.0f};
+
+            /// pixel_error in its range; the default for one that is not a number (a settings file edited by hand).
+            auto get_pixel_error() const -> float
+            {
+                return std::isfinite(pixel_error) ? std::clamp(pixel_error, min_pixel_error, max_pixel_error)
+                                                  : terrain_settings{}.pixel_error;
+            }
+
+            friend auto operator==(const terrain_settings& lhs, const terrain_settings& rhs) -> bool = default;
+        } terrain;
 
         /// The fraction of a game view's size its scene renders at (MIN_RENDER_SCALE..1). The finished scene
         /// is upscaled to the view's size before the screen-space UI. The editor's views can use it, a scale
