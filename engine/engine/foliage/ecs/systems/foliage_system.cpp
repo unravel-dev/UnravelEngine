@@ -383,11 +383,25 @@ auto foliage_system::prepare_store(const foliage_component& component,
     input.store = store.get();
     input.cells = &gpu->get_cell_infos();
     input.cell_first = &gpu->get_cell_firsts();
-    input.world = world;
-    input.density = component.get_density_scale() * project_density_;
+    return prepare_component_input(component, input, types);
+}
+
+auto foliage_system::prepare_component_input(const foliage_component& component,
+                                             foliage_select_input& input,
+                                             std::vector<foliage_type_draw>& types) -> bool
+{
+    input.world = get_foliage_component_world(component);
+    input.density = get_drawn_density(component);
     input.distance_scale = component.get_distance_scale() * project_distance_;
     input.hidden = component.get_hidden_instances().empty() ? nullptr : &component.get_hidden_instances();
     return prepare_types(component.get_types(), component.casts_shadows, input, types);
+}
+
+auto foliage_system::prepare_select_input(const foliage_component& component,
+                                          foliage_select_input& input,
+                                          std::vector<foliage_type_draw>& types) -> bool
+{
+    return prepare_component_input(component, input, types);
 }
 
 auto foliage_system::get_scatter_job_budget() -> uint32_t&
@@ -522,7 +536,7 @@ auto foliage_system::prepare_around_camera(const foliage_component& component,
 
     // The density thins the plants where they grow (a lower one keeps exactly a part of them), the distance where they
     // reach and where they draw.
-    const float density = std::clamp(component.get_density_scale() * project_density_, 0.0f, 1.0f);
+    const float density = get_drawn_density(component);
     const float distance = component.get_distance_scale() * project_distance_;
     const uint32_t frame = gfx::get_render_frame();
     entry.used_frame = frame;
@@ -618,6 +632,11 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
         any_drawn = true;
     }
     return any_drawn;
+}
+
+auto foliage_system::get_drawn_density(const foliage_component& component) const -> float
+{
+    return foliage_resolve_density(component.get_density_scale() * project_density_);
 }
 
 void foliage_system::set_project_settings(float density, float distance, float shadow_wind_distance)

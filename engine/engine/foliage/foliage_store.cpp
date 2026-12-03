@@ -43,6 +43,37 @@ auto foliage_wrap_yaw(float yaw) -> uint16_t
     return uint16_t(uint32_t(std::lround(fraction * 65536.0f)) & 0xFFFFu);
 }
 
+/// The largest scale of the plants @p cell holds; 0 for none.
+auto get_cell_max_scale(const foliage_cell& cell) -> float
+{
+    float largest = 0.0f;
+    for(const auto& instance : cell.instances)
+    {
+        largest = std::max(largest, std::abs(foliage_unpack_half(instance.scale)));
+    }
+    return largest;
+}
+
+/// Whether component-space @p position lies on a grid of cells @p cell_size wide whose origins a float holds exactly:
+/// about eight million cells either way of the origin.
+auto is_on_cell_grid(const math::vec3& position, float cell_size) -> bool
+{
+    constexpr float FOLIAGE_MAX_CELL_PLACE = 8388608.0f;
+    return std::abs(position.x) / cell_size < FOLIAGE_MAX_CELL_PLACE && std::abs(position.z) / cell_size < FOLIAGE_MAX_CELL_PLACE;
+}
+
+/// Whether @p placement is a place a plant can be moved to: its position, up axis, turn and scale finite numbers, its
+/// scale above 0.
+auto is_movable_placement(const foliage_placement& placement) -> bool
+{
+    const auto is_finite = [](const math::vec3& value)
+    {
+        return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+    };
+    return is_finite(placement.position) && is_finite(placement.up) && std::isfinite(placement.yaw) && std::isfinite(placement.scale) &&
+           placement.scale > 0.0f;
+}
+
 /// Encodes @p placement into an instance of a cell whose box starts at @p box_min and spans @p box_size.
 auto foliage_encode(const foliage_placement& placement, const math::vec3& box_min, const math::vec3& box_size, uint32_t cell)
     -> foliage_instance
@@ -174,6 +205,7 @@ void foliage_store::set_cell_size(float size)
         cells_.clear();
         lookup_.clear();
         cell_hashes_.clear();
+        update_max_scale();
         revision_ = make_foliage_revision();
     }
 }
@@ -334,8 +366,8 @@ auto foliage_store::set_cell(int32_t x, int32_t z, const std::vector<foliage_pla
     {
         cell.instances.push_back(foliage_encode(placement, cell.box_min, cell.box_size, uint32_t(index)));
         reserve_id(placement.id + 1u);
-        max_scale_ = std::max(max_scale_, std::abs(foliage_unpack_half(cell.instances.back().scale)));
     }
+    set_cell_max_scale(index, get_cell_max_scale(cells_[index]));
     revision_ = make_foliage_revision();
     return index;
 }
@@ -387,7 +419,7 @@ auto foliage_store::add(std::vector<foliage_placement>& placements) -> std::vect
             {
                 cell.instances.push_back(foliage_encode(placements[i], cell.box_min, cell.box_size, uint32_t(existing)));
                 reserve_id(placements[i].id + 1u);
-                max_scale_ = std::max(max_scale_, std::abs(foliage_unpack_half(cell.instances.back().scale)));
+                set_cell_max_scale(size_t(existing), std::max(cell.max_scale, std::abs(foliage_unpack_half(cell.instances.back().scale))));
             }
             revision_ = make_foliage_revision();
             touched.push_back(size_t(existing));
@@ -442,11 +474,45 @@ auto foliage_store::remove(const math::vec3& centre,
             continue;
         }
         instances.resize(kept);
+        set_cell_max_scale(index, get_cell_max_scale(cells_[index]));
         forget_hash(index);
         revision_ = make_foliage_revision();
         touched.push_back(index);
     }
     return touched;
+}
+
+void foliage_store::remove_cell_if_empty(int32_t x, int32_t z)
+{
+    const int found = find_cell(x, z);
+    if(found < 0 || !cells_[size_t(found)].instances.empty())
+    {
+        return;
+    }
+    const size_t index = size_t(found);
+    const size_t last = cells_.size() - 1;
+    const bool held_largest = cells_[index].max_scale == max_scale_;
+    lookup_.erase(make_key(x, z));
+    if(index != last)
+    {
+        cells_[index] = std::move(cells_[last]);
+        for(auto& instance : cells_[index].instances)
+        {
+            instance.cell = uint32_t(index);
+        }
+        lookup_[make_key(cells_[index].x, cells_[index].z)] = uint32_t(index);
+        forget_hash(index);
+    }
+    cells_.pop_back();
+    if(cell_hashes_.size() > cells_.size())
+    {
+        cell_hashes_.resize(cells_.size());
+    }
+    if(held_largest)
+    {
+        update_max_scale();
+    }
+    revision_ = make_foliage_revision();
 }
 
 void foliage_store::remove_empty_cells()
@@ -485,10 +551,13 @@ auto foliage_store::remove_thinned_out(float density) -> size_t
         }
         removed += size_t(instances.end() - end);
         instances.erase(end, instances.end());
+        cells_[index].max_scale = get_cell_max_scale(cells_[index]);
         forget_hash(index);
     }
-    // The largest scale is never lowered by a removal; it is saved, as a load works it out from the plants alone.
+    // The thinned store keeps the whole store's largest scale; it is saved, as a load works it out from the plants
+    // alone.
     thinned_max_scale_ = std::max(thinned_max_scale_, max_scale_);
+    update_max_scale();
     thinned_density_ = std::min(thinned_density_, density);
     if(removed != 0)
     {
@@ -532,11 +601,206 @@ void foliage_store::set_erased_generated(std::vector<uint32_t> ids)
     erased_generated_ = std::move(ids);
 }
 
+auto foliage_store::move(size_t cell, size_t index, const foliage_placement& placement, bool* changed)
+    -> hpp::optional<std::pair<size_t, size_t>>
+{
+    if(changed != nullptr)
+    {
+        *changed = false;
+    }
+    const bool is_held = cell < cells_.size() && index < cells_[cell].instances.size();
+    if(!is_held || !can_move_to(placement))
+    {
+        return {};
+    }
+    const auto before = decode(cells_[cell], cells_[cell].instances[index]);
+    const auto [land_x, land_z] = get_cell_coords(placement.position);
+    if(const auto range = get_cell_height_range(land_x, land_z, before.id))
+    {
+        // Within reach of the other plants, or, in its own cell, no farther out than it stands already.
+        const float reach = FOLIAGE_MOVE_HEIGHT_CELLS * cell_size_;
+        const float y = placement.position.y;
+        const bool is_near_others = y >= range->first - reach && y <= range->second + reach;
+        const bool is_own_cell = land_x == cells_[cell].x && land_z == cells_[cell].z;
+        const bool goes_no_farther = is_own_cell && y >= std::min(range->first, before.position.y) && y <= std::max(range->second, before.position.y);
+        if(!is_near_others && !goes_no_farther)
+        {
+            return {};
+        }
+    }
+    auto after = placement;
+    after.id = before.id;
+    after.type = before.type;
+    after.flags = before.flags;
+    after.scale = std::clamp(after.scale, FOLIAGE_MIN_SCALE, FOLIAGE_MAX_SCALE);
+    // A move the store cannot tell from where the plant is (a turn below its steps) changes nothing, and records nothing.
+    if(is_stored_alike(cell, index, after))
+    {
+        return std::make_pair(cell, index);
+    }
+    if(changed != nullptr)
+    {
+        *changed = true;
+    }
+    add_erased_generated({before});
+    // Out of its cell first: the plants that stay keep their bytes and the cell its box.
+    auto& instances = cells_[cell].instances;
+    instances.erase(instances.begin() + std::ptrdiff_t(index));
+    // A plant scaled down, or the largest moved out of its cell, lowers the largest scale.
+    set_cell_max_scale(cell, get_cell_max_scale(cells_[cell]));
+    forget_hash(cell);
+    revision_ = make_foliage_revision();
+    std::vector<foliage_placement> moved = {after};
+    for(const size_t landing : add(moved))
+    {
+        const auto& landed = cells_[landing].instances;
+        for(size_t i = landed.size(); i-- > 0;)
+        {
+            if(landed[i].id == after.id)
+            {
+                return std::make_pair(landing, i);
+            }
+        }
+    }
+    return {};
+}
+
+auto foliage_store::replace_generated(const std::vector<foliage_placement>& grown) -> size_t
+{
+    remove(math::vec3(0.0f),
+           -1.0f,
+           [this](const foliage_placement& plant)
+           {
+               return is_replaced_generated(plant.flags, plant.id);
+           });
+    std::vector<foliage_placement> placements;
+    placements.reserve(grown.size());
+    for(const auto& plant : grown)
+    {
+        if(!is_erased_generated(plant.id))
+        {
+            placements.push_back(plant);
+        }
+    }
+    add(placements);
+    return placements.size();
+}
+
+auto foliage_store::get_replaced_generated_cells(const std::vector<foliage_placement>& grown) const
+    -> std::vector<std::pair<int32_t, int32_t>>
+{
+    std::vector<std::pair<int32_t, int32_t>> places;
+    for(const auto& cell : cells_)
+    {
+        const bool holds = std::any_of(cell.instances.begin(),
+                                       cell.instances.end(),
+                                       [&](const foliage_instance& instance)
+                                       {
+                                           return is_replaced_generated(instance.flags, instance.id);
+                                       });
+        if(holds)
+        {
+            places.emplace_back(cell.x, cell.z);
+        }
+    }
+    for(const auto& plant : grown)
+    {
+        if(!is_erased_generated(plant.id))
+        {
+            places.push_back(get_cell_coords(plant.position));
+        }
+    }
+    std::sort(places.begin(), places.end());
+    places.erase(std::unique(places.begin(), places.end()), places.end());
+    return places;
+}
+
+void foliage_store::set_cell_max_scale(size_t index, float scale)
+{
+    auto& cell = cells_[index];
+    const bool held = cell.max_scale == max_scale_;
+    cell.max_scale = scale;
+    if(scale > max_scale_)
+    {
+        max_scale_ = scale;
+        max_scale_cells_ = 1;
+    }
+    else if(scale == max_scale_ && !held)
+    {
+        ++max_scale_cells_;
+    }
+    else if(scale < max_scale_ && held && max_scale_cells_ > 0 && --max_scale_cells_ == 0)
+    {
+        update_max_scale();
+    }
+}
+
+void foliage_store::update_max_scale()
+{
+    float largest = thinned_max_scale_;
+    for(const auto& cell : cells_)
+    {
+        largest = std::max(largest, cell.max_scale);
+    }
+    max_scale_ = largest;
+    max_scale_cells_ = size_t(std::count_if(cells_.begin(),
+                                            cells_.end(),
+                                            [largest](const foliage_cell& cell)
+                                            {
+                                                return cell.max_scale == largest;
+                                            }));
+}
+
+auto foliage_store::is_stored_alike(size_t cell, size_t index, const foliage_placement& placement) const -> bool
+{
+    const auto& source = cells_[cell];
+    const auto [x, z] = get_cell_coords(placement.position);
+    const bool fits = x == source.x && z == source.z && placement.position.y >= source.box_min.y &&
+                      placement.position.y <= source.box_min.y + source.box_size.y;
+    if(!fits)
+    {
+        return false;
+    }
+    const auto encoded = foliage_encode(placement, source.box_min, source.box_size, uint32_t(cell));
+    return std::memcmp(&encoded, &source.instances[index], sizeof(foliage_instance)) == 0;
+}
+
+auto foliage_store::get_cell_height_range(int32_t x, int32_t z, uint32_t except) const -> hpp::optional<std::pair<float, float>>
+{
+    const int index = find_cell(x, z);
+    if(index < 0)
+    {
+        return {};
+    }
+    hpp::optional<std::pair<float, float>> range;
+    const auto& cell = cells_[size_t(index)];
+    for(const auto& instance : cell.instances)
+    {
+        if(instance.id == except)
+        {
+            continue;
+        }
+        const float y = decode(cell, instance).position.y;
+        range = range ? std::make_pair(std::min(range->first, y), std::max(range->second, y)) : std::make_pair(y, y);
+    }
+    return range;
+}
+
+auto foliage_store::can_move_to(const foliage_placement& placement) const -> bool
+{
+    return is_movable_placement(placement) && is_on_cell_grid(placement.position, cell_size_);
+}
+
+auto foliage_store::is_replaced_generated(uint16_t flags, uint32_t id) const -> bool
+{
+    return (flags & foliage_flag_generated) != 0 && !is_erased_generated(id);
+}
+
 void foliage_store::set_loaded_thinning(float max_scale, float density)
 {
     thinned_max_scale_ = std::isfinite(max_scale) ? std::max(max_scale, 0.0f) : 0.0f;
     thinned_density_ = foliage_resolve_density(density);
-    max_scale_ = std::max(max_scale_, thinned_max_scale_);
+    update_max_scale();
 }
 
 void foliage_store::reserve_id(uint32_t id)
@@ -560,9 +824,10 @@ void foliage_store::rebuild_index()
         {
             instance.cell = uint32_t(index);
             reserve_id(instance.id + 1u);
-            max_scale_ = std::max(max_scale_, std::abs(foliage_unpack_half(instance.scale)));
         }
+        cell.max_scale = get_cell_max_scale(cell);
     }
+    update_max_scale();
     revision_ = make_foliage_revision();
 }
 

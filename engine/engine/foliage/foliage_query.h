@@ -6,6 +6,7 @@
 #include <math/math.h>
 
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <unordered_set>
 #include <vector>
@@ -67,6 +68,13 @@ ENGINE_EXPORT auto get_foliage_world_max_scale(const math::mat4& world) -> float
 /// point the world circle holds, however unevenly the axes are scaled.
 ENGINE_EXPORT auto get_foliage_world_min_scale(const math::mat4& world) -> float;
 
+/// Whether the plant with id @p id is drawn at all: not thinned at @p density (foliage_thinning_rank), and not among
+/// the @p hidden ids (null for none).
+inline auto is_foliage_plant_kept(uint32_t id, float density, const std::unordered_set<uint32_t>* hidden) -> bool
+{
+    return (density >= 1.0f || foliage_thinning_rank(id) < density) && (hidden == nullptr || hidden->count(id) == 0);
+}
+
 /// Whether world @p a and @p b lie within @p radius of each other across x and z.
 inline auto is_within_foliage_column(const math::vec3& a, const math::vec3& b, float radius) -> bool
 {
@@ -83,6 +91,17 @@ ENGINE_EXPORT auto foliage_to_world(const math::mat4& world, const foliage_place
 /// and id (its rotation is not read), marked painted.
 ENGINE_EXPORT auto foliage_to_local(const math::mat4& world, const foliage_world_instance& item) -> foliage_placement;
 
+/// The world matrix of @p plant: its place, its turn (rotation) and its uniform scale.
+ENGINE_EXPORT auto get_foliage_plant_matrix(const foliage_world_instance& plant) -> math::mat4;
+
+/// The matrix that places @p plant in its component's space: its place, its turn (up axis and yaw) and its uniform
+/// scale. The component's world matrix times it is the matrix the plant is drawn with.
+ENGINE_EXPORT auto get_foliage_placement_matrix(const foliage_placement& plant) -> math::mat4;
+
+/// The plant of type @p type that world @p matrix places: its place, its up axis and turn about it, and its scale (the
+/// mean of the matrix's axes): get_foliage_plant_matrix's inverse for a matrix it made.
+ENGINE_EXPORT auto make_foliage_world_instance(const math::mat4& matrix, uint16_t type) -> foliage_world_instance;
+
 /**
  * @brief The indices of the held cells of @p store that the circle of @p radius around component-space @p centre
  * meets; every cell for a radius below 0 or not finite. A circle wider than the held cells tests each held cell, so
@@ -96,5 +115,57 @@ ENGINE_EXPORT auto foliage_cells_near(const foliage_store& store, const math::ve
  */
 ENGINE_EXPORT auto query_foliage(const foliage_store& store, const math::mat4& world, const foliage_query_params& params)
     -> std::vector<foliage_world_instance>;
+
+/// The sphere around a type's mesh in a plant's own space, before the plant's scale.
+struct foliage_type_sphere
+{
+    math::vec3 center{0.0f};
+    /// Below 0 for a type a ray query leaves out, as one whose mesh has not loaded.
+    float radius = -1.0f;
+};
+
+/// What a ray query of plants looks for.
+struct foliage_ray_params
+{
+    /// The world point the ray starts at.
+    math::vec3 origin{0.0f};
+    /// The ray's world direction, of unit length.
+    math::vec3 direction{0.0f, 0.0f, 1.0f};
+    /// The world distance along the ray it reaches.
+    float max_distance = std::numeric_limits<float>::max();
+    /// Each type's sphere, by palette index; a plant of a type past their end is left out.
+    std::vector<foliage_type_sphere> spheres;
+    /// Below 1, leaves out the plants a density this low thins (foliage_thinning_rank), as the draw does.
+    float density = 1.0f;
+    /// Plant ids left out, as hidden plants are; null for none.
+    const std::unordered_set<uint32_t>* hidden = nullptr;
+};
+
+/// A plant whose sphere a ray meets.
+struct foliage_ray_candidate
+{
+    /// The plant, in the space of its store.
+    foliage_placement plant;
+    /// The plant's world matrix as it is drawn: the component's world matrix times its place, turn and scale.
+    math::mat4 matrix{1.0f};
+    /// The world distance along the ray at which it enters the plant's sphere; 0 for a ray that starts inside it.
+    float distance = 0.0f;
+};
+
+/**
+ * @brief Calls @p visit with each plant of @p store, in the space whose world matrix is @p world, whose sphere the ray
+ * of @p params meets within its reach, the nearest entry first, until @p visit returns false: a pick tests the ray
+ * against each in turn and stops once an entry lies past its nearest hit. The cells whose boxes, grown by the farthest
+ * a sphere reaches at the store's largest scale, the ray crosses are read in the order it enters them, each only once a
+ * plant nearer than its entry is left to visit.
+ */
+ENGINE_EXPORT void visit_foliage_ray(const foliage_store& store,
+                                     const math::mat4& world,
+                                     const foliage_ray_params& params,
+                                     const std::function<bool(const foliage_ray_candidate&)>& visit);
+
+/// Every plant visit_foliage_ray visits, nearest entry first.
+ENGINE_EXPORT auto query_foliage_ray(const foliage_store& store, const math::mat4& world, const foliage_ray_params& params)
+    -> std::vector<foliage_ray_candidate>;
 
 } // namespace unravel

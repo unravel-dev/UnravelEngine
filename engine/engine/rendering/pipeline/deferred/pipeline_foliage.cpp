@@ -29,8 +29,7 @@ constexpr float FOLIAGE_SHADOW_CAMERA_STEP = 2.0f;
 /// The larger focal scale of @p cam's projection: what turns a sphere's radius and distance into its screen size.
 auto get_foliage_focal(const camera& cam) -> float
 {
-    const auto& projection = cam.get_projection().get_matrix();
-    return std::max(std::abs(projection[0][0]), std::abs(projection[1][1]));
+    return get_foliage_projection_focal(cam.get_projection().get_matrix());
 }
 
 /// The render state an impostor quad draws with in a view whose surfaces draw with @p state: both its faces.

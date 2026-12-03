@@ -113,6 +113,13 @@ struct foliage_select_input
     const std::vector<uint32_t>* cell_first = nullptr;
 };
 
+/// The larger focal scale of @p projection (max of |P[0][0]| and |P[1][1]|): what turns a sphere's radius and distance
+/// into its screen size (foliage_select_view::focal).
+inline auto get_foliage_projection_focal(const math::mat4& projection) -> float
+{
+    return std::max(std::abs(projection[0][0]), std::abs(projection[1][1]));
+}
+
 /// The camera a selection is made for.
 struct foliage_select_view
 {
@@ -215,6 +222,34 @@ public:
  * foliage_lod_table::choose, and its sphere against the frustum.
  */
 ENGINE_EXPORT void select_foliage(const foliage_select_input& input, const foliage_select_view& view, foliage_selection& out, bool parallel);
+
+/// How a view draws one plant: whether it does, and how much wider than its mesh across its own x and z (the widening
+/// of its type's thinning, foliage_instance.sh; 1 for none).
+struct foliage_plant_view
+{
+    bool is_drawn = false;
+    float widening = 1.0f;
+};
+
+/**
+ * @brief How a view whose eye is at world @p eye, under a projection of focal scale @p focal, draws @p plant of
+ * @p input's store (component space), as select_foliage decides it, the frustum aside: drawn when its type is, the
+ * plant not thinned at the input's density or hidden, within its type's Max Distance, and large enough on screen for a
+ * level its thinning keeps. Reads neither the store nor its cells.
+ */
+ENGINE_EXPORT auto view_foliage_plant(const foliage_select_input& input, const foliage_placement& plant, const math::vec3& eye, float focal)
+    -> foliage_plant_view;
+
+/// The matrix that draws @p plant (component space) widened by @p widening across its own x and z, as
+/// foliage_instance.sh does: get_foliage_placement_matrix's, its x and z columns scaled.
+ENGINE_EXPORT auto get_foliage_widened_matrix(const foliage_placement& plant, float widening) -> math::mat4;
+
+/**
+ * @brief The farthest from the eye, in world metres, that a view under a projection of focal scale @p focal draws a
+ * plant of @p input whose scale is at most @p max_scale (the store's largest): each drawn type's Max Distance, and the
+ * distance at which its largest plant shrinks to its Cull Screen Size. Infinite for a type limited by neither.
+ */
+ENGINE_EXPORT auto get_foliage_draw_reach(const foliage_select_input& input, float max_scale, float focal) -> float;
 
 /**
  * @brief The plants of @p input that cast a shadow into @p faces, each at the one level the camera @p view draws it

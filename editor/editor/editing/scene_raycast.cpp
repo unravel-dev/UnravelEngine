@@ -21,7 +21,7 @@ constexpr float k_parallel_tolerance = 1e-5f;
 constexpr float k_bounds_padding = 1e-4f;
 
 /// A mesh's vertex positions, decoded once per raycast for every model drawing that mesh.
-using position_cache = std::unordered_map<const mesh*, std::vector<math::vec3>>;
+using position_cache = mesh_position_cache;
 
 struct triangle_hit
 {
@@ -189,6 +189,43 @@ auto get_tested_positions(mesh& source, morph_shape& shape, position_cache& cach
     return shape.positions;
 }
 
+/**
+ * @brief Tests @p ray against @p submesh (number @p submesh_index of its mesh, whose index buffer is @p indices) drawn
+ * at @p placement, its bounds grown by @p padding, its positions from @p get_positions (read only once the ray reaches
+ * the bounds): keeps the hit in @p nearest when it is nearer. Whether it was.
+ */
+template<typename GetPositions>
+auto hit_placed_submesh(const mesh::submesh& submesh,
+                        uint32_t submesh_index,
+                        const uint32_t* indices,
+                        const math::mat4& placement,
+                        float padding,
+                        const scene_ray& ray,
+                        GetPositions&& get_positions,
+                        scene_ray_hit& nearest) -> bool
+{
+    // The local ray keeps the world parameterization: t along it is a world distance.
+    const math::mat4 to_local = glm::inverse(placement);
+    const math::vec3 local_origin = math::vec3(to_local * math::vec4(ray.origin, 1.0f));
+    const math::vec3 local_direction = math::vec3(to_local * math::vec4(ray.direction, 0.0f));
+    float entry = 0.0f;
+    if(!padded(submesh.bbox, padding).intersect(local_origin, local_direction, entry, false) || entry > nearest.distance)
+    {
+        return false;
+    }
+    const auto hit = intersect_submesh(submesh, indices, get_positions(), local_origin, local_direction, nearest.distance);
+    if(!hit.found)
+    {
+        return false;
+    }
+    const math::mat3 normal_matrix = glm::transpose(math::mat3(to_local));
+    const math::vec3 normal = math::normalize(normal_matrix * hit.normal);
+    nearest.normal = math::dot(normal, ray.direction) > 0.0f ? -normal : normal;
+    nearest.distance = hit.distance;
+    nearest.submesh_index = submesh_index;
+    return true;
+}
+
 /// The nearest surface of one model the ray crosses, or nothing.
 auto raycast_model(entt::handle entity,
                    const transform_component& transform,
@@ -223,32 +260,11 @@ auto raycast_model(entt::handle entity,
         }
         for(const auto& placement : collect_placements(pose, submesh_index, world))
         {
-            // The local ray keeps the world parameterization: t along it is a world distance.
-            const math::mat4 to_local = glm::inverse(placement);
-            const math::vec3 local_origin = math::vec3(to_local * math::vec4(ray.origin, 1.0f));
-            const math::vec3 local_direction = math::vec3(to_local * math::vec4(ray.direction, 0.0f));
-            float entry = 0.0f;
-            if(!padded(submesh->bbox, shape.padding).intersect(local_origin, local_direction, entry, false) ||
-               entry > nearest.distance)
+            const auto positions = [&]() -> const std::vector<math::vec3>&
             {
-                continue;
-            }
-            const auto hit = intersect_submesh(*submesh,
-                                               indices,
-                                               get_tested_positions(*source, shape, cache),
-                                               local_origin,
-                                               local_direction,
-                                               nearest.distance);
-            if(!hit.found)
-            {
-                continue;
-            }
-            const math::mat3 normal_matrix = glm::transpose(math::mat3(to_local));
-            math::vec3 normal = math::normalize(normal_matrix * hit.normal);
-            nearest.normal = math::dot(normal, ray.direction) > 0.0f ? -normal : normal;
-            nearest.distance = hit.distance;
-            nearest.submesh_index = submesh_index;
-            found = true;
+                return get_tested_positions(*source, shape, cache);
+            };
+            found = hit_placed_submesh(*submesh, submesh_index, indices, placement, shape.padding, ray, positions, nearest) || found;
         }
     }
     if(!found)
@@ -274,6 +290,53 @@ auto is_skipped(entt::handle entity, const std::vector<entt::handle>& skip) -> b
 }
 
 } // namespace
+
+auto raycast_mesh(mesh& source,
+                  const math::mat4& world,
+                  const scene_ray& ray,
+                  mesh_position_cache& cache,
+                  const std::vector<bool>* submeshes,
+                  const std::vector<math::mat4>* nodes) -> hpp::optional<scene_ray_hit>
+{
+    const auto* indices = source.get_system_ib(0);
+    if(indices == nullptr)
+    {
+        return {};
+    }
+    std::vector<math::mat4> worked_out;
+    if(nodes == nullptr)
+    {
+        for(const auto& node : source.get_submesh_node_transforms(0))
+        {
+            worked_out.push_back(node.get_matrix());
+        }
+        nodes = &worked_out;
+    }
+    scene_ray_hit nearest;
+    nearest.distance = ray.max_distance;
+    bool found = false;
+    for(uint32_t submesh_index = 0; submesh_index < static_cast<uint32_t>(source.get_submeshes_count()); ++submesh_index)
+    {
+        const auto* submesh = source.get_submesh(submesh_index);
+        const bool is_tested = submeshes == nullptr || (submesh_index < submeshes->size() && (*submeshes)[submesh_index]);
+        if(submesh == nullptr || submesh->face_start < 0 || !is_tested)
+        {
+            continue;
+        }
+        const math::mat4 placement = submesh_index < nodes->size() ? world * (*nodes)[submesh_index] : world;
+        const auto positions = [&]() -> const std::vector<math::vec3>&
+        {
+            return get_positions(source, cache);
+        };
+        found = hit_placed_submesh(*submesh, submesh_index, indices, placement, 0.0f, ray, positions, nearest) || found;
+    }
+    if(!found)
+    {
+        return {};
+    }
+    nearest.point = ray.origin + ray.direction * nearest.distance;
+    return nearest;
+}
 
 auto raycast_scene_models(scene& scn, const scene_ray& ray, const std::vector<entt::handle>& skip)
     -> std::vector<scene_ray_hit>

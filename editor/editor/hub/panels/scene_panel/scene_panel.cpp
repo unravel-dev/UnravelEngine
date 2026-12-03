@@ -76,7 +76,8 @@ void manipulation_gizmos(bool& gizmo_at_center,
                          entt::handle editor_camera,
                          editing_manager& em,
                          float overlay_top,
-                         const line_point_edit& line_points);
+                         const line_point_edit& line_points,
+                         foliage_tool& foliage);
 
 // Material preview state
 struct material_preview_state
@@ -1307,7 +1308,8 @@ void manipulation_gizmos(bool& gizmo_at_center,
                          entt::handle editor_camera,
                          editing_manager& em,
                          float overlay_top,
-                         const line_point_edit& line_points)
+                         const line_point_edit& line_points,
+                         foliage_tool& foliage)
 {
     auto& camera_trans = editor_camera.get<transform_component>();
     auto& camera_comp = editor_camera.get<camera_component>();
@@ -1328,6 +1330,12 @@ void manipulation_gizmos(bool& gizmo_at_center,
     float* bounds_snap = nullptr;
 
     setup_snap_data(em, snap, bounds_snap, bounds_snap_data);
+
+    // A plant selected in the Foliage entity takes the gizmo from the entity.
+    if(foliage.manipulate_plant(engine::context(), em, camera_comp.get_camera(), snap))
+    {
+        return;
+    }
 
     if(handle_line_point_editing(line_points, camera_comp, em))
     {
@@ -2353,8 +2361,9 @@ void scene_panel::handle_keyboard_shortcuts(editing_manager& em)
 
     auto selections = em.try_get_selections_as_copy<entt::handle>();
 
-    // Delete takes out the picked point of a Line before it takes the entity.
-    if(is_delete_pressed && !remove_picked_line_point(line_point_edit_, em))
+    // Delete takes out the picked point of a Line, or the selected plant of a Foliage entity, before it takes the entity.
+    if(is_delete_pressed && !remove_picked_line_point(line_point_edit_, em) &&
+       !foliage_tool_.delete_selected_plant(engine::context(), em))
     {
         delete_entities(selections);
     }
@@ -2572,13 +2581,13 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
 
     update_line_point_edit(line_point_edit_, em, camera);
     terrain_tool_has_mouse_ = terrain_tool_.update(ctx, em, camera, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
-    terrain_tool_has_mouse_ = foliage_tool_.update(ctx, em, camera, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax())) ||
+    terrain_tool_has_mouse_ = foliage_tool_.update(ctx, em, camera_comp, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()), terrain_tool_has_mouse_) ||
                               terrain_tool_has_mouse_;
     handle_viewport_interaction(ctx, camera, em);
     handle_keyboard_shortcuts(em);
 
     const float overlay_top = ImGui::GetCurrentWindow()->ContentRegionRect.Min.y + toolbar_extent_;
-    manipulation_gizmos(gizmo_at_center_, was_using_gizmo_, get_center(), camera_entity, em, overlay_top, line_point_edit_);
+    manipulation_gizmos(gizmo_at_center_, was_using_gizmo_, get_center(), camera_entity, em, overlay_top, line_point_edit_, foliage_tool_);
     handle_camera_movement(camera_entity);
     draw_camera_fly_speed_hint(size, pos);
     draw_selected_camera(ctx, camera_entity, ImRect(pos, pos + size));

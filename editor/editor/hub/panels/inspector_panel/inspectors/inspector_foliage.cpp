@@ -32,7 +32,7 @@ auto has_generated_record(rtti::context& ctx, const foliage_component& data) -> 
     return store && store->get_generated_key() != 0;
 }
 
-/// Draws how many generated plants of @p data were erased by hand, and the button that grows them again.
+/// Draws how many generated plants of @p data were erased or moved by hand, and the button that grows them again.
 void draw_erased_plants(rtti::context& ctx, foliage_component& data, bool is_playing, bool is_generating)
 {
     const auto store = ctx.get_cached<foliage_system>().find_store(data.get_store());
@@ -42,8 +42,8 @@ void draw_erased_plants(rtti::context& ctx, foliage_component& data, bool is_pla
         return;
     }
     const auto owner = data.get_owner();
-    ImGui::TextWrapped("%zu generated plant(s) were erased by hand. Generate leaves them out whenever the rules grow "
-                       "them.",
+    ImGui::TextWrapped("%zu generated plant(s) were erased or moved by hand. Generate leaves the erased ones out and the "
+                       "moved ones where they were put.",
                        erased);
     ImGui::BeginDisabled(is_playing || is_generating);
     if(ImGui::Button("Restore Erased Plants", ImVec2(-1.0f, 0.0f)))
@@ -53,9 +53,69 @@ void draw_erased_plants(rtti::context& ctx, foliage_component& data, bool is_pla
     ImGui::EndDisabled();
     const char* tooltip = is_playing      ? "Placement rules generate in edit mode: stop play first."
                           : is_generating ? "The plants are being generated: this waits until they are in the store."
-                                          : "Generates the rules again with the plants erased by hand grown back. It is one "
-                                            "undo step.";
+                                          : "Generates the rules again with the plants erased or moved by hand grown back "
+                                            "where the rules place them. It is one undo step.";
     ImGui::SetItemTooltip("%s", tooltip);
+}
+
+/// What kind of plant plant @p id of @p data (on entity @p owner) is, as a sentence starts: painted, generated, or
+/// generated and moved by hand.
+auto get_plant_kind(rtti::context& ctx, entt::handle owner, const foliage_component& data, uint32_t id) -> const char*
+{
+    const auto flags = ctx.get_cached<foliage_brush_service>().get_plant_flags(owner, id);
+    if((flags & foliage_flag_generated) == 0)
+    {
+        return "A painted plant";
+    }
+    const auto store = ctx.get_cached<foliage_system>().find_store(data.get_store());
+    return store && store->is_erased_generated(id) ? "A generated plant, moved by hand," : "A generated plant";
+}
+
+/// Draws the plant of @p data selected in the Scene view in edit mode: what and where it is, and the buttons that
+/// delete it and let it go.
+void draw_selected_plant(rtti::context& ctx, foliage_component& data, bool is_playing)
+{
+    auto& brushes = ctx.get_cached<foliage_brush_service>();
+    const auto owner = data.get_owner();
+    const uint32_t id = is_playing ? 0u : brushes.get_selected_plant(owner);
+    const auto plant = brushes.find_plant(owner, id);
+    if(!plant)
+    {
+        return;
+    }
+    const char* how = brushes.is_tool_active ? "With Select in the Scene view's foliage panel, its gizmo moves, turns and "
+                                               "scales it, and Delete removes it."
+                                             : "The Scene view's gizmo moves, turns and scales it, and Delete removes it.";
+    const auto message = fmt::format("{} of {} at ({:.2f}, {:.2f}, {:.2f}), scale {:.2f}, turned {:.0f} degrees. {}",
+                                     get_plant_kind(ctx, owner, data, id),
+                                     get_foliage_palette_name(data, plant->type),
+                                     plant->position.x,
+                                     plant->position.y,
+                                     plant->position.z,
+                                     plant->scale,
+                                     math::degrees(plant->yaw),
+                                     how);
+    draw_inspector_banner("##foliage_selected_plant",
+                          ICON_MDI_SPROUT,
+                          ImGui::GetColorU32(ImGuiCol_CheckMark),
+                          fmt::format("Plant {}", id),
+                          message,
+                          [&]()
+                          {
+                              if(ImGui::Button("Delete Plant"))
+                              {
+                                  brushes.erase_instances(ctx, owner, {id});
+                                  brushes.select_plant(owner, 0);
+                              }
+                              ImGui::SetItemTooltip("%s",
+                                                    "Removes the plant. A generated plant stays out of later Generates. "
+                                                    "It is one undo step.");
+                              ImGui::SameLine();
+                              if(ImGui::Button("Deselect"))
+                              {
+                                  brushes.select_plant(owner, 0);
+                              }
+                          });
 }
 
 /// Draws the Generate button of @p data and the problem of its last Generate.
@@ -74,8 +134,8 @@ void draw_generate_button(rtti::context& ctx, foliage_component& data)
     const char* tooltip = is_playing      ? "Placement rules generate in edit mode: stop play first."
                           : is_generating ? "The plants grow on a worker thread, and appear in the store once they have grown."
                                           : "Places the plants of the Generated rules over the terrain, in place of the ones they "
-                                            "placed before. Painted plants stay, generated plants erased by hand stay out, and it "
-                                            "is one undo step.";
+                                            "placed before. Painted plants stay, generated plants erased by hand stay out, those "
+                                            "moved by hand stay where they were put, and it is one undo step.";
     ImGui::SetItemTooltip("%s", tooltip);
     // Why the last Generate placed nothing, until a Generate runs again.
     if(const auto problem = brushes.get_generate_problem(owner); !problem.empty())
@@ -102,6 +162,7 @@ auto inspector_foliage_component::inspect(rtti::context& ctx,
                                           const entt::meta_custom& custom) -> inspect_result
 {
     auto& data = var.cast<foliage_component&>();
+    draw_selected_plant(ctx, data, ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active());
     // Generate is offered while the rules grow plants into the store, and while it holds plants a Generate placed.
     if(data.has_placement_rules(foliage_placement_mode::generated) || has_generated_record(ctx, data))
     {

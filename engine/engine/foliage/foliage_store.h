@@ -4,6 +4,8 @@
 
 #include <math/math.h>
 
+#include <hpp/optional.hpp>
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -52,6 +54,17 @@ enum foliage_instance_flags : uint16_t
 /// The bit the ids of generated plants carry (generate_foliage_scatter_cell): they come from a hash of where a plant
 /// grows, so generating again gives the same ids, and the ids a store hands out never reach them.
 constexpr uint32_t FOLIAGE_GENERATED_ID_BIT = 0x80000000u;
+/// The largest scale a plant holds: the largest finite number its half-float scale stores.
+constexpr float FOLIAGE_MAX_SCALE = 65504.0f;
+/// The smallest scale a plant is moved or scaled to: one that its half-float scale stores and its matrix turns back.
+constexpr float FOLIAGE_MIN_SCALE = 0.001f;
+/// The step a plant's turn about its up axis is stored to, in radians: a 16-bit share of a full turn.
+constexpr float FOLIAGE_YAW_STEP = 6.28318530718f / 65536.0f;
+/// The step a plant's up axis is stored to, along each of its two signed bytes (an octahedral packing).
+constexpr float FOLIAGE_UP_STEP = 1.0f / 127.0f;
+/// How many cells' width above or below the other plants of the cell it lands in a plant is moved at most: a cell's
+/// heights are stored across its plants' height range, which a plant far off it would stretch, coarsening theirs.
+constexpr float FOLIAGE_MOVE_HEIGHT_CELLS = 4.0f;
 
 /**
  * @brief A plant in the component's space, decoded: where it stands, its up axis, its turn about that axis, its
@@ -69,6 +82,19 @@ struct foliage_placement
     uint32_t id = 0;
 };
 
+/// Whether @p a and @p b are alike in every field: the same plant, in the same place, turned and scaled alike.
+inline auto operator==(const foliage_placement& a, const foliage_placement& b) -> bool
+{
+    return a.position == b.position && a.up == b.up && a.yaw == b.yaw && a.scale == b.scale && a.type == b.type && a.flags == b.flags &&
+           a.id == b.id;
+}
+
+/// Whether @p a and @p b differ in any field.
+inline auto operator!=(const foliage_placement& a, const foliage_placement& b) -> bool
+{
+    return !(a == b);
+}
+
 /**
  * @brief A square of the component's ground, cell_size a side, and the plants standing in it: the unit the renderer
  * culls and uploads, and an edit rewrites.
@@ -82,6 +108,8 @@ struct foliage_cell
     math::vec3 box_min{0.0f};
     math::vec3 box_size{1.0f};
     std::vector<foliage_instance> instances;
+    /// The largest scale of its plants, kept by the store as they change; not saved.
+    float max_scale = 0.0f;
 };
 
 /**
@@ -118,8 +146,8 @@ public:
     /// the density a thinned store was thinned to or above. Reads every plant below that.
     auto count_kept_instances(float density) const -> size_t;
 
-    /// The largest scale a plant was given, never lowered by a removal: how far a plant can reach past its cell. A
-    /// thinned store keeps the one of the store it was thinned out of, so it reaches as that store does.
+    /// The largest scale of the plants the store holds, as every edit leaves it: how far a plant can reach past its
+    /// cell. A thinned store keeps the one of the store it was thinned out of, so it reaches as that store does.
     auto get_max_scale() const -> float
     {
         return max_scale_;
@@ -138,17 +166,50 @@ public:
         return thinned_density_;
     }
 
-    /// The ids of the generated plants erased by hand, in order: generating the rules again leaves them out.
+    /// The ids of the generated plants erased or moved by hand, in order: generating the rules again grows none of them,
+    /// and leaves a moved one where it stands (replace_generated).
     auto get_erased_generated() const -> const std::vector<uint32_t>&
     {
         return erased_generated_;
     }
-    /// Whether the generated plant @p id was erased by hand.
+    /// Whether the generated plant @p id was erased or moved by hand.
     auto is_erased_generated(uint32_t id) const -> bool;
-    /// Records the generated plants among @p plants (foliage_flag_generated) as erased by hand; whether any was new.
+    /// Records the generated plants among @p plants (foliage_flag_generated) as erased or moved by hand; whether any
+    /// was new.
     auto add_erased_generated(const std::vector<foliage_placement>& plants) -> bool;
-    /// Sets the ids of the generated plants erased by hand (an undo, a load, a restore).
+    /// Sets the ids of the generated plants erased or moved by hand (an undo, a load, a restore).
     void set_erased_generated(std::vector<uint32_t> ids);
+
+    /**
+     * @brief Moves instance @p index of cell @p cell to @p placement's place, up axis, turn and scale (a scale held to
+     * FOLIAGE_MIN_SCALE to FOLIAGE_MAX_SCALE); its id, type and flags stay, so it draws, thins and sways as before. A
+     * generated plant is recorded as moved by hand (get_erased_generated). Nothing moves to a place or scale that is not
+     * a finite number, to a place past about eight million cells from the origin, or to a height farther above or below
+     * the other plants of the cell it lands in than FOLIAGE_MOVE_HEIGHT_CELLS cells' width (in its own cell, farther
+     * out than it stands already). A move the store cannot tell from where the plant is (below its steps) changes
+     * nothing.
+     * @param changed Set to whether the store changed.
+     * @return Where the plant stands now: its cell's index and its index there (where it stood, for a move that changed
+     * nothing); none when the move was refused.
+     */
+    auto move(size_t cell, size_t index, const foliage_placement& placement, bool* changed = nullptr)
+        -> hpp::optional<std::pair<size_t, size_t>>;
+
+    /// Whether move takes a plant to @p placement: its place, up axis, turn and scale finite numbers, its scale above 0,
+    /// and its place within about eight million cells of the origin.
+    auto can_move_to(const foliage_placement& placement) const -> bool;
+
+    /**
+     * @brief Puts @p grown, the plants the rules grow now, in place of the generated plants the store holds
+     * (foliage_flag_generated). The generated plants erased or moved by hand (get_erased_generated) stay as they are,
+     * and none of @p grown comes in under their ids.
+     * @return How many of @p grown came in.
+     */
+    auto replace_generated(const std::vector<foliage_placement>& grown) -> size_t;
+
+    /// The grid places of the cells replace_generated(@p grown) changes: those holding a generated plant it takes out,
+    /// and those the plants of @p grown it puts in land in.
+    auto get_replaced_generated_cells(const std::vector<foliage_placement>& grown) const -> std::vector<std::pair<int32_t, int32_t>>;
 
     /// The fingerprint of what the last Generate grew (get_foliage_generated_key); 0 when none recorded one.
     auto get_generated_key() const -> uint64_t
@@ -231,6 +292,10 @@ public:
     /// Drops empty cells. Indices of later cells change: callers hold none across it.
     void remove_empty_cells();
 
+    /// Drops the cell at (x, z) when it holds no plant: the last cell takes its index, the others keep theirs and their
+    /// bytes. Callers hold no index across it.
+    void remove_cell_if_empty(int32_t x, int32_t z);
+
     /**
      * @brief Removes the plants a Density Scale of @p density leaves out, those whose foliage_thinning_rank is not
      * below it, and the cells that leaves empty. The plants that stay keep their bytes and their cell its box, and the
@@ -269,10 +334,25 @@ private:
     static auto make_key(int32_t x, int32_t z) -> uint64_t;
     /// Forgets the kept hash of cell @p index, which changed.
     void forget_hash(size_t index);
+    /// Whether @p placement, in cell @p cell's box, encodes into the bytes instance @p index of it holds.
+    auto is_stored_alike(size_t cell, size_t index, const foliage_placement& placement) const -> bool;
+    /// The lowest and highest height of the plants of the cell at (x, z) but plant @p except; none without others.
+    auto get_cell_height_range(int32_t x, int32_t z, uint32_t except) const -> hpp::optional<std::pair<float, float>>;
+    /// Whether a plant with @p flags and @p id is one replace_generated takes out: generated, and not erased or moved
+    /// by hand.
+    auto is_replaced_generated(uint16_t flags, uint32_t id) const -> bool;
+    /// Sets the largest scale from the cells' (and the one a thinned store was thinned out of), and counts the cells
+    /// that hold it.
+    void update_max_scale();
+    /// Sets cell @p index's largest scale to @p scale, and the store's with it: the store's is worked out from every
+    /// cell's again only once no cell holds it, so a run of edits reads the cells once at most.
+    void set_cell_max_scale(size_t index, float scale);
 
     float cell_size_ = DEFAULT_CELL_SIZE;
     uint32_t next_id_ = 1;
     float max_scale_ = 0.0f;
+    /// How many cells hold a plant at max_scale_.
+    size_t max_scale_cells_ = 0;
     float thinned_max_scale_ = 0.0f;
     float thinned_density_ = 1.0f;
     /// Sorted, each id once.

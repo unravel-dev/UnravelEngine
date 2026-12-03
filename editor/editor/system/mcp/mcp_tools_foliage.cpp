@@ -1,10 +1,12 @@
 #include "mcp_protocol.h"
 #include "mcp_tools_common.h"
+#include "mcp_viewport_utils.h"
 
 #include <editor/assets/asset_actions.h>
 #include <editor/editing/editing_manager.h>
 #include <editor/foliage/foliage_brush.h>
 #include <editor/foliage/foliage_impostor_baker.h>
+#include <editor/hub/panels/scene_panel/foliage_tool.h>
 #include <engine/assets/asset_manager.h>
 
 #include <engine/foliage/ecs/components/foliage_component.h>
@@ -175,6 +177,59 @@ auto foliage_instance_json(const foliage_world_instance& item) -> std::string
                        item.scale);
 }
 
+/// Selects plant @p id of @p foliage (0 for none), and the entity with it when the Scene view's foliage tool shows
+/// another: a click on a plant there finds its entity selected already, and adds no undo step for it. False, with
+/// @p error, when the entity could not be selected: then no plant is.
+auto select_foliage_plant(rtti::context& ctx, entt::handle foliage, uint32_t id, std::string& error) -> bool
+{
+    const bool selects_entity = id != 0 && foliage_tool::find_foliage(ctx.get_cached<editing_manager>()) != foliage;
+    if(selects_entity && (!foliage.all_of<id_component>() ||
+                          !editor_actions::set_selection(ctx, {hpp::to_string(foliage.get<id_component>().id)}, false, &error)))
+    {
+        if(error.empty())
+        {
+            error = "The entity with the Foliage component could not be selected.";
+        }
+        return false;
+    }
+    ctx.get_cached<foliage_brush_service>().select_plant(foliage, id);
+    return true;
+}
+
+/// Reads a call's origin and direction (not zero) into @p origin and @p direction; false when either is missing or no
+/// [x, y, z].
+auto read_foliage_ray(const simdjson::dom::object& args, math::vec3& origin, math::vec3& direction) -> bool
+{
+    simdjson::dom::array origin_list;
+    simdjson::dom::array direction_list;
+    const bool has_origin = !args["origin"].get(origin_list) && read_foliage_vec3(origin_list, origin);
+    const bool has_direction = !args["direction"].get(direction_list) && read_foliage_vec3(direction_list, direction);
+    return has_origin && has_direction && math::length(direction) > 1e-6f;
+}
+
+/// Whether @p requested (an edit's values, its up axis made unit length) prints as @p plant does in
+/// foliage_instance_json: a plant read and sent back as it was read changes nothing, and any change it can show is made.
+auto is_printed_alike(const foliage_world_instance& plant, const foliage_world_instance& requested) -> bool
+{
+    const auto alike = [](float a, float b, float places)
+    {
+        return std::round(a * places) == std::round(b * places);
+    };
+    const auto alike_vec = [&alike](const math::vec3& a, const math::vec3& b, float places)
+    {
+        return alike(a.x, b.x, places) && alike(a.y, b.y, places) && alike(a.z, b.z, places);
+    };
+    // A turn and the same turn a full circle on are one.
+    const auto hundredths = [](float radians)
+    {
+        const float degrees = math::degrees(radians);
+        return std::round((degrees - 360.0f * std::floor(degrees / 360.0f)) * 100.0f);
+    };
+    const float yaw = std::abs(hundredths(plant.yaw) - hundredths(requested.yaw));
+    return alike_vec(plant.position, requested.position, 1000.0f) && alike_vec(plant.up, requested.up, 10000.0f) &&
+           (yaw == 0.0f || yaw == 36000.0f) && alike(plant.scale, requested.scale, 10000.0f);
+}
+
 /// The Foliage entity a call names.
 auto resolve_foliage(scene& scn, const simdjson::dom::object& args, std::string& error) -> entt::handle
 {
@@ -304,14 +359,15 @@ void register_foliage_tools(mcp_tool_registry& registry)
              "(the Terrain of its entity or of its nearest parent with one) into its store, as the component's Generate "
              "button does: their plants replace the ones the rules placed before, and painted plants stay. A rule's "
              "type missing from the palette is added to it. Generated plants erased by hand (a brush's erase, "
-             "foliage_erase) stay out, unless restore_erased grows them again (the component's Restore Erased Plants "
+             "foliage_erase) stay out and those moved by hand (foliage_edit_plant) stay where they were put, unless "
+             "restore_erased grows them again where the rules place them (the component's Restore Erased Plants "
              "button). The palette and the plants are one undo step. Edit mode only. Refuses rules that would place "
              "more than 2 million plants. Returns how many plants the rules placed. With background, the plants grow "
              "on a worker thread as the Generate button grows them, and the call returns at once (started): they go "
              "into the store a few frames later, and foliage_stats says generating until then (an entity without an "
              "id generates at once and returns placed).",
          .input_schema_json =
-             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"restore_erased":{"type":"boolean","description":"Grow the generated plants erased by hand again; default false"},"background":{"type":"boolean","description":"Grow the plants on a worker thread and return at once; default false"}},"required":["entity_id"]})json",
+             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"restore_erased":{"type":"boolean","description":"Grow the generated plants erased or moved by hand again where the rules place them; default false"},"background":{"type":"boolean","description":"Grow the plants on a worker thread and return at once; default false"}},"required":["entity_id"]})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -349,6 +405,184 @@ void register_foliage_tools(mcp_tool_registry& registry)
                  return {.text = error, .is_error = true};
              }
              return {.text = fmt::format(R"({{"ok":true,"placed":{}}})", placed), .is_error = false};
+         },
+         .mutates_scene = true,
+         .writes_project_files = true});
+
+    registry.add(
+        {.name = "foliage_pick",
+         .description =
+             "Find the plant of a Foliage component a world ray meets first, as a click on it in the Scene view's "
+             "foliage tool (Select) does: by the triangles of its type's mesh at full detail as it stands at rest (the "
+             "wind's sway aside), among the plants the Scene view's camera draws at their distance and size (its "
+             "frustum aside: a ray from elsewhere can meet a plant the camera does not look at), no farther than the nearest model, terrain or other Foliage component's plant "
+             "the ray meets. With select, it also selects the plant found (foliage_select); a miss leaves the selection "
+             "as it is. Returns its id and distance, or found false. Read only without select.",
+         .input_schema_json =
+             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"origin":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"direction":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"select":{"type":"boolean","description":"Select the plant found; default false"}},"required":["entity_id","origin","direction"]})json",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             std::string error;
+             scene* scn = nullptr;
+             if(!require_active_scene(ctx, scn, error))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             const auto foliage = resolve_foliage(*scn, args, error);
+             if(!foliage)
+             {
+                 return {.text = error, .is_error = true};
+             }
+             math::vec3 origin(0.0f);
+             math::vec3 direction(0.0f);
+             if(!read_foliage_ray(args, origin, direction))
+             {
+                 return {.text = "Pass origin and direction as [x, y, z], with a direction that is not zero.", .is_error = true};
+             }
+             const auto camera = resolve_scene_camera(ctx, error);
+             if(!camera)
+             {
+                 return {.text = error, .is_error = true};
+             }
+             const auto hit = foliage_brush_service::pick_visible_plant(ctx,
+                                                                        *scn,
+                                                                        foliage,
+                                                                        scene_ray{origin, math::normalize(direction)},
+                                                                        camera.get<camera_component>());
+             bool select = false;
+             read_bool(args, "select", select);
+             if(select && hit && !select_foliage_plant(ctx, foliage, hit->id, error))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             if(!hit)
+             {
+                 return {.text = R"({"found":false})", .is_error = false};
+             }
+             return {.text = fmt::format(R"({{"found":true,"id":{},"distance":{:.3f}}})", hit->id, hit->distance), .is_error = false};
+         },
+         .mutates_scene = false});
+
+    registry.add(
+        {.name = "foliage_select",
+         .description =
+             "Select one plant of a Foliage component, as a click on it in the Scene view's foliage tool (Select) "
+             "does: the entity is selected too, the view outlines the plant and its gizmo moves, turns and scales it, "
+             "Delete removes it, and the Inspector shows it. id 0 lets the selected plant go. foliage_query and "
+             "foliage_pick find ids. Returns the selected plant.",
+         .input_schema_json =
+             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"id":{"type":"integer","minimum":0,"description":"The plant's id; 0 for none"}},"required":["entity_id","id"]})json",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             std::string error;
+             scene* scn = nullptr;
+             if(!require_active_scene(ctx, scn, error))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             const auto foliage = resolve_foliage(*scn, args, error);
+             if(!foliage)
+             {
+                 return {.text = error, .is_error = true};
+             }
+             const auto id = uint32_t(std::clamp<int64_t>(read_int64_or(args, "id", 0), 0, int64_t(UINT32_MAX)));
+             const auto plant = ctx.get_cached<foliage_brush_service>().find_plant(foliage, id);
+             if(id != 0 && !plant)
+             {
+                 return {.text = fmt::format("The component has no plant {}.", id), .is_error = true};
+             }
+             if(!select_foliage_plant(ctx, foliage, id, error))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             return {.text = plant ? fmt::format(R"({{"selected":{}}})", foliage_instance_json(*plant)) : std::string(R"({"selected":null})"),
+                     .is_error = false};
+         },
+         .mutates_scene = false,
+         .idempotent = true});
+
+    registry.add(
+        {.name = "foliage_edit_plant",
+         .description =
+             "Move, turn or scale one plant of a Foliage component, as its gizmo in the Scene view does: position "
+             "(world), yaw_degrees, up and scale (0.001 to 65504 times the component's own) as foliage_paint's "
+             "instances take them; what is left out stays. One undo step; a call that changes nothing changes nothing. The plant keeps its id, and a "
+             "generated one stays where it was put when the rules generate again (until restore_erased). Edit mode "
+             "only. Returns the plant as it is now.",
+         .input_schema_json =
+             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"id":{"type":"integer","minimum":1},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"yaw_degrees":{"type":"number"},"up":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"scale":{"type":"number","exclusiveMinimum":0}},"required":["entity_id","id"]})json",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             std::string error;
+             scene* scn = nullptr;
+             if(!require_active_scene(ctx, scn, error))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             const auto foliage = resolve_foliage(*scn, args, error);
+             if(!foliage)
+             {
+                 return {.text = error, .is_error = true};
+             }
+             auto& brushes = ctx.get_cached<foliage_brush_service>();
+             const auto id = uint32_t(std::clamp<int64_t>(read_int64_or(args, "id", 0), 0, int64_t(UINT32_MAX)));
+             auto plant = brushes.find_plant(foliage, id);
+             if(!plant)
+             {
+                 return {.text = fmt::format("The component has no plant {}.", id), .is_error = true};
+             }
+             const auto before = *plant;
+             simdjson::dom::array list;
+             math::vec3 value(0.0f);
+             if(!args["position"].get(list) && read_foliage_vec3(list, value))
+             {
+                 plant->position = value;
+             }
+             if(!args["up"].get(list) && read_foliage_vec3(list, value) && math::length(value) > 1e-6f)
+             {
+                 plant->up = math::normalize(value);
+             }
+             double number = 0.0;
+             if(read_double(args, "yaw_degrees", number))
+             {
+                 plant->yaw = math::radians(float(number));
+             }
+             if(read_double(args, "scale", number))
+             {
+                 // The component keeps the scale over its own: the limits hold there.
+                 const double world_scale = double(get_foliage_world_max_scale(get_foliage_component_world(foliage.get<foliage_component>())));
+                 const double lowest = double(FOLIAGE_MIN_SCALE) * world_scale;
+                 const double highest = double(FOLIAGE_MAX_SCALE) * world_scale;
+                 if(!(number >= lowest && number <= highest))
+                 {
+                     return {.text = fmt::format("Pass a scale of at least {:.4g} and at most {:.6g}: the scales a plant of this "
+                                                 "component takes.",
+                                                 lowest,
+                                                 highest),
+                             .is_error = true};
+                 }
+                 plant->scale = float(number);
+             }
+             // Nothing to change: a generated plant is not recorded as moved, and no undo step is added.
+             if(is_printed_alike(before, *plant))
+             {
+                 return {.text = foliage_instance_json(before), .is_error = false};
+             }
+             if(!brushes.begin_plant_edit(ctx, foliage, &error))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             const bool is_moved = brushes.move_plant(ctx, foliage, id, *plant, &error);
+             brushes.end_stroke(ctx);
+             const auto moved = is_moved ? brushes.find_plant(foliage, id) : hpp::nullopt;
+             if(!moved)
+             {
+                 return {.text = error.empty() ? std::string("The plant could not be moved there.") : error, .is_error = true};
+             }
+             return {.text = foliage_instance_json(*moved), .is_error = false};
          },
          .mutates_scene = true,
          .writes_project_files = true});
@@ -541,10 +775,11 @@ void register_foliage_tools(mcp_tool_registry& registry)
         {.name = "foliage_stats",
          .description =
              "What a Foliage component holds and costs: its instances, the cells they are stored in and the cell "
-             "size, the count of each palette type with the type's asset, the generated plants erased by hand (which "
-             "foliage_generate leaves out), whether the generated plants are what the Generated rules grow now "
+             "size, the count of each palette type with the type's asset, the generated plants erased or moved by hand "
+             "(which foliage_generate leaves out or where they were put), whether the generated plants are what the Generated rules grow now "
              "(generated_plants: current, out_of_date, or unknown before a Generate recorded it), whether a background "
-             "Generate of it runs (generating) and why the last one placed nothing (generate_problem), the bytes its "
+             "Generate of it runs (generating) and why the last one placed nothing (generate_problem), the id of its "
+             "plant selected in the Scene view (selected_plant, 0 for none), the bytes its "
              "instances take on the GPU and how many cells have been uploaded (an edit uploads only the cells it "
              "touched). The views' drawn plants and draws are in stats_get (each view's foliage). Read only.",
          .input_schema_json =
@@ -577,8 +812,9 @@ void register_foliage_tools(mcp_tool_registry& registry)
                                                                                         : "unknown";
              const auto& brushes = ctx.get_cached<foliage_brush_service>();
              const bool generating = brushes.is_generating(foliage);
+             const uint32_t selected = brushes.get_selected_plant(foliage);
              const auto problem = brushes.get_generate_problem(foliage);
-             return {.text = fmt::format(R"({{"instances":{},"cells":{},"used_cells":{},"cell_size":{},"erased_generated":{},"generated_plants":"{}","generating":{},"generate_problem":"{}","gpu_bytes":{},"uploaded_cells":{},"store":"{}","types":[{}]}})",
+             return {.text = fmt::format(R"({{"instances":{},"cells":{},"used_cells":{},"cell_size":{},"erased_generated":{},"generated_plants":"{}","generating":{},"generate_problem":"{}","selected_plant":{},"gpu_bytes":{},"uploaded_cells":{},"store":"{}","types":[{}]}})",
                                          stats.instances,
                                          stats.cells,
                                          stats.used_cells,
@@ -587,6 +823,7 @@ void register_foliage_tools(mcp_tool_registry& registry)
                                          generated_name,
                                          generating ? "true" : "false",
                                          json_escape(problem),
+                                         selected,
                                          stats.gpu_bytes,
                                          stats.uploaded_cells,
                                          json_escape(component.get_store().id()),

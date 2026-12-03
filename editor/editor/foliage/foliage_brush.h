@@ -1,6 +1,7 @@
 #pragma once
 
 #include <context/context.hpp>
+#include <editor/editing/scene_raycast.h>
 #include <engine/assets/asset_handle.h>
 #include <engine/frame_times.h>
 #include <engine/foliage/foliage_query.h>
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <random>
 #include <string>
 #include <utility>
@@ -24,6 +26,7 @@
 namespace unravel
 {
 
+class camera_component;
 class foliage_component;
 struct foliage_type;
 
@@ -113,6 +116,13 @@ struct foliage_generate_result
     std::string problem;
 };
 
+/// A plant a ray met: its id, and how far along the ray.
+struct foliage_plant_hit
+{
+    uint32_t id = 0;
+    float distance = 0.0f;
+};
+
 /// What a Foliage component holds.
 struct foliage_component_stats
 {
@@ -128,6 +138,13 @@ struct foliage_component_stats
     uint64_t gpu_bytes = 0;
     uint64_t uploaded_cells = 0;
 };
+
+/// The name the palette gives entry @p index of @p foliage: its type's file name, or "Type <index>" without one.
+auto get_foliage_palette_name(const foliage_component& foliage, size_t index) -> std::string;
+
+/// The mesh of the type at entry @p index of @p foliage's palette, at full detail; null while the type or its mesh has
+/// not loaded.
+auto get_foliage_palette_mesh(const foliage_component& foliage, size_t index) -> std::shared_ptr<mesh>;
 
 /**
  * @class foliage_brush_service
@@ -177,8 +194,9 @@ public:
 
     /**
      * @brief Generates @p foliage's Generated placement rules over its terrain (find_foliage_terrain) into its store, in
-     * place of the plants they placed before (foliage_flag_generated); painted plants stay, and the generated plants
-     * erased by hand stay out whenever the rules grow them (foliage_store::get_erased_generated), until restore_erased.
+     * place of the plants they placed before (foliage_store::replace_generated); painted plants stay, the generated
+     * plants erased by hand stay out whenever the rules grow them, and those moved by hand stay where they were put
+     * (foliage_store::get_erased_generated), until restore_erased.
      * A rule's type missing from the palette is added to it. The palette and the plants are one undo step. Edit mode
      * only.
      * @return How many plants the rules placed; 0 with @p error set when there is no terrain or no store, when the
@@ -186,7 +204,8 @@ public:
      */
     auto generate(rtti::context& ctx, entt::handle foliage, std::string* error = nullptr) -> size_t;
 
-    /// generate, with the generated plants erased by hand grown again: one undo step.
+    /// generate, with the generated plants erased or moved by hand grown again where the rules place them: one undo
+    /// step.
     auto restore_erased(rtti::context& ctx, entt::handle foliage, std::string* error = nullptr) -> size_t;
 
     /**
@@ -200,6 +219,70 @@ public:
 
     /// Whether a background Generate of @p foliage runs.
     auto is_generating(entt::handle foliage) const -> bool;
+
+    /// Whether an edit of single plants of @p foliage is open (begin_plant_edit): what move_plant moves plants within.
+    auto is_editing_plants(entt::handle foliage) const -> bool
+    {
+        return in_stroke_ && stroke_edits_plants_ && foliage && foliage == stroke_entity_;
+    }
+
+    /**
+     * @brief The plant of @p foliage that @p ray meets first, by the triangles of its type's mesh at full detail as it
+     * stands at rest (without the wind's sway); none
+     * when it meets none within ray.max_distance. Only the plants @p view draws count, as wide as it draws them: none of
+     * an inactive entity or of one on a layer it does not draw, and not those its density thins, play hides, or its
+     * distance and their size on its screen leave out (view_foliage_plant); its frustum aside, which a ray from its
+     * camera through its image never leaves.
+     */
+    static auto pick_plant(rtti::context& ctx, entt::handle foliage, const scene_ray& ray, const camera_component& view)
+        -> hpp::optional<foliage_plant_hit>;
+
+    /// pick_plant no farther than the nearest model, terrain or plant of another Foliage component of @p scn the ray
+    /// meets that @p view draws: the plant a click on the view means, not one behind a wall, a hill or another's tree.
+    static auto pick_visible_plant(rtti::context& ctx, scene& scn, entt::handle foliage, scene_ray ray, const camera_component& view)
+        -> hpp::optional<foliage_plant_hit>;
+
+    /// The plant with id @p id of @p foliage, in world space; none when the store holds no such plant.
+    auto find_plant(entt::handle foliage, uint32_t id) const -> hpp::optional<foliage_world_instance>;
+
+    /// The world matrix plant @p id of @p foliage is drawn with in @p view: the component's world matrix times its
+    /// placement, widened as its type's thinning draws it there (view_foliage_plant); none when the store holds no such
+    /// plant.
+    auto find_plant_matrix(rtti::context& ctx, entt::handle foliage, uint32_t id, const camera_component& view) const
+        -> hpp::optional<math::mat4>;
+
+    /// The flags (foliage_instance_flags) of plant @p id of @p foliage; 0 when the store holds no such plant.
+    auto get_plant_flags(entt::handle foliage, uint32_t id) const -> uint16_t;
+
+    /// Selects plant @p id of @p foliage: the Scene view outlines it and moves it with its gizmo. 0 lets go the plant
+    /// selected in @p foliage, and none of another component.
+    void select_plant(entt::handle foliage, uint32_t id);
+    /// The id of the selected plant of @p foliage while its store holds that plant; 0 for none.
+    auto get_selected_plant(entt::handle foliage) const -> uint32_t;
+    /// Lets go the plant selected in @p foliage once its store no longer holds it (an undo, a stroke or a Generate took
+    /// it away), or the component names no store or one that failed to load; kept while its store loads.
+    void let_go_missing_plant(entt::handle foliage);
+    /// Whether a plant of @p foliage is selected, whether or not its store can be read now.
+    auto holds_plant_selection(entt::handle foliage) const -> bool
+    {
+        return foliage && foliage == selected_foliage_ && selected_plant_ != 0;
+    }
+
+    /// Starts an edit of single plants of @p foliage: one undo step, which end_stroke ends. Edit mode only.
+    auto begin_plant_edit(rtti::context& ctx, entt::handle foliage, std::string* error = nullptr) -> bool;
+
+    /**
+     * @brief Puts plant @p id of @p foliage at @p item (world space: its place, up axis, turn and scale) within the edit
+     * begin_plant_edit started (foliage_store::move): its id, type and flags stay. A generated plant is recorded as
+     * moved by hand, and Generate leaves it where it now stands (foliage_store::replace_generated).
+     * @return Whether it moved: false, with @p error, when the store holds no plant @p id, no edit of single plants of
+     * @p foliage is open, or the store moves no plant to @p item (foliage_store::move).
+     */
+    auto move_plant(rtti::context& ctx,
+                    entt::handle foliage,
+                    uint32_t id,
+                    const foliage_world_instance& item,
+                    std::string* error = nullptr) -> bool;
 
     /// Why the last Generate of @p foliage placed nothing, one or more sentences; empty when it placed its plants or
     /// none ran.
@@ -320,6 +403,13 @@ private:
     std::vector<asset_handle<foliage_type>> stroke_types_before_;
     /// The store's record before the stroke: its undo step puts it back.
     foliage_store_record stroke_record_before_;
+    /// Whether the open stroke is an edit of single plants (begin_plant_edit), and the plants it moved (move_plant): at
+    /// its end, the cells it touched are written again from the other plants as it found them (refit_moved_cells).
+    bool stroke_edits_plants_ = false;
+    std::set<uint32_t> stroke_moved_plants_;
+    /// Writes each cell the stroke touched again from its plants as the stroke found them, the plants it moved where they
+    /// stand now: a drag rounds the other plants' heights once, not every frame, and each cell's box fits its plants.
+    void refit_moved_cells(foliage_store& store);
     bool in_stroke_ = false;
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
     /// The components whose background Generate runs.
@@ -333,6 +423,23 @@ private:
         std::make_shared<moodycamel::ConcurrentQueue<std::shared_ptr<generate_job>>>();
     /// Set as the editor closes: the Generates still growing stop.
     std::shared_ptr<std::atomic<bool>> cancel_ = std::make_shared<std::atomic<bool>>(false);
+    /// The selected plant and its component's entity.
+    entt::handle selected_foliage_;
+    uint32_t selected_plant_ = 0;
+    /// Where find_plant looked for a plant last, and where it found it (none when the store did not hold it): valid
+    /// while the store keeps its revision, so a selected plant is not searched for again every frame.
+    struct found_plant
+    {
+        const foliage_store* store = nullptr;
+        uint64_t revision = 0;
+        uint32_t id = 0;
+        hpp::optional<std::pair<size_t, size_t>> place;
+    };
+    mutable found_plant found_;
+    /// Where plant @p id lies in @p store (its cell and its place there); none when the store holds no such plant.
+    auto locate_plant(const foliage_store& store, uint32_t id) const -> hpp::optional<std::pair<size_t, size_t>>;
+    /// Plant @p id of @p foliage as its store holds it (component space); none when it holds no such plant.
+    auto decode_plant(entt::handle foliage, uint32_t id) const -> hpp::optional<foliage_placement>;
     std::string stroke_name_;
     std::mt19937 random_{0x5eedu};
 };

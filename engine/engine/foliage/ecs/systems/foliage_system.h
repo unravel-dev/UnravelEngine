@@ -151,6 +151,18 @@ public:
         return project_density_;
     }
 
+    /// The share of @p component's plants drawn, 0 to 1: its Density Scale times the project's.
+    auto get_drawn_density(const foliage_component& component) const -> float;
+
+    /**
+     * @brief The culling's input for @p component's plants as its views draw them, its store and cells aside: its
+     * palette's types prepared as for a draw, its world, and its density, distance scale and hidden plants with the
+     * project's settings; what view_foliage_plant reads. @p types gets the types as a draw resolves them (their
+     * meshes, materials and nodes). False when none of its types is drawn yet.
+     */
+    auto prepare_select_input(const foliage_component& component, foliage_select_input& input, std::vector<foliage_type_draw>& types)
+        -> bool;
+
     /// Metres from the camera within which swaying plants sway in their shadows (the project's foliage Shadow Wind
     /// Distance); 0 casts every shadow still.
     auto get_shadow_wind_distance() const -> float
@@ -196,6 +208,10 @@ private:
                        bool casts_shadows,
                        foliage_select_input& input,
                        std::vector<foliage_type_draw>& types) -> bool;
+    /// Fills @p input (and @p types) with @p component's world, density, distance scale, hidden plants and types.
+    auto prepare_component_input(const foliage_component& component,
+                                 foliage_select_input& input,
+                                 std::vector<foliage_type_draw>& types) -> bool;
     /// prepare for the store.
     auto prepare_store(const foliage_component& component,
                        math::mat4& world,

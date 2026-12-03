@@ -96,11 +96,58 @@ auto is_query_kind(const foliage_placement& plant, const foliage_query_params& p
     {
         return false;
     }
-    if(params.density < 1.0f && foliage_thinning_rank(plant.id) >= params.density)
+    return is_foliage_plant_kept(plant.id, params.density, params.hidden);
+}
+
+/// Whether a ray from @p origin along @p direction (any length but 0) out to @p max_distance can meet anything: all of
+/// it finite numbers, the reach not below 0.
+auto is_usable_ray(const math::vec3& origin, const math::vec3& direction, float max_distance) -> bool
+{
+    const float length2 = math::dot(direction, direction);
+    return is_finite_point(origin) && length2 > 0.0f && std::isfinite(length2) && max_distance >= 0.0f;
+}
+
+/// The farthest any of @p spheres reaches from its plant's place, at scale 1.
+auto get_ray_sphere_reach(const std::vector<foliage_type_sphere>& spheres) -> float
+{
+    float reach = 0.0f;
+    for(const auto& sphere : spheres)
     {
-        return false;
+        if(sphere.radius >= 0.0f)
+        {
+            reach = std::max(reach, math::length(sphere.center) + sphere.radius);
+        }
     }
-    return params.hidden == nullptr || params.hidden->count(plant.id) == 0;
+    return reach;
+}
+
+/**
+ * @brief The parameter at which the ray from @p origin along @p direction (any length) enters the sphere of @p radius
+ * around @p center: 0 for a ray that starts inside, infinite for one that misses it or leaves it behind. Measured from
+ * the ray's nearest point to the centre, which keeps its precision for a sphere far down the ray.
+ */
+auto get_ray_sphere_entry(const math::vec3& origin, const math::vec3& direction, const math::vec3& center, float radius) -> float
+{
+    const float length2 = math::dot(direction, direction);
+    const float nearest = math::dot(center - origin, direction) / length2;
+    const float miss2 = math::length2(center - (origin + direction * nearest));
+    const float radius2 = radius * radius;
+    if(miss2 > radius2)
+    {
+        return std::numeric_limits<float>::infinity();
+    }
+    const float half_chord = std::sqrt((radius2 - miss2) / length2);
+    if(nearest + half_chord < 0.0f)
+    {
+        return std::numeric_limits<float>::infinity();
+    }
+    return std::max(nearest - half_chord, 0.0f);
+}
+
+/// The nearer entry first; the lower id first at the same distance, so the order does not depend on the cells'.
+auto is_nearer_candidate(const foliage_ray_candidate& a, const foliage_ray_candidate& b) -> bool
+{
+    return a.distance < b.distance || (a.distance == b.distance && a.plant.id < b.plant.id);
 }
 
 /// The squared distance from the query's centre that @p params ranks world @p position by: across x and z for a column.
@@ -176,6 +223,37 @@ auto foliage_to_world(const math::mat4& world, const foliage_placement& placemen
     }
     item.rotation = math::normalize(math::quat_cast(unmirror_rotation(rotation)));
     foliage_decompose_rotation(item.rotation, item.up, item.yaw);
+    return item;
+}
+
+auto get_foliage_placement_matrix(const foliage_placement& plant) -> math::mat4
+{
+    return math::translate(math::mat4(1.0f), plant.position) * math::mat4(foliage_rotation(plant.up, plant.yaw)) *
+           math::scale(math::mat4(1.0f), math::vec3(plant.scale));
+}
+
+auto get_foliage_plant_matrix(const foliage_world_instance& plant) -> math::mat4
+{
+    return math::translate(math::mat4(1.0f), plant.position) * math::mat4_cast(plant.rotation) *
+           math::scale(math::mat4(1.0f), math::vec3(plant.scale));
+}
+
+auto make_foliage_world_instance(const math::mat4& matrix, uint16_t type) -> foliage_world_instance
+{
+    foliage_world_instance item;
+    item.type = type;
+    item.position = math::vec3(matrix[3]);
+    math::mat3 rotation(matrix);
+    float scale = 0.0f;
+    for(int column = 0; column < 3; ++column)
+    {
+        const float length = math::length(rotation[column]);
+        scale += length / 3.0f;
+        rotation[column] = length > 0.0f ? rotation[column] / length : rotation[column];
+    }
+    item.scale = scale;
+    foliage_decompose_rotation(math::normalize(math::quat_cast(unmirror_rotation(rotation))), item.up, item.yaw);
+    item.rotation = math::normalize(math::quat_cast(foliage_rotation(item.up, item.yaw)));
     return item;
 }
 
@@ -277,6 +355,100 @@ auto query_foliage(const foliage_store& store, const math::mat4& world, const fo
     {
         found.push_back(foliage_to_world(world, hit.plant));
     }
+    return found;
+}
+
+void visit_foliage_ray(const foliage_store& store,
+                       const math::mat4& world,
+                       const foliage_ray_params& params,
+                       const std::function<bool(const foliage_ray_candidate&)>& visit)
+{
+    // The ray in the component's space, its parameter still a world distance.
+    const math::mat4 to_local = glm::inverse(world);
+    const math::vec3 origin = math::vec3(to_local * math::vec4(params.origin, 1.0f));
+    const math::vec3 direction = math::vec3(to_local * math::vec4(params.direction, 0.0f));
+    if(!is_usable_ray(origin, direction, params.max_distance))
+    {
+        return;
+    }
+    // The cells whose boxes, grown by the farthest a plant reaches past its cell, the ray enters within its reach,
+    // nearest entry first: a plant's sphere lies inside its cell's grown box, so none is entered before its cell.
+    const float reach = get_ray_sphere_reach(params.spheres) * store.get_max_scale();
+    const auto& cells = store.get_cells();
+    std::vector<std::pair<float, size_t>> entered;
+    for(size_t index = 0; index < cells.size(); ++index)
+    {
+        const auto& cell = cells[index];
+        const math::bbox grown(cell.box_min - math::vec3(reach), cell.box_min + cell.box_size + math::vec3(reach));
+        float entry = 0.0f;
+        if(!cell.instances.empty() && grown.intersect(origin, direction, entry, false) && entry <= params.max_distance)
+        {
+            entered.emplace_back(entry, index);
+        }
+    }
+    std::sort(entered.begin(), entered.end());
+    // The plants found so far, nearest on top: one leaves only once no cell left to read can hold a nearer one.
+    std::vector<foliage_ray_candidate> found;
+    const auto is_farther = [](const foliage_ray_candidate& a, const foliage_ray_candidate& b)
+    {
+        return is_nearer_candidate(b, a);
+    };
+    size_t next = 0;
+    while(true)
+    {
+        while(next < entered.size() && (found.empty() || entered[next].first <= found.front().distance))
+        {
+            const auto& cell = cells[entered[next++].second];
+            for(const auto& instance : cell.instances)
+            {
+                if(instance.type >= params.spheres.size() || params.spheres[instance.type].radius < 0.0f)
+                {
+                    continue;
+                }
+                const auto plant = store.decode(cell, instance);
+                if(!is_foliage_plant_kept(plant.id, params.density, params.hidden))
+                {
+                    continue;
+                }
+                const auto& sphere = params.spheres[plant.type];
+                const math::mat4 local = get_foliage_placement_matrix(plant);
+                const float distance = get_ray_sphere_entry(origin,
+                                                            direction,
+                                                            math::vec3(local * math::vec4(sphere.center, 1.0f)),
+                                                            sphere.radius * std::abs(plant.scale));
+                if(std::isfinite(distance) && distance <= params.max_distance)
+                {
+                    found.push_back({plant, world * local, distance});
+                    std::push_heap(found.begin(), found.end(), is_farther);
+                }
+            }
+        }
+        if(found.empty())
+        {
+            return;
+        }
+        std::pop_heap(found.begin(), found.end(), is_farther);
+        const auto nearest = found.back();
+        found.pop_back();
+        if(!visit(nearest))
+        {
+            return;
+        }
+    }
+}
+
+auto query_foliage_ray(const foliage_store& store, const math::mat4& world, const foliage_ray_params& params)
+    -> std::vector<foliage_ray_candidate>
+{
+    std::vector<foliage_ray_candidate> found;
+    visit_foliage_ray(store,
+                      world,
+                      params,
+                      [&found](const foliage_ray_candidate& candidate)
+                      {
+                          found.push_back(candidate);
+                          return true;
+                      });
     return found;
 }
 

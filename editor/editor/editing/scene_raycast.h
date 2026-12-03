@@ -1,13 +1,17 @@
 #pragma once
 
 #include <engine/ecs/scene.h>
+#include <hpp/optional.hpp>
 #include <math/math.h>
 
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 namespace unravel
 {
+
+class mesh;
 
 /// A ray through a scene: from @ref origin along @ref direction, no further than @ref max_distance.
 struct scene_ray
@@ -42,5 +46,22 @@ struct scene_ray_hit
  */
 auto raycast_scene_models(scene& scn, const scene_ray& ray, const std::vector<entt::handle>& skip = {})
     -> std::vector<scene_ray_hit>;
+
+/// The vertex positions of the meshes a raycast tested, decoded once: one kept across the tests of one pick serves
+/// every placement of a mesh.
+using mesh_position_cache = std::unordered_map<const mesh*, std::vector<math::vec3>>;
+
+/**
+ * @brief Where @p ray first crosses the triangles of @p source's full detail, each submesh drawn at @p world times its
+ * node matrix, within ray.max_distance; both faces count. @p submeshes, by index, names the submeshes tested (those
+ * drawn); null tests every one. @p nodes holds each submesh's node matrix (as a draw keeps them); null works them out
+ * (mesh::get_submesh_node_transforms). The hit names no entity. None when it crosses none.
+ */
+auto raycast_mesh(mesh& source,
+                  const math::mat4& world,
+                  const scene_ray& ray,
+                  mesh_position_cache& cache,
+                  const std::vector<bool>* submeshes = nullptr,
+                  const std::vector<math::mat4>* nodes = nullptr) -> hpp::optional<scene_ray_hit>;
 
 } // namespace unravel

@@ -72,7 +72,7 @@ auto internal_m2n_foliage_find_instances(entt::entity id, const math::vec3& cent
     params.limit = size_t(limit);
     params.type = type;
     params.shape = shape == int32_t(foliage_query_shape::column) ? foliage_query_shape::column : foliage_query_shape::sphere;
-    params.density = comp->get_density_scale() * foliage.get_project_density();
+    params.density = foliage.get_drawn_density(*comp);
     params.hidden = &comp->get_hidden_instances();
     for(const auto& plant : query_foliage(*store, get_foliage_component_world(*comp), params))
     {

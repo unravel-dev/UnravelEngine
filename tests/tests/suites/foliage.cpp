@@ -44,6 +44,13 @@
  *   - a ring whose sources thin grows a cell's plants ranked below what a view keeps at its nearest point, fewer than
  *     all and every plant its camera draws, here and after coming closer;
  *   - a plant query finds exactly the plants within its sphere or column, in world space, up to its limit;
+ *   - a ray query finds exactly the plants whose spheres a world ray meets within its reach, nearest entry first,
+ *     scaled, leaning and far down the ray, and leaves out the thinned, the hidden and those of a type without a
+ *     sphere; a plant is drawn by view_foliage_plant exactly when select_foliage draws it, as wide as the shader draws
+ *     it; a plant's matrix makes
+ *     the plant again;
+ *   - a moved plant keeps its id, type and flags; a generated one moved is recorded, stays where it was put when the
+ *     rules generate again and grows where they place it once the record is cleared;
  *   - the wind a view draws with comes from the scene's first active Wind, its values kept in their ranges, and still
  *     air without one; a type's answer to it holds its bend, flutter, mesh height and wind distance;
  *   - a type's Base Shade reaches the shaders as the log2 of the light its plants' base gets, held to its range, 0 for
@@ -2899,6 +2906,583 @@ void test_query()
     check(proper, "a mirroring component's plants stand upright with a proper turn");
 }
 
+/// A plant a ray query should find, by a walk over every plant in world space: its id and where the ray enters its
+/// sphere.
+struct ray_reference
+{
+    uint32_t id = 0;
+    float distance = 0.0f;
+};
+
+/**
+ * @brief The plants of @p store under @p world, a world that scales evenly by @p world_scale, whose spheres the ray of
+ * @p params meets within its reach, nearest entry first: each sphere taken to the world on its own.
+ */
+auto get_ray_reference(const foliage_store& store, const math::mat4& world, float world_scale, const foliage_ray_params& params)
+    -> std::vector<ray_reference>
+{
+    std::vector<ray_reference> found;
+    for(const auto& plant : flatten(store))
+    {
+        const bool is_kept = plant.type < params.spheres.size() && params.spheres[plant.type].radius >= 0.0f &&
+                             (params.density >= 1.0f || foliage_thinning_rank(plant.id) < params.density) &&
+                             (params.hidden == nullptr || params.hidden->count(plant.id) == 0);
+        if(!is_kept)
+        {
+            continue;
+        }
+        const auto& sphere = params.spheres[plant.type];
+        const auto item = foliage_to_world(world, plant);
+        const math::vec3 center = math::vec3(get_foliage_plant_matrix(item) * math::vec4(sphere.center, 1.0f));
+        const float radius = sphere.radius * plant.scale * world_scale;
+        const math::vec3 to_center = params.origin - center;
+        const float b = math::dot(params.direction, to_center);
+        const float c = math::dot(to_center, to_center) - radius * radius;
+        const float discriminant = b * b - c;
+        if(discriminant < 0.0f || -b + std::sqrt(discriminant) < 0.0f)
+        {
+            continue;
+        }
+        const float distance = std::max(-b - std::sqrt(discriminant), 0.0f);
+        if(distance <= params.max_distance)
+        {
+            found.push_back({plant.id, distance});
+        }
+    }
+    std::sort(found.begin(),
+              found.end(),
+              [](const ray_reference& a, const ray_reference& b)
+              {
+                  return a.distance < b.distance || (a.distance == b.distance && a.id < b.id);
+              });
+    return found;
+}
+
+/// Whether @p found names the plants of @p expected in its order, each entered at its distance within @p tolerance.
+auto is_same_ray_answer(const std::vector<foliage_ray_candidate>& found, const std::vector<ray_reference>& expected, float tolerance)
+    -> bool
+{
+    if(found.size() != expected.size())
+    {
+        return false;
+    }
+    for(size_t i = 0; i < found.size(); ++i)
+    {
+        // Two plants entered at nearly the same distance may come either way round, by float error.
+        const bool is_same = found[i].plant.id == expected[i].id ||
+                             (i + 1 < found.size() && found[i].plant.id == expected[i + 1].id &&
+                              std::abs(expected[i + 1].distance - expected[i].distance) <= tolerance) ||
+                             (i > 0 && found[i].plant.id == expected[i - 1].id &&
+                              std::abs(expected[i - 1].distance - expected[i].distance) <= tolerance);
+        if(!is_same || std::abs(found[i].distance - expected[i].distance) > tolerance ||
+           (i > 0 && found[i - 1].distance > found[i].distance))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// A store of a @p count by @p count grid of plants @p spacing metres apart, of @p types types, each at its own scale
+/// (0.5 to 2.9), leaning its own way and turned its own way.
+auto make_varied_store(int count, float spacing, uint16_t types) -> foliage_store
+{
+    foliage_store store;
+    std::vector<foliage_placement> plants;
+    for(int z = 0; z < count; ++z)
+    {
+        for(int x = 0; x < count; ++x)
+        {
+            const int i = z * count + x;
+            auto plant = make_plant(math::vec3(float(x) * spacing, std::sin(float(x) * 0.15f) * 3.0f, float(z) * spacing),
+                                    float(i) * 0.7f,
+                                    0.5f + float(i % 7) * 0.4f,
+                                    uint16_t(i % types));
+            plant.up = math::normalize(math::vec3(std::sin(float(i)) * 0.3f, 1.0f, std::cos(float(i) * 1.3f) * 0.3f));
+            plants.push_back(plant);
+        }
+    }
+    store.add(plants);
+    return store;
+}
+
+/// Where plant @p id lies in @p store: its cell's index and its index there.
+auto find_plant_place(const foliage_store& store, uint32_t id) -> hpp::optional<std::pair<size_t, size_t>>
+{
+    for(size_t cell = 0; cell < store.get_cells().size(); ++cell)
+    {
+        const auto& instances = store.get_cells()[cell].instances;
+        for(size_t index = 0; index < instances.size(); ++index)
+        {
+            if(instances[index].id == id)
+            {
+                return std::make_pair(cell, index);
+            }
+        }
+    }
+    return {};
+}
+
+/// How many plants of @p store have id @p id.
+auto count_plant_id(const foliage_store& store, uint32_t id) -> size_t
+{
+    const auto plants = flatten(store);
+    return size_t(std::count_if(plants.begin(),
+                                plants.end(),
+                                [id](const foliage_placement& plant)
+                                {
+                                    return plant.id == id;
+                                }));
+}
+
+void test_ray_query()
+{
+    const auto store = make_varied_store(40, 3.1f, 3);
+    const math::mat4 identity(1.0f);
+    foliage_ray_params params;
+    // A shallow ray down through the plants, on through the ground beneath them.
+    params.origin = math::vec3(5.0f, 8.0f, 5.0f);
+    params.direction = math::normalize(math::vec3(1.0f, -0.25f, 0.7f));
+    // Types 0 and 1 have spheres; type 2's mesh has not loaded.
+    params.spheres = {{math::vec3(0.0f, 1.5f, 0.0f), 1.6f}, {math::vec3(0.3f, 4.0f, -0.2f), 2.5f}, {}};
+    const auto expected = get_ray_reference(store, identity, 1.0f, params);
+    const auto found = query_foliage_ray(store, identity, params);
+    check(expected.size() >= 2 && is_same_ray_answer(found, expected, 1e-3f),
+          "a ray query finds exactly the plants whose spheres the ray meets, nearest entry first");
+    require(found.size() >= 2, "the ray meets at least two plants, which the cases below start from");
+    bool has_matrix = !found.empty();
+    for(const auto& candidate : found)
+    {
+        const math::mat4 expected = get_foliage_plant_matrix(foliage_to_world(identity, candidate.plant));
+        for(int column = 0; column < 4; ++column)
+        {
+            has_matrix = has_matrix && math::length(candidate.matrix[column] - expected[column]) < 1e-4f;
+        }
+    }
+    check(has_matrix, "a ray query gives each plant's world matrix as it is drawn: its place, lean, turn and scale");
+    check(std::none_of(found.begin(),
+                       found.end(),
+                       [](const foliage_ray_candidate& candidate)
+                       {
+                           return candidate.plant.type == 2;
+                       }),
+          "a type without a sphere is left out");
+
+    // The reach stops the query, and a ray pointing away or along nothing finds nothing.
+    auto shorter = params;
+    shorter.max_distance = expected.size() >= 2 ? (expected.front().distance + expected.back().distance) * 0.5f : 0.0f;
+    const auto reached = query_foliage_ray(store, identity, shorter);
+    check(!reached.empty() && reached.size() < found.size() &&
+              is_same_ray_answer(reached, get_ray_reference(store, identity, 1.0f, shorter), 1e-3f),
+          "a ray query stops at its reach");
+    auto away = params;
+    away.origin.y = 100.0f;
+    away.direction = math::vec3(0.0f, 1.0f, 0.0f);
+    check(query_foliage_ray(store, identity, away).empty(), "a ray pointing away from the plants finds none");
+    auto nothing = params;
+    nothing.direction = math::vec3(0.0f);
+    auto lost = params;
+    lost.origin = math::vec3(std::nanf(""), 0.0f, 0.0f);
+    check(query_foliage_ray(store, identity, nothing).empty() && query_foliage_ray(store, identity, lost).empty(),
+          "a ray with no direction or an origin that is not finite finds nothing");
+    auto fewer = params;
+    fewer.spheres.resize(1);
+    const auto first_type = query_foliage_ray(store, identity, fewer);
+    check(!first_type.empty() && std::all_of(first_type.begin(),
+                                             first_type.end(),
+                                             [](const foliage_ray_candidate& candidate)
+                                             {
+                                                 return candidate.plant.type == 0;
+                                             }),
+          "a plant of a type past the spheres given is left out");
+
+    // A ray that starts inside a plant's sphere enters it at once.
+    const auto& target = found.front().plant;
+    auto inside = params;
+    inside.origin = math::vec3(found.front().matrix * math::vec4(params.spheres[target.type].center, 1.0f));
+    const auto from_inside = query_foliage_ray(store, identity, inside);
+    check(!from_inside.empty() && from_inside.front().distance == 0.0f &&
+              std::any_of(from_inside.begin(),
+                          from_inside.end(),
+                          [&](const foliage_ray_candidate& candidate)
+                          {
+                              return candidate.plant.id == target.id && candidate.distance == 0.0f;
+                          }),
+          "a ray that starts inside a plant's sphere enters it at 0");
+
+    // A density and hidden ids leave plants out, as the draw does.
+    auto thinned = params;
+    thinned.density = 0.5f;
+    const auto kept = query_foliage_ray(store, identity, thinned);
+    check(!kept.empty() && kept.size() < found.size() && is_same_ray_answer(kept, get_ray_reference(store, identity, 1.0f, thinned), 1e-3f),
+          "a ray query leaves out the plants a density below 1 thins");
+    std::unordered_set<uint32_t> hidden{found.front().plant.id};
+    auto unhidden = params;
+    unhidden.hidden = &hidden;
+    const auto shown = query_foliage_ray(store, identity, unhidden);
+    check(shown.size() + 1 == found.size() && shown.front().plant.id == found[1].plant.id,
+          "a hidden plant is left out, and the next nearest comes first");
+
+    // A moved and scaled component: the plants are met where they stand, at distances along the world ray.
+    const math::mat4 world = math::translate(math::mat4(1.0f), math::vec3(100.0f, 5.0f, -20.0f)) * math::scale(math::mat4(1.0f), math::vec3(2.0f));
+    auto moved = params;
+    moved.origin = math::vec3(world * math::vec4(params.origin, 1.0f));
+    const auto moved_found = query_foliage_ray(store, world, moved);
+    check(is_same_ray_answer(moved_found, get_ray_reference(store, world, 2.0f, moved), 2e-3f) && !moved_found.empty(),
+          "a moved and scaled component's plants are met in the world, at world distances");
+
+    // A large plant reaches far past its cell's box: a ray through its crown alone, high over the box, still meets it.
+    foliage_store tall;
+    std::vector<foliage_placement> one_tree{make_plant(math::vec3(16.0f, 0.0f, 16.0f), 0.0f, 10.0f)};
+    tall.add(one_tree);
+    foliage_ray_params crown;
+    crown.origin = math::vec3(-100.0f, 40.0f, 16.0f);
+    crown.direction = math::vec3(1.0f, 0.0f, 0.0f);
+    crown.spheres = {{math::vec3(0.0f, 4.0f, 0.0f), 1.0f}};
+    const auto crowned = query_foliage_ray(tall, identity, crown);
+    check(crowned.size() == 1 && std::abs(crowned.front().distance - 106.0f) < 1e-3f,
+          "a ray through a large plant's crown, far above its cell's box, meets it");
+
+    // Far down the ray a small plant is still met exactly: just inside its sphere, and just outside.
+    foliage_store blade_store;
+    std::vector<foliage_placement> one_blade{make_plant(math::vec3(16.0f, 0.0f, 16.0f), 0.0f, 0.3f)};
+    blade_store.add(one_blade);
+    foliage_ray_params distant;
+    distant.direction = math::vec3(1.0f, 0.0f, 0.0f);
+    distant.spheres = {{math::vec3(0.0f, 1.0f, 0.0f), 1.0f}};
+    distant.origin = math::vec3(16.0f - 5000.0f, 0.3f, 16.0f + 0.29f);
+    const auto grazed = query_foliage_ray(blade_store, identity, distant);
+    distant.origin.z = 16.0f + 0.31f;
+    const auto passed = query_foliage_ray(blade_store, identity, distant);
+    check(grazed.size() == 1 && std::abs(grazed.front().distance - (5000.0f - std::sqrt(0.09f - 0.0841f))) < 0.01f && passed.empty(),
+          "a ray 5 km long meets a 0.3 m plant it grazes and misses one it passes by");
+}
+
+void test_plant_drawn()
+{
+    // 64 x 64 plants 4 m apart, each at its own scale and lean, in a component moved, turned and scaled, a camera at
+    // one corner and no frustum: the plants are left out by distance, size, thinning, density and hiding alone.
+    const auto store = make_varied_store(64, 4.0f, 2);
+    const auto infos = make_infos(store);
+    foliage_select_input input;
+    input.store = &store;
+    input.cells = &infos;
+    input.world = math::translate(math::mat4(1.0f), math::vec3(40.0f, 3.0f, -25.0f)) *
+                  math::rotate(math::mat4(1.0f), 0.4f, math::vec3(0.0f, 1.0f, 0.0f)) * math::scale(math::mat4(1.0f), math::vec3(1.5f));
+    input.types = {make_select_type(4, 0.02f), make_select_type(3, 0.01f)};
+    input.types[0].max_distance = 150.0f;
+    foliage_type thinning;
+    thinning.cull_screen_size = 0.01f;
+    thinning.thinning_screen_size = 0.08f;
+    thinning.thinning_keep = 0.3f;
+    input.types[1].lods.prepare(thinning, 3);
+    input.density = 0.8f;
+    input.distance_scale = 1.2f;
+    const auto plants = flatten(store);
+    std::unordered_set<uint32_t> hidden{plants[100].id, plants[2000].id};
+    input.hidden = &hidden;
+    foliage_select_view view;
+    view.eye = math::vec3(input.world * math::vec4(128.0f, 20.0f, -30.0f, 1.0f));
+    view.focal = 1.0f / std::tan(math::radians(30.0f));
+    foliage_selection selection;
+    select_foliage(input, view, selection, false);
+    std::set<uint32_t> drawn;
+    for(const auto& record : selection.records)
+    {
+        drawn.insert(get_foliage_record_index(record));
+    }
+    size_t agree = 0;
+    for(size_t i = 0; i < plants.size(); ++i)
+    {
+        agree += view_foliage_plant(input, plants[i], view.eye, view.focal).is_drawn == (drawn.count(uint32_t(i)) != 0) ? 1u : 0u;
+    }
+    check(!drawn.empty() && drawn.size() < plants.size() && agree == plants.size(),
+          "a plant is drawn by view_foliage_plant exactly when select_foliage draws it");
+    check(!view_foliage_plant(input, plants[100], view.eye, view.focal).is_drawn, "a hidden plant is not drawn");
+    // A plant of the thinning type far enough to thin is drawn wider across its own x and z, as the shader widens it.
+    bool widens = false;
+    bool narrow_near = true;
+    for(const auto& plant : plants)
+    {
+        const auto seen = view_foliage_plant(input, plant, view.eye, view.focal);
+        if(!seen.is_drawn || plant.type != 1)
+        {
+            narrow_near = narrow_near && (plant.type != 0 || seen.widening == 1.0f);
+            continue;
+        }
+        widens = widens || seen.widening > 1.01f;
+    }
+    const auto widened = get_foliage_widened_matrix(plants[5], 2.0f);
+    const auto plain = get_foliage_placement_matrix(plants[5]);
+    const bool widened_right = math::length(math::vec3(widened[0]) - 2.0f * math::vec3(plain[0])) < 1e-4f &&
+                               math::length(math::vec3(widened[1]) - math::vec3(plain[1])) < 1e-4f &&
+                               math::length(math::vec3(widened[2]) - 2.0f * math::vec3(plain[2])) < 1e-4f;
+    check(widens && narrow_near && widened_right,
+          "a thinning type's kept plants are drawn wider far away, across their own x and z alone; a type that thins none is not");
+    // Every plant the view draws lies within the reach the cull's rule gives.
+    const float reach = get_foliage_draw_reach(input, store.get_max_scale(), view.focal);
+    bool within_reach = std::isfinite(reach) && reach > 0.0f;
+    for(const auto index : drawn)
+    {
+        const math::vec3 base = math::vec3(input.world * math::vec4(plants[index].position, 1.0f));
+        within_reach = within_reach && math::length(base - view.eye) <= reach + 20.0f;
+    }
+    check(within_reach, "every plant a view draws lies within the farthest its types are drawn");
+    auto unloaded = input;
+    unloaded.types[0].is_drawn = false;
+    unloaded.types[1].is_drawn = false;
+    check(!view_foliage_plant(unloaded, plants[1], view.eye, view.focal).is_drawn, "a plant of a type not drawn is not drawn");
+}
+
+void test_moved_and_regenerated()
+{
+    const uint32_t g = FOLIAGE_GENERATED_ID_BIT;
+    const auto generated = [](uint32_t id, const math::vec3& position)
+    {
+        auto plant = make_plant(position);
+        plant.id = id;
+        plant.flags = foliage_flag_generated;
+        return plant;
+    };
+    foliage_store store;
+    std::vector<foliage_placement> plants{generated(g | 10u, math::vec3(1.0f, 0.0f, 1.0f)),
+                                          generated(g | 11u, math::vec3(5.0f, 0.0f, 1.0f)),
+                                          make_plant(math::vec3(9.0f, 0.0f, 1.0f))};
+    plants.back().flags = foliage_flag_painted;
+    store.add(plants);
+    const uint32_t painted = plants.back().id;
+
+    // A generated plant moved into another cell keeps its id, type and flags, and is recorded as moved.
+    const auto place = find_plant_place(store, g | 10u);
+    auto target = make_plant(math::vec3(40.0f, 0.5f, 3.0f), 1.0f, 2.0f, 5);
+    target.up = math::normalize(math::vec3(0.2f, 1.0f, 0.0f));
+    const auto landed = place ? store.move(place->first, place->second, target) : hpp::nullopt;
+    require(landed.has_value(), "the generated plant moves");
+    const auto after = store.decode(store.get_cells()[landed->first], store.get_cells()[landed->first].instances[landed->second]);
+    check(landed && after.id == (g | 10u) && after.type == 0 && after.flags == foliage_flag_generated &&
+              math::length(after.position - target.position) < 1e-3f && std::abs(after.scale - 2.0f) < 1e-3f &&
+              math::length(after.up - target.up) < 0.02f && store.get_cell_coords(after.position) == std::make_pair(1, 0),
+          "a moved plant keeps its id, type and flags, and stands where it was put");
+    check(store.get_instance_count() == 3 && count_plant_id(store, g | 10u) == 1 && store.is_erased_generated(g | 10u),
+          "a moved generated plant is not copied, and is recorded as moved by hand");
+    const auto revision = store.get_revision();
+    auto nowhere = target;
+    nowhere.position.x = std::numeric_limits<float>::infinity();
+    auto flat = target;
+    flat.scale = 0.0f;
+    auto beyond = target;
+    beyond.position.x = 1.0e30f;
+    check(!store.move(landed->first, landed->second, nowhere) && !store.move(landed->first, landed->second, flat) &&
+              !store.move(landed->first, landed->second, beyond) && !store.move(store.get_cells().size(), 0, target) &&
+              store.get_revision() == revision,
+          "nothing moves to a place or a scale that is not a number above 0, past the cells' grid, or from where no plant is");
+    auto huge = target;
+    huge.scale = 1.0e9f;
+    const auto grown_huge = store.move(landed->first, landed->second, huge);
+    require(grown_huge.has_value(), "the plant is scaled up");
+    check(grown_huge &&
+              store.decode(store.get_cells()[grown_huge->first], store.get_cells()[grown_huge->first].instances[grown_huge->second]).scale ==
+                  FOLIAGE_MAX_SCALE &&
+              std::isfinite(store.get_max_scale()),
+          "a scale past the largest a plant holds is held to it");
+    auto tiny = target;
+    tiny.scale = 1.0e-9f;
+    const auto shrunk = store.move(grown_huge->first, grown_huge->second, tiny);
+    require(shrunk.has_value(), "the plant is scaled down");
+    check(shrunk && store.decode(store.get_cells()[shrunk->first], store.get_cells()[shrunk->first].instances[shrunk->second]).scale >=
+                        FOLIAGE_MIN_SCALE * 0.99f,
+          "a scale below the smallest a plant is scaled to is held to it, so it can be scaled back");
+    const auto back = store.move(shrunk->first, shrunk->second, target);
+    require(back.has_value(), "the plant is scaled back");
+    check(std::abs(store.get_max_scale() - 2.0f) < 1e-3f, "the largest scale follows the plants: scaled up, it rises, and back down, it falls");
+    {
+        foliage_store sizes;
+        std::vector<foliage_placement> mixed{make_plant(math::vec3(1.0f, 0.0f, 1.0f), 0.0f, 4.0f),
+                                             make_plant(math::vec3(40.0f, 0.0f, 1.0f), 0.0f, 1.5f)};
+        sizes.add(mixed);
+        const uint32_t largest_id = mixed.front().id;
+        sizes.remove(math::vec3(0.0f),
+                     -1.0f,
+                     [largest_id](const foliage_placement& plant)
+                     {
+                         return plant.id == largest_id;
+                     });
+        check(std::abs(sizes.get_max_scale() - 1.5f) < 1e-3f, "removing the largest plant lowers the largest scale to the next one's");
+        sizes.remove_thinned_out(0.0001f);
+        check(std::abs(sizes.get_max_scale() - 1.5f) < 1e-3f && sizes.get_instance_count() == 0,
+              "a thinned store keeps the largest scale of the store it was thinned out of");
+    }
+    {
+        // Many cells at one scale: a Generate that empties them all and grows smaller plants lowers it once, right.
+        foliage_store field;
+        std::vector<foliage_placement> grown_before;
+        for(int i = 0; i < 2000; ++i)
+        {
+            grown_before.push_back(generated(g | uint32_t(1000 + i), math::vec3(float(i % 50) * 40.0f, 0.0f, float(i / 50) * 40.0f)));
+        }
+        auto painted_small = make_plant(math::vec3(5.0f, 0.0f, 5.0f), 0.0f, 0.5f);
+        painted_small.flags = foliage_flag_painted;
+        grown_before.push_back(painted_small);
+        field.add(grown_before);
+        const float before_generate = field.get_max_scale();
+        std::vector<foliage_placement> grown_after{generated(g | 9000u, math::vec3(3.0f, 0.0f, 3.0f))};
+        grown_after.front().scale = 0.75f;
+        field.replace_generated(grown_after);
+        check(before_generate == 1.0f && std::abs(field.get_max_scale() - 0.75f) < 1e-3f && field.get_instance_count() == 2,
+              "a Generate that empties many cells at the largest scale leaves the largest scale of what is left");
+    }
+
+    // A move inside a cell whose box holds it leaves the other plants' bytes as they were.
+    foliage_store neighbours;
+    std::vector<foliage_placement> row{make_plant(math::vec3(2.0f, 0.0f, 2.0f), 0.3f),
+                                       make_plant(math::vec3(6.0f, 1.0f, 2.0f), 0.6f),
+                                       make_plant(math::vec3(10.0f, 0.5f, 2.0f), 0.9f)};
+    neighbours.add(row);
+    const auto bytes_before = neighbours.get_cells().front().instances;
+    const auto middle = find_plant_place(neighbours, row[1].id);
+    const auto shifted = middle ? neighbours.move(middle->first, middle->second, make_plant(math::vec3(7.0f, 0.5f, 3.0f), 0.6f))
+                                : hpp::nullopt;
+    bool others_kept = shifted.has_value() && neighbours.get_cells().size() == 1;
+    for(const auto& instance : neighbours.get_cells().front().instances)
+    {
+        if(instance.id == row[1].id)
+        {
+            continue;
+        }
+        const auto same = std::find_if(bytes_before.begin(),
+                                       bytes_before.end(),
+                                       [&](const foliage_instance& old)
+                                       {
+                                           return old.id == instance.id;
+                                       });
+        others_kept = others_kept && same != bytes_before.end() && std::memcmp(&*same, &instance, sizeof(instance)) == 0;
+    }
+    check(others_kept, "a move inside a cell leaves the other plants' bytes as they were");
+    // A lone plant turned in place keeps its id and its cell's id list: its cell compares as changed all the same.
+    {
+        foliage_store lone;
+        std::vector<foliage_placement> single{make_plant(math::vec3(4.0f, 0.0f, 4.0f), 0.2f)};
+        lone.add(single);
+        const auto cell_before = lone.decode_cell(0);
+        lone.move(0, 0, make_plant(math::vec3(4.0f, 0.0f, 4.0f), 1.4f));
+        const auto cell_after = lone.decode_cell(0);
+        check(cell_before.size() == 1 && cell_after.size() == 1 && cell_before.front().id == cell_after.front().id && cell_before != cell_after,
+              "a plant turned in place keeps its id, and its cell's plants compare as changed");
+    }
+    {
+        // One empty cell goes: the last cell takes its index, the other cells keep theirs and their bytes.
+        foliage_store three;
+        std::vector<foliage_placement> spread{make_plant(math::vec3(4.0f, 0.0f, 4.0f)),
+                                              make_plant(math::vec3(36.0f, 0.0f, 4.0f)),
+                                              make_plant(math::vec3(68.0f, 0.0f, 4.0f))};
+        three.add(spread);
+        const uint32_t middle_id = spread[1].id;
+        three.remove(math::vec3(0.0f),
+                     -1.0f,
+                     [middle_id](const foliage_placement& plant)
+                     {
+                         return plant.id == middle_id;
+                     });
+        const auto first_bytes = three.get_cells()[size_t(three.find_cell(0, 0))].instances;
+        three.remove_cell_if_empty(0, 0);
+        three.remove_cell_if_empty(1, 0);
+        const int moved_cell = three.find_cell(2, 0);
+        const bool moved_right = three.get_cells().size() == 2 && three.find_cell(1, 0) < 0 && moved_cell >= 0 &&
+                                 three.get_cells()[size_t(moved_cell)].instances.front().cell == uint32_t(moved_cell) &&
+                                 three.find_cell(0, 0) >= 0 &&
+                                 std::memcmp(three.get_cells()[size_t(three.find_cell(0, 0))].instances.data(), first_bytes.data(),
+                                             sizeof(foliage_instance)) == 0;
+        check(moved_right, "an empty cell goes and the last cell takes its index; a cell that holds plants stays, its bytes kept");
+    }
+    // A height far off the cell's other plants would stretch the cell's box and coarsen their heights: refused.
+    const auto moving = find_plant_place(neighbours, row[1].id);
+    require(moving.has_value(), "the moved plant is in the store");
+    const auto revision_before_far = neighbours.get_revision();
+    const bool far_refused = !neighbours.move(moving->first, moving->second, make_plant(math::vec3(7.0f, 1000.0f, 3.0f), 0.6f)) &&
+                             neighbours.get_revision() == revision_before_far;
+    const auto lifted = neighbours.move(moving->first, moving->second, make_plant(math::vec3(7.0f, 50.0f, 3.0f), 0.6f));
+    check(far_refused && lifted.has_value(),
+          "a plant moves no farther above the other plants of its cell than four cells' width, and within it does");
+    {
+        // A plant that stands far above its cell's others already (painted on a tower) turns in place, and goes no
+        // farther up.
+        foliage_store tower;
+        std::vector<foliage_placement> roof_and_ground{make_plant(math::vec3(3.0f, 0.0f, 3.0f)), make_plant(math::vec3(6.0f, 200.0f, 3.0f))};
+        tower.add(roof_and_ground);
+        const auto roof = find_plant_place(tower, roof_and_ground[1].id);
+        require(roof.has_value(), "the roof plant is in the store");
+        const auto turned = tower.move(roof->first, roof->second, make_plant(math::vec3(6.0f, 200.0f, 3.0f), 1.0f));
+        require(turned.has_value(), "the roof plant turns in place");
+        const bool higher_refused = !tower.move(turned->first, turned->second, make_plant(math::vec3(6.0f, 260.0f, 3.0f), 1.0f));
+        const bool lower_allowed = tower.move(turned->first, turned->second, make_plant(math::vec3(6.0f, 150.0f, 3.0f), 1.0f)).has_value();
+        check(higher_refused && lower_allowed, "a plant far off its cell's others turns in place and moves toward them, not farther out");
+    }
+    store.move(back->first, back->second, target);
+
+    // Generate again: the moved plant stays where it was put and is not grown again; the others are replaced.
+    const std::vector<foliage_placement> grown{generated(g | 10u, math::vec3(1.0f, 0.0f, 1.0f)),
+                                               generated(g | 11u, math::vec3(6.0f, 0.0f, 1.0f)),
+                                               generated(g | 12u, math::vec3(70.0f, 0.0f, 1.0f))};
+    const auto cells = store.get_replaced_generated_cells(grown);
+    check(cells == std::vector<std::pair<int32_t, int32_t>>{{0, 0}, {2, 0}},
+          "a Generate changes the cells of the generated plants it takes out and of those it puts in, not the moved one's");
+    check(store.replace_generated(grown) == 2, "the rules' plants come in, but the one moved by hand");
+    const auto kept = find_plant_place(store, g | 10u);
+    const auto kept_plant = kept ? store.decode(store.get_cells()[kept->first], store.get_cells()[kept->first].instances[kept->second])
+                                 : foliage_placement{};
+    const auto replaced = find_plant_place(store, g | 11u);
+    check(kept && math::length(kept_plant.position - target.position) < 1e-3f && count_plant_id(store, g | 10u) == 1 && replaced &&
+              std::abs(store.decode(store.get_cells()[replaced->first], store.get_cells()[replaced->first].instances[replaced->second]).position.x -
+                       6.0f) < 1e-3f &&
+              count_plant_id(store, g | 12u) == 1 && count_plant_id(store, painted) == 1 && store.get_instance_count() == 4,
+          "the moved plant stays where it was put, the other generated plants are grown again, and painted ones stay");
+
+    // Restored: the moved plant goes back where the rules place it.
+    store.set_erased_generated({});
+    check(store.replace_generated(grown) == 3 && count_plant_id(store, g | 10u) == 1 && store.get_instance_count() == 4,
+          "with the record cleared, the moved plant grows again where the rules place it, once");
+    const auto restored = find_plant_place(store, g | 10u);
+    check(restored && math::length(store.decode(store.get_cells()[restored->first], store.get_cells()[restored->first].instances[restored->second])
+                                       .position -
+                                   math::vec3(1.0f, 0.0f, 1.0f)) < 1e-3f,
+          "a restored plant stands where the rules place it");
+
+    // A move the store cannot tell from where the plant stands (a turn below its yaw step) changes and records nothing.
+    const auto at_rest = store.decode(store.get_cells()[restored->first], store.get_cells()[restored->first].instances[restored->second]);
+    auto nudged = at_rest;
+    nudged.yaw += FOLIAGE_YAW_STEP * 0.1f;
+    const auto revision_at_rest = store.get_revision();
+    bool changed = true;
+    const auto unmoved = store.move(restored->first, restored->second, nudged, &changed);
+    check(unmoved && *unmoved == *restored && !changed && !store.is_erased_generated(g | 10u) && store.get_revision() == revision_at_rest,
+          "a move below the steps a store keeps changes nothing and records no generated plant as moved");
+}
+
+void test_plant_matrix()
+{
+    foliage_world_instance plant;
+    plant.position = math::vec3(12.5f, -3.0f, 40.25f);
+    plant.up = math::normalize(math::vec3(0.2f, 0.95f, -0.1f));
+    plant.yaw = 1.1f;
+    plant.scale = 2.5f;
+    plant.rotation = math::normalize(math::quat_cast(foliage_rotation(plant.up, plant.yaw)));
+    const math::mat4 matrix = get_foliage_plant_matrix(plant);
+    check(math::length(math::vec3(matrix[3]) - plant.position) < 1e-5f &&
+              math::length(math::vec3(matrix * math::vec4(0.0f, 1.0f, 0.0f, 0.0f)) - plant.up * plant.scale) < 1e-4f,
+          "a plant's matrix stands it at its place, along its up axis, at its scale");
+    const auto back = make_foliage_world_instance(matrix, 3);
+    check(back.type == 3 && math::length(back.position - plant.position) < 1e-5f && math::length(back.up - plant.up) < 1e-4f &&
+              std::abs(back.yaw - plant.yaw) < 1e-4f && std::abs(back.scale - plant.scale) < 1e-4f &&
+              std::abs(math::dot(back.rotation, plant.rotation)) > 1.0f - 1e-6f,
+          "a plant made from its matrix is the plant again");
+    const auto uneven = make_foliage_world_instance(matrix * math::scale(math::mat4(1.0f), math::vec3(1.0f, 2.0f, 3.0f)), 0);
+    check(std::abs(uneven.scale - plant.scale * 2.0f) < 1e-4f && math::length(uneven.up - plant.up) < 1e-4f,
+          "a matrix scaled unevenly makes a plant of the mean of its axes' scales, standing as it did");
+    const auto mirrored = make_foliage_world_instance(matrix * math::scale(math::mat4(1.0f), math::vec3(-1.0f, 1.0f, 1.0f)), 0);
+    check(math::length(mirrored.up - plant.up) < 1e-4f && std::abs(math::length(mirrored.rotation) - 1.0f) < 1e-4f,
+          "a mirroring matrix makes a plant with its up axis and a proper turn");
+}
+
 void test_wind()
 {
     entt::registry registry;
@@ -4030,6 +4614,10 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_scatter_ring(ctx));
     RUN_CASE(test_scatter_ring_thinning(ctx));
     RUN_CASE(test_query());
+    RUN_CASE(test_ray_query());
+    RUN_CASE(test_plant_drawn());
+    RUN_CASE(test_moved_and_regenerated());
+    RUN_CASE(test_plant_matrix());
     RUN_CASE(test_wind());
     RUN_CASE(test_wind_round_trips());
     RUN_CASE(test_base_shade());

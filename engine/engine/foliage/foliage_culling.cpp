@@ -55,27 +55,35 @@ struct foliage_type_frame
     float shadow_distance_squared = std::numeric_limits<float>::max();
 };
 
+/// What the per-plant loop reads of @p type, in a world whose largest scale is @p world_scale, for an input drawing at
+/// @p distance_scale.
+auto foliage_make_type_frame(const foliage_select_type& type, float world_scale, float distance_scale) -> foliage_type_frame
+{
+    foliage_type_frame frame;
+    frame.is_drawn = type.is_drawn && type.radius > 0.0f;
+    frame.casts_shadows = type.casts_shadows;
+    frame.radius = type.radius * world_scale;
+    const float off_axis = std::sqrt(type.center.x * type.center.x + type.center.z * type.center.z);
+    frame.cull_radius = (type.get_cull_radius() + off_axis + std::max(type.sway_margin, 0.0f)) * world_scale;
+    frame.centre_height = type.center.y;
+    if(type.max_distance > 0.0f)
+    {
+        frame.max_distance_squared = math::square(type.max_distance * distance_scale);
+    }
+    if(type.shadow_distance > 0.0f)
+    {
+        frame.shadow_distance_squared = math::square(type.shadow_distance);
+    }
+    return frame;
+}
+
 auto foliage_make_type_frames(const foliage_select_input& input, float world_scale) -> std::vector<foliage_type_frame>
 {
-    std::vector<foliage_type_frame> frames(input.types.size());
-    for(size_t t = 0; t < input.types.size(); ++t)
+    std::vector<foliage_type_frame> frames;
+    frames.reserve(input.types.size());
+    for(const auto& type : input.types)
     {
-        const auto& type = input.types[t];
-        auto& frame = frames[t];
-        frame.is_drawn = type.is_drawn && type.radius > 0.0f;
-        frame.casts_shadows = type.casts_shadows;
-        frame.radius = type.radius * world_scale;
-        const float off_axis = std::sqrt(type.center.x * type.center.x + type.center.z * type.center.z);
-        frame.cull_radius = (type.get_cull_radius() + off_axis + std::max(type.sway_margin, 0.0f)) * world_scale;
-        frame.centre_height = type.center.y;
-        if(type.max_distance > 0.0f)
-        {
-            frame.max_distance_squared = math::square(type.max_distance * input.distance_scale);
-        }
-        if(type.shadow_distance > 0.0f)
-        {
-            frame.shadow_distance_squared = math::square(type.shadow_distance);
-        }
+        frames.push_back(foliage_make_type_frame(type, world_scale, input.distance_scale));
     }
     return frames;
 }
@@ -154,15 +162,15 @@ struct foliage_plant_thinning
     float presence = 1.0f;
 };
 
-/// How its type's thinning treats @p plant, covering @p size of the view's height: its thinning rank over the density
-/// drawn, against the share kept at its size.
-auto get_foliage_plant_thinning(const foliage_select_input& input, const foliage_plant& plant, float size) -> foliage_plant_thinning
+/// How the thinning of a type with levels @p lods treats plant @p id, covering @p size of the view's height: its
+/// thinning rank over the @p density drawn, against the share kept at its size.
+auto get_foliage_plant_thinning(const foliage_lod_table& lods, uint32_t id, float density, float size) -> foliage_plant_thinning
 {
     foliage_plant_thinning thinning;
-    thinning.share = input.types[plant.type].lods.get_thinning_share(size);
+    thinning.share = lods.get_thinning_share(size);
     if(thinning.share < 1.0f)
     {
-        thinning.presence = get_foliage_thinning_presence(foliage_thinning_rank(plant.id) / input.density, thinning.share);
+        thinning.presence = get_foliage_thinning_presence(foliage_thinning_rank(id) / density, thinning.share);
     }
     return thinning;
 }
@@ -446,6 +454,63 @@ void foliage_selection::clear()
     tested_instances = 0;
 }
 
+auto view_foliage_plant(const foliage_select_input& input, const foliage_placement& plant, const math::vec3& eye, float focal)
+    -> foliage_plant_view
+{
+    foliage_plant_view view;
+    if(plant.type >= input.types.size())
+    {
+        return view;
+    }
+    const auto frame = foliage_make_type_frame(input.types[plant.type], get_foliage_world_max_scale(input.world), input.distance_scale);
+    if(!frame.is_drawn || !is_foliage_plant_kept(plant.id, input.density, input.hidden))
+    {
+        return view;
+    }
+    // Measured from its sphere's centre, which rises along its up axis, as foliage_for_each_plant measures it; then
+    // as select_foliage's per-plant loop decides it.
+    const math::vec3 centre = math::vec3(input.world * math::vec4(plant.position + plant.up * (frame.centre_height * plant.scale), 1.0f));
+    const float distance_squared = math::length2(centre - eye);
+    if(distance_squared > frame.max_distance_squared)
+    {
+        return view;
+    }
+    const float size = get_foliage_screen_size(frame.radius * plant.scale, distance_squared, focal) * input.distance_scale;
+    const auto& lods = input.types[plant.type].lods;
+    const auto thinning = get_foliage_plant_thinning(lods, plant.id, input.density, size);
+    view.is_drawn = lods.choose(size, thinning.presence).count > 0;
+    view.widening = foliage_lod_table::get_thinning_widening(thinning.share);
+    return view;
+}
+
+auto get_foliage_widened_matrix(const foliage_placement& plant, float widening) -> math::mat4
+{
+    return get_foliage_placement_matrix(plant) * math::scale(math::mat4(1.0f), math::vec3(widening, 1.0f, widening));
+}
+
+auto get_foliage_draw_reach(const foliage_select_input& input, float max_scale, float focal) -> float
+{
+    const float world_scale = get_foliage_world_max_scale(input.world);
+    float reach = 0.0f;
+    for(const auto& type : input.types)
+    {
+        const auto frame = foliage_make_type_frame(type, world_scale, input.distance_scale);
+        if(!frame.is_drawn)
+        {
+            continue;
+        }
+        // As foliage_cell_bounds measures how far a cell's plants are drawn.
+        const float cull_size = type.lods.cull_screen_size;
+        float distance = cull_size > 0.0f ? focal * frame.radius * max_scale * input.distance_scale / cull_size : std::numeric_limits<float>::infinity();
+        if(type.max_distance > 0.0f)
+        {
+            distance = std::min(distance, type.max_distance * input.distance_scale);
+        }
+        reach = std::max(reach, distance);
+    }
+    return reach;
+}
+
 void select_foliage(const foliage_select_input& input, const foliage_select_view& view, foliage_selection& out, bool parallel)
 {
     out.clear();
@@ -479,6 +544,7 @@ void select_foliage(const foliage_select_input& input, const foliage_select_view
                                [&](const foliage_plant& plant, size_t i)
                                {
                                    ++count;
+                                   // As view_foliage_plant decides it, the frustum aside.
                                    const auto& frame = frames[plant.type];
                                    if(plant.distance_squared > frame.max_distance_squared)
                                    {
@@ -486,8 +552,9 @@ void select_foliage(const foliage_select_input& input, const foliage_select_view
                                    }
                                    const float size =
                                        get_foliage_screen_size(frame.radius * plant.scale, plant.distance_squared, view.focal) * input.distance_scale;
-                                   const auto thinning = get_foliage_plant_thinning(input, plant, size);
-                                   const auto choice = input.types[plant.type].lods.choose(size, thinning.presence);
+                                   const auto& lods = input.types[plant.type].lods;
+                                   const auto thinning = get_foliage_plant_thinning(lods, plant.id, input.density, size);
+                                   const auto choice = lods.choose(size, thinning.presence);
                                    if(choice.count == 0)
                                    {
                                        return;
@@ -567,7 +634,7 @@ void select_foliage_shadows(const foliage_select_input& input,
                                    const auto& lods = input.types[plant.type].lods;
                                    int lod = lods.choose_single(size);
                                    // A plant thinning leaves mostly out casts none, as a fading one casts none.
-                                   const auto thinning = get_foliage_plant_thinning(input, plant, size);
+                                   const auto thinning = get_foliage_plant_thinning(lods, plant.id, input.density, size);
                                    if(lod < 0 || thinning.presence < FOLIAGE_SHADOW_MIN_PRESENCE)
                                    {
                                        return;

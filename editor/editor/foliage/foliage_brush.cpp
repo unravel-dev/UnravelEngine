@@ -17,11 +17,16 @@
 #include <engine/events.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/ecs/systems/foliage_system.h>
+#include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
+#include <engine/foliage/foliage_renderer.h>
 #include <engine/foliage/foliage_scatter.h>
 #include <engine/foliage/foliage_type.h>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/play_mode.h>
+#include <engine/rendering/camera.h>
+#include <engine/rendering/ecs/components/camera_component.h>
+#include <engine/rendering/pipeline/pipeline.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/mesh.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
@@ -180,26 +185,6 @@ auto without_final_period(std::string text) -> std::string
     return text;
 }
 
-/// The cells of @p store holding a generated plant.
-auto get_generated_cells(const foliage_store& store) -> std::vector<std::pair<int32_t, int32_t>>
-{
-    std::vector<std::pair<int32_t, int32_t>> cells;
-    for(const auto& cell : store.get_cells())
-    {
-        const bool holds = std::any_of(cell.instances.begin(),
-                                       cell.instances.end(),
-                                       [](const foliage_instance& instance)
-                                       {
-                                           return (instance.flags & foliage_flag_generated) != 0;
-                                       });
-        if(holds)
-        {
-            cells.emplace_back(cell.x, cell.z);
-        }
-    }
-    return cells;
-}
-
 /// Whether @p a and @p b name the same types in the same order.
 auto is_same_palette(const std::vector<asset_handle<foliage_type>>& a, const std::vector<asset_handle<foliage_type>>& b) -> bool
 {
@@ -213,26 +198,61 @@ auto is_same_palette(const std::vector<asset_handle<foliage_type>>& a, const std
                       });
 }
 
+/// The store of @p component as its plants are drawn (foliage_system::find_store): while its file loads again, the one
+/// loaded before. Null without one.
+auto get_drawn_foliage_store(const foliage_component& component) -> std::shared_ptr<const foliage_store>
+{
+    auto& ctx = engine::context();
+    return ctx.has<foliage_system>() ? ctx.get_cached<foliage_system>().find_store(component.get_store()) : nullptr;
+}
+
+/// The index of plant @p id in cell @p cell of @p store, looked for at @p hint first; none when the cell does not hold it.
+auto find_plant_in_cell(const foliage_store& store, size_t cell, uint32_t id, size_t hint) -> hpp::optional<size_t>
+{
+    if(cell >= store.get_cells().size())
+    {
+        return {};
+    }
+    const auto& instances = store.get_cells()[cell].instances;
+    if(hint < instances.size() && instances[hint].id == id)
+    {
+        return hint;
+    }
+    for(size_t index = 0; index < instances.size(); ++index)
+    {
+        if(instances[index].id == id)
+        {
+            return index;
+        }
+    }
+    return {};
+}
+
+/// Where plant @p id lies in @p store: its cell and its index there; none when the store does not hold it.
+auto find_plant_in_store(const foliage_store& store, uint32_t id) -> hpp::optional<std::pair<size_t, size_t>>
+{
+    for(size_t cell = 0; cell < store.get_cells().size(); ++cell)
+    {
+        if(const auto index = find_plant_in_cell(store, cell, id, 0))
+        {
+            return std::make_pair(cell, *index);
+        }
+    }
+    return {};
+}
+
+/// Whether world plants @p a and @p b turn alike as far as a store can tell: their up axes and their turns about them
+/// within half the steps a store keeps them to (FOLIAGE_UP_STEP, FOLIAGE_YAW_STEP).
+auto is_same_foliage_turn(const foliage_world_instance& a, const foliage_world_instance& b) -> bool
+{
+    const float yaw = std::remainder(a.yaw - b.yaw, math::two_pi<float>());
+    return math::length(math::normalize(a.up) - math::normalize(b.up)) < FOLIAGE_UP_STEP * 0.5f && std::abs(yaw) < FOLIAGE_YAW_STEP * 0.5f;
+}
+
 auto foliage_entity_id_text(entt::handle entity) -> std::string
 {
     const auto* id = entity.try_get<id_component>();
     return id != nullptr ? hpp::to_string(id->id) : std::string{};
-}
-
-auto foliage_same_plants(const std::vector<foliage_placement>& a, const std::vector<foliage_placement>& b) -> bool
-{
-    if(a.size() != b.size())
-    {
-        return false;
-    }
-    for(size_t i = 0; i < a.size(); ++i)
-    {
-        if(a[i].id != b[i].id)
-        {
-            return false;
-        }
-    }
-    return true;
 }
 
 /// A hash of every cell of @p store and of its record (foliage_store_record): what tells two contents of a store
@@ -501,6 +521,8 @@ auto foliage_brush_service::begin(rtti::context& ctx, entt::handle foliage, std:
         stroke_types_before_.clear();
         stroke_record_before_ = foliage_store_record::read(*store);
         changes_.clear();
+        stroke_edits_plants_ = false;
+        stroke_moved_plants_.clear();
         stroke_name_.clear();
     }
     else if(store != stroke_object_)
@@ -522,6 +544,50 @@ auto foliage_brush_service::begin(rtti::context& ctx, entt::handle foliage, std:
         stroke_object_ = store;
     }
     return store;
+}
+
+void foliage_brush_service::refit_moved_cells(foliage_store& store)
+{
+    if(stroke_moved_plants_.empty())
+    {
+        return;
+    }
+    std::vector<std::pair<int32_t, int32_t>> emptied;
+    for(const auto& [place, change] : changes_)
+    {
+        const int index = store.find_cell(place.first, place.second);
+        const auto now = index >= 0 ? store.decode_cell(size_t(index)) : std::vector<foliage_placement>{};
+        std::vector<foliage_placement> plants;
+        plants.reserve(now.size());
+        for(const auto& plant : change.before)
+        {
+            if(stroke_moved_plants_.count(plant.id) == 0)
+            {
+                plants.push_back(plant);
+            }
+        }
+        for(const auto& plant : now)
+        {
+            if(stroke_moved_plants_.count(plant.id) != 0)
+            {
+                plants.push_back(plant);
+            }
+        }
+        if(index >= 0 || !plants.empty())
+        {
+            store.set_cell(place.first, place.second, plants);
+        }
+        if(plants.empty())
+        {
+            emptied.push_back(place);
+        }
+    }
+    // A cell the moves left empty (the one a lone plant left, one a drag only passed through) goes, and the other cells
+    // keep their places; the edit's undo makes it again.
+    for(const auto& [x, z] : emptied)
+    {
+        store.remove_cell_if_empty(x, z);
+    }
 }
 
 void foliage_brush_service::remember(const foliage_store& store, const std::vector<std::pair<int32_t, int32_t>>& cells)
@@ -764,8 +830,11 @@ void foliage_brush_service::end_stroke(rtti::context& ctx)
     stroke_record_before_ = {};
     if(edited)
     {
+        refit_moved_cells(*edited);
         record_after(*edited);
     }
+    stroke_edits_plants_ = false;
+    stroke_moved_plants_.clear();
     struct change
     {
         int32_t x = 0;
@@ -776,7 +845,8 @@ void foliage_brush_service::end_stroke(rtti::context& ctx)
     auto changes = std::make_shared<std::vector<change>>();
     for(auto& [place, cell] : changes_)
     {
-        if(!foliage_same_plants(cell.before, cell.after))
+        // Every field: a plant moved, turned or scaled in place keeps its id, and is a change all the same.
+        if(cell.before != cell.after)
         {
             changes->push_back({place.first, place.second, std::move(cell.before), std::move(cell.after)});
         }
@@ -1234,27 +1304,10 @@ auto foliage_brush_service::apply_generate(rtti::context& ctx, entt::handle foli
         component.set_types(job.palette);
     }
     // The cells of the plants generated before, and of the new ones, are remembered before either changes.
-    auto cells = get_generated_cells(*store);
-    std::vector<foliage_placement> placements;
-    placements.reserve(job.grown.size());
-    for(const auto& plant : job.grown)
-    {
-        if(!store->is_erased_generated(plant.id))
-        {
-            placements.push_back(plant);
-            cells.push_back(store->get_cell_coords(plant.position));
-        }
-    }
-    remember(*store, cells);
-    store->remove(math::vec3(0.0f),
-                  -1.0f,
-                  [](const foliage_placement& plant)
-                  {
-                      return (plant.flags & foliage_flag_generated) != 0;
-                  });
-    store->add(placements);
+    remember(*store, store->get_replaced_generated_cells(job.grown));
+    const size_t placed = store->replace_generated(job.grown);
     end_stroke(ctx);
-    return placements.size();
+    return placed;
 }
 
 auto foliage_brush_service::erase_instances(rtti::context& ctx, entt::handle foliage, const std::vector<uint32_t>& ids) -> size_t
@@ -1586,6 +1639,367 @@ auto foliage_brush_service::query(entt::handle foliage, const math::vec3& centre
     params.limit = limit;
     params.shape = shape;
     return query_foliage(*store, get_foliage_component_world(component), params);
+}
+
+auto get_foliage_palette_name(const foliage_component& foliage, size_t index) -> std::string
+{
+    const auto& types = foliage.get_types();
+    if(index >= types.size() || !types[index])
+    {
+        return "Type " + std::to_string(index);
+    }
+    return fs::path(types[index].id()).stem().string();
+}
+
+auto get_foliage_palette_mesh(const foliage_component& foliage, size_t index) -> std::shared_ptr<mesh>
+{
+    const auto& types = foliage.get_types();
+    const auto type = index < types.size() && types[index] ? types[index].try_get() : nullptr;
+    if(!type || asset_handle<foliage_type>::is_empty(type) || !type->mesh_asset)
+    {
+        return {};
+    }
+    auto shape = type->mesh_asset.try_get();
+    return shape && !asset_handle<mesh>::is_empty(shape) ? shape : nullptr;
+}
+
+auto foliage_brush_service::pick_plant(rtti::context& ctx, entt::handle foliage, const scene_ray& ray, const camera_component& view)
+    -> hpp::optional<foliage_plant_hit>
+{
+    const bool is_drawn = foliage && foliage.all_of<foliage_component, active_component>() &&
+                          rendering::pipeline::is_on_rendered_layer(*foliage.registry(), foliage.entity(), view.get_render_mask());
+    if(!is_drawn || !ctx.has<foliage_system>())
+    {
+        return {};
+    }
+    const auto& component = foliage.get<foliage_component>();
+    const auto store = get_drawn_foliage_store(component);
+    if(!store)
+    {
+        return {};
+    }
+    // The plants as the view draws them: one it does not draw is not picked.
+    foliage_select_input drawn;
+    std::vector<foliage_type_draw> draws;
+    if(!ctx.get_cached<foliage_system>().prepare_select_input(component, drawn, draws))
+    {
+        return {};
+    }
+    foliage_ray_params params;
+    params.origin = ray.origin;
+    params.direction = ray.direction;
+    params.max_distance = ray.max_distance;
+    params.density = drawn.density;
+    params.hidden = drawn.hidden;
+    // Each type's sphere that holds every level of it, and the submeshes its draw is made of (the slots with a material,
+    // their parts that are not skinned): a part the draw leaves out is nothing to click. A type whose mesh has not loaded
+    // is not picked.
+    std::vector<std::vector<bool>> drawn_submeshes(draws.size());
+    for(size_t index = 0; index < drawn.types.size() && index < draws.size(); ++index)
+    {
+        const auto& type = drawn.types[index];
+        auto& sphere = params.spheres.emplace_back();
+        const float radius = type.get_cull_radius();
+        if(!type.is_drawn || !draws[index].mesh_ptr || !std::isfinite(radius) || !(radius > 0.0f))
+        {
+            continue;
+        }
+        // As the cull holds the plant: about its up axis, grown by how far the mesh's centre lies off it, as wide as
+        // thinning draws the plants it keeps at most (it widens them about their own axis).
+        const float off_axis = std::sqrt(type.center.x * type.center.x + type.center.z * type.center.z);
+        sphere = {math::vec3(0.0f, type.center.y, 0.0f), (radius + off_axis) * type.lods.get_max_thinning_widening()};
+        auto& mask = drawn_submeshes[index];
+        mask.assign(draws[index].mesh_ptr->get_submeshes_count(), false);
+        for_each_foliage_submesh(draws[index],
+                                 0,
+                                 [&mask](const material&, const void*, uint32_t submesh, const math::mat4&)
+                                 {
+                                     if(submesh < mask.size())
+                                     {
+                                         mask[submesh] = true;
+                                     }
+                                 });
+    }
+    const math::vec3 eye = view.get_camera().get_position();
+    const float focal = get_foliage_projection_focal(view.get_camera().get_projection().get_matrix());
+    // No farther along the ray than a plant the view draws can be: past its origin's distance from the eye and the
+    // farthest any plant is drawn, every plant is out of the view's reach.
+    const float reach = math::length(ray.origin - eye) + get_foliage_draw_reach(drawn, store->get_max_scale(), focal);
+    params.max_distance = std::min(params.max_distance, reach);
+    mesh_position_cache positions;
+    hpp::optional<foliage_plant_hit> best;
+    scene_ray within = ray;
+    visit_foliage_ray(*store,
+                      drawn.world,
+                      params,
+                      [&](const foliage_ray_candidate& candidate)
+                      {
+                          // Nearest entry first: a plant the ray enters past the nearest hit cannot be met nearer.
+                          if(candidate.distance > within.max_distance)
+                          {
+                              return false;
+                          }
+                          const auto seen = view_foliage_plant(drawn, candidate.plant, eye, focal);
+                          if(!seen.is_drawn)
+                          {
+                              return true;
+                          }
+                          const auto& draw = draws[candidate.plant.type];
+                          const auto* nodes = draw.node_transforms != nullptr && !draw.node_transforms->empty() ? &draw.node_transforms->front() : nullptr;
+                          const math::mat4 matrix = drawn.world * get_foliage_widened_matrix(candidate.plant, seen.widening);
+                          const auto hit = raycast_mesh(*draw.mesh_ptr, matrix, within, positions, &drawn_submeshes[candidate.plant.type], nodes);
+                          if(hit)
+                          {
+                              within.max_distance = hit->distance;
+                              best = foliage_plant_hit{candidate.plant.id, hit->distance};
+                          }
+                          return true;
+                      });
+    return best;
+}
+
+auto foliage_brush_service::pick_visible_plant(rtti::context& ctx, scene& scn, entt::handle foliage, scene_ray ray, const camera_component& view)
+    -> hpp::optional<foliage_plant_hit>
+{
+    // The plants first: a click that meets none reads no other surface. Then the nearest surface the view draws
+    // before the plant met (one on a layer it leaves out hides no plant), and the plants before that surface.
+    const auto hit = pick_plant(ctx, foliage, ray, view);
+    if(!hit)
+    {
+        return {};
+    }
+    ray.max_distance = hit->distance;
+    bool is_hidden = false;
+    for(const auto& surface : raycast_scene_models(scn, ray))
+    {
+        if(surface.entity && rendering::pipeline::is_on_rendered_layer(*surface.entity.registry(), surface.entity.entity(), view.get_render_mask()))
+        {
+            ray.max_distance = surface.distance;
+            is_hidden = true;
+            break;
+        }
+    }
+    // The plants of the other Foliage components in front hide it too.
+    for(const auto entity : scn.registry->view<foliage_component, active_component>())
+    {
+        const auto other = scn.create_handle(entity);
+        if(other == foliage)
+        {
+            continue;
+        }
+        if(const auto nearer = pick_plant(ctx, other, ray, view))
+        {
+            ray.max_distance = nearer->distance;
+            is_hidden = true;
+        }
+    }
+    return is_hidden ? pick_plant(ctx, foliage, ray, view) : hit;
+}
+
+auto foliage_brush_service::locate_plant(const foliage_store& store, uint32_t id) const -> hpp::optional<std::pair<size_t, size_t>>
+{
+    const bool is_same_plant = found_.store == &store && found_.id == id;
+    if(is_same_plant && found_.revision == store.get_revision())
+    {
+        return found_.place;
+    }
+    // Where it was found last, then that cell: an edit elsewhere (a brush stroke beside a selected plant) changes the
+    // revision without moving it, and the store is searched only when it did move.
+    if(is_same_plant && found_.place)
+    {
+        if(const auto index = find_plant_in_cell(store, found_.place->first, id, found_.place->second))
+        {
+            found_.revision = store.get_revision();
+            found_.place->second = *index;
+            return found_.place;
+        }
+    }
+    found_ = {&store, store.get_revision(), id, find_plant_in_store(store, id)};
+    return found_.place;
+}
+
+auto foliage_brush_service::decode_plant(entt::handle foliage, uint32_t id) const -> hpp::optional<foliage_placement>
+{
+    if(id == 0 || !foliage || !foliage.all_of<foliage_component>())
+    {
+        return {};
+    }
+    const auto store = get_drawn_foliage_store(foliage.get<foliage_component>());
+    if(!store)
+    {
+        return {};
+    }
+    const auto place = locate_plant(*store, id);
+    if(!place)
+    {
+        return {};
+    }
+    const auto& cell = store->get_cells()[place->first];
+    return store->decode(cell, cell.instances[place->second]);
+}
+
+auto foliage_brush_service::find_plant(entt::handle foliage, uint32_t id) const -> hpp::optional<foliage_world_instance>
+{
+    const auto plant = decode_plant(foliage, id);
+    if(!plant)
+    {
+        return {};
+    }
+    return foliage_to_world(get_foliage_component_world(foliage.get<foliage_component>()), *plant);
+}
+
+auto foliage_brush_service::find_plant_matrix(rtti::context& ctx, entt::handle foliage, uint32_t id, const camera_component& view) const
+    -> hpp::optional<math::mat4>
+{
+    const auto plant = decode_plant(foliage, id);
+    if(!plant || !ctx.has<foliage_system>())
+    {
+        return {};
+    }
+    const auto& component = foliage.get<foliage_component>();
+    foliage_select_input drawn;
+    std::vector<foliage_type_draw> draws;
+    ctx.get_cached<foliage_system>().prepare_select_input(component, drawn, draws);
+    const auto& camera = view.get_camera();
+    const auto seen = view_foliage_plant(drawn,
+                                         *plant,
+                                         camera.get_position(),
+                                         get_foliage_projection_focal(camera.get_projection().get_matrix()));
+    return drawn.world * get_foliage_widened_matrix(*plant, seen.widening);
+}
+
+auto foliage_brush_service::get_plant_flags(entt::handle foliage, uint32_t id) const -> uint16_t
+{
+    const auto plant = decode_plant(foliage, id);
+    return plant ? plant->flags : uint16_t(0);
+}
+
+void foliage_brush_service::let_go_missing_plant(entt::handle foliage)
+{
+    if(!holds_plant_selection(foliage) || !foliage.all_of<foliage_component>())
+    {
+        return;
+    }
+    // A store still loading may hold the plant: the selection waits. One the component no longer names, or that failed
+    // to load, does not; nor one that holds no such plant (an undo, a stroke or a Generate took it away), which is not
+    // searched for again.
+    const auto& component = foliage.get<foliage_component>();
+    const auto& handle = component.get_store();
+    const bool is_loading = handle && handle.is_valid() && !handle.try_get();
+    if(get_drawn_foliage_store(component) == nullptr && is_loading)
+    {
+        return;
+    }
+    if(get_selected_plant(foliage) == 0)
+    {
+        select_plant(foliage, 0);
+    }
+}
+
+void foliage_brush_service::select_plant(entt::handle foliage, uint32_t id)
+{
+    if(id == 0 && foliage != selected_foliage_)
+    {
+        return;
+    }
+    selected_foliage_ = id != 0 ? foliage : entt::handle{};
+    selected_plant_ = id;
+}
+
+auto foliage_brush_service::get_selected_plant(entt::handle foliage) const -> uint32_t
+{
+    if(!foliage || foliage != selected_foliage_ || selected_plant_ == 0 || !foliage.all_of<foliage_component>())
+    {
+        return 0;
+    }
+    const auto store = get_drawn_foliage_store(foliage.get<foliage_component>());
+    if(!store)
+    {
+        // Kept until the store has loaded: it may hold the plant.
+        return 0;
+    }
+    return locate_plant(*store, selected_plant_) ? selected_plant_ : 0;
+}
+
+auto foliage_brush_service::begin_plant_edit(rtti::context& ctx, entt::handle foliage, std::string* error) -> bool
+{
+    if(ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active())
+    {
+        if(error != nullptr)
+        {
+            *error = "Plants are edited in edit mode: stop play first.";
+        }
+        return false;
+    }
+    end_stroke(ctx);
+    if(!begin(ctx, foliage, error))
+    {
+        in_stroke_ = false;
+        return false;
+    }
+    stroke_name_ = "Foliage Edit Plant";
+    stroke_edits_plants_ = true;
+    return true;
+}
+
+auto foliage_brush_service::move_plant(rtti::context& ctx,
+                                       entt::handle foliage,
+                                       uint32_t id,
+                                       const foliage_world_instance& item,
+                                       std::string* error) -> bool
+{
+    const auto fail = [error](std::string why)
+    {
+        if(error != nullptr)
+        {
+            *error = std::move(why);
+        }
+        return false;
+    };
+    auto store = is_editing_plants(foliage) ? begin(ctx, foliage, nullptr) : nullptr;
+    if(!store)
+    {
+        return fail("No edit of the component's single plants is open.");
+    }
+    const auto place = locate_plant(*store, id);
+    if(!place)
+    {
+        return fail(fmt::format("The component has no plant {}.", id));
+    }
+    // The cell it leaves is the one it is found in: a plant on a cell's far edge decodes onto the next cell's line.
+    const auto& cell = store->get_cells()[place->first];
+    const auto before = store->decode(cell, cell.instances[place->second]);
+    const math::mat4 world = get_foliage_component_world(foliage.get<foliage_component>());
+    auto after = foliage_to_local(world, item);
+    if(!store->can_move_to(after))
+    {
+        return fail("A plant moves to a place, turn and scale that are finite numbers, its scale above 0, within about eight "
+                    "million cells of the component's origin.");
+    }
+    // A world turn the plant has already keeps its own up axis and yaw: in an unevenly scaled component the turn does
+    // not come back through the world as it was, and a move alone would lean the plant.
+    if(is_same_foliage_turn(foliage_to_world(world, before), item))
+    {
+        after.up = before.up;
+        after.yaw = before.yaw;
+    }
+    remember(*store, {{cell.x, cell.z}, store->get_cell_coords(after.position)});
+    bool changed = false;
+    const auto moved = store->move(place->first, place->second, after, &changed);
+    if(!moved)
+    {
+        return fail(fmt::format("A plant moves no farther above or below the other plants of the cell it lands in than {:g} "
+                                "cells' width.",
+                                FOLIAGE_MOVE_HEIGHT_CELLS));
+    }
+    // Where it landed, so the next look for it (the selection's, every frame of a drag) is not a search.
+    found_ = {store.get(), store->get_revision(), id, moved};
+    // Only a move the store took counts: one below its steps leaves the cells as they are, and adds no undo step.
+    if(changed)
+    {
+        stroke_moved_plants_.insert(id);
+    }
+    return true;
 }
 
 auto foliage_store_record::read(const foliage_store& store) -> foliage_store_record
