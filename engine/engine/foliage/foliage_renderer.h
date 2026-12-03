@@ -26,24 +26,32 @@ class foliage_gpu_store;
 class material;
 class mesh;
 
-/// The coarsest level of detail whose sway the velocity buffer gets: past it a plant is far enough that its sway moves
-/// it under a pixel, and the camera's motion stands for it.
+/// The coarsest level of detail whose motion (sway, an animated World Position Offset) the velocity buffer gets: the
+/// coarser levels are far and small on screen, and the camera's motion stands for theirs.
 constexpr uint8_t FOLIAGE_VELOCITY_MAX_LOD = 1;
-/// The widest a plant reaches from its base, metres, and still sways in its shadow: a tree's crown would carry its
-/// swaying shadow into the far cascades, which would then be drawn again every frame. Grass, ferns and shrubs sway in
-/// their shadows; trees, which sway little, cast still ones.
+/// The farthest a plant reaches from its base, metres, its World Position Offset included, and still moves in its
+/// shadow (sways, or its material animates it): a tree's crown would carry its moving shadow into the far cascades,
+/// which would then be drawn again every frame. Grass, ferns and shrubs move in their shadows; trees cast still ones.
 constexpr float FOLIAGE_SHADOW_SWAY_MAX_REACH = 4.0f;
+/// How a type moves in its shadows (foliage_type_draw::wind.w, foliage_wind.sh's u_foliage_wind.w): it casts a still
+/// shadow; it sways in its shadows while the wind blows; or its material animates its shadow (a World Position Offset
+/// or an Opacity Mask), wind or none.
+constexpr float FOLIAGE_SHADOW_STILL = 0.0f;
+constexpr float FOLIAGE_SHADOW_SWAYS = 1.0f;
+constexpr float FOLIAGE_SHADOW_MOVES = 2.0f;
 
 /**
- * @brief Which plants a shadow draw of a Foliage component casts (u_foliage_params.y of the FOLIAGE variants): in still
- * air every plant as it stands; while the wind blows, the swaying ones near the camera in a caster of their own, so they
- * change only the nearest cascades, and the rest still.
+ * @brief Which plants a shadow draw of a Foliage component casts (u_foliage_params.y of the FOLIAGE variants): when
+ * nothing moves them, every plant as it stands; while the wind blows or a material animates a type's shadow, the
+ * moving ones near the camera in a caster of their own, so they change only the nearest cascades, and the rest still.
  */
 enum class foliage_shadow_band : uint8_t
 {
-    /// Every plant, pushed by the wind (the G-buffer, the velocity buffer, the shadows in still air).
+    /// Every plant, pushed by the wind (the G-buffer, the velocity buffer, the shadows when nothing moves them).
     all,
-    /// The plants of swaying types within the project's Shadow Wind Distance (and their type's Wind Distance), pushed.
+    /// The plants of types that move in their shadows within the project's Shadow Wind Distance: animated by their
+    /// material (FOLIAGE_SHADOW_MOVES), or swaying (FOLIAGE_SHADOW_SWAYS) within their type's Wind Distance too;
+    /// pushed.
     swaying,
     /// The others, still.
     still,
@@ -68,7 +76,8 @@ struct foliage_wind_field
 
 /**
  * @brief How a plant of @p type answers the wind (foliage_type_draw::wind): its Wind Bend (0 to 2), its Wind Flutter
- * (0 to 1), its Wind Distance (very far for 0), and 0 for whether it sways in its shadow (apply_foliage_wind sets it).
+ * (0 to 1), its Wind Distance (very far for 0), and FOLIAGE_SHADOW_STILL for how it moves in its shadows
+ * (apply_foliage_wind sets it).
  */
 ENGINE_EXPORT auto get_foliage_type_wind(const foliage_type& type) -> math::vec4;
 
@@ -128,8 +137,9 @@ struct foliage_ground_map
 
 /**
  * @brief Readies @p draw for the wind @p field it sways in: each swaying type's cull sphere grows by how far the wind
- * can swing its plants (foliage_select_type::sway_margin), and the types small enough sway in their shadows
- * (FOLIAGE_SHADOW_SWAY_MAX_REACH, u_foliage_wind.w). Sets draw.wind.
+ * can swing its plants (foliage_select_type::sway_margin), and the types that cast and reach little enough move in
+ * their shadows (FOLIAGE_SHADOW_SWAY_MAX_REACH, u_foliage_wind.w): swaying in the wind, or animated by their material.
+ * Sets draw.wind.
  */
 ENGINE_EXPORT void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field);
 
@@ -297,7 +307,7 @@ ENGINE_EXPORT void for_each_foliage_submesh(const foliage_type_draw& type,
 /// skipped. @p call is null for a direct draw, else the indirect draw to submit.
 struct foliage_bucket_submit
 {
-    /// The types drawn: all without it.
+    /// The types drawn: all without it. A type is asked before submit is called for its materials.
     std::function<bool(const foliage_type_draw&)> accepts;
     /// The plants a shadow draw casts.
     foliage_shadow_band band = foliage_shadow_band::all;

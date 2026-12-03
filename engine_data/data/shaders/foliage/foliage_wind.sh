@@ -20,8 +20,8 @@
 /// [1] = (gust strength, 1 / gust size in metres, turbulence, the frame before's clock),
 /// [2] = (the gusts' travel in gust sizes, the frame before's), [3] = (the camera's world position, 0).
 uniform vec4 u_wind_field[4];
-/// The drawn type's answer to the wind (foliage_type_draw::wind): (bend, flutter, wind distance in metres, 1 when it
-/// sways in its shadow).
+/// The drawn type's answer to the wind (foliage_type_draw::wind): (bend, flutter, wind distance in metres, how it moves
+/// in its shadows: 0 still, 1 swaying in the wind, 2 animated by its material).
 uniform vec4 u_foliage_wind;
 /// The drawn type's mesh as drawn up close (foliage_type_draw::shape, its full-detail box): (its lowest y, 1 / its
 /// height, its height, the y of its centre, where the cull measures the plant from).
@@ -108,11 +108,21 @@ bool foliage_wind_moves()
 	return u_wind_field[0].z > 0.0 && (u_foliage_wind.x > 0.0 || u_foliage_wind.y * u_wind_field[1].z > 0.0);
 }
 
-/// Whether a plant at @p _world_base sways in a shadow: its type sways and is small enough to sway in its shadow, and
-/// it stands within @p _shadow_distance and its type's wind distance of the camera (foliage_shadow_band).
+/// Whether a plant at @p _world_base moves in a shadow (foliage_shadow_band): its type is small enough to move in its
+/// shadow (u_foliage_wind.w, apply_foliage_wind) and it stands within @p _shadow_distance of the camera, where its
+/// material animates it, and the wind sways it as far as its type's wind distance.
 bool foliage_wind_sways_in_shadow(vec3 _world_base, float _shadow_distance)
 {
-	return foliage_wind_moves() && u_foliage_wind.w > 0.5 && length(_world_base - u_wind_field[3].xyz) < min(_shadow_distance, u_foliage_wind.z);
+	float reach = -1.0;
+	if(u_foliage_wind.w > 1.5)
+	{
+		reach = _shadow_distance;
+	}
+	else if(u_foliage_wind.w > 0.5 && foliage_wind_moves())
+	{
+		reach = min(_shadow_distance, u_foliage_wind.z);
+	}
+	return length(_world_base - u_wind_field[3].xyz) < reach;
 }
 
 #endif // FOLIAGE_WIND_SH_HEADER_GUARD

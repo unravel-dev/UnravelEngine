@@ -285,6 +285,8 @@ void foliage_cull_plant(uint _index, uint _faces)
 	float share = foliage_thinning_share(type, size, cull_size);
 	float presence = share < 1.0 ? foliage_thinning_presence(foliage_thinning_rank(w3) / density, share) : 1.0;
 	radius *= inversesqrt(max(share, 0.0001));
+	// A World Position Offset moves the vertices in metres, whatever the plant's scale.
+	radius += foliage_type_float(type, uint(FOLIAGE_TYPE_OFFSET_MARGIN));
 
 #if FOLIAGE_CULL_SHADOW
 	bool casts = (flags_and_levels & uint(FOLIAGE_CULL_TYPE_CASTS_SHADOWS)) != 0u;

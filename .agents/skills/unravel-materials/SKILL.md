@@ -317,7 +317,10 @@ G-buffer and their `*_material` variants, `velocity_*` and `position_only*` vari
 `graph_material_programs::get_position_only_variant`), stored as `vertex_variants` in the same compiled file and set
 with `graph_material::set_vertex_shader`. Shadows use the graph's own casters (`draws_own_shadow`); an animated
 offset keeps the shadow live and the mesh in the velocity pass; bounds grow by Max Offset
-(`model_component::grow_world_bounds_by_offsets`).
+(`model_component::grow_world_bounds_by_offsets`). On foliage the `velocity_foliage` variants draw a plant's offset
+into the velocity pass, a type whose shadow animates (`is_shadow_animated`) moves in the near shadows when it reaches
+no farther than `FOLIAGE_SHADOW_SWAY_MAX_REACH` (a larger one casts the cached still shadow), and the cull spheres grow
+by Max Offset in metres (`foliage_select_type::offset_margin`).
 
 ## Procedures
 

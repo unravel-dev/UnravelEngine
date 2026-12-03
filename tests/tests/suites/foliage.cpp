@@ -839,6 +839,55 @@ void test_view_selection()
     check(same, "the parallel selection matches the serial one record for record");
 }
 
+void test_offset_margin()
+{
+    // The view of test_view_selection: an offset of 3 m draws the plants whose sphere misses the frustum by less, as far
+    // whatever the plant's scale and the component's.
+    const auto store = make_grid_store(64, 4.0f);
+    const auto infos = make_infos(store);
+    foliage_select_input input;
+    input.store = &store;
+    input.cells = &infos;
+    input.types = {make_select_type(4)};
+    const math::vec3 eye(128.0f, 20.0f, -30.0f);
+    const auto frustum = make_perspective_frustum(eye, math::vec3(128.0f, 0.0f, 128.0f), 2000.0f);
+    foliage_select_view view;
+    view.eye = eye;
+    view.focal = 1.0f / std::tan(math::radians(30.0f));
+    view.frustum = &frustum;
+    foliage_selection still;
+    select_foliage(input, view, still, false);
+    constexpr float offset = 3.0f;
+    input.types[0].offset_margin = offset;
+    foliage_selection moved;
+    select_foliage(input, view, moved, false);
+    const auto plants = flatten(store);
+    const float radius = input.types[0].get_cull_radius();
+    bool within_margin = true;
+    bool past_sphere = false;
+    for(const auto& bucket : moved.buckets)
+    {
+        for(uint32_t r = bucket.first; r < bucket.first + bucket.count; ++r)
+        {
+            const auto index = get_foliage_record_index(moved.records[r]);
+            require(index < plants.size(), "a record names a plant");
+            const auto centre = plants[index].position + input.types[0].center;
+            within_margin = within_margin && frustum.test_sphere(math::bsphere(centre, radius + offset));
+            past_sphere = past_sphere || !frustum.test_sphere(math::bsphere(centre, radius));
+        }
+    }
+    check(moved.records.size() > still.records.size() && past_sphere,
+          "an offset draws the plants it can move into the view though their sphere misses it");
+    check(within_margin, "and none farther out than the offset reaches");
+    // The GPU cull's row: the component's scale grows the sphere, not the offset, which is in metres.
+    input.world = math::scale(math::mat4(1.0f), math::vec3(2.0f));
+    foliage_gpu_cull_plan plan;
+    plan_foliage_gpu_cull(input, view, plan);
+    require(plan.types.size() == 1, "the plan has the type's row");
+    check_near(plan.types[0].cull_radius, 2.0f * radius, 1e-4f, "the row's sphere grows with the component's scale");
+    check(plan.types[0].offset_margin == offset, "the row carries the offset in metres");
+}
+
 void test_thinning()
 {
     bool deterministic = true;
@@ -3554,6 +3603,50 @@ void test_wind()
     check(draw.sways(0.0f), "a bending type sways");
     draw.wind.x = 0.0f;
     check(!draw.sways(0.0f) && draw.sways(0.5f), "a type that only flutters sways in a turbulent wind alone");
+    check(!draw.moves(false, 0.5f) && draw.moves(true, 0.5f), "a swaying type moves while the wind blows alone");
+    draw.wind = math::vec4(0.0f);
+    draw.has_animated_offset = true;
+    check(draw.moves(false, 0.0f), "a type whose World Position Offset animates moves in still air too");
+
+    // How the types move in their shadows: a small one moved by its offset, wind or none; a small swaying one while the
+    // wind blows; a large one never (trees cast still shadows).
+    foliage_view_draw view;
+    view.types.resize(3);
+    view.input.types.resize(3);
+    for(size_t t = 0; t < 3; ++t)
+    {
+        auto& select = view.input.types[t];
+        select.center = math::vec3(0.0f, 0.5f, 0.0f);
+        select.radius = t == 2 ? 10.0f : 0.5f;
+        select.cull_radius = select.radius;
+        select.casts_shadows = true;
+    }
+    view.types[0].has_animated_shadow = true;
+    view.types[1].wind = math::vec4(1.0f, 0.0f, 1.0e9f, 0.0f);
+    view.types[2].has_animated_shadow = true;
+    foliage_wind_field still_air;
+    apply_foliage_wind(view, still_air);
+    check(view.types[0].wind.w == FOLIAGE_SHADOW_MOVES && view.types[1].wind.w == FOLIAGE_SHADOW_STILL &&
+              view.types[2].wind.w == FOLIAGE_SHADOW_STILL,
+          "in still air a small type its material animates moves in its shadows, a swaying one and a large one stand still");
+    view.input.types[0].offset_margin = 4.0f;
+    apply_foliage_wind(view, still_air);
+    check(view.types[0].wind.w == FOLIAGE_SHADOW_STILL, "an offset that carries a small plant far makes it a large one");
+    view.input.types[0].offset_margin = 0.0f;
+    check(view.input.types[1].sway_margin == 0.0f, "a swaying type's sphere does not grow in still air");
+    foliage_wind_field breeze;
+    breeze.is_blowing = true;
+    breeze.values[0].z = 0.5f;
+    apply_foliage_wind(view, breeze);
+    check(view.types[0].wind.w == FOLIAGE_SHADOW_MOVES && view.types[1].wind.w == FOLIAGE_SHADOW_SWAYS &&
+              view.types[2].wind.w == FOLIAGE_SHADOW_STILL,
+          "in the wind the swaying one sways in its shadows too");
+    check(view.input.types[1].sway_margin > 0.0f, "and its sphere grows by its swing");
+    view.input.types[0].casts_shadows = false;
+    view.input.types[1].casts_shadows = false;
+    apply_foliage_wind(view, breeze);
+    check(view.types[0].wind.w == FOLIAGE_SHADOW_STILL && view.types[1].wind.w == FOLIAGE_SHADOW_STILL,
+          "a type that casts no shadow moves in none: its plants leave the cached shadows alone");
 }
 
 void test_base_shade()
@@ -4594,6 +4687,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_select_type_bounds());
     RUN_CASE(test_foliage_shading_packing());
     RUN_CASE(test_view_selection());
+    RUN_CASE(test_offset_margin());
     RUN_CASE(test_thinning());
     RUN_CASE(test_thinned_out_store());
     RUN_CASE(test_erased_generated());

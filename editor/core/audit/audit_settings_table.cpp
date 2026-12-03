@@ -384,7 +384,7 @@ auto make_settings() -> std::vector<performance_setting>
          }},
         {"graphics/foliage/shadow_wind_distance",
          "Graphics > Foliage > Shadow Wind Distance",
-         "Plants swaying in their shadows draw the nearest shadow cascades again every frame while the wind blows, on a phone's processors and on a browser's one thread.",
+         "Plants moving in their shadows draw the nearest shadow cascades again every frame while the wind blows or their material animates them, on a phone's processors and on a browser's one thread.",
          [](const settings& value)
          {
              return static_cast<std::int64_t>(std::lround(value.graphics.foliage.shadow_wind_distance));

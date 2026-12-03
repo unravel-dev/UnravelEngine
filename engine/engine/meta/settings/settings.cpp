@@ -849,7 +849,7 @@ REFLECT_INLINE(settings::graphics_settings::foliage_settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "shadow_wind_distance"},
             entt::attribute{"pretty_name", "Shadow Wind Distance"},
-            entt::attribute{"tooltip", "Metres from the camera within which plants swaying in the wind sway in their shadows too. Their nearest shadow cascades are drawn again every frame while the wind blows. 0 casts every shadow still and keeps every cascade cached, as phones and browsers start."},
+            entt::attribute{"tooltip", "Metres from the camera within which plants swaying in the wind, or animated by their material, move in their shadows too. Their nearest shadow cascades are drawn again every frame while the wind blows or a material animates them. 0 casts every shadow still and keeps every cascade cached, as phones and browsers start."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 100.0f},
             entt::attribute{"step", 1.0f},

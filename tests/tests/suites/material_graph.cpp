@@ -85,6 +85,7 @@
 #include <engine/meta/rendering/standard_material.hpp>
 #include <engine/rendering/material_graph/dynamic_geometry_material.h>
 #include <engine/rendering/material_graph/graph_material.h>
+#include <engine/rendering/material_graph/graph_material_programs.h>
 #include <engine/rendering/material_graph/material_graph.h>
 #include <engine/rendering/material_graph/material_graph_compiler.h>
 #include <engine/rendering/material_graph/material_graph_library.h>
@@ -2691,8 +2692,8 @@ constexpr size_t PREVIEW_VARIANT_COUNT = 1;
 constexpr size_t DECAL_VARIANT_COUNT = 2;
 constexpr size_t POST_PROCESS_VARIANT_COUNT = 1;
 /// A vertex stage's shader: the G-buffer variants (the foliage pair among them), the velocity ones (with a morphed
-/// model's three) and the position-only ones.
-constexpr size_t VERTEX_VARIANT_COUNT = 28;
+/// model's three and a plant's pair) and the position-only ones.
+constexpr size_t VERTEX_VARIANT_COUNT = 30;
 
 /// A variant WebGL 2 leaves without code: a vertex shader's that reads the skinning palettes or a foliage store from
 /// storage buffers, which need OpenGL ES 3.1, and its *_textures twin draws there instead (compile_eshader_variants);
@@ -3589,6 +3590,10 @@ void test_world_position_offset()
     check(contains(result.vertex_shader, "velocity_morph ") && contains(result.vertex_shader, "velocity_skinned_morph ") &&
               contains(result.vertex_shader, "velocity_skinned_morph_textures") && contains(result.vertex_shader, "vec3 a_texcoord7"),
           "a morphed model's velocity variants read last frame's deformed positions");
+    check(contains(result.vertex_shader, "velocity_foliage                          VELOCITY FOLIAGE") &&
+              contains(result.vertex_shader, "velocity_foliage_textures                 VELOCITY FOLIAGE SHADER_BUFFER_TEXTURES") &&
+              graph_material_programs::get_velocity_variant("foliage") == "velocity_foliage",
+          "a plant drawn with it writes its motion through the foliage velocity variants");
     check(!contains(result.shader, "world_position_offset") && contains(result.shader, "shadow_vsm_linear   SHADOW_CASTER PACK_VSM LINEAR"),
           "the fragment shader has nothing of it, and the shadow casters, as the shadow moves too");
     check(contains(result.vertex_shader, "mg_texture2D(") && contains(result.vertex_shader, "mg_custom_n_shape") &&

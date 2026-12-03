@@ -59,6 +59,10 @@ struct foliage_select_type
     /// Metres per unit of the plant's scale its vertices can swing past its sphere in the wind blowing now
     /// (get_foliage_sway_margin): the sphere it is culled by grows by as much.
     float sway_margin = 0.0f;
+    /// Metres a World Position Offset of its materials can move its vertices past its sphere, whatever the plant's
+    /// scale and the component's (their largest Max World Position Offset): the sphere it is culled by and the boxes
+    /// that hold it grow by as much, in the world.
+    float offset_margin = 0.0f;
     float max_distance = 0.0f;
     bool casts_shadows = false;
     float shadow_distance = 0.0f;

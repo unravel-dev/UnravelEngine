@@ -147,11 +147,15 @@ void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field
         auto& type = draw.types[t];
         auto& select = draw.input.types[t];
         // Every level's vertices swing, the ones coarser levels grow included (the boxes grow by the margin,
-        // get_swaying_reach). Whether the plant sways in its shadow goes by its size as drawn up close: small plants do,
-        // trees do not.
+        // get_swaying_reach). Whether a plant that casts moves in its shadow goes by how far it reaches as drawn up
+        // close, its offset included: small plants do, trees do not.
         select.sway_margin = get_foliage_sway_margin(type, field, select.get_reach());
-        const float size = select.radius + math::length(select.center);
-        type.wind.w = select.sway_margin > 0.0f && size * plant_scale * world_scale <= FOLIAGE_SHADOW_SWAY_MAX_REACH ? 1.0f : 0.0f;
+        const float reach = (select.radius + math::length(select.center)) * plant_scale * world_scale + select.offset_margin;
+        const bool moves_in_shadow = select.casts_shadows && reach <= FOLIAGE_SHADOW_SWAY_MAX_REACH;
+        type.wind.w = !moves_in_shadow            ? FOLIAGE_SHADOW_STILL
+                      : type.has_animated_shadow  ? FOLIAGE_SHADOW_MOVES
+                      : select.sway_margin > 0.0f ? FOLIAGE_SHADOW_SWAYS
+                                                  : FOLIAGE_SHADOW_STILL;
     }
 }
 
@@ -557,6 +561,7 @@ auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
         return bounds;
     }
     const auto& cells = input.store->get_cells();
+    float offset = 0.0f;
     for(size_t c = 0; c < cells.size(); ++c)
     {
         const auto& cell = cells[c];
@@ -571,6 +576,7 @@ auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
             {
                 const auto& type = input.types[entry.type];
                 reach = std::max(reach, type.get_reach() * entry.max_scale * type.lods.get_max_thinning_widening());
+                offset = std::max(offset, type.offset_margin);
             }
         }
         const math::vec3 low = cell.box_min - math::vec3(reach);
@@ -580,6 +586,12 @@ auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
             const math::vec3 local((corner & 1) ? high.x : low.x, (corner & 2) ? high.y : low.y, (corner & 4) ? high.z : low.z);
             bounds.add_point(math::vec3(input.world * math::vec4(local, 1.0f)));
         }
+    }
+    // A World Position Offset moves the vertices in metres, in the world.
+    if(bounds.is_populated())
+    {
+        bounds.min -= math::vec3(offset);
+        bounds.max += math::vec3(offset);
     }
     return bounds;
 }

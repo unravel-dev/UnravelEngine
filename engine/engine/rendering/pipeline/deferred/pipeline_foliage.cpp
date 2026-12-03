@@ -26,6 +26,14 @@ namespace
 /// camera, and a step this small changes none of them visibly.
 constexpr float FOLIAGE_SHADOW_CAMERA_STEP = 2.0f;
 
+/// The point foliage shadows measure their plants' distances from: the centre of the FOLIAGE_SHADOW_CAMERA_STEP cell
+/// the camera @p camera is in, the cell a caster's key holds. A cached shadow and one drawn this frame then split, fade
+/// and sway their plants alike.
+auto get_foliage_shadow_eye(const math::vec3& camera) -> math::vec3
+{
+    return (math::floor(camera / FOLIAGE_SHADOW_CAMERA_STEP) + 0.5f) * FOLIAGE_SHADOW_CAMERA_STEP;
+}
+
 /// The larger focal scale of @p cam's projection: what turns a sphere's radius and distance into its screen size.
 auto get_foliage_focal(const camera& cam) -> float
 {
@@ -63,8 +71,9 @@ auto make_foliage_shadow_key(const foliage_component& component,
         key = foliage_mix_key(key, &info.hash, sizeof(info.hash));
     }
     key = foliage_mix_key(key, math::value_ptr(draw.world), sizeof(float) * 16);
-    // The scales the draw thins and reaches by: the component's times the project's.
-    const float settings[2] = {draw.input.density, draw.input.distance_scale};
+    // The scales the draw thins and reaches by: the component's times the project's; and how far from the camera the
+    // plants move in their shadows (the still band leaves those to the moving one).
+    const float settings[3] = {draw.input.density, draw.input.distance_scale, draw.wind.shadow_distance};
     key = foliage_mix_key(key, settings, sizeof(settings));
     const uint64_t overlay = component.get_overlay_revision();
     key = foliage_mix_key(key, &overlay, sizeof(overlay));
@@ -85,14 +94,17 @@ auto make_foliage_shadow_key(const foliage_component& component,
             key = foliage_mix_key(key, select.lods.screen_sizes.data(), select.lods.screen_sizes.size() * sizeof(float));
         }
         // Not the sway margin: still plants cast the same shadow whatever margin chose them (a wider one only tests more
-        // of them), and the swaying band's key holds the wind's clock.
-        const float type_settings[7] = {select.lods.cull_screen_size,
+        // of them), and the swaying band's key holds what moves it. The offset's margin reaches plants into a face, and
+        // how the type moves in its shadows decides the plants the still band leaves to the swaying one.
+        const float type_settings[9] = {select.lods.cull_screen_size,
                                         select.lods.fade_width,
                                         select.max_distance,
                                         select.shadow_distance,
                                         select.casts_shadows ? 1.0f : 0.0f,
                                         select.lods.thinning_screen_size,
-                                        select.lods.thinning_keep};
+                                        select.lods.thinning_keep,
+                                        select.offset_margin,
+                                        type.wind.w};
         key = foliage_mix_key(key, type_settings, sizeof(type_settings));
     }
     const float step[3] = {std::floor(camera.x / FOLIAGE_SHADOW_CAMERA_STEP),
@@ -101,6 +113,34 @@ auto make_foliage_shadow_key(const foliage_component& component,
     key = foliage_mix_key(key, step, sizeof(step));
     key = foliage_mix_key(key, &focal, sizeof(focal));
     return foliage_mix_key(key, &lod_bias, sizeof(lod_bias));
+}
+
+/// Whether a plant @p draw draws moves from one frame to the next: the wind blows on a type that sways, or a World
+/// Position Offset animates one.
+auto has_moving_foliage(const foliage_view_draw& draw) -> bool
+{
+    for(size_t t = 0; t < draw.types.size() && t < draw.input.types.size(); ++t)
+    {
+        if(draw.input.types[t].is_drawn && draw.types[t].moves(draw.wind.is_blowing, draw.wind.values[1].z))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether a material animates the shadows of a type of @p draw near the camera (apply_foliage_wind's
+/// FOLIAGE_SHADOW_MOVES: a small type that casts).
+auto is_any_type_shadow_animated(const foliage_view_draw& draw) -> bool
+{
+    for(size_t t = 0; t < draw.types.size() && t < draw.input.types.size(); ++t)
+    {
+        if(draw.input.types[t].is_drawn && draw.types[t].wind.w == FOLIAGE_SHADOW_MOVES)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// The shadow LOD bias a foliage shadow draws with: levels coarser than the camera's, as models' shadows do.
@@ -230,7 +270,7 @@ auto deferred::foliage_shadow_caster::make_shadow_submit(const shadow_own_draw& 
     how.is_shadow = true;
     if(band == foliage_shadow_band::swaying)
     {
-        // The swaying band casts the types that sway in their shadows alone.
+        // The swaying band casts the types that move in their shadows alone: swaying, or animated by their material.
         how.accepts = [](const foliage_type_draw& type)
         {
             return type.wind.w > 0.5f;
@@ -755,36 +795,57 @@ auto deferred::get_foliage_ground_reach(const camera& cam) const -> float
     return reach;
 }
 
-void deferred::submit_foliage_velocity(gfx::render_pass& pass, const math::transform& prev_vp)
+void deferred::submit_foliage_velocity(gfx::render_pass& pass, const math::transform& prev_vp, const math::vec3& camera_position)
 {
     auto& program = velocity_program_foliage_;
-    const bool any_sways = std::any_of(foliage_draws_.begin(),
+    const bool any_moves = std::any_of(foliage_draws_.begin(),
                                        foliage_draws_.begin() + std::ptrdiff_t(foliage_draw_count_),
                                        [](const std::unique_ptr<foliage_view_draw>& draw)
                                        {
-                                           return draw->wind.is_blowing;
+                                           return has_moving_foliage(*draw);
                                        });
-    if(!any_sways || !program.program || !program.program->is_valid())
+    if(!any_moves)
     {
         return;
     }
     APP_SCOPE_PERF("Rendering/Foliage/Velocity");
-    program.program->begin();
+    // The materials that move no vertices draw with this program; without it they keep the camera's motion, and the
+    // materials with an offset still draw with their own.
+    gpu_program* still_program = program.program && program.program->is_valid() ? program.program.get() : nullptr;
+    if(still_program != nullptr)
+    {
+        still_program->begin();
+    }
     gfx::set_uniform(program.u_prev_view_proj, prev_vp.get_matrix());
     foliage_bucket_submit how;
-    float turbulence = 0.0f;
-    // The swaying types alone: the others hold still and keep the camera's motion the velocity buffer already holds.
-    how.accepts = [&turbulence](const foliage_type_draw& type)
+    const foliage_wind_field* wind = nullptr;
+    bool type_sways = false;
+    // The moving types alone: the others hold still and keep the camera's motion the velocity buffer already holds.
+    how.accepts = [&wind, &type_sways](const foliage_type_draw& type)
     {
-        return type.sways(turbulence);
+        type_sways = wind->is_blowing && type.sways(wind->values[1].z);
+        return type_sways || type.has_animated_offset;
     };
     how.max_lod = FOLIAGE_VELOCITY_MAX_LOD;
     how.submit = [&](const material& mat, const foliage_indirect_call* call)
     {
-        // As the G-buffer: a surface of the translucency pass is not a plant. A material moving its own vertices
-        // (World Position Offset) is left to the camera's motion: this program does not move them as it does.
+        // As the G-buffer: a surface of the translucency pass is not a plant.
+        if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
+        {
+            return false;
+        }
+        // Of a type the wind does not sway, only a material whose offset animates moves: the others hold still.
         const auto* graph = mat.safe_cast<graph_material>();
-        if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr) || (graph != nullptr && graph->uses_world_position_offset()))
+        const bool has_offset = graph != nullptr && graph->uses_world_position_offset();
+        if(!type_sways && !(has_offset && graph->is_world_position_offset_animated()))
+        {
+            return false;
+        }
+        // A material moving its own vertices (World Position Offset) draws with its own vertex shader, the offset at
+        // both frames' times; one whose shader has no such variant yet keeps the camera's motion.
+        auto* offset_program = has_offset ? begin_offset_velocity_program(mat, "foliage", camera_position) : nullptr;
+        auto* draw_program = has_offset ? offset_program : still_program;
+        if(draw_program == nullptr)
         {
             return false;
         }
@@ -792,18 +853,18 @@ void deferred::submit_foliage_velocity(gfx::render_pass& pass, const math::trans
         // alpha test or dither left out hold another surface's depth and keep its motion.
         const uint64_t cull_state = mat.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_EQUAL | cull_state);
-        submit_foliage_draw(pass.id, program.program->native_handle(), call);
+        submit_foliage_draw(pass.id, draw_program->native_handle(), call);
         return true;
     };
     uint32_t drawn = 0;
     for(uint32_t index = 0; index < foliage_draw_count_; ++index)
     {
         const auto& draw = *foliage_draws_[index];
-        if(!draw.wind.is_blowing)
+        if(!has_moving_foliage(draw))
         {
             continue;
         }
-        turbulence = draw.wind.values[1].z;
+        wind = &draw.wind;
         if(draw.gpu_cull.is_used)
         {
             // The second pass's twins into this same view.
@@ -821,7 +882,10 @@ void deferred::submit_foliage_velocity(gfx::render_pass& pass, const math::trans
         // The buffer holds object motion this frame (the GI reflections' temporal gate reads it).
         velocity_movers_frame_ = gfx::get_render_frame();
     }
-    program.program->end();
+    if(still_program != nullptr)
+    {
+        still_program->end();
+    }
 }
 
 void deferred::submit_cpu_foliage(const foliage_view_draw& draw, const foliage_bucket_submit& how)
@@ -921,8 +985,10 @@ void deferred::gather_foliage_shadow_casters(const run_context& run)
     APP_SCOPE_PERF("Rendering/Foliage/Shadow Casters");
     const math::vec3 camera_position = run.cam.get_position();
     const float focal = get_foliage_focal(run.cam);
-    // The shadows sway with the view's plants: the same wind, seen from the same camera.
-    const auto wind = get_foliage_wind_field(registry, camera_position, engine::context().get_cached<foliage_system>().get_shadow_wind_distance());
+    // The shadows sway with the view's plants: the same wind, seen from the camera's cell (get_foliage_shadow_eye).
+    const auto wind = get_foliage_wind_field(registry,
+                                             get_foliage_shadow_eye(camera_position),
+                                             engine::context().get_cached<foliage_system>().get_shadow_wind_distance());
     for(const auto entity : view)
     {
         const auto& component = view.get<foliage_component>(entity);
@@ -969,6 +1035,9 @@ void deferred::add_foliage_shadow_caster(const foliage_component& component, fol
         return;
     }
     const uint64_t key = make_foliage_shadow_key(component, draw, camera_position, focal, get_foliage_shadow_lod_bias());
+    // The casters choose, fade and widen their plants from the camera's cell, as the shadows' shaders do (the wind's
+    // eye) and as the key changes: a cached shadow and one drawn this frame agree.
+    const math::vec3 eye = get_foliage_shadow_eye(camera_position);
     const auto add_caster = [&](foliage_shadow_band band, uint64_t caster_key, const math::bbox& caster_bounds) -> foliage_shadow_caster&
     {
         // A band casts other plants, or casts them otherwise: its maps are its own.
@@ -983,7 +1052,7 @@ void deferred::add_foliage_shadow_caster(const foliage_component& component, fol
         caster.draw = &draw;
         caster.band = band;
         caster.selector = nullptr;
-        caster.camera.eye = camera_position;
+        caster.camera.eye = eye;
         caster.camera.focal = focal;
         caster.camera.frustum = nullptr;
         caster.shadow_material = shadow_material;
@@ -995,39 +1064,45 @@ void deferred::add_foliage_shadow_caster(const foliage_component& component, fol
         instance_source_casters_.push_back(entry);
         return caster;
     };
-    // In still air every plant casts as it stands. While the wind blows, the plants swaying near the camera cast a shadow
-    // of their own that changes every frame and reaches the nearest cascades alone; the rest cast a still one that the
-    // far cascades keep cached. The swaying caster's box holds the crowns of the plants standing within the distance.
-    if(!draw.wind.is_blowing)
+    // In still air, with no material animating a type's shadows, every plant casts as it stands. While the wind blows,
+    // or a material animates them, the plants moving near the camera cast a shadow of their own that changes every
+    // frame and reaches the nearest cascades alone; the rest cast a still one that the far cascades keep cached. The
+    // swaying caster's box holds the crowns of the plants standing within the distance.
+    const bool is_animated = is_any_type_shadow_animated(draw);
+    if(!draw.wind.is_blowing && !is_animated)
     {
         add_caster(foliage_shadow_band::all, key, bounds);
         return;
     }
     float reach = 0.0f;
     float swing = 0.0f;
-    for(size_t t = 0; t < draw.types.size(); ++t)
+    float offset = 0.0f;
+    for(size_t t = 0; t < draw.types.size() && t < draw.input.types.size(); ++t)
     {
-        // The types that sway in their shadows (apply_foliage_wind), as far as the wind swings them, drawn as wide as
-        // thinning draws them.
+        // The types that move in their shadows (apply_foliage_wind), as far as the wind swings them and their offset
+        // moves them, drawn as wide as thinning draws them.
         const auto& type = draw.input.types[t];
         if(draw.types[t].wind.w > 0.5f)
         {
             const float widening = type.lods.get_max_thinning_widening();
             reach = std::max(reach, type.get_swaying_reach() * widening);
             swing = std::max(swing, std::max(type.sway_margin, 0.0f) * widening);
+            offset = std::max(offset, type.offset_margin);
         }
     }
     const float plant_scale = std::max(draw.input.store->get_max_scale(), 1.0f) * get_foliage_world_max_scale(draw.world);
-    const float stretch = draw.wind.shadow_distance + reach * plant_scale;
+    const float stretch = draw.wind.shadow_distance + reach * plant_scale + offset;
     const math::vec3 outer(swing * plant_scale);
-    const math::bbox swaying_bounds(math::max(bounds.min - outer, camera_position - math::vec3(stretch)),
-                                    math::min(bounds.max + outer, camera_position + math::vec3(stretch)));
+    const math::bbox swaying_bounds(math::max(bounds.min - outer, eye - math::vec3(stretch)),
+                                    math::min(bounds.max + outer, eye + math::vec3(stretch)));
     const bool has_swaying_bounds = swaying_bounds.min.x <= swaying_bounds.max.x && swaying_bounds.min.y <= swaying_bounds.max.y &&
                                     swaying_bounds.min.z <= swaying_bounds.max.z;
     auto& still = add_caster(foliage_shadow_band::still, key, bounds);
     if(draw.wind.shadow_distance > 0.0f && reach > 0.0f && has_swaying_bounds)
     {
-        auto& swaying = add_caster(foliage_shadow_band::swaying, foliage_mix_key(key, &draw.wind.values[0].w, sizeof(float)), swaying_bounds);
+        // Its key holds what moves it: the wind's clock, and the materials' time while one animates a type's shadows.
+        const float clocks[2] = {draw.wind.values[0].w, is_animated ? get_material_graph_time() : 0.0f};
+        auto& swaying = add_caster(foliage_shadow_band::swaying, foliage_mix_key(key, clocks, sizeof(clocks)), swaying_bounds);
         swaying.selector = &still;
     }
 }

@@ -152,9 +152,10 @@ vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec3 _position, float _clo
 
 /**
  * The vertex @p _wpos (an offset from the view origin) of mesh vertex @p _vertex of plant @p _plant pushed by the wind
- * at this frame's clock: what the G-buffer and the shadows draw. While the wind blows a component's shadow is two draws
- * (u_foliage_params.y, foliage_shadow_band): the plants swaying near the camera (1), pushed, and the others still (2);
- * a plant the draw's band leaves out is moved out of the view. Band 0 (the G-buffer, still air) pushes every plant.
+ * at this frame's clock: what the G-buffer and the shadows draw. While the wind blows or a material animates a type's
+ * shadow, a component's shadow is two draws (u_foliage_params.y, foliage_shadow_band): the plants moving near the camera (1),
+ * pushed, and the others still (2); a plant the draw's band leaves out is moved out of the view. Band 0 (the G-buffer,
+ * a shadow when nothing moves) pushes every plant.
  */
 vec4 foliage_instance_place(mat4 _plant, vec3 _vertex, vec4 _wpos)
 {

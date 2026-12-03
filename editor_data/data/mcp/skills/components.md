@@ -865,7 +865,8 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   roll over grass) and turbulence (0 to 1, flutter). Without one nothing sways;
   a paused game's wind stands still. Plants within the project setting
   graphics/foliage shadow_wind_distance (15 m; phones and browsers start at 0)
-  sway in their shadows too.
+  sway in their shadows too, and so do small plants whose material animates
+  them (World Position Offset, Opacity Mask), wind or none.
 - A Foliage component scatters types over the Terrain of its entity (or of its
   nearest parent with one) with placement_rules [{type, mode, layer, every_layer,
   density, slope {min, max}, height {min, max}, cluster_size, cluster_cover,

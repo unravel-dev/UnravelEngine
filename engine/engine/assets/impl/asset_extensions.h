@@ -374,7 +374,9 @@ inline auto get_format_version<unravel::material>() -> uint64_t
     // 27: a mesh's pixels read the share of the light a plant's base gets (v_lod_params.z) and not the clip position
     //     (v_pos), which nothing read.
     // 28: and the share of the ambient light a plant's canopy lets through (v_lod_params.w).
-    return 28;
+    // 29: a graph's own vertex shader has the foliage velocity variants: a plant's World Position Offset that animates
+    //     draws its motion.
+    return 29;
 }
 
 template<>

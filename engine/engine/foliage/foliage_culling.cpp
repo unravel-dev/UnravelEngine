@@ -49,6 +49,8 @@ struct foliage_type_frame
     float radius = 0.0f;
     /// The plant's sphere for the frustum, per unit of its scale: its radius and its centre's offset off the up axis.
     float cull_radius = 0.0f;
+    /// Metres the sphere grows by whatever the plant's scale (foliage_select_type::offset_margin).
+    float offset_margin = 0.0f;
     /// The centre's height along the plant's up axis, per unit of its scale (component space).
     float centre_height = 0.0f;
     float max_distance_squared = std::numeric_limits<float>::max();
@@ -65,6 +67,7 @@ auto foliage_make_type_frame(const foliage_select_type& type, float world_scale,
     frame.radius = type.radius * world_scale;
     const float off_axis = std::sqrt(type.center.x * type.center.x + type.center.z * type.center.z);
     frame.cull_radius = (type.get_cull_radius() + off_axis + std::max(type.sway_margin, 0.0f)) * world_scale;
+    frame.offset_margin = std::max(type.offset_margin, 0.0f);
     frame.centre_height = type.center.y;
     if(type.max_distance > 0.0f)
     {
@@ -100,6 +103,7 @@ auto foliage_cell_bounds(const foliage_select_input& input,
     const auto& cell = input.store->get_cells()[index];
     const auto& info = (*input.cells)[index];
     float reach = 0.0f;
+    float offset = 0.0f;
     float farthest = -1.0f;
     for(const auto& entry : info.types)
     {
@@ -114,6 +118,7 @@ auto foliage_cell_bounds(const foliage_select_input& input,
         const auto& source = input.types[type];
         // As wide as thinning draws the plants it keeps.
         reach = std::max(reach, source.get_swaying_reach() * scale * lods.get_max_thinning_widening());
+        offset = std::max(offset, frame.offset_margin);
         float distance = lods.cull_screen_size > 0.0f ? focal * frame.radius * scale * input.distance_scale / lods.cull_screen_size
                                                       : std::numeric_limits<float>::max();
         distance = std::min(distance, std::sqrt(frame.max_distance_squared));
@@ -124,6 +129,9 @@ auto foliage_cell_bounds(const foliage_select_input& input,
         farthest = std::max(farthest, distance);
     }
     box = foliage_transform_box(input.world, cell.box_min - math::vec3(reach), cell.box_min + cell.box_size + math::vec3(reach));
+    // A World Position Offset moves the vertices in metres, in the world.
+    box.min -= math::vec3(offset);
+    box.max += math::vec3(offset);
     return farthest;
 }
 
@@ -294,13 +302,16 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
         }
     }
     float reach = 0.0f;
+    float offset = 0.0f;
     for(const auto& type : input.types)
     {
-        // As wide as thinning draws the plants it keeps.
+        // As wide as thinning draws the plants it keeps, and as far as an offset moves them in the world.
         reach = std::max(reach, type.get_swaying_reach() * type.lods.get_max_thinning_widening());
+        offset = std::max(offset, type.offset_margin);
     }
     reach *= std::max(input.store->get_max_scale(), 1.0f);
-    const math::bbox local = foliage_transform_box(glm::inverse(input.world), drawn.min, drawn.max);
+    const math::bbox local =
+        foliage_transform_box(glm::inverse(input.world), drawn.min - math::vec3(offset), drawn.max + math::vec3(offset));
     const float cell_size = input.store->get_cell_size();
     const auto misses = [&](const foliage_cell& cell)
     {
@@ -560,7 +571,9 @@ void select_foliage(const foliage_select_input& input, const foliage_select_view
                                        return;
                                    }
                                    // A plant thinning keeps is drawn wider (foliage_instance.sh).
-                                   const float radius = frame.cull_radius * plant.scale * foliage_lod_table::get_thinning_widening(thinning.share);
+                                   const float radius =
+                                       frame.cull_radius * plant.scale * foliage_lod_table::get_thinning_widening(thinning.share) +
+                                       frame.offset_margin;
                                    if(view.frustum != nullptr && !view.frustum->test_sphere(math::bsphere(plant.centre, radius)))
                                    {
                                        return;
@@ -641,7 +654,8 @@ void select_foliage_shadows(const foliage_select_input& input,
                                    }
                                    lod = std::min(lod + int(faces.lod_bias), int(lods.lod_count) - 1);
                                    const math::bsphere sphere(plant.centre,
-                                                              frame.cull_radius * plant.scale * foliage_lod_table::get_thinning_widening(thinning.share));
+                                                              frame.cull_radius * plant.scale * foliage_lod_table::get_thinning_widening(thinning.share) +
+                                                                  frame.offset_margin);
                                    for(uint8_t f = 0; f < faces.count; ++f)
                                    {
                                        if((cell_mask & (1u << f)) == 0u)
@@ -682,6 +696,7 @@ auto make_foliage_cull_type_row(const foliage_type_frame& frame, const foliage_l
     foliage_cull_type_row row;
     row.radius = frame.radius;
     row.cull_radius = frame.cull_radius;
+    row.offset_margin = frame.offset_margin;
     row.centre_height = frame.centre_height;
     row.max_distance_squared = frame.max_distance_squared;
     row.shadow_distance_squared = frame.shadow_distance_squared;

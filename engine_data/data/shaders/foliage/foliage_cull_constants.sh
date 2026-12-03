@@ -20,7 +20,7 @@
 #define FOLIAGE_CHUNK_UINTS                   4
 #define FOLIAGE_RUN_UINTS                     2
 #define FOLIAGE_DRAW_UINTS                    4
-#define FOLIAGE_TYPE_UINTS                    18
+#define FOLIAGE_TYPE_UINTS                    19
 #define FOLIAGE_TYPE_RADIUS                   0
 #define FOLIAGE_TYPE_CULL_RADIUS              1
 #define FOLIAGE_TYPE_CENTRE_HEIGHT            2
@@ -32,6 +32,7 @@
 #define FOLIAGE_TYPE_SCREEN_SIZES             8
 #define FOLIAGE_TYPE_THINNING_SCREEN_SIZE     16
 #define FOLIAGE_TYPE_THINNING_KEEP            17
+#define FOLIAGE_TYPE_OFFSET_MARGIN            18
 #define FOLIAGE_THINNING_FADE                 0.25
 #define FOLIAGE_SHADOW_MIN_PRESENCE           0.5
 #define FOLIAGE_GI_CANOPY_TYPE_UINTS          8

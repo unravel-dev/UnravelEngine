@@ -830,7 +830,8 @@ private:
         deferred* owner = nullptr;
         /// The component's draw input (an entry of foliage_shadow_draws_) and its selection for the last light drawn.
         foliage_view_draw* draw = nullptr;
-        /// The plants it casts: all, or, while the wind blows, the swaying ones or the still ones.
+        /// The plants it casts: all, or, while the wind blows or a material animates a type's shadow, the moving ones
+        /// or the still ones.
         foliage_shadow_band band = foliage_shadow_band::all;
         /// The caster of the draw's still band, for its swaying one: the two share the still one's selection.
         const foliage_shadow_caster* selector = nullptr;
@@ -911,8 +912,9 @@ private:
     /// Chooses what @p draw draws for @p select_view: the plan of its GPU cull, or its CPU selection; counts it in
     /// foliage_draw_count_ when it draws anything.
     void select_foliage_draw(foliage_view_draw& draw, const foliage_select_view& select_view);
-    /// Draws the motion of this camera run's windy plants into the velocity buffer's @p pass, over the scene's depth.
-    void submit_foliage_velocity(gfx::render_pass& pass, const math::transform& prev_vp);
+    /// Draws the motion of this camera run's moving plants (the wind, a World Position Offset that animates) into the
+    /// velocity buffer's @p pass, over the scene's depth; @p camera_position for the offset's shaders.
+    void submit_foliage_velocity(gfx::render_pass& pass, const math::transform& prev_vp, const math::vec3& camera_position);
     /// Adds @p draw of @p component as a shadow caster when any of its types casts shadows.
     void add_foliage_shadow_caster(const foliage_component& component, foliage_view_draw& draw, const math::vec3& camera_position, float focal);
     /// A camera run's lit scene into its output: post-processing, overlays, the upscale of a scaled run, and the depth
@@ -1063,7 +1065,8 @@ private:
     velocity_geom_program velocity_program_instanced_;
     velocity_geom_program velocity_program_skinned_instanced_;
     velocity_geom_program velocity_program_skinned_baked_instanced_;
-    /// The windy plants of Foliage components: still, pushed by the wind at this and the frame before's time.
+    /// The moving plants of Foliage components whose materials move no vertices: pushed by the wind at this and the
+    /// frame before's time.
     velocity_geom_program velocity_program_foliage_;
 
     struct velocity_camera_program : uniforms_cache

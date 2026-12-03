@@ -72,8 +72,16 @@ struct foliage_type_draw
     /// A material of its mesh lights by the Foliage shading model: its impostor's texels with a subsurface colour light so
     /// too (the atlases keep no shading model; bark and the like have no subsurface colour).
     bool is_foliage_shaded = false;
+    /// A material of its mesh moves its vertices by a World Position Offset that animates
+    /// (graph_material::is_world_position_offset_animated): its plants move without wind, in the velocity pass.
+    bool has_animated_offset = false;
+    /// A material of its mesh casts a shadow that changes every frame (graph_material::is_shadow_animated: a World
+    /// Position Offset or an Opacity Mask that animates): its plants near the camera change in their shadows when small
+    /// enough (apply_foliage_wind).
+    bool has_animated_shadow = false;
     /// How the type answers the wind (get_foliage_type_wind, foliage_wind.sh's u_foliage_wind): its Wind Bend, its Wind
-    /// Flutter and its Wind Distance (very far for none).
+    /// Flutter, its Wind Distance (very far for none), and how it moves in its shadows (apply_foliage_wind:
+    /// FOLIAGE_SHADOW_STILL, FOLIAGE_SHADOW_SWAYS or FOLIAGE_SHADOW_MOVES).
     math::vec4 wind{0.0f};
     /// Its mesh as the wind reads it (get_foliage_type_shape, u_foliage_shape): its lowest y, 1 over its height, its
     /// height, and the height of the centre of its bounds.
@@ -98,6 +106,13 @@ struct foliage_type_draw
     auto sways(float turbulence) const -> bool
     {
         return wind.x > 0.0f || wind.y * turbulence > 0.0f;
+    }
+
+    /// Whether its plants move from one frame to the next under a wind blowing with @p turbulence (none while
+    /// @p is_blowing is false): they sway, or a material's World Position Offset animates them.
+    auto moves(bool is_blowing, float turbulence) const -> bool
+    {
+        return has_animated_offset || (is_blowing && sways(turbulence));
     }
 };
 

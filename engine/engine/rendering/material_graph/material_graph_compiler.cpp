@@ -134,6 +134,8 @@ constexpr const char* VERTEX_SHADER_VARIANTS = "[variants]\n"
                                                "velocity_morph                            VELOCITY MORPH\n"
                                                "velocity_skinned_morph                    VELOCITY SKINNED MORPH\n"
                                                "velocity_skinned_morph_textures           VELOCITY SKINNED MORPH SHADER_BUFFER_TEXTURES\n"
+                                               "velocity_foliage                          VELOCITY FOLIAGE\n"
+                                               "velocity_foliage_textures                 VELOCITY FOLIAGE SHADER_BUFFER_TEXTURES\n"
                                                "position_only                             POSITION_ONLY\n"
                                                "position_only_skinned                     POSITION_ONLY SKINNED\n"
                                                "position_only_skinned_textures            POSITION_ONLY SKINNED SHADER_BUFFER_TEXTURES";
