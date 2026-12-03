@@ -360,6 +360,10 @@ void deferred::set_debug_pass(int pass)
     debug_pass_ = pass;
     is_particle_overdraw_view_ = pass == debug_pass_particle_overdraw;
     decal_pass_.set_overdraw_view(pass == debug_pass_decal_overdraw);
+    if(terrain_sun_shadow_debug_program_.program)
+    {
+        terrain_sun_shadow_debug_program_.program->set_wanted(pass == debug_pass_terrain_sun_shadow);
+    }
 }
 
 void deferred::set_debug_view_scale(float scale)
@@ -436,6 +440,9 @@ void deferred::begin_camera_frame(const run_context& run)
         return;
     }
     stats_ = {};
+    // The terrains' sun shadow map first: before the passes that read it, and before the frame's draws take the
+    // instance buffers its height grid draws from.
+    update_terrain_sun_shadow(run);
     // Before the probe captures: they are the frame's first views of the local lights, whose shadow maps every later
     // view reuses, so they render them with the camera's instanced casters too.
     gather_instance_sources(run.scn, run.cam, run.render_mask);
@@ -942,6 +949,13 @@ auto deferred::init(rtti::context& ctx) -> bool
 
     particle_overdraw_debug_program_.cache_uniforms();
     particle_overdraw_debug_program_.program = load_screen_program("vs_clip_quad", "particles/fs_particle_overdraw_debug");
+
+    terrain_sun_shadow_debug_program_.cache_uniforms();
+    terrain_sun_shadow_debug_program_.program = load_program("vs_clip_quad",
+                                                             default_variant,
+                                                             "terrain/fs_terrain_sun_shadow_debug",
+                                                             default_variant,
+                                                             debug_pass_ == debug_pass_terrain_sun_shadow);
 
     exposure_debug_program_.cache_uniforms();
     exposure_debug_program_.program = load_screen_program("vs_clip_quad", "exposure/fs_exposure_debug");

@@ -21,6 +21,7 @@ namespace unravel
 class scene;
 class terrain_component;
 class terrain_layer_arrays;
+class terrain_sun_shadow;
 struct terrain_layer;
 
 /**
@@ -73,6 +74,12 @@ public:
      */
     auto get_layer_arrays(const std::vector<terrain_layer>& layers) -> std::shared_ptr<terrain_layer_arrays>;
 
+    /**
+     * @brief The terrain sun shadow map of the scene of @p registry, shared by every view of it: made at the first ask,
+     * and let go with its textures once nothing has updated it in a while. Call from the main thread.
+     */
+    auto get_sun_shadow(const entt::registry& registry) -> terrain_sun_shadow&;
+
 private:
     void on_play_begin(rtti::context& ctx);
     void on_play_end(rtti::context& ctx);
@@ -81,6 +88,8 @@ private:
     void sync_colliders(rtti::context& ctx, terrain_component& terrain);
     /// Lets go of the layer arrays nothing asked for in a while, once a render frame.
     void release_idle_layer_arrays();
+    /// Lets go of the sun shadow maps nothing updated in a while, once a render frame.
+    void release_idle_sun_shadows();
 
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
     std::mutex mutex_;
@@ -105,6 +114,11 @@ private:
     std::unordered_map<uint64_t, layer_arrays_entry> layer_arrays_;
     /// The render frame the idle arrays were last let go in.
     uint32_t layer_arrays_swept_frame_ = 0;
+    /// The sun shadow map of each scene that asked for one, by its registry. A scene made where a closed one's registry
+    /// was takes its entry over, which builds its own map at once.
+    std::unordered_map<const entt::registry*, std::unique_ptr<terrain_sun_shadow>> sun_shadows_;
+    /// The render frame the idle maps were last let go in.
+    uint32_t sun_shadows_swept_frame_ = 0;
 };
 
 } // namespace unravel

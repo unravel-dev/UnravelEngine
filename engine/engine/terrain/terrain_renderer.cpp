@@ -333,6 +333,13 @@ struct terrain_selector
     }
 };
 
+/// Whether @p draw has patches to choose: baked tiles, and heights that fit in GPU memory (@p gpu, its GPU copy, when
+/// it has one). A terrain whose heights did not fit draws nothing and casts no shadow.
+auto can_select(const terrain_draw& draw, const terrain_gpu_data* gpu) -> bool
+{
+    return draw.data && !draw.data->tiles.empty() && (gpu == nullptr || !gpu->heights_failed);
+}
+
 /// The page of @p gpu holding the tile of @p draw under world point @p at, or under the terrain's nearest point.
 auto get_page_at(const terrain_draw& draw, const terrain_gpu_data& gpu, const math::vec3& at) -> uint32_t
 {
@@ -391,8 +398,8 @@ void write_patch_instance(const terrain_draw& draw,
     // Past the level's border of one sample.
     out[4] = float(level_origin.x + 1 + (patch.first_x >> patch.level));
     out[5] = float(level_origin.y + 1 + (patch.first_z >> patch.level));
-    out[6] = ranges.morph_start[patch.level];
-    out[7] = ranges.morph_end[patch.level];
+    out[6] = draw.morphs ? ranges.morph_start[patch.level] : NEVER_MORPHS;
+    out[7] = draw.morphs ? ranges.morph_end[patch.level] : NEVER_MORPHS;
     out[8] = float(patch.first_x) * layout.sample_spacing;
     out[9] = float(patch.first_z) * layout.sample_spacing;
     // The next coarser level, which the patch's vertices morph toward; the coarsest level does not morph and reads its
@@ -508,19 +515,48 @@ void terrain_renderer::select(terrain_draw& draw, const math::vec3& camera_posit
 {
     draw.patches.clear();
     const auto* gpu = draw.data ? draw.data->get_gpu_data() : nullptr;
-    // A terrain whose heights did not fit in GPU memory draws nothing and casts no shadow.
-    if(!draw.data || draw.data->tiles.empty() || (gpu != nullptr && gpu->heights_failed))
+    if(!can_select(draw, gpu))
     {
         return;
     }
     const terrain_layout& layout = draw.data->layout;
     const terrain_ranges ranges = compute_ranges(draw);
+    draw.morphs = true;
     draw.lod_camera = make_lod_camera(draw, camera_position);
     terrain_selector selector{draw, ranges, frustum, gpu};
     selector.node_level_base = log2_of(ranges.patch_quads / terrain_layout::MIN_PATCH_QUADS);
     for(uint32_t tile = 0; tile < layout.get_tile_count(); ++tile)
     {
         selector.select(tile, ranges.top_level, 0, 0);
+    }
+}
+
+void terrain_renderer::select_level(terrain_draw& draw, uint32_t level) const
+{
+    draw.patches.clear();
+    draw.morphs = false;
+    draw.lod_camera = math::vec3(0.0f);
+    const auto* gpu = draw.data ? draw.data->get_gpu_data() : nullptr;
+    if(!can_select(draw, gpu))
+    {
+        return;
+    }
+    const terrain_layout& layout = draw.data->layout;
+    const terrain_ranges ranges = compute_ranges(draw);
+    const uint32_t chosen = std::min(level, ranges.top_level);
+    const uint32_t node_quads = ranges.patch_quads << chosen;
+    const uint32_t per_edge = layout.tile_quads / node_quads;
+    terrain_selector selector{draw, ranges, nullptr, gpu};
+    draw.patches.reserve(size_t(layout.get_tile_count()) * per_edge * per_edge);
+    for(uint32_t tile = 0; tile < layout.get_tile_count(); ++tile)
+    {
+        for(uint32_t node_z = 0; node_z < per_edge; ++node_z)
+        {
+            for(uint32_t node_x = 0; node_x < per_edge; ++node_x)
+            {
+                selector.add(tile, chosen, node_x * node_quads, node_z * node_quads, ranges.patch_quads);
+            }
+        }
     }
 }
 
@@ -533,8 +569,8 @@ auto terrain_renderer::get_lod_distance(const terrain_draw& draw, const math::ve
 auto terrain_renderer::get_morph_band(const terrain_draw& draw, uint32_t level) -> math::vec2
 {
     const terrain_ranges ranges = compute_ranges(draw);
-    return level < ranges.morph_start.size() ? math::vec2(ranges.morph_start[level], ranges.morph_end[level])
-                                             : math::vec2(NEVER_MORPHS);
+    return draw.morphs && level < ranges.morph_start.size() ? math::vec2(ranges.morph_start[level], ranges.morph_end[level])
+                                                            : math::vec2(NEVER_MORPHS);
 }
 
 auto terrain_renderer::get_patch_bounds(const terrain_draw& draw, const terrain_patch& patch) -> math::bbox
@@ -546,6 +582,16 @@ auto terrain_renderer::get_patch_bounds(const terrain_draw& draw, const terrain_
     const uint32_t per_edge = layout.get_nodes_per_edge(node_level);
     const size_t node = layout.get_node_level_offset(node_level) + size_t(patch.first_z / quads) * per_edge + patch.first_x / quads;
     return make_node_box(draw, patch.tile, patch.first_x, patch.first_z, quads, node);
+}
+
+auto terrain_renderer::has_instance_room(const std::vector<terrain_draw>& draws) -> bool
+{
+    uint32_t patches = 0;
+    for(const auto& draw : draws)
+    {
+        patches += uint32_t(draw.patches.size());
+    }
+    return patches == 0 || bgfx::getAvailInstanceDataBuffer(patches, TERRAIN_INSTANCE_STRIDE) >= patches;
 }
 
 auto terrain_renderer::get_gpu_data(const terrain_data& data) -> terrain_gpu_data*
@@ -864,7 +910,8 @@ auto terrain_renderer::submit_patches(bgfx::ViewId view,
                                       uint32_t stencil,
                                       const std::function<void()>& set_values,
                                       bool with_layers,
-                                      Include include) -> uint32_t
+                                      Include include,
+                                      bool* is_complete) -> uint32_t
 {
     auto* gpu = get_gpu_data(*draw.data);
     if(gpu == nullptr || draw.patches.empty())
@@ -904,6 +951,10 @@ auto terrain_renderer::submit_patches(bgfx::ViewId view,
             if(bgfx::getAvailInstanceDataBuffer(count, TERRAIN_INSTANCE_STRIDE) < count)
             {
                 report_dropped_terrain_draw();
+                if(is_complete != nullptr)
+                {
+                    *is_complete = false;
+                }
                 continue;
             }
             bgfx::InstanceDataBuffer instances;
@@ -936,9 +987,19 @@ auto terrain_renderer::submit_patches(bgfx::ViewId view,
             {
                 continue;
             }
+            // A patch that is all holes has nothing to draw.
             const auto indices = get_hole_indices(draw, *gpu, patch);
-            if(!indices || bgfx::getAvailInstanceDataBuffer(1, TERRAIN_INSTANCE_STRIDE) < 1)
+            if(!indices)
             {
+                continue;
+            }
+            if(bgfx::getAvailInstanceDataBuffer(1, TERRAIN_INSTANCE_STRIDE) < 1)
+            {
+                report_dropped_terrain_draw();
+                if(is_complete != nullptr)
+                {
+                    *is_complete = false;
+                }
                 continue;
             }
             bgfx::InstanceDataBuffer instance;
@@ -1041,8 +1102,13 @@ auto terrain_renderer::submit_position_only(bgfx::ViewId view,
                                             const asset_handle<gfx::shader>& fragment,
                                             const std::string& fragment_variant,
                                             uint64_t state,
-                                            const std::function<void()>& set_values) -> uint32_t
+                                            const std::function<void()>& set_values,
+                                            bool* is_complete) -> uint32_t
 {
+    if(is_complete != nullptr)
+    {
+        *is_complete = false;
+    }
     if(!is_wanted_ || !fragment)
     {
         return 0;
@@ -1061,8 +1127,13 @@ auto terrain_renderer::submit_position_only(bgfx::ViewId view,
     {
         return true;
     };
-    const uint32_t draws = submit_patches(view, draw, program->native_handle(), state, BGFX_STENCIL_NONE, set_values, false, any);
+    bool has_room = true;
+    const uint32_t draws = submit_patches(view, draw, program->native_handle(), state, BGFX_STENCIL_NONE, set_values, false, any, &has_room);
     program->end();
+    if(is_complete != nullptr)
+    {
+        *is_complete = has_room;
+    }
     return draws;
 }
 

@@ -53,6 +53,7 @@ enum class render_feature : std::uint8_t
     gpu_foliage_culling,
     foliage_occlusion,
     foliage_far_canopy,
+    terrain_sun_shadow,
 
     count
 };

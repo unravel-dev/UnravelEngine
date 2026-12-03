@@ -61,6 +61,10 @@ void deferred::run_debug_passes(const camera& camera,
             run_overdraw_debug_pass(rview.tex_find("DECAL_OVERDRAW"), output, "Debug/Decal Overdraw Pass");
         }
     }
+    else if(debug_pass_ == debug_pass_terrain_sun_shadow)
+    {
+        run_terrain_sun_shadow_debug_pass(camera, rview, output);
+    }
     else if(debug_pass_ == debug_pass_ao_bent_normals)
     {
         run_debug_visualization_pass(camera, rview, output, rparams);
@@ -172,6 +176,40 @@ void deferred::run_overdraw_debug_pass(const gfx::texture::ptr& overdraw, const 
     bgfx::submit(pass.id, particle_overdraw_debug_program_.program->native_handle());
     bgfx::setState(BGFX_STATE_DEFAULT);
     particle_overdraw_debug_program_.program->end();
+    bgfx::discard();
+}
+
+void deferred::run_terrain_sun_shadow_debug_pass(const camera& camera, gfx::render_view& rview, const gfx::frame_buffer::ptr& output)
+{
+    auto& debug = terrain_sun_shadow_debug_program_;
+    const auto& gbuffer = rview.fbo_get("GBUFFER");
+    // Without a map the image stays as it is, and the view says why.
+    if(terrain_sun_shadow_absence_ != nullptr)
+    {
+        debug_view_labels_.push_back({math::vec2(0.02f, 0.02f), terrain_sun_shadow_absence_});
+    }
+    if(!output || !gbuffer || !terrain_sun_shadow_ || !debug.program)
+    {
+        return;
+    }
+    if(!debug.program->begin())
+    {
+        debug_view_labels_.push_back({math::vec2(0.02f, 0.02f), "The Terrain Sun Shadow view's shader is loading."});
+        return;
+    }
+    gfx::render_pass pass("Debug/Terrain Sun Shadow Pass");
+    pass.bind(output.get());
+    camera.set_pass_view_proj(pass, camera.get_projection());
+    const auto params = get_terrain_sun_shadow_reader_params(terrain_sun_shadow_->frame);
+    debug.u_terrain_sun_shadow->set_uniform(params.data(), uint16_t(params.size()));
+    gfx::set_texture(debug.s_scene_depth, 0, gbuffer->get_texture(4));
+    gfx::set_texture(debug.s_terrain_sun_shadow, 1, terrain_sun_shadow_->texture);
+    const auto output_size = output->get_size();
+    bgfx::setScissor(0, 0, uint16_t(output_size.width), uint16_t(output_size.height));
+    bgfx::setState(gfx::clip_quad(1.0f) | BGFX_STATE_WRITE_RGB | BGFX_STATE_BLEND_ALPHA);
+    bgfx::submit(pass.id, debug.program->native_handle());
+    bgfx::setState(BGFX_STATE_DEFAULT);
+    debug.program->end();
     bgfx::discard();
 }
 

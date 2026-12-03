@@ -104,6 +104,9 @@ struct terrain_draw
     terrain_layer_params layer_params{};
     /// The patches the view's selection chose.
     std::vector<terrain_patch> patches;
+    /// Whether the patches morph toward the next coarser level by their LOD distance (terrain_renderer::select); a
+    /// selection of one level (terrain_renderer::select_level) draws each at its own.
+    bool morphs = true;
 };
 
 /// How a shadow map stores depth: linear or not, as variance (VSM) or not.
@@ -148,15 +151,25 @@ public:
      */
     void select(terrain_draw& draw, const math::vec3& camera_position, const math::frustum* frustum) const;
 
+    /**
+     * @brief Chooses every patch of @p draw at level @p level (or its coarsest, when it has fewer), none culled and none
+     * morphing: the whole terrain at one spacing, as the terrain sun shadow's height grid draws it.
+     */
+    void select_level(terrain_draw& draw, uint32_t level) const;
+
     /// The LOD distance of terrain point @p world_xz (world x and z) for @p draw's view: what its vertices morph by.
     static auto get_lod_distance(const terrain_draw& draw, const math::vec2& world_xz) -> float;
 
     /// The LOD distances over which level @p level's vertices morph into the next coarser level's: x where they start,
-    /// y where they are the coarser level's.
+    /// y where they are the coarser level's. Never for a selection of one level.
     static auto get_morph_band(const terrain_draw& draw, uint32_t level) -> math::vec2;
 
     /// The patches' world box.
     static auto get_patch_bounds(const terrain_draw& draw, const terrain_patch& patch) -> math::bbox;
+
+    /// Whether the frame's instance buffers have room for every patch @p draws selected, so drawing them all leaves
+    /// none out.
+    static auto has_instance_room(const std::vector<terrain_draw>& draws) -> bool;
 
     /// Gives @p draw the arrays and table of @p layers: the arrays made from them once their textures are read
     /// (terrain_system::get_layer_arrays), a flat stand-in until then.
@@ -201,14 +214,16 @@ public:
                        uint32_t stencil) -> uint32_t;
 
     /// Draws @p draw's patches with the vertex shader's position-only variant and @p fragment's program, for fragment
-    /// shaders that read nothing (the editor's picking). @p set_values binds the fragment shader's uniforms before
-    /// each draw.
+    /// shaders that read nothing (the editor's picking, the terrain sun shadow's height grid). @p set_values binds the
+    /// fragment shader's uniforms before each draw. @p is_complete, when given, is set to whether every patch was
+    /// drawn: not while the program builds, nor when the frame's instance buffers had no room for some.
     auto submit_position_only(bgfx::ViewId view,
                               const terrain_draw& draw,
                               const asset_handle<gfx::shader>& fragment,
                               const std::string& fragment_variant,
                               uint64_t state,
-                              const std::function<void()>& set_values) -> uint32_t;
+                              const std::function<void()>& set_values,
+                              bool* is_complete = nullptr) -> uint32_t;
 
     /**
      * @brief Draws the patches of @p draw that @p include accepts as the far canopy's shell (foliage_far_canopy.h): the
@@ -247,7 +262,8 @@ private:
 
     /**
      * @brief Submits the patches of @p draw that @p include accepts with @p program: one instanced draw per page and
-     * grid size, one draw per patch with holes.
+     * grid size, one draw per patch with holes. @p is_complete, when given, is set to false when the frame's instance
+     * buffers had no room for some.
      */
     template<typename Include>
     auto submit_patches(bgfx::ViewId view,
@@ -257,7 +273,8 @@ private:
                         uint32_t stencil,
                         const std::function<void()>& set_values,
                         bool with_layers,
-                        Include include) -> uint32_t;
+                        Include include,
+                        bool* is_complete = nullptr) -> uint32_t;
 
     asset_handle<gfx::shader> vertex_shader_;
     asset_handle<gfx::shader> fallback_fragment_;

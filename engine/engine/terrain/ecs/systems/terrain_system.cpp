@@ -7,6 +7,7 @@
 #include <engine/profiler/profiler.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/terrain/terrain_layers.h>
+#include <engine/terrain/terrain_sun_shadow.h>
 
 #include <graphics/graphics.h>
 
@@ -32,6 +33,8 @@ namespace
 constexpr size_t RECENT_PUBLISHES = 8;
 /// Render frames layer arrays live without anything asking for them.
 constexpr uint32_t LAYER_ARRAYS_IDLE_FRAMES = 120;
+/// Render frames a sun shadow map lives without anything updating it.
+constexpr uint32_t SUN_SHADOW_IDLE_FRAMES = 120;
 
 /// @p signature mixed with what of @p material the colliders read.
 auto sign_physics_material(const physics_material& material, uint64_t signature) -> uint64_t
@@ -133,6 +136,7 @@ auto terrain_system::deinit(rtti::context& ctx) -> bool
     unreadable_.clear();
     collider_signatures_.clear();
     layer_arrays_.clear();
+    sun_shadows_.clear();
     return true;
 }
 
@@ -148,6 +152,31 @@ void terrain_system::release_idle_layer_arrays()
     {
         it = frame - it->second.used_frame > LAYER_ARRAYS_IDLE_FRAMES ? layer_arrays_.erase(it) : std::next(it);
     }
+}
+
+void terrain_system::release_idle_sun_shadows()
+{
+    const uint32_t frame = gfx::get_render_frame();
+    if(sun_shadows_.empty() || frame == sun_shadows_swept_frame_)
+    {
+        return;
+    }
+    sun_shadows_swept_frame_ = frame;
+    for(auto it = sun_shadows_.begin(); it != sun_shadows_.end();)
+    {
+        it = frame - it->second->get_used_frame() > SUN_SHADOW_IDLE_FRAMES ? sun_shadows_.erase(it) : std::next(it);
+    }
+}
+
+auto terrain_system::get_sun_shadow(const entt::registry& registry) -> terrain_sun_shadow&
+{
+    release_idle_sun_shadows();
+    auto& entry = sun_shadows_[&registry];
+    if(!entry)
+    {
+        entry = std::make_unique<terrain_sun_shadow>();
+    }
+    return *entry;
 }
 
 namespace
@@ -249,8 +278,9 @@ auto terrain_system::find(uint64_t key) -> std::shared_ptr<const terrain_data>
 void terrain_system::on_frame_update(scene& scn, const frame_times& times)
 {
     (void)times;
-    // Also once the scene has no terrain left: the arrays of the last one go.
+    // Also once the scene has no terrain left: the arrays and sun shadow maps of the last one go.
     release_idle_layer_arrays();
+    release_idle_sun_shadows();
     auto& registry = *scn.registry;
     if(registry.storage<terrain_component>().empty())
     {

@@ -6,6 +6,7 @@
 #include <engine/rendering/model.h>
 #include <engine/rendering/batch_collector.h>
 #include <engine/rendering/feature_limits.h>
+#include <engine/rendering/light.h>
 #include <engine/rendering/material_graph/graph_material_programs.h>
 #include <engine/rendering/render_feature_support.h>
 #include <engine/rendering/particles/ps/particle_types.h>
@@ -70,6 +71,7 @@ struct render_batch;
 struct material_draw;
 } // namespace ps_soa
 class gi_radiance_cache;
+class light_component;
 class particle_emitter_component;
 
 namespace rendering
@@ -571,6 +573,18 @@ public:
     /// Whether @p entity is on a layer @p render_mask draws (an entity without layers is drawn).
     static auto is_on_rendered_layer(const entt::registry& registry, entt::entity entity, const layer_mask& render_mask)
         -> bool;
+
+    /// A scene's sun: the light component, the light as the run's feature limits leave it, and the light's frame (it
+    /// shines along the frame's z axis, light_component::get_light_frame).
+    struct scene_sun
+    {
+        light_component* component = nullptr;
+        light settings;
+        math::transform frame;
+    };
+    /// The sun of @p scn: its strongest enabled, active directional light under @p limits (limit_light), the one the
+    /// fog, the lit particles and the terrain sun shadow take. None without one.
+    static auto find_scene_sun(scene& scn, const feature_limits& limits) -> hpp::optional<scene_sun>;
     /// The share of the view's height @p bounds cover from @p eye (the particle budget's measure).
     static auto get_particle_screen_size(const camera& camera, const math::bbox& bounds, const math::vec3& eye) -> float;
 

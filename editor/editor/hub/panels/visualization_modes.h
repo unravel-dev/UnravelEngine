@@ -71,6 +71,8 @@ enum class visualization_mode : int
     particle_overdraw = 62,
     /// The decal box fragments each pixel shaded, blended over the finished image.
     decal_overdraw = 63,
+    /// How much of the sun the terrains' sun shadow map leaves each pixel's surface.
+    terrain_sun_shadow = 64,
 };
 
 /// Menu grouping. Ordering here is the order the groups appear in the viewport menu.

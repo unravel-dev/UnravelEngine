@@ -21,7 +21,12 @@
  *     apart (CDLOD's crack-free condition);
  *   - the modifiers of a scene go to the terrain under them, in their Order, and their settings change the request;
  *   - a sphere dropped on the colliders of each physics backend rests on the surface the queries give, and falls
- *     through a hole on the backend that cuts holes.
+ *     through a hole on the backend that cuts holes;
+ *   - a selection of one level covers the terrain once, at that level, without morphing;
+ *   - the terrain sun shadow map's frame maps world points to its texels and steps toward the sun; its key follows
+ *     the sun's rounded direction, the casters and the resolution, and nothing else; a scene without a terrain that
+ *     casts shadows keeps no texture; and its sweep, run as fs_terrain_sun_shadow.eshader runs it with RG16F's
+ *     rounding, gives a ridge its analytic shadow and matches a march along each texel's sun ray.
  */
 
 #include "../tests.h"
@@ -32,20 +37,26 @@
 #include <engine/ecs/scene.h>
 #include <engine/physics/backend/physics_backend.h>
 #include <engine/physics/ecs/components/physics_component.h>
+#include <engine/rendering/camera.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/terrain/terrain_bake.h>
 #include <engine/terrain/terrain_gi.h>
 #include <engine/terrain/terrain_modifiers.h>
 #include <engine/terrain/terrain_renderer.h>
+#include <engine/terrain/terrain_sun_shadow.h>
 #include <engine/meta/ecs/components/terrain_component.hpp>
 #include <engine/threading/threader.h>
 #include <serialization/associative_archive.h>
 
 #include <box3d/box3d.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <limits>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -1263,6 +1274,719 @@ void test_colliders_hold_a_sphere(rtti::context& ctx, physics_backend_type type,
     backend->deinit();
 }
 
+void test_select_level_covers_the_terrain_once()
+{
+    terrain_bake_input input;
+    input.layout = make_small_layout();
+    input.layout.tile_quads = 128;
+    input.layout.tiles_x = 3;
+    input.layout.tiles_z = 2;
+    const auto data = bake_terrain(input);
+    require(data && data->is_complete(), "the bake is complete");
+    terrain_renderer renderer;
+    for(const uint32_t patch : {16u, 32u, 64u})
+    {
+        terrain_draw draw;
+        draw.data = data;
+        draw.settings.patch_quads = patch;
+        // The coarsest level a patch of this size has: 128 quads a tile.
+        const uint32_t top = patch == 16u ? 3u : (patch == 32u ? 2u : 1u);
+        for(const uint32_t level : {0u, 1u, 2u, 7u})
+        {
+            renderer.select_level(draw, level);
+            const std::string where = "one level, patch " + std::to_string(patch) + ", level " + std::to_string(level);
+            check_selection(draw, where);
+            const uint32_t wanted = std::min(level, top);
+            const bool is_one_level = std::all_of(draw.patches.begin(),
+                                                  draw.patches.end(),
+                                                  [&](const terrain_patch& selected)
+                                                  {
+                                                      return selected.level == wanted && selected.grid_quads == patch;
+                                                  });
+            check(is_one_level, where + ": every patch at the level asked for, or the coarsest");
+            check(!draw.morphs && terrain_renderer::get_morph_band(draw, wanted).x > 1.0e29f, where + ": the patches do not morph");
+        }
+        renderer.select(draw, math::vec3(5.0f, 2.0f, 5.0f), nullptr);
+        check(draw.morphs, "a camera's selection morphs again");
+    }
+}
+
+/// How a device rounds a value it writes to an RG16F target: to the nearest half float (ties to even), or toward zero,
+/// which D3D and Vulkan also allow.
+enum class half_rounding
+{
+    nearest,
+    toward_zero,
+};
+
+/// @p value as an RG16F target stores it under @p rounding.
+auto round_to_half(float value, half_rounding rounding) -> float
+{
+    if(value == 0.0f || !std::isfinite(value))
+    {
+        return value;
+    }
+    const int exponent = std::max(std::ilogb(value), -14);
+    const float ulp = std::ldexp(1.0f, exponent - 10);
+    const float steps = value / ulp;
+    return (rounding == half_rounding::nearest ? std::nearbyint(steps) : std::trunc(steps)) * ulp;
+}
+
+/// The step a half float takes at @p value's size.
+auto get_half_step(float value) -> float
+{
+    return std::ldexp(1.0f, std::max(std::ilogb(std::max(std::abs(value), 1.0e-4f)), -14) - 10);
+}
+
+/// The texel of a sun shadow map: S and L.
+struct shadow_texel
+{
+    float height = TERRAIN_SUN_SHADOW_NONE;
+    float distance = 0.0f;
+};
+
+/// The height above the base of grid texel @p along the major axis and @p across it, TERRAIN_SUN_SHADOW_NONE off the
+/// grid: @p grid's x runs along world x, its rows from the box's +z edge.
+auto read_grid(const terrain_sun_shadow_frame& frame, const std::vector<float>& grid, int along, int across) -> float
+{
+    const int x = frame.is_major_x ? along : across;
+    const int y = frame.is_major_x ? across : along;
+    const bool is_inside = x >= 0 && y >= 0 && x < int(frame.grid_size.x) && y < int(frame.grid_size.y);
+    return is_inside ? grid[size_t(y) * frame.grid_size.x + x] : TERRAIN_SUN_SHADOW_NONE;
+}
+
+/// What the sweep's first pass reads @p steps ahead of map texel (@p x, @p y): the grid along the texel's sun ray,
+/// between the two grid texels across it, mixed where both are known, else the nearer's.
+auto read_grid_ahead(const terrain_sun_shadow_frame& frame, const std::vector<float>& grid, int x, int y, float steps) -> float
+{
+    const int ahead = x + int(frame.direction * steps);
+    const float along = float(ahead) + 0.5f;
+    const float across = float(y) + 0.5f - frame.row_offset + frame.shear * along - 0.5f;
+    const float first = std::floor(across);
+    const float weight = across - first;
+    const float a = read_grid(frame, grid, ahead, int(first));
+    const float b = read_grid(frame, grid, ahead, int(first) + 1);
+    if(a > TERRAIN_SUN_SHADOW_KNOWN && b > TERRAIN_SUN_SHADOW_KNOWN)
+    {
+        return a * (1.0f - weight) + b * weight;
+    }
+    return weight < 0.5f ? a : b;
+}
+
+/// The texels of @p frame's map the tests compare: the rows its sun fills.
+auto get_swept_count(const terrain_sun_shadow_frame& frame) -> size_t
+{
+    return size_t(frame.swept.x) * frame.swept.y;
+}
+
+/// The map of @p frame over the height grid @p grid (heights above the base, TERRAIN_SUN_SHADOW_NONE where no terrain
+/// is), over the rows its sun fills, as the GPU builds it: the passes of fs_terrain_sun_shadow.eshader, each pass's
+/// result rounded as an RG16F target stores it under @p rounding.
+auto sweep_sun_shadow(const terrain_sun_shadow_frame& frame, const std::vector<float>& grid, half_rounding rounding = half_rounding::nearest)
+    -> std::vector<shadow_texel>
+{
+    const int width = int(frame.swept.x);
+    const int height = int(frame.swept.y);
+    std::vector<shadow_texel> source(get_swept_count(frame));
+    std::vector<shadow_texel> result(source.size());
+    for(uint32_t index = 0; index < frame.pass_count; ++index)
+    {
+        const terrain_sun_shadow_pass pass = get_terrain_sun_shadow_pass(frame, index);
+        for(int y = 0; y < height; ++y)
+        {
+            for(int x = 0; x < width; ++x)
+            {
+                shadow_texel kept;
+                if(index == 0)
+                {
+                    kept = {read_grid_ahead(frame, grid, x, y, pass.steps) - pass.drop, pass.distance};
+                }
+                else
+                {
+                    // From the nearest ground to the farthest: the nearer wins a tie.
+                    kept = source[size_t(y) * width + x];
+                    for(uint32_t strides = 1; strides < TERRAIN_SUN_SHADOW_RADIX; ++strides)
+                    {
+                        const int ahead = x + int(frame.direction * pass.steps) * int(strides);
+                        if(ahead < 0 || ahead >= width)
+                        {
+                            continue;
+                        }
+                        shadow_texel reached = source[size_t(y) * width + ahead];
+                        reached.height -= pass.drop * float(strides);
+                        reached.distance += pass.distance * float(strides);
+                        kept = reached.height > kept.height ? reached : kept;
+                    }
+                }
+                result[size_t(y) * width + x] = {round_to_half(std::max(kept.height, TERRAIN_SUN_SHADOW_NONE), rounding),
+                                                 round_to_half(std::min(kept.distance, TERRAIN_SUN_SHADOW_MAX_DISTANCE), rounding)};
+            }
+        }
+        std::swap(source, result);
+    }
+    return source;
+}
+
+/// The map of @p frame over @p grid without the passes: each texel's sun ray marched step by step to the end of the
+/// grid, in double precision, reading the grid as the first pass does. Ties go to the nearer ground.
+auto march_sun_shadow(const terrain_sun_shadow_frame& frame, const std::vector<float>& grid) -> std::vector<shadow_texel>
+{
+    const int width = int(frame.swept.x);
+    const int height = int(frame.swept.y);
+    std::vector<shadow_texel> result(get_swept_count(frame));
+    for(int y = 0; y < height; ++y)
+    {
+        for(int x = 0; x < width; ++x)
+        {
+            double best = TERRAIN_SUN_SHADOW_NONE;
+            double best_distance = 0.0;
+            for(float steps = TERRAIN_SUN_SHADOW_START; steps < float(width); steps += 1.0f)
+            {
+                const float ahead = read_grid_ahead(frame, grid, x, y, steps);
+                const double shadow = double(ahead) - double(steps) * double(frame.step_drop);
+                if(ahead > TERRAIN_SUN_SHADOW_KNOWN && shadow > best)
+                {
+                    best = shadow;
+                    best_distance = double(steps) * double(frame.step_length);
+                }
+            }
+            result[size_t(y) * width + x] = {float(std::max(best, double(TERRAIN_SUN_SHADOW_NONE))), float(best_distance)};
+        }
+    }
+    return result;
+}
+
+/// How far the sweep may stray from the march at @p value under grid heights up to @p highest: each pass rounds to
+/// a half float once, by at most a step of the largest value it carries when the device rounds toward zero.
+auto get_sweep_tolerance(const terrain_sun_shadow_frame& frame, float value, float highest) -> float
+{
+    return float(frame.pass_count) * get_half_step(std::max(std::abs(value), highest));
+}
+
+/// How much of the sun the map @p map of @p frame leaves world point @p world, as terrain_sun_shadow.sh's
+/// TerrainSunShadow reads it from the reader's parameters, the map read at the nearest texel.
+auto read_sun_shadow(const terrain_sun_shadow_frame& frame, const std::vector<shadow_texel>& map, const math::vec3& world) -> float
+{
+    const auto params = get_terrain_sun_shadow_reader_params(frame);
+    const math::vec2 xz(world.x, world.z);
+    const math::vec2 uv(math::dot(math::vec2(params[0]), xz) + params[0].z, math::dot(math::vec2(params[1]), xz) + params[1].z);
+    if(uv.x < 0.0f || uv.y < 0.0f || uv.x > params[0].w || uv.y > params[1].w)
+    {
+        return 1.0f;
+    }
+    const auto x = std::min(uint32_t(uv.x * float(frame.size.x)), frame.swept.x - 1u);
+    const auto y = std::min(uint32_t(uv.y * float(frame.size.y)), frame.swept.y - 1u);
+    const shadow_texel& texel = map[size_t(y) * frame.swept.x + x];
+    if(texel.height < TERRAIN_SUN_SHADOW_KNOWN)
+    {
+        return 1.0f;
+    }
+    const float width = std::max(texel.distance * params[2].y, params[2].z);
+    return std::clamp(0.5f + (world.y - params[2].x - texel.height + params[2].w) / width, 0.0f, 1.0f);
+}
+
+/// The world x and z of map texel (@p x, @p y)'s centre: @p frame's rows inverted.
+auto get_map_texel_world(const terrain_sun_shadow_frame& frame, uint32_t x, uint32_t y) -> math::vec2
+{
+    // u = a x + b z + c, v = d x + e z + f: solved for x and z.
+    const double a = frame.rows[0].x;
+    const double b = frame.rows[0].y;
+    const double d = frame.rows[1].x;
+    const double e = frame.rows[1].y;
+    const double u = (double(x) + 0.5) / frame.size.x - frame.rows[0].z;
+    const double v = (double(y) + 0.5) / frame.size.y - frame.rows[1].z;
+    const double determinant = a * e - b * d;
+    return {float((u * e - b * v) / determinant), float((a * v - d * u) / determinant)};
+}
+
+/// The unit direction toward a sun at @p azimuth degrees from +x toward +z across the ground, @p elevation degrees up.
+auto make_sun(float azimuth, float elevation) -> math::vec3
+{
+    const float a = math::radians(azimuth);
+    const float e = math::radians(elevation);
+    return {std::cos(a) * std::cos(e), std::sin(e), std::sin(a) * std::cos(e)};
+}
+
+/// The world x and z of the centre of texel (@p x, @p y) of @p frame.
+auto get_texel_centre(const terrain_sun_shadow_frame& frame, float x, float y) -> math::vec2
+{
+    // Row 0 is at the box's +z edge.
+    return {frame.bounds.min.x + (x + 0.5f) * frame.texel, frame.bounds.max.z - (y + 0.5f) * frame.texel};
+}
+
+/// The coordinates @p rows give world @p xz.
+auto get_rows_uv(const std::array<math::vec3, 2>& rows, const math::vec2& xz) -> math::vec2
+{
+    return {math::dot(math::vec2(rows[0]), xz) + rows[0].z, math::dot(math::vec2(rows[1]), xz) + rows[1].z};
+}
+
+void test_sun_shadow_frame()
+{
+    const math::bbox box(1000.0f, -20.0f, -3000.0f, 1100.0f, 180.0f, -2940.0f);
+    const auto frame = make_terrain_sun_shadow_frame(box, make_sun(30.0f, 25.0f), 64);
+    require(frame.has_value(), "a box with an extent has a frame");
+    check_near(frame->texel, 100.0f / 64.0f, 1.0e-5f, "square texels: the longer side over the resolution");
+    check(frame->grid_size == math::uvec2(64u, 39u), "the shorter side takes the texels it needs");
+    check(frame->size == math::uvec2(64u, 103u), "the map has room for the rows of a sun in any direction");
+    check(frame->bounds.min.x <= box.min.x && frame->bounds.max.x >= box.max.x && frame->bounds.min.z <= box.min.z &&
+              frame->bounds.max.z >= box.max.z,
+          "the grid covers the casters");
+    check_near(frame->base, 80.0f, 0.0f, "shadow heights are measured from the middle of the casters' heights");
+    check(!make_terrain_sun_shadow_frame(math::bbox(0.0f, 0.0f, 0.0f, 0.0f, 10.0f, 50.0f), make_sun(0.0f, 30.0f), 64),
+          "a box without an extent has no map");
+    check(!make_terrain_sun_shadow_frame(box, make_sun(0.0f, 30.0f), 0), "nor does a resolution of 0");
+
+    // Grid texel centres and corners land where the grid's rows say, row 0 at the box's +z edge.
+    for(const math::vec2 texel : {math::vec2(0.0f), math::vec2(63.0f, 38.0f), math::vec2(17.0f, 5.0f)})
+    {
+        const math::vec2 uv = get_rows_uv(frame->grid_rows, get_texel_centre(*frame, texel.x, texel.y));
+        const math::vec2 expected = (texel + 0.5f) / math::vec2(frame->grid_size);
+        check(math::all(math::lessThan(math::abs(uv - expected), math::vec2(1.0e-4f))),
+              "grid texel " + std::to_string(int(texel.x)) + "," + std::to_string(int(texel.y)) + " maps to its centre");
+    }
+    const math::vec2 corner = get_rows_uv(frame->grid_rows, math::vec2(frame->bounds.min.x, frame->bounds.max.z));
+    check(math::all(math::lessThan(math::abs(corner), math::vec2(1.0e-4f))), "the box's -x, +z corner is the grid's origin");
+
+    // The camera that draws the grid puts each texel's centre at its pixel's centre.
+    const camera grid_camera = make_terrain_sun_shadow_camera(*frame);
+    const math::vec2 centre = get_texel_centre(*frame, 17.0f, 5.0f);
+    const math::vec4 clip = grid_camera.get_view_projection().get_matrix() * math::vec4(centre.x, 50.0f, centre.y, 1.0f);
+    const math::vec2 pixel((clip.x * 0.5f + 0.5f) * float(frame->grid_size.x), (0.5f - clip.y * 0.5f) * float(frame->grid_size.y));
+    check(math::all(math::lessThan(math::abs(pixel - math::vec2(17.5f, 5.5f)), math::vec2(1.0e-3f))),
+          "the grid's camera draws a texel's centre at its pixel's centre");
+    check_near(clip.z * frame->grid_depth.x + frame->grid_depth.y, 50.0f - frame->base, 1.0e-3f,
+               "the grid's depth decodes to the height above the base");
+
+    // A step goes toward the sun along a map row: one texel along it, as far across the ground as step_length says,
+    // and the box's corners land in the rows the sun fills.
+    for(const float azimuth : {0.0f, 30.0f, 45.0f, 100.0f, 180.0f, 200.0f, 270.0f, 315.0f})
+    {
+        const auto turned = make_terrain_sun_shadow_frame(box, make_sun(azimuth, 25.0f), 64);
+        require(turned.has_value(), "the frame of a turned sun");
+        const std::string where = "sun at azimuth " + std::to_string(int(azimuth));
+        const math::vec2 heading = math::normalize(math::vec2(turned->sun.x, turned->sun.z));
+        const math::vec2 from = get_texel_centre(*turned, 20.0f, 20.0f);
+        const math::vec2 to = from + heading * turned->step_length;
+        const math::vec2 moved = (get_rows_uv(turned->rows, to) - get_rows_uv(turned->rows, from)) * math::vec2(turned->size);
+        check(math::all(math::lessThan(math::abs(moved - math::vec2(turned->direction, 0.0f)), math::vec2(1.0e-3f))),
+              where + ": a step goes one texel toward the sun along its row");
+        const math::vec2 grid_moved = (get_rows_uv(turned->grid_rows, to) - get_rows_uv(turned->grid_rows, from)) * math::vec2(turned->grid_size);
+        const math::vec2 expected_grid = turned->is_major_x ? math::vec2(turned->direction, turned->direction * turned->shear)
+                                                            : math::vec2(turned->direction * turned->shear, turned->direction);
+        check(math::all(math::lessThan(math::abs(grid_moved - expected_grid), math::vec2(1.0e-3f))),
+              where + ": a step is one grid texel along the major axis and the shear across it");
+        const float tan_elevation = turned->sun.y / math::length(math::vec2(turned->sun.x, turned->sun.z));
+        check_near(turned->step_drop, turned->step_length * tan_elevation, 1.0e-4f, where + ": the sun ray falls by its slope");
+        bool are_corners_swept = true;
+        for(const math::vec2 world : {math::vec2(turned->bounds.min.x, turned->bounds.min.z),
+                                      math::vec2(turned->bounds.min.x, turned->bounds.max.z),
+                                      math::vec2(turned->bounds.max.x, turned->bounds.min.z),
+                                      math::vec2(turned->bounds.max.x, turned->bounds.max.z)})
+        {
+            const math::vec2 texels = get_rows_uv(turned->rows, world) * math::vec2(turned->size);
+            are_corners_swept = are_corners_swept && texels.x >= -1.0e-3f && texels.y >= -1.0e-3f &&
+                                texels.x <= float(turned->swept.x) + 1.0e-3f && texels.y <= float(turned->swept.y) + 1.0e-3f;
+        }
+        check(are_corners_swept && turned->swept.x <= turned->size.x && turned->swept.y <= turned->size.y,
+              where + ": the grid's corners lie in the rows the sun fills, inside the map");
+        const uint32_t reach = turned->swept.x - 1u;
+        const auto last = get_terrain_sun_shadow_pass(*turned, turned->pass_count - 1u);
+        const float radix = float(TERRAIN_SUN_SHADOW_RADIX);
+        check(TERRAIN_SUN_SHADOW_START + radix * last.steps - 1.0f >= float(reach) &&
+                  (turned->pass_count < 2 || TERRAIN_SUN_SHADOW_START + last.steps - 1.0f < float(reach)),
+              where + ": the passes reach the far end of a row, and no pass more");
+        bool are_texels_mapped = true;
+        for(const math::uvec2 texel : {math::uvec2(3u, 7u), math::uvec2(turned->swept.x - 2u, turned->swept.y / 2u)})
+        {
+            // The map texel's world point lies on the grid where the first pass reads its ray: map y less the row
+            // offset plus the shear times map x, across the major axis.
+            const math::vec2 world = get_map_texel_world(*turned, texel.x, texel.y);
+            const math::vec2 grid = get_rows_uv(turned->grid_rows, world) * math::vec2(turned->grid_size);
+            const float along = turned->is_major_x ? grid.x : grid.y;
+            const float across = turned->is_major_x ? grid.y : grid.x;
+            const float expected_across = float(texel.y) + 0.5f - turned->row_offset + turned->shear * (float(texel.x) + 0.5f);
+            are_texels_mapped = are_texels_mapped && std::abs(along - (float(texel.x) + 0.5f)) < 1.0e-3f &&
+                                std::abs(across - expected_across) < 1.0e-3f;
+        }
+        check(are_texels_mapped, where + ": a map texel's world point lies on the grid where the first pass reads its ray");
+    }
+    const auto first = get_terrain_sun_shadow_pass(*frame, 0);
+    const auto third = get_terrain_sun_shadow_pass(*frame, 3);
+    check(first.steps == TERRAIN_SUN_SHADOW_START && third.steps == 16.0f, "the first pass starts ahead, each after it strides farther");
+    check_near(third.drop, 16.0f * frame->step_drop, 1.0e-5f, "a pass's drop is its stride's fall");
+    check_near(third.distance, 16.0f * frame->step_length, 1.0e-5f, "and its distance the stride's length across the ground");
+
+    // The sun's elevation stays between its least and its most.
+    const math::vec3 under = round_terrain_sun_direction(math::vec3(1.0f, -0.5f, 0.0f));
+    check_near(std::asin(under.y), TERRAIN_SUN_SHADOW_MIN_ELEVATION, 1.0e-5f, "a sun below the horizon is built just above it");
+    const math::vec3 overhead = round_terrain_sun_direction(math::vec3(0.0f, 1.0f, 0.0f));
+    check_near(std::asin(overhead.y), TERRAIN_SUN_SHADOW_MAX_ELEVATION, 1.0e-3f, "a sun overhead is built just below it");
+    check(std::isfinite(round_terrain_sun_direction(math::vec3(0.0f)).x), "a zero direction is overhead");
+}
+
+void test_sun_shadow_key()
+{
+    std::vector<terrain_sun_shadow_caster> casters = {{11u, math::vec3(0.0f), math::bbox()},
+                                                       {22u, math::vec3(500.0f, 0.0f, 0.0f), math::bbox()}};
+    const uint64_t grid = make_terrain_sun_shadow_grid_key(casters, 1024);
+    std::vector<terrain_sun_shadow_caster> swapped = {casters[1], casters[0]};
+    check_eq(make_terrain_sun_shadow_grid_key(swapped, 1024), grid, "the casters' order does not count");
+    auto rebaked = casters;
+    rebaked[1].data_key = 23u;
+    check(make_terrain_sun_shadow_grid_key(rebaked, 1024) != grid, "a new bake makes a new grid");
+    auto moved = casters;
+    moved[0].origin.x += 0.5f;
+    check(make_terrain_sun_shadow_grid_key(moved, 1024) != grid, "so does a moved terrain");
+    check(make_terrain_sun_shadow_grid_key(casters, 2048) != grid, "and another resolution");
+
+    // A sun on the rounding grid, turned by a tenth of a step and by a step and a half.
+    const math::vec3 sun = round_terrain_sun_direction(make_sun(40.0f, 20.0f));
+    const uint64_t key = make_terrain_sun_shadow_key(grid, sun);
+    const auto turned = [&](float steps)
+    {
+        const math::vec3 axis(0.0f, 1.0f, 0.0f);
+        return math::vec3(math::rotate(math::mat4(1.0f), steps * TERRAIN_SUN_SHADOW_SUN_STEP, axis) * math::vec4(sun, 0.0f));
+    };
+    check_eq(make_terrain_sun_shadow_key(grid, round_terrain_sun_direction(turned(0.1f))), key, "a turn below the step keeps the map");
+    check(make_terrain_sun_shadow_key(grid, round_terrain_sun_direction(turned(1.5f))) != key, "a larger one builds it again");
+    check(make_terrain_sun_shadow_key(make_terrain_sun_shadow_grid_key(rebaked, 1024), sun) != key, "a new grid builds it again");
+}
+
+void test_sun_shadow_needs_a_caster()
+{
+    scene scn("terrain_sun_shadow_test");
+    terrain_renderer renderer;
+    terrain_sun_shadow shadow;
+    shadow.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    check(shadow.get_map() == nullptr && shadow.get_texture_bytes() == 0, "a scene without a terrain has no map and no texture");
+    check(shadow.get_status() == terrain_sun_shadow::status::no_casters, "and says no terrain casts shadows");
+
+    auto entity = scn.create_entity("Terrain");
+    auto& terrain = entity.emplace<terrain_component>();
+    terrain.set_layout(make_small_layout());
+    terrain.set_data(bake_terrain(make_hills_input()));
+    terrain.casts_shadows = false;
+    terrain_sun_shadow other;
+    other.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    check(other.get_map() == nullptr && other.get_texture_bytes() == 0 && other.get_status() == terrain_sun_shadow::status::no_casters,
+          "nor one whose terrain casts no shadows");
+
+    // A terrain that casts shadows but was never baked has no map coming; one whose bake's data has not arrived has.
+    terrain.casts_shadows = true;
+    terrain.set_data(nullptr);
+    terrain_sun_shadow unbaked;
+    unbaked.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    check(unbaked.get_status() == terrain_sun_shadow::status::no_casters, "a terrain never baked casts nothing yet");
+    terrain.set_bake_key(42u);
+    terrain_sun_shadow waiting;
+    waiting.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    check(waiting.get_map() == nullptr && waiting.get_texture_bytes() == 0 && waiting.get_status() == terrain_sun_shadow::status::building,
+          "a terrain still loading its data has its map on the way, and no texture yet");
+
+    // Beside a terrain that has its data, one still loading holds the map back: no textures are made for half of it.
+    auto loaded = scn.create_entity("Loaded");
+    auto& loaded_terrain = loaded.emplace<terrain_component>();
+    loaded_terrain.set_layout(make_small_layout());
+    loaded_terrain.set_data(bake_terrain(make_hills_input()));
+    terrain_sun_shadow held;
+    held.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    check(held.get_map() == nullptr && held.get_texture_bytes() == 0 && held.get_status() == terrain_sun_shadow::status::building,
+          "a map waits for every terrain that casts into it");
+    scn.unload();
+}
+
+/// A grid of @p frame's size whose heights @p height(x, y) gives, in metres above the base.
+template<typename F>
+auto make_grid(const terrain_sun_shadow_frame& frame, F height) -> std::vector<float>
+{
+    std::vector<float> grid(size_t(frame.grid_size.x) * frame.grid_size.y);
+    for(uint32_t y = 0; y < frame.grid_size.y; ++y)
+    {
+        for(uint32_t x = 0; x < frame.grid_size.x; ++x)
+        {
+            grid[size_t(y) * frame.grid_size.x + x] = height(x, y);
+        }
+    }
+    return grid;
+}
+
+void test_sun_shadow_ridge()
+{
+    // A wall 300 m high across the grid at column 220, flat ground around it, the sun along +x at 20 degrees: the
+    // ground short of the wall lies in its shadow for 300 / tan(20) = 824 m, its shadow height falling 0.364 m a metre.
+    const math::bbox box(0.0f, 0.0f, 0.0f, 2048.0f, 300.0f, 512.0f);
+    const auto frame = make_terrain_sun_shadow_frame(box, make_sun(0.0f, 20.0f), 256);
+    require(frame.has_value() && frame->is_major_x && frame->direction == 1.0f && frame->shear == 0.0f,
+            "the sun along +x sweeps along the grid's rows");
+    const uint32_t wall = 220;
+    const auto grid = make_grid(*frame,
+                                [&](uint32_t x, uint32_t)
+                                {
+                                    return x == wall ? 300.0f : 0.0f;
+                                });
+    const auto map = sweep_sun_shadow(*frame, grid);
+    const float tan_elevation = frame->sun.y / std::sqrt(frame->sun.x * frame->sun.x + frame->sun.z * frame->sun.z);
+    const float shadow_length = 300.0f / tan_elevation;
+    size_t wrong = 0;
+    float last_shadowed = 0.0f;
+    const uint32_t row = frame->grid_size.y / 2;
+    for(uint32_t x = 0; x < wall; ++x)
+    {
+        const shadow_texel& texel = map[size_t(row) * frame->swept.x + x];
+        const float distance = float(wall - x) * frame->texel;
+        if(distance < TERRAIN_SUN_SHADOW_START * frame->step_length)
+        {
+            continue;
+        }
+        // The wall sets the height while it rises above the ground's.
+        const float expected = 300.0f - distance * tan_elevation;
+        if(expected > 0.0f)
+        {
+            wrong += std::abs(texel.height - expected) > get_sweep_tolerance(*frame, expected, 300.0f) ? 1u : 0u;
+            wrong += std::abs(texel.distance - distance) > get_half_step(distance) ? 1u : 0u;
+        }
+        if(texel.height > 0.0f)
+        {
+            last_shadowed = std::max(last_shadowed, distance);
+        }
+    }
+    check_eq(wrong, 0u, "the wall's shadow height falls by the sun's slope, the distance to it as far as it is");
+    check(std::abs(last_shadowed - shadow_length) <= frame->texel,
+          "the shadow is as long as the analytic one within a texel: " + std::to_string(last_shadowed) + " m against " +
+              std::to_string(shadow_length) + " m");
+    const shadow_texel& beyond = map[size_t(row) * frame->swept.x + wall + 10];
+    check(beyond.height < 0.0f, "the ground past the wall, toward the sun, has nothing rising above it");
+}
+
+void test_sun_shadow_sweep_matches_a_march()
+{
+    // Hills with a one-texel ridge and a hole, 300 m high, under suns of every quarter, low and high.
+    const math::bbox box(-500.0f, 0.0f, 200.0f, 1000.0f, 300.0f, 1100.0f);
+    size_t texels = 0;
+    size_t wrong_heights = 0;
+    size_t wrong_distances = 0;
+    float worst = 0.0f;
+    for(const float azimuth : {10.0f, 45.0f, 120.0f, 200.0f, 290.0f})
+    {
+        for(const float elevation : {4.0f, 18.0f, 50.0f})
+        {
+            const auto frame = make_terrain_sun_shadow_frame(box, make_sun(azimuth, elevation), 96);
+            require(frame.has_value(), "the frame over the hills");
+            const auto grid = make_grid(*frame,
+                                        [&](uint32_t x, uint32_t y)
+                                        {
+                                            if(x > 40 && x < 46 && y > 20 && y < 30)
+                                            {
+                                                return TERRAIN_SUN_SHADOW_NONE;
+                                            }
+                                            const float hills = 120.0f + 90.0f * std::sin(float(x) * 0.13f) * std::cos(float(y) * 0.17f);
+                                            const float ridge = x == 60 ? 160.0f : 0.0f;
+                                            return std::min(hills + ridge + 0.37f * float((x * 7 + y * 13) % 11), 300.0f);
+                                        });
+            const auto marched = march_sun_shadow(*frame, grid);
+            for(const half_rounding rounding : {half_rounding::nearest, half_rounding::toward_zero})
+            {
+            const auto swept = sweep_sun_shadow(*frame, grid, rounding);
+            for(size_t index = 0; index < swept.size(); ++index)
+            {
+                const shadow_texel& sweep = swept[index];
+                const shadow_texel& march = marched[index];
+                if(sweep.height <= TERRAIN_SUN_SHADOW_KNOWN && march.height <= TERRAIN_SUN_SHADOW_KNOWN)
+                {
+                    continue;
+                }
+                ++texels;
+                const float miss = std::abs(sweep.height - march.height);
+                const float tolerance = get_sweep_tolerance(*frame, march.height, 300.0f);
+                if(miss > tolerance)
+                {
+                    ++wrong_heights;
+                    worst = std::max(worst, miss);
+                }
+                // L names ground that gives the S found: that many steps ahead along the texel's ray.
+                if(sweep.height > TERRAIN_SUN_SHADOW_KNOWN)
+                {
+                    const int x = int(index % frame->swept.x);
+                    const int y = int(index / frame->swept.x);
+                    const float steps = std::round(sweep.distance / frame->step_length);
+                    const float named = read_grid_ahead(*frame, grid, x, y, steps) - steps * frame->step_drop;
+                    wrong_distances += std::abs(named - sweep.height) > 2.0f * tolerance ? 1u : 0u;
+                }
+            }
+            }
+        }
+    }
+    check(texels > 10000, "the hills give texels to compare");
+    check_eq(wrong_heights, 0u, "the sweep's shadow heights are the march's up to the passes' rounding, either way, worst miss " +
+                                    std::to_string(worst) + " m");
+    check_eq(wrong_distances, 0u, "and the distance each holds names ground that casts that height");
+}
+
+void test_sun_shadow_wall_under_turned_suns()
+{
+    // A wall 200 m high across the grid's minor axis for each sun, flat ground around it: a point whose ray toward
+    // the sun meets the wall after d metres across the ground is in its shadow below 200 - d tan(e), measured in the
+    // world from the point the map's rows give its texel.
+    const math::bbox box(-300.0f, 0.0f, 400.0f, 900.0f, 200.0f, 1300.0f);
+    for(const float azimuth : {120.0f, 200.0f, 290.0f, 20.0f})
+    {
+        const auto frame = make_terrain_sun_shadow_frame(box, make_sun(azimuth, 15.0f), 128);
+        require(frame.has_value(), "the frame of a turned sun");
+        const std::string where = "sun at azimuth " + std::to_string(int(azimuth));
+        const uint32_t wall = (frame->is_major_x ? frame->grid_size.x : frame->grid_size.y) / 2u;
+        const auto grid = make_grid(*frame,
+                                    [&](uint32_t x, uint32_t y)
+                                    {
+                                        return (frame->is_major_x ? x : y) == wall ? 200.0f : 0.0f;
+                                    });
+        const auto map = sweep_sun_shadow(*frame, grid);
+        const math::vec2 heading = math::normalize(math::vec2(frame->sun.x, frame->sun.z));
+        const float tan_elevation = frame->sun.y / math::length(math::vec2(frame->sun.x, frame->sun.z));
+        size_t compared = 0;
+        size_t wrong = 0;
+        for(uint32_t y = 0; y < frame->swept.y; ++y)
+        {
+            for(uint32_t x = 0; x < frame->swept.x; ++x)
+            {
+                const math::vec2 world = get_map_texel_world(*frame, x, y);
+                const math::vec2 grid_point = get_rows_uv(frame->grid_rows, world) * math::vec2(frame->grid_size);
+                const bool is_on_grid = grid_point.x >= 1.0f && grid_point.y >= 1.0f && grid_point.x <= float(frame->grid_size.x) - 1.0f &&
+                                        grid_point.y <= float(frame->grid_size.y) - 1.0f;
+                // Metres across the ground from the point to the wall's centre line along the sun's heading.
+                const float major = frame->is_major_x ? grid_point.x : grid_point.y;
+                const float texels_to_wall = (float(wall) + 0.5f - major) * frame->direction;
+                const float heading_major = std::abs(frame->is_major_x ? heading.x : heading.y);
+                const float metres = texels_to_wall * frame->texel / heading_major;
+                // Where the ray meets the wall across the major axis: inside the grid, or it leaves the grid first.
+                const float minor = frame->is_major_x ? grid_point.y : grid_point.x;
+                const float minor_at_wall = minor + frame->shear * texels_to_wall * frame->direction;
+                const float minor_size = float(frame->is_major_x ? frame->grid_size.y : frame->grid_size.x);
+                const bool meets_wall = minor_at_wall >= 1.0f && minor_at_wall <= minor_size - 1.0f;
+                if(!is_on_grid || !meets_wall || texels_to_wall < TERRAIN_SUN_SHADOW_START + 0.5f)
+                {
+                    continue;
+                }
+                const float expected = 200.0f - metres * tan_elevation;
+                if(expected <= 0.0f)
+                {
+                    continue;
+                }
+                ++compared;
+                const float height = map[size_t(y) * frame->swept.x + x].height;
+                wrong += std::abs(height - expected) > get_sweep_tolerance(*frame, expected, 200.0f) ? 1u : 0u;
+            }
+        }
+        check(compared > 500, where + ": the wall shadows texels to compare");
+        check_eq(wrong, 0u, where + ": the wall's shadow height at each texel's world point falls by the sun's slope from the wall");
+    }
+}
+
+void test_sun_shadow_reader()
+{
+    // Flat ground at the top and at the foot of 3 km of terrain heights, where the half floats the map stores are
+    // coarsest, under low suns, a high one and the highest the map is built for: lit, whichever way the device rounds.
+    const math::bbox box(0.0f, 0.0f, 0.0f, 4096.0f, 3000.0f, 4096.0f);
+    for(const float ground : {3000.0f, 0.0f, 1700.0f})
+    {
+        for(const math::vec3 sun : {make_sun(30.0f, 0.5f), make_sun(200.0f, 1.0f), make_sun(300.0f, 3.0f), make_sun(30.0f, 60.0f),
+                                    math::vec3(0.0f, 1.0f, 0.0f)})
+        {
+            const auto frame = make_terrain_sun_shadow_frame(box, sun, 256);
+            require(frame.has_value(), "the frame over flat ground");
+            const auto grid = make_grid(*frame,
+                                        [&](uint32_t, uint32_t)
+                                        {
+                                            return ground - frame->base;
+                                        });
+            for(const half_rounding rounding : {half_rounding::nearest, half_rounding::toward_zero})
+            {
+                const auto map = sweep_sun_shadow(*frame, grid, rounding);
+                float darkest = 1.0f;
+                for(const math::vec2 point : {math::vec2(1000.0f, 1000.0f), math::vec2(2048.0f, 2500.0f), math::vec2(3100.0f, 600.0f)})
+                {
+                    darkest = std::min(darkest, read_sun_shadow(*frame, map, math::vec3(point.x, ground, point.y)));
+                }
+                check_near(darkest,
+                           1.0f,
+                           0.0f,
+                           "flat ground " + std::to_string(int(ground)) + " m up is lit under a sun " +
+                               std::to_string(std::asin(frame->sun.y) * 57.2958f) + " degrees up, rounding " +
+                               (rounding == half_rounding::nearest ? "to the nearest" : "toward zero"));
+            }
+        }
+    }
+
+    // A point past the texels the passes wrote reads lit, whatever an earlier build left there.
+    const auto frame = make_terrain_sun_shadow_frame(math::bbox(0.0f, 0.0f, 0.0f, 512.0f, 100.0f, 512.0f), make_sun(0.0f, 20.0f), 64);
+    require(frame.has_value() && frame->swept.y < frame->size.y, "a sun along x fills fewer rows than the map has");
+    const auto params = get_terrain_sun_shadow_reader_params(*frame);
+    check_near(params[0].w, float(frame->swept.x) / float(frame->size.x), 1.0e-6f, "the readers stop at the last column a pass wrote");
+    check_near(params[1].w, float(frame->swept.y) / float(frame->size.y), 1.0e-6f, "and at its last row");
+    std::vector<shadow_texel> dark(get_swept_count(*frame), shadow_texel{1000.0f, 50.0f});
+    check_near(read_sun_shadow(*frame, dark, math::vec3(256.0f, 0.0f, 256.0f)), 0.0f, 0.0f, "a point on the map below S is in shadow");
+    check_near(read_sun_shadow(*frame, dark, math::vec3(256.0f, 0.0f, -300.0f)), 1.0f, 0.0f,
+               "a point past the rows the passes wrote is lit");
+
+    // Ground farther than a half float holds: the distance stays finite, at the farthest the map tells.
+    const auto wide = make_terrain_sun_shadow_frame(math::bbox(0.0f, 0.0f, 0.0f, 200000.0f, 3000.0f, 1000.0f), make_sun(0.0f, 0.2f), 64);
+    require(wide.has_value(), "the frame of terrains 200 km across");
+    const auto wide_map = sweep_sun_shadow(*wide,
+                                           make_grid(*wide,
+                                                     [&](uint32_t x, uint32_t)
+                                                     {
+                                                         return x == 60 ? 3000.0f - wide->base : -wide->base;
+                                                     }));
+    const shadow_texel& far_texel = wide_map[0];
+    check(std::isfinite(far_texel.distance) && far_texel.distance == round_to_half(TERRAIN_SUN_SHADOW_MAX_DISTANCE, half_rounding::nearest),
+          "ground 187 km away is told as the farthest the map holds, " + std::to_string(far_texel.distance) + " m");
+}
+
+/// The source of shader @p path under engine_data/data/shaders; empty where the suite runs without the sources.
+auto read_shader_source(const std::string& path) -> std::string
+{
+#if defined(ENGINE_DATA_DIR)
+    std::ifstream stream(fs::path(ENGINE_DATA_DIR) / "data" / "shaders" / path);
+    std::stringstream text;
+    text << stream.rdbuf();
+    return text.str();
+#else
+    (void)path;
+    return {};
+#endif
+}
+
+/// The number @p pattern's first group holds in @p source, or none.
+auto find_shader_number(const std::string& source, const std::string& pattern) -> hpp::optional<float>
+{
+    std::smatch found;
+    if(!std::regex_search(source, found, std::regex(pattern)))
+    {
+        return {};
+    }
+    return std::stof(found[1].str());
+}
+
+void test_sun_shadow_shader_constants()
+{
+    const std::string sweep = read_shader_source("terrain/fs_terrain_sun_shadow.eshader");
+    const std::string reader = read_shader_source("terrain_sun_shadow.sh");
+    if(sweep.empty() || reader.empty())
+    {
+        std::printf("the shader sources are not here: their constants are not compared\n");
+        return;
+    }
+    const auto strides = find_shader_number(sweep, R"(strides < (\d+);)");
+    check(strides && *strides == float(TERRAIN_SUN_SHADOW_RADIX), "the sweep reads TERRAIN_SUN_SHADOW_RADIX - 1 strides ahead");
+    const auto none = find_shader_number(sweep, R"(#define SUN_SHADOW_NONE (-?[0-9.]+))");
+    const auto known = find_shader_number(sweep, R"(#define SUN_SHADOW_KNOWN (-?[0-9.]+))");
+    const auto farthest = find_shader_number(sweep, R"(#define SUN_SHADOW_MAX_DISTANCE (-?[0-9.]+))");
+    const auto reader_known = find_shader_number(reader, R"(#define TERRAIN_SUN_SHADOW_KNOWN (-?[0-9.]+))");
+    check(none && *none == TERRAIN_SUN_SHADOW_NONE, "the sweep's nothing-shadows height is TERRAIN_SUN_SHADOW_NONE");
+    check(known && *known == TERRAIN_SUN_SHADOW_KNOWN && reader_known && *reader_known == TERRAIN_SUN_SHADOW_KNOWN,
+          "the sweep and the reader tell known heights by TERRAIN_SUN_SHADOW_KNOWN");
+    check(farthest && *farthest == TERRAIN_SUN_SHADOW_MAX_DISTANCE, "the sweep's farthest distance is TERRAIN_SUN_SHADOW_MAX_DISTANCE");
+}
+
 void run_terrain_suite(rtti::context& ctx)
 {
     RUN_CASE(test_layout_snaps_and_stores_heights());
@@ -1285,6 +2009,15 @@ void run_terrain_suite(rtti::context& ctx)
     RUN_CASE(test_paint_makes_the_control_map());
     RUN_CASE(test_selection_covers_the_terrain_once());
     RUN_CASE(test_patches_meet_on_cliffs());
+    RUN_CASE(test_select_level_covers_the_terrain_once());
+    RUN_CASE(test_sun_shadow_frame());
+    RUN_CASE(test_sun_shadow_key());
+    RUN_CASE(test_sun_shadow_needs_a_caster());
+    RUN_CASE(test_sun_shadow_ridge());
+    RUN_CASE(test_sun_shadow_sweep_matches_a_march());
+    RUN_CASE(test_sun_shadow_wall_under_turned_suns());
+    RUN_CASE(test_sun_shadow_reader());
+    RUN_CASE(test_sun_shadow_shader_constants());
     RUN_CASE(test_modifiers_go_to_the_terrain_under_them());
     RUN_CASE(test_colliders_hold_a_sphere(ctx, physics_backend_type::box3d, "Box3D"));
     RUN_CASE(test_colliders_hold_a_sphere(ctx, physics_backend_type::bullet, "Bullet"));

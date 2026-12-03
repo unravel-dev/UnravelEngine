@@ -1,0 +1,28 @@
+[inputs]
+vec2 v_texcoord0
+
+[code]
+/*
+ * The Terrain Sun Shadow debug view (deferred::run_terrain_sun_shadow_debug_pass): how much of the sun the terrains'
+ * shadow map leaves each pixel's surface, white lit to black shadowed, counting ground at any distance past the
+ * map's nearest two texels toward the sun (TERRAIN_SUN_SHADOW_START). Drawn blended
+ * over the finished image, from the G-buffer's depth: water and other surfaces drawn after the lighting show the
+ * surface behind them, and the sky and what lies off the map show the image darkened to a fifth.
+ */
+#include "../common.sh"
+
+SAMPLER2D(s_scene_depth, 0);
+SAMPLER2D(s_terrain_sun_shadow, 1);
+#include "../terrain_sun_shadow.sh"
+
+void main()
+{
+	float depth = texture2DLod(s_scene_depth, v_texcoord0, 0.0).x;
+	vec3 world = viewOffsetToWorld(clipToWorldThroughView(clipTransform(vec3(v_texcoord0 * 2.0 - 1.0, depth))));
+	vec4 color = vec4(0.0, 0.0, 0.0, 0.8);
+	if(!isFarDepth(depth) && IsOnTerrainSunShadow(world))
+	{
+		color = vec4(vec3_splat(TerrainSunShadow(world, 0.0)), 1.0);
+	}
+	gl_FragColor = color;
+}

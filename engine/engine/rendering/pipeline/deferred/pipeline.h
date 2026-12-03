@@ -14,6 +14,7 @@
 #include <engine/rendering/instanced_mesh_source.h>
 #include <engine/rendering/material_graph/graph_material_programs.h>
 #include <engine/terrain/terrain_renderer.h>
+#include <engine/terrain/terrain_sun_shadow.h>
 #include <engine/foliage/foliage_impostor.h>
 #include <engine/foliage/foliage_far_canopy.h>
 #include <engine/foliage/foliage_gi_canopy.h>
@@ -387,6 +388,11 @@ public:
     static constexpr int debug_pass_particle_overdraw = 62;
     /// The decal box fragments each pixel shaded (decal_pass counts them; the overdraw debug pass draws them).
     static constexpr int debug_pass_decal_overdraw = 63;
+    /// How much of the sun the terrains' sun shadow map leaves each pixel's surface
+    /// (terrain/fs_terrain_sun_shadow_debug.eshader), blended over the finished image.
+    static constexpr int debug_pass_terrain_sun_shadow = 64;
+    /// Draws the Terrain Sun Shadow debug view over @p output from the run's map (terrain_sun_shadow_).
+    void run_terrain_sun_shadow_debug_pass(const camera& camera, gfx::render_view& rview, const gfx::frame_buffer::ptr& output);
     void run_exposure_debug_pass(gfx::render_view& rview,
                                  const gfx::frame_buffer::ptr& output,
                                  const run_params& rparams);
@@ -779,6 +785,12 @@ private:
     /// The camera frame's casting terrains, as one caster a tile in instance_source_casters_; after
     /// gather_instance_sources, which empties that list.
     void gather_terrain_shadow_casters(const run_context& run);
+    /// Whether @p run reads the terrains' sun shadow map: a camera run showing the Terrain Sun Shadow debug view.
+    auto wants_terrain_sun_shadow(const run_context& run) const -> bool;
+    /// Brings the scene's terrain sun shadow map up to date for the sun (terrain_system::get_sun_shadow), and keeps the
+    /// finished one for the run's readers in terrain_sun_shadow_; none when the run does not read it, and for a run
+    /// that does, why there is none in terrain_sun_shadow_absence_.
+    void update_terrain_sun_shadow(const run_context& run);
     /// A Foliage component as a caster of the camera frame's shadow maps: its plants, chosen once per light for every
     /// face of it at the first face that draws (select_foliage_shadows, or the GPU cull dispatched into that face's
     /// view), then drawn face by face.
@@ -1079,6 +1091,23 @@ private:
 
         std::unique_ptr<gpu_program> program;
     } particle_overdraw_debug_program_;
+
+    /// The Terrain Sun Shadow debug view (terrain/fs_terrain_sun_shadow_debug.eshader): built while it is selected.
+    struct terrain_sun_shadow_debug_program : uniforms_cache
+    {
+        void cache_uniforms()
+        {
+            cache_uniform(program.get(), s_scene_depth, "s_scene_depth", bgfx::UniformType::Sampler);
+            cache_uniform(program.get(), s_terrain_sun_shadow, "s_terrain_sun_shadow", bgfx::UniformType::Sampler);
+            cache_uniform(program.get(), u_terrain_sun_shadow, "u_terrain_sun_shadow", bgfx::UniformType::Vec4, 3);
+        }
+
+        gfx::program::uniform_ptr s_scene_depth;
+        gfx::program::uniform_ptr s_terrain_sun_shadow;
+        gfx::program::uniform_ptr u_terrain_sun_shadow;
+
+        std::unique_ptr<gpu_program> program;
+    } terrain_sun_shadow_debug_program_;
 
     /// The exposure overlay (exposure/fs_exposure_debug.eshader): the adaptation trace and this
     /// frame's metering histogram, drawn blended over the lit image.
@@ -1580,6 +1609,11 @@ private:
     std::unordered_map<uint64_t, size_t> dynamic_shadow_lookup_;
     /// Draws terrains: their programs, grid patches and quadtree selection.
     terrain_renderer terrain_renderer_;
+    /// The scene's finished terrain sun shadow map as this run reads it (update_terrain_sun_shadow); none when the run
+    /// does not read it or the scene has none yet.
+    hpp::optional<terrain_sun_shadow::map> terrain_sun_shadow_;
+    /// Why a run that reads the map has none, as the debug view says it; null otherwise.
+    const char* terrain_sun_shadow_absence_ = nullptr;
     /// The FOLIAGE variants' uniforms, and the G-buffer programs of foliage: the default fragment variant, and the
     /// "foliage" one that takes on the ground while the view has a ground map (its stand-in is the default surface).
     foliage_draw_uniforms foliage_uniforms_;

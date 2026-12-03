@@ -73,6 +73,8 @@ namespace Unravel.Core
         FoliageOcclusionCulling = 23,
         /// <summary>Past where they stop drawing, plants stand on as a canopy over the terrain. Without it the terrain shows bare.</summary>
         FoliageFarCanopy = 24,
+        /// <summary>A map of the terrains' shadow from the sun at any distance, which the Terrain Sun Shadow debug view shows. Without it, the view shows no map.</summary>
+        TerrainSunShadows = 25,
     }
 
     /// <summary>

@@ -1,7 +1,9 @@
 #include "pipeline_internal.h"
 
 #include <engine/ecs/components/transform_component.h>
+#include <engine/rendering/feature_limits.h>
 #include <engine/rendering/material_graph/graph_material.h>
+#include <engine/rendering/render_feature_support.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/terrain/ecs/systems/terrain_system.h>
 
@@ -104,6 +106,20 @@ void set_foliage_ground_rows(foliage_ground_map& map, const math::mat4& view_pro
     const float half_texel = 0.5f / float(FOLIAGE_GROUND_TEXELS);
     map.rows[0] = math::vec4(along_x.x * 0.5f, along_z.x * 0.5f, at.x * 0.5f + 0.5f, half_texel);
     map.rows[1] = math::vec4(-along_x.y * 0.5f, -along_z.y * 0.5f, 0.5f - at.y * 0.5f, half_texel);
+}
+
+/// What the Terrain Sun Shadow debug view says when the scene's map is not there: why, by @p status.
+auto get_terrain_sun_shadow_absence(terrain_sun_shadow::status status) -> const char*
+{
+    switch(status)
+    {
+        case terrain_sun_shadow::status::no_casters:
+            return "No active terrain casts shadows.";
+        case terrain_sun_shadow::status::no_textures:
+            return "The device could not make the textures of the terrains' sun shadow map.";
+        default:
+            return "The terrains' sun shadow map is being built.";
+    }
 }
 
 /// The world box of tile @p tile of @p draw: its extent and its height range.
@@ -417,6 +433,59 @@ void deferred::bind_terrain_blend()
         }
     }
     terrain_renderer_.bind_blend(terrain_blend_draw_.data ? &terrain_blend_draw_ : nullptr, at);
+}
+
+auto deferred::wants_terrain_sun_shadow(const run_context& run) const -> bool
+{
+    return run.is_camera_run() && debug_pass_ == debug_pass_terrain_sun_shadow;
+}
+
+void deferred::update_terrain_sun_shadow(const run_context& run)
+{
+    terrain_sun_shadow_.reset();
+    terrain_sun_shadow_absence_ = nullptr;
+    if(!wants_terrain_sun_shadow(run))
+    {
+        return;
+    }
+    if(!get_render_feature_support().is_available(render_feature::terrain_sun_shadow))
+    {
+        terrain_sun_shadow_absence_ = "This device cannot build the terrains' sun shadow map.";
+        return;
+    }
+    if(!has_terrains(*run.scn.registry))
+    {
+        terrain_sun_shadow_absence_ = "The scene has no terrain.";
+        return;
+    }
+    // Its height grid draws with the terrain renderer's programs, ahead of the frame's terrain draws that want them.
+    terrain_renderer_.set_wanted(true);
+    terrain_seen_frame_ = gfx::get_render_frame();
+    // The terrains shadow the scene's sun, when it casts shadows.
+    const auto sun = pipeline::find_scene_sun(run.scn, run.params.limits);
+    if(!sun)
+    {
+        terrain_sun_shadow_absence_ = "The scene has no enabled directional light.";
+        return;
+    }
+    if(!sun->settings.casts_shadows)
+    {
+        // The light's own setting, or the run's feature limits.
+        terrain_sun_shadow_absence_ = sun->component->get_light().casts_shadows
+                                          ? "This view's graphics settings turn the sun's shadows off."
+                                          : "The scene's strongest directional light casts no shadows.";
+        return;
+    }
+    APP_SCOPE_PERF("Rendering/Terrain/Sun Shadow");
+    auto& shadow = engine::context().get_cached<terrain_system>().get_sun_shadow(*run.scn.registry);
+    // The light travels along its z axis. The debug view builds the map at its default size.
+    shadow.update(*run.scn.registry, terrain_renderer_, -sun->frame.z_unit_axis(), terrain_sun_shadow::settings{});
+    if(const auto* map = shadow.get_map())
+    {
+        terrain_sun_shadow_ = *map;
+        return;
+    }
+    terrain_sun_shadow_absence_ = get_terrain_sun_shadow_absence(shadow.get_status());
 }
 
 void deferred::gather_terrain_shadow_casters(const run_context& run)

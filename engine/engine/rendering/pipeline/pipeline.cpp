@@ -185,7 +185,19 @@ auto gather_particle_lighting(scene& scn,
     {
         lighting.irradiance = sky->native_handle();
     }
-    float strongest_sun = -1.0f;
+    if(const auto sun = pipeline::find_scene_sun(scn, limits))
+    {
+        const auto& light = sun->settings;
+        const auto& generator = sun->component->get_shadowmap_generator();
+        const bool has_shadow = use_shadow_maps && light.casts_shadows && light.shadow_params.type != sm_impl::esm &&
+                                bgfx::isValid(generator.get_rt_texture(0));
+        const float stored_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
+        const math::vec3 color = sun->component->get_linear_color() * light.intensity * pre_exposure;
+        lighting.sun_direction = math::vec4(sun->frame.z_unit_axis(),
+                                            has_shadow ? float(light.directional_shadow_params.num_splits) : 0.0f);
+        lighting.sun_color = math::vec4(color, stored_depth_offset);
+        lighting.shadow = has_shadow ? &generator : nullptr;
+    }
     scn.registry->view<transform_component, light_component, active_component>().each(
         [&](auto e, auto&& transform_comp, auto&& light_comp, auto&& active)
         {
@@ -194,25 +206,12 @@ auto gather_particle_lighting(scene& scn,
                 return;
             }
             const auto light = limit_light(light_comp.get_light(), limits);
-            const auto world = light_component::get_light_frame(transform_comp.get_transform_global());
-            const math::vec3 color = light_comp.get_linear_color() * light.intensity * pre_exposure;
             if(light.type == light_type::directional)
             {
-                if(light.intensity <= strongest_sun)
-                {
-                    return;
-                }
-                strongest_sun = light.intensity;
-                const auto& generator = light_comp.get_shadowmap_generator();
-                const bool has_shadow = use_shadow_maps && light.casts_shadows && light.shadow_params.type != sm_impl::esm &&
-                                        bgfx::isValid(generator.get_rt_texture(0));
-                const float stored_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
-                lighting.sun_direction = math::vec4(world.z_unit_axis(),
-                                                    has_shadow ? float(light.directional_shadow_params.num_splits) : 0.0f);
-                lighting.sun_color = math::vec4(color, stored_depth_offset);
-                lighting.shadow = has_shadow ? &generator : nullptr;
                 return;
             }
+            const auto world = light_component::get_light_frame(transform_comp.get_transform_global());
+            const math::vec3 color = light_comp.get_linear_color() * light.intensity * pre_exposure;
             particle_scene_lighting::local_light local;
             local.candela = light.intensity;
             if(light.type == light_type::spot)
@@ -1632,6 +1631,28 @@ auto pipeline::is_on_rendered_layer(const entt::registry& registry, entt::entity
 {
     const auto* layer = registry.try_get<layer_component>(entity);
     return layer == nullptr || (layer->layers.mask & render_mask.mask) != 0;
+}
+
+auto pipeline::find_scene_sun(scene& scn, const feature_limits& limits) -> hpp::optional<scene_sun>
+{
+    hpp::optional<scene_sun> sun;
+    float strongest = -1.0f;
+    scn.registry->view<transform_component, light_component, active_component>().each(
+        [&](auto /*entity*/, auto&& transform_comp, auto&& light_comp, auto&& /*active*/)
+        {
+            if(!light_comp.is_enabled())
+            {
+                return;
+            }
+            const auto light = limit_light(light_comp.get_light(), limits);
+            if(light.type != light_type::directional || light.intensity <= strongest)
+            {
+                return;
+            }
+            strongest = light.intensity;
+            sun = scene_sun{&light_comp, light, light_component::get_light_frame(transform_comp.get_transform_global())};
+        });
+    return sun;
 }
 
 auto pipeline::get_particle_screen_size(const camera& camera, const math::bbox& bounds, const math::vec3& eye) -> float

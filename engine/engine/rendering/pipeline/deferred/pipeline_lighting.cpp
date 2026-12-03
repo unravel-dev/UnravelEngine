@@ -1460,26 +1460,21 @@ namespace
 auto find_fog_sun(scene& scn, bool use_shadow_maps, const feature_limits& limits) -> fog_pass::sun_light
 {
     fog_pass::sun_light sun;
-    float strongest = -1.0f;
-    scn.registry->view<transform_component, light_component, active_component>().each(
-        [&](auto e, auto&& transform_comp, auto&& light_comp, auto&& active)
-        {
-            const auto light = limit_light(light_comp.get_light(), limits);
-            if(!light_comp.is_enabled() || light.type != light_type::directional || light.intensity <= strongest)
-            {
-                return;
-            }
-            strongest = light.intensity;
-            // The light travels along its z axis; the fog wants the direction toward it.
-            sun.direction = -light_component::get_light_frame(transform_comp.get_transform_global()).z_unit_axis();
-            sun.illuminance = light_comp.get_linear_color() * (light.intensity * light.volumetric_intensity);
-            const auto& generator = light_comp.get_shadowmap_generator();
-            const bool has_shadow = use_shadow_maps && light.casts_shadows && light.shadow_params.type != sm_impl::esm &&
-                                    bgfx::isValid(generator.get_rt_texture(0));
-            sun.shadow = has_shadow ? &generator : nullptr;
-            sun.shadow_cascades = has_shadow ? std::uint32_t(light.directional_shadow_params.num_splits) : 0u;
-            sun.shadow_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
-        });
+    const auto picked = pipeline::find_scene_sun(scn, limits);
+    if(!picked)
+    {
+        return sun;
+    }
+    const auto& light = picked->settings;
+    // The light travels along its z axis; the fog wants the direction toward it.
+    sun.direction = -picked->frame.z_unit_axis();
+    sun.illuminance = picked->component->get_linear_color() * (light.intensity * light.volumetric_intensity);
+    const auto& generator = picked->component->get_shadowmap_generator();
+    const bool has_shadow = use_shadow_maps && light.casts_shadows && light.shadow_params.type != sm_impl::esm &&
+                            bgfx::isValid(generator.get_rt_texture(0));
+    sun.shadow = has_shadow ? &generator : nullptr;
+    sun.shadow_cascades = has_shadow ? std::uint32_t(light.directional_shadow_params.num_splits) : 0u;
+    sun.shadow_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
     return sun;
 }
 

@@ -20,6 +20,7 @@ namespace
 //   engine_data/data/shaders/velocity/fs_velocity_debug.eshader     (motion vectors)
 //   engine_data/data/shaders/gi/fs_gi_scene_debug.eshader           (GI views)
 //   engine_data/data/shaders/particles/fs_particle_overdraw_debug.eshader (particle overdraw)
+//   engine_data/data/shaders/terrain/fs_terrain_sun_shadow_debug.eshader (terrain sun shadow)
 // Continuous readouts (roughness, depth, ...) carry no legend; their range is stated in the
 // description instead.
 // -----------------------------------------------------------------------------
@@ -65,6 +66,12 @@ constexpr std::array<visualization_swatch, 7> k_legend_decal_overdraw = {{
     {{1.0f, 0.15f, 0.0f}, "16 boxes"},
     {{1.0f, 1.0f, 1.0f}, "32 boxes or more"},
     {{0.0f, 0.0f, 0.0f}, "No decal: the image darkened to a fifth"},
+}};
+
+constexpr std::array<visualization_swatch, 3> k_legend_terrain_sun_shadow = {{
+    {{1.0f, 1.0f, 1.0f}, "Lit by the sun past every terrain"},
+    {{0.0f, 0.0f, 0.0f}, "In a terrain's shadow"},
+    {{0.5f, 0.5f, 0.5f}, "Half the sun's disc hidden: the soft edge of a far shadow"},
 }};
 
 constexpr std::array<visualization_swatch, 6> k_legend_exposure = {{
@@ -260,6 +267,14 @@ constexpr auto k_visualization_modes = std::to_array<visualization_mode_entry>({
      "Raw device depth as greyscale: white at the near plane, black at the far plane and the sky. Non-linear: "
      "near geometry spans most of the range and distance compresses hard, so far detail is expected to look flat.",
      {}},
+    {visualization_mode::decal_overdraw,
+     visualization_group::surface,
+     "decal_overdraw",
+     "Decal Overdraw",
+     "How many decal boxes each pixel shaded this frame, over the darkened image: a decal shades every pixel of its "
+     "box's faces before it tests whether the surface there lies inside it. A box much deeper or wider than its "
+     "picture, or decals stacked on one spot, cost more. Fade Screen Size and Max Distance drop far decals.",
+     k_legend_decal_overdraw},
 
     // -- Ambient Occlusion ----------------------------------------------------
     {visualization_mode::ambient_occlusion,
@@ -329,6 +344,16 @@ constexpr auto k_visualization_modes = std::to_array<visualization_mode_entry>({
      "adapted against target exposure, and this frame's metering histogram on a log2 luminance "
      "axis with the metered value, the neutral point and the EV100 clamps marked.",
      k_legend_exposure},
+    {visualization_mode::terrain_sun_shadow,
+     visualization_group::lighting,
+     "terrain_sun_shadow",
+     "Terrain Sun Shadow",
+     "How much of the sun the terrains that cast shadows leave each surface, from ground at any distance past the "
+     "nearest two texels of the map (nearer ground is left to other shadows): white is lit, black is in a terrain's "
+     "shadow, and the soft edge widens with the distance to the ground that casts it. "
+     "Water and other surfaces drawn after the lighting show the surface behind them. The sky and surfaces beyond "
+     "the terrains show the image darkened.",
+     k_legend_terrain_sun_shadow},
 
     // -- Motion ---------------------------------------------------------------
     {visualization_mode::velocity,
@@ -496,15 +521,31 @@ constexpr auto k_visualization_modes = std::to_array<visualization_mode_entry>({
      "quarter and a Write Velocity emitter's motion draw as one more. Octagon primitives, a smaller Max Screen Size "
      "and half resolution bring it down.",
      k_legend_particle_overdraw},
-    {visualization_mode::decal_overdraw,
-     visualization_group::surface,
-     "decal_overdraw",
-     "Decal Overdraw",
-     "How many decal boxes each pixel shaded this frame, over the darkened image: a decal shades every pixel of its "
-     "box's faces before it tests whether the surface there lies inside it. A box much deeper or wider than its "
-     "picture, or decals stacked on one spot, cost more. Fade Screen Size and Max Distance drop far decals.",
-     k_legend_decal_overdraw},
 });
+
+/// Whether every group's modes stand together in the table, as get_visualization_modes(group) reads them.
+constexpr auto are_groups_contiguous() -> bool
+{
+    for(size_t i = 0; i < k_visualization_modes.size(); ++i)
+    {
+        for(size_t j = i + 1; j < k_visualization_modes.size(); ++j)
+        {
+            if(k_visualization_modes[j].group != k_visualization_modes[i].group)
+            {
+                continue;
+            }
+            for(size_t k = i + 1; k < j; ++k)
+            {
+                if(k_visualization_modes[k].group != k_visualization_modes[i].group)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+static_assert(are_groups_contiguous(), "Each group's visualization modes stand together in the table.");
 
 // Drift guards: the enum is the editor-side mirror of the engine's debug pass ids.
 static_assert(static_cast<int>(visualization_mode::velocity) == rendering::deferred::debug_pass_velocity,
@@ -575,6 +616,9 @@ static_assert(static_cast<int>(visualization_mode::particle_overdraw) ==
               "visualization_mode drifted from deferred::debug_pass_particle_overdraw");
 static_assert(static_cast<int>(visualization_mode::decal_overdraw) == rendering::deferred::debug_pass_decal_overdraw,
               "visualization_mode drifted from deferred::debug_pass_decal_overdraw");
+static_assert(static_cast<int>(visualization_mode::terrain_sun_shadow) ==
+                  rendering::deferred::debug_pass_terrain_sun_shadow,
+              "visualization_mode drifted from deferred::debug_pass_terrain_sun_shadow");
 
 } // namespace
 

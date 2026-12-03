@@ -1,0 +1,91 @@
+[variants]
+// default: a pass of the sweep after the first, over the pass before.
+default
+// first: the sweep's first pass, from the height grid.
+first      TERRAIN_SUN_SHADOW_FIRST_PASS
+
+[inputs]
+vec2 v_texcoord0
+
+[code]
+/*
+ * The terrain sun shadow map's sweep (terrain_sun_shadow.h): per texel, S, the height above the map's base below which
+ * the terrains toward the sun hide it, and L, how far across the ground toward the sun the ground that sets S lies.
+ *
+ * The map is the height grid sheared so each row is one sun ray: x runs along the grid's major axis for the sun, y
+ * across it less the shear. The first pass reads the grid a stride ahead along the ray, between the two grid texels
+ * across it. Each pass after it keeps the highest of the texel's own S and the S one, two and three strides ahead
+ * along its row, each lowered by the sun ray's fall over them, and so multiplies by four the steps the map reaches
+ * (TERRAIN_SUN_SHADOW_RADIX).
+ */
+#include "../common.sh"
+
+SAMPLER2D(s_terrain_sun_shadow_source, 0);
+
+/// [0] = (the way toward the sun along the row: +1 or -1, the pass's stride in steps, the metres the sun ray falls
+///        over a stride, the metres across the ground a stride covers),
+/// [1] = (grid texels across the major axis per texel along it, the row of a ray starting at grid row 0, the texels
+///        along a row, 1 when the major axis is the grid's x),
+/// [2] = (the grid's texels along x and z, its depth to height above the base: depth * z + w).
+uniform vec4 u_terrain_sun_shadow_build[3];
+
+/// The shadow height of a texel nothing shadows (TERRAIN_SUN_SHADOW_NONE), the least height that is not it, and the
+/// farthest distance to the ground that sets it (TERRAIN_SUN_SHADOW_MAX_DISTANCE).
+#define SUN_SHADOW_NONE -60000.0
+#define SUN_SHADOW_KNOWN -30000.0
+#define SUN_SHADOW_MAX_DISTANCE 60000.0
+
+#if TERRAIN_SUN_SHADOW_FIRST_PASS
+/// The grid's height above the base at texel @p along of the major axis and @p across of the minor; nothing off the
+/// grid or where no terrain was drawn (the depth is reversed: 0 there).
+float read_grid(int along, int across)
+{
+	ivec2 texel = u_terrain_sun_shadow_build[1].w > 0.5 ? ivec2(along, across) : ivec2(across, along);
+	ivec2 size = ivec2(u_terrain_sun_shadow_build[2].xy);
+	float height = SUN_SHADOW_NONE;
+	if(texel.x >= 0 && texel.y >= 0 && texel.x < size.x && texel.y < size.y)
+	{
+		float depth = texelFetch(s_terrain_sun_shadow_source, texel, 0).x;
+		height = depth > 0.0 ? depth * u_terrain_sun_shadow_build[2].z + u_terrain_sun_shadow_build[2].w : SUN_SHADOW_NONE;
+	}
+	return height;
+}
+#endif
+
+void main()
+{
+	ivec2 texel = ivec2(gl_FragCoord.xy);
+	int stride = int(u_terrain_sun_shadow_build[0].x * u_terrain_sun_shadow_build[0].y);
+
+#if TERRAIN_SUN_SHADOW_FIRST_PASS
+	// Along the ray to the grid texel a stride ahead, then across it to the two grid texels around the ray: S mixed
+	// where both are known, else the nearer's.
+	int ahead = texel.x + stride;
+	float along = float(ahead) + 0.5;
+	float across = gl_FragCoord.y - u_terrain_sun_shadow_build[1].y + u_terrain_sun_shadow_build[1].x * along - 0.5;
+	float first = floor(across);
+	float weight = across - first;
+	float a = read_grid(ahead, int(first));
+	float b = read_grid(ahead, int(first) + 1);
+	float height = weight < 0.5 ? a : b;
+	if(a > SUN_SHADOW_KNOWN && b > SUN_SHADOW_KNOWN)
+	{
+		height = mix(a, b, weight);
+	}
+	vec2 result = vec2(height - u_terrain_sun_shadow_build[0].z, u_terrain_sun_shadow_build[0].w);
+#else
+	// From the nearest ground to the farthest: the nearer wins a tie.
+	vec2 result = texelFetch(s_terrain_sun_shadow_source, texel, 0).xy;
+	for(int strides = 1; strides < 4; ++strides)
+	{
+		int ahead = texel.x + stride * strides;
+		if(ahead >= 0 && float(ahead) < u_terrain_sun_shadow_build[1].z)
+		{
+			vec2 reached = texelFetch(s_terrain_sun_shadow_source, ivec2(ahead, texel.y), 0).xy +
+						   vec2(-u_terrain_sun_shadow_build[0].z, u_terrain_sun_shadow_build[0].w) * float(strides);
+			result = reached.x > result.x ? reached : result;
+		}
+	}
+#endif
+	gl_FragColor = vec4(max(result.x, SUN_SHADOW_NONE), min(result.y, SUN_SHADOW_MAX_DISTANCE), 0.0, 0.0);
+}

@@ -380,6 +380,7 @@ void test_webgl2_device()
             check_available(support, feature, false, "WebGL 2");
         }
     }
+    check_available(support, render_feature::terrain_sun_shadow, true, "WebGL 2");
     check(!support.runs_shader("engine:/data/shaders/cs_clear_uints.eshader"),
           "WebGL 2: a compute shader of no feature is left empty too");
     check(!support.runs_shader("engine:/data/shaders/particles/cs_particle_scatter.eshader"),
@@ -465,6 +466,7 @@ constexpr std::array<std::pair<render_feature, const char*>, static_cast<std::si
         {render_feature::gpu_foliage_culling, "GpuFoliageCulling"},
         {render_feature::foliage_occlusion, "FoliageOcclusionCulling"},
         {render_feature::foliage_far_canopy, "FoliageFarCanopy"},
+        {render_feature::terrain_sun_shadow, "TerrainSunShadows"},
     }};
 
 /// The members of C# enum @p name in @p source by their values.

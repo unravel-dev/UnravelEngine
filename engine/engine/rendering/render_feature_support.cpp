@@ -123,6 +123,11 @@ constexpr image_need FOLIAGE_FAR_CANOPY_IMAGES[] = {{bgfx::TextureFormat::RGBA16
 /// The splat reads the foliage store as a storage buffer.
 constexpr render_feature FOLIAGE_FAR_CANOPY_DEPENDS[] = {render_feature::vertex_storage_buffers};
 constexpr const char* FOLIAGE_FAR_CANOPY_SHADERS[] = {"foliage/cs_foliage_far_canopy"};
+/// The terrain sun shadow map, read filtered, and the height grid its sweep starts from, which it reads as a texture:
+/// every backend that renders to D16 samples it (core in OpenGL ES 3.0 and WebGL 2, required by Vulkan, WebGPU's
+/// depth16unorm, D3D and Metal).
+constexpr render_target_need TERRAIN_SUN_SHADOW_TARGETS[] = {{.format = bgfx::TextureFormat::RG16F, .needs_filtering = true},
+                                                             {.format = bgfx::TextureFormat::D16}};
 
 /// Every compute binding stage a backend offers (D3D11 at feature level 11_1, D3D12, Vulkan, GL, Metal).
 constexpr std::uint8_t ALL_COMPUTE_BINDINGS = 16;
@@ -303,6 +308,10 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .images = FOLIAGE_FAR_CANOPY_IMAGES,
      .depends_on = FOLIAGE_FAR_CANOPY_DEPENDS,
      .shader_prefixes = FOLIAGE_FAR_CANOPY_SHADERS},
+    {.name = "Terrain sun shadows",
+     .key = "terrain_sun_shadow",
+     .fallback = "The Terrain Sun Shadow debug view shows no map.",
+     .render_targets = TERRAIN_SUN_SHADOW_TARGETS},
 }};
 
 constexpr auto get_render_feature_index(render_feature feature) -> std::size_t
