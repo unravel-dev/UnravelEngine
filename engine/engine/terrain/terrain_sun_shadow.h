@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -55,6 +56,44 @@ constexpr uint32_t TERRAIN_SUN_SHADOW_RETRY_FRAMES = 300;
 /// Render frames a terrain whose baked data has not arrived holds the next map back: one whose bake cannot be read
 /// stops holding it then, and the map is built again when the data comes.
 constexpr uint32_t TERRAIN_SUN_SHADOW_LOAD_FRAMES = 300;
+
+/// How far past a far canopy's square, on x and z, the height grid sees it from: so far that every crown stands at its
+/// full height (foliage/foliage_far_canopy.sh, far_canopy_weight), with a focal of 1.
+constexpr float TERRAIN_SUN_SHADOW_CANOPY_EYE = 1.0e7f;
+
+/// Where the height grid sees a far canopy whose square's minimum corner is @p corner (world x and z) from.
+inline auto get_terrain_sun_shadow_canopy_eye(const math::vec2& corner) -> math::vec3
+{
+    return {corner.x + TERRAIN_SUN_SHADOW_CANOPY_EYE, 0.0f, corner.y + TERRAIN_SUN_SHADOW_CANOPY_EYE};
+}
+/// Metres the height grid takes in above the casting terrains' highest ground with a far canopy: crowns rising higher
+/// there are cut at it. Its D16 depth stays finer than a few centimetres over any terrain's heights and this.
+constexpr float TERRAIN_SUN_SHADOW_CANOPY_HEADROOM = 300.0f;
+/// The grids in a row drawn without their far canopy for want of room in the frame's instance buffers before the map
+/// keeps the terrains alone until its canopy changes.
+constexpr uint32_t TERRAIN_SUN_SHADOW_CANOPY_TRIES = 4;
+
+/**
+ * @brief A far canopy whose crowns cast into the sun shadow map with the terrains (foliage_far_canopy_map): its maps,
+ * their square and what they hold. The height grid takes the far canopy's shell over the casting terrains as an eye
+ * far past its square sees it (get_terrain_sun_shadow_canopy_eye), so forests shadow the ground beside them at any
+ * distance.
+ */
+struct terrain_sun_shadow_canopy
+{
+    /// RGBA16F, times the crowns' coverage: their colour and the coverage, and their top, cull reach, fade start and
+    /// inverse max distance (foliage/foliage_far_canopy.sh).
+    gfx::texture::ptr color;
+    gfx::texture::ptr params;
+    /// The square's minimum corner in world x and z, its edge in metres and its texels a side.
+    math::vec2 corner{0.0f};
+    float size = 0.0f;
+    uint32_t texels = 0;
+    /// What the maps hold over their square: another key draws the grid again.
+    uint64_t key = 0;
+    /// Whether crowns can stand in a world box (a terrain patch's bounds); null for anywhere.
+    std::function<bool(const math::bbox&)> covers;
+};
 
 /// A terrain that casts into the sun shadow map, as the map's key and bounds see it.
 struct terrain_sun_shadow_caster
@@ -159,8 +198,11 @@ ENGINE_EXPORT auto make_terrain_sun_shadow_camera(const terrain_sun_shadow_frame
 /// TERRAIN_SUN_SHADOW_RADIX^(k-1) steps.
 ENGINE_EXPORT auto get_terrain_sun_shadow_pass(const terrain_sun_shadow_frame& frame, uint32_t index) -> terrain_sun_shadow_pass;
 
-/// The key of the height grid of @p casters at @p resolution: what they draw and where. Their order does not count.
-ENGINE_EXPORT auto make_terrain_sun_shadow_grid_key(std::vector<terrain_sun_shadow_caster> casters, uint32_t resolution) -> uint64_t;
+/// The key of the height grid of @p casters at @p resolution with the far canopy of @p canopy_key (0 for none): what
+/// they draw and where. Their order does not count.
+ENGINE_EXPORT auto make_terrain_sun_shadow_grid_key(std::vector<terrain_sun_shadow_caster> casters,
+                                                    uint32_t resolution,
+                                                    uint64_t canopy_key = 0) -> uint64_t;
 
 /// The key of a map over the grid of @p grid_key for the sun toward @p sun (a direction round_terrain_sun_direction
 /// gave).
@@ -235,9 +277,15 @@ public:
      * draws their height grid with @p renderer when they changed, then runs the sweep's passes within @p config's
      * budget. Once a render frame: a later call in the same frame does nothing, so every view of the scene reads the
      * map of the first view's sun that frame. A terrain whose baked data is still loading holds the next map back, for
-     * TERRAIN_SUN_SHADOW_LOAD_FRAMES at most. With no such terrain the map and its textures go.
+     * TERRAIN_SUN_SHADOW_LOAD_FRAMES at most. With no such terrain the map and its textures go. @p canopy (null for
+     * none), that first view's far canopy, casts with the terrains once its program can draw; it is read during this
+     * call only.
      */
-    void update(entt::registry& registry, terrain_renderer& renderer, const math::vec3& toward_sun, const settings& config);
+    void update(entt::registry& registry,
+                terrain_renderer& renderer,
+                const math::vec3& toward_sun,
+                const settings& config,
+                const terrain_sun_shadow_canopy* canopy = nullptr);
 
     /// The last finished map; null before the first.
     auto get_map() const -> const map*;
@@ -317,9 +365,21 @@ private:
     auto start_build(uint64_t key, uint64_t grid_key, const terrain_sun_shadow_frame& frame, bool finishes_now) -> bool;
     /// Draws the build's terrains @p draws into the height grid when it holds others; false when they could not all be
     /// drawn this frame.
-    auto prepare_grid(const std::vector<terrain_draw>& draws, terrain_renderer& renderer) -> bool;
-    /// Draws @p draws into the height grid; false unless every patch of them that can draw was drawn.
-    auto draw_grid(const std::vector<terrain_draw>& draws, terrain_renderer& renderer) -> bool;
+    auto prepare_grid(const std::vector<terrain_draw>& draws, terrain_renderer& renderer, const terrain_sun_shadow_canopy* canopy)
+        -> bool;
+    /// Draws @p draws into the height grid, and over them the far canopy @p canopy (null for none); false unless every
+    /// patch of them that can draw was drawn.
+    auto draw_grid(const std::vector<terrain_draw>& draws, terrain_renderer& renderer, const terrain_sun_shadow_canopy* canopy)
+        -> bool;
+    /// Counts a grid kept without the far canopy @p missed for want of room (null: kept with its canopy, or none).
+    void count_canopy_miss(const terrain_sun_shadow_canopy* missed);
+    /// Draws @p canopy's shell over @p draws into the height grid's view @p view with render @p state, every crown at
+    /// its full height, over the patches it can stand on; false unless every such patch was drawn.
+    auto draw_grid_canopy(bgfx::ViewId view,
+                          const std::vector<terrain_draw>& draws,
+                          terrain_renderer& renderer,
+                          const terrain_sun_shadow_canopy& canopy,
+                          uint64_t state) -> bool;
     /// Runs the build's next pass.
     void run_pass();
     /// Makes the build the published map once its last pass ran.
@@ -330,6 +390,11 @@ private:
     asset_handle<gfx::shader> grid_fragment_;
     gfx::program::uniform_ptr u_build_;
     gfx::program::uniform_ptr s_source_;
+    /// The far canopy's maps and uniforms, as the terrain vertex shader's far_canopy variant reads them.
+    gfx::program::uniform_ptr s_canopy_color_;
+    gfx::program::uniform_ptr s_canopy_params_;
+    gfx::program::uniform_ptr u_canopy_map_;
+    gfx::program::uniform_ptr u_canopy_view_;
 
     /// The height grid (D16) and the frame buffer over it.
     gfx::texture::ptr grid_;
@@ -340,6 +405,15 @@ private:
     bool has_grid_ = false;
     /// Whether a grid was drawn whole since the textures were made: the grid's pace counts from it.
     bool has_drawn_grid_ = false;
+    /// Whether the grid was drawn without the far canopy its key holds (no room for it in the frame): it is drawn again,
+    /// and its map built again, at the grid's pace, until TERRAIN_SUN_SHADOW_CANOPY_TRIES grids in a row have left it
+    /// out.
+    bool lacks_canopy_ = false;
+    /// Whether the grid drawn last left out a far canopy for want of room (draw_grid), counted once the grid is kept.
+    bool has_missed_canopy_ = false;
+    /// The grids in a row drawn without the far canopy of key missed_canopy_key_.
+    uint32_t canopy_misses_ = 0;
+    uint64_t missed_canopy_key_ = 0;
     /// The RG16F targets the sweep writes in turn: two, or three while a build over several frames keeps the
     /// published map.
     std::vector<gfx::texture::ptr> targets_;

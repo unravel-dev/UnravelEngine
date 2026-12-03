@@ -1689,6 +1689,8 @@ private:
     void update_foliage_gi_canopy(const run_context& run);
     /// The canopy volume a camera run's GI reads (gi_canopy), or none.
     static auto find_foliage_gi_canopy(const gfx::render_view& rview) -> gi_canopy;
+    /// The far canopy map a camera run's shells draw from, or null while the view keeps none.
+    static auto find_foliage_far_canopy(const gfx::render_view& rview) -> const foliage_far_canopy_cache*;
     /// Fills a camera's far canopy map, which the shells over its terrains draw from (foliage_far_canopy.h).
     foliage_far_canopy_builder foliage_far_canopy_;
     /// The run's Foliage components with types in the far canopy, whatever its camera sees of them (collect_foliage).

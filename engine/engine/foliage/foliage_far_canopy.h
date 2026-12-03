@@ -145,6 +145,12 @@ public:
         return cover_;
     }
 
+    /// What the map holds (make_foliage_area_build_key); 0 while it holds nothing.
+    auto get_key() const -> uint64_t
+    {
+        return key_;
+    }
+
 private:
     friend class foliage_far_canopy_builder;
 

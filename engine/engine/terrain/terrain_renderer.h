@@ -228,9 +228,8 @@ public:
     /// The patches' world box.
     static auto get_patch_bounds(const terrain_draw& draw, const terrain_patch& patch) -> math::bbox;
 
-    /// Whether the frame's instance buffers have room for every patch @p draws selected, so drawing them all leaves
-    /// none out.
-    static auto has_instance_room(const std::vector<terrain_draw>& draws) -> bool;
+    /// Whether the frame's instance buffers have room for @p patches patches, so drawing them all leaves none out.
+    static auto has_instance_room(uint32_t patches) -> bool;
 
     /// Gives @p draw the arrays and table of @p layers: the arrays made from them once their textures are read
     /// (terrain_system::get_layer_arrays), a flat stand-in until then.
@@ -288,15 +287,31 @@ public:
 
     /**
      * @brief Draws the patches of @p draw that @p include accepts as the far canopy's shell (foliage_far_canopy.h): the
-     * vertex shader's far_canopy variant, which lifts them by the crowns, with @p fragment's program, depth tested
-     * nearer or equal, over the terrain it rises from. @p set_values binds the far canopy's map and
-     * uniforms before each draw. The draws made.
+     * vertex shader's far_canopy variant, which lifts them by the crowns, with @p fragment (a program made once for each
+     * fragment shader) and render @p state. @p set_values binds the far canopy's map and uniforms before each draw. The draws
+     * made; @p is_complete, when given, says whether the frame's instance buffers held every patch.
      */
     auto submit_far_canopy(bgfx::ViewId view,
                            const terrain_draw& draw,
                            const asset_handle<gfx::shader>& fragment,
+                           uint64_t state,
                            const std::function<void()>& set_values,
-                           const std::function<bool(const terrain_patch&)>& include) -> uint32_t;
+                           const std::function<bool(const terrain_patch&)>& include,
+                           bool* is_complete = nullptr) -> uint32_t;
+
+    /// Whether the program of the shell's position alone with @p fragment (submit_far_canopy_position) can draw: made
+    /// at the first ask, false while its shaders load or when they do not make a program.
+    auto prepare_far_canopy_position(const asset_handle<gfx::shader>& fragment) -> bool;
+
+    /// As submit_far_canopy, with the shell's position alone (the far_canopy_position variant), for a @p fragment that
+    /// reads nothing: the terrains' sun shadow grid. Its crowns lift it without the shell's least rise.
+    auto submit_far_canopy_position(bgfx::ViewId view,
+                                    const terrain_draw& draw,
+                                    const asset_handle<gfx::shader>& fragment,
+                                    uint64_t state,
+                                    const std::function<void()>& set_values,
+                                    const std::function<bool(const terrain_patch&)>& include,
+                                    bool* is_complete = nullptr) -> uint32_t;
 
 private:
     /// The reach fields of one terrain's data for one way of drawing it (its patch quads and Detail Distance) under one
@@ -339,6 +354,17 @@ private:
     /// Binds the control page of @p page and @p draw's layer arrays and table, which a Terrain Layers material reads.
     void bind_layers(const terrain_draw& draw, const terrain_gpu_data& gpu, uint32_t page);
 
+    /// The far canopy's shell program with @p fragment, its position alone when @p is_position: made at the first ask.
+    auto get_far_canopy_program(const asset_handle<gfx::shader>& fragment, bool is_position) -> gpu_program&;
+    /// The far canopy's shell drawn with @p program (submit_far_canopy).
+    auto submit_far_canopy_program(bgfx::ViewId view,
+                                   const terrain_draw& draw,
+                                   gpu_program& program,
+                                   uint64_t state,
+                                   const std::function<void()>& set_values,
+                                   const std::function<bool(const terrain_patch&)>& include,
+                                   bool* is_complete) -> uint32_t;
+
     /**
      * @brief Submits the patches of @p draw that @p include accepts with @p program: one instanced draw per page and
      * grid size, one draw per patch with holes. @p is_complete, when given, is set to false when the frame's instance
@@ -378,8 +404,9 @@ private:
     std::array<std::array<std::unique_ptr<gpu_program>, 2>, 2> shadow_programs_;
     /// Position-only programs, by fragment shader and variant.
     std::unordered_map<std::string, std::unique_ptr<gpu_program>> position_programs_;
-    /// The far canopy's shell, made at its first draw.
-    std::unique_ptr<gpu_program> far_canopy_program_;
+    /// The far canopy's shell programs by fragment shader: its far_canopy variant, and far_canopy_position.
+    std::unordered_map<std::string, std::unique_ptr<gpu_program>> far_canopy_programs_;
+    std::unordered_map<std::string, std::unique_ptr<gpu_program>> far_canopy_position_programs_;
     std::unordered_map<uint32_t, patch_mesh> patch_meshes_;
     /// The reach fields the selections made, shared by the views and draws that allow the same error, until no
     /// selection takes them for a while (get_reach_fields).

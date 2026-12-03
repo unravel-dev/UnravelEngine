@@ -300,6 +300,10 @@ constexpr const char* FOLIAGE_FAR_CANOPY_DATA = "FOLIAGE_FAR_CANOPY";
 /// The stages the far canopy's shell reads its map at (foliage/foliage_far_canopy.sh, FAR_CANOPY_*_STAGE).
 constexpr uint8_t FAR_CANOPY_COLOR_STAGE = 0;
 constexpr uint8_t FAR_CANOPY_PARAMS_STAGE = 1;
+/// The shell's render state. Nearer or equal: where the plants have barely faded the shell rises only a little over the
+/// terrain.
+constexpr uint64_t FAR_CANOPY_SHELL_STATE = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_MSAA |
+                                            gfx::depth_test_nearer_or_equal | BGFX_STATE_CULL_CCW;
 
 /// The views a camera run's occlusion test makes (deferred::foliage_occlusion_views).
 constexpr bgfx::ViewId FOLIAGE_OCCLUSION_VIEW_COUNT = 4;
@@ -571,8 +575,13 @@ void deferred::submit_foliage_far_canopy(gfx::render_pass& pass, const camera& c
         {
             return can_show_foliage_far_canopy(cover, terrain_renderer::get_patch_bounds(draw, patch), eye, focal);
         };
-        terrain_renderer_.submit_far_canopy(pass.id, draw, shell.fragment, set_values, include);
+        terrain_renderer_.submit_far_canopy(pass.id, draw, shell.fragment, FAR_CANOPY_SHELL_STATE, set_values, include);
     }
+}
+
+auto deferred::find_foliage_far_canopy(const gfx::render_view& rview) -> const foliage_far_canopy_cache*
+{
+    return rview.data().try_get<foliage_far_canopy_cache>(FOLIAGE_FAR_CANOPY_DATA);
 }
 
 auto deferred::find_foliage_gi_canopy(const gfx::render_view& rview) -> gi_canopy

@@ -1,6 +1,7 @@
 #include "pipeline_internal.h"
 
 #include <engine/ecs/components/transform_component.h>
+#include <engine/foliage/foliage_far_canopy.h>
 #include <engine/rendering/feature_limits.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/render_feature_support.h>
@@ -135,6 +136,39 @@ auto get_project_terrain_sun_shadow_settings() -> terrain_sun_shadow::settings
     config.resolution = terrain.get_sun_shadow_resolution();
     config.passes_per_frame = terrain.get_sun_shadow_passes_per_frame();
     return config;
+}
+
+/// Whether @p cache holds a far canopy map.
+auto holds_far_canopy_map(const foliage_far_canopy_cache* cache) -> bool
+{
+    return cache != nullptr && cache->get_map().color && cache->get_key() != 0;
+}
+
+/// The far canopy of @p cache as it casts into the terrains' sun shadow map, or none while the cache holds no map. The
+/// predicate it gives reads @p cache's cover, so it lives no longer than this frame's update.
+auto make_terrain_sun_shadow_canopy(const foliage_far_canopy_cache* cache) -> hpp::optional<terrain_sun_shadow_canopy>
+{
+    if(!holds_far_canopy_map(cache))
+    {
+        return hpp::nullopt;
+    }
+    const auto& map = cache->get_map();
+    terrain_sun_shadow_canopy canopy;
+    canopy.color = map.color;
+    canopy.params = map.params;
+    canopy.corner = map.corner;
+    canopy.size = map.size;
+    canopy.texels = FOLIAGE_FAR_CANOPY_SIZE;
+    // Its content and where it lies: a map that moved with its camera holds other ground.
+    const float square[3] = {map.corner.x, map.corner.y, map.size};
+    const uint64_t content = cache->get_key();
+    canopy.key = XXH3_64bits_withSeed(square, sizeof(square), content);
+    const auto* cover = &cache->get_cover();
+    canopy.covers = [cover, eye = get_terrain_sun_shadow_canopy_eye(map.corner)](const math::bbox& bounds)
+    {
+        return can_show_foliage_far_canopy(*cover, bounds, eye, 1.0f);
+    };
+    return canopy;
 }
 
 /// What the Terrain Sun Shadow debug view says when the scene's map is not there: why, by @p status.
@@ -531,8 +565,10 @@ void deferred::update_terrain_sun_shadow(const run_context& run)
     }
     APP_SCOPE_PERF("Rendering/Terrain/Sun Shadow");
     auto& shadow = engine::context().get_cached<terrain_system>().get_sun_shadow(*run.scn.registry);
-    // The light travels along its z axis.
-    shadow.update(*run.scn.registry, terrain_renderer_, -sun->frame.z_unit_axis(), config);
+    // The light travels along its z axis. The view's far canopy casts with the terrains: the first view each frame
+    // builds the map, and the crowns stand where they do in the world whichever view's square holds them.
+    const auto canopy = make_terrain_sun_shadow_canopy(find_foliage_far_canopy(run.rview));
+    shadow.update(*run.scn.registry, terrain_renderer_, -sun->frame.z_unit_axis(), config, canopy ? &*canopy : nullptr);
     const auto* map = shadow.get_map();
     if(map == nullptr)
     {

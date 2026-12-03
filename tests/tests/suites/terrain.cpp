@@ -35,6 +35,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/scene.h>
+#include <engine/foliage/foliage_far_canopy.h>
 #include <engine/physics/backend/physics_backend.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/rendering/camera.h>
@@ -1823,6 +1824,36 @@ void test_sun_shadow_key()
     moved[0].origin.x += 0.5f;
     check(make_terrain_sun_shadow_grid_key(moved, 1024) != grid, "so does a moved terrain");
     check(make_terrain_sun_shadow_grid_key(casters, 2048) != grid, "and another resolution");
+
+    // The height grid sees a far canopy from far past its square: every crown there stands at its full height, and
+    // every cell with plants can hold crowns.
+    const math::vec2 corner(-3072.0f, -3072.0f);
+    const float square = 8192.0f;
+    const math::vec3 eye = get_terrain_sun_shadow_canopy_eye(corner);
+    for(const math::vec3 point : {math::vec3(corner.x, 0.0f, corner.y), math::vec3(corner.x + square, 2000.0f, corner.y + square)})
+    {
+        const float distance = math::distance(eye, point);
+        check_near(get_foliage_far_canopy_weight(60000.0f, 40000.0f, 0.0f, 1.0f, distance), 1.0f, 1.0e-6f,
+                   "a crown with a long reach and no max distance stands whole from the grid's eye");
+        check_near(get_foliage_far_canopy_weight(60000.0f, 40000.0f, 5000.0f, 1.0f, distance), 1.0f, 1.0e-6f,
+                   "and one with a max distance");
+    }
+    foliage_far_canopy_cover cover;
+    const size_t cells = size_t(FOLIAGE_FAR_CANOPY_COVER) * FOLIAGE_FAR_CANOPY_COVER;
+    cover.start.assign(cells, std::numeric_limits<float>::infinity());
+    cover.cap.assign(cells, std::numeric_limits<float>::infinity());
+    cover.corner = corner;
+    cover.size = square;
+    cover.start[0] = 60000.0f;
+    const float cell = square / float(FOLIAGE_FAR_CANOPY_COVER);
+    const math::bbox planted(corner.x + 1.0f, 0.0f, corner.y + 1.0f, corner.x + cell - 1.0f, 10.0f, corner.y + cell - 1.0f);
+    const math::bbox bare(corner.x + 5.0f * cell, 0.0f, corner.y + 5.0f * cell, corner.x + 6.0f * cell, 10.0f, corner.y + 6.0f * cell);
+    check(can_show_foliage_far_canopy(cover, planted, eye, 1.0f) && !can_show_foliage_far_canopy(cover, bare, eye, 1.0f),
+          "from the grid's eye a cell with plants holds crowns, one without none");
+    const uint64_t forested = make_terrain_sun_shadow_grid_key(casters, 1024, 77u);
+    check(forested != grid && make_terrain_sun_shadow_grid_key(swapped, 1024, 77u) == forested &&
+              make_terrain_sun_shadow_grid_key(casters, 1024, 78u) != forested,
+          "a far canopy casting with the terrains makes another grid, and another canopy another again");
 
     // A sun on the rounding grid, turned by a tenth of a step and by a step and a half.
     const math::vec3 sun = round_terrain_sun_direction(make_sun(40.0f, 20.0f));

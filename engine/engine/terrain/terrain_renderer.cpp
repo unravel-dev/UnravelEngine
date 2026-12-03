@@ -644,9 +644,12 @@ void terrain_renderer::set_wanted(bool is_wanted)
     {
         entry.second->set_wanted(is_wanted);
     }
-    if(far_canopy_program_)
+    for(auto* programs : {&far_canopy_programs_, &far_canopy_position_programs_})
     {
-        far_canopy_program_->set_wanted(is_wanted);
+        for(auto& entry : *programs)
+        {
+            entry.second->set_wanted(is_wanted);
+        }
     }
     if(!is_wanted)
     {
@@ -853,13 +856,8 @@ auto terrain_renderer::get_patch_bounds(const terrain_draw& draw, const terrain_
     return make_node_box(draw, patch.tile, patch.first_x, patch.first_z, quads, node);
 }
 
-auto terrain_renderer::has_instance_room(const std::vector<terrain_draw>& draws) -> bool
+auto terrain_renderer::has_instance_room(uint32_t patches) -> bool
 {
-    uint32_t patches = 0;
-    for(const auto& draw : draws)
-    {
-        patches += uint32_t(draw.patches.size());
-    }
     return patches == 0 || bgfx::getAvailInstanceDataBuffer(patches, TERRAIN_INSTANCE_STRIDE) >= patches;
 }
 
@@ -1409,27 +1407,83 @@ auto terrain_renderer::submit_position_only(bgfx::ViewId view,
 auto terrain_renderer::submit_far_canopy(bgfx::ViewId view,
                                          const terrain_draw& draw,
                                          const asset_handle<gfx::shader>& fragment,
+                                         uint64_t state,
                                          const std::function<void()>& set_values,
-                                         const std::function<bool(const terrain_patch&)>& include) -> uint32_t
+                                         const std::function<bool(const terrain_patch&)>& include,
+                                         bool* is_complete) -> uint32_t
 {
+    if(is_complete != nullptr)
+    {
+        *is_complete = false;
+    }
     if(!is_wanted_ || !fragment)
     {
         return 0;
     }
-    if(!far_canopy_program_)
+    return submit_far_canopy_program(view, draw, get_far_canopy_program(fragment, false), state, set_values, include, is_complete);
+}
+
+auto terrain_renderer::prepare_far_canopy_position(const asset_handle<gfx::shader>& fragment) -> bool
+{
+    if(!is_wanted_ || !fragment)
     {
-        far_canopy_program_ = std::make_unique<gpu_program>(vertex_shader_, "far_canopy", fragment, gfx::shader::DEFAULT_VARIANT);
+        return false;
     }
-    if(!far_canopy_program_->begin())
+    auto& program = get_far_canopy_program(fragment, true);
+    const bool is_ready = program.begin();
+    program.end();
+    return is_ready;
+}
+
+auto terrain_renderer::submit_far_canopy_position(bgfx::ViewId view,
+                                                  const terrain_draw& draw,
+                                                  const asset_handle<gfx::shader>& fragment,
+                                                  uint64_t state,
+                                                  const std::function<void()>& set_values,
+                                                  const std::function<bool(const terrain_patch&)>& include,
+                                                  bool* is_complete) -> uint32_t
+{
+    if(is_complete != nullptr)
+    {
+        *is_complete = false;
+    }
+    if(!is_wanted_ || !fragment)
     {
         return 0;
     }
-    // Nearer or equal: where the plants have barely faded the shell rises only a little over the terrain.
-    const uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_MSAA |
-                           gfx::depth_test_nearer_or_equal | BGFX_STATE_CULL_CCW;
-    const uint32_t draws =
-        submit_patches(view, draw, far_canopy_program_->native_handle(), state, BGFX_STENCIL_NONE, set_values, false, include);
-    far_canopy_program_->end();
+    return submit_far_canopy_program(view, draw, get_far_canopy_program(fragment, true), state, set_values, include, is_complete);
+}
+
+auto terrain_renderer::get_far_canopy_program(const asset_handle<gfx::shader>& fragment, bool is_position) -> gpu_program&
+{
+    auto& program = (is_position ? far_canopy_position_programs_ : far_canopy_programs_)[fragment.id()];
+    if(!program)
+    {
+        const char* variant = is_position ? "far_canopy_position" : "far_canopy";
+        program = std::make_unique<gpu_program>(vertex_shader_, variant, fragment, gfx::shader::DEFAULT_VARIANT);
+    }
+    return *program;
+}
+
+auto terrain_renderer::submit_far_canopy_program(bgfx::ViewId view,
+                                                 const terrain_draw& draw,
+                                                 gpu_program& program,
+                                                 uint64_t state,
+                                                 const std::function<void()>& set_values,
+                                                 const std::function<bool(const terrain_patch&)>& include,
+                                                 bool* is_complete) -> uint32_t
+{
+    if(!program.begin())
+    {
+        return 0;
+    }
+    bool has_room = true;
+    const uint32_t draws = submit_patches(view, draw, program.native_handle(), state, BGFX_STENCIL_NONE, set_values, false, include, &has_room);
+    program.end();
+    if(is_complete != nullptr)
+    {
+        *is_complete = has_room;
+    }
     return draws;
 }
 

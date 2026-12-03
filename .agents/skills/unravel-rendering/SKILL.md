@@ -178,7 +178,11 @@ Pipeline, targets and draws:
   browsers start at 1024 and 2 at most, which the project audit compares). They are the project's for every view, one
   map serving every view of a scene. Off, no map is built (terrain_system lets every map go at once), the lights and
   the fog keep their cascades alone (a probe capture's cascades hold no terrain, so its terrain shadows go) and the GI
-  cards the distance field's stretch of the ray.
+  cards the distance field's stretch of the ray. The height grid also takes the far canopy of the view that builds the
+  map (the first each frame): its shell, every crown standing (`vs_terrain` far_canopy_position, an eye
+  TERRAIN_SUN_SHADOW_CANOPY_EYE past its square), so distant forests shadow the ground beside them; the canopy map's key and
+  square are part of the grid's key, so the grid draws again when that view's canopy map moves (256 m) or its plants
+  change.
 - An overlay that must win over coplanar geometry (the editor grid) biases by a few ulps plus a fraction of a
   pixel of depth slope (`max(abs(dFdx(d)), abs(dFdy(d)))`), not a constant in device depth; check D3D and GL.
 - The World Normal debug view writes the normal unremapped: surfaces facing -x, -y or -z read black.

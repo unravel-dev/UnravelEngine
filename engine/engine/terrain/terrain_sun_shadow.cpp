@@ -32,6 +32,9 @@ constexpr float GRID_DEPTH_MARGIN = 10.0f;
 constexpr uint32_t GRID_PATCH_QUADS = 64;
 /// The stage the sweep reads its source at (fs_terrain_sun_shadow.eshader).
 constexpr uint8_t SOURCE_STAGE = 0;
+/// The stages the terrain vertex shader's far_canopy variant reads the far canopy's maps at (vs_terrain.eshader).
+constexpr uint8_t CANOPY_COLOR_STAGE = 0;
+constexpr uint8_t CANOPY_PARAMS_STAGE = 1;
 
 /// Where the height grid's camera stands over @p frame's box, and the depths it takes in.
 struct grid_view
@@ -126,6 +129,39 @@ auto has_extent(const math::bbox& casters, uint32_t resolution) -> bool
 auto get_half_float_step(float value) -> float
 {
     return std::ldexp(1.0f, std::max(std::ilogb(std::max(std::abs(value), 1.0e-4f)), -14) - 10);
+}
+
+/// Whether @p canopy holds maps the height grid can draw from.
+auto has_canopy_maps(const terrain_sun_shadow_canopy* canopy) -> bool
+{
+    return canopy != nullptr && canopy->color && canopy->params && canopy->size > 0.0f && canopy->texels > 0;
+}
+
+/// Whether @p canopy's crowns can stand on @p patch of @p draw.
+auto can_canopy_stand_on(const terrain_sun_shadow_canopy& canopy, const terrain_draw& draw, const terrain_patch& patch) -> bool
+{
+    return !canopy.covers || canopy.covers(terrain_renderer::get_patch_bounds(draw, patch));
+}
+
+/// The patches @p draws selected, and of them those @p canopy (null for none) can stand on: the instances the height
+/// grid takes.
+auto get_grid_patch_count(const std::vector<terrain_draw>& draws, const terrain_sun_shadow_canopy* canopy) -> uint32_t
+{
+    uint32_t patches = 0;
+    for(const auto& draw : draws)
+    {
+        patches += uint32_t(draw.patches.size());
+        if(canopy != nullptr)
+        {
+            patches += uint32_t(std::count_if(draw.patches.begin(),
+                                              draw.patches.end(),
+                                              [&](const terrain_patch& patch)
+                                              {
+                                                  return can_canopy_stand_on(*canopy, draw, patch);
+                                              }));
+        }
+    }
+    return patches;
 }
 
 /// The world box of @p casters.
@@ -292,7 +328,8 @@ auto get_terrain_sun_shadow_pass(const terrain_sun_shadow_frame& frame, uint32_t
     return pass;
 }
 
-auto make_terrain_sun_shadow_grid_key(std::vector<terrain_sun_shadow_caster> casters, uint32_t resolution) -> uint64_t
+auto make_terrain_sun_shadow_grid_key(std::vector<terrain_sun_shadow_caster> casters, uint32_t resolution, uint64_t canopy_key)
+    -> uint64_t
 {
     const auto order = [](const terrain_sun_shadow_caster& caster)
     {
@@ -311,7 +348,7 @@ auto make_terrain_sun_shadow_grid_key(std::vector<terrain_sun_shadow_caster> cas
         key = XXH3_64bits_withSeed(&caster.data_key, sizeof(caster.data_key), key);
         key = XXH3_64bits_withSeed(origin, sizeof(origin), key);
     }
-    return key;
+    return XXH3_64bits_withSeed(&canopy_key, sizeof(canopy_key), key);
 }
 
 auto make_terrain_sun_shadow_key(uint64_t grid_key, const math::vec3& sun) -> uint64_t
@@ -381,6 +418,9 @@ void terrain_sun_shadow::release()
     grid_.reset();
     has_grid_ = false;
     has_drawn_grid_ = false;
+    lacks_canopy_ = false;
+    has_missed_canopy_ = false;
+    canopy_misses_ = 0;
     grid_key_ = 0;
     start_program_.reset();
     sweep_program_.reset();
@@ -406,6 +446,10 @@ auto terrain_sun_shadow::prepare_programs() -> bool
             uniforms_cache cache;
             cache.cache_uniform(nullptr, u_build_, "u_terrain_sun_shadow_build", bgfx::UniformType::Vec4, 3);
             cache.cache_uniform(nullptr, s_source_, "s_terrain_sun_shadow_source", bgfx::UniformType::Sampler);
+            cache.cache_uniform(nullptr, s_canopy_color_, "s_far_canopy_color", bgfx::UniformType::Sampler);
+            cache.cache_uniform(nullptr, s_canopy_params_, "s_far_canopy_params", bgfx::UniformType::Sampler);
+            cache.cache_uniform(nullptr, u_canopy_map_, "u_far_canopy_map", bgfx::UniformType::Vec4);
+            cache.cache_uniform(nullptr, u_canopy_view_, "u_far_canopy_view", bgfx::UniformType::Vec4);
         }
         auto& am = engine::context().get_cached<asset_manager>();
         const auto vertex = am.get_asset<gfx::shader>("engine:/data/shaders/vs_clip_quad.eshader");
@@ -539,7 +583,9 @@ auto terrain_sun_shadow::start_build(uint64_t key, uint64_t grid_key, const terr
     return true;
 }
 
-auto terrain_sun_shadow::draw_grid(const std::vector<terrain_draw>& draws, terrain_renderer& renderer) -> bool
+auto terrain_sun_shadow::draw_grid(const std::vector<terrain_draw>& draws,
+                                   terrain_renderer& renderer,
+                                   const terrain_sun_shadow_canopy* canopy) -> bool
 {
     const terrain_sun_shadow_frame& frame = build_->frame;
     std::vector<terrain_draw> grid_draws = draws;
@@ -550,8 +596,10 @@ auto terrain_sun_shadow::draw_grid(const std::vector<terrain_draw>& draws, terra
     }
     // All of them or none: a grid missing some would be kept as whole. A frame without room tries again later. The
     // grid draws at the start of its view's camera frame, ahead of that view's instanced draws (views rendered before
-    // it in the frame have taken theirs), and takes about (grid texels / GRID_PATCH_QUADS)^2 instances of a terrain.
-    if(!terrain_renderer::has_instance_room(grid_draws))
+    // it in the frame have taken theirs), and takes about (grid texels / GRID_PATCH_QUADS)^2 instances of a terrain,
+    // and one more for each patch a far canopy stands on. A far canopy without room of its own is left out of this
+    // grid, so the terrains still cast, and tried again at the grid's pace a few times (lacks_canopy_).
+    if(!terrain_renderer::has_instance_room(get_grid_patch_count(grid_draws, nullptr)))
     {
         static bool is_reported = false;
         if(!is_reported)
@@ -561,6 +609,18 @@ auto terrain_sun_shadow::draw_grid(const std::vector<terrain_draw>& draws, terra
                            "frame that has some.");
         }
         return false;
+    }
+    const bool draws_canopy = canopy != nullptr && terrain_renderer::has_instance_room(get_grid_patch_count(grid_draws, canopy));
+    has_missed_canopy_ = canopy != nullptr && !draws_canopy;
+    if(has_missed_canopy_)
+    {
+        static bool is_canopy_reported = false;
+        if(!is_canopy_reported)
+        {
+            is_canopy_reported = true;
+            APPLOG_WARNING("The far canopy found no room in the frame's instance buffers beside the terrains' sun shadow "
+                           "grid, so the terrains cast without it. It is tried again a few times, then when it changes.");
+        }
     }
     const camera grid_camera = make_terrain_sun_shadow_camera(frame);
     gfx::render_pass pass("Terrain/Sun Shadow Grid");
@@ -577,10 +637,54 @@ auto terrain_sun_shadow::draw_grid(const std::vector<terrain_draw>& draws, terra
         renderer.submit_position_only(pass.id, draw, grid_fragment_, gfx::shader::DEFAULT_VARIANT, state, [] {}, &is_draw_complete);
         is_complete = is_complete && is_draw_complete;
     }
+    if(draws_canopy)
+    {
+        is_complete = draw_grid_canopy(pass.id, grid_draws, renderer, *canopy, state) && is_complete;
+    }
     return is_complete;
 }
 
-auto terrain_sun_shadow::prepare_grid(const std::vector<terrain_draw>& draws, terrain_renderer& renderer) -> bool
+void terrain_sun_shadow::count_canopy_miss(const terrain_sun_shadow_canopy* missed)
+{
+    if(missed == nullptr)
+    {
+        canopy_misses_ = 0;
+        return;
+    }
+    canopy_misses_ = missed->key == missed_canopy_key_ ? canopy_misses_ + 1u : 1u;
+    missed_canopy_key_ = missed->key;
+}
+
+auto terrain_sun_shadow::draw_grid_canopy(bgfx::ViewId view,
+                                          const std::vector<terrain_draw>& draws,
+                                          terrain_renderer& renderer,
+                                          const terrain_sun_shadow_canopy& canopy,
+                                          uint64_t state) -> bool
+{
+    const auto set_values = [&]()
+    {
+        gfx::set_texture(s_canopy_color_, CANOPY_COLOR_STAGE, canopy.color);
+        gfx::set_texture(s_canopy_params_, CANOPY_PARAMS_STAGE, canopy.params);
+        gfx::set_uniform(u_canopy_map_, math::vec4(canopy.corner, 1.0f / canopy.size, float(canopy.texels)));
+        gfx::set_uniform(u_canopy_view_, math::vec4(get_terrain_sun_shadow_canopy_eye(canopy.corner), 1.0f));
+    };
+    bool is_complete = true;
+    for(const auto& draw : draws)
+    {
+        const auto has_crowns = [&](const terrain_patch& patch)
+        {
+            return can_canopy_stand_on(canopy, draw, patch);
+        };
+        bool is_draw_complete = true;
+        renderer.submit_far_canopy_position(view, draw, grid_fragment_, state, set_values, has_crowns, &is_draw_complete);
+        is_complete = is_complete && is_draw_complete;
+    }
+    return is_complete;
+}
+
+auto terrain_sun_shadow::prepare_grid(const std::vector<terrain_draw>& draws,
+                                      terrain_renderer& renderer,
+                                      const terrain_sun_shadow_canopy* canopy) -> bool
 {
     if(has_grid_ && grid_key_ == build_->grid_key)
     {
@@ -588,8 +692,15 @@ auto terrain_sun_shadow::prepare_grid(const std::vector<terrain_draw>& draws, te
     }
     // The pass clears the grid: until a draw of every patch fills it, it holds no terrains. The grid's pace counts
     // from the grids drawn whole.
-    has_grid_ = draw_grid(draws, renderer);
-    grid_key_ = build_->grid_key;
+    has_grid_ = draw_grid(draws, renderer, canopy);
+    // A kept grid that left its canopy out holds no key, so the next build draws it again: a few in a row, then the
+    // canopy waits for a change of its own.
+    if(has_grid_)
+    {
+        count_canopy_miss(has_missed_canopy_ ? canopy : nullptr);
+        lacks_canopy_ = canopy_misses_ > 0u && canopy_misses_ < TERRAIN_SUN_SHADOW_CANOPY_TRIES;
+    }
+    grid_key_ = lacks_canopy_ ? 0 : build_->grid_key;
     if(has_grid_)
     {
         grid_frame_ = updated_frame_;
@@ -641,7 +752,8 @@ void terrain_sun_shadow::publish_finished_build()
     // The last pass wrote the slot of its index.
     const size_t last = build_->slots[(build_->frame.pass_count - 1u) % 2];
     map_ = map{targets_[last], build_->frame, get_next_map_serial()};
-    map_key_ = build_->key;
+    // One over a grid that left its canopy out is built again.
+    map_key_ = lacks_canopy_ ? 0 : build_->key;
     // Programs built again while it ran build it again.
     map_revision_ = build_->revision;
     build_.reset();
@@ -677,9 +789,8 @@ auto terrain_sun_shadow::is_map_current(uint64_t key) -> bool
     {
         return false;
     }
-    // Programs built again (their shaders reloaded, which asking them picks up) build the map again once they are
-    // ready.
-    return !prepare_programs() || get_program_revision() == map_revision_;
+    // Programs built again (their shaders reloaded, which update's prepare_programs picks up) build the map again.
+    return get_program_revision() == map_revision_;
 }
 
 auto terrain_sun_shadow::waits_for_grid_pace(uint64_t grid_key) const -> bool
@@ -729,7 +840,11 @@ auto terrain_sun_shadow::plan_build(uint64_t key, uint64_t grid_key, const terra
     return start_build(key, grid_key, frame, runs_in_one_frame(budget, frame.pass_count));
 }
 
-void terrain_sun_shadow::update(entt::registry& registry, terrain_renderer& renderer, const math::vec3& toward_sun, const settings& config)
+void terrain_sun_shadow::update(entt::registry& registry,
+                                terrain_renderer& renderer,
+                                const math::vec3& toward_sun,
+                                const settings& config,
+                                const terrain_sun_shadow_canopy* canopy)
 {
     if(!begin_frame())
     {
@@ -760,21 +875,40 @@ void terrain_sun_shadow::update(entt::registry& registry, terrain_renderer& rend
     {
         return;
     }
-    const auto frame = casters.empty() ? hpp::nullopt : make_terrain_sun_shadow_frame(get_caster_box(casters), toward_sun, resolution);
+    if(casters.empty())
+    {
+        release();
+        status_ = status::no_casters;
+        return;
+    }
+    // The programs first: a far canopy casts once its program can draw, so one still loading, or one a device cannot
+    // make, leaves the terrains' map to build without it.
+    if(!prepare_programs())
+    {
+        return;
+    }
+    const terrain_sun_shadow_canopy* cast_canopy =
+        has_canopy_maps(canopy) && renderer.prepare_far_canopy_position(grid_fragment_) ? canopy : nullptr;
+    math::bbox box = get_caster_box(casters);
+    if(cast_canopy != nullptr)
+    {
+        box.max.y += TERRAIN_SUN_SHADOW_CANOPY_HEADROOM;
+    }
+    const auto frame = make_terrain_sun_shadow_frame(box, toward_sun, resolution);
     if(!frame)
     {
         release();
         status_ = status::no_casters;
         return;
     }
-    const uint64_t grid_key = make_terrain_sun_shadow_grid_key(casters, resolution);
+    const uint64_t grid_key = make_terrain_sun_shadow_grid_key(casters, resolution, cast_canopy != nullptr ? cast_canopy->key : 0);
     const uint64_t key = make_terrain_sun_shadow_key(grid_key, frame->sun);
-    if(!plan_build(key, grid_key, *frame, config.passes_per_frame) || !prepare_programs())
+    if(!plan_build(key, grid_key, *frame, config.passes_per_frame))
     {
         return;
     }
     // The first pass reads the grid.
-    if(build_->next_pass == 0 && !prepare_grid(draws, renderer))
+    if(build_->next_pass == 0 && !prepare_grid(draws, renderer, cast_canopy))
     {
         return;
     }
