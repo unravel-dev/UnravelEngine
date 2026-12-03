@@ -310,7 +310,7 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .shader_prefixes = FOLIAGE_FAR_CANOPY_SHADERS},
     {.name = "Terrain sun shadows",
      .key = "terrain_sun_shadow",
-     .fallback = "The Terrain Sun Shadow debug view shows no map.",
+     .fallback = "Terrains cast no shadow from the sun past its shadow distance.",
      .render_targets = TERRAIN_SUN_SHADOW_TARGETS},
 }};
 

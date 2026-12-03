@@ -16,8 +16,10 @@ constexpr uint8_t light_shadow_compare_stage = 12;
 constexpr uint8_t light_shadow_map_stage = 7;
 /// Sampler stage of the cloud shadow map in the directional light programs, after the 4 cascades.
 constexpr uint8_t light_cloud_shadow_stage = 11;
-/// The stages fs_pbr_lighting.sh declares the GPU pre-exposure at (PRE_EXPOSURE_STAGE): the direct light
-/// programs leave s_tex5 / s_tex6 unbound, the indirect ones keep 13 free.
+/// The terrains' sun shadow map (fs_pbr_lighting.sh): the stage only the indirect programs' traced reflections take.
+constexpr uint8_t light_terrain_sun_shadow_stage = 5;
+/// The stages fs_pbr_lighting.sh declares the GPU pre-exposure at (PRE_EXPOSURE_STAGE): in the direct light programs
+/// the indirect ones' s_tex6, in the indirect ones 13.
 constexpr uint8_t light_pre_exposure_stage = 6;
 constexpr uint8_t indirect_pre_exposure_stage = 13;
 
@@ -691,6 +693,10 @@ void deferred::run_direct_lighting_pass(scene& scn,
     context.buffer_size = buffer_size;
     context.pre_exposure = get_pre_exposure(rview);
     context.inv_view_proj_relative = camera.get_inverse_view_projection_relative();
+    context.terrain_shadow = terrain_sun_shadow_ && is_terrain_sun_shadow_lit_ ? &*terrain_sun_shadow_ : nullptr;
+    // A camera's cascades hold the terrains (gather_terrain_shadow_casters); a probe capture's hold none.
+    context.cascades_hold_terrains = current_run_ != nullptr && current_run_->is_camera_run();
+    const auto sun = context.terrain_shadow != nullptr ? pipeline::find_scene_sun(scn, limits) : hpp::nullopt;
     scn.registry->view<transform_component, light_component, active_component>().each(
         [&](auto e, auto&& transform_comp_ref, auto&& light_comp_ref, auto&& active)
         {
@@ -702,10 +708,12 @@ void deferred::run_direct_lighting_pass(scene& scn,
             const auto world_transform = light_component::get_light_frame(transform_comp_ref.get_transform_global());
             const auto& generator = light_comp_ref.get_shadowmap_generator();
             const bool has_shadows = light.casts_shadows && apply_shadows && generator.has_shadow_map();
+            const bool is_sun = sun && sun->component == &light_comp_ref;
             submit_light(light,
                          world_transform,
                          light_comp_ref.get_linear_color(),
                          has_shadows ? &generator : nullptr,
+                         is_sun,
                          context);
         });
     submit_particle_lights(scn, context);
@@ -717,6 +725,7 @@ void deferred::submit_light(const light& light,
                             const math::transform& world_transform,
                             const math::vec3& linear_color,
                             const shadow::shadowmap_generator* shadows,
+                            bool is_sun,
                             const light_submit_context& context)
 {
     const camera& camera = *context.cam;
@@ -776,7 +785,8 @@ void deferred::submit_light(const light& light,
 
     if(light.type == light_type::directional)
     {
-        float light_data[4] = {0.0f, 0.0f, 0.0f, contact_shadow_distance};
+        // x: whether the light's cascades hold the terrains (fs_pbr_lighting.sh u_sun_cascades_hold_terrains).
+        float light_data[4] = {context.cascades_hold_terrains ? 1.0f : 0.0f, 0.0f, 0.0f, contact_shadow_distance};
 
         gfx::set_uniform(lprogram.u_light_direction, light_direction);
         gfx::set_uniform(lprogram.u_light_data, light_data);
@@ -827,7 +837,8 @@ void deferred::submit_light(const light& light,
     {
         gfx::set_texture(lprogram.s_tex[i], i, context.gbuffer->get_texture(i));
     }
-    // Skip s_tex5 (RBUFFER) and s_tex6 (BRDF LUT) - not used by per-light direct shaders.
+    // s_tex5 (RBUFFER) and s_tex6 (BRDF LUT) are the indirect pass's: a directional light takes the terrains' sun shadow
+    // map at 5 and the pre-exposure at 6.
     if(has_shadows)
     {
         shadows->submit_uniforms(ANONYMOUS::light_shadow_map_stage, ANONYMOUS::light_shadow_compare_stage, camera_pos);
@@ -842,6 +853,14 @@ void deferred::submit_light(const light& light,
         gfx::set_texture(lprogram.s_cloudShadow,
                          ANONYMOUS::light_cloud_shadow_stage,
                          cloud_shadow.is_applied ? cloud_shadow_.map : default_textures::get().white_texture());
+        // The scene's sun with its cascades reads the terrains' map; zero rows tell any other light there is none.
+        const terrain_sun_shadow::map* terrain_shadow = is_sun && has_shadows ? context.terrain_shadow : nullptr;
+        const auto terrain_params = terrain_shadow != nullptr ? get_terrain_sun_shadow_reader_params(terrain_shadow->frame)
+                                                              : std::array<math::vec4, 3>{};
+        lprogram.u_terrain_sun_shadow->set_uniform(terrain_params.data(), uint16_t(terrain_params.size()));
+        gfx::set_texture(lprogram.s_terrain_sun_shadow,
+                         ANONYMOUS::light_terrain_sun_shadow_stage,
+                         terrain_shadow != nullptr ? terrain_shadow->texture : default_textures::get().white_texture());
     }
     bgfx::setScissor(rect.left, rect.top, rect.width(), rect.height());
     auto topology = gfx::clip_quad(1.0f);
@@ -907,7 +926,7 @@ void deferred::submit_particle_lights(scene& scn, const light_submit_context& co
         point.point_data.range = particle.range;
         math::transform place;
         place.set_position(particle.position);
-        submit_light(point, place, particle.color, nullptr, context);
+        submit_light(point, place, particle.color, nullptr, false, context);
     }
 }
 

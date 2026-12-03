@@ -1998,6 +1998,9 @@ void shadowmap_generator::update(const camera& cam, const light& l, const math::
         float mtxShadow[16];
 
         const float ymul = -0.5f;
+        // A directional light's cascade depth runs from 0.5 at its light-side plane to 1 at the far one (a linear map's
+        // with the 0.5 the lighting adds): the lighting measures from it how far toward the sun the cascade holds
+        // casters, and leaves ground past that to the terrains' sun shadow map (fs_pbr_lighting.sh).
         float zadd = (DepthImpl::Linear == settings_.m_depthImpl) ? 0.0f : 0.5f;
 
         // clang-format off

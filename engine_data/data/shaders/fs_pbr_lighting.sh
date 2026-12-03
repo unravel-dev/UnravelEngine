@@ -38,6 +38,21 @@ SAMPLER2D(s_cloudShadow, 11);
 #include "cloud_shadow.sh"
 #endif
 
+// The directional light programs read the terrains' sun shadow map; the indirect ones, which define DIRECTIONAL_LIGHT
+// too, keep their traced reflections on its stage.
+#if DIRECTIONAL_LIGHT && !PBR_INDIRECT
+#define PBR_TERRAIN_SUN_SHADOW 1
+// On the stage the indirect programs' traced reflections take: the direct ones bind none there. Zeros in its rows for
+// every light but the scene's sun (deferred::submit_light).
+SAMPLER2D(s_terrain_sun_shadow, 5);
+#include "terrain_sun_shadow.sh"
+/// 1 when the light's cascades hold the terrains (a camera's), 0 when they hold none (a probe capture's): the map then
+/// counts their ground at any distance.
+#define u_sun_cascades_hold_terrains u_light_data.x
+#else
+#define PBR_TERRAIN_SUN_SHADOW 0
+#endif
+
 // 0 in the "_no_contact" light programs, which deferred::get_light_program picks for a light without contact
 // shadows: a ray march behind a uniform branch still holds its registers on every pixel, and the light passes are
 // register bound on mobile GPUs.
@@ -524,6 +539,8 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
     float z2 = v_texcoord2.z + zBase;
     float z3 = v_texcoord3.z + zBase;
     float z4 = v_texcoord4.z + zBase;
+    // The answering cascade's depth of the receiver: its maps hold the casters between it and the light-side plane.
+    float cascadeDepth = 0.5;
 
 	bool selection0 = all(lessThan(texcoord1, vec2_splat(0.99))) && all(greaterThan(texcoord1, vec2_splat(0.01))) && z1 > 0.0 && z1 < 1.0;
 	bool selection1 = all(lessThan(texcoord2, vec2_splat(0.99))) && all(greaterThan(texcoord2, vec2_splat(0.01))) && z2 > 0.0 && z2 < 1.0;
@@ -538,6 +555,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
         colorCoverage = vec3(-coverage, coverage, -coverage);
         terms = csmCascadeShadow(s_shadowMap0 SHADOW_COMPARE_ARG(s_shadowDepth0), u_shadowMapMtx0, u_csmTexelWorld.x, cascadeScale, texelSize,
                                  world_position, world_normal, receiver, fragCoord, subsurface_density);
+        cascadeDepth = z1;
     }
     else if (selection1 && u_numSplits > 1)
     {
@@ -547,6 +565,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
         colorCoverage = vec3(coverage, coverage, -coverage);
         terms = csmCascadeShadow(s_shadowMap1 SHADOW_COMPARE_ARG(s_shadowDepth1), u_shadowMapMtx1, u_csmTexelWorld.y, cascadeScale, texelSize/2.0,
                                  world_position, world_normal, receiver, fragCoord, subsurface_density);
+        cascadeDepth = z2;
     }
     else if (selection2 && u_numSplits > 2)
     {
@@ -556,6 +575,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
         colorCoverage = vec3(-coverage, -coverage, coverage);
         terms = csmCascadeShadow(s_shadowMap2 SHADOW_COMPARE_ARG(s_shadowDepth2), u_shadowMapMtx2, u_csmTexelWorld.z, cascadeScale, texelSize/3.0,
                                  world_position, world_normal, receiver, fragCoord, subsurface_density);
+        cascadeDepth = z3;
     }
     else if (selection3 && u_numSplits > 3)
     {
@@ -565,6 +585,7 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
         colorCoverage = vec3(coverage, -coverage, -coverage);
         terms = csmCascadeShadow(s_shadowMap3 SHADOW_COMPARE_ARG(s_shadowDepth3), u_shadowMapMtx3, u_csmTexelWorld.w, cascadeScale, texelSize/4.0,
                                  world_position, world_normal, receiver, fragCoord, subsurface_density);
+        cascadeDepth = z4;
     }
 
     // Shadow distance: the last cascade fades out over its outer part instead of ending on the
@@ -574,8 +595,21 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
     if (u_numSplits > 2) farLast = u_csmFarDistances.z;
     if (u_numSplits > 3) farLast = u_csmFarDistances.w;
     float distanceFade = smoothstep(farLast * SHADOW_CASCADE_FADE_START, farLast, viewDepth);
+#if PBR_TERRAIN_SUN_SHADOW
+    // The terrains shadow the receiver from their sun shadow map: past the shadow distance from ground at any
+    // distance, inside it only from ground past what the cascade holds toward the sun. A cascade's depth is 0.5 at its
+    // light-side plane (shadowmap_generator's bias matrix) and grows by u_shadowBiasParams.y a metre along the light;
+    // its casters are kept up to the shadow distance along it. The map measures across the ground. Without a cascade,
+    // or with cascades that hold no terrain, nothing is held.
+    float heldAlongLight = min(max(cascadeDepth - 0.5, 0.0) / u_shadowBiasParams.y, farLast) * u_sun_cascades_hold_terrains;
+    float cascadeReach = heldAlongLight * length(light_dir.xz);
+    vec2 terrain = TerrainSunShadowSplit(viewOffsetToWorld(world_position), cascadeReach);
+    terms.surface = mix(min(terms.surface, terrain.y), terrain.x, distanceFade);
+    terms.transmission = mix(min(terms.transmission, terrain.y), terrain.x, distanceFade);
+#else
     terms.surface = mix(terms.surface, 1.0, distanceFade);
     terms.transmission = mix(terms.transmission, 1.0, distanceFade);
+#endif
 #elif SM_OMNI
     vec2 texelSize = vec2_splat(u_shadowMapTexelSize/4.0);
 

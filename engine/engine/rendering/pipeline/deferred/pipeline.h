@@ -785,11 +785,14 @@ private:
     /// The camera frame's casting terrains, as one caster a tile in instance_source_casters_; after
     /// gather_instance_sources, which empties that list.
     void gather_terrain_shadow_casters(const run_context& run);
-    /// Whether @p run reads the terrains' sun shadow map: a camera run showing the Terrain Sun Shadow debug view.
+    /// Whether @p run builds the terrains' sun shadow map: a camera run with shadows, whose lighting and the probe
+    /// captures in it (from ground at any distance: their cascades hold no terrain) read it, or one showing the Terrain
+    /// Sun Shadow debug view.
     auto wants_terrain_sun_shadow(const run_context& run) const -> bool;
     /// Brings the scene's terrain sun shadow map up to date for the sun (terrain_system::get_sun_shadow), and keeps the
-    /// finished one for the run's readers in terrain_sun_shadow_; none when the run does not read it, and for a run
-    /// that does, why there is none in terrain_sun_shadow_absence_.
+    /// finished one for the run's readers in terrain_sun_shadow_: its lighting, unless it leaves out the layer of a
+    /// terrain that casts into it (is_terrain_sun_shadow_lit_), and the debug view. For a run that wants it, why there
+    /// is none in terrain_sun_shadow_absence_.
     void update_terrain_sun_shadow(const run_context& run);
     /// A Foliage component as a caster of the camera frame's shadow maps: its plants, chosen once per light for every
     /// face of it at the first face that draws (select_foliage_shadows, or the GPU cull dispatched into that face's
@@ -1150,6 +1153,7 @@ private:
             cache_uniform(program.get(), u_inv_view_proj_relative, "u_invViewProjRelative", bgfx::UniformType::Mat4);
             cache_uniform(program.get(), u_cloudShadow, "u_cloudShadow", bgfx::UniformType::Vec4);
             cache_uniform(program.get(), u_cloudShadow2, "u_cloudShadow2", bgfx::UniformType::Vec4);
+            cache_uniform(program.get(), u_terrain_sun_shadow, "u_terrain_sun_shadow", bgfx::UniformType::Vec4, 3);
             // Set by the light's shadowmap_generator; registered here so it exists before the program links (GL).
             cache_uniform(program.get(), u_shadowAtlasRect, "u_shadowAtlasRect", bgfx::UniformType::Vec4);
 
@@ -1161,6 +1165,7 @@ private:
             cache_uniform(program.get(), s_tex[5], "s_tex5", bgfx::UniformType::Sampler);
             cache_uniform(program.get(), s_tex[6], "s_tex6", bgfx::UniformType::Sampler);
             cache_uniform(program.get(), s_cloudShadow, "s_cloudShadow", bgfx::UniformType::Sampler);
+            cache_uniform(program.get(), s_terrain_sun_shadow, "s_terrain_sun_shadow", bgfx::UniformType::Sampler);
         }
         gfx::program::uniform_ptr u_light_position;
         gfx::program::uniform_ptr u_light_direction;
@@ -1174,9 +1179,12 @@ private:
         gfx::program::uniform_ptr u_inv_view_proj_relative;
         gfx::program::uniform_ptr u_cloudShadow;
         gfx::program::uniform_ptr u_cloudShadow2;
+        /// The terrains' sun shadow map's rows (terrain_sun_shadow.sh), and the map.
+        gfx::program::uniform_ptr u_terrain_sun_shadow;
         gfx::program::uniform_ptr u_shadowAtlasRect;
         std::array<gfx::program::uniform_ptr, 7> s_tex;
         gfx::program::uniform_ptr s_cloudShadow;
+        gfx::program::uniform_ptr s_terrain_sun_shadow;
 
         std::shared_ptr<gpu_program> program;
     };
@@ -1385,6 +1393,10 @@ private:
         pre_exposure_state pre_exposure{};
         /// The camera's get_inverse_view_projection_relative, once for every light of the pass.
         math::mat4 inv_view_proj_relative{1.0f};
+        /// The terrains' sun shadow map the scene's sun reads (terrain_sun_shadow_), or null.
+        const terrain_sun_shadow::map* terrain_shadow = nullptr;
+        /// Whether the run's cascades hold the terrains: a camera run's do, a probe capture's hold none.
+        bool cascades_hold_terrains = false;
     };
 
     /**
@@ -1392,11 +1404,14 @@ private:
      * @param world_transform The light's place, its scale reset.
      * @param linear_color The light's linear color (the atmosphere's transmittance included for the sky's sun).
      * @param shadows The light's shadow maps, or null to draw it without a shadow.
+     * @param is_sun Whether the light is the scene's sun (pipeline::find_scene_sun): with shadows, the terrains'
+     *        sun shadow map shadows it too.
      */
     void submit_light(const light& light,
                       const math::transform& world_transform,
                       const math::vec3& linear_color,
                       const shadow::shadowmap_generator* shadows,
+                      bool is_sun,
                       const light_submit_context& context);
 
     /// Lights the brightest particles of the emitters that ask for it (emitter_render_desc::light_count) give off.
@@ -1612,6 +1627,8 @@ private:
     /// The scene's finished terrain sun shadow map as this run reads it (update_terrain_sun_shadow); none when the run
     /// does not read it or the scene has none yet.
     hpp::optional<terrain_sun_shadow::map> terrain_sun_shadow_;
+    /// Whether the run's lighting reads terrain_sun_shadow_ (the debug view reads it whenever it is there).
+    bool is_terrain_sun_shadow_lit_ = false;
     /// Why a run that reads the map has none, as the debug view says it; null otherwise.
     const char* terrain_sun_shadow_absence_ = nullptr;
     /// The FOLIAGE variants' uniforms, and the G-buffer programs of foliage: the default fragment variant, and the

@@ -108,6 +108,19 @@ void set_foliage_ground_rows(foliage_ground_map& map, const math::mat4& view_pro
     map.rows[1] = math::vec4(-along_x.y * 0.5f, -along_z.y * 0.5f, 0.5f - at.y * 0.5f, half_texel);
 }
 
+/// Whether every active terrain of @p registry that casts shadows is on a layer @p render_mask draws: the map holds them
+/// all, and a view that leaves one out takes its shadow from the cascades alone, which leave it out too.
+auto are_casters_rendered(entt::registry& registry, const layer_mask& render_mask) -> bool
+{
+    bool are_rendered = true;
+    registry.view<terrain_component, active_component>().each(
+        [&](auto entity, auto&& terrain, auto&& /*active*/)
+        {
+            are_rendered = are_rendered && (!terrain.casts_shadows || pipeline::is_on_rendered_layer(registry, entity, render_mask));
+        });
+    return are_rendered;
+}
+
 /// What the Terrain Sun Shadow debug view says when the scene's map is not there: why, by @p status.
 auto get_terrain_sun_shadow_absence(terrain_sun_shadow::status status) -> const char*
 {
@@ -437,12 +450,13 @@ void deferred::bind_terrain_blend()
 
 auto deferred::wants_terrain_sun_shadow(const run_context& run) const -> bool
 {
-    return run.is_camera_run() && debug_pass_ == debug_pass_terrain_sun_shadow;
+    return run.is_camera_run() && (run.runs_shadow_step() || debug_pass_ == debug_pass_terrain_sun_shadow);
 }
 
 void deferred::update_terrain_sun_shadow(const run_context& run)
 {
     terrain_sun_shadow_.reset();
+    is_terrain_sun_shadow_lit_ = false;
     terrain_sun_shadow_absence_ = nullptr;
     if(!wants_terrain_sun_shadow(run))
     {
@@ -476,16 +490,25 @@ void deferred::update_terrain_sun_shadow(const run_context& run)
                                           : "The scene's strongest directional light casts no shadows.";
         return;
     }
-    APP_SCOPE_PERF("Rendering/Terrain/Sun Shadow");
-    auto& shadow = engine::context().get_cached<terrain_system>().get_sun_shadow(*run.scn.registry);
-    // The light travels along its z axis. The debug view builds the map at its default size.
-    shadow.update(*run.scn.registry, terrain_renderer_, -sun->frame.z_unit_axis(), terrain_sun_shadow::settings{});
-    if(const auto* map = shadow.get_map())
+    // The run's lighting reads the map when it draws shadows and every terrain that casts into it: a view that leaves
+    // one out takes its shadow from the cascades alone, which leave it out too. The debug view shows the map either way.
+    const bool is_lit = run.runs_shadow_step() && are_casters_rendered(*run.scn.registry, run.render_mask);
+    if(!is_lit && debug_pass_ != debug_pass_terrain_sun_shadow)
     {
-        terrain_sun_shadow_ = *map;
         return;
     }
-    terrain_sun_shadow_absence_ = get_terrain_sun_shadow_absence(shadow.get_status());
+    APP_SCOPE_PERF("Rendering/Terrain/Sun Shadow");
+    auto& shadow = engine::context().get_cached<terrain_system>().get_sun_shadow(*run.scn.registry);
+    // The light travels along its z axis. The map is built at its default size.
+    shadow.update(*run.scn.registry, terrain_renderer_, -sun->frame.z_unit_axis(), terrain_sun_shadow::settings{});
+    const auto* map = shadow.get_map();
+    if(map == nullptr)
+    {
+        terrain_sun_shadow_absence_ = get_terrain_sun_shadow_absence(shadow.get_status());
+        return;
+    }
+    terrain_sun_shadow_ = *map;
+    is_terrain_sun_shadow_lit_ = is_lit;
 }
 
 void deferred::gather_terrain_shadow_casters(const run_context& run)
