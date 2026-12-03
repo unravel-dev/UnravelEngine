@@ -24,6 +24,9 @@ struct performance_setting
     std::string (*describe)(const settings& value);
     /// Copies the setting from `from` into `to`, leaving everything else.
     void (*copy)(settings& to, const settings& from);
+    /// Whether the setting does anything in `value`, null for always: a profile in which it does nothing is not
+    /// compared (a budget for a map the profile turns off).
+    bool (*applies)(const settings& value) = nullptr;
 };
 
 /// Every setting the settings rules compare with a platform's starting values.

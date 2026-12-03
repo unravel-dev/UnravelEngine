@@ -413,6 +413,45 @@ auto make_settings() -> std::vector<performance_setting>
          {
              to.graphics.terrain.pixel_error = from.graphics.terrain.pixel_error;
          }},
+        {"graphics/terrain/sun_shadows",
+         "Graphics > Terrain > Sun Shadows",
+         "A larger terrain sun shadow map takes more memory, and each new map costs more to build when the sun "
+         "turns, on a phone's graphics processor and on a browser's.",
+         [](const settings& value)
+         {
+             return static_cast<std::int64_t>(value.graphics.terrain.get_sun_shadow_resolution());
+         },
+         [](const settings& value)
+         {
+             const uint32_t resolution = value.graphics.terrain.get_sun_shadow_resolution();
+             return resolution == 0 ? std::string("Off") : std::to_string(resolution);
+         },
+         [](settings& to, const settings& from)
+         {
+             to.graphics.terrain.sun_shadows = from.graphics.terrain.sun_shadows;
+         }},
+        {"graphics/terrain/sun_shadow_passes_per_frame",
+         "Graphics > Terrain > Sun Shadow Passes Per Frame",
+         "Each pass of a new terrain sun shadow map runs over the whole map, so the passes a frame runs while the sun "
+         "turns add to that frame's cost on a phone's graphics processor and on a browser's. A budget below the "
+         "map's passes keeps a third texture of the map instead.",
+         [](const settings& value)
+         {
+             return static_cast<std::int64_t>(value.graphics.terrain.get_sun_shadow_passes_per_frame());
+         },
+         [](const settings& value)
+         {
+             return std::to_string(value.graphics.terrain.get_sun_shadow_passes_per_frame());
+         },
+         [](settings& to, const settings& from)
+         {
+             to.graphics.terrain.sun_shadow_passes_per_frame = from.graphics.terrain.sun_shadow_passes_per_frame;
+         },
+         [](const settings& value)
+         {
+             // Without a map no pass runs.
+             return value.graphics.terrain.get_sun_shadow_resolution() != 0;
+         }},
         {"graphics/limits/max_bloom_mips",
          "Graphics > Allowed Features > Max Bloom Mips",
          "Each bloom mip is two render passes.",

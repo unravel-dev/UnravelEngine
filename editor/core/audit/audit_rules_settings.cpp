@@ -25,6 +25,10 @@ void check_costlier_than_start(rule_context& context, const profile_record& prof
     }
     for(const auto& setting : get_performance_settings())
     {
+        if(setting.applies != nullptr && !setting.applies(profile.resolved))
+        {
+            continue;
+        }
         const auto current = setting.cost(profile.resolved);
         const auto start = setting.cost(profile.start);
         if(current <= start)

@@ -171,8 +171,14 @@ Pipeline, targets and draws:
   to the shadow distance along the light) changes that reach; a probe capture's cascades hold no terrain, so its sun
   counts the map at any distance. The GI cards' sunlight multiplies in ground past the distance field's stretch of its
   shadow ray (200 m, less where the ray leaves the field's outermost level; the field holds every terrain), finding
-  the sun by its record in the GPU light buffer; a new map relights the cards like a new cloud shadow. Forward materials and lit particles have no stage left for the map (the user kept them on
-  cascades), and the directional PCF-compare light programs now use all 16 sampler stages.
+  the sun by its record in the GPU light buffer; a new map relights the cards like a new cloud shadow. Forward
+  materials and lit particles have no stage left for the map (the user kept them on cascades), and the directional
+  PCF-compare light programs now use all 16 sampler stages. The map's size and the passes a frame builds of it are
+  project settings (`graphics.terrain`: Sun Shadows Off / 512 / 1024 / 2048, Sun Shadow Passes Per Frame; phones and
+  browsers start at 1024 and 2 at most, which the project audit compares). They are the project's for every view, one
+  map serving every view of a scene. Off, no map is built (terrain_system lets every map go at once), the lights and
+  the fog keep their cascades alone (a probe capture's cascades hold no terrain, so its terrain shadows go) and the GI
+  cards the distance field's stretch of the ray.
 - An overlay that must win over coplanar geometry (the editor grid) biases by a few ulps plus a fraction of a
   pixel of depth slope (`max(abs(dFdx(d)), abs(dFdy(d)))`), not a constant in device depth; check D3D and GL.
 - The World Normal debug view writes the normal unremapped: surfaces facing -x, -y or -z read black.

@@ -1654,6 +1654,15 @@ void test_phone_runtime_values()
               phone.graphics.foliage.distance_scale < 1.0f && phone.graphics.foliage.shadow_wind_distance == 0.0f,
           "with fewer plants drawn less far, their shadows still");
     check(phone.graphics.terrain.pixel_error > base.graphics.terrain.pixel_error, "and coarser distant terrain");
+    const auto& phone_terrain = phone.graphics.terrain;
+    const auto& base_terrain = base.graphics.terrain;
+    check(phone_terrain.get_sun_shadow_resolution() < base_terrain.get_sun_shadow_resolution() &&
+              phone_terrain.get_sun_shadow_passes_per_frame() < base_terrain.get_sun_shadow_passes_per_frame(),
+          "with a smaller terrain sun shadow map built over a few frames");
+    auto unshadowed = base;
+    unshadowed.graphics.terrain.sun_shadows = settings::graphics_settings::terrain_settings::sun_shadow_size::off;
+    deployment::apply_phone_runtime_values(unshadowed);
+    check(unshadowed.graphics.terrain.get_sun_shadow_resolution() == 0, "and terrain sun shadows turned off stay off");
     check(phone.graphics.reflection_probe_faces_per_frame < base.graphics.reflection_probe_faces_per_frame &&
               phone.graphics.particles.force_half_resolution,
           "fewer reflection probe faces a frame and particles at half resolution");

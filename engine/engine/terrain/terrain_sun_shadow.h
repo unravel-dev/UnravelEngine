@@ -22,8 +22,6 @@ class camera;
 class terrain_renderer;
 struct terrain_draw;
 
-/// Height grid texels along the longer side of the terrains a sun shadow map covers, unless a caller asks for another.
-constexpr uint32_t TERRAIN_SUN_SHADOW_DEFAULT_RESOLUTION = 2048;
 /// How far up the sun ray, in steps of the sweep, the nearest ground that can shadow a point lies: a point never
 /// shadows itself, and nearer ground is the cascades' to shadow (and a slope turned from the sun is dark already).
 constexpr float TERRAIN_SUN_SHADOW_START = 2.0f;
@@ -118,6 +116,8 @@ struct terrain_sun_shadow_frame
     float step_drop = 0.0f;
     /// The sweep's passes: the first, from the height grid, and the ones after it along the rows.
     uint32_t pass_count = 0;
+    /// The passes of a sun along the grid's longer side: the most a sun in any direction takes over this grid.
+    uint32_t most_pass_count = 0;
     /// The world height of shadow height 0: the middle of the casters' heights, so the half floats the map stores hold
     /// the heights over them as finely as they can.
     float base = 0.0f;
@@ -194,8 +194,9 @@ public:
     /// How a map is built.
     struct settings
     {
-        /// Height grid texels along the longer side of the casting terrains' box.
-        uint32_t resolution = TERRAIN_SUN_SHADOW_DEFAULT_RESOLUTION;
+        /// Height grid texels along the longer side of the casting terrains' box; 0 builds no map. The project's
+        /// graphics settings give it (settings::graphics_settings::terrain_settings).
+        uint32_t resolution = 0;
         /// The sweep's passes one render frame runs at most; 0 for all of them.
         uint32_t passes_per_frame = 0;
     };
@@ -220,6 +221,8 @@ public:
         no_casters,
         /// The device could not make the map's textures.
         no_textures,
+        /// The settings ask for no map: a resolution of 0.
+        off,
     };
 
     terrain_sun_shadow();
@@ -286,6 +289,9 @@ private:
     /// Makes a third target of @p frame's size, so a build over several frames keeps the published map; false, the
     /// failure remembered, when the device could not.
     auto make_spare_target(const terrain_sun_shadow_frame& frame) -> bool;
+    /// Lets the third target go, keeping the published map's texture: builds that run in one frame write two. Call
+    /// while no build runs.
+    void release_spare_target();
     /// Whether the published map lies over the ground of @p frame: the same grid over the same box.
     auto is_map_over(const terrain_sun_shadow_frame& frame) const -> bool;
     /// Whether the published map holds @p key, built with the programs as they are.
@@ -293,6 +299,9 @@ private:
     /// Whether a change of the terrains to @p grid_key waits for the grid's pace: a grid was drawn fewer than
     /// TERRAIN_SUN_SHADOW_GRID_FRAMES frames ago.
     auto waits_for_grid_pace(uint64_t grid_key) const -> bool;
+    /// Whether the build under way is planned again for @p frame: it has not run its first pass (a newer key and budget
+    /// take its place), or @p frame has another resolution (the map it would publish would go at once).
+    auto is_build_replanned(const terrain_sun_shadow_frame& frame) const -> bool;
     /// Plans a build of @p key over the grid of @p grid_key, or keeps the one under way; false when none is to run
     /// this frame (the map is up to date, the terrains wait for the grid's pace, or the targets could not be made).
     auto plan_build(uint64_t key, uint64_t grid_key, const terrain_sun_shadow_frame& frame, uint32_t budget) -> bool;

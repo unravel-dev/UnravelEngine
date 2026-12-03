@@ -100,6 +100,10 @@ constexpr float WEB_FOLIAGE_DISTANCE_SCALE = 0.75f;
 /// The pixels distant terrain may lie off its full-detail shape in a new Android or Web profile: coarser than a
 /// desktop's, for a phone's graphics processor and a browser's.
 constexpr float PHONE_TERRAIN_PIXEL_ERROR = 4.0f;
+/// The terrains' sun shadow map in a new Android or Web profile: a quarter of a desktop's texels, built over a few
+/// frames when the sun turns.
+constexpr auto PHONE_TERRAIN_SUN_SHADOWS = settings::graphics_settings::terrain_settings::sun_shadow_size::size_1024;
+constexpr uint32_t PHONE_TERRAIN_SUN_SHADOW_PASSES_PER_FRAME = 2;
 /// The nearby lights a see-through surface of the translucency pass is lit by on a phone or in a browser.
 constexpr int ANDROID_TRANSLUCENT_LIGHTS = 2;
 /// The casts a frame a new Android profile spends on particles that collide with physics colliders: a quarter of a
@@ -167,6 +171,18 @@ LOAD_INLINE(legacy_target_fields)
     }
     has_android |= try_load(ar, ser20::make_nvp("android_key_alias", obj.android.key_alias));
     obj.has_android = has_android;
+}
+
+/// The terrains' sun shadow map of a phone or a browser in @p terrain: no larger, and over no fewer frames, than
+/// PHONE_TERRAIN_SUN_SHADOWS and PHONE_TERRAIN_SUN_SHADOW_PASSES_PER_FRAME; a map turned off stays off.
+void apply_phone_terrain_sun_shadows(settings::graphics_settings::terrain_settings& terrain)
+{
+    using sun_shadow_size = settings::graphics_settings::terrain_settings::sun_shadow_size;
+    const uint32_t resolution =
+        std::min(terrain.get_sun_shadow_resolution(), static_cast<uint32_t>(PHONE_TERRAIN_SUN_SHADOWS));
+    terrain.sun_shadows = static_cast<sun_shadow_size>(resolution);
+    terrain.sun_shadow_passes_per_frame =
+        std::min(terrain.get_sun_shadow_passes_per_frame(), PHONE_TERRAIN_SUN_SHADOW_PASSES_PER_FRAME);
 }
 
 } // namespace
@@ -296,6 +312,7 @@ void apply_phone_runtime_values(settings& resolved)
     foliage.shadow_wind_distance = 0.0f;
     // Distant terrain a little coarser: its triangles are a phone's graphics processor's too.
     resolved.graphics.terrain.pixel_error = std::max(resolved.graphics.terrain.get_pixel_error(), PHONE_TERRAIN_PIXEL_ERROR);
+    apply_phone_terrain_sun_shadows(resolved.graphics.terrain);
 }
 
 namespace
@@ -322,6 +339,7 @@ void set_web_starting_values(settings& resolved)
     foliage.distance_scale = std::min(foliage.distance_scale, WEB_FOLIAGE_DISTANCE_SCALE);
     foliage.shadow_wind_distance = 0.0f;
     resolved.graphics.terrain.pixel_error = std::max(resolved.graphics.terrain.get_pixel_error(), PHONE_TERRAIN_PIXEL_ERROR);
+    apply_phone_terrain_sun_shadows(resolved.graphics.terrain);
 }
 
 /// The values a new profile of `platform` starts with, set on `resolved`, which holds the base.

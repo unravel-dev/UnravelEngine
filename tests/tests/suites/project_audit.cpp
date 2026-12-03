@@ -599,8 +599,18 @@ void test_settings_rules()
               "a phone profile starts with fewer plants drawn less far");
         check(profile.start.graphics.foliage.shadow_wind_distance == 0.0f, "a phone profile starts with still shadows");
         check(profile.start.graphics.terrain.pixel_error == 4.0f, "a phone profile starts with coarser distant terrain");
+        check(profile.start.graphics.terrain.get_sun_shadow_resolution() == 1024 &&
+                  profile.start.graphics.terrain.get_sun_shadow_passes_per_frame() == 2,
+              "a phone profile starts with a smaller terrain sun shadow map built over a few frames");
         profile.resolved.graphics.foliage.density_scale = 1.0f;
         profile.resolved.graphics.terrain.pixel_error = 1.0f;
+        profile.resolved.graphics.terrain.sun_shadows =
+            unravel::settings::graphics_settings::terrain_settings::sun_shadow_size::size_2048;
+        // The Android profile builds its maps in one frame too; the Phone profile keeps the start's budget.
+        if(std::string(name) == "Android")
+        {
+            profile.resolved.graphics.terrain.sun_shadow_passes_per_frame = 8;
+        }
         in.profiles.push_back(profile);
     }
     auto web = make_profile("Web", target_platform::web, {});
@@ -608,6 +618,10 @@ void test_settings_rules()
     web.resolved = web.start;
     web.resolved.graphics.material_quality = unravel::material_graph_quality::high;
     web.resolved.physics.fixed_timestep = 1.0f / 120.0f;
+    // Without terrain sun shadows the pass budget builds nothing: neither is reported.
+    using sun_shadow_size = unravel::settings::graphics_settings::terrain_settings::sun_shadow_size;
+    web.resolved.graphics.terrain.sun_shadows = sun_shadow_size::off;
+    web.resolved.graphics.terrain.sun_shadow_passes_per_frame = 8;
     in.profiles.push_back(web);
     const auto issues = check_with(in, &audit::detail::check_settings);
 
@@ -676,10 +690,65 @@ void test_settings_rules()
         }
     }
     check_eq(terrain_detail, 2, "each phone profile reports its finer distant terrain");
+    std::vector<std::string> sun_shadow_profiles;
+    std::vector<std::string> sun_shadow_pass_profiles;
+    for(const auto& item : issues)
+    {
+        if(item.rule != audit::rules::COSTLIER_THAN_START)
+        {
+            continue;
+        }
+        if(item.where.key == "graphics/terrain/sun_shadows")
+        {
+            sun_shadow_profiles.insert(sun_shadow_profiles.end(), item.profiles.begin(), item.profiles.end());
+            check(item.fix == audit::fixes::USE_PLATFORM_START && contains(item.message, "Sun Shadows is 2048") &&
+                      contains(item.message, "starts with 1024"),
+                  "a phone profile with a larger terrain sun shadow map reports it with the values: " + item.message);
+        }
+        if(item.where.key == "graphics/terrain/sun_shadow_passes_per_frame")
+        {
+            sun_shadow_pass_profiles.insert(sun_shadow_pass_profiles.end(), item.profiles.begin(), item.profiles.end());
+            check(item.fix == audit::fixes::USE_PLATFORM_START &&
+                      contains(item.message, "Sun Shadow Passes Per Frame is 8") && contains(item.message, "starts with 2"),
+                  "the phone profile building its maps in one frame reports it with the values: " + item.message);
+        }
+    }
+    std::sort(sun_shadow_profiles.begin(), sun_shadow_profiles.end());
+    check(sun_shadow_profiles == std::vector<std::string>{"Android", "Phone"},
+          "each phone profile reports its larger terrain sun shadow map once, the browser's turned off none");
+    check(sun_shadow_pass_profiles == std::vector<std::string>{"Android"},
+          "a raised pass budget is reported, one left at its start or without a map is not");
+    {
+        // A project without terrain sun shadows: a phone profile that turns them on at its start's budget reports the
+        // map alone.
+        unravel::settings unshadowed = base;
+        unshadowed.graphics.terrain.sun_shadows = sun_shadow_size::off;
+        auto phone = make_profile("Shadowed Phone", target_platform::android, {});
+        const auto made = deployment::make_profile("Shadowed Phone", target_platform::android, unshadowed);
+        phone.start = deployment::resolve_settings(unshadowed, made);
+        phone.resolved = phone.start;
+        phone.resolved.graphics.terrain.sun_shadows = sun_shadow_size::size_1024;
+        audit::input shadowed;
+        shadowed.profiles.push_back(phone);
+        std::vector<std::string> keys;
+        for(const auto& item : check_with(shadowed, &audit::detail::check_settings))
+        {
+            if(item.rule == audit::rules::COSTLIER_THAN_START)
+            {
+                keys.push_back(item.where.key);
+            }
+        }
+        check(phone.start.graphics.terrain.get_sun_shadow_resolution() == 0 &&
+                  keys == std::vector<std::string>{"graphics/terrain/sun_shadows"},
+              "a map turned on where the start has none is reported, its unchanged budget is not");
+    }
     check(web.start.graphics.foliage.density_scale == 0.75f && web.start.graphics.foliage.distance_scale == 0.75f,
           "a browser profile starts with fewer plants drawn less far");
     check(web.start.graphics.foliage.shadow_wind_distance == 0.0f, "a browser profile starts with still shadows");
     check(web.start.graphics.terrain.pixel_error == 4.0f, "a browser profile starts with coarser distant terrain");
+    check(web.start.graphics.terrain.get_sun_shadow_resolution() == 1024 &&
+              web.start.graphics.terrain.get_sun_shadow_passes_per_frame() == 2,
+          "a browser profile starts with a smaller terrain sun shadow map built over a few frames");
     std::size_t rates = 0;
     for(const auto& item : issues)
     {

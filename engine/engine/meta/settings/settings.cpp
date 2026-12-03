@@ -870,6 +870,37 @@ LOAD_INLINE(settings::graphics_settings::foliage_settings)
     try_load(ar, ser20::make_nvp("shadow_wind_distance", obj.shadow_wind_distance));
 }
 
+REFLECT_INLINE(settings::graphics_settings::terrain_settings::sun_shadow_size)
+{
+    using sun_shadow_size = settings::graphics_settings::terrain_settings::sun_shadow_size;
+    entt::meta_factory<sun_shadow_size>{}
+        .type("terrain_sun_shadow_size"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "terrain_sun_shadow_size"},
+            entt::attribute{"pretty_name", "Sun Shadows"},
+        })
+        .data<sun_shadow_size::off>("off"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "off"},
+            entt::attribute{"pretty_name", "Off"},
+        })
+        .data<sun_shadow_size::size_512>("size_512"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "size_512"},
+            entt::attribute{"pretty_name", "512 (up to about 5 MB, 7 MB built over frames)"},
+        })
+        .data<sun_shadow_size::size_1024>("size_1024"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "size_1024"},
+            entt::attribute{"pretty_name", "1024 (up to about 19 MB, 27 MB built over frames)"},
+        })
+        .data<sun_shadow_size::size_2048>("size_2048"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "size_2048"},
+            entt::attribute{"pretty_name", "2048 (up to about 75 MB, 109 MB built over frames)"},
+        });
+}
+
 REFLECT_INLINE(settings::graphics_settings::terrain_settings)
 {
     entt::meta_factory<settings::graphics_settings::terrain_settings>{}
@@ -886,17 +917,35 @@ REFLECT_INLINE(settings::graphics_settings::terrain_settings)
             entt::attribute{"min", settings::graphics_settings::terrain_settings::min_pixel_error},
             entt::attribute{"max", settings::graphics_settings::terrain_settings::max_pixel_error},
             entt::attribute{"step", 0.1f},
+        })
+        .data<&settings::graphics_settings::terrain_settings::sun_shadows>("sun_shadows"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "sun_shadows"},
+            entt::attribute{"pretty_name", "Sun Shadows"},
+            entt::attribute{"tooltip", "The size of the map through which terrains that cast shadows shade the sun at any distance: past the sun's shadow cascades, in the volumetric fog and in the global illumination. A larger map draws distant shadows sharper and takes more memory. Off, terrains cast no shadow of the sun past a view's cascades, and none in reflection probe captures. Phones and browsers start at 1024 at most."},
+        })
+        .data<&settings::graphics_settings::terrain_settings::sun_shadow_passes_per_frame>("sun_shadow_passes_per_frame"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "sun_shadow_passes_per_frame"},
+            entt::attribute{"pretty_name", "Sun Shadow Passes Per Frame"},
+            entt::attribute{"tooltip", "The passes a new terrain sun shadow map runs in one frame at most, when the sun turns or a terrain changes. A lower value spreads the map over more frames: each frame costs less, and the shadows move a few frames later. A map built over frames keeps a third texture of its size, so the last map shows while the next one builds. 8 builds a map of any size in one frame. Phones and browsers start at 2 at most."},
+            entt::attribute{"min", settings::graphics_settings::terrain_settings::min_sun_shadow_passes_per_frame},
+            entt::attribute{"max", settings::graphics_settings::terrain_settings::max_sun_shadow_passes_per_frame},
         });
 }
 
 SAVE_INLINE(settings::graphics_settings::terrain_settings)
 {
     try_save(ar, ser20::make_nvp("pixel_error", obj.pixel_error));
+    try_save(ar, ser20::make_nvp("sun_shadows", obj.sun_shadows));
+    try_save(ar, ser20::make_nvp("sun_shadow_passes_per_frame", obj.sun_shadow_passes_per_frame));
 }
 
 LOAD_INLINE(settings::graphics_settings::terrain_settings)
 {
     try_load(ar, ser20::make_nvp("pixel_error", obj.pixel_error));
+    try_load(ar, ser20::make_nvp("sun_shadows", obj.sun_shadows));
+    try_load(ar, ser20::make_nvp("sun_shadow_passes_per_frame", obj.sun_shadow_passes_per_frame));
 }
 
 REFLECT_INLINE(settings::graphics_settings)
@@ -1003,7 +1052,7 @@ REFLECT_INLINE(settings::graphics_settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "terrain"},
             entt::attribute{"pretty_name", "Terrain"},
-            entt::attribute{"tooltip", "Project-wide terrain detail: how far distant ground may draw off its full-detail shape."},
+            entt::attribute{"tooltip", "These settings decide, for the whole project, how far distant terrain may draw off its full-detail shape and how terrains shadow the sun at any distance."},
         });
 }
 

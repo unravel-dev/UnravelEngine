@@ -88,7 +88,8 @@ private:
     void sync_colliders(rtti::context& ctx, terrain_component& terrain);
     /// Lets go of the layer arrays nothing asked for in a while, once a render frame.
     void release_idle_layer_arrays();
-    /// Lets go of the sun shadow maps nothing updated in a while, once a render frame.
+    /// Lets go of the sun shadow maps nothing updated in a while, once a render frame, and of every one at once when
+    /// the project's graphics settings turn them off.
     void release_idle_sun_shadows();
 
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);

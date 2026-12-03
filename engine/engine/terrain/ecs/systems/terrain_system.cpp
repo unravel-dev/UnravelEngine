@@ -5,6 +5,7 @@
 #include <engine/events.h>
 #include <engine/physics/ecs/systems/physics_system.h>
 #include <engine/profiler/profiler.h>
+#include <engine/settings/settings.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/terrain/terrain_layers.h>
 #include <engine/terrain/terrain_sun_shadow.h>
@@ -162,6 +163,12 @@ void terrain_system::release_idle_sun_shadows()
         return;
     }
     sun_shadows_swept_frame_ = frame;
+    const auto& ctx = engine::context();
+    if(ctx.has<settings>() && ctx.get<settings>().graphics.terrain.get_sun_shadow_resolution() == 0)
+    {
+        sun_shadows_.clear();
+        return;
+    }
     for(auto it = sun_shadows_.begin(); it != sun_shadows_.end();)
     {
         it = frame - it->second->get_used_frame() > SUN_SHADOW_IDLE_FRAMES ? sun_shadows_.erase(it) : std::next(it);

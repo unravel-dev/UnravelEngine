@@ -38,6 +38,7 @@
 #include <engine/physics/backend/physics_backend.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/rendering/camera.h>
+#include <engine/settings/settings.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/terrain/terrain_bake.h>
 #include <engine/terrain/terrain_gi.h>
@@ -1678,6 +1679,44 @@ void test_sun_shadow_frame()
           "a box without an extent has no map");
     check(!make_terrain_sun_shadow_frame(box, make_sun(0.0f, 30.0f), 0), "nor does a resolution of 0");
 
+    // The project's settings: the largest pass budget builds a map of the largest size in one frame under any sun, and
+    // values a settings file edited by hand holds outside the choices read as the defaults or the nearest bound.
+    using terrain_settings = unravel::settings::graphics_settings::terrain_settings;
+    uint32_t most_passes = 0;
+    for(const float elevation : {0.5f, 10.0f, 45.0f, 89.0f})
+    {
+        for(const float azimuth : {0.0f, 30.0f, 45.0f, 90.0f, 200.0f})
+        {
+            const auto largest = make_terrain_sun_shadow_frame(math::bbox(0.0f, -20.0f, 0.0f, 8192.0f, 180.0f, 6000.0f),
+                                                               make_sun(azimuth, elevation),
+                                                               uint32_t(terrain_settings::sun_shadow_size::size_2048));
+            most_passes = std::max(most_passes, largest ? largest->pass_count : 0u);
+        }
+    }
+    check(most_passes > 1 && most_passes <= terrain_settings::max_sun_shadow_passes_per_frame,
+          "the largest pass budget builds a 2048 map in one frame: " + std::to_string(most_passes) + " passes");
+    // Over a long narrow box a sun across it takes fewer passes than one along it; both know the most.
+    const math::bbox narrow(0.0f, -20.0f, 0.0f, 8192.0f, 180.0f, 1200.0f);
+    const auto along = make_terrain_sun_shadow_frame(narrow, make_sun(0.0f, 20.0f), 2048);
+    const auto across = make_terrain_sun_shadow_frame(narrow, make_sun(90.0f, 20.0f), 2048);
+    require(along.has_value() && across.has_value(), "frames over a narrow box");
+    check(along->is_major_x && !across->is_major_x && along->pass_count == along->most_pass_count &&
+              across->pass_count < across->most_pass_count && along->most_pass_count == across->most_pass_count,
+          "a sun across a narrow box takes fewer passes than one along it, and each frame knows the most");
+    terrain_settings sun_settings;
+    check(sun_settings.get_sun_shadow_resolution() == 2048 &&
+              sun_settings.get_sun_shadow_passes_per_frame() == terrain_settings::max_sun_shadow_passes_per_frame,
+          "a project starts with a 2048 map built in one frame");
+    sun_settings.sun_shadows = terrain_settings::sun_shadow_size::off;
+    check(sun_settings.get_sun_shadow_resolution() == 0, "off is no map");
+    sun_settings.sun_shadows = static_cast<terrain_settings::sun_shadow_size>(777);
+    sun_settings.sun_shadow_passes_per_frame = 0;
+    check(sun_settings.get_sun_shadow_resolution() == 2048 && sun_settings.get_sun_shadow_passes_per_frame() == 1,
+          "a size that is none of the choices reads as the default, a budget of 0 as one pass");
+    sun_settings.sun_shadow_passes_per_frame = 100;
+    check(sun_settings.get_sun_shadow_passes_per_frame() == terrain_settings::max_sun_shadow_passes_per_frame,
+          "and a budget past the most as the most");
+
     // Grid texel centres and corners land where the grid's rows say, row 0 at the box's +z edge.
     for(const math::vec2 texel : {math::vec2(0.0f), math::vec2(63.0f, 38.0f), math::vec2(17.0f, 5.0f)})
     {
@@ -1737,6 +1776,10 @@ void test_sun_shadow_frame()
         check(TERRAIN_SUN_SHADOW_START + radix * last.steps - 1.0f >= float(reach) &&
                   (turned->pass_count < 2 || TERRAIN_SUN_SHADOW_START + last.steps - 1.0f < float(reach)),
               where + ": the passes reach the far end of a row, and no pass more");
+        const bool is_along_longer = turned->is_major_x == (turned->grid_size.x >= turned->grid_size.y);
+        check(turned->pass_count <= turned->most_pass_count &&
+                  (!is_along_longer || turned->pass_count == turned->most_pass_count),
+              where + ": no sun takes more passes over the grid than one along its longer side");
         bool are_texels_mapped = true;
         for(const math::uvec2 texel : {math::uvec2(3u, 7u), math::uvec2(turned->swept.x - 2u, turned->swept.y / 2u)})
         {
@@ -1798,8 +1841,9 @@ void test_sun_shadow_needs_a_caster()
 {
     scene scn("terrain_sun_shadow_test");
     terrain_renderer renderer;
+    const terrain_sun_shadow::settings config{256, 0};
     terrain_sun_shadow shadow;
-    shadow.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    shadow.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), config);
     check(shadow.get_map() == nullptr && shadow.get_texture_bytes() == 0, "a scene without a terrain has no map and no texture");
     check(shadow.get_status() == terrain_sun_shadow::status::no_casters, "and says no terrain casts shadows");
 
@@ -1809,7 +1853,7 @@ void test_sun_shadow_needs_a_caster()
     terrain.set_data(bake_terrain(make_hills_input()));
     terrain.casts_shadows = false;
     terrain_sun_shadow other;
-    other.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    other.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), config);
     check(other.get_map() == nullptr && other.get_texture_bytes() == 0 && other.get_status() == terrain_sun_shadow::status::no_casters,
           "nor one whose terrain casts no shadows");
 
@@ -1817,11 +1861,11 @@ void test_sun_shadow_needs_a_caster()
     terrain.casts_shadows = true;
     terrain.set_data(nullptr);
     terrain_sun_shadow unbaked;
-    unbaked.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    unbaked.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), config);
     check(unbaked.get_status() == terrain_sun_shadow::status::no_casters, "a terrain never baked casts nothing yet");
     terrain.set_bake_key(42u);
     terrain_sun_shadow waiting;
-    waiting.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    waiting.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), config);
     check(waiting.get_map() == nullptr && waiting.get_texture_bytes() == 0 && waiting.get_status() == terrain_sun_shadow::status::building,
           "a terrain still loading its data has its map on the way, and no texture yet");
 
@@ -1831,9 +1875,15 @@ void test_sun_shadow_needs_a_caster()
     loaded_terrain.set_layout(make_small_layout());
     loaded_terrain.set_data(bake_terrain(make_hills_input()));
     terrain_sun_shadow held;
-    held.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    held.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), config);
     check(held.get_map() == nullptr && held.get_texture_bytes() == 0 && held.get_status() == terrain_sun_shadow::status::building,
           "a map waits for every terrain that casts into it");
+
+    // A resolution of 0 (the project's settings turn the map off) builds nothing over terrains that cast shadows.
+    terrain_sun_shadow off;
+    off.update(*scn.registry, renderer, make_sun(0.0f, 30.0f), {});
+    check(off.get_map() == nullptr && off.get_texture_bytes() == 0 && off.get_status() == terrain_sun_shadow::status::off,
+          "a map turned off is not built and says so");
     scn.unload();
 }
 

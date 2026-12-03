@@ -140,6 +140,33 @@ auto get_caster_box(const std::vector<terrain_sun_shadow_caster>& casters) -> ma
     return box;
 }
 
+/// The sweep's passes over rows of @p reach steps after their first texel. After the first pass a texel holds the
+/// ground one stride ahead, after p more the ground of the RADIX^p steps from there: enough passes that it reads every
+/// step to the far end of its row.
+auto get_sun_shadow_pass_count(uint32_t reach) -> uint32_t
+{
+    uint32_t passes = 0;
+    uint32_t covered = 1;
+    while(TERRAIN_SUN_SHADOW_START + float(covered - 1u) < float(reach))
+    {
+        covered *= TERRAIN_SUN_SHADOW_RADIX;
+        ++passes;
+    }
+    return 1u + passes;
+}
+
+/// The resolution @p frame was made at: the texels of its grid's longer side.
+auto get_grid_resolution(const terrain_sun_shadow_frame& frame) -> uint32_t
+{
+    return std::max(frame.grid_size.x, frame.grid_size.y);
+}
+
+/// Whether a budget of @p budget passes a frame (0 for all) runs @p passes in one frame.
+auto runs_in_one_frame(uint32_t budget, uint32_t passes) -> bool
+{
+    return budget == 0 || budget >= passes;
+}
+
 /// @p wanted as the device can hold it: a map is as tall as its grid's two sides together
 /// (terrain_sun_shadow_frame::size), so the grid's longer side is at most half the largest texture.
 auto get_device_resolution(uint32_t wanted) -> uint32_t
@@ -245,17 +272,8 @@ auto make_terrain_sun_shadow_frame(const math::bbox& casters, const math::vec3& 
     const glm::dvec3 map_y = (minor_form - shear * major_form + glm::dvec3(0.0, 0.0, frame.row_offset)) / double(frame.size.y);
     frame.rows = {math::vec3(map_x), math::vec3(map_y)};
 
-    // After the first pass a texel holds the ground one stride ahead, after p more the ground of the RADIX^p steps from
-    // there: enough passes that it reads every step to the far end of its row.
-    const uint32_t reach = frame.swept.x - 1u;
-    uint32_t passes = 0;
-    uint32_t covered = 1;
-    while(TERRAIN_SUN_SHADOW_START + float(covered - 1u) < float(reach))
-    {
-        covered *= TERRAIN_SUN_SHADOW_RADIX;
-        ++passes;
-    }
-    frame.pass_count = 1u + passes;
+    frame.pass_count = get_sun_shadow_pass_count(frame.swept.x - 1u);
+    frame.most_pass_count = get_sun_shadow_pass_count(get_grid_resolution(frame) - 1u);
     return frame;
 }
 
@@ -473,6 +491,18 @@ auto terrain_sun_shadow::make_spare_target(const terrain_sun_shadow_frame& frame
     return false;
 }
 
+void terrain_sun_shadow::release_spare_target()
+{
+    for(size_t index = targets_.size(); index-- > 0 && targets_.size() > 2;)
+    {
+        if(!map_ || targets_[index] != map_->texture)
+        {
+            targets_.erase(targets_.begin() + std::ptrdiff_t(index));
+            target_buffers_.erase(target_buffers_.begin() + std::ptrdiff_t(index));
+        }
+    }
+}
+
 auto terrain_sun_shadow::start_build(uint64_t key, uint64_t grid_key, const terrain_sun_shadow_frame& frame, bool finishes_now)
     -> bool
 {
@@ -484,7 +514,8 @@ auto terrain_sun_shadow::start_build(uint64_t key, uint64_t grid_key, const terr
         return false;
     }
     // A build over several frames writes neither target the published map reads; one that finishes before any
-    // reader of this frame may. Without room for a third target, the published map goes before such a build.
+    // reader of this frame may. Without room for a third target, the published map goes before a build over several
+    // frames.
     const bool is_map_a_target = map_ && std::find(targets_.begin(), targets_.end(), map_->texture) != targets_.end();
     bool keeps_map = !finishes_now && is_map_a_target;
     if(keeps_map && !make_spare_target(frame))
@@ -657,18 +688,28 @@ auto terrain_sun_shadow::waits_for_grid_pace(uint64_t grid_key) const -> bool
     return changes_grid && has_drawn_grid_ && updated_frame_ - grid_frame_ < TERRAIN_SUN_SHADOW_GRID_FRAMES;
 }
 
+auto terrain_sun_shadow::is_build_replanned(const terrain_sun_shadow_frame& frame) const -> bool
+{
+    return build_ && (build_->next_pass == 0 || get_grid_resolution(build_->frame) != get_grid_resolution(frame));
+}
+
 auto terrain_sun_shadow::plan_build(uint64_t key, uint64_t grid_key, const terrain_sun_shadow_frame& frame, uint32_t budget) -> bool
 {
-    // A build that has not run its first pass is planned again with the newest key and budget: a build planned to
-    // finish in one frame may write the published map's texture, and does finish in the frame its first pass runs.
-    // One under way finishes first, so a sun that keeps turning still gets maps.
-    if(build_ && build_->next_pass == 0)
+    // A build planned to finish in one frame may write the published map's texture, and does finish in the frame its
+    // first pass runs. One under way finishes first, so a sun that keeps turning and terrains that keep moving still
+    // get maps.
+    if(is_build_replanned(frame))
     {
         build_.reset();
     }
     if(build_)
     {
         return true;
+    }
+    // A budget that builds the map of any sun over this grid in one frame needs no spare target.
+    if(runs_in_one_frame(budget, frame.most_pass_count))
+    {
+        release_spare_target();
     }
     if(is_map_current(key))
     {
@@ -685,14 +726,19 @@ auto terrain_sun_shadow::plan_build(uint64_t key, uint64_t grid_key, const terra
     {
         map_.reset();
     }
-    const uint32_t passes = budget == 0 ? frame.pass_count : budget;
-    return start_build(key, grid_key, frame, passes >= frame.pass_count);
+    return start_build(key, grid_key, frame, runs_in_one_frame(budget, frame.pass_count));
 }
 
 void terrain_sun_shadow::update(entt::registry& registry, terrain_renderer& renderer, const math::vec3& toward_sun, const settings& config)
 {
     if(!begin_frame())
     {
+        return;
+    }
+    if(config.resolution == 0)
+    {
+        release();
+        status_ = status::off;
         return;
     }
     status_ = status::building;

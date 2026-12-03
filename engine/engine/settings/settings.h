@@ -165,23 +165,66 @@ struct settings
             friend auto operator==(const foliage_settings& lhs, const foliage_settings& rhs) -> bool = default;
         } foliage;
 
-        /// Project-wide terrain detail. The renderer applies it every frame.
+        /// Project-wide terrain detail and terrain sun shadows. The renderer applies them every frame.
         struct terrain_settings
         {
             /// The range of pixel_error.
             static constexpr float min_pixel_error = 0.5f;
             static constexpr float max_pixel_error = 16.0f;
+            /// The range of sun_shadow_passes_per_frame: the most covers a map of any size in one frame.
+            static constexpr uint32_t min_sun_shadow_passes_per_frame = 1;
+            static constexpr uint32_t max_sun_shadow_passes_per_frame = 8;
+
+            /// The texels of the terrains' sun shadow map along the longer side of the terrains that cast shadows.
+            enum class sun_shadow_size : uint32_t
+            {
+                off = 0,
+                size_512 = 512,
+                size_1024 = 1024,
+                size_2048 = 2048,
+            };
 
             /// About the most pixels a terrain's ground drawn at a coarser level may lie off its full-detail shape,
             /// through the view's field of view (min_pixel_error to max_pixel_error): lower keeps ridges and peaks
             /// closer to their shape far away and draws more triangles.
             float pixel_error{2.0f};
+            /// The size of the map of the sun's shadow that terrains which cast shadows lay at any distance, past the
+            /// sun's cascades and in the fog and the global illumination; off, terrains shadow the sun within a
+            /// camera's cascades alone (a reflection probe capture's cascades hold no terrain).
+            sun_shadow_size sun_shadows{sun_shadow_size::size_2048};
+            /// The passes of a new sun shadow map one frame runs at most (min_sun_shadow_passes_per_frame to
+            /// max_sun_shadow_passes_per_frame), when the sun turns or a terrain changes: fewer spread the map over
+            /// more frames, in a third texture of its size while the last map shows.
+            uint32_t sun_shadow_passes_per_frame{max_sun_shadow_passes_per_frame};
 
             /// pixel_error in its range; the default for one that is not a number (a settings file edited by hand).
             auto get_pixel_error() const -> float
             {
                 return std::isfinite(pixel_error) ? std::clamp(pixel_error, min_pixel_error, max_pixel_error)
                                                   : terrain_settings{}.pixel_error;
+            }
+
+            /// The sun shadow map's texels along its longer side, 0 when off; the default for a value that is none of
+            /// the sizes (a settings file edited by hand).
+            auto get_sun_shadow_resolution() const -> uint32_t
+            {
+                switch(sun_shadows)
+                {
+                    case sun_shadow_size::off:
+                    case sun_shadow_size::size_512:
+                    case sun_shadow_size::size_1024:
+                    case sun_shadow_size::size_2048:
+                        return static_cast<uint32_t>(sun_shadows);
+                }
+                return static_cast<uint32_t>(terrain_settings{}.sun_shadows);
+            }
+
+            /// sun_shadow_passes_per_frame in its range.
+            auto get_sun_shadow_passes_per_frame() const -> uint32_t
+            {
+                return std::clamp(sun_shadow_passes_per_frame,
+                                  min_sun_shadow_passes_per_frame,
+                                  max_sun_shadow_passes_per_frame);
             }
 
             friend auto operator==(const terrain_settings& lhs, const terrain_settings& rhs) -> bool = default;

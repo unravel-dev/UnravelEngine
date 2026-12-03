@@ -125,6 +125,18 @@ auto are_casters_rendered(entt::registry& registry, const layer_mask& render_mas
     return are_rendered;
 }
 
+/// The terrains' sun shadow map as the project's graphics settings build it: a resolution of 0 when they turn it off.
+auto get_project_terrain_sun_shadow_settings() -> terrain_sun_shadow::settings
+{
+    const auto& ctx = engine::context();
+    const auto terrain =
+        ctx.has<settings>() ? ctx.get<settings>().graphics.terrain : settings::graphics_settings::terrain_settings{};
+    terrain_sun_shadow::settings config;
+    config.resolution = terrain.get_sun_shadow_resolution();
+    config.passes_per_frame = terrain.get_sun_shadow_passes_per_frame();
+    return config;
+}
+
 /// What the Terrain Sun Shadow debug view says when the scene's map is not there: why, by @p status.
 auto get_terrain_sun_shadow_absence(terrain_sun_shadow::status status) -> const char*
 {
@@ -134,6 +146,8 @@ auto get_terrain_sun_shadow_absence(terrain_sun_shadow::status status) -> const 
             return "No active terrain casts shadows.";
         case terrain_sun_shadow::status::no_textures:
             return "The device could not make the textures of the terrains' sun shadow map.";
+        case terrain_sun_shadow::status::off:
+            return "The project's graphics settings turn the terrains' sun shadows off.";
         default:
             return "The terrains' sun shadow map is being built.";
     }
@@ -482,6 +496,13 @@ void deferred::update_terrain_sun_shadow(const run_context& run)
         terrain_sun_shadow_absence_ = "The scene has no terrain.";
         return;
     }
+    // Turned off, no map is built (terrain_system lets every scene's map go).
+    const auto config = get_project_terrain_sun_shadow_settings();
+    if(config.resolution == 0)
+    {
+        terrain_sun_shadow_absence_ = get_terrain_sun_shadow_absence(terrain_sun_shadow::status::off);
+        return;
+    }
     // Its height grid draws with the terrain renderer's programs, ahead of the frame's terrain draws that want them.
     terrain_renderer_.set_wanted(true);
     terrain_seen_frame_ = gfx::get_render_frame();
@@ -510,8 +531,8 @@ void deferred::update_terrain_sun_shadow(const run_context& run)
     }
     APP_SCOPE_PERF("Rendering/Terrain/Sun Shadow");
     auto& shadow = engine::context().get_cached<terrain_system>().get_sun_shadow(*run.scn.registry);
-    // The light travels along its z axis. The map is built at its default size.
-    shadow.update(*run.scn.registry, terrain_renderer_, -sun->frame.z_unit_axis(), terrain_sun_shadow::settings{});
+    // The light travels along its z axis.
+    shadow.update(*run.scn.registry, terrain_renderer_, -sun->frame.z_unit_axis(), config);
     const auto* map = shadow.get_map();
     if(map == nullptr)
     {
