@@ -390,6 +390,12 @@ auto deferred::is_gi_requested(const run_params& rparams) -> bool
     return rparams.fill_gi_params && engine::context().get_cached<surface_cache_system>().is_supported();
 }
 
+auto deferred::runs_gi(const run_context& run) -> bool
+{
+    return run.is_camera_run() && is_gi_requested(run.params) &&
+           engine::context().get_cached<surface_cache_system>().is_world_scene(run.scn);
+}
+
 auto deferred::resolve_gi_settings(const run_params& rparams, gi_settings& gi) -> bool
 {
     // Off unless a gi_component asks for it, the same contract every other pass here follows, and off while
@@ -515,6 +521,19 @@ auto deferred::make_gi_run_params(const camera& camera, gfx::render_view& rview,
     return params;
 }
 
+auto deferred::make_card_terrain_shadow() const -> gi_surface_cache_pass::terrain_shadow
+{
+    gi_surface_cache_pass::terrain_shadow shadow;
+    if(terrain_sun_shadow_)
+    {
+        shadow.map = terrain_sun_shadow_->texture;
+        shadow.params = get_terrain_sun_shadow_reader_params(terrain_sun_shadow_->frame);
+        shadow.sun = terrain_sun_shadow_sun_;
+        shadow.serial = terrain_sun_shadow_->serial;
+    }
+    return shadow;
+}
+
 void deferred::run_gi_surface_cache(const camera& camera,
                                     gfx::render_view& rview,
                                     surface_cache_system& gi_scene,
@@ -525,14 +544,16 @@ void deferred::run_gi_surface_cache(const camera& camera,
     const gi_project_settings project_settings =
         ctx.has<settings>() ? ctx.get<settings>().global_illumination : gi_project_settings{};
     const auto* view_cache = rview.data().try_get<surface_cache_view>(surface_cache_view::view_key);
-    // The cards' sunlight takes this run's cloud shadow as the deferred directional light does.
+    // The cards' sunlight takes this run's cloud shadow as the deferred directional light does, and its terrain sun
+    // shadow map.
     const auto cloud_uniforms = ANONYMOUS::make_cloud_shadow_uniforms(cloud_shadow_);
-    gi_surface_cache_pass::cloud_shadow card_cloud_shadow;
-    card_cloud_shadow.map = cloud_uniforms.is_applied ? cloud_shadow_.map : nullptr;
-    card_cloud_shadow.placement = cloud_uniforms.placement;
-    card_cloud_shadow.layer = cloud_uniforms.layer;
-    card_cloud_shadow.signature = cloud_uniforms.is_applied ? cloud_shadow_.signature : 0u;
-    gi_surface_cache_pass_.set_cloud_shadow(card_cloud_shadow);
+    gi_surface_cache_pass::sun_shadows card_shadows;
+    card_shadows.clouds.map = cloud_uniforms.is_applied ? cloud_shadow_.map : nullptr;
+    card_shadows.clouds.placement = cloud_uniforms.placement;
+    card_shadows.clouds.layer = cloud_uniforms.layer;
+    card_shadows.clouds.signature = cloud_uniforms.is_applied ? cloud_shadow_.signature : 0u;
+    card_shadows.terrain = make_card_terrain_shadow();
+    gi_surface_cache_pass_.set_sun_shadows(card_shadows);
     // The surface cache is shared by every camera: the frame's first one updates it and captures the cards; each one
     // keeps its object grid on its own distance field and lights the pages nearest to it.
     const bool is_updating_camera =

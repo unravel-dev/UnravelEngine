@@ -3,6 +3,7 @@
 #include <engine/rendering/camera.h>
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/pipeline/pre_exposure.h>
+#include <engine/terrain/terrain_sun_shadow.h>
 #include <graphics/frame_buffer.h>
 #include <graphics/render_view.h>
 #include <math/color.h>
@@ -132,6 +133,9 @@ public:
         std::uint32_t shadow_cascades = 0;
         /// Depth the cascades store at a receiver beyond its own (0.5 for linear-depth maps, see the lit particles).
         float shadow_depth_offset = 0.0f;
+        /// The terrains' sun shadow map the volumetric fog reads past what the cascades hold, and outside them; null
+        /// without one.
+        const terrain_sun_shadow::map* terrain_shadow = nullptr;
     };
 
     /// A point or spot light the volumetric fog scatters.
@@ -422,6 +426,10 @@ private:
         std::array<gfx::program::uniform_ptr, 4> u_shadow_map_matrices;
         gfx::program::uniform_ptr u_params2;
         gfx::program::uniform_ptr u_shadow_bias_params;
+        gfx::program::uniform_ptr u_csm_far_distances;
+        /// The terrains' sun shadow map and what its reader binds (terrain_sun_shadow.sh).
+        gfx::program::uniform_ptr u_terrain_sun_shadow;
+        gfx::program::uniform_ptr s_terrain_sun_shadow;
         std::unique_ptr<gpu_program> lighting;
         std::unique_ptr<gpu_program> integrate;
         /// The point and spot lights per cluster of froxels, ahead of the lighting (cs_fog_cull.eshader).

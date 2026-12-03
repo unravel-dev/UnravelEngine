@@ -693,7 +693,7 @@ void deferred::run_direct_lighting_pass(scene& scn,
     context.buffer_size = buffer_size;
     context.pre_exposure = get_pre_exposure(rview);
     context.inv_view_proj_relative = camera.get_inverse_view_projection_relative();
-    context.terrain_shadow = terrain_sun_shadow_ && is_terrain_sun_shadow_lit_ ? &*terrain_sun_shadow_ : nullptr;
+    context.terrain_shadow = get_lit_terrain_sun_shadow();
     // A camera's cascades hold the terrains (gather_terrain_shadow_casters); a probe capture's hold none.
     context.cascades_hold_terrains = current_run_ != nullptr && current_run_->is_camera_run();
     const auto sun = context.terrain_shadow != nullptr ? pipeline::find_scene_sun(scn, limits) : hpp::nullopt;
@@ -1473,10 +1473,14 @@ namespace
 {
 /**
  * The sun the fog scatters: the strongest enabled directional light, as the lit particles pick it, with its shadow
- * cascades when @p use_shadow_maps (the run built them) and the light renders them as `limits` limit it. ESM maps
- * store exponential depth, which the fog's depth test cannot read: such a sun leaves the fog unshadowed.
+ * cascades when @p use_shadow_maps (the run built them) and the light renders them as `limits` limit it, and the
+ * terrains' @p terrain_shadow map beside them. ESM maps store exponential depth, which the fog's depth test cannot
+ * read: such a sun shadows the fog through the terrains' map alone.
  */
-auto find_fog_sun(scene& scn, bool use_shadow_maps, const feature_limits& limits) -> fog_pass::sun_light
+auto find_fog_sun(scene& scn,
+                  bool use_shadow_maps,
+                  const feature_limits& limits,
+                  const terrain_sun_shadow::map* terrain_shadow) -> fog_pass::sun_light
 {
     fog_pass::sun_light sun;
     const auto picked = pipeline::find_scene_sun(scn, limits);
@@ -1494,6 +1498,8 @@ auto find_fog_sun(scene& scn, bool use_shadow_maps, const feature_limits& limits
     sun.shadow = has_shadow ? &generator : nullptr;
     sun.shadow_cascades = has_shadow ? std::uint32_t(light.directional_shadow_params.num_splits) : 0u;
     sun.shadow_depth_offset = light.shadow_params.depth == sm_depth::linear ? 0.5f : 0.0f;
+    // The terrains' map, as the sun's direct light reads it: beside its cascades.
+    sun.terrain_shadow = generator.has_shadow_map() ? terrain_shadow : nullptr;
     return sun;
 }
 
@@ -1573,7 +1579,8 @@ auto deferred::run_fog_pass(scene& scn,
     params.depth = rview.tex_find("DEPTH");
     params.environment = rview.tex_find("IRRADIANCE_SH");
     params.pre_exposure = get_pre_exposure(rview);
-    params.sun = find_fog_sun(scn, use_shadow_maps, rparams.limits);
+    // The run's terrain map is of the same sun (pipeline::find_scene_sun under the same limits).
+    params.sun = find_fog_sun(scn, use_shadow_maps, rparams.limits, get_lit_terrain_sun_shadow());
     // The same cloud shadow the directional light applies.
     const auto cloud_shadow = ANONYMOUS::make_cloud_shadow_uniforms(cloud_shadow_);
     params.clouds.map = cloud_shadow.is_applied ? cloud_shadow_.map : gfx::texture::ptr{};

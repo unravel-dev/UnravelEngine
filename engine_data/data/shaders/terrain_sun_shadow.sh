@@ -61,4 +61,13 @@ float TerrainSunShadow(vec3 world_position, float min_occluder_distance)
 	return TerrainSunShadowSplit(world_position, min_occluder_distance).y;
 }
 
+/// How far across the ground toward the sun a cascade of the sun's holds the casters of a receiver at
+/// @p cascade_depth in it, the least occluder distance its reader passes the map. A cascade's depth is 0.5 at its
+/// light-side plane (shadowmap_generator's bias matrix) and grows by @p depth_per_metre a metre along the light; its
+/// casters are kept up to @p shadow_distance along it. The map measures across the ground (@p to_sun's xz).
+float GetTerrainSunShadowCascadeReach(float cascade_depth, float depth_per_metre, float shadow_distance, vec3 to_sun)
+{
+	return min(max(cascade_depth - 0.5, 0.0) / depth_per_metre, shadow_distance) * length(to_sun.xz);
+}
+
 #endif // __TERRAIN_SUN_SHADOW_SH__

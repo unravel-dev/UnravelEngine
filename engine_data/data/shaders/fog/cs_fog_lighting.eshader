@@ -1,10 +1,10 @@
 [code]
 /*
  * Lights each froxel of the volumetric fog (fog_pass): one jittered sample per froxel per frame, its medium from the
- * height fog's density (fog.sh), lit by the sun through its shadow cascades and the cloud shadow (Henyey-Greenstein
- * phase) and by the sky SH convolved with the same phase. The result is blended with the froxel's own history,
- * reprojected with last frame's camera, so the noise of the jitter and of the single shadow tap averages out
- * without TAA.
+ * height fog's density (fog.sh), lit by the sun through its shadow cascades, the terrains' sun shadow map and the
+ * cloud shadow (Henyey-Greenstein phase) and by the sky SH convolved with the same phase. The result is blended with
+ * the froxel's own history, reprojected with last frame's camera, so the noise of the jitter and of the single shadow
+ * tap averages out without TAA.
  *
  * The point and spot lights (u_fog_lights) are lit at the same sample and enter the same history: each froxel
  * converges to a light's average over its extent, so neither the inverse-squared peak at a light nor a cone or shadow
@@ -21,6 +21,8 @@
 
 // This frame's lit froxels: what the integration reads, and next frame's history.
 IMAGE3D_WO(i_fog_lit, rgba16f, 0);
+// The terrains' sun shadow map (terrain_sun_shadow.sh): white, with zero rows, without one.
+SAMPLER2D(s_terrain_sun_shadow, 1);
 // Last frame's lit froxels (this pass's i_fog_lit then), read filtered at the reprojected froxel centre.
 SAMPLER3D(s_fog_history, 2);
 // The view's environment SH (IRRADIANCE_SH): the sky, and in texel 9 the GPU's share of the pre-exposure.
@@ -47,10 +49,13 @@ uniform mat4 u_shadowMapMtx2;
 uniform mat4 u_shadowMapMtx3;
 /// y: stored shadow depth per world unit.
 uniform vec4 u_shadowBiasParams;
+/// Each cascade's far distance: the last one's is the sun's shadow distance.
+uniform vec4 u_csmFarDistances;
 
 #define PRE_EXPOSURE_ENVIRONMENT s_fog_environment
 #include "../pre_exposure.sh"
 #include "../cloud_shadow.sh"
+#include "../terrain_sun_shadow.sh"
 #include "../light_attenuation.sh"
 #include "fog.sh"
 #include "fog_volume.sh"
@@ -75,42 +80,61 @@ uniform vec4 u_fog_shadow;
 /// The most history a froxel keeps while a light that reaches it changes: follows the light within a few frames.
 #define FOG_CHANGED_LIGHT_HISTORY 0.5
 
-/// The sun's visibility through one cascade at @p position, one tap; -1 when the cascade does not cover it.
-float fog_cascade_visibility(sampler2D shadow_map, mat4 shadow_matrix, vec3 position)
+/// The sun's visibility through one cascade at @p position, one tap, and in y the cascade's depth of it; x is -1 when
+/// the cascade does not cover it.
+vec2 fog_cascade_visibility(sampler2D shadow_map, mat4 shadow_matrix, vec3 position)
 {
 	vec4 coord = mul(shadow_matrix, vec4(position, 1.0));
 	vec2 uv = coord.xy / coord.w;
 	float depth = (coord.z + u_fog_shadow.y) / coord.w;
 	if(any(lessThan(uv, vec2_splat(0.0))) || any(greaterThan(uv, vec2_splat(1.0))) || depth <= 0.0 || depth >= 1.0)
 	{
-		return -1.0;
+		return vec2(-1.0, depth);
 	}
 	float receiver = depth - FOG_SHADOW_BIAS * u_shadowBiasParams.y;
-	return step(receiver, texture2DLod(shadow_map, uv, 0.0).x);
+	return vec2(step(receiver, texture2DLod(shadow_map, uv, 0.0).x), depth);
 }
 
-/// The sun's visibility at @p position: the nearest cascade that covers it (lit outside them all).
-float fog_sun_visibility(vec3 position)
+/// The far distance of the last of @p cascades: the sun's shadow distance.
+float fog_shadow_distance(float cascades)
+{
+	return cascades > 3.5 ? u_csmFarDistances.w
+		 : cascades > 2.5 ? u_csmFarDistances.z
+		 : cascades > 1.5 ? u_csmFarDistances.y
+						  : u_csmFarDistances.x;
+}
+
+/**
+ * The sun's visibility at @p position, toward @p to_sun: through the nearest cascade that covers it and the terrains'
+ * sun shadow map, from ground past what that cascade holds toward the sun; outside the cascades through the map alone,
+ * from ground at any distance. The fog runs in camera views, whose cascades hold the terrains.
+ */
+float fog_sun_visibility(vec3 position, vec3 to_sun)
 {
 	float cascades = u_fog_shadow.x;
-	float visibility = -1.0;
+	vec2 cascade = vec2(-1.0, 0.0);
 	if(cascades > 0.5)
 	{
-		visibility = fog_cascade_visibility(s_shadowMap0, u_shadowMapMtx0, position);
+		cascade = fog_cascade_visibility(s_shadowMap0, u_shadowMapMtx0, position);
 	}
-	if(visibility < 0.0 && cascades > 1.5)
+	if(cascade.x < 0.0 && cascades > 1.5)
 	{
-		visibility = fog_cascade_visibility(s_shadowMap1, u_shadowMapMtx1, position);
+		cascade = fog_cascade_visibility(s_shadowMap1, u_shadowMapMtx1, position);
 	}
-	if(visibility < 0.0 && cascades > 2.5)
+	if(cascade.x < 0.0 && cascades > 2.5)
 	{
-		visibility = fog_cascade_visibility(s_shadowMap2, u_shadowMapMtx2, position);
+		cascade = fog_cascade_visibility(s_shadowMap2, u_shadowMapMtx2, position);
 	}
-	if(visibility < 0.0 && cascades > 3.5)
+	if(cascade.x < 0.0 && cascades > 3.5)
 	{
-		visibility = fog_cascade_visibility(s_shadowMap3, u_shadowMapMtx3, position);
+		cascade = fog_cascade_visibility(s_shadowMap3, u_shadowMapMtx3, position);
 	}
-	return visibility < 0.0 ? 1.0 : visibility;
+	if(cascade.x < 0.0)
+	{
+		return TerrainSunShadow(position, 0.0);
+	}
+	float reach = GetTerrainSunShadowCascadeReach(cascade.y, u_shadowBiasParams.y, fog_shadow_distance(cascades), to_sun);
+	return min(cascade.x, TerrainSunShadow(position, reach));
 }
 
 /**
@@ -271,7 +295,7 @@ vec4 fog_light_froxel(vec3 offset, uint lights, float bias_squared)
 	vec3 view_direction = offset / max(length(offset), 1e-6);
 	vec3 position = u_fog_camera.xyz + offset;
 	vec3 sun_direction = u_fog_sun_direction.xyz;
-	float sun_visibility = fog_sun_visibility(position) * CloudShadow(position, sun_direction);
+	float sun_visibility = fog_sun_visibility(position, sun_direction) * CloudShadow(position, sun_direction);
 	float sun_phase = fog_phase_hg(dot(view_direction, sun_direction), u_fog_range.w);
 	vec3 light = u_fog_light.rgb * (sun_phase * sun_visibility) + u_fog_light.w * fog_sky_inscatter(s_fog_environment, view_direction);
 	if(lights != 0u)

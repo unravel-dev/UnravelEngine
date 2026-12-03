@@ -574,10 +574,12 @@ public:
     static auto is_on_rendered_layer(const entt::registry& registry, entt::entity entity, const layer_mask& render_mask)
         -> bool;
 
-    /// A scene's sun: the light component, the light as the run's feature limits leave it, and the light's frame (it
-    /// shines along the frame's z axis, light_component::get_light_frame).
+    /// A scene's sun: its entity (what the GPU light buffer lists it by, gpu_light_buffer::get_light_entities), the
+    /// light component, the light as the run's feature limits leave it, and the light's frame (it shines along the
+    /// frame's z axis, light_component::get_light_frame).
     struct scene_sun
     {
+        entt::entity entity{entt::null};
         light_component* component = nullptr;
         light settings;
         math::transform frame;

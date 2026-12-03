@@ -30,6 +30,7 @@ constexpr std::uint8_t FOG_ENVIRONMENT_STAGE = 1;
 constexpr std::uint8_t FOG_VOLUME_STAGE = 2;
 /// Stages of the froxel lighting (fog/cs_fog_lighting.eshader). The images stay below 8 (GL image units).
 constexpr std::uint8_t LIGHTING_OUTPUT_STAGE = 0;
+constexpr std::uint8_t LIGHTING_TERRAIN_SHADOW_STAGE = 1;
 constexpr std::uint8_t LIGHTING_HISTORY_STAGE = 2;
 constexpr std::uint8_t LIGHTING_ENVIRONMENT_STAGE = 3;
 constexpr std::uint8_t LIGHTING_CLOUD_SHADOW_STAGE = 4;
@@ -356,6 +357,9 @@ void fog_pass::volumetric_programs::cache_uniforms()
     }
     cache_uniform(lighting.get(), u_params2, "u_params2", bgfx::UniformType::Vec4);
     cache_uniform(lighting.get(), u_shadow_bias_params, "u_shadowBiasParams", bgfx::UniformType::Vec4);
+    cache_uniform(lighting.get(), u_csm_far_distances, "u_csmFarDistances", bgfx::UniformType::Vec4);
+    cache_uniform(lighting.get(), u_terrain_sun_shadow, "u_terrain_sun_shadow", bgfx::UniformType::Vec4, 3);
+    cache_uniform(lighting.get(), s_terrain_sun_shadow, "s_terrain_sun_shadow", bgfx::UniformType::Sampler);
 }
 
 auto fog_pass::init(rtti::context& ctx) -> bool
@@ -711,6 +715,14 @@ auto fog_pass::run_volumetric(const camera& camera, gfx::render_view& rview, con
         }
         const float cascades = has_shadow ? float(math::min(params.sun.shadow_cascades, MAX_SHADOW_CASCADES)) : 0.0f;
         gfx::set_uniform(volumetric_.u_fog_shadow, math::vec4(cascades, params.sun.shadow_depth_offset, 0.0f, 0.0f));
+        // Without a map, zero rows tell the shader there is none.
+        const auto* terrain_shadow = params.sun.terrain_shadow;
+        const auto terrain_params = terrain_shadow != nullptr ? get_terrain_sun_shadow_reader_params(terrain_shadow->frame)
+                                                              : std::array<math::vec4, 3>{};
+        gfx::set_uniform(volumetric_.u_terrain_sun_shadow, terrain_params.data(), std::uint16_t(terrain_params.size()));
+        gfx::set_texture(volumetric_.s_terrain_sun_shadow,
+                         LIGHTING_TERRAIN_SHADOW_STAGE,
+                         terrain_shadow != nullptr ? terrain_shadow->texture : white);
         gfx::set_uniform(volumetric_.u_fog_light_info, light_info);
         gfx::set_uniform(volumetric_.u_fog_lights, packed_lights.data(), std::uint16_t(packed_lights.size()));
         const std::uint32_t jitter_index = state.frame % JITTER_SEQUENCE_LENGTH + 1u;

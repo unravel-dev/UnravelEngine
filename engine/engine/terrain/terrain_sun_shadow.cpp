@@ -16,6 +16,7 @@
 #include <filesystem/xxhash.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <tuple>
 
@@ -106,6 +107,13 @@ auto make_sun_shadow_target(const math::uvec2& size, bgfx::TextureFormat::Enum f
 /// The bytes of a texel of each target: the grid's D16, the map's RG16F.
 constexpr size_t GRID_TEXEL_BYTES = 2;
 constexpr size_t MAP_TEXEL_BYTES = 4;
+
+/// A number no map published before has had (terrain_sun_shadow::map::serial).
+auto get_next_map_serial() -> uint64_t
+{
+    static std::atomic<uint64_t> serial{0};
+    return ++serial;
+}
 
 /// Whether @p casters' box has ground to cover (x and z) and heights in order, and @p resolution texels to cover it.
 auto has_extent(const math::bbox& casters, uint32_t resolution) -> bool
@@ -349,7 +357,6 @@ void terrain_sun_shadow::release()
 {
     build_.reset();
     map_.reset();
-    map_key_ = 0;
     target_buffers_.clear();
     targets_.clear();
     grid_buffer_.reset();
@@ -483,7 +490,6 @@ auto terrain_sun_shadow::start_build(uint64_t key, uint64_t grid_key, const terr
     if(keeps_map && !make_spare_target(frame))
     {
         map_.reset();
-        map_key_ = 0;
         keeps_map = false;
     }
     build next;
@@ -570,6 +576,10 @@ void terrain_sun_shadow::run_pass()
     const size_t written = current.slots[index % 2];
     const size_t read = current.slots[(index + 1) % 2];
     gpu_program& program = index == 0 ? *start_program_ : *sweep_program_;
+    if(index == 0)
+    {
+        current.revision = get_program_revision();
+    }
 
     gfx::render_pass view(index == 0 ? "Terrain/Sun Shadow Start" : "Terrain/Sun Shadow Sweep");
     view.bind(target_buffers_[written].get());
@@ -599,9 +609,10 @@ void terrain_sun_shadow::publish_finished_build()
     }
     // The last pass wrote the slot of its index.
     const size_t last = build_->slots[(build_->frame.pass_count - 1u) % 2];
-    map_ = map{targets_[last], build_->frame};
+    map_ = map{targets_[last], build_->frame, get_next_map_serial()};
     map_key_ = build_->key;
-    map_revision_ = get_program_revision();
+    // Programs built again while it ran build it again.
+    map_revision_ = build_->revision;
     build_.reset();
 }
 
@@ -629,6 +640,17 @@ auto terrain_sun_shadow::is_map_over(const terrain_sun_shadow_frame& frame) cons
            shown.max.x == frame.bounds.max.x && shown.max.z == frame.bounds.max.z;
 }
 
+auto terrain_sun_shadow::is_map_current(uint64_t key) -> bool
+{
+    if(!map_ || map_key_ != key)
+    {
+        return false;
+    }
+    // Programs built again (their shaders reloaded, which asking them picks up) build the map again once they are
+    // ready.
+    return !prepare_programs() || get_program_revision() == map_revision_;
+}
+
 auto terrain_sun_shadow::waits_for_grid_pace(uint64_t grid_key) const -> bool
 {
     const bool changes_grid = !has_grid_ || grid_key_ != grid_key;
@@ -648,7 +670,7 @@ auto terrain_sun_shadow::plan_build(uint64_t key, uint64_t grid_key, const terra
     {
         return true;
     }
-    if(map_ && map_key_ == key)
+    if(is_map_current(key))
     {
         return false;
     }
@@ -662,7 +684,6 @@ auto terrain_sun_shadow::plan_build(uint64_t key, uint64_t grid_key, const terra
     if(map_ && !is_map_over(frame))
     {
         map_.reset();
-        map_key_ = 0;
     }
     const uint32_t passes = budget == 0 ? frame.pass_count : budget;
     return start_build(key, grid_key, frame, passes >= frame.pass_count);
@@ -702,11 +723,6 @@ void terrain_sun_shadow::update(entt::registry& registry, terrain_renderer& rend
     }
     const uint64_t grid_key = make_terrain_sun_shadow_grid_key(casters, resolution);
     const uint64_t key = make_terrain_sun_shadow_key(grid_key, frame->sun);
-    // Programs built again (their shaders reloaded, which asking them picks up) build the map again.
-    if(map_ && prepare_programs() && get_program_revision() != map_revision_)
-    {
-        map_key_ = 0;
-    }
     if(!plan_build(key, grid_key, *frame, config.passes_per_frame) || !prepare_programs())
     {
         return;

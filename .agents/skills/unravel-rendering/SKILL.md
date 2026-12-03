@@ -157,13 +157,15 @@ Pipeline, targets and draws:
 - Shadow biases are in texels (`light.h`). The cascade a receiver reads (the smallest crop containing it,
   `fs_pbr_lighting.sh`) and the nested-cascade caster culling (`shadow.cpp`) are one contract: change both.
 - The scene's sun takes the terrains' sun shadow map (`terrain_sun_shadow.h`, `terrain_sun_shadow.sh`) beside its
-  cascades: inside the shadow distance only ground past what the answering cascade holds toward the sun (its depth of
-  the receiver, 0.5 at its light-side plane, 1 twice the shadow distance away: `shadowmap_generator`'s bias matrix),
-  past it ground at any distance, combined with `min`. A change to the cascades' depth range, bias matrix or caster
-  culling (casters kept up to the shadow distance along the light) changes that reach; a probe capture's cascades
-  hold no terrain, so its sun counts the map at any distance. Forward materials and lit particles have no stage left
-  for the map (the user kept them on cascades), and the directional PCF-compare light programs now use all 16
-  sampler stages.
+  cascades, in the deferred light and the volumetric fog: inside the shadow distance only ground past what the
+  answering cascade holds toward the sun (`GetTerrainSunShadowCascadeReach`: its depth of the receiver, 0.5 at its
+  light-side plane, 1 twice the shadow distance away, `shadowmap_generator`'s bias matrix), past it ground at any
+  distance, combined with `min`. A change to the cascades' depth range, bias matrix or caster culling (casters kept up
+  to the shadow distance along the light) changes that reach; a probe capture's cascades hold no terrain, so its sun
+  counts the map at any distance. The GI cards' sunlight multiplies in ground past the distance field's stretch of its
+  shadow ray (200 m, less where the ray leaves the field's outermost level; the field holds every terrain), finding
+  the sun by its record in the GPU light buffer; a new map relights the cards like a new cloud shadow. Forward materials and lit particles have no stage left for the map (the user kept them on
+  cascades), and the directional PCF-compare light programs now use all 16 sampler stages.
 - An overlay that must win over coplanar geometry (the editor grid) biases by a few ulps plus a fraction of a
   pixel of depth slope (`max(abs(dFdx(d)), abs(dFdy(d)))`), not a constant in device depth; check D3D and GL.
 - The World Normal debug view writes the normal unremapped: surfaces facing -x, -y or -z read black.

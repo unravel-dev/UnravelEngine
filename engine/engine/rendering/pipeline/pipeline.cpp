@@ -1638,7 +1638,7 @@ auto pipeline::find_scene_sun(scene& scn, const feature_limits& limits) -> hpp::
     hpp::optional<scene_sun> sun;
     float strongest = -1.0f;
     scn.registry->view<transform_component, light_component, active_component>().each(
-        [&](auto /*entity*/, auto&& transform_comp, auto&& light_comp, auto&& /*active*/)
+        [&](auto entity, auto&& transform_comp, auto&& light_comp, auto&& /*active*/)
         {
             if(!light_comp.is_enabled())
             {
@@ -1650,7 +1650,7 @@ auto pipeline::find_scene_sun(scene& scn, const feature_limits& limits) -> hpp::
                 return;
             }
             strongest = light.intensity;
-            sun = scene_sun{&light_comp, light, light_component::get_light_frame(transform_comp.get_transform_global())};
+            sun = scene_sun{entity, &light_comp, light, light_component::get_light_frame(transform_comp.get_transform_global())};
         });
     return sun;
 }

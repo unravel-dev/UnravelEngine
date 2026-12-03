@@ -597,12 +597,10 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
     float distanceFade = smoothstep(farLast * SHADOW_CASCADE_FADE_START, farLast, viewDepth);
 #if PBR_TERRAIN_SUN_SHADOW
     // The terrains shadow the receiver from their sun shadow map: past the shadow distance from ground at any
-    // distance, inside it only from ground past what the cascade holds toward the sun. A cascade's depth is 0.5 at its
-    // light-side plane (shadowmap_generator's bias matrix) and grows by u_shadowBiasParams.y a metre along the light;
-    // its casters are kept up to the shadow distance along it. The map measures across the ground. Without a cascade,
-    // or with cascades that hold no terrain, nothing is held.
-    float heldAlongLight = min(max(cascadeDepth - 0.5, 0.0) / u_shadowBiasParams.y, farLast) * u_sun_cascades_hold_terrains;
-    float cascadeReach = heldAlongLight * length(light_dir.xz);
+    // distance, inside it only from ground past what the cascade holds toward the sun. Without a cascade, or with
+    // cascades that hold no terrain, nothing is held.
+    float cascadeReach = GetTerrainSunShadowCascadeReach(cascadeDepth, u_shadowBiasParams.y, farLast, light_dir) *
+                         u_sun_cascades_hold_terrains;
     vec2 terrain = TerrainSunShadowSplit(viewOffsetToWorld(world_position), cascadeReach);
     terms.surface = mix(min(terms.surface, terrain.y), terrain.x, distanceFade);
     terms.transmission = mix(min(terms.transmission, terrain.y), terrain.x, distanceFade);

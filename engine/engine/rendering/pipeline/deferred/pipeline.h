@@ -407,7 +407,7 @@ public:
     void capture_gi_cards(const camera& camera, const surface_cache_system& gi_scene);
 
     /// Whether a gi_component asks this run for GI while the surface cache runs.
-    auto is_gi_requested(const run_params& rparams) -> bool;
+    static auto is_gi_requested(const run_params& rparams) -> bool;
     /// Resolves the blended gi_settings for this run from the volume hooks; false = GI off, also for a camera of
     /// another scene than the one the frame's GI describes (surface_cache_system::is_world_scene).
     auto resolve_gi_settings(const run_params& rparams, gi_settings& gi) -> bool;
@@ -786,14 +786,26 @@ private:
     /// gather_instance_sources, which empties that list.
     void gather_terrain_shadow_casters(const run_context& run);
     /// Whether @p run builds the terrains' sun shadow map: a camera run with shadows, whose lighting and the probe
-    /// captures in it (from ground at any distance: their cascades hold no terrain) read it, or one showing the Terrain
-    /// Sun Shadow debug view.
+    /// captures in it (from ground at any distance: their cascades hold no terrain) read it, one running GI, whose
+    /// cards read it, or one showing the Terrain Sun Shadow debug view.
     auto wants_terrain_sun_shadow(const run_context& run) const -> bool;
+    /// Whether @p run runs the GI: a camera run a gi_component asks it of, of the scene the surface cache describes
+    /// (resolve_gi_settings).
+    static auto runs_gi(const run_context& run) -> bool;
+    /// Whether @p run has a reader of the terrains' sun shadow map: its lighting, when @p is_read_by_lighting, its GI
+    /// cards (runs_gi) or the Terrain Sun Shadow debug view.
+    auto has_terrain_sun_shadow_reader(const run_context& run, bool is_read_by_lighting) const -> bool;
     /// Brings the scene's terrain sun shadow map up to date for the sun (terrain_system::get_sun_shadow), and keeps the
     /// finished one for the run's readers in terrain_sun_shadow_: its lighting, unless it leaves out the layer of a
-    /// terrain that casts into it (is_terrain_sun_shadow_lit_), and the debug view. For a run that wants it, why there
-    /// is none in terrain_sun_shadow_absence_.
+    /// terrain that casts into it (is_terrain_sun_shadow_lit_), its GI cards and the debug view. For a run that wants
+    /// it, why there is none in terrain_sun_shadow_absence_.
     void update_terrain_sun_shadow(const run_context& run);
+    /// The run's terrain sun shadow map for its lighting: the sun's direct light and the volumetric fog read it beside
+    /// the sun's cascades. Null without one, and in a run that leaves out a terrain that casts into it.
+    auto get_lit_terrain_sun_shadow() const -> const terrain_sun_shadow::map*;
+    /// The run's terrain sun shadow map as the GI cards' sunlight reads it past its shadow rays, whatever the run draws:
+    /// the cards are the scene's, and their distance field holds every terrain. None without one.
+    auto make_card_terrain_shadow() const -> gi_surface_cache_pass::terrain_shadow;
     /// A Foliage component as a caster of the camera frame's shadow maps: its plants, chosen once per light for every
     /// face of it at the first face that draws (select_foliage_shadows, or the GPU cull dispatched into that face's
     /// view), then drawn face by face.
@@ -1627,6 +1639,8 @@ private:
     /// The scene's finished terrain sun shadow map as this run reads it (update_terrain_sun_shadow); none when the run
     /// does not read it or the scene has none yet.
     hpp::optional<terrain_sun_shadow::map> terrain_sun_shadow_;
+    /// The sun terrain_sun_shadow_ is of (pipeline::scene_sun::entity).
+    entt::entity terrain_sun_shadow_sun_{entt::null};
     /// Whether the run's lighting reads terrain_sun_shadow_ (the debug view reads it whenever it is there).
     bool is_terrain_sun_shadow_lit_ = false;
     /// Why a run that reads the map has none, as the debug view says it; null otherwise.

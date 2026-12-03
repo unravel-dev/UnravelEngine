@@ -200,11 +200,13 @@ public:
         uint32_t passes_per_frame = 0;
     };
 
-    /// A finished map: its texture (S and L, filtered) and its frame.
+    /// A finished map: its texture (S and L, filtered), its frame and a number no other map published before it had,
+    /// which a reader that keeps what it computed from the map compares.
     struct map
     {
         gfx::texture::ptr texture;
         terrain_sun_shadow_frame frame;
+        uint64_t serial = 0;
     };
 
     /// Where the map stands after the last update.
@@ -261,6 +263,8 @@ private:
         terrain_sun_shadow_frame frame;
         /// The next pass to run.
         uint32_t next_pass = 0;
+        /// The program revision its first pass ran with.
+        uint64_t revision = 0;
         /// The two targets it writes in turn, by index into targets_.
         std::array<size_t, 2> slots{0, 1};
     };
@@ -284,6 +288,8 @@ private:
     auto make_spare_target(const terrain_sun_shadow_frame& frame) -> bool;
     /// Whether the published map lies over the ground of @p frame: the same grid over the same box.
     auto is_map_over(const terrain_sun_shadow_frame& frame) const -> bool;
+    /// Whether the published map holds @p key, built with the programs as they are.
+    auto is_map_current(uint64_t key) -> bool;
     /// Whether a change of the terrains to @p grid_key waits for the grid's pace: a grid was drawn fewer than
     /// TERRAIN_SUN_SHADOW_GRID_FRAMES frames ago.
     auto waits_for_grid_pace(uint64_t grid_key) const -> bool;
@@ -337,6 +343,7 @@ private:
     /// first.
     failed_targets failed_work_;
     failed_targets failed_spare_;
+    /// The key of what the published map holds (make_terrain_sun_shadow_key).
     uint64_t map_key_ = 0;
     /// The program revision the published map was built with.
     uint64_t map_revision_ = 0;

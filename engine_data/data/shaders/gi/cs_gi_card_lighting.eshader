@@ -6,9 +6,10 @@
  * Per covered texel: its world position from the card (page UV rectangle + card depth) and every light's
  * Lambert irradiance with a binary global-SDF shadow ray (start bias (1 + 2 (1 - N.L)) voxel extents of each
  * level the ray samples, the expansion ramping in from there; local lights stop one extent short of the
- * light). Directional lights take the cloud layer's shadow as the deferred light does (cloud_shadow.sh), and every
- * shadowed light the plants' canopy on the way (gi_canopy.sh), which the distance field leaves out. With more
- * than GI_CARD_CULL_MIN_LIGHTS lights a tile culls them first: its texels' world bounds, then a bit per light
+ * light). Directional lights take the cloud layer's shadow as the deferred light does (cloud_shadow.sh), the scene's
+ * sun the shadow of the terrains past the distance field's stretch of the shadow ray from their sun shadow map
+ * (terrain_sun_shadow.sh), and every shadowed light the plants' canopy on the way (gi_canopy.sh), which the distance
+ * field leaves out. With more than GI_CARD_CULL_MIN_LIGHTS lights a tile culls them first: its texels' world bounds, then a bit per light
  * whose range reaches them; the texels add the marked lights in index order - a culled light adds exactly 0, so the
  * sum is the full loop's. Direct lighting keeps no history: every texel of a
  * scheduled tile is rewritten, and its final lighting is combined with the indirect lighting it holds (the radiosity
@@ -44,6 +45,9 @@ SAMPLER2D(s_gi_card_indirect, 13);
 /// The sun's cloud transmittance map (cloud_shadow.sh).
 SAMPLER2D(s_cloudShadow, 2);
 #include "../cloud_shadow.sh"
+/// The terrains' sun shadow map (terrain_sun_shadow.sh): white, with zero rows, without one.
+SAMPLER2D(s_terrain_sun_shadow, 15);
+#include "../terrain_sun_shadow.sh"
 
 #define GI_SURFACE_CACHE_TABLES_ONLY
 #include "gi/gi_surface_cache.sh"
@@ -51,6 +55,8 @@ SAMPLER2D(s_cloudShadow, 2);
 
 /// x = first tile of this dispatch, y = tile count, z = the float4 the tile words start at, w = the frame index.
 uniform vec4 u_gi_card_lighting;
+/// x = the light record of the scene's sun, which reads the terrains' sun shadow map; -1 without a map.
+uniform vec4 u_gi_terrain_sun;
 
 /// Lights at or below which a tile skips the culling (its cost is not repaid).
 #define GI_CARD_CULL_MIN_LIGHTS 4
@@ -67,6 +73,24 @@ SHARED uint s_tile_lights[GI_CARD_CULL_WORDS];
 #define GI_GLOBAL_SDF_SHADOW_RAY_BIAS 1.0
 /// The shadow ray length of directional lights (the GI's max trace distance, 200 m).
 #define GI_DIRECTIONAL_SHADOW_DISTANCE 200.0
+
+/// How far along @p to_light from @p position the distance field answers a directional light's shadow ray: its whole
+/// length, less where the ray leaves the field's outermost level (around the camera); nothing from outside it, or
+/// while the field is not there.
+float GiShadowRayFieldReach(vec3 position, vec3 to_light)
+{
+	int outermost = SDF_CLIPMAP_LEVEL_COUNT - 1;
+	vec4 level = u_sdf_clipmap_levels[outermost];
+	vec3 low = level.xyz + vec3_splat(0.5 * level.w);
+	vec3 high = level.xyz + vec3_splat((u_sdf_clipmap_resolution - 0.5) * level.w);
+	if(!u_sdf_clipmap_enabled || level.w <= 0.0 || any(lessThan(position, low)) || any(greaterThan(position, high)))
+	{
+		return 0.0;
+	}
+	vec3 inverse_direction = vec3_splat(1.0) / (sign(to_light) * max(abs(to_light), vec3_splat(1e-8)) +
+	                                            vec3(equal(to_light, vec3_splat(0.0))) * 1e-8);
+	return min(SdfClipmapLevelExit(outermost, position, inverse_direction), GI_DIRECTIONAL_SHADOW_DISTANCE);
+}
 
 /// The shadow ray's start offset in voxel extents: 1x the bias facing the light, up to 3x at grazing angles.
 float GiShadowRayBias(vec3 normal, vec3 to_light)
@@ -89,9 +113,9 @@ float GiShadowVisibility(vec3 position, vec3 normal, vec3 to_light, float light_
 	return GiCanopyTransmittance(position, to_light, 0.0, t_max, 0.5);
 }
 
-/// One light's shadowed Lambert irradiance at a card texel: a local
-/// light's capsule gives the inverse-squared falloff and the diffuse cosine, as in the direct pass.
-vec3 GiCardLightIrradiance(GpuLight light, vec3 position, vec3 normal)
+/// The shadowed Lambert irradiance of light @p light_index (@p light) at a card texel: a local light's capsule gives
+/// the inverse-squared falloff and the diffuse cosine, as in the direct pass.
+vec3 GiCardLightIrradiance(GpuLight light, int light_index, vec3 position, vec3 normal)
 {
 	vec3 to_light = -light.direction;
 	float attenuation = 1.0;
@@ -118,6 +142,12 @@ vec3 GiCardLightIrradiance(GpuLight light, vec3 position, vec3 normal)
 		return vec3_splat(0.0);
 	}
 	float visibility = is_local ? 1.0 : CloudShadow(position, to_light);
+	// The scene's sun: the terrains past the distance field's stretch of the shadow ray, across the ground, shadow it
+	// from their map; the field, which holds every terrain, shadows it from the nearer ones.
+	if(light_index == int(u_gi_terrain_sun.x))
+	{
+		visibility *= TerrainSunShadow(position, GiShadowRayFieldReach(position, to_light) * length(to_light.xz));
+	}
 	BRANCH
 	if(light.casts_shadows && visibility > 0.0)
 	{
@@ -208,7 +238,7 @@ void main()
 		BRANCH
 		if(!culls || ((s_tile_lights[i / 32] >> uint(i - (i / 32) * 32)) & 1u) != 0u)
 		{
-			direct += GiCardLightIrradiance(GpuLoadLight(i), position, normal);
+			direct += GiCardLightIrradiance(GpuLoadLight(i), i, position, normal);
 		}
 	}
 	imageStore(s_gi_direct_out, texel, vec4(GiQuantizeBounceLighting(direct, texel, u_gi_card_lighting.w), 0.0));

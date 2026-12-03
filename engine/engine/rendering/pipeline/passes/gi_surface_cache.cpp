@@ -206,6 +206,14 @@ void bind_atlas_image(uint8_t stage, const gfx::texture::ptr& tex, bgfx::Access:
     bgfx::setImage(stage, tex->native_handle(), 0, access, format);
 }
 
+/// The record of @p light in @p lights as cs_gi_card_lighting.eshader's u_gi_terrain_sun takes it: -1 without one.
+auto get_light_record(const gpu_light_buffer& lights, entt::entity light) -> float
+{
+    const auto& entities = lights.get_light_entities();
+    const auto found = std::find(entities.begin(), entities.end(), light);
+    return found != entities.end() ? float(found - entities.begin()) : -1.0f;
+}
+
 } // namespace
 
 void gi_surface_cache::uniforms::cache_uniforms()
@@ -260,6 +268,9 @@ void gi_surface_cache::uniforms::cache_uniforms()
     cache_uniform(nullptr, s_sdf_clipmap_coverage, "s_sdf_clipmap_coverage", bgfx::UniformType::Sampler);
     canopy.cache_uniforms();
     cache_uniform(nullptr, s_sdf_clipmap_mip, "s_sdf_clipmap_mip", bgfx::UniformType::Sampler);
+    cache_uniform(nullptr, u_terrain_sun_shadow, "u_terrain_sun_shadow", bgfx::UniformType::Vec4, 3);
+    cache_uniform(nullptr, s_terrain_sun_shadow, "s_terrain_sun_shadow", bgfx::UniformType::Sampler);
+    cache_uniform(nullptr, u_gi_terrain_sun, "u_gi_terrain_sun", bgfx::UniformType::Vec4);
 }
 
 gi_surface_cache::~gi_surface_cache()
@@ -490,6 +501,9 @@ void gi_surface_cache::release_targets()
         texture->reset();
     }
     capture_target_.reset();
+    // The maps the last camera lit with go with it.
+    cloud_shadow_ = {};
+    terrain_shadow_ = {};
     scene_.init(scene_.get_settings());
     is_lit_ = false;
     has_previous_lighting_inputs_ = false;
@@ -651,6 +665,10 @@ auto gi_surface_cache::collect_direct_lighting_changes(const surface_cache_syste
                                              });
     changes.all = changes.all || (has_directional && cloud_shadow_.signature != previous_cloud_signature_);
     previous_cloud_signature_ = cloud_shadow_.signature;
+    // The terrains' sun shadow map: so does a new one, as when the sun turns, and while a terrain is sculpted at the
+    // map's grid pace (TERRAIN_SUN_SHADOW_GRID_FRAMES).
+    changes.all = changes.all || (has_directional && terrain_shadow_.serial != previous_terrain_shadow_serial_);
+    previous_terrain_shadow_serial_ = terrain_shadow_.serial;
     // The distance fields the viewers light with: what each level recomposed since the last update. A partial
     // recompose rewrote its boxes (each changed instance's reach), a full one or a moved level every voxel. A field
     // first seen (a new camera, or a camera whose field started over) relights everything; the fields of cameras gone
@@ -1115,6 +1133,16 @@ void gi_surface_cache::dispatch_direct(const lighting_inputs& inputs, uint32_t f
     // cs_gi_card_lighting.eshader's GI_CANOPY_STAGE.
     constexpr uint8_t canopy_stage = 6;
     uniforms_.canopy.bind(canopy_stage, inputs.canopy, experiment_flags_);
+    // The scene's sun, by its record, reads the terrains' sun shadow map, on the last of the 16 compute binding stages:
+    // the card lighting binds every one.
+    constexpr uint8_t terrain_shadow_stage = 15;
+    const bool has_terrain_shadow = terrain_shadow_.map && light_buffer.is_valid();
+    const float terrain_sun = has_terrain_shadow ? get_light_record(light_buffer, terrain_shadow_.sun) : -1.0f;
+    gfx::set_uniform(uniforms_.u_gi_terrain_sun, math::vec4(terrain_sun, 0.0f, 0.0f, 0.0f));
+    gfx::set_uniform(uniforms_.u_terrain_sun_shadow, terrain_shadow_.params.data(), uint16_t(terrain_shadow_.params.size()));
+    gfx::set_texture(uniforms_.s_terrain_sun_shadow,
+                     terrain_shadow_stage,
+                     has_terrain_shadow ? terrain_shadow_.map : default_textures::get().white_texture());
     bgfx::setBuffer(8, light_tile_buffer_, bgfx::Access::Read);
     bgfx::setBuffer(9, scene_buffer_, bgfx::Access::Read);
     gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);

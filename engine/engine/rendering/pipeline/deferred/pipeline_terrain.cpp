@@ -448,14 +448,20 @@ void deferred::bind_terrain_blend()
     terrain_renderer_.bind_blend(terrain_blend_draw_.data ? &terrain_blend_draw_ : nullptr, at);
 }
 
+auto deferred::has_terrain_sun_shadow_reader(const run_context& run, bool is_read_by_lighting) const -> bool
+{
+    return is_read_by_lighting || runs_gi(run) || debug_pass_ == debug_pass_terrain_sun_shadow;
+}
+
 auto deferred::wants_terrain_sun_shadow(const run_context& run) const -> bool
 {
-    return run.is_camera_run() && (run.runs_shadow_step() || debug_pass_ == debug_pass_terrain_sun_shadow);
+    return run.is_camera_run() && has_terrain_sun_shadow_reader(run, run.runs_shadow_step());
 }
 
 void deferred::update_terrain_sun_shadow(const run_context& run)
 {
     terrain_sun_shadow_.reset();
+    terrain_sun_shadow_sun_ = entt::null;
     is_terrain_sun_shadow_lit_ = false;
     terrain_sun_shadow_absence_ = nullptr;
     if(!wants_terrain_sun_shadow(run))
@@ -491,9 +497,10 @@ void deferred::update_terrain_sun_shadow(const run_context& run)
         return;
     }
     // The run's lighting reads the map when it draws shadows and every terrain that casts into it: a view that leaves
-    // one out takes its shadow from the cascades alone, which leave it out too. The debug view shows the map either way.
+    // one out takes its shadow from the cascades alone, which leave it out too. Its GI cards and the debug view read the
+    // map whatever it draws.
     const bool is_lit = run.runs_shadow_step() && are_casters_rendered(*run.scn.registry, run.render_mask);
-    if(!is_lit && debug_pass_ != debug_pass_terrain_sun_shadow)
+    if(!has_terrain_sun_shadow_reader(run, is_lit))
     {
         return;
     }
@@ -508,7 +515,13 @@ void deferred::update_terrain_sun_shadow(const run_context& run)
         return;
     }
     terrain_sun_shadow_ = *map;
+    terrain_sun_shadow_sun_ = sun->entity;
     is_terrain_sun_shadow_lit_ = is_lit;
+}
+
+auto deferred::get_lit_terrain_sun_shadow() const -> const terrain_sun_shadow::map*
+{
+    return terrain_sun_shadow_ && is_terrain_sun_shadow_lit_ ? &*terrain_sun_shadow_ : nullptr;
 }
 
 void deferred::gather_terrain_shadow_casters(const run_context& run)

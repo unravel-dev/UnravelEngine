@@ -28,9 +28,9 @@ auto gi_surface_cache_pass::init(rtti::context& ctx) -> bool
     return has_grid && shared_->is_ready();
 }
 
-void gi_surface_cache_pass::set_cloud_shadow(const cloud_shadow& shadow)
+void gi_surface_cache_pass::set_sun_shadows(const sun_shadows& shadows)
 {
-    shared_->set_cloud_shadow(shadow);
+    shared_->set_sun_shadows(shadows);
 }
 
 auto gi_surface_cache_pass::update(const surface_cache_system& gi_scene,

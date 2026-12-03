@@ -102,10 +102,31 @@ public:
         uint64_t signature = 0;
     };
 
-    /// This frame's cloud shadow, before update().
-    void set_cloud_shadow(const cloud_shadow& shadow)
+    /// The terrains' sun shadow map the card direct lighting applies to the scene's sun past its shadow rays
+    /// (terrain_sun_shadow.sh): the map (null = none), what its reader binds (get_terrain_sun_shadow_reader_params), the
+    /// sun's light entity and the map's serial (terrain_sun_shadow::map; a new one relights every page a directional
+    /// light reaches).
+    struct terrain_shadow
     {
-        cloud_shadow_ = shadow;
+        gfx::texture::ptr map;
+        std::array<math::vec4, 3> params{};
+        entt::entity sun{entt::null};
+        uint64_t serial = 0;
+    };
+
+    /// The sun's shadows the card direct lighting reads beside its rays.
+    struct sun_shadows
+    {
+        cloud_shadow clouds;
+        terrain_shadow terrain;
+    };
+
+    /// This camera's sun shadows, before update() and light(): its light() reads them, and the updating camera's are
+    /// the ones whose change relights the pages.
+    void set_sun_shadows(const sun_shadows& shadows)
+    {
+        cloud_shadow_ = shadows.clouds;
+        terrain_shadow_ = shadows.terrain;
     }
 
     struct lighting_inputs
@@ -353,6 +374,9 @@ private:
         /// The canopy the radiosity rays pass through (gi_canopy.sh).
         gi_pass::canopy_uniforms canopy;
         gfx::program::uniform_ptr s_sdf_clipmap_mip;
+        gfx::program::uniform_ptr u_terrain_sun_shadow;
+        gfx::program::uniform_ptr s_terrain_sun_shadow;
+        gfx::program::uniform_ptr u_gi_terrain_sun;
         gfx::program::uniform_ptr s_gi_card_indirect;
         gfx::program::uniform_ptr s_gi_radiosity_frames;
         gfx::program::uniform_ptr s_gi_resample_direct;
@@ -493,12 +517,14 @@ private:
     std::unordered_map<entt::entity, size_t> previous_light_records_;
     std::unordered_map<const void*, std::array<uint64_t, global_sdf_clipmap::level_count>> previous_compose_serials_;
     uint64_t previous_cloud_signature_ = 0;
+    uint64_t previous_terrain_shadow_serial_ = 0;
     bool has_previous_lighting_inputs_ = false;
     /// The boxes of the canopies the viewers changed since the last update, which collect_direct_lighting_changes takes
     /// as moved occluders (note_canopy).
     std::vector<math::bbox> canopy_changes_;
-    /// This frame's cloud shadow (set_cloud_shadow).
+    /// The sun shadows of the camera that set them last (set_sun_shadows).
     cloud_shadow cloud_shadow_{};
+    terrain_shadow terrain_shadow_{};
     /// The cameras running the GI with this cache (add_user / remove_user).
     uint32_t user_count_ = 0;
     /// The frame the last claim_update() succeeded in.

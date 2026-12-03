@@ -27,6 +27,8 @@ class gi_surface_cache_pass
 public:
     using capture_view = gi_surface_cache::capture_view;
     using cloud_shadow = gi_surface_cache::cloud_shadow;
+    using terrain_shadow = gi_surface_cache::terrain_shadow;
+    using sun_shadows = gi_surface_cache::sun_shadows;
     using lighting_inputs = gi_surface_cache::lighting_inputs;
     using debug_mode = gi_surface_cache::debug_mode;
     using debug_params = gi_surface_cache::debug_params;
@@ -40,8 +42,8 @@ public:
     /// the object grid.
     auto init(rtti::context& ctx) -> bool;
 
-    /// This frame's cloud shadow, before update().
-    void set_cloud_shadow(const cloud_shadow& shadow);
+    /// This camera's sun shadows, before update() (gi_surface_cache::set_sun_shadows).
+    void set_sun_shadows(const sun_shadows& shadows);
 
     /**
      * @brief Joins the shared cache's users, records this camera's viewer (with its global distance field @p clipmap)
