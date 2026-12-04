@@ -12,8 +12,9 @@ namespace unravel
  * @class wind_component
  * @brief The wind over a scene at the ground: what bends grass and sways shrubs and trees (Foliage Types, each by its
  * Wind Bend and Wind Flutter). It blows toward Direction at Speed, stronger in gusts that roll across the ground, and
- * leaves and blades flutter by Turbulence. The scene's first active Wind blows; without one, nothing sways. The clouds
- * drift by the wind of their own altitude (the Skylight's Cloud Wind).
+ * leaves and blades flutter by Turbulence. The main scene's active Wind blows over every scene loaded with it; without
+ * one there, the persistent scene's, then the first additive scene's; without any, nothing sways. The clouds drift the
+ * way it blows, at the Skylight's Cloud Wind speed, the wind of their altitude.
  */
 class ENGINE_EXPORT wind_component : public component_crtp<wind_component>
 {

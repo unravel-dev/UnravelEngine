@@ -1,8 +1,29 @@
 #include "inspector_light.h"
 #include "inspectors.h"
 
+#include <editor/editing/editing_manager.h>
+#include <engine/ecs/scene.h>
+#include <engine/rendering/wind.h>
+
 namespace unravel
 {
+auto inspector_skylight_component::inspect(rtti::context& ctx,
+                                           entt::meta_any& var,
+                                           const meta_any_proxy& var_proxy,
+                                           const var_info& info,
+                                           const entt::meta_custom& custom) -> inspect_result
+{
+    row_notes notes(var.base().data());
+    // The scene being edited: the prefab's in prefab mode.
+    auto* scene = ctx.get_cached<editing_manager>().get_active_scene(ctx);
+    if(scene != nullptr && find_scene_wind(*scene->registry).has_wind)
+    {
+        notes.add("cloud_wind_direction",
+                  {false, "The scene's Wind sets the way the clouds drift. This direction is for scenes without one."});
+    }
+    return inspect_var_properties(ctx, var, var_proxy, info, custom);
+}
+
 auto inspector_light_component::inspect(rtti::context& ctx,
                                         entt::meta_any& var,
                                         const meta_any_proxy& var_proxy,

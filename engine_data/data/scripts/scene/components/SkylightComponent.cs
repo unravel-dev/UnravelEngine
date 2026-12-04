@@ -201,7 +201,8 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Wind direction in degrees (0 = +X, 90 = +Z); clouds drift toward it.
+        /// Wind direction in degrees (0 = +X, 90 = +Z); clouds drift toward it in a scene without a Wind component, and
+        /// the way the Wind blows in one with.
         /// </summary>
         public float cloudWindDirection
         {

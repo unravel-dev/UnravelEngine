@@ -4,6 +4,7 @@
 #include <engine/rendering/light.h>
 #include <engine/rendering/shadow.h>
 #include <engine/rendering/cloud_noise.h>
+#include <hpp/optional.hpp>
 #include <cmath>
 
 namespace unravel
@@ -259,7 +260,8 @@ public:
     void set_cloud_speed(float speed);
 
     /**
-     * @brief Gets the wind direction in degrees (0 = +X, 90 = +Z); clouds drift toward it.
+     * @brief Gets the wind direction in degrees (0 = +X, 90 = +Z); clouds drift toward it in a scene without a Wind
+     * (wind_component), and the way the Wind blows in one with.
      */
     auto get_cloud_wind_direction() const noexcept -> float;
     void set_cloud_wind_direction(float degrees);
@@ -399,7 +401,11 @@ public:
         return cloud_wind_offset_;
     }
 
-    void update(delta_t dt)
+    /**
+     * @brief Moves the clouds on by @p dt: they drift toward @p wind_direction (x, z), the way the scene's Wind blows
+     * (scene_wind::direction), at the Cloud Wind speed; without one, toward the Cloud Wind's direction.
+     */
+    void update(delta_t dt, const hpp::optional<math::vec2>& wind_direction = hpp::nullopt)
     {
         // 1 km/h = 0.278 m/s. The default base altitude (27500 units above the camera) stands
         // for a ~1.5 km cloud base, so a metre is ~18 units and 1 km/h ~ 5 units/s at that
@@ -408,7 +414,7 @@ public:
         constexpr float world_units_per_kmh = 5.0f;
         constexpr float period = float(cloud_noise_textures::tile_period);
         const float radians = math::radians(cloud_wind_direction_);
-        const math::vec2 dir(std::cos(radians), std::sin(radians));
+        const math::vec2 dir = wind_direction ? *wind_direction : math::vec2(std::cos(radians), std::sin(radians));
         const float rate = cloud_speed_ * world_units_per_kmh / math::max(cloud_size_, 1.0f);
         cloud_wind_offset_ -= dir * (rate * dt.count());
         cloud_wind_offset_ = math::mod(cloud_wind_offset_, period);

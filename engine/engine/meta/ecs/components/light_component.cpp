@@ -370,7 +370,7 @@ REFLECT(skylight_component)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 360.0f},
             entt::attribute{"step", 1.0f},
-            entt::attribute{"tooltip", "Direction the clouds drift toward, in degrees (0 = +X, 90 = +Z)."},
+            entt::attribute{"tooltip", "Direction the clouds drift toward, in degrees (0 = +X, 90 = +Z), in a scene without a Wind. In a scene with one, they drift the way it blows."},
             entt::attribute{"predicate", clouds_enabled_predicate_entt},
         })
         .data<&skylight_component::set_irradiance_intensity, &skylight_component::get_irradiance_intensity>("irradiance_intensity"_hs)

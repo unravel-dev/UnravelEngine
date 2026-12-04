@@ -8,8 +8,9 @@ namespace Unravel.Core
     /// roll across the ground, and leaves and blades flutter by <see cref="turbulence"/>.
     /// </summary>
     /// <remarks>
-    /// The scene's first active Wind blows; without one, nothing sways. A storm is a script raising the speed and the
-    /// gusts over a few seconds. The clouds drift by the wind of their own altitude (the Skylight's Cloud Wind).
+    /// The main scene's active Wind blows over every scene loaded with it; without one there, the persistent scene's,
+    /// then the first additive scene's; without any, nothing sways. A storm is a script raising the speed and the
+    /// gusts over a few seconds. The clouds drift the way it blows, at the Skylight's cloud speed.
     /// </remarks>
     public class WindComponent : Component
     {

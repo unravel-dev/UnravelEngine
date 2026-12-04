@@ -3,6 +3,7 @@
 
 #include <engine/rendering/atmosphere_transmittance.h>
 #include <engine/rendering/ecs/components/light_component.h>
+#include <engine/rendering/wind.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/ecs.h>
 #include <engine/profiler/profiler.h>
@@ -52,10 +53,13 @@ auto skylight_system::deinit(rtti::context& ctx) -> bool
 void skylight_system::on_frame_update(scene& scn, const frame_times& times)
 {
     APP_SCOPE_PERF("Skylight/System Update");
+    // The clouds drift the way the scene's Wind blows; without one, by their Skylight's Cloud Wind.
+    const auto wind = find_scene_wind(*scn.registry);
+    const auto direction = wind.has_wind ? hpp::optional<math::vec2>(wind.direction) : hpp::nullopt;
     scn.registry->view<skylight_component, active_component>().each(
         [&](auto e, auto&& skylight, auto&& active)
         {
-            skylight.update(times.scaled);
+            skylight.update(times.scaled, direction);
         });
     update_atmosphere_sun_transmittance(scn);
 }

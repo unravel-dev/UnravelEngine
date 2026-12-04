@@ -878,7 +878,9 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   plants: direction (degrees, 0 = +X, 90 = +Z), speed (m/s: 2 breeze, 6 fresh,
   12 strong), gust_strength (0 to 1), gust_size (metres across the waves that
   roll over grass) and turbulence (0 to 1, flutter). Without one nothing sways;
-  a paused game's wind stands still. Plants within the project setting
+  a paused game's wind stands still. The clouds drift the way it blows, at the
+  Skylight's cloud_speed; the Skylight's cloud_wind_direction is for scenes
+  without a Wind. Plants within the project setting
   graphics/foliage shadow_wind_distance (15 m; phones and browsers start at 0)
   sway in their shadows too, and so do small plants whose material animates
   them (World Position Offset, Opacity Mask) or that bodies lay over, wind or

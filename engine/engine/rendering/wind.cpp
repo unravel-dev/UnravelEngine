@@ -1,6 +1,7 @@
 #include "wind.h"
 
 #include <engine/ecs/components/transform_component.h>
+#include <engine/ecs/scene_group.h>
 #include <engine/rendering/ecs/components/wind_component.h>
 
 #include <entt/entity/registry.hpp>
@@ -23,6 +24,7 @@ auto finite_or(float value, float fallback) -> float
 auto make_scene_wind(const wind_component& wind) -> scene_wind
 {
     scene_wind out;
+    out.has_wind = true;
     const float angle = math::radians(finite_or(wind.direction, 0.0f));
     out.direction = math::vec2(std::cos(angle), std::sin(angle));
     out.speed = std::clamp(finite_or(wind.speed, 0.0f), 0.0f, 40.0f);
@@ -39,11 +41,23 @@ auto make_scene_wind(const wind_component& wind) -> scene_wind
 
 auto find_scene_wind(entt::registry& registry) -> scene_wind
 {
+    // The Wind of the first scene group that has one (the main scene's, then the persistent one's, then the additive
+    // scenes' in load order), and of its Winds the one of the lowest entity index: the same one whatever order the
+    // registry keeps them in.
+    entt::entity chosen = entt::null;
+    auto chosen_group = scene_group_id(0);
     for(const auto entity : registry.view<wind_component, active_component>())
     {
-        return make_scene_wind(registry.get<wind_component>(entity));
+        const auto group = find_scene_group(entt::handle(registry, entity));
+        const bool is_before = chosen == entt::null || group < chosen_group ||
+                               (group == chosen_group && entt::to_entity(entity) < entt::to_entity(chosen));
+        if(is_before)
+        {
+            chosen = entity;
+            chosen_group = group;
+        }
     }
-    return {};
+    return chosen != entt::null ? make_scene_wind(registry.get<wind_component>(chosen)) : scene_wind{};
 }
 
 void advance_scene_winds(entt::registry& registry, float dt)

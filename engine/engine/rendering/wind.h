@@ -13,8 +13,8 @@ constexpr float WIND_CLOCK_PERIOD = 60.0f;
 constexpr float WIND_GUST_PERIOD = 256.0f;
 
 /**
- * @brief The wind of a scene as everything that answers it reads it: its first active Wind component (wind_component)
- * with its values in their ranges, or still air.
+ * @brief The wind of a scene as everything that answers it reads it (find_scene_wind): the main scene's active Wind
+ * component (wind_component), or one of a scene loaded beside it, with its values in their ranges, or still air.
  */
 struct scene_wind
 {
@@ -36,6 +36,9 @@ struct scene_wind
     math::vec2 gust_offset{0.0f};
     math::vec2 previous_gust_offset{0.0f};
 
+    /// Whether the scene has a Wind, blowing or not: the clouds drift the way it blows.
+    bool has_wind = false;
+
     /// Whether it blows at all.
     auto is_blowing() const -> bool
     {
@@ -43,7 +46,10 @@ struct scene_wind
     }
 };
 
-/// The wind of the scene whose entities @p registry holds: its first active Wind component; still air without one.
+/// The wind of the scenes whose entities @p registry holds: the active Wind component of the first scene group that has
+/// one (the main scene's, then the persistent one's, then the additive scenes' in load order), the one of the lowest
+/// entity index among its Winds; still air without any. Plants and clouds of every scene loaded beside the main one
+/// answer it.
 ENGINE_EXPORT auto find_scene_wind(entt::registry& registry) -> scene_wind;
 
 /// Moves the clock and the gusts of every active Wind component in @p registry on by @p dt seconds of game time (a

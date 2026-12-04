@@ -86,6 +86,7 @@
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/ecs/components/wind_component.h>
+#include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/wind.h>
 
 #include <serialization/associative_archive.h>
@@ -3589,6 +3590,40 @@ void test_wind()
     check(wild.speed == 40.0f && wild.gust_size == 25.0f && wild.gust_strength == 0.0f, "a wild speed, gust size and gust strength are held in their ranges");
     wind.speed = 0.0f;
     check(!get_foliage_wind_field(registry, eye, 15.0f).is_blowing, "a Wind at no speed does not blow");
+    check(find_scene_wind(registry).has_wind, "a Wind at no speed is still the scene's Wind");
+
+    // The clouds drift the way the scene's Wind blows, at their Skylight's speed; without a Wind, by its Cloud Wind.
+    skylight_component sky;
+    sky.set_cloud_speed(36.0f);
+    sky.set_cloud_wind_direction(0.0f);
+    const math::vec2 north(0.0f, 1.0f);
+    sky.update(delta_t(0.1f), north);
+    const math::vec2 drifted = sky.get_cloud_wind_offset();
+    check(std::abs(drifted.x) < 1e-5f && std::abs(drifted.y) > 0.0f, "the clouds drift the way the scene's Wind blows");
+    skylight_component own;
+    own.set_cloud_speed(36.0f);
+    own.set_cloud_wind_direction(0.0f);
+    own.update(delta_t(0.1f));
+    check(std::abs(own.get_cloud_wind_offset().y) < 1e-5f && std::abs(own.get_cloud_wind_offset().x) > 0.0f,
+          "without a Wind they drift by their Cloud Wind's direction");
+    skylight_component east_wind;
+    east_wind.set_cloud_speed(36.0f);
+    east_wind.set_cloud_wind_direction(90.0f);
+    const math::vec2 east(1.0f, 0.0f);
+    east_wind.update(delta_t(0.1f), east);
+    check(math::length(east_wind.get_cloud_wind_offset() - own.get_cloud_wind_offset()) < 1e-5f,
+          "a Wind blowing toward 0 degrees moves the clouds as a Cloud Wind toward 0 degrees does");
+    // With scenes loaded beside the main one, the main scene's Wind blows.
+    entt::registry beside;
+    const auto other = beside.create();
+    beside.emplace<root_component>(other).group = MAIN_SCENE_GROUP + 1;
+    beside.emplace<wind_component>(other).direction = 0.0f;
+    beside.emplace<active_component>(other);
+    const auto main_wind = beside.create();
+    beside.emplace<wind_component>(main_wind).direction = 90.0f;
+    beside.emplace<active_component>(main_wind);
+    check(std::abs(find_scene_wind(beside).direction.y - 1.0f) < 1e-5f,
+          "the main scene's Wind blows over the scenes loaded beside it");
 
     // A type's answer and its mesh.
     foliage_type type;
