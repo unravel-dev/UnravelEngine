@@ -138,9 +138,11 @@ auto get_foliage_interaction_stamp_box(const foliage_interaction_stamp& stamp) -
 {
     const math::vec3 end = stamp.position + math::vec3(stamp.run.x, 0.0f, stamp.run.y);
     const float rounding = stamp.is_flat ? 0.0f : stamp.radius;
+    // Across, the wake reaches past the side.
+    const float across = stamp.radius + std::min(stamp.radius * FOLIAGE_INTERACTION_WAKE, FOLIAGE_INTERACTION_MAX_WAKE);
     math::bbox box;
-    box.min = math::min(stamp.position, end) - math::vec3(stamp.radius, rounding, stamp.radius);
-    box.max = math::max(stamp.position, end) + math::vec3(stamp.radius, stamp.height + rounding, stamp.radius);
+    box.min = math::min(stamp.position, end) - math::vec3(across, rounding, across);
+    box.max = math::max(stamp.position, end) + math::vec3(across, stamp.height + rounding, across);
     return box;
 }
 
@@ -255,8 +257,10 @@ auto get_foliage_interaction_bend(const foliage_interaction& interaction,
         {
             continue;
         }
-        const float reach =
-            (stamp.is_flat ? stamp.radius : std::sqrt(stamp.radius * stamp.radius - gap * gap)) + radius;
+        const float width = stamp.is_flat ? stamp.radius : std::sqrt(stamp.radius * stamp.radius - gap * gap);
+        // The wake reaches past the side, and the push fades out across it and the plant's radius.
+        const float wake = std::min(width * FOLIAGE_INTERACTION_WAKE, FOLIAGE_INTERACTION_MAX_WAKE);
+        const float reach = width + wake + radius;
         // From the nearest place along the run.
         const math::vec2 start(stamp.position.x, stamp.position.z);
         const float run_squared = math::dot(stamp.run, stamp.run);
@@ -268,8 +272,8 @@ auto get_foliage_interaction_bend(const foliage_interaction& interaction,
         {
             continue;
         }
-        // A plant the capsule reaches into by its radius lays over fully; less, as far as the capsule reaches in.
-        const float push = stamp.weight * std::min((reach - distance) / fade, 1.0f);
+        // A plant the capsule touches lays over fully; less out to the wake's edge.
+        const float push = stamp.weight * std::min((reach - distance) / (fade + wake), 1.0f);
         sum += away * (push / distance);
         total += push;
         strongest = std::max(strongest, push);
@@ -559,7 +563,9 @@ void foliage_interactors::lay_stamps(hpp::span<const math::vec3> eyes, double ti
     for(size_t i = 0; i < by_body_.size(); ++i)
     {
         const auto& point = trail_[by_body_[i]];
-        const float weight = 1.0f - float(time - point.time) / recovery;
+        // Plants stay pressed at first and stand up faster toward the end of the recovery.
+        const float age = float(time - point.time) / recovery;
+        const float weight = 1.0f - age * age;
         if(point.is_live || point.is_held || !(weight > 0.0f))
         {
             continue;

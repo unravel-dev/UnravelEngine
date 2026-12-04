@@ -44,8 +44,8 @@ constexpr uint32_t FOLIAGE_INTERACTION_TRAIL_POINTS = 4 * FOLIAGE_INTERACTION_CA
 /**
  * @brief A body that bends the plants around it, where it is or was: an upright capsule (foliage_interaction_body)
  * swept along the ground from @p position by @p run, so a trail bends the plants all along the way a body went. The
- * bottom of the capsule's axis, its radius, how much it bends (1 now, fading to 0 over the recovery), how long its axis
- * is, and the run in world x and z (0 for one place).
+ * bottom of the capsule's axis, its radius, how much it bends (1 now, fading to 0 over the recovery, slowly at first),
+ * how long its axis is, and the run in world x and z (0 for one place).
  */
 struct foliage_interaction_stamp
 {
@@ -116,10 +116,11 @@ ENGINE_EXPORT auto get_foliage_interaction_mask(const foliage_interaction& inter
 
 /**
  * @brief The bend of a plant whose sphere is about @p centre with @p radius, in world x and z, from the stamps of
- * @p interaction whose bits @p mask holds. Each stamp that reaches into the plant's sphere (as wide as its capsule is
- * at the plant's nearest height, from the nearest place along its run) pushes the plant away, fully once it reaches in
- * by the plant's radius, times its weight: the plant bends the way the pushes add up to, as far as the strongest pushes
- * it, so stamps that overlap never bend it further than one.
+ * @p interaction whose bits @p mask holds. Each stamp whose capsule (as wide as it is at the plant's nearest height,
+ * from the nearest place along its run) or its wake (FOLIAGE_INTERACTION_WAKE of that width past it, at most
+ * FOLIAGE_INTERACTION_MAX_WAKE) reaches into the plant's sphere pushes the plant away, fully where the capsule touches
+ * the plant's centre and less out to the wake's edge, times its weight: the plant bends the way the pushes add up to,
+ * as far as the strongest pushes it, so stamps that overlap never bend it further than one.
  */
 ENGINE_EXPORT auto get_foliage_interaction_bend(const foliage_interaction& interaction,
                                                 const math::vec3& centre,

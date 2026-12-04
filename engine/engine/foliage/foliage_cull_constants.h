@@ -46,6 +46,12 @@ constexpr float FOLIAGE_INTERACTION_PACK_STEPS = 2047.0f;
 constexpr float FOLIAGE_INTERACTION_PACK_ROW = 4096.0f;
 /// The least radius a plant's bend fades out over (get_foliage_interaction_bend), in metres.
 constexpr float FOLIAGE_INTERACTION_MIN_RADIUS = 0.01f;
+/// How far past a body's side its wake lays plants over, as a share of the body's width at their height, and at most
+/// how many metres: they lean away from it, fully where it touches them and less out to the wake's edge
+/// (get_foliage_interaction_bend), so the bending shows around the body and not only under it. The cap keeps a large
+/// body's wake, and a long body's trail stamp widened to its footprint, near a person's.
+constexpr float FOLIAGE_INTERACTION_WAKE = 1.0f;
+constexpr float FOLIAGE_INTERACTION_MAX_WAKE = 0.5f;
 
 /// The fixed-point sums the far canopy splat keeps for each texel of its map.
 constexpr uint32_t FOLIAGE_FAR_CANOPY_SUMS = 8;
@@ -170,6 +176,8 @@ inline constexpr foliage_cull_constant FOLIAGE_CULL_CONSTANTS[] = {
     {"FOLIAGE_INTERACTION_PACK_STEPS", FOLIAGE_INTERACTION_PACK_STEPS},
     {"FOLIAGE_INTERACTION_PACK_ROW", FOLIAGE_INTERACTION_PACK_ROW},
     {"FOLIAGE_INTERACTION_MIN_RADIUS", FOLIAGE_INTERACTION_MIN_RADIUS},
+    {"FOLIAGE_INTERACTION_WAKE", FOLIAGE_INTERACTION_WAKE},
+    {"FOLIAGE_INTERACTION_MAX_WAKE", FOLIAGE_INTERACTION_MAX_WAKE},
     {"FOLIAGE_THINNING_FADE", FOLIAGE_THINNING_FADE},
     {"FOLIAGE_SHADOW_MIN_PRESENCE", FOLIAGE_SHADOW_MIN_PRESENCE},
     {"FOLIAGE_GI_CANOPY_TYPE_UINTS", FOLIAGE_GI_CANOPY_TYPE_UINTS},
