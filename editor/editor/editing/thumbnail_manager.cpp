@@ -367,8 +367,17 @@ auto thumbnail_manager::get_thumbnail<foliage_type>(const asset_handle<foliage_t
     {
         return thumbnails_.transparent.get();
     }
-    asset.get(false);
-    return !asset.is_ready() ? thumbnails_.loading.get() : thumbnails_.foliage.get();
+    const auto type = asset.try_get();
+    if(!type)
+    {
+        return thumbnails_.loading.get();
+    }
+    // A type shows the plant it places: its mesh's thumbnail.
+    if(!asset_handle<foliage_type>::is_empty(type) && type->mesh_asset)
+    {
+        return get_thumbnail(type->mesh_asset);
+    }
+    return thumbnails_.foliage.get();
 }
 
 template<>

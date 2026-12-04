@@ -2592,7 +2592,7 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
     draw_camera_fly_speed_hint(size, pos);
     draw_selected_camera(ctx, camera_entity, ImRect(pos, pos + size));
     terrain_tool_.draw_panel(ctx, em, ImRect(pos, pos + size));
-    foliage_tool_.draw_panel(ctx, em, ImRect(pos, pos + size));
+    foliage_tool_.draw_panel(ctx, em, ImRect(ImVec2(pos.x, ImMax(pos.y, overlay_top)), pos + size));
 
     // {
 
