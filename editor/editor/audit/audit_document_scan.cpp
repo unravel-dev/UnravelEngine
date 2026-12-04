@@ -931,7 +931,11 @@ void audit_document_scanner::scan_foliage_type(const audit_document& document,
     auto type = std::make_shared<foliage_type>();
     try
     {
-        load_from_file_bin(file.string(), type);
+        if(!load_from_file_bin(file.string(), type))
+        {
+            out.unreadable.push_back({document.key, "The Foliage Type did not load."});
+            return;
+        }
     }
     catch(const std::exception& e)
     {

@@ -10,6 +10,8 @@
  *   - an instance is 24 bytes and keeps a plant's place within half a millimetre over a 32 m cell, its turn, its up
  *     axis (straight up exactly) and its scale; a rotation taken apart into an up axis and a yaw builds again;
  *   - a store survives its binary file byte for byte, its ids and next id included;
+ *   - a type survives its compiled file, and loading one that is missing or not a compiled type says it failed, so
+ *     the asset reader makes it a failed load rather than a type of default values;
  *   - an edit rewrites only the cells it touches: the other cells' content hashes stay;
  *   - a store's revision names its content among every store's, so a store given another's content by assignment
  *     reads as changed to whoever synced it;
@@ -305,6 +307,25 @@ void test_store_round_trip()
         ids.insert(plant.id);
     }
     check_eq(ids.size(), loaded->get_instance_count(), "every plant has an id of its own");
+}
+
+void test_type_file()
+{
+    auto type = std::make_shared<foliage_type>();
+    type->density = 7.0f;
+    const auto path = temp_path("foliage_type_round_trip.foliage.asset");
+    save_to_file_bin(path.string(), type);
+    auto loaded = std::make_shared<foliage_type>();
+    check(load_from_file_bin(path.string(), loaded) && loaded->density == 7.0f, "a Foliage Type saves and loads");
+
+    const auto broken = temp_path("foliage_type_broken.foliage.asset");
+    std::ofstream(broken, std::ios::binary) << "not a compiled Foliage Type";
+    auto unread = std::make_shared<foliage_type>();
+    check(!load_from_file_bin(broken.string(), unread),
+          "loading a file that is not a compiled Foliage Type says it failed");
+    auto missing = std::make_shared<foliage_type>();
+    check(!load_from_file_bin(temp_path("foliage_type_missing.foliage.asset").string(), missing),
+          "loading a missing Foliage Type says it failed");
 }
 
 void test_edits_touch_only_their_cells()
@@ -5637,6 +5658,7 @@ void run_foliage_suite(rtti::context& ctx)
 {
     RUN_CASE(test_instance_encoding());
     RUN_CASE(test_store_round_trip());
+    RUN_CASE(test_type_file());
     RUN_CASE(test_edits_touch_only_their_cells());
     RUN_CASE(test_revisions_name_content());
     RUN_CASE(test_impostor_frames());

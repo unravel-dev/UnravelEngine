@@ -580,9 +580,9 @@ void load_from_file(const std::string& absolute_path, foliage_type::sptr& obj)
     try_load(ar, ser20::make_nvp("foliage_type", *obj));
 }
 
-void load_from_file_bin(const std::string& absolute_path, foliage_type::sptr& obj)
+auto load_from_file_bin(const std::string& absolute_path, foliage_type::sptr& obj) -> bool
 {
-    load_compiled_file(absolute_path, "foliage_type", *obj);
+    return load_compiled_file(absolute_path, "foliage_type", *obj);
 }
 
 // An instance is a row of its six words: the 24 bytes the GPU reads (foliage_instance.sh).

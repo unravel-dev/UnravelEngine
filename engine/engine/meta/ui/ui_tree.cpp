@@ -58,14 +58,15 @@ void save_to_file_bin(const std::string& absolute_path, const ui_tree::sptr& obj
     write_compiled_file(absolute_path, "ui_tree", *obj);
 }
 
-void load_from_file(const std::string& absolute_path, ui_tree::sptr& obj)
+auto load_from_file(const std::string& absolute_path, ui_tree::sptr& obj) -> bool
 {
     auto input = fs::open_readable_stream(absolute_path);
     if(!input)
     {
-        return;
+        return false;
     }
     obj->content = fs::read_stream_str(*input);
+    return true;
 }
 
 void load_from_file_bin(const std::string& absolute_path, ui_tree::sptr& obj)

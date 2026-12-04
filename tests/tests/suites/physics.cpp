@@ -18,6 +18,10 @@
  * The contact graph is covered directly rather than through a live btDynamicsWorld:
  * the intrusive link surgery is the part most likely to be wrong, and it is pure
  * data-structure code with no Bullet dependency.
+ *
+ * A physics material survives its compiled file, and loading one that is missing or not a
+ * compiled material says it failed, so the asset reader makes it a failed load rather than a
+ * material of default values.
  */
 
 #include "../tests.h"
@@ -28,6 +32,7 @@
 #include <engine/ecs/scene.h>
 #include <engine/physics/backend/contact_graph.h>
 #include <engine/physics/ecs/components/physics_component.h>
+#include <engine/meta/physics/physics_material.hpp>
 #include <engine/scripting/ecs/components/script_component.h>
 #include <engine/physics/physics_types.h>
 
@@ -35,6 +40,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -594,6 +600,31 @@ void test_contact_end_reason_mirror()
         check(mirror_contact_end_reason(mirror_contact_end_reason(reason)) == reason,
               "mirroring is an involution");
     }
+}
+
+// ---------------------------------------------------------------------------------
+// Physics material files
+// ---------------------------------------------------------------------------------
+
+void test_material_file()
+{
+    std::printf("test_material_file\n");
+
+    auto material = std::make_shared<physics_material>();
+    material->friction = 0.25f;
+    const auto path = temp_path("physics_material_round_trip.phm.asset");
+    save_to_file_bin(path.string(), material);
+    auto loaded = std::make_shared<physics_material>();
+    check(load_from_file_bin(path.string(), loaded) && loaded->friction == 0.25f, "a physics material saves and loads");
+
+    const auto broken = temp_path("physics_material_broken.phm.asset");
+    std::ofstream(broken, std::ios::binary) << "not a compiled physics material";
+    auto unread = std::make_shared<physics_material>();
+    check(!load_from_file_bin(broken.string(), unread),
+          "loading a file that is not a compiled physics material says it failed");
+    auto missing = std::make_shared<physics_material>();
+    check(!load_from_file_bin(temp_path("physics_material_missing.phm.asset").string(), missing),
+          "loading a missing physics material says it failed");
 }
 
 // ---------------------------------------------------------------------------------
@@ -1319,6 +1350,7 @@ void run_physics_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_contact_event_flag_defaults());
     RUN_CASE(test_contact_event_flag_roundtrip());
     RUN_CASE(test_contact_end_reason_mirror());
+    RUN_CASE(test_material_file());
 
     RUN_CASE(test_script_component_is_torn_down_last());
     RUN_CASE(test_destroy_announces_before_teardown());

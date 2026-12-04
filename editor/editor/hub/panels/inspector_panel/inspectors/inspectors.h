@@ -8,6 +8,11 @@
 #include <engine/meta/ecs/entity.hpp>
 #include <editor/editing/prefab_removal_record.h>
 #include <hpp/string_view.hpp>
+#include <hpp/uuid.hpp>
+
+#include <map>
+#include <memory>
+#include <utility>
 
 namespace unravel
 {
@@ -133,6 +138,10 @@ struct inspector_context
     /// Where, in the window, the rows of the property list being drawn start: a property header there has no rows
     /// above it.
     float rows_top_y{};
+    /// The asset of each type the Inspector drew last through a mutable asset proxy (make_mutable_asset_proxy), by the
+    /// type and with the asset's uid: while it reloads its rows draw a copy of it. Dropped when the Inspector stops
+    /// showing the object.
+    std::map<entt::id_type, std::pair<hpp::uuid, std::shared_ptr<void>>> last_drawn_assets;
 };
 
 /**

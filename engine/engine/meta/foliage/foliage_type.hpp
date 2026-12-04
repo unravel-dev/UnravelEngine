@@ -20,7 +20,9 @@ REFLECT_EXTERN(foliage_type);
 void save_to_file(const std::string& absolute_path, const foliage_type::sptr& obj);
 void save_to_file_bin(const std::string& absolute_path, const foliage_type::sptr& obj);
 void load_from_file(const std::string& absolute_path, foliage_type::sptr& obj);
-void load_from_file_bin(const std::string& absolute_path, foliage_type::sptr& obj);
+/// Loads the compiled Foliage Type at @p absolute_path into @p obj; false when there is no such file or it holds no
+/// Foliage Type that loads.
+auto load_from_file_bin(const std::string& absolute_path, foliage_type::sptr& obj) -> bool;
 
 SAVE_EXTERN(foliage_instance);
 LOAD_EXTERN(foliage_instance);

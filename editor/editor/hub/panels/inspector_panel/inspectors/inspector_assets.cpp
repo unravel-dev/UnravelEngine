@@ -46,6 +46,7 @@
 #include <editor/assets/asset_actions.h>
 #include <editor/assets/asset_icons.h>
 #include <editor/editing/actions/lambda_actions.h>
+#include <editor/editing/actions/undo_redo_stack.h>
 #include <editor/editing/editing_manager.h>
 #include <editor/editing/editor_actions.h>
 #include <editor/editing/thumbnail_manager.h>
@@ -346,66 +347,240 @@ auto make_asset_proxy(entt::meta_any& var, const meta_any_proxy& var_proxy) -> m
     return data_var_proxy;
 }
 
+/// The entry of inspector_context::last_drawn_assets for type T: the asset of that type the Inspector drew last through
+/// a mutable asset proxy, with its uid; null without an inspector context.
 template<typename T>
-auto make_mutable_asset_proxy(entt::meta_any& var, const meta_any_proxy& var_proxy) -> meta_any_proxy
+auto find_last_drawn_entry() -> std::pair<hpp::uuid, std::shared_ptr<void>>*
+{
+    auto& ctx = engine::context();
+    if(!ctx.has<inspector_context>())
+    {
+        return nullptr;
+    }
+    return &ctx.get_cached<inspector_context>().last_drawn_assets[entt::type_hash<T>::value()];
+}
+
+/// The asset @p uid names as the Inspector drew it last, when it is the asset of type T the Inspector drew last; else
+/// null.
+template<typename T>
+auto find_last_drawn_asset(const hpp::uuid& uid) -> std::shared_ptr<void>*
+{
+    auto* entry = find_last_drawn_entry<T>();
+    return entry != nullptr && entry->second && entry->first == uid ? &entry->second : nullptr;
+}
+
+/// Whether @p written, the object a mutable asset proxy's setter received, is the asset @p loaded, or the asset an undo
+/// or a redo wrote (@p replayed) before a reload replaced it with @p loaded: never a copy the getter gave.
+template<typename T>
+auto is_written_into_asset(const T* written, const std::shared_ptr<T>& loaded, const std::shared_ptr<T>& replayed)
+    -> bool
+{
+    return written != nullptr && loaded && (written == loaded.get() || written == replayed.get());
+}
+
+/// Writes the asset @p data holds to its file as it is.
+template<typename T>
+void save_asset_to_file(const asset_handle<T>& data)
+{
+    asset_writer::atomic_save_to_file(data.id(), data);
+}
+
+/**
+ * @brief The proxy through which the Inspector edits the asset an asset_handle<T> in @p var holds, in place: an edit,
+ * an undo and a redo write the asset, and an undo or redo saves it with @p save. An undo or a redo
+ * (undo_redo_stack::is_replaying) waits for a load still running and writes the asset itself, which the proxy holds
+ * from its getter to its setter: a reload that replaces it in between takes what was written. Nothing else waits:
+ * while a load runs the proxy gives a copy, of the asset as inspect_mutable_asset drew it last while it reloads, so the
+ * rows keep their values and place, else of the placeholder the handle gives. inspect_mutable_asset draws a copy read
+ * only, and nothing writes one. After a failed load the proxy gives nothing, so an undo step of the asset cannot run.
+ */
+template<typename T>
+auto make_mutable_asset_proxy(entt::meta_any& var,
+                              const meta_any_proxy& var_proxy,
+                              void (*save)(const asset_handle<T>&) = &save_asset_to_file<T>) -> meta_any_proxy
 {
     auto& data = var.cast<asset_handle<T>&>();
     meta_any_proxy data_var_proxy;
     data_var_proxy.impl->parent = var_proxy.impl;
     data_var_proxy.impl->type_name = entt::get_pretty_name(var.type());
     data_var_proxy.impl->name = var_proxy.impl->name;
-    data_var_proxy.impl->getter = [parent_proxy = var_proxy](entt::meta_any& result)
+    // The asset an undo or a redo waited for, from the getter that gave it to the setter that writes it.
+    auto replayed = std::make_shared<std::shared_ptr<T>>();
+    data_var_proxy.impl->getter = [parent_proxy = var_proxy, replayed](entt::meta_any& result)
     {
         entt::meta_any var;
-        if(parent_proxy.impl->getter(var) && var)
+        if(!parent_proxy.impl->getter(var) || !var)
         {
-            auto& data = var.cast<asset_handle<T>&>();
-            if(data)
-            {
-                auto mat = data.get(false);
-                if(mat)
-                {
-                    result = entt::forward_as_meta(*mat);
-                    return true;
-                }
-            }
+            return false;
         }
-        return false;
-    };
-
-    data_var_proxy.impl->setter = [data, parent_proxy = var_proxy](meta_any_proxy& proxy,
-                                                                   const entt::meta_any& value,
-                                                                   uint64_t execution_count) mutable
-    {
-        entt::meta_any var;
-        // An asset the project does not own keeps the values it ships with: an undo step never puts others into it.
-        if(asset_actions::is_project_asset(data.id()) && proxy.impl->getter(var) && var)
+        auto& data = var.cast<asset_handle<T>&>();
+        if(!data)
         {
-            var.assign(value);
-            parent_proxy.impl->setter(parent_proxy, var, execution_count);
-
-            // Get the asset and mutate it
-            auto data_asset = data.get(true);
-            if(data_asset)
+            return false;
+        }
+        if(undo_redo_stack::is_replaying())
+        {
+            // An asset the project does not own keeps the values it ships with: an undo step never writes into it.
+            if(!asset_actions::is_project_asset(data.id()))
             {
-                *data_asset = var.cast<T&>();
+                return false;
             }
-
-            if(execution_count > 1)
+            const auto asset = data.get(true);
+            if(!asset)
             {
-                // Do this after the setter is called to ensure the asset is mutable
-                auto& ctx = engine::context();
-                auto& tm = ctx.get_cached<thumbnail_manager>();
-                tm.regenerate_thumbnail(data.uid());
-                asset_writer::atomic_save_to_file(data.id(), data);
+                return false;
             }
-
+            if(asset_handle<T>::is_empty(asset))
+            {
+                APPLOG_WARNING("An undo or redo did not change {}: the asset did not load.", data.id());
+                return false;
+            }
+            *replayed = asset;
+            result = entt::forward_as_meta(*asset);
             return true;
         }
-        return false;
+        replayed->reset();
+        // One look at the handle: its asset, nothing while a load runs, or the shared empty asset after a failed one.
+        const auto loaded = data.try_get();
+        if(asset_handle<T>::is_empty(loaded))
+        {
+            return false;
+        }
+        if(loaded)
+        {
+            result = entt::forward_as_meta(*loaded);
+            return true;
+        }
+        // While the asset reloads the rows draw a copy of it as drawn last, else of the placeholder.
+        if(const auto* last = find_last_drawn_asset<T>(data.uid()))
+        {
+            result = entt::meta_any{*static_cast<const T*>(last->get())};
+            return true;
+        }
+        const auto stand_in = data.get(false);
+        if(!stand_in)
+        {
+            return false;
+        }
+        result = entt::meta_any{*stand_in};
+        return true;
+    };
+
+    data_var_proxy.impl->setter = [data, parent_proxy = var_proxy, save, replayed](meta_any_proxy&,
+                                                                                   const entt::meta_any& value,
+                                                                                   uint64_t execution_count) mutable
+    {
+        // An asset the project does not own keeps the values it ships with.
+        if(!asset_actions::is_project_asset(data.id()))
+        {
+            return false;
+        }
+        // An undo or a redo waits for the asset. The properties were written into what the getter gave, which must be
+        // the asset itself, never a copy.
+        const bool is_replaying = undo_redo_stack::is_replaying();
+        const auto loaded = data.try_get(is_replaying);
+        const auto replayed_asset = std::exchange(*replayed, nullptr);
+        if(asset_handle<T>::is_empty(loaded))
+        {
+            APPLOG_WARNING("An edit of {} was not applied: the asset did not load.", data.id());
+            return false;
+        }
+        const auto* written = value.try_cast<T>();
+        if(!is_written_into_asset(written, loaded, replayed_asset))
+        {
+            APPLOG_WARNING("An edit of {} was not applied: it was made while the asset was loading.", data.id());
+            return false;
+        }
+        // A reload replaced the asset an undo or a redo wrote: the reloaded one takes what it wrote.
+        if(written != loaded.get())
+        {
+            *loaded = *written;
+        }
+        parent_proxy.impl->setter(parent_proxy, value, execution_count);
+        // If the rows draw this asset, they draw it as written now while the save below reloads it.
+        if(auto* last = find_last_drawn_asset<T>(data.uid()))
+        {
+            *last = loaded;
+        }
+        if(is_replaying)
+        {
+            engine::context().get_cached<thumbnail_manager>().regenerate_thumbnail(data.uid());
+            save(data);
+        }
+        return true;
     };
 
     return data_var_proxy;
+}
+
+/**
+ * @brief Saves @p data with @p save once an Inspector edit of it finished. An edit that finished while the asset
+ * reloaded went into the asset the reload replaces, so nothing is saved and the log says so; after a failed load
+ * nothing was written.
+ */
+template<typename T>
+void save_finished_edit(const asset_handle<T>& data, void (*save)(const asset_handle<T>&) = &save_asset_to_file<T>)
+{
+    if(!asset_actions::is_project_asset(data.id()))
+    {
+        return;
+    }
+    const auto loaded = data.try_get();
+    if(!loaded)
+    {
+        APPLOG_WARNING("An edit of {} was not saved: the asset was reloaded or removed while it was made.", data.id());
+        return;
+    }
+    if(!asset_handle<T>::is_empty(loaded))
+    {
+        save(data);
+    }
+}
+
+/// Says that the asset @p data holds did not load, when its load failed: make_mutable_asset_proxy then gives no values
+/// to draw.
+template<typename T>
+void draw_failed_asset_note(const asset_handle<T>& data)
+{
+    if(!asset_handle<T>::is_empty(data.try_get()))
+    {
+        return;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, imgui_style::get_warning_color_u32());
+    ImGui::TextWrapped("%s", "The asset did not load, so it cannot be edited. The log says why.");
+    ImGui::PopStyleColor();
+}
+
+/**
+ * @brief Inspects @p data_var, the asset @p data holds as make_mutable_asset_proxy gives it, through @p data_var_proxy.
+ * While the asset reloads the rows draw the copy the proxy gave, read only; while it loads for the first time a line
+ * says so instead of rows, since the placeholder the proxy gives has none of its values. The asset drawn is the one the
+ * proxy copies while it reloads (inspector_context::last_drawn_assets).
+ */
+template<typename T>
+auto inspect_mutable_asset(rtti::context& ctx,
+                           const asset_handle<T>& data,
+                           entt::meta_any& data_var,
+                           const meta_any_proxy& data_var_proxy) -> inspect_result
+{
+    const auto loaded = data.try_get();
+    if(!loaded && find_last_drawn_asset<T>(data.uid()) == nullptr)
+    {
+        ImGui::TextDisabled("%s", "The asset is loading.");
+        return {};
+    }
+    const bool is_copy = !loaded || data_var.try_cast<T>() != loaded.get();
+    if(!is_copy && !data.uid().is_nil())
+    {
+        if(auto* entry = find_last_drawn_entry<T>())
+        {
+            *entry = {data.uid(), loaded};
+        }
+    }
+    ImGui::PushReadonly(is_copy);
+    auto result = ::unravel::inspect_var(ctx, data_var, data_var_proxy);
+    ImGui::PopReadonly();
+    return result;
 }
 
 /// The import settings as the binary archive writes them.
@@ -2375,19 +2550,19 @@ auto inspector_asset_handle_physics_material::inspect(rtti::context& ctx,
     }
 
     inspect_result result{};
-
+    draw_failed_asset_note(data);
     {
         auto data_var_proxy = make_mutable_asset_proxy<physics_material>(var, var_proxy);
 
         entt::meta_any data_var;
         if(data_var_proxy.impl->getter(data_var))
         {
-            result |= ::unravel::inspect_var(ctx, data_var, data_var_proxy);
+            result |= inspect_mutable_asset(ctx, data, data_var, data_var_proxy);
         }
     }
-    if(result.edit_finished && asset_actions::is_project_asset(data.id()))
+    if(result.edit_finished)
     {
-        asset_writer::atomic_save_to_file(data.id(), data);
+        save_finished_edit(data);
     }
 
     return result;
@@ -2821,6 +2996,13 @@ void finish_foliage_types_edit(rtti::context& ctx)
     }
     record_foliage_types_edit(ctx, std::move(edit.before), std::move(after));
 }
+
+/// Saves a Foliage Type as the Inspector does after an edit, an undo or a redo: with its plants' import settings and
+/// its impostor's bake.
+void save_foliage_type_asset(const asset_handle<foliage_type>& type)
+{
+    asset_actions::save_foliage_type(engine::context(), type);
+}
 } // namespace
 
 void inspector_asset_handle_foliage_type::end_inspection(rtti::context& ctx)
@@ -2841,8 +3023,9 @@ auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
     }
     inspect_result result{};
     bool edits_others = false;
+    draw_failed_asset_note(data);
     {
-        auto data_var_proxy = make_mutable_asset_proxy<foliage_type>(var, var_proxy);
+        auto data_var_proxy = make_mutable_asset_proxy<foliage_type>(var, var_proxy, &save_foliage_type_asset);
         entt::meta_any data_var;
         if(data_var_proxy.impl->getter(data_var))
         {
@@ -2869,16 +3052,12 @@ auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
                 keep_other_foliage_types_loaded(ctx);
             }
             {
-                // While the type reloads after a save the rows show the shared empty asset, which nothing edits.
-                const auto loaded = data.try_get();
-                ImGui::PushReadonly(!loaded || asset_handle<foliage_type>::is_empty(loaded));
                 hpp::optional<inspect_without_undo_scope> without_undo;
                 if(edits_others)
                 {
                     without_undo.emplace();
                 }
-                result |= ::unravel::inspect_var(ctx, data_var, data_var_proxy);
-                ImGui::PopReadonly();
+                result |= inspect_mutable_asset(ctx, data, data_var, data_var_proxy);
             }
             // A typed value is written in the frame its edit finishes, which reports no change of its own; a click that
             // changes nothing starts no edit.
@@ -2902,9 +3081,9 @@ auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
             }
         }
     }
-    if(result.edit_finished && !edits_others && asset_actions::is_project_asset(data.id()))
+    if(result.edit_finished && !edits_others)
     {
-        asset_actions::save_foliage_type(ctx, data);
+        save_finished_edit(data, &save_foliage_type_asset);
     }
     inspect_foliage_impostor_bake(ctx, data);
     return result;
@@ -3275,19 +3454,19 @@ auto inspector_asset_handle_ui_tree::inspect(rtti::context& ctx,
     }
 
     inspect_result result{};
-
+    draw_failed_asset_note(data);
     {
         auto data_var_proxy = make_mutable_asset_proxy<ui_tree>(var, var_proxy);
 
         entt::meta_any data_var;
         if(data_var_proxy.impl->getter(data_var))
         {
-            result |= ::unravel::inspect_var(ctx, data_var, data_var_proxy);
+            result |= inspect_mutable_asset(ctx, data, data_var, data_var_proxy);
         }
     }
-    if(result.edit_finished && asset_actions::is_project_asset(data.id()))
+    if(result.edit_finished)
     {
-        asset_writer::atomic_save_to_file(data.id(), data);
+        save_finished_edit(data);
     }
 
     return result;
@@ -3320,19 +3499,19 @@ auto inspector_asset_handle_style_sheet::inspect(rtti::context& ctx,
     }
 
     inspect_result result{};
-
+    draw_failed_asset_note(data);
     {
         auto data_var_proxy = make_mutable_asset_proxy<style_sheet>(var, var_proxy);
 
         entt::meta_any data_var;
         if(data_var_proxy.impl->getter(data_var))
         {
-            result |= ::unravel::inspect_var(ctx, data_var, data_var_proxy);
+            result |= inspect_mutable_asset(ctx, data, data_var, data_var_proxy);
         }
     }
-    if(result.edit_finished && asset_actions::is_project_asset(data.id()))
+    if(result.edit_finished)
     {
-        asset_writer::atomic_save_to_file(data.id(), data);
+        save_finished_edit(data);
     }
 
     return result;

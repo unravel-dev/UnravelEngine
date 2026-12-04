@@ -157,8 +157,8 @@ void load_from_file(const std::string& absolute_path, physics_material::sptr& ob
     try_load(ar, ser20::make_nvp("physics_material", *obj));
 }
 
-void load_from_file_bin(const std::string& absolute_path, physics_material::sptr& obj)
+auto load_from_file_bin(const std::string& absolute_path, physics_material::sptr& obj) -> bool
 {
-    load_compiled_file(absolute_path, "physics_material", *obj);
+    return load_compiled_file(absolute_path, "physics_material", *obj);
 }
 } // namespace unravel

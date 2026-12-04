@@ -23,6 +23,10 @@ struct undo_redo_stack
     auto undo() -> std::shared_ptr<editing_action_t>;
     auto redo() -> std::shared_ptr<editing_action_t>;
     void clear();
+
+    /// Whether an undo or a redo is checking or running its action now. Such an action may wait for an asset still
+    /// loading, and saves an asset it writes (make_mutable_asset_proxy); drawing never waits. Main thread only.
+    static auto is_replaying() -> bool;
 };
 
 } // namespace unravel

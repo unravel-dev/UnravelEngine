@@ -503,10 +503,15 @@ auto load_from_file<physics_material>(tpp::thread_pool& pool, asset_handle<physi
                                        const std::string& key, load_mode mode) -> bool
 {
     return detail::schedule_load<physics_material>(pool, output, key, {}, source_fallback::none,
-        [](const std::string& path)
+        [](const std::string& path) -> std::shared_ptr<physics_material>
         {
+            // A file that does not load is a failed load, never a material of default values.
             auto mat = std::make_shared<physics_material>();
-            load_from_file_bin(path, mat);
+            if(!load_from_file_bin(path, mat))
+            {
+                APPLOG_ERROR("The compiled physics material {} did not load.", path);
+                return nullptr;
+            }
             return mat;
         }, mode);
 }
@@ -516,10 +521,15 @@ auto load_from_file<foliage_type>(tpp::thread_pool& pool, asset_handle<foliage_t
                                    const std::string& key, load_mode mode) -> bool
 {
     return detail::schedule_load<foliage_type>(pool, output, key, {}, source_fallback::none,
-        [](const std::string& path)
+        [](const std::string& path) -> std::shared_ptr<foliage_type>
         {
+            // A file that does not load is a failed load, never a type of default values.
             auto type = std::make_shared<foliage_type>();
-            load_from_file_bin(path, type);
+            if(!load_from_file_bin(path, type))
+            {
+                APPLOG_ERROR("The compiled Foliage Type {} did not load.", path);
+                return nullptr;
+            }
             return type;
         }, mode);
 }
@@ -602,10 +612,15 @@ auto load_from_file<ui_tree>(tpp::thread_pool& pool, asset_handle<ui_tree>& outp
                               const std::string& key, load_mode mode) -> bool
 {
     return detail::schedule_load<ui_tree>(pool, output, key, {}, source_fallback::none,
-        [](const std::string& path)
+        [](const std::string& path) -> std::shared_ptr<ui_tree>
         {
+            // A file that cannot be read is a failed load, never an empty UI document.
             auto tree = std::make_shared<ui_tree>();
-            load_from_file(path, tree);
+            if(!load_from_file(path, tree))
+            {
+                APPLOG_ERROR("The compiled UI document {} could not be read.", path);
+                return nullptr;
+            }
             return tree;
         }, mode);
 }
@@ -615,10 +630,15 @@ auto load_from_file<style_sheet>(tpp::thread_pool& pool, asset_handle<style_shee
                                   const std::string& key, load_mode mode) -> bool
 {
     return detail::schedule_load<style_sheet>(pool, output, key, {}, source_fallback::none,
-        [](const std::string& path)
+        [](const std::string& path) -> std::shared_ptr<style_sheet>
         {
+            // A file that cannot be read is a failed load, never an empty style sheet.
             auto sheet = std::make_shared<style_sheet>();
-            load_from_file(path, sheet);
+            if(!load_from_file(path, sheet))
+            {
+                APPLOG_ERROR("The compiled style sheet {} could not be read.", path);
+                return nullptr;
+            }
             return sheet;
         }, mode);
 }

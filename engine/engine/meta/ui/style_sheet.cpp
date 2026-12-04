@@ -58,14 +58,15 @@ void save_to_file_bin(const std::string& absolute_path, const style_sheet::sptr&
     write_compiled_file(absolute_path, "style_sheet", *obj);
 }
 
-void load_from_file(const std::string& absolute_path, style_sheet::sptr& obj)
+auto load_from_file(const std::string& absolute_path, style_sheet::sptr& obj) -> bool
 {
     auto input = fs::open_readable_stream(absolute_path);
     if(!input)
     {
-        return;
+        return false;
     }
     obj->content = fs::read_stream_str(*input);
+    return true;
 }
 
 void load_from_file_bin(const std::string& absolute_path, style_sheet::sptr& obj)

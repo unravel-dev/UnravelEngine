@@ -55,6 +55,32 @@ auto undo_redo_stack::can_redo() const -> bool
     return current_index < actions.size(); 
 }
 
+namespace
+{
+/// Undos and redos checking or running their action now (undo_redo_stack::is_replaying).
+int replay_depth = 0;
+
+/// Open while an undo or a redo checks and runs its action.
+struct replay_scope
+{
+    replay_scope()
+    {
+        ++replay_depth;
+    }
+    ~replay_scope()
+    {
+        --replay_depth;
+    }
+    replay_scope(const replay_scope&) = delete;
+    auto operator=(const replay_scope&) -> replay_scope& = delete;
+};
+} // namespace
+
+auto undo_redo_stack::is_replaying() -> bool
+{
+    return replay_depth > 0;
+}
+
 auto undo_redo_stack::undo() -> std::shared_ptr<editing_action_t>
 {
     std::shared_ptr<editing_action_t> action = nullptr; 
@@ -65,6 +91,7 @@ auto undo_redo_stack::undo() -> std::shared_ptr<editing_action_t>
         {
             action = actions[current_index];
 
+            const replay_scope replaying;
             if(action->is_valid())
             {
                 action->execution_count++;
@@ -90,6 +117,7 @@ auto undo_redo_stack::redo() -> std::shared_ptr<editing_action_t>
         if (current_index < actions.size() && actions[current_index])
         {
             action = actions[current_index];
+            const replay_scope replaying;
             if(action->is_valid())
             {
                 action->execution_count++;

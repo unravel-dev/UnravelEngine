@@ -521,12 +521,18 @@ void register_asset_property_tools(mcp_tool_registry& registry)
                                    item.key,
                                    [&]<typename Kind>()
                                    {
-                                       std::string ignored;
-                                       Kind::write(ctx,
-                                                   find_loaded_asset<typename Kind::asset_type>(ctx, item.key, ignored),
-                                                   item.properties,
-                                                   save,
-                                                   written);
+                                       // An asset that stopped loading since its check takes no write: one into the
+                                       // shared empty asset would reach every asset of its type that did not load.
+                                       std::string error;
+                                       const auto handle =
+                                           find_loaded_asset<typename Kind::asset_type>(ctx, item.key, error);
+                                       if(!handle)
+                                       {
+                                           written.ok = false;
+                                           written.errors.push_back(error);
+                                           return;
+                                       }
+                                       Kind::write(ctx, handle, item.properties, save, written);
                                    });
                  }
                  // An item that passed its check is not written when another one was rejected.
@@ -657,6 +663,13 @@ void register_asset_property_tools(mcp_tool_registry& registry)
                                         if(!handle)
                                         {
                                             outcome.error = "Failed to create " + outcome.key;
+                                            return;
+                                        }
+                                        if(asset_handle<asset_type>::is_empty(handle.get()))
+                                        {
+                                            outcome.error =
+                                                outcome.key +
+                                                " was created but did not load, so its properties were not written.";
                                             return;
                                         }
                                         component_apply_result written;

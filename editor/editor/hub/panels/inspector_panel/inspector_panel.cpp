@@ -459,6 +459,7 @@ void inspector_panel::follow_shown_object(rtti::context& ctx, const entt::meta_a
 
 void inspector_panel::end_inspection(rtti::context& ctx)
 {
+    ctx.get_cached<inspector_context>().last_drawn_assets.clear();
     if(!shown_object_)
     {
         return;
