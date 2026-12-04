@@ -362,6 +362,10 @@ struct rigidbody
     math::vec3 applied_surface_velocity{0.0f};
     uint64_t applied_material_id{UINT64_MAX};
     unravel::contact_links links{};
+    /// Whether a sync has put the body where its transform says since it was made, changed kind or was enabled
+    /// again. Until one has, the pose the body holds is no place it moved from (a new prefab instance is made at the
+    /// prefab's own pose and placed after), so a kinematic body is placed at once rather than moved there.
+    bool placed{false};
 };
 
 /// One surface the mover touched in its last step. Feeds collision events for the
@@ -2164,6 +2168,8 @@ void update_rigidbody_kind(box3d::rigidbody& body, physics_component& comp)
     {
         // Resets the mass properties; callers re-apply them afterwards.
         b3Body_SetType(body.body, type);
+        // A body made kinematic where it stands (an arrow that sticks) is placed, not moved, by the pose it is given.
+        body.placed = false;
     }
     switch(comp.get_body_type())
     {
@@ -2340,6 +2346,8 @@ void set_rigidbody_active(box3d::rigidbody& body, bool enabled)
     }
     if(enabled)
     {
+        // A pooled entity is moved while it is out of the world: it comes back at its new place, not across.
+        body.placed = false;
         b3Body_Enable(body.body);
     }
     else
@@ -2626,11 +2634,35 @@ void restart_sleep_while_moving(world& w, b3BodyId body)
 }
 
 /**
+ * @brief Whether one step carries a kinematic body from its pose to the target.
+ *
+ * Box3D moves a kinematic body by velocity and caps it at the world's maximum linear speed and at B3_MAX_ROTATION a
+ * step, both read here as b3Body_SetTargetTransform computes them. A longer move would end short of the target, and
+ * the next step's hold would leave the body there.
+ */
+auto step_carries(const box3d::world& world, b3BodyId body, const b3WorldTransform& target, float step_dt) -> bool
+{
+    const b3Vec3 travel =
+        b3SubPos(b3TransformWorldPoint(target, b3Body_GetLocalCenter(body)), b3Body_GetWorldCenter(body));
+    const float max_travel = b3World_GetMaximumLinearSpeed(world.id) * step_dt;
+    if(b3LengthSquared(travel) > max_travel * max_travel)
+    {
+        return false;
+    }
+    // The turn is twice the sine of half the angle between the two rotations.
+    const float cos_half = std::abs(b3DotQuat(b3Body_GetRotation(body), target.q));
+    const float turn = 2.0f * std::sqrt(std::max(0.0f, 1.0f - cos_half * cos_half));
+    return turn <= B3_MAX_ROTATION;
+}
+
+/**
  * @brief Drives a kinematic body to the ECS pose over the step.
  *
  * Box3D moves kinematic bodies by velocity, so the target transform is what pushes
  * dynamic bodies out of the way. When the ECS pose did not change the velocity has to
- * be cleared explicitly, otherwise the body keeps travelling.
+ * be cleared explicitly, otherwise the body keeps travelling. A body not placed yet, or
+ * a move one step cannot carry, is placed at the pose at once, without sweeping through
+ * what lies between.
  */
 void move_kinematic_transform(box3d::world& world,
                               box3d::rigidbody& body,
@@ -2639,17 +2671,23 @@ void move_kinematic_transform(box3d::world& world,
                               float step_dt)
 {
     const b3WorldTransform target = make_world_transform(transform);
-    if(step_dt > 0.0f)
+    if(step_dt > 0.0f && body.placed && step_carries(world, body.body, target, step_dt))
     {
         b3Body_SetTargetTransform(body.body, target, step_dt, true);
         restart_sleep_of_touching_bodies(world, body.body);
     }
     else
     {
+        // Placed, the body leaves no velocity to wake what rests on it: a sleeping crate would stay in the air.
+        if(step_dt > 0.0f)
+        {
+            restart_sleep_of_touching_bodies(world, body.body);
+        }
         b3Body_SetTransform(body.body, target.p, target.q);
         b3Body_SetLinearVelocity(body.body, b3Vec3_zero);
         b3Body_SetAngularVelocity(body.body, b3Vec3_zero);
     }
+    body.placed = true;
     apply_shape_scale_if_needed(world, body, comp, transform);
 }
 
@@ -2657,6 +2695,7 @@ void hold_kinematic_transform(box3d::rigidbody& body)
 {
     b3Body_SetLinearVelocity(body.body, b3Vec3_zero);
     b3Body_SetAngularVelocity(body.body, b3Vec3_zero);
+    body.placed = true;
 }
 
 void teleport_dynamic_transform(box3d::world& world,

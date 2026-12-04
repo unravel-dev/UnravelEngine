@@ -38,6 +38,11 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md).
   are not logged. Points that enclose no volume (a flat mesh) make no shape on Box3D and a
   warning that says so; Bullet keeps them as a plate of its collision margin, and rests every
   convex hull on that margin, about 4 cm higher than Box3D.
+- Box3D moves a kinematic body to its transform by velocity, capped at the world's maximum linear speed and
+  `B3_MAX_ROTATION` a step; the next step's hold zeroes the velocity, so a longer move would stop short for good.
+  `move_kinematic_transform` places the body instead (`b3Body_SetTransform`) when the step cannot carry the move
+  (`step_carries`) and when it is not `placed` yet: made (a prefab instance is made at the prefab's pose and placed
+  after), changed kind, or enabled again (a pooled entity moved while inactive).
 - Box3D kinematic bodies never sleep. A body a moving kinematic body touches gets its sleep
   count restarted (`restart_sleep_count`), as `set_body_awake(true)` (C# `WakeUp`) does;
   without that, a crate a platform lets go of falls asleep in the air.

@@ -1775,6 +1775,87 @@ void test_sleep_takes_the_island(rtti::context& ctx, physics_backend_type backen
     check(!top.get<physics_component>().is_sleeping(), backend_name(backend) + ": waking a body wakes it");
 }
 
+/**
+ * A prefab instance is made at the prefab's own pose and placed after it, in the same frame. Its kinematic body stands
+ * at the place after the next step without passing through what lies between, and so does one moved further or turned
+ * further than a step carries, or moved while inactive.
+ */
+void test_kinematic_bodies_are_placed(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_kinematic_bodies_are_placed\n");
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    auto between = fx.spawn_box("between", {0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+    fx.begin();
+    fx.step(30);
+    const math::vec3 rest = fx.position_of(between);
+    const std::string name = backend_name(backend) + ": ";
+
+    auto stands_at = [&](entt::handle body, float x, float z)
+    {
+        auto hit = fx.backend->ray_cast({x, 5.0f, z}, {0.0f, -1.0f, 0.0f}, 10.0f, everything, false);
+        return hit && hit->entity == body.entity();
+    };
+    auto place = [](entt::handle body, const math::vec3& position)
+    {
+        body.get<transform_component>().set_position_global(position);
+    };
+    auto box_is_untouched = [&]()
+    {
+        return math::length(fx.position_of(between) - rest) < 1e-3f;
+    };
+
+    // Made on one side of the box and placed on the other, as Scene.Instantiate(prefab, position) does.
+    auto beside = fx.spawn_box("beside", {-2.5f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::kinematic);
+    place(beside, {2.5f, 0.5f, 0.0f});
+    auto distant = fx.spawn_box("distant", {-20.0f, 0.5f, 10.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::kinematic);
+    place(distant, {20.0f, 0.5f, 10.0f});
+    fx.step(1);
+    check(stands_at(beside, 2.5f, 0.0f), name + "a new kinematic body stands where it was placed after one step");
+    check(stands_at(distant, 20.0f, 10.0f), name + "a new kinematic body placed far away stands there after one step");
+    fx.step(10);
+    check(box_is_untouched(), name + "placing a new kinematic body does not pass it through the box between");
+
+    place(distant, {-20.0f, 0.5f, 10.0f});
+    fx.step(1);
+    check(stands_at(distant, -20.0f, 10.0f), name + "a kinematic body moved further than a step carries stands there");
+    fx.step(30);
+    check(stands_at(distant, -20.0f, 10.0f), name + "and stays there");
+
+    // A bar along x, turned a quarter turn in one frame, then reaches along z.
+    auto bar = fx.spawn_box("bar", {0.0f, 0.5f, -10.0f}, {4.0f, 1.0f, 1.0f}, rigidbody_type::kinematic);
+    fx.step(5);
+    check(!stands_at(bar, 0.0f, -8.5f), name + "the bar starts along x");
+    bar.get<transform_component>().set_rotation_global(
+        math::angleAxis(math::radians(90.0f), math::vec3{0.0f, 1.0f, 0.0f}));
+    fx.step(1);
+    check(stands_at(bar, 0.0f, -8.5f), name + "a kinematic body turned further than a step carries stands turned");
+
+    // An entity pool moves its entities while they are inactive.
+    beside.remove<active_component>();
+    place(beside, {-2.5f, 0.5f, 0.0f});
+    beside.emplace<active_component>();
+    fx.step(1);
+    check(stands_at(beside, -2.5f, 0.0f), name + "a kinematic body moved while inactive stands at its new place");
+    fx.step(10);
+    check(box_is_untouched(), name + "and did not pass through the box between on the way back");
+
+    // A crate asleep on a platform placed far away in one step falls: the placement wakes what rested on it. Bullet
+    // keeps the bodies a kinematic body touches awake, so only Box3D lets the crate sleep there.
+    if(backend == physics_backend_type::box3d)
+    {
+        auto platform = fx.spawn_box("platform", {0.0f, 2.5f, 20.0f}, {3.0f, 0.2f, 3.0f}, rigidbody_type::kinematic);
+        auto crate = fx.spawn_box("crate", {0.0f, 3.2f, 20.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic);
+        fx.step(60);
+        fx.backend->set_body_awake(crate.get<physics_component>(), false);
+        fx.step(1);
+        check(crate.get<physics_component>().is_sleeping(), name + "the crate sleeps on the platform");
+        place(platform, {40.0f, 2.5f, 20.0f});
+        fx.step(30);
+        check(fx.position_of(crate).y < 2.4f, name + "a crate asleep on a platform taken away in one step falls");
+    }
+}
+
 void test_bullet_sleepless_body_stays_awake(rtti::context& ctx)
 {
     std::printf("test_bullet_sleepless_body_stays_awake\n");
@@ -1825,6 +1906,7 @@ void run_backend_parity_tests(rtti::context& ctx, physics_backend_type backend)
     test_scale_stretches_turned_shapes_in_the_body(ctx, backend);
     test_surface_velocity_carries_bodies(ctx, backend);
     test_sleep_takes_the_island(ctx, backend);
+    test_kinematic_bodies_are_placed(ctx, backend);
 }
 
 void run_box3d_suite(rtti::context& ctx)
