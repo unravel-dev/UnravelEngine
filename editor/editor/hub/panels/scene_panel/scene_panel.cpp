@@ -1,4 +1,5 @@
 #include "scene_panel.h"
+#include "brush_view.h"
 #include "../panel.h"
 #include "../panels_defs.h"
 #include "../viewport_resolution.h"
@@ -2591,8 +2592,25 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
     handle_camera_movement(camera_entity);
     draw_camera_fly_speed_hint(size, pos);
     draw_selected_camera(ctx, camera_entity, ImRect(pos, pos + size));
-    terrain_tool_.draw_panel(ctx, em, ImRect(pos, pos + size));
-    foliage_tool_.draw_panel(ctx, em, ImRect(ImVec2(pos.x, ImMax(pos.y, overlay_top)), pos + size));
+    // The brush tools' cards stand under the toolbar, a Foliage card beside a Terrain card of the same entity, or under
+    // it in a view too narrow for both.
+    const ImRect tools_area(ImVec2(pos.x, ImMax(pos.y, overlay_top)), pos + size);
+    ImRect foliage_area = tools_area;
+    if(const auto terrain_card = terrain_tool_.draw_panel(ctx, em, tools_area))
+    {
+        const bool fits_beside = terrain_card->Max.x + brush_view::get_panel_room() <= tools_area.Max.x;
+        foliage_area.Min = fits_beside ? ImVec2(terrain_card->Max.x, tools_area.Min.y)
+                                       : ImVec2(tools_area.Min.x, terrain_card->Max.y);
+    }
+    foliage_tool_.draw_panel(ctx, em, foliage_area);
+    // One brush works at a time: the one just turned on takes over, and the other goes back to Select.
+    auto& terrain_brushes = ctx.get_cached<terrain_brush_service>();
+    auto& foliage_brushes = ctx.get_cached<foliage_brush_service>();
+    if(terrain_brushes.is_tool_active && foliage_brushes.is_tool_active)
+    {
+        (was_terrain_brush_active_ ? terrain_brushes.is_tool_active : foliage_brushes.is_tool_active) = false;
+    }
+    was_terrain_brush_active_ = terrain_brushes.is_tool_active;
 
     // {
 

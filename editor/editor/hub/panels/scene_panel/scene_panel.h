@@ -212,6 +212,8 @@ private:
     foliage_tool foliage_tool_{};
     /// The terrain tool took the mouse this frame: clicks neither select nor drag a selection.
     bool terrain_tool_has_mouse_ = false;
+    /// Whether the terrain's brush was on after the last frame: of two brushes on, the one turned on last stays on.
+    bool was_terrain_brush_active_ = false;
 
     std::string fullscreen_name_{};
 

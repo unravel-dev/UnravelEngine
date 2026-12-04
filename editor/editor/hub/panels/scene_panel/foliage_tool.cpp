@@ -5,12 +5,10 @@
 #include <editor/editing/thumbnail_manager.h>
 #include <editor/foliage/foliage_brush.h>
 #include <editor/hub/panels/content_browser_panel/content_browser_item.h>
-#include <editor/hub/panels/panel_toolbar.h>
 #include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
 #include <editor/imgui/integration/imgui_style.h>
 #include <editor/shortcuts.h>
 
-#include <engine/ecs/components/tag_component.h>
 #include <engine/engine.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/ecs/systems/foliage_system.h>
@@ -40,25 +38,10 @@ constexpr float FOLIAGE_TOOL_MIN_RADIUS = 0.5f;
 constexpr float FOLIAGE_TOOL_MAX_RADIUS = 200.0f;
 /// The outline of the selected plant.
 constexpr ImU32 FOLIAGE_SELECTED_PLANT_COLOR = IM_COL32(255, 200, 60, 230);
-/// The card's width, and the least height it keeps however short the view, in font heights.
-constexpr float FOLIAGE_PANEL_WIDTH = 23.0f;
-constexpr float FOLIAGE_PANEL_MIN_HEIGHT = 12.0f;
-/// The height of the mode buttons, in font heights.
-constexpr float FOLIAGE_MODE_HEIGHT = 1.9f;
-/// The width of the brush settings' label column, in font heights.
-constexpr float FOLIAGE_LABEL_WIDTH = 4.5f;
-/// The narrowest a type's card gets in the palette, and the space between cards, in font heights: the cards of a row
-/// share its width.
-constexpr float FOLIAGE_TYPE_CARD_MIN_WIDTH = 4.4f;
-constexpr float FOLIAGE_TYPE_CARD_GAP = 0.4f;
 /// The card's title.
 constexpr const char* FOLIAGE_PANEL_TITLE = "Foliage";
 /// The palette shows its search from this many types on.
 constexpr size_t FOLIAGE_PALETTE_SEARCH_MIN_TYPES = 9;
-/// The luminance above which text on the accent is dark.
-constexpr float FOLIAGE_ACCENT_LIGHT_LUMINANCE = 0.62f;
-/// The text of a mode that is not on.
-constexpr float FOLIAGE_MODE_IDLE_TEXT_ALPHA = 0.8f;
 constexpr const char* FOLIAGE_TYPE_CLICK_HINT = "Click chooses this type alone. Ctrl+click adds or removes it, and "
                                                 "Shift+click chooses the types from the last one clicked to this one.";
 
@@ -96,100 +79,6 @@ auto make_uniform_scale(const math::mat4& start, const math::mat4& dragged) -> m
         uniform[axis] = start[axis] * ratio;
     }
     return uniform;
-}
-
-/// One button of a segmented control: its text, its tooltip and whether it is on.
-struct foliage_segment
-{
-    const char* text;
-    const char* tooltip;
-    bool is_active;
-};
-
-/// The text color that reads on @p fill.
-auto get_foliage_text_color(const ImVec4& fill) -> ImU32
-{
-    const float luminance = 0.299f * fill.x + 0.587f * fill.y + 0.114f * fill.z;
-    return luminance > FOLIAGE_ACCENT_LIGHT_LUMINANCE ? IM_COL32(0, 0, 0, 255) : IM_COL32(255, 255, 255, 255);
-}
-
-/**
- * @brief Buttons of equal width on one rounded track across the rest of the line, @p height tall, the ones that are
- * on filled with the theme's accent.
- * @return The index of the button pressed; none without a press.
- */
-template<size_t Count>
-auto draw_foliage_segments(const char* id, const std::array<foliage_segment, Count>& segments, float height)
-    -> hpp::optional<size_t>
-{
-    ImGui::PushID(id);
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float width = ImGui::GetContentRegionAvail().x;
-    const float rounding = ImGui::GetStyle().FrameRounding;
-    const float inset = ImMax(1.0f, ImFloor(ImGui::GetFontSize() * 0.12f));
-    const ImVec4 accent = imgui_style::get_accent_color();
-    auto* draw_list = ImGui::GetWindowDrawList();
-    draw_list->AddRectFilled(origin, origin + ImVec2(width, height), ImGui::GetColorU32(ImGuiCol_FrameBg), rounding);
-    hpp::optional<size_t> pressed;
-    for(size_t index = 0; index < Count; ++index)
-    {
-        const auto& segment = segments[index];
-        const float left = ImFloor(width * float(index) / float(Count));
-        const float right = ImFloor(width * float(index + 1) / float(Count));
-        const ImRect button(origin + ImVec2(left, 0.0f), origin + ImVec2(right, height));
-        ImGui::SetCursorScreenPos(button.Min);
-        ImGui::PushID(int(index));
-        if(ImGui::InvisibleButton("##segment", button.GetSize()))
-        {
-            pressed = index;
-        }
-        ImGui::PopID();
-        ImGui::SetItemTooltip("%s", segment.tooltip);
-        const ImRect fill(button.Min + ImVec2(inset, inset), button.Max - ImVec2(inset, inset));
-        ImU32 text_color = ImGui::GetColorU32(ImGuiCol_Text, FOLIAGE_MODE_IDLE_TEXT_ALPHA);
-        if(segment.is_active)
-        {
-            draw_list->AddRectFilled(fill.Min, fill.Max, ImGui::ColorConvertFloat4ToU32(accent), rounding);
-            text_color = get_foliage_text_color(accent);
-        }
-        else if(ImGui::IsItemHovered() || ImGui::IsItemActive())
-        {
-            const ImGuiCol fill_color = ImGui::IsItemActive() ? ImGuiCol_ButtonActive : ImGuiCol_ButtonHovered;
-            draw_list->AddRectFilled(fill.Min, fill.Max, ImGui::GetColorU32(fill_color), rounding);
-            text_color = ImGui::GetColorU32(ImGuiCol_Text);
-        }
-        const ImVec2 text_size = ImGui::CalcTextSize(segment.text);
-        draw_list->AddText(ImFloor(button.GetCenter() - text_size * 0.5f), text_color, segment.text);
-    }
-    ImGui::PopID();
-    return pressed;
-}
-
-/// A row's label in the card's label column; the row's control follows on the same line.
-void draw_foliage_row_label(const char* label, const char* tooltip)
-{
-    const float start = ImGui::GetCursorPosX();
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(label);
-    ImGui::SetItemTooltip("%s", tooltip);
-    ImGui::SameLine(start + ImGui::GetFontSize() * FOLIAGE_LABEL_WIDTH);
-}
-
-/// A slider across its row, its label in the card's label column.
-void draw_foliage_slider_row(const char* label,
-                             float* value,
-                             float min,
-                             float max,
-                             const char* format,
-                             const char* tooltip,
-                             ImGuiSliderFlags flags = ImGuiSliderFlags_None)
-{
-    draw_foliage_row_label(label, tooltip);
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::PushID(label);
-    ImGui::SliderFloat("##value", value, min, max, format, flags);
-    ImGui::PopID();
-    ImGui::SetItemTooltip("%s", tooltip);
 }
 
 /// @p count with its thousands set apart: 12,345.
@@ -498,34 +387,10 @@ auto foliage_tool::delete_selected_plant(rtti::context& ctx, editing_manager& em
     return true;
 }
 
-void foliage_tool::draw_header(entt::handle foliage)
-{
-    ImGui::PushFont(ImGui::Font::Bold);
-    ImGui::AlignTextToFramePadding();
-    ImGui::Text(ICON_MDI_SPROUT " %s", FOLIAGE_PANEL_TITLE);
-    ImGui::PopFont();
-    const auto* tag = foliage.try_get<tag_component>();
-    if(tag == nullptr || tag->name.empty() || tag->name == FOLIAGE_PANEL_TITLE)
-    {
-        return;
-    }
-    // The entity's name at the right end of the title, cut short where it would reach the tool's name.
-    ImGui::SameLine();
-    const ImVec2 start = ImGui::GetCursorScreenPos();
-    const float right = start.x + ImGui::GetContentRegionAvail().x;
-    const ImVec2 size = ImGui::CalcTextSize(tag->name.c_str());
-    const ImVec2 min(ImMax(start.x, right - size.x), start.y + ImGui::GetStyle().FramePadding.y);
-    const ImVec2 max(right, min.y + size.y);
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), min, max, right, tag->name.c_str(), nullptr, &size);
-    ImGui::PopStyleColor();
-    ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight()));
-}
-
 void foliage_tool::draw_modes(foliage_brush_service& brushes)
 {
     auto& brush = brushes.settings;
-    const std::array<foliage_segment, 3> modes = {{
+    const std::array<brush_view::segment, 3> modes = {{
         {ICON_MDI_CURSOR_DEFAULT " Select",
          "A click on one of the component's plants selects that plant: the gizmo moves, turns and scales it, and "
          "Delete removes it. Other clicks select as they do without the foliage tool.",
@@ -539,7 +404,7 @@ void foliage_tool::draw_modes(foliage_brush_service& brushes)
          brushes.is_tool_active && brush.mode == foliage_brush_mode::erase},
     }};
     const auto pressed =
-        draw_foliage_segments("##foliage_modes", modes, ImFloor(ImGui::GetFontSize() * FOLIAGE_MODE_HEIGHT));
+        brush_view::draw_segments("##foliage_modes", modes.data(), modes.size(), brush_view::get_mode_height());
     if(!pressed)
     {
         return;
@@ -553,16 +418,16 @@ void foliage_tool::draw_modes(foliage_brush_service& brushes)
 
 void foliage_tool::draw_brush_settings(foliage_brush_settings& brush)
 {
-    draw_foliage_slider_row("Radius",
-                            &brush.radius,
-                            FOLIAGE_TOOL_MIN_RADIUS,
-                            FOLIAGE_TOOL_MAX_RADIUS,
-                            "%.1f m",
-                            "The brush's radius, in metres. [ and ] make it smaller and larger.",
-                            ImGuiSliderFlags_Logarithmic);
+    brush_view::draw_slider_row("Radius",
+                                &brush.radius,
+                                FOLIAGE_TOOL_MIN_RADIUS,
+                                FOLIAGE_TOOL_MAX_RADIUS,
+                                "%.1f m",
+                                "The brush's radius, in metres. [ and ] make it smaller and larger.",
+                                ImGuiSliderFlags_Logarithmic);
     if(brush.mode == foliage_brush_mode::paint)
     {
-        draw_foliage_slider_row(
+        brush_view::draw_slider_row(
             "Density",
             &brush.density,
             0.0f,
@@ -573,12 +438,13 @@ void foliage_tool::draw_brush_settings(foliage_brush_settings& brush)
     }
     constexpr const char* tooltip =
         "Which plants the brush removes: of every type, or of the types chosen in the palette.";
-    draw_foliage_row_label("Removes", tooltip);
-    const std::array<foliage_segment, 2> choices = {{
+    brush_view::draw_row_label("Removes", tooltip);
+    const std::array<brush_view::segment, 2> choices = {{
         {"Every Type", "Removes the plants of every type under the brush.", !brush.erase_chosen_only},
         {"Chosen Types", "Removes only the plants of the types chosen in the palette.", brush.erase_chosen_only},
     }};
-    if(const auto pressed = draw_foliage_segments("##erase_types", choices, ImGui::GetFrameHeight()))
+    if(const auto pressed =
+           brush_view::draw_segments("##erase_types", choices.data(), choices.size(), ImGui::GetFrameHeight()))
     {
         brush.erase_chosen_only = *pressed == 1;
     }
@@ -693,79 +559,39 @@ void foliage_tool::draw_palette(rtti::context& ctx, entt::handle foliage, foliag
     }
 
     // The cards, in rows that fill the width, scrolling within the room the card leaves.
-    const float font = ImGui::GetFontSize();
-    const float gap = ImFloor(font * FOLIAGE_TYPE_CARD_GAP);
-    // The scrollbar's room is kept either way, so the columns do not change when it comes and goes.
-    const float avail = ImGui::GetContentRegionAvail().x - style.ScrollbarSize;
-    const size_t columns = size_t(ImMax(1, int((avail + gap) / (font * FOLIAGE_TYPE_CARD_MIN_WIDTH + gap))));
-    const float card_width = ImFloor((avail - float(columns - 1) * gap) / float(columns));
-    const float card_height = get_content_card_height(card_width);
-    const size_t rows = (shown.size() + columns - 1) / columns;
-    const float content_height = float(rows) * (card_height + gap) - gap;
-    const float room = bottom - ImGui::GetCursorScreenPos().y;
-    const float height = ImMax(ImMin(content_height, room), ImMin(content_height, card_height));
-    if(!ImGui::BeginChild("##palette_cards", ImVec2(0.0f, height), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground))
-    {
-        ImGui::EndChild();
-        return;
-    }
     const auto& stats = get_stats(ctx, foliage);
     auto& thumbnails = ctx.get_cached<thumbnail_manager>();
     // While Erase removes every type the choice does not count: the cards are veiled.
     const bool is_choice_unused = brush.mode == foliage_brush_mode::erase && !brush.erase_chosen_only;
-    hpp::optional<uint16_t> clicked;
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, gap));
-    ImGuiListClipper clipper;
-    clipper.Begin(int(rows), card_height + gap);
-    while(clipper.Step())
+    const auto draw_type = [&](size_t position, float width)
     {
-        for(int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row)
+        const uint16_t index = shown[position];
+        const auto& type = types[index];
+        const size_t plants = index < stats.per_type.size() ? stats.per_type[index] : 0;
+        const std::string caption = format_foliage_plants(plants);
+        const bool is_chosen = std::find(chosen.begin(), chosen.end(), index) != chosen.end();
+        content_card_view card;
+        card.name = names[index];
+        card.caption = caption;
+        card.is_loading = type.is_valid() && !type.try_get();
+        if(const auto texture = card.is_loading ? nullptr : thumbnails.get_thumbnail(type))
         {
-            for(size_t column = 0; column < columns; ++column)
-            {
-                const size_t position = size_t(row) * columns + column;
-                if(position >= shown.size())
-                {
-                    break;
-                }
-                if(column > 0)
-                {
-                    ImGui::SameLine(0.0f, gap);
-                }
-                const uint16_t index = shown[position];
-                const auto& type = types[index];
-                const size_t plants = index < stats.per_type.size() ? stats.per_type[index] : 0;
-                const std::string caption = format_foliage_plants(plants);
-                const bool is_chosen = std::find(chosen.begin(), chosen.end(), index) != chosen.end();
-                content_card_view card;
-                card.name = names[index];
-                card.caption = caption;
-                card.is_loading = type.is_valid() && !type.try_get();
-                if(const auto texture = card.is_loading ? nullptr : thumbnails.get_thumbnail(type))
-                {
-                    card.texture = ImGui::ToId(texture);
-                    card.texture_size = ImGui::GetSize(texture);
-                }
-                card.glyph = ICON_MDI_SPROUT;
-                card.is_selected = is_chosen;
-                card.is_current = is_chosen;
-                card.is_dimmed = is_choice_unused;
-                card.size = card_width;
-                ImGui::PushID(int(index));
-                if(draw_content_card(card, ImGui::GetID("##type")))
-                {
-                    clicked = index;
-                }
-                ImGui::SetItemTooltip("%s\n%s\n\n%s", names[index].c_str(), caption.c_str(), FOLIAGE_TYPE_CLICK_HINT);
-                ImGui::PopID();
-            }
+            card.texture = ImGui::ToId(texture);
+            card.texture_size = ImGui::GetSize(texture);
         }
-    }
-    ImGui::PopStyleVar();
-    ImGui::EndChild();
+        card.glyph = ICON_MDI_SPROUT;
+        card.is_selected = is_chosen;
+        card.is_current = is_chosen;
+        card.is_dimmed = is_choice_unused;
+        card.size = width;
+        const bool is_pressed = draw_content_card(card, ImGui::GetID("##type"));
+        ImGui::SetItemTooltip("%s\n%s\n\n%s", names[index].c_str(), caption.c_str(), FOLIAGE_TYPE_CLICK_HINT);
+        return is_pressed;
+    };
+    const auto clicked = brush_view::draw_card_grid("##palette_cards", shown.size(), bottom, draw_type);
     if(clicked)
     {
-        choose_type(chosen, shown, *clicked);
+        choose_type(chosen, shown, shown[*clicked]);
     }
 }
 
@@ -832,19 +658,15 @@ void foliage_tool::draw_panel(rtti::context& ctx, editing_manager& em, const ImR
         return;
     }
     auto& brushes = ctx.get_cached<foliage_brush_service>();
-    const float font = ImGui::GetFontSize();
-    const float margin = panel_toolbar::get_bar_margin();
-    const float width = ImFloor(font * FOLIAGE_PANEL_WIDTH);
-    const ImVec2 top_left(area.Min.x + margin, area.Min.y + margin);
-    const float max_height = ImMax(area.Max.y - margin - top_left.y, font * FOLIAGE_PANEL_MIN_HEIGHT);
     // Before the footer was drawn once, room for its hint on two lines and its counts.
     if(footer_height_ <= 0.0f)
     {
         footer_height_ = ImGui::GetTextLineHeightWithSpacing() * 3.0f + ImGui::GetStyle().ItemSpacing.y;
     }
-    if(panel_toolbar::begin_overlay("##foliage_tool", ImVec2(top_left.x + width, top_left.y), width, max_height))
+    brush_view::panel_frame frame;
+    if(brush_view::begin_panel("##foliage_tool", area, frame))
     {
-        draw_header(foliage);
+        brush_view::draw_panel_header(ICON_MDI_SPROUT, FOLIAGE_PANEL_TITLE, foliage);
         draw_modes(brushes);
         if(brushes.is_tool_active)
         {
@@ -852,13 +674,14 @@ void foliage_tool::draw_panel(rtti::context& ctx, editing_manager& em, const ImR
             draw_brush_settings(brushes.settings);
             ImGui::Separator();
             // The palette scrolls within the card's height, over the room the footer takes.
-            const float bottom = top_left.y + max_height - panel_toolbar::get_overlay_padding() - footer_height_ -
-                                 ImGui::GetStyle().ItemSpacing.y;
-            draw_palette(ctx, foliage, brushes, bottom);
+            draw_palette(ctx,
+                         foliage,
+                         brushes,
+                         frame.get_content_bottom() - footer_height_ - ImGui::GetStyle().ItemSpacing.y);
         }
         draw_footer(ctx, foliage, brushes);
     }
-    panel_toolbar::end_overlay();
+    brush_view::end_panel();
 }
 
 } // namespace unravel

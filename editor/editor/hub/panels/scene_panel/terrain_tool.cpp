@@ -2,6 +2,8 @@
 #include "brush_view.h"
 
 #include <editor/editing/editing_manager.h>
+#include <editor/hub/panels/content_browser_panel/content_browser_item.h>
+#include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
 #include <editor/shortcuts.h>
 #include <editor/terrain/terrain_brush.h>
 
@@ -25,8 +27,10 @@ namespace
 {
 constexpr float MIN_RADIUS = 0.5f;
 constexpr float MAX_RADIUS = 200.0f;
-/// The edge of a layer's swatch in the paint palette, in font heights.
-constexpr float SWATCH_SIZE = 2.6f;
+/// The card's title.
+constexpr const char* TERRAIN_PANEL_TITLE = "Terrain";
+/// The sculpt brushes' rows under Sculpt.
+constexpr size_t SCULPT_MODES_PER_ROW = 4;
 
 struct brush_mode_button
 {
@@ -45,6 +49,8 @@ constexpr std::array<brush_mode_button, 8> SCULPT_MODES = {{
     {terrain_brush_mode::noise, "Noise", "Roughens the ground with bumps fixed to the terrain. Hold Shift to push them the other way."},
     {terrain_brush_mode::hole, "Hole", "Cuts holes in the ground for a cave mouth that a mesh fills. Hold Shift to fill them again. Bullet physics does not cut holes."},
 }};
+
+static_assert(SCULPT_MODES.size() % SCULPT_MODES_PER_ROW == 0, "the sculpt brushes fill whole rows");
 
 /// What a stroke of @p brush does, as the panel's hint says it.
 auto get_mode_hint(const terrain_brush_settings& brush) -> const char*
@@ -219,66 +225,121 @@ void terrain_tool::resize_with_keys(terrain_brush_settings& brush)
     brush_view::resize_with_keys(brush.radius, MIN_RADIUS, MAX_RADIUS);
 }
 
-void terrain_tool::draw_mode_buttons(terrain_brush_service& brushes)
+void terrain_tool::draw_modes(terrain_brush_service& brushes)
 {
     auto& brush = brushes.settings;
-    if(ImGui::RadioButton("Select", !brushes.is_tool_active))
+    const bool is_painting = brushes.is_tool_active && brush.mode == terrain_brush_mode::paint;
+    const bool is_sculpting = brushes.is_tool_active && !is_painting;
+    if(is_sculpting)
     {
-        brushes.is_tool_active = false;
+        sculpt_mode_ = brush.mode;
     }
-    ImGui::SetItemTooltip("Clicks in the view select, as they do without the terrain tool.");
-    ImGui::SameLine();
-    if(ImGui::RadioButton("Paint", brushes.is_tool_active && brush.mode == terrain_brush_mode::paint))
+    const std::array<brush_view::segment, 3> modes = {{
+        {ICON_MDI_CURSOR_DEFAULT " Select",
+         "Clicks in the view select, as they do without the terrain tool.",
+         !brushes.is_tool_active},
+        {ICON_MDI_IMAGE_FILTER_HDR " Sculpt",
+         "Shapes the ground under the brush with the sculpt brush chosen below.",
+         is_sculpting},
+        {ICON_MDI_BRUSH " Paint", "Paints the chosen layer under the brush. Hold Shift to take it away.", is_painting},
+    }};
+    if(const auto pressed =
+           brush_view::draw_segments("##terrain_modes", modes.data(), modes.size(), brush_view::get_mode_height()))
     {
-        brushes.is_tool_active = true;
-        brush.mode = terrain_brush_mode::paint;
+        brushes.is_tool_active = *pressed != 0;
+        if(*pressed == 1)
+        {
+            brush.mode = sculpt_mode_;
+        }
+        else if(*pressed == 2)
+        {
+            brush.mode = terrain_brush_mode::paint;
+        }
     }
-    ImGui::SetItemTooltip("Paints the chosen layer under the brush. Hold Shift to take it away.");
-    for(size_t i = 0; i < SCULPT_MODES.size(); ++i)
+    if(!brushes.is_tool_active || brush.mode == terrain_brush_mode::paint)
     {
-        const auto& button = SCULPT_MODES[i];
-        if(i % 4 != 0)
+        return;
+    }
+    // The sculpt brushes, a row of buttons at a time.
+    ImGui::Spacing();
+    for(size_t first = 0; first < SCULPT_MODES.size(); first += SCULPT_MODES_PER_ROW)
+    {
+        std::array<brush_view::segment, SCULPT_MODES_PER_ROW> row{};
+        for(size_t i = 0; i < SCULPT_MODES_PER_ROW; ++i)
         {
-            ImGui::SameLine();
+            const auto& button = SCULPT_MODES[first + i];
+            row[i] = {button.label, button.tooltip, brush.mode == button.mode};
         }
-        if(ImGui::RadioButton(button.label, brushes.is_tool_active && brush.mode == button.mode))
+        ImGui::PushID(int(first));
+        if(const auto pressed =
+               brush_view::draw_segments("##sculpt_brushes", row.data(), row.size(), ImGui::GetFrameHeight()))
         {
-            brushes.is_tool_active = true;
-            brush.mode = button.mode;
+            brush.mode = SCULPT_MODES[first + *pressed].mode;
+            sculpt_mode_ = brush.mode;
         }
-        ImGui::SetItemTooltip("%s", button.tooltip);
+        ImGui::PopID();
     }
 }
 
 void terrain_tool::draw_brush_settings(terrain_brush_settings& brush)
 {
-    const float label_width = ImGui::GetFontSize() * 5.5f;
-    const auto slider = [&](const char* label, float* value, float min, float max, const char* format, const char* tooltip, ImGuiSliderFlags flags = 0)
-    {
-        ImGui::SetNextItemWidth(-label_width);
-        ImGui::SliderFloat(label, value, min, max, format, flags);
-        ImGui::SetItemTooltip("%s", tooltip);
-    };
-    slider("Radius", &brush.radius, MIN_RADIUS, MAX_RADIUS, "%.1f m", "The brush's radius, in metres. [ and ] make it smaller and larger.", ImGuiSliderFlags_Logarithmic);
-    slider("Strength", &brush.strength, 0.01f, 1.0f, "%.2f", "How fast the brush works while it is held.");
-    slider("Hardness", &brush.hardness, 0.0f, 1.0f, "%.2f", "How much of the brush works at full strength before its edge fades out: 0 fades from the centre, 1 not at all.");
+    brush_view::draw_slider_row("Radius",
+                                &brush.radius,
+                                MIN_RADIUS,
+                                MAX_RADIUS,
+                                "%.1f m",
+                                "The brush's radius, in metres. [ and ] make it smaller and larger.",
+                                ImGuiSliderFlags_Logarithmic);
+    brush_view::draw_slider_row("Strength",
+                                &brush.strength,
+                                0.01f,
+                                1.0f,
+                                "%.2f",
+                                "How fast the brush works while it is held.");
+    brush_view::draw_slider_row("Hardness",
+                                &brush.hardness,
+                                0.0f,
+                                1.0f,
+                                "%.2f",
+                                "How much of the brush works at full strength before its edge fades out: 0 fades from "
+                                "the centre, 1 not at all.");
     switch(brush.mode)
     {
         case terrain_brush_mode::flatten:
-            slider("Terrace Step", &brush.terrace_step, 0.0f, 20.0f, "%.1f m", "0 levels the ground at the height the stroke starts on. Above 0, the brush steps the ground into terraces this many metres apart.");
+            brush_view::draw_slider_row(
+                "Terrace Step",
+                &brush.terrace_step,
+                0.0f,
+                20.0f,
+                "%.1f m",
+                "0 levels the ground at the height the stroke starts on. Above 0, the brush steps "
+                "the ground into terraces this many metres apart.");
             break;
         case terrain_brush_mode::erode:
-            slider("Talus Angle", &brush.talus_angle, 5.0f, 80.0f, "%.0f deg", "The steepest slope the ground keeps. Steeper ground slides down until it rests at this angle.");
+            brush_view::draw_slider_row(
+                "Talus Angle",
+                &brush.talus_angle,
+                5.0f,
+                80.0f,
+                "%.0f deg",
+                "The steepest slope the ground keeps. Steeper ground slides down until it rests at "
+                "this angle.");
             break;
         case terrain_brush_mode::noise:
-            slider("Noise Size", &brush.noise_size, 0.5f, 100.0f, "%.1f m", "The size of the largest bumps, in metres.", ImGuiSliderFlags_Logarithmic);
+            brush_view::draw_slider_row("Noise Size",
+                                        &brush.noise_size,
+                                        0.5f,
+                                        100.0f,
+                                        "%.1f m",
+                                        "The size of the largest bumps, in metres.",
+                                        ImGuiSliderFlags_Logarithmic);
             break;
         default:
             break;
     }
 }
 
-void terrain_tool::draw_palette(entt::handle terrain, terrain_brush_settings& brush)
+void terrain_tool::draw_palette(entt::handle terrain, terrain_brush_settings& brush, float bottom)
 {
     const auto& layers = terrain.get<terrain_component>().get_layers();
     if(layers.empty())
@@ -287,78 +348,88 @@ void terrain_tool::draw_palette(entt::handle terrain, terrain_brush_settings& br
         return;
     }
     brush.layer = std::min(brush.layer, uint32_t(layers.size() - 1));
-    const float swatch = ImGui::GetFontSize() * SWATCH_SIZE;
-    const float available = ImGui::GetContentRegionAvail().x;
-    const int per_row = std::max(1, int(available / (swatch + ImGui::GetStyle().ItemSpacing.x)));
-    for(uint32_t index = 0; index < uint32_t(layers.size()); ++index)
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Layers");
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", get_layer_name(layers, brush.layer).c_str());
+    const auto draw_layer = [&](size_t position, float width)
     {
-        if(index % uint32_t(per_row) != 0)
-        {
-            ImGui::SameLine();
-        }
-        ImGui::PushID(int(index));
-        const auto& albedo = layers[index].albedo;
-        const bool is_chosen = brush.layer == index;
-        const ImU32 border = is_chosen ? IM_COL32(120, 200, 255, 255) : IM_COL32(0, 0, 0, 0);
-        bool clicked = false;
+        const auto& albedo = layers[position].albedo;
+        const std::string name = get_layer_name(layers, uint32_t(position));
+        content_card_view card;
+        card.name = name;
+        // A layer whose albedo has no compiled file yet shows its glyph: loading it would read the source.
         if(albedo && has_compiled_file(albedo))
         {
-            clicked = ImGui::ImageButton("##swatch", ImGui::ToId(albedo, 0, IMGUI_FLAGS_NONE), ImVec2(swatch, swatch));
+            card.texture = ImGui::ToId(albedo, 0, IMGUI_FLAGS_NONE);
+            card.texture_size = ImGui::GetSize(albedo);
         }
-        else
-        {
-            clicked = ImGui::Button("##swatch", ImVec2(swatch + ImGui::GetStyle().FramePadding.x * 2.0f, swatch + ImGui::GetStyle().FramePadding.y * 2.0f));
-        }
-        ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), border, 0.0f, 0, 2.0f);
-        if(clicked)
-        {
-            brush.layer = index;
-        }
-        ImGui::SetItemTooltip("%s", get_layer_name(layers, index).c_str());
-        ImGui::PopID();
+        card.glyph = ICON_MDI_LAYERS;
+        card.is_selected = brush.layer == position;
+        card.is_current = card.is_selected;
+        card.size = width;
+        const bool is_pressed = draw_content_card(card, ImGui::GetID("##layer"));
+        ImGui::SetItemTooltip("%s", name.c_str());
+        return is_pressed;
+    };
+    if(const auto clicked = brush_view::draw_card_grid("##layer_cards", layers.size(), bottom, draw_layer))
+    {
+        brush.layer = uint32_t(*clicked);
     }
-    ImGui::TextUnformatted(get_layer_name(layers, brush.layer).c_str());
 }
 
-void terrain_tool::draw_panel(rtti::context& ctx, editing_manager& em, const ImRect& view)
+void terrain_tool::draw_footer(entt::handle terrain, const terrain_brush_settings& brush, bool is_active)
+{
+    const float start = ImGui::GetCursorPosY();
+    ImGui::Separator();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s",
+                        is_active ? get_mode_hint(brush)
+                                  : "Clicks in the view select, as they do without the terrain tool.");
+    ImGui::PopTextWrapPos();
+    if(ImGui::Button(ICON_MDI_EXPORT " Export Heights"))
+    {
+        export_heights(terrain.get<terrain_component>());
+    }
+    ImGui::SetItemTooltip("Writes the terrain's heights, one pixel a sample, to an EXR image that a Terrain Heightmap "
+                          "modifier reads back.");
+    footer_height_ = ImGui::GetCursorPosY() - start;
+}
+
+auto terrain_tool::draw_panel(rtti::context& ctx, editing_manager& em, const ImRect& area) -> hpp::optional<ImRect>
 {
     const auto terrain = find_terrain(em);
     if(!terrain)
     {
-        return;
+        return {};
     }
     auto& brushes = ctx.get_cached<terrain_brush_service>();
     auto& brush = brushes.settings;
-    const float font = ImGui::GetFontSize();
-    const float width = font * 22.0f;
-    ImGui::SetCursorScreenPos(ImVec2(view.Min.x + font * 0.5f, view.Min.y + font * 2.5f));
-    if(!ImGui::BeginChild("##terrain_tool",
-                          ImVec2(width, 0.0f),
-                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY,
-                          ImGuiWindowFlags_NoScrollbar))
+    // Before the footer was drawn once, room for its hint on two lines and its button.
+    if(footer_height_ <= 0.0f)
     {
-        ImGui::EndChild();
-        return;
+        footer_height_ = ImGui::GetTextLineHeightWithSpacing() * 2.0f + ImGui::GetFrameHeightWithSpacing();
     }
-    ImGui::TextUnformatted("Terrain");
-    draw_mode_buttons(brushes);
-    if(brushes.is_tool_active)
+    brush_view::panel_frame frame;
+    if(brush_view::begin_panel("##terrain_tool", area, frame))
     {
-        ImGui::Separator();
-        draw_brush_settings(brush);
-        if(brush.mode == terrain_brush_mode::paint)
+        brush_view::draw_panel_header(ICON_MDI_IMAGE_FILTER_HDR, TERRAIN_PANEL_TITLE, terrain);
+        draw_modes(brushes);
+        if(brushes.is_tool_active)
         {
-            draw_palette(terrain, brush);
+            ImGui::Spacing();
+            draw_brush_settings(brush);
+            if(brush.mode == terrain_brush_mode::paint)
+            {
+                ImGui::Separator();
+                draw_palette(terrain,
+                             brush,
+                             frame.get_content_bottom() - footer_height_ - ImGui::GetStyle().ItemSpacing.y);
+            }
         }
-        ImGui::TextDisabled("%s", get_mode_hint(brush));
+        draw_footer(terrain, brush, brushes.is_tool_active);
     }
-    ImGui::Separator();
-    if(ImGui::Button("Export Heights"))
-    {
-        export_heights(terrain.get<terrain_component>());
-    }
-    ImGui::SetItemTooltip("Writes the terrain's heights, one pixel a sample, to an EXR image that a Terrain Heightmap modifier reads back.");
-    ImGui::EndChild();
+    return brush_view::end_panel();
 }
 
 } // namespace unravel

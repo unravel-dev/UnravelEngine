@@ -2,9 +2,11 @@
 
 #include <context/context.hpp>
 #include <entt/entity/handle.hpp>
+#include <hpp/optional.hpp>
 #include <math/math.h>
 
 #include <editor/imgui/integration/imgui.h>
+#include <editor/terrain/terrain_brush.h>
 
 namespace unravel
 {
@@ -16,9 +18,9 @@ struct terrain_brush_settings;
 
 /**
  * @class terrain_tool
- * @brief The Scene view's terrain tool: while one terrain is selected, a panel of brushes over the view (Select, Paint
- * with the terrain's layers as swatches, the sculpt brushes, and the brush's size, strength and edge), the brush's ring
- * on the ground, and the strokes a left drag makes with it (terrain_brush_service). Shift works a brush the other way,
+ * @brief The Scene view's terrain tool: while one terrain is selected, a card over the view (Select, Sculpt with its
+ * brushes and Paint with the terrain's layers as cards, and the brush's size, strength and edge), the brush's ring on
+ * the ground, and the strokes a left drag makes with it (terrain_brush_service). Shift works a brush the other way,
  * [ and ] resize it.
  */
 class terrain_tool
@@ -31,8 +33,12 @@ public:
      */
     auto update(rtti::context& ctx, editing_manager& em, const camera& camera, const ImRect& image) -> bool;
 
-    /// Draws the tool's panel in the view's corner while one terrain is selected.
-    void draw_panel(rtti::context& ctx, editing_manager& em, const ImRect& view);
+    /**
+     * @brief Draws the tool's card in the top left corner of @p area, the part of the view under its toolbar, while one
+     * terrain is selected.
+     * @return The card's screen rectangle; none without a card.
+     */
+    auto draw_panel(rtti::context& ctx, editing_manager& em, const ImRect& area) -> hpp::optional<ImRect>;
 
 private:
     /// The terrain the tool edits: the selected entity when it is one terrain.
@@ -46,14 +52,20 @@ private:
 
     /// Makes @p brush smaller or larger with [ and ].
     static void resize_with_keys(terrain_brush_settings& brush);
-    /// The Select and Paint buttons and one a sculpt brush.
-    static void draw_mode_buttons(terrain_brush_service& brushes);
+    /// Select, Sculpt and Paint as one control, and the sculpt brushes under it while Sculpt is on.
+    void draw_modes(terrain_brush_service& brushes);
     /// The sliders of @p brush: size, strength, edge, and what its mode adds.
     static void draw_brush_settings(terrain_brush_settings& brush);
-    /// The terrain's layers as swatches to paint with.
-    static void draw_palette(entt::handle terrain, terrain_brush_settings& brush);
+    /// The terrain's layers as cards of their albedo to paint with, scrolling above screen height @p bottom.
+    static void draw_palette(entt::handle terrain, terrain_brush_settings& brush, float bottom);
+    /// What a drag does now, and Export Heights.
+    void draw_footer(entt::handle terrain, const terrain_brush_settings& brush, bool is_active);
 
     bool is_stroking_ = false;
+    /// The sculpt brush Sculpt takes up again: the one used last.
+    terrain_brush_mode sculpt_mode_ = terrain_brush_mode::raise;
+    /// The height the card's footer took last frame, kept free under the palette.
+    float footer_height_ = 0.0f;
 };
 
 } // namespace unravel

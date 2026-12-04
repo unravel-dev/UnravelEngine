@@ -52,8 +52,6 @@ public:
     static auto find_foliage(editing_manager& em) -> entt::handle;
 
 private:
-    /// The card's title: the tool's name and the Foliage entity's.
-    static void draw_header(entt::handle foliage);
     /// Select, Paint and Erase as one segmented control.
     static void draw_modes(foliage_brush_service& brushes);
     /// The brush's radius, and its density or which types it erases.
