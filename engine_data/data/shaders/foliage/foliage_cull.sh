@@ -25,7 +25,8 @@ BUFFER_RO(s_foliage_runs, uint, 3);
 /// A counter a key, then the plants drawn and their triangles; with occlusion the second pass's counters after them,
 /// then the plants put aside (foliage_gpu_cull_layout).
 BUFFER_RW(s_foliage_counters, uint, 4);
-/// The records the draws read as instance data (foliage_gpu_record): the index's low half, the dither, its high half.
+/// The records the draws read as instance data (foliage_gpu_record): the index's low half, the dither, its high half,
+/// the packed bend (pack_foliage_interaction_bend).
 BUFFER_WO(s_foliage_records, vec4, 5);
 #if FOLIAGE_CULL_OCCLUSION
 /// The plants the first pass put aside, by index: the second pass's work.
@@ -44,6 +45,12 @@ uniform vec4 u_foliage_cull_store;
 uniform mat4 u_foliage_cull_world;
 /// FOLIAGE_CULL_FACE_PLANES planes a face (xyz the outward normal, w the offset), FOLIAGE_CULL_MAX_FACES faces.
 uniform vec4 u_foliage_cull_planes[FOLIAGE_CULL_PLANES];
+/// The bodies that bend plants this frame (foliage_interaction): [0] = (the min of the box the stamps reach, the
+/// stamps), [1] = (its max, 0).
+uniform vec4 u_foliage_cull_interaction[2];
+/// The stamps (write_foliage_interaction_stamps), two vectors each: (the bottom of the axis, radius) and (weight, the
+/// axis's height, negative for a flat-sided stamp, the run's x and z).
+uniform vec4 u_foliage_cull_stamps[FOLIAGE_INTERACTION_STAMP_VECTORS];
 #if FOLIAGE_CULL_OCCLUSION
 /// x = the counter of the pass's first run, y = its first record, z = the counter of the plants put aside, w = the
 /// plants s_foliage_hidden holds.
@@ -103,9 +110,59 @@ uint foliage_run_key(uint _face, uint _type, uint _lod, uint _types)
 	return (_face * _types + _type) * uint(FOLIAGE_MAX_LODS) + min(_lod, uint(FOLIAGE_MAX_LODS) - 1u);
 }
 
-/// Appends the record of plant @p _index with dither @p _param to the run of @p _key, in this pass's counters and
-/// records (u_foliage_cull_pass).
-void foliage_emit(uint _key, uint _index, float _param)
+/// The bend of a plant of type @p _type whose sphere is about @p _centre with @p _radius, packed as its record carries
+/// it (get_foliage_interaction_bend, pack_foliage_interaction_bend): the way the pushes of the stamps that reach into the
+/// plant add up to, as far as the strongest pushes it; 0 without stamps, for a type bodies do not bend, and outside the
+/// stamps' box.
+float foliage_cull_bend(uint _type, vec3 _centre, float _radius)
+{
+	uint stamps = uint(u_foliage_cull_interaction[0].w);
+	if(stamps == 0u || !(foliage_type_float(_type, uint(FOLIAGE_TYPE_INTERACTION)) > 0.0))
+	{
+		return 0.0;
+	}
+	vec3 reach_box = vec3_splat(_radius);
+	if(!all(greaterThan(_centre + reach_box, u_foliage_cull_interaction[0].xyz)) ||
+	   !all(lessThan(_centre - reach_box, u_foliage_cull_interaction[1].xyz)))
+	{
+		return 0.0;
+	}
+	vec2 sum = vec2_splat(0.0);
+	float total = 0.0;
+	float strongest = 0.0;
+	float fade = max(_radius, FOLIAGE_INTERACTION_MIN_RADIUS);
+	for(uint i = 0u; i < stamps; ++i)
+	{
+		vec4 stamp = u_foliage_cull_stamps[i * 2u];
+		vec4 shape = u_foliage_cull_stamps[i * 2u + 1u];
+		// The capsule's width at the plant's nearest height, as get_foliage_interaction_bend works it out: a flat side
+		// reaches its whole radius between its axis's ends and nothing past them.
+		bool is_flat = shape.y < 0.0;
+		float axis = abs(shape.y);
+		float gap = max(max(stamp.y - (_centre.y + _radius), _centre.y - _radius - (stamp.y + axis)), 0.0);
+		float width_squared = is_flat ? (gap > 0.0 ? -1.0 : stamp.w * stamp.w) : stamp.w * stamp.w - gap * gap;
+		float reach = sqrt(max(width_squared, 0.0)) + _radius;
+		// From the nearest place along the run.
+		float run_squared = dot(shape.zw, shape.zw);
+		float along = run_squared > 1.0e-8 ? clamp(dot(_centre.xz - stamp.xz, shape.zw) / run_squared, 0.0, 1.0) : 0.0;
+		vec2 away = _centre.xz - (stamp.xz + shape.zw * along);
+		float distance = length(away);
+		if(width_squared > 0.0 && distance < reach && distance > 0.0001)
+		{
+			float push = shape.x * min((reach - distance) / fade, 1.0);
+			sum += away * (push / distance);
+			total += push;
+			strongest = max(strongest, push);
+		}
+	}
+	vec2 bend = total > 0.0 ? sum * (strongest / total) : vec2_splat(0.0);
+	vec2 steps = floor(clamp(bend, -1.0, 1.0) * float(FOLIAGE_INTERACTION_PACK_STEPS) + 0.5);
+	return steps.x + steps.y * float(FOLIAGE_INTERACTION_PACK_ROW);
+}
+
+/// Appends the record of plant @p _index with dither @p _param and packed bend @p _bend to the run of @p _key, in this
+/// pass's counters and records (u_foliage_cull_pass).
+void foliage_emit(uint _key, uint _index, float _param, float _bend)
 {
 	uint slot;
 	atomicFetchAndAdd(s_foliage_counters[foliage_counter_base() + _key], 1u, slot);
@@ -113,7 +170,7 @@ void foliage_emit(uint _key, uint _index, float _param)
 	if(slot < s_foliage_runs[run + 1u])
 	{
 		s_foliage_records[foliage_record_base() + s_foliage_runs[run] + slot] =
-			vec4(float(_index & 0xFFFFu), _param, float(_index >> 16u), 0.0);
+			vec4(float(_index & 0xFFFFu), _param, float(_index >> 16u), _bend);
 	}
 }
 
@@ -300,6 +357,8 @@ void foliage_cull_plant(uint _index, uint _faces)
 		return;
 	}
 	uint lod = min(uint(foliage_base_lod(type, levels, size)) + uint(u_foliage_cull_store.w), levels - 1u);
+	// Worked out once a plant that casts, for every face it reaches.
+	float bend = foliage_cull_bend(type, centre, plant_radius);
 	uint faces = uint(u_foliage_cull_store.y);
 	bool nested = u_foliage_cull_store.z > 0.5;
 	for(uint f = 0u; f < faces; ++f)
@@ -313,7 +372,7 @@ void foliage_cull_plant(uint _index, uint _faces)
 		{
 			continue;
 		}
-		foliage_emit(foliage_run_key(f, type, lod, types), _index, 0.0);
+		foliage_emit(foliage_run_key(f, type, lod, types), _index, 0.0, bend);
 		if(nested && query > 0)
 		{
 			break;
@@ -338,6 +397,8 @@ void foliage_cull_plant(uint _index, uint _faces)
 		return;
 	}
 #endif
+	// Worked out once a plant drawn, for every record it gets.
+	float bend = foliage_cull_bend(type, centre, plant_radius);
 	int base = foliage_base_lod(type, levels, size);
 	// Dithered out over the fade width above the cull size: 1 at its top, 0 at the cull size; and as thinning leaves
 	// the plant out.
@@ -346,7 +407,7 @@ void foliage_cull_plant(uint _index, uint _faces)
 	float dither = min(fade, presence);
 	if(dither < 1.0)
 	{
-		foliage_emit(foliage_run_key(0u, type, uint(base), types), _index, max(dither, FOLIAGE_MIN_FADE));
+		foliage_emit(foliage_run_key(0u, type, uint(base), types), _index, max(dither, FOLIAGE_MIN_FADE), bend);
 		return;
 	}
 	// Within half the fade width either side of a boundary between levels, the finer level dithers into the coarser.
@@ -360,12 +421,12 @@ void foliage_cull_plant(uint _index, uint _faces)
 		if(high > low && size > low && size < high)
 		{
 			float finer = (size - low) / (high - low);
-			foliage_emit(foliage_run_key(0u, type, uint(j - 1), types), _index, max(finer, FOLIAGE_MIN_FADE));
-			foliage_emit(foliage_run_key(0u, type, uint(j), types), _index, -max(1.0 - finer, FOLIAGE_MIN_FADE));
+			foliage_emit(foliage_run_key(0u, type, uint(j - 1), types), _index, max(finer, FOLIAGE_MIN_FADE), bend);
+			foliage_emit(foliage_run_key(0u, type, uint(j), types), _index, -max(1.0 - finer, FOLIAGE_MIN_FADE), bend);
 			return;
 		}
 	}
-	foliage_emit(foliage_run_key(0u, type, uint(base), types), _index, 0.0);
+	foliage_emit(foliage_run_key(0u, type, uint(base), types), _index, 0.0, bend);
 #endif
 }
 

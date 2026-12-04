@@ -272,7 +272,8 @@ Pipeline, targets and draws:
   made again when the number moved (`deferred::dynamic_shadow_caster::bind_shadow_geometry`).
 - Foliage (`engine/engine/foliage/`, `pipeline_foliage.cpp`) draws plants with the FOLIAGE variants of
   `vs_deferred_geom`, `vs_shadowmaps_packdepth` and every graph's own vertex shader: an instance is i_data0 = (the
-  plant's index in its component's store, its LOD dither), and the vertex shader reads the plant's 24 bytes and its
+  plant's index in its component's store, low 16 bits, its LOD dither, the high bits, the bend bodies give it), and
+  the vertex shader reads the plant's 24 bytes and its
   cell's box from the store (`foliage/foliage_instance.sh`, a shader buffer at stage 7, the skinning palette's,
   which a plant's draw never binds). A change to the record layout changes `foliage_instance` in `foliage_store.h`
   and that file together. The CPU picks each plant's level and fade per view (`select_foliage`); its shadows go
@@ -287,7 +288,13 @@ Pipeline, targets and draws:
   `get_foliage_type_branches`) against a direction that turns with the clock, a smooth field, so a card and the twig
   it sits on move alike; a per-submesh or per-angle value would tear them apart. The FOLIAGE variants take no extra vertex inputs: a
   second stream, or more attributes of the main one, costs every plant's vertex fetch in every pass; derive a
-  per-vertex value in the shader from the position and per-type uniforms instead.
+  per-vertex value in the shader from the position and per-type uniforms instead. Bodies bend plants through the
+  record: each draw picks the stamps that reach its plants (`apply_foliage_interaction`; a shadow draw only those
+  within the Shadow Wind Distance, `apply_foliage_shadow_interaction`), and its cull works out each drawn plant's bend
+  once (`foliage_interaction.cpp`, mirrored by `foliage_cull_bend` in `foliage/foliage_cull.sh`: change both) and
+  packs it into i_data0.w (`pack_foliage_interaction_bend`, `foliage_instance_bend`). The velocity pass bends both
+  frames alike, so a bend is not motion. A draw's key mixes its stamps whatever their order, so a resting body keeps
+  its shadows cached.
 - A Foliage Type with Impostor on draws its far plants as one quad each (`foliage/vs_foliage_impostor.eshader`,
   `fs_foliage_impostor.eshader`): a level after the mesh LODs that draw above its Impostor Screen Size, the finer
   ones below it left out (`foliage_lod_table::impostor_lod`), drawn only while the type's bake is current

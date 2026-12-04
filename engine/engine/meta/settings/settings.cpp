@@ -849,10 +849,19 @@ REFLECT_INLINE(settings::graphics_settings::foliage_settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "shadow_wind_distance"},
             entt::attribute{"pretty_name", "Shadow Wind Distance"},
-            entt::attribute{"tooltip", "Metres from the camera within which plants swaying in the wind, or animated by their material, move in their shadows too. Their nearest shadow cascades are drawn again every frame while the wind blows or a material animates them. 0 casts every shadow still and keeps every cascade cached, as phones and browsers start."},
+            entt::attribute{"tooltip", "Metres from the camera within which plants swaying in the wind, animated by their material or laid over by bodies move in their shadows too. Their nearest shadow cascades are drawn again every frame while the wind blows, a material animates them or bodies move through them. 0 casts every shadow still and keeps every cascade cached, as phones and browsers start."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 100.0f},
             entt::attribute{"step", 1.0f},
+        })
+        .data<&settings::graphics_settings::foliage_settings::interaction_recovery>("interaction_recovery"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "interaction_recovery"},
+            entt::attribute{"pretty_name", "Interaction Recovery"},
+            entt::attribute{"tooltip", "Seconds the plants that characters and bodies laid over take to stand up again once they pass, while the game runs. The Foliage Types' Interaction sets how far each lays over. 0 lays no plant over."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 10.0f},
+            entt::attribute{"step", 0.1f},
         });
 }
 
@@ -861,6 +870,7 @@ SAVE_INLINE(settings::graphics_settings::foliage_settings)
     try_save(ar, ser20::make_nvp("density_scale", obj.density_scale));
     try_save(ar, ser20::make_nvp("distance_scale", obj.distance_scale));
     try_save(ar, ser20::make_nvp("shadow_wind_distance", obj.shadow_wind_distance));
+    try_save(ar, ser20::make_nvp("interaction_recovery", obj.interaction_recovery));
 }
 
 LOAD_INLINE(settings::graphics_settings::foliage_settings)
@@ -868,6 +878,7 @@ LOAD_INLINE(settings::graphics_settings::foliage_settings)
     try_load(ar, ser20::make_nvp("density_scale", obj.density_scale));
     try_load(ar, ser20::make_nvp("distance_scale", obj.distance_scale));
     try_load(ar, ser20::make_nvp("shadow_wind_distance", obj.shadow_wind_distance));
+    try_load(ar, ser20::make_nvp("interaction_recovery", obj.interaction_recovery));
 }
 
 REFLECT_INLINE(settings::graphics_settings::terrain_settings::sun_shadow_size)

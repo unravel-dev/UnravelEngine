@@ -115,7 +115,8 @@ auto get_foliage_type_sway(const foliage_type& type, const math::vec4& branches)
     // Branches that reach no farther than the trunk move nothing, and cost nothing.
     const bool can_sway = branches.w > 0.0f;
     const float branch = can_sway && std::isfinite(type.wind_branch) ? std::clamp(type.wind_branch, 0.0f, 1.0f) : 0.0f;
-    return {stiffness, branch, 0.0f, 0.0f};
+    const float interaction = std::isfinite(type.interaction) ? std::clamp(type.interaction, 0.0f, 1.0f) : 0.0f;
+    return {stiffness, branch, interaction, 0.0f};
 }
 
 auto get_foliage_type_branches(const mesh& mesh_ref) -> math::vec4
@@ -158,11 +159,14 @@ auto get_foliage_type_canopy(const foliage_type& type, const math::bbox& canopy)
     return {math::vec4(canopy.get_center(), std::log2(1.0f - occlusion)), math::vec4(mesh::get_canopy_inverse_radii(canopy), 0.0f)};
 }
 
-auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_field& field, float reach) -> float
+auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_field& field, float reach, bool is_bent)
+    -> float
 {
+    // Bodies lay a plant over at most as far as FOLIAGE_INTERACTION_BEND of its reach, by its Interaction.
+    const float bend = is_bent ? FOLIAGE_INTERACTION_BEND * type.sway.z * reach : 0.0f;
     if(!field.is_blowing || !type.sways(field.values[1].z))
     {
-        return 0.0f;
+        return bend;
     }
     // The strongest gust: the strength raised by the gust strength (foliage_wind.sh's wind).
     const float wind = field.values[0].z * (1.0f + field.values[1].x);
@@ -172,7 +176,7 @@ auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_f
     const float swing = type.wind.x * wind + flutter * wind;
     const float span = type.branches.w > 0.0f ? 1.0f / type.branches.w : 0.0f;
     const float branch = 1.5f * FOLIAGE_BRANCH_SWING * type.sway.y * wind * span;
-    return std::min(swing, 2.0f) * reach + branch;
+    return std::min(swing, 2.0f) * reach + branch + bend;
 }
 
 void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field)
@@ -187,11 +191,16 @@ void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field
         // Every level's vertices swing, the ones coarser levels grow included (the boxes grow by the margin,
         // get_swaying_reach). Whether a plant that casts moves in its shadow goes by how far it reaches as drawn up
         // close, its offset included: small plants do, trees do not.
-        select.sway_margin = get_foliage_sway_margin(type, field, select.get_reach());
+        const bool can_bend = type.sway.z > 0.0f;
+        const bool is_bent = draw.interaction.is_active() && can_bend;
+        select.sway_margin = get_foliage_sway_margin(type, field, select.get_reach(), is_bent);
+        // While bodies bend the draw's plants, its cull works out the bend of each plant of a type they lay over.
+        select.interaction = is_bent ? type.sway.z : 0.0f;
         const float reach = (select.radius + math::length(select.center)) * plant_scale * world_scale + select.offset_margin;
         const bool moves_in_shadow = select.casts_shadows && reach <= FOLIAGE_SHADOW_SWAY_MAX_REACH;
+        const bool moves = type.has_animated_shadow || (draw.is_bending && can_bend);
         type.wind.w = !moves_in_shadow            ? FOLIAGE_SHADOW_STILL
-                      : type.has_animated_shadow  ? FOLIAGE_SHADOW_MOVES
+                      : moves                     ? FOLIAGE_SHADOW_MOVES
                       : select.sway_margin > 0.0f ? FOLIAGE_SHADOW_SWAYS
                                                   : FOLIAGE_SHADOW_STILL;
     }
@@ -216,6 +225,54 @@ auto get_foliage_wind_field(entt::registry& registry, const math::vec3& eye, flo
     field.is_blowing = wind.is_blowing();
     field.shadow_distance = std::isfinite(shadow_distance) ? std::max(shadow_distance, 0.0f) : 0.0f;
     return field;
+}
+
+void apply_foliage_interaction(foliage_view_draw& draw, const foliage_interaction* all, const math::vec3& eye)
+{
+    draw.interaction.clear();
+    if(all != nullptr && all->is_active())
+    {
+        select_foliage_interaction(*all, get_foliage_world_bounds(draw.input), eye, draw.interaction);
+    }
+    draw.input.interaction = draw.interaction.is_active() ? &draw.interaction : nullptr;
+    draw.is_bending = all != nullptr && all->is_bending;
+}
+
+void apply_foliage_shadow_interaction(foliage_view_draw& draw,
+                                      const foliage_interaction* all,
+                                      const math::vec3& eye,
+                                      float shadow_distance)
+{
+    draw.interaction.clear();
+    if(all != nullptr && all->is_active() && shadow_distance > 0.0f)
+    {
+        // The plants that move in their shadows stand within the distance and reach at most
+        // FOLIAGE_SHADOW_SWAY_MAX_REACH from their base.
+        const math::vec3 reach(shadow_distance + FOLIAGE_SHADOW_SWAY_MAX_REACH);
+        const auto plants = get_foliage_world_bounds(draw.input);
+        const math::vec3 low = math::max(plants.min, eye - reach);
+        const math::vec3 high = math::min(plants.max, eye + reach);
+        if(plants.is_populated() && low.x <= high.x && low.y <= high.y && low.z <= high.z)
+        {
+            // The stamps the view's draw picks (apply_foliage_interaction), those near the camera: a plant and its
+            // shadow bend alike.
+            const math::bbox shadow_area(low, high);
+            select_foliage_interaction(*all, plants, eye, draw.interaction, &shadow_area);
+        }
+    }
+    draw.input.interaction = draw.interaction.is_active() ? &draw.interaction : nullptr;
+    draw.is_bending = all != nullptr && all->is_bending && shadow_distance > 0.0f;
+}
+
+void unbend_foliage_still_shadows(foliage_view_draw& draw)
+{
+    for(size_t t = 0; t < draw.types.size() && t < draw.input.types.size(); ++t)
+    {
+        if(draw.types[t].wind.w != FOLIAGE_SHADOW_MOVES)
+        {
+            draw.input.types[t].interaction = 0.0f;
+        }
+    }
 }
 
 void foliage_impostor_resources::create()

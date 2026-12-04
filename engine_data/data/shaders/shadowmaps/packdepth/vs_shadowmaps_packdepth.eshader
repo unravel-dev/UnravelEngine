@@ -86,7 +86,7 @@ void main()
     vec4 wpos = vec4(mulWorldOffset(model, a_position), 1.0);
 #if FOLIAGE
     // The wind's push and the shadow band, as the G-buffer variant places a plant.
-    wpos = foliage_instance_place(plant, a_position, wpos);
+    wpos = foliage_instance_place(plant, a_position, foliage_instance_bend(i_data0), wpos);
 #endif
     gl_Position = mul(u_viewProj, wpos);
 #if LINEAR

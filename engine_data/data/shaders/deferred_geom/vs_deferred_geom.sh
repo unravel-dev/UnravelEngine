@@ -47,7 +47,7 @@ void main()
     vec4 wpos = vec4(mulWorldOffset(model, a_position), 1.0);
 #if FOLIAGE
     // The wind's push, as the velocity variant pushes it; a shadow draw's band leaves the other band's plants out.
-    wpos = foliage_instance_place(plant, a_position, wpos);
+    wpos = foliage_instance_place(plant, a_position, foliage_instance_bend(i_data0), wpos);
 #endif
 #if MATERIAL_WORLD_POSITION_OFFSET
     // The graph's vertex stage: its offset, and what it passes the pixels. Its nodes read absolute positions.

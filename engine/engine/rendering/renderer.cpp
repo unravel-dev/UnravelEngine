@@ -1073,7 +1073,8 @@ void renderer::frame_begin(rtti::context& ctx, const frame_times& /*times*/)
         {
             ctx.get_cached<foliage_system>().set_project_settings(graphics.foliage.density_scale,
                                                                   graphics.foliage.distance_scale,
-                                                                  graphics.foliage.shadow_wind_distance);
+                                                                  graphics.foliage.shadow_wind_distance,
+                                                                  graphics.foliage.interaction_recovery);
         }
     }
     // Every frame refills the probe face budget, the engine's default before a settings instance exists: a budget

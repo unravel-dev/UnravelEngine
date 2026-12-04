@@ -271,7 +271,7 @@ REFLECT(foliage_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "wind_stiffness"},
             entt::attribute{"pretty_name", "Wind Stiffness"},
-            entt::attribute{"tooltip", "The share of the plant's height, from its base up, that does not lean in the wind: 0 bends it from the ground as grass, about 0.4 keeps a tree's trunk upright. Its branches still sway there with Branch Sway, and its leaves still flutter."},
+            entt::attribute{"tooltip", "The share of the plant's height, from its base up, that does not lean in the wind or away from bodies: 0 bends it from the ground as grass, about 0.4 keeps a tree's trunk upright. Its branches still sway there with Branch Sway, and its leaves still flutter."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 0.95f},
             entt::attribute{"step", 0.01f},
@@ -290,6 +290,15 @@ REFLECT(foliage_type)
             entt::attribute{"name", "wind_branch"},
             entt::attribute{"pretty_name", "Branch Sway"},
             entt::attribute{"tooltip", "How far the plant's branches and leaf clusters sway on their own in the wind, the more the farther they hang out from the trunk, those around the plant in turn."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 1.0f},
+            entt::attribute{"step", 0.01f},
+        })
+        .data<&foliage_type::interaction>("interaction"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "interaction"},
+            entt::attribute{"pretty_name", "Interaction"},
+            entt::attribute{"tooltip", "How far the plants lay over away from the characters and bodies that walk or roll through them while the game runs: grass about 1, ferns and shrubs less, trees 0. They stand up again over the project's Interaction Recovery."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.01f},
@@ -442,6 +451,7 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("collision", obj.collision));
     try_save(ar, ser20::make_nvp("wind_stiffness", obj.wind_stiffness));
     try_save(ar, ser20::make_nvp("wind_branch", obj.wind_branch));
+    try_save(ar, ser20::make_nvp("interaction", obj.interaction));
     // Changes here should be reflected in ex::get_format_version<foliage_type>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_type, ser20::oarchive_associative_t);
@@ -488,6 +498,7 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("collision", obj.collision));
     try_load(ar, ser20::make_nvp("wind_stiffness", obj.wind_stiffness));
     try_load(ar, ser20::make_nvp("wind_branch", obj.wind_branch));
+    try_load(ar, ser20::make_nvp("interaction", obj.interaction));
 }
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_binary_t);

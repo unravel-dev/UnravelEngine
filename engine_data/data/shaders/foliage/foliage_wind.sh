@@ -17,6 +17,9 @@
  * out from the trunk's side: each by its direction from the trunk against a direction that turns with the clock, so
  * neighbours move alike, the branches around the plant move in turn, and the motion has no seam.
  *
+ * Bodies lay a plant over away from them (its record's bend, foliage_interaction), by its type's Interaction, as far as
+ * its lean would take it, wind or none, as far as its meshes are drawn: an impostor stands upright.
+ *
  * The clock wraps at WIND_CLOCK_PERIOD seconds and every rate is a whole number of turns over it; the gusts' travel
  * wraps at WIND_GUST_PERIOD gust sizes and their noise repeats over as many. So neither wrap shows.
  */
@@ -31,7 +34,8 @@ uniform vec4 u_foliage_wind;
 /// The drawn type's mesh as drawn up close (foliage_type_draw::shape, its full-detail box): (its lowest y, 1 / its
 /// height, its height, the y of its centre, where the cull measures the plant from).
 uniform vec4 u_foliage_shape;
-/// The drawn type's sway beyond its lean: [0] = (its Wind Stiffness, its Branch Sway, 0, 0) (foliage_type_draw::sway),
+/// The drawn type's sway beyond its lean: [0] = (its Wind Stiffness, its Branch Sway, its Interaction, 0)
+/// (foliage_type_draw::sway),
 /// [1] = (the x and z of its trunk's axis in the mesh's root space, the trunk's radius, 1 / how far past it the mesh
 /// reaches, above 0 whenever its Branch Sway is) (foliage_type_draw::branches).
 uniform vec4 u_foliage_sway[2];
@@ -39,6 +43,9 @@ uniform vec4 u_foliage_sway[2];
 /// How far a branch swings at a Branch Sway and a wind strength of 1, as a share of its length out from the trunk
 /// (FOLIAGE_BRANCH_SWING in foliage_renderer.h).
 #define FOLIAGE_BRANCH_SWING 0.12
+/// How far a plant lays over at a bend of 1 and an Interaction of 1, as a share of its height (FOLIAGE_INTERACTION_BEND
+/// in foliage_interaction.h).
+#define FOLIAGE_INTERACTION_BEND 0.8
 
 /// Seconds the clock wraps at (WIND_CLOCK_PERIOD) and gust sizes the gusts' travel wraps at (WIND_GUST_PERIOD).
 #define FOLIAGE_WIND_CLOCK_PERIOD 60.0
@@ -77,7 +84,8 @@ float foliage_wind_rate(float _rate)
 /**
  * The push of the wind at clock @p _clock, its gusts rolled @p _gusts, on a vertex at @p _position of a plant standing
  * at @p _base along unit @p _up, @p _height metres tall, the vertex at @p _share of the mesh's height and at @p _across
- * across it (its x and z in the mesh's root space); @p _world_base is
+ * across it (its x and z in the mesh's root space), the plant bent by bodies as @p _bend says (world x and z, at most
+ * 1 long); @p _world_base is
  * the base in world space (the gusts and the sways are laid out in the world, not around the view). All positions but
  * @p _world_base are offsets from the same origin.
  */
@@ -88,6 +96,7 @@ vec3 foliage_wind_offset(vec3 _base,
                          vec3 _position,
                          float _share,
                          vec2 _across,
+                         vec2 _bend,
                          float _clock,
                          vec2 _gusts)
 {
@@ -99,7 +108,8 @@ vec3 foliage_wind_offset(vec3 _base,
 	// A vertex above the full-detail level's top (a card a coarser level grew) sways as the top does, so the plant moves
 	// alike at every level and within the margin its cull sphere grows by (get_foliage_sway_margin).
 	float share = clamp(_share, 0.0, 1.0);
-	if(fade <= 0.0 || share <= 0.0)
+	bool is_bent = dot(_bend, _bend) > 0.0;
+	if(share <= 0.0 || (fade <= 0.0 && !is_bent))
 	{
 		return vec3_splat(0.0);
 	}
@@ -122,8 +132,10 @@ vec3 foliage_wind_offset(vec3 _base,
 	float flutter_phase = _clock * flutter_rate + dot(lever, vec3(3.1, 2.3, 2.7));
 	float flutter = sin(flutter_phase) * response.y * gusts.z * wind * share * 0.04 * reach;
 	push += (vec3(-field.y, 0.0, field.x) + _up * 0.5) * flutter;
-	// The vertex swings about the base: it keeps its distance, so the plant bends instead of stretching.
+	// The vertex swings about the base: it keeps its distance, so the plant bends instead of stretching. Bodies lay it
+	// over as its lean would, wind or none.
 	vec3 moved = lever + push * fade;
+	moved += vec3(_bend.x, 0.0, _bend.y) * (u_foliage_sway[0].z * FOLIAGE_INTERACTION_BEND * lean * lean * (1.0 - stiffness) * reach);
 	vec3 offset = moved * (reach / max(length(moved), 0.0001)) - lever;
 	// Branches and leaf clusters sway on their own, with the wind and up and down, by as much more as they reach out
 	// from the trunk's side: each by its direction from the trunk against a direction that turns with the clock (half a

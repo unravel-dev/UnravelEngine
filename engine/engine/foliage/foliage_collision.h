@@ -47,6 +47,21 @@ struct foliage_collision_body
     float reach = 0.0f;
 };
 
+/// A body that bends plants (foliage_interactors), as an upright capsule in world space: the bottom of its axis, how
+/// long the axis is (0 for a ball), how far around the axis it reaches, and what it is from frame to frame (its entity,
+/// its kind, and its index among a ragdoll's bodies).
+struct foliage_interaction_body
+{
+    math::vec3 base{0.0f};
+    float height = 0.0f;
+    float radius = 0.0f;
+    uint64_t id = 0;
+    /// How far the capsule runs along the ground from @p base (world x and z): a long body's footprint, 0 for others.
+    math::vec2 run{0.0f};
+    /// Whether its sides are flat (a box's footprint): it reaches no farther up or down than its axis.
+    bool is_flat = false;
+};
+
 /// What a type's plants collide by: nothing, their trunk's box (mesh::get_trunk_bounds), or the hull of their mesh.
 struct foliage_collision_shape
 {
@@ -70,6 +85,13 @@ struct foliage_colliding_plant
 /// The collision shape of @p type, whose mesh is @p mesh_ptr: none without the mesh, and where the mesh's compile found
 /// no trunk for a Trunk type or no hull points for a Convex one.
 ENGINE_EXPORT auto make_foliage_collision_shape(const foliage_type& type, const mesh* mesh_ptr) -> foliage_collision_shape;
+
+/// The bodies of @p registry that bend plants, where they are drawn, into @p bodies: dynamic and kinematic bodies that
+/// are not sensors (a sleeping one counts) and the simulating bodies of ragdolls, one sphere as that ball and any other
+/// shapes as the flat-sided capsule along the footprint of the box that holds them, and characters as their upright
+/// capsules.
+ENGINE_EXPORT void gather_foliage_interaction_bodies(entt::registry& registry,
+                                                     std::vector<foliage_interaction_body>& bodies);
 
 /**
  * @brief The plants of @p store, placed by @p world, that collide with @p bodies into @p out, sorted by id: each plant

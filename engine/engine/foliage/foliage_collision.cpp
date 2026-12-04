@@ -5,6 +5,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
+#include <engine/foliage/foliage_cull_constants.h>
 #include <engine/foliage/foliage_query.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
@@ -84,45 +85,29 @@ auto get_collision_lead_seconds(float delta) -> float
     return std::clamp(lead, FOLIAGE_COLLISION_MIN_LEAD_SECONDS, FOLIAGE_COLLISION_MAX_LEAD_SECONDS);
 }
 
-/// Appends the dynamic bodies of @p registry to @p bodies, led by @p lead seconds. A sleeping body counts: the plant
-/// under it, released, would let it fall once something wakes it.
-void gather_collision_dynamic_bodies(entt::registry& registry, float lead, std::vector<foliage_collision_body>& bodies)
+/// Calls @p visit(entity, body, transform) for each dynamic body of @p registry that is not a sensor, and each
+/// kinematic one too with @p with_kinematic. A sleeping body counts: the plant under it, released, would let it fall
+/// once something wakes it.
+template<typename Visit>
+void visit_collision_moving_bodies(entt::registry& registry, bool with_kinematic, Visit&& visit)
 {
     for(const auto entity : registry.view<physics_component, transform_component, active_component>())
     {
         const auto& body = registry.get<physics_component>(entity);
-        if(body.get_body_type() != rigidbody_type::dynamic || body.is_sensor())
+        const auto type = body.get_body_type();
+        const bool moves = type == rigidbody_type::dynamic || (with_kinematic && type == rigidbody_type::kinematic);
+        if(!moves || body.is_sensor())
         {
             continue;
         }
-        const auto& transform = registry.get<transform_component>(entity);
-        float reach = 0.0f;
-        for(const auto& shape : body.get_shapes())
-        {
-            reach = std::max(reach, get_collision_shape_reach(shape));
-        }
-        if(body.is_autoscaled())
-        {
-            reach *= get_collision_max_scale(transform.get_scale_global());
-        }
-        bodies.push_back({transform.get_position_global(), reach + get_collision_lead(body.get_velocity(), lead)});
+        visit(entity, body, registry.get<transform_component>(entity));
     }
 }
 
-/// Appends the characters of @p registry to @p bodies, led by @p lead seconds.
-void gather_collision_characters(entt::registry& registry, float lead, std::vector<foliage_collision_body>& bodies)
-{
-    for(const auto entity : registry.view<character_controller_component, active_component>())
-    {
-        const auto& character = registry.get<character_controller_component>(entity);
-        const float reach = math::length(character.get_center()) + character.get_height() * 0.5f + character.get_radius();
-        bodies.push_back({character.get_position(), reach + get_collision_lead(character.get_velocity(), lead)});
-    }
-}
-
-/// Appends the simulating bodies of the ragdolls of @p registry to @p bodies, where the physics left them, led by
-/// @p lead seconds. The bodies that follow the animation are kinematic and pass through static colliders.
-void gather_collision_ragdolls(entt::registry& registry, float lead, std::vector<foliage_collision_body>& bodies)
+/// Calls @p visit(entity, index, shape, world, velocity) for each simulating body of the ragdolls of @p registry, where
+/// the physics left it. The bodies that follow the animation are kinematic and pass through static colliders.
+template<typename Visit>
+void visit_collision_ragdoll_bodies(entt::registry& registry, Visit&& visit)
 {
     for(const auto entity : registry.view<ragdoll_component, active_component>())
     {
@@ -132,23 +117,200 @@ void gather_collision_ragdolls(entt::registry& registry, float lead, std::vector
         for(size_t index = 0; index < std::min(runtime.size(), definitions.size()); ++index)
         {
             const auto& body = runtime[index];
-            if(!body.simulated || !body.has_physics_pose)
+            if(body.simulated && body.has_physics_pose)
             {
-                continue;
+                visit(entity, index, definitions[index].shape, body.world, body.linear_velocity);
             }
-            const float reach = get_collision_shape_reach(definitions[index].shape) * get_collision_max_scale(body.world.get_scale());
-            bodies.push_back({body.world.get_position(), reach + get_collision_lead(body.linear_velocity, lead)});
         }
     }
 }
 
-/// The bodies of @p registry plants collide with, led by @p lead seconds, into @p bodies.
+/// How far the shapes of @p body reach from its origin at the scale of @p transform.
+auto get_collision_body_reach(const physics_component& body, const transform_component& transform) -> float
+{
+    float reach = 0.0f;
+    for(const auto& shape : body.get_shapes())
+    {
+        reach = std::max(reach, get_collision_shape_reach(shape));
+    }
+    return body.is_autoscaled() ? reach * get_collision_max_scale(transform.get_scale_global()) : reach;
+}
+
+/// The bodies of @p registry plants collide with into @p bodies: dynamic bodies, characters and the simulating bodies
+/// of ragdolls, each reaching as far as its shape and the way it moves in @p lead seconds.
 void gather_collision_bodies(entt::registry& registry, float lead, std::vector<foliage_collision_body>& bodies)
 {
     bodies.clear();
-    gather_collision_dynamic_bodies(registry, lead, bodies);
-    gather_collision_characters(registry, lead, bodies);
-    gather_collision_ragdolls(registry, lead, bodies);
+    const auto add_led = [&](const math::vec3& position, float reach, const math::vec3& velocity)
+    {
+        bodies.push_back({position, reach + get_collision_lead(velocity, lead)});
+    };
+    visit_collision_moving_bodies(
+        registry,
+        false,
+        [&](entt::entity /*entity*/, const physics_component& body, const transform_component& transform)
+        {
+            add_led(transform.get_position_global(), get_collision_body_reach(body, transform), body.get_velocity());
+        });
+    for(const auto entity : registry.view<character_controller_component, active_component>())
+    {
+        const auto& character = registry.get<character_controller_component>(entity);
+        const float reach =
+            math::length(character.get_center()) + character.get_height() * 0.5f + character.get_radius();
+        add_led(character.get_position(), reach, character.get_velocity());
+    }
+    visit_collision_ragdoll_bodies(registry,
+                                   [&](entt::entity /*entity*/,
+                                       size_t /*index*/,
+                                       const physics_compound_shape& shape,
+                                       const math::transform& world,
+                                       const math::vec3& velocity)
+                                   {
+                                       const float reach = get_collision_shape_reach(shape) *
+                                                           get_collision_max_scale(world.get_scale());
+                                       add_led(world.get_position(), reach, velocity);
+                                   });
+}
+
+/// The box that holds @p compound in its body's space, unscaled.
+auto get_interaction_shape_bounds(const physics_compound_shape& compound) -> math::bbox
+{
+    math::bbox bounds;
+    // A box about @p centre with half sizes @p half, turned by @p rotation (degrees).
+    const auto add_turned = [&](const math::vec3& centre, const math::vec3& rotation, const math::vec3& half)
+    {
+        const math::quat turn = make_shape_rotation(rotation);
+        for(int corner = 0; corner < 8; ++corner)
+        {
+            const math::vec3 side((corner & 1) != 0 ? 1.0f : -1.0f,
+                                  (corner & 2) != 0 ? 1.0f : -1.0f,
+                                  (corner & 4) != 0 ? 1.0f : -1.0f);
+            bounds.add_point(centre + turn * (half * side));
+        }
+    };
+    if(const auto* box = hpp::get_if<physics_box_shape>(&compound.shape))
+    {
+        add_turned(box->center, box->rotation, 0.5f * box->extends);
+    }
+    else if(const auto* sphere = hpp::get_if<physics_sphere_shape>(&compound.shape))
+    {
+        add_turned(sphere->center, math::vec3(0.0f), math::vec3(sphere->radius));
+    }
+    else if(const auto* capsule = hpp::get_if<physics_capsule_shape>(&compound.shape))
+    {
+        add_turned(capsule->center,
+                   capsule->rotation,
+                   math::vec3(capsule->radius, capsule->radius + capsule->length * 0.5f, capsule->radius));
+    }
+    else if(const auto* cylinder = hpp::get_if<physics_cylinder_shape>(&compound.shape))
+    {
+        add_turned(cylinder->center,
+                   cylinder->rotation,
+                   math::vec3(cylinder->radius, cylinder->length * 0.5f, cylinder->radius));
+    }
+    else if(const auto* mesh_shape = hpp::get_if<physics_mesh_shape>(&compound.shape))
+    {
+        const auto mesh_ptr = mesh_shape->mesh_asset.try_get();
+        const bool has_bounds = mesh_ptr && mesh_ptr->get_bounds().is_populated();
+        const math::vec3 centre =
+            mesh_shape->center + (has_bounds ? mesh_ptr->get_bounds().get_center() : math::vec3(0.0f));
+        const math::vec3 half =
+            has_bounds ? mesh_ptr->get_bounds().get_extents() : math::vec3(FOLIAGE_COLLISION_UNKNOWN_REACH);
+        add_turned(centre, math::vec3(0.0f), half);
+    }
+    else
+    {
+        add_turned(math::vec3(0.0f), math::vec3(0.0f), math::vec3(FOLIAGE_COLLISION_UNKNOWN_REACH));
+    }
+    return bounds;
+}
+
+/// The ball @p sphere of a body's space as @p position, @p rotation and @p scale place it in the world.
+auto place_interaction_ball(const physics_sphere_shape& sphere,
+                            const math::vec3& position,
+                            const math::quat& rotation,
+                            const math::vec3& scale) -> foliage_interaction_body
+{
+    foliage_interaction_body body;
+    body.base = position + rotation * (scale * sphere.center);
+    body.radius = sphere.radius * get_collision_max_scale(scale);
+    return body;
+}
+
+/// A body whose one shape is @p box, placed by @p position, @p rotation and @p scale, as plants bend from it: an
+/// upright capsule as wide as the box's footprint is across, run along its long side, from the box's bottom to its top.
+auto place_interaction_box(const physics_box_shape& box,
+                           const math::vec3& position,
+                           const math::quat& rotation,
+                           const math::vec3& scale) -> foliage_interaction_body
+{
+    // As the physics places the box: turned in the body's space, then scaled with the body, then turned with it.
+    const math::vec3 centre = position + rotation * (scale * box.center);
+    const math::quat turn = make_shape_rotation(box.rotation);
+    const math::vec3 half = 0.5f * box.extends;
+    const math::vec3 axes[3] = {rotation * (scale * (turn * math::vec3(half.x, 0.0f, 0.0f))),
+                                rotation * (scale * (turn * math::vec3(0.0f, half.y, 0.0f))),
+                                rotation * (scale * (turn * math::vec3(0.0f, 0.0f, half.z)))};
+    // The footprint runs along the axis that reaches farthest across the ground.
+    size_t longest = 0;
+    float tall = 0.0f;
+    for(size_t a = 0; a < 3; ++a)
+    {
+        tall += std::abs(axes[a].y);
+        const float across = math::length(math::vec2(axes[a].x, axes[a].z));
+        longest = across > math::length(math::vec2(axes[longest].x, axes[longest].z)) ? a : longest;
+    }
+    const math::vec2 along = math::vec2(axes[longest].x, axes[longest].z);
+    const float along_length = math::length(along);
+    const math::vec2 direction = along_length > 1e-6f ? along / along_length : math::vec2(1.0f, 0.0f);
+    const math::vec2 side(-direction.y, direction.x);
+    float length = 0.0f;
+    float width = 0.0f;
+    for(const auto& axis : axes)
+    {
+        length += std::abs(math::dot(math::vec2(axis.x, axis.z), direction));
+        width += std::abs(math::dot(math::vec2(axis.x, axis.z), side));
+    }
+    const float reach = std::max(length - width, 0.0f);
+    foliage_interaction_body body;
+    body.radius = width;
+    body.base = math::vec3(centre.x - direction.x * reach, centre.y - tall, centre.z - direction.y * reach);
+    body.height = std::max(2.0f * tall, FOLIAGE_INTERACTION_MIN_RADIUS);
+    body.run = direction * (2.0f * reach);
+    body.is_flat = true;
+    return body;
+}
+
+/// A body of @p count @p shapes, placed by @p position, @p rotation and @p scale, as plants bend from it: one ball as
+/// itself, one box as the capsule along its footprint, any other shapes as the capsule along the footprint of the box
+/// that holds them in the body's space.
+auto place_interaction_shapes(const physics_compound_shape* shapes,
+                              size_t count,
+                              const math::vec3& position,
+                              const math::quat& rotation,
+                              const math::vec3& scale) -> foliage_interaction_body
+{
+    const auto* sphere = count == 1 ? hpp::get_if<physics_sphere_shape>(&shapes[0].shape) : nullptr;
+    if(sphere != nullptr)
+    {
+        return place_interaction_ball(*sphere, position, rotation, scale);
+    }
+    const auto* box = count == 1 ? hpp::get_if<physics_box_shape>(&shapes[0].shape) : nullptr;
+    if(box != nullptr)
+    {
+        return place_interaction_box(*box, position, rotation, scale);
+    }
+    math::bbox bounds;
+    for(size_t s = 0; s < count; ++s)
+    {
+        const auto shape_bounds = get_interaction_shape_bounds(shapes[s]);
+        bounds.add_point(shape_bounds.min);
+        bounds.add_point(shape_bounds.max);
+    }
+    physics_box_shape held;
+    held.center = bounds.get_center();
+    held.extends = bounds.max - bounds.min;
+    return place_interaction_box(held, position, rotation, scale);
 }
 
 /// Whether the height @p height is within @p radius of the height range of @p cell's plants (the store's space).
@@ -396,6 +558,67 @@ auto has_collision_body_moved(const foliage_collision_body& a, const foliage_col
     return !(math::dot(offset, offset) <= tolerance * tolerance) || !(std::abs(a.reach - b.reach) <= tolerance);
 }
 } // namespace
+
+void gather_foliage_interaction_bodies(entt::registry& registry, std::vector<foliage_interaction_body>& bodies)
+{
+    bodies.clear();
+    // Each body's id: its entity, what kind of body it is, and its place among a ragdoll's bodies.
+    enum : uint64_t
+    {
+        id_dynamic = 0,
+        id_character = 1,
+        id_ragdoll = 2
+    };
+    const auto make_id = [](entt::entity entity, uint64_t kind, size_t index)
+    {
+        return (uint64_t(entt::to_integral(entity)) << 32) | (kind << 24) | (uint64_t(index) & 0xffffffu);
+    };
+    // Dynamic and kinematic bodies and the simulating bodies of ragdolls bend plants as their shapes' footprints
+    // (place_interaction_shapes).
+    visit_collision_moving_bodies(
+        registry,
+        true,
+        [&](entt::entity entity, const physics_component& physics, const transform_component& transform)
+        {
+            const auto& shapes = physics.get_shapes();
+            if(shapes.empty())
+            {
+                return;
+            }
+            const math::vec3 scale = physics.is_autoscaled() ? transform.get_scale_global() : math::vec3(1.0f);
+            auto body = place_interaction_shapes(shapes.data(),
+                                                 shapes.size(),
+                                                 transform.get_position_global(),
+                                                 transform.get_rotation_global(),
+                                                 scale);
+            body.id = make_id(entity, id_dynamic, 0);
+            bodies.push_back(body);
+        });
+    // A character bends them as its upright capsule, where it is drawn.
+    for(const auto entity : registry.view<character_controller_component, transform_component, active_component>())
+    {
+        const auto& character = registry.get<character_controller_component>(entity);
+        const float radius = std::max(character.get_radius(), 0.0f);
+        const float axis = std::max(character.get_height() - 2.0f * radius, 0.0f);
+        const math::vec3 centre =
+            registry.get<transform_component>(entity).get_position_global() + character.get_center();
+        bodies.push_back(
+            {centre - math::vec3(0.0f, axis * 0.5f, 0.0f), axis, radius, make_id(entity, id_character, 0)});
+    }
+    visit_collision_ragdoll_bodies(
+        registry,
+        [&](entt::entity entity,
+            size_t index,
+            const physics_compound_shape& shape,
+            const math::transform& world,
+            const math::vec3& /*velocity*/)
+        {
+            auto body =
+                place_interaction_shapes(&shape, 1, world.get_position(), world.get_rotation(), world.get_scale());
+            body.id = make_id(entity, id_ragdoll, index);
+            bodies.push_back(body);
+        });
+}
 
 auto make_foliage_collision_shape(const foliage_type& type, const mesh* mesh_ptr) -> foliage_collision_shape
 {

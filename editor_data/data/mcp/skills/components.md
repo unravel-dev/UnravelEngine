@@ -840,7 +840,18 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   wind_flutter (0 to 1), wind_branch (Branch Sway, 0 to 1: branches and leaf
   clusters sway on their own, the more the farther they hang out from the
   trunk) and wind_distance
-  (metres past which it stands still; 0 as far as drawn). use_impostor draws a
+  (metres past which it stands still; 0 as far as drawn). interaction (0 to 1:
+  grass about 1, ferns and shrubs less, trees 0) is how far its plants lay over
+  away from the dynamic bodies, characters and falling ragdolls that pass
+  through them while the game runs, wind or none; they stand up again over the
+  project setting graphics/foliage interaction_recovery (1.5 s; 0 lays no plant
+  over), and so do the plants along the way they went. Where more than 32
+  bodies and trail runs reach a view's plants, the ones nearest its camera
+  bend them; a character bends them as its capsule, a body of one sphere as
+  that ball, any other body (kinematic ones too) as the capsule along the
+  footprint of its shapes. Their shadows lay over with them within the Shadow
+  Wind Distance for plants that reach 4 m or less, as wind sways them; the
+  velocity buffer does not see a bend. use_impostor draws a
   far plant as an impostor (one quad showing the mesh baked from
   impostor_frames x impostor_frames directions, at most 16, each frame
   impostor_frame_size texels and the atlas at most 4096) below
@@ -870,7 +881,8 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   a paused game's wind stands still. Plants within the project setting
   graphics/foliage shadow_wind_distance (15 m; phones and browsers start at 0)
   sway in their shadows too, and so do small plants whose material animates
-  them (World Position Offset, Opacity Mask), wind or none.
+  them (World Position Offset, Opacity Mask) or that bodies lay over, wind or
+  none.
 - A Foliage component scatters types over the Terrain of its entity (or of its
   nearest parent with one) with placement_rules [{type, mode, layer, every_layer,
   density, slope {min, max}, height {min, max}, cluster_size, cluster_cover,

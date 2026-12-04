@@ -128,6 +128,9 @@ struct foliage_type
     /// 0 to 1: how far its branches and leaf clusters sway on their own in the wind, the more the farther they hang out
     /// from the trunk, those around the plant in turn.
     float wind_branch = 0.0f;
+    /// 0 to 1: how far its plants lay over away from the characters and bodies that walk or roll through them, standing
+    /// up again over the project's Interaction Recovery (foliage_interactors).
+    float interaction = 0.0f;
     /// Metres from the camera past which the plant stands still in the wind; 0 sways it as far as it is drawn. Still far
     /// plants cost no velocity draw and keep their shadows cached.
     float wind_distance = 120.0f;

@@ -59,9 +59,11 @@ void main()
 #endif
 #if FOLIAGE
     // The wind's push of each frame at its time, as the G-buffer pushed this frame's.
+    // A body's bend is the record's at both times: its motion is left out.
     vec4 still_wpos = wpos;
-    wpos.xyz += foliage_instance_wind(plant, a_position, still_wpos.xyz, u_wind_field[0].w, u_wind_field[2].xy);
-    prev_wpos.xyz += foliage_instance_wind(plant, a_position, still_wpos.xyz, u_wind_field[1].w, u_wind_field[2].zw);
+    vec2 bend = foliage_instance_bend(i_data0);
+    wpos.xyz += foliage_instance_wind(plant, a_position, bend, still_wpos.xyz, u_wind_field[0].w, u_wind_field[2].xy);
+    prev_wpos.xyz += foliage_instance_wind(plant, a_position, bend, still_wpos.xyz, u_wind_field[1].w, u_wind_field[2].zw);
 #endif
 #if MATERIAL_WORLD_POSITION_OFFSET
     // The offset of each frame at its time: the material's animation is motion too. The nodes read absolute positions.

@@ -157,10 +157,14 @@ struct settings
             /// Multiplier of every Foliage component's Distance Scale: how far plants, their levels of detail and the
             /// ground cover reach.
             float distance_scale{1.0f};
-            /// Metres from the camera within which plants swaying in the wind, or animated by their material, move in
-            /// their shadows too (0 to 100). Their nearest shadow cascades are drawn again every frame while the wind
-            /// blows or a material animates them; 0 casts every shadow still and keeps every cascade cached.
+            /// Metres from the camera within which plants swaying in the wind, animated by their material or laid over
+            /// by bodies move in their shadows too (0 to 100). Their nearest shadow cascades are drawn again every frame
+            /// while the wind blows, a material animates them or bodies move through them; 0 casts every shadow still
+            /// and keeps every cascade cached.
             float shadow_wind_distance{15.0f};
+            /// Seconds plants that characters and bodies laid over take to stand up again once they pass (0 to 10;
+            /// foliage_interactors); 0 lays no plant over.
+            float interaction_recovery{1.5f};
 
             friend auto operator==(const foliage_settings& lhs, const foliage_settings& rhs) -> bool = default;
         } foliage;

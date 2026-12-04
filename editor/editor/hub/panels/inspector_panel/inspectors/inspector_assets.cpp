@@ -24,6 +24,7 @@
 #include <engine/meta/assets/asset_importer_meta.hpp>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/physics/physics_material.hpp>
+#include <engine/foliage/ecs/systems/foliage_system.h>
 #include <engine/foliage/foliage_collision.h>
 #include <engine/foliage/foliage_renderer.h>
 #include <engine/meta/foliage/foliage_type.hpp>
@@ -2435,16 +2436,22 @@ void inspect_foliage_impostor_bake(rtti::context& ctx, const asset_handle<foliag
     ImGui::SetItemTooltipEx("%s", "Draws the mesh from every frame again and writes the impostor's atlases beside the type.");
 }
 
-/// Puts on the rows of @p type what its settings, mesh and bake make of them: a Wind Stiffness without a Wind Bend
-/// changes nothing, a Branch Sway over a mesh that reaches no farther than its trunk moves nothing, a Canopy
-/// Occlusion over a mesh without a canopy darkens nothing, a Far Impostor Screen Size that leaves no far form changes
-/// nothing, a far canopy waits for the impostor's colour, and a Collision whose shape the mesh's compile did not find
-/// collides with nothing.
-void add_foliage_type_notes(row_notes& notes, const foliage_type& type)
+/// Puts on the rows of @p type what its settings, mesh and bake make of them: a Wind Stiffness without a Wind Bend or
+/// an Interaction changes nothing, an Interaction lays nothing over while the project's Interaction Recovery
+/// (@p interaction_recovery) is 0 and lays a mesh too tall to move in its shadows over without them, a Branch Sway over
+/// a mesh that reaches no farther than its trunk moves nothing, a Canopy Occlusion over a mesh without a canopy darkens
+/// nothing, a Far Impostor Screen Size that leaves no far form changes nothing, a far canopy waits for the impostor's
+/// colour, and a Collision whose shape the mesh's compile did not find collides with nothing.
+void add_foliage_type_notes(row_notes& notes, const foliage_type& type, float interaction_recovery)
 {
-    if(type.wind_stiffness > 0.0f && !(type.wind_bend > 0.0f))
+    if(type.wind_stiffness > 0.0f && !(type.wind_bend > 0.0f) && !(type.interaction > 0.0f))
     {
-        notes.add("wind_stiffness", {true, "Wind Stiffness shapes the lean, so it does nothing while Wind Bend is 0."});
+        notes.add("wind_stiffness",
+                  {true, "Wind Stiffness shapes the lean, so it does nothing while Wind Bend and Interaction are 0."});
+    }
+    if(type.interaction > 0.0f && !(interaction_recovery > 0.0f))
+    {
+        notes.add("interaction", {true, "No plant lays over while the project's Interaction Recovery is 0."});
     }
     auto mesh_ptr = type.mesh_asset ? type.mesh_asset.try_get() : nullptr;
     if(!mesh_ptr || asset_handle<mesh>::is_empty(mesh_ptr))
@@ -2466,6 +2473,17 @@ void add_foliage_type_notes(row_notes& notes, const foliage_type& type)
                   {true,
                    "No far form is drawn: it needs a size between the Cull Screen Size and the Impostor Screen Size, and "
                    "a level left after the mesh's."});
+    }
+    const auto& detail = mesh_ptr->get_detail_bounds();
+    const float reach =
+        detail.is_populated() ? 0.5f * math::length(detail.max - detail.min) + math::length(detail.get_center()) : 0.0f;
+    if(type.interaction > 0.0f && interaction_recovery > 0.0f && reach > FOLIAGE_SHADOW_SWAY_MAX_REACH)
+    {
+        notes.add("interaction",
+                  {true,
+                   fmt::format("At scale 1 the plants reach farther than {:.0f} m from their base, so they lay over "
+                               "without their shadows: only plants that reach less move in their shadows.",
+                               FOLIAGE_SHADOW_SWAY_MAX_REACH)});
     }
     if(type.wind_branch > 0.0f && mesh_ptr->get_detail_bounds().is_populated() && !(get_foliage_type_branches(*mesh_ptr).w > 0.0f))
     {
@@ -2501,7 +2519,7 @@ auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
             row_notes notes(data_var.base().data());
             if(const auto* type = data_var.try_cast<foliage_type>())
             {
-                add_foliage_type_notes(notes, *type);
+                add_foliage_type_notes(notes, *type, ctx.get_cached<foliage_system>().get_interaction_recovery());
             }
             result |= ::unravel::inspect_var(ctx, data_var, data_var_proxy);
         }

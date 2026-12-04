@@ -4,6 +4,7 @@
 #include <engine/foliage/ecs/systems/foliage_system.h>
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_cull.h>
+#include <engine/foliage/foliage_interaction.h>
 #include <engine/rendering/gpu_program.h>
 
 #include <graphics/index_buffer.h>
@@ -85,9 +86,9 @@ struct foliage_wind_field
  */
 ENGINE_EXPORT auto get_foliage_type_wind(const foliage_type& type) -> math::vec4;
 
-/// How a plant of @p type whose branches reach out as @p branches says (get_foliage_type_branches) sways beyond its lean
-/// (foliage_type_draw::sway): its Wind Stiffness (0 to 0.95), its Branch Sway (0 to 1; 0 when the branches reach no
-/// farther than the trunk, where it would move nothing), 0 and 0.
+/// How a plant of @p type whose branches reach out as @p branches says (get_foliage_type_branches) sways beyond its
+/// lean (foliage_type_draw::sway): its Wind Stiffness (0 to 0.95), its Branch Sway (0 to 1; 0 when the branches reach
+/// no farther than the trunk, where it would move nothing), its Interaction (0 to 1) and 0.
 ENGINE_EXPORT auto get_foliage_type_sway(const foliage_type& type, const math::vec4& branches) -> math::vec4;
 
 /// Where the branches of a plant drawn with @p mesh_ref reach out from (foliage_type_draw::branches): the x and z of its
@@ -98,8 +99,12 @@ ENGINE_EXPORT auto get_foliage_type_branches(const mesh& mesh_ref) -> math::vec4
 
 /// Metres per unit of a plant's scale that a plant of @p type reaching @p reach from its base (its sphere's radius plus
 /// its centre's distance) can swing in wind @p field: its bend and flutter times the strongest gust, at most twice its
-/// reach, and its branches' sway over the span they reach out (foliage_type_draw::branches).
-ENGINE_EXPORT auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_field& field, float reach) -> float;
+/// reach, its branches' sway over the span they reach out (foliage_type_draw::branches), and while bodies bend its
+/// plants (@p is_bent), as far as they lay it over (FOLIAGE_INTERACTION_BEND).
+ENGINE_EXPORT auto get_foliage_sway_margin(const foliage_type_draw& type,
+                                           const foliage_wind_field& field,
+                                           float reach,
+                                           bool is_bent) -> float;
 
 /// The mesh of a type within @p bounds as the wind reads it (foliage_type_draw::shape): its lowest y, 1 over its
 /// height and its height; and the height of its bounds' centre, which the plant's sphere rises to.
@@ -151,12 +156,32 @@ struct foliage_ground_map
 };
 
 /**
- * @brief Readies @p draw for the wind @p field it sways in: each swaying type's cull sphere grows by how far the wind
- * can swing its plants (foliage_select_type::sway_margin), and the types that cast and reach little enough move in
- * their shadows (FOLIAGE_SHADOW_SWAY_MAX_REACH, u_foliage_wind.w): swaying in the wind, or animated by their material.
- * Sets draw.wind.
+ * @brief Readies @p draw for the wind @p field it sways in and the bodies that bend its plants (draw.interaction,
+ * apply_foliage_interaction): each type's cull sphere grows by how far the wind and the bodies can swing its plants
+ * (foliage_select_type::sway_margin), its cull works out their bends while bodies bend them
+ * (foliage_select_type::interaction), and the types that cast and reach little enough move in their shadows
+ * (FOLIAGE_SHADOW_SWAY_MAX_REACH, u_foliage_wind.w): swaying in the wind, animated by their material, or bent by
+ * bodies. Sets draw.wind.
  */
 ENGINE_EXPORT void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field);
+
+/// Picks the stamps of @p all (null: none) that bend @p draw's plants (draw.interaction, select_foliage_interaction):
+/// the ones within the box of its plants (get_foliage_world_bounds), nearest @p eye first, for its cull
+/// (foliage_select_input::interaction). Without stamps it works nothing out.
+ENGINE_EXPORT void apply_foliage_interaction(foliage_view_draw& draw,
+                                             const foliage_interaction* all,
+                                             const math::vec3& eye);
+
+/// As apply_foliage_interaction for @p draw's shadows seen from @p eye (get_foliage_shadow_eye): only the stamps that
+/// bend plants within @p shadow_distance metres of it, the ones that move in their shadows; none for 0.
+ENGINE_EXPORT void apply_foliage_shadow_interaction(foliage_view_draw& draw,
+                                                    const foliage_interaction* all,
+                                                    const math::vec3& eye,
+                                                    float shadow_distance);
+
+/// Leaves the shadows of the types of @p draw that do not move in theirs (FOLIAGE_SHADOW_MOVES) unbent, after
+/// apply_foliage_wind: their cull works out no bend, so their still shadows match the cached ones.
+ENGINE_EXPORT void unbend_foliage_still_shadows(foliage_view_draw& draw);
 
 /**
  * @brief The wind of the scene whose entities @p registry holds (find_scene_wind), seen from @p eye; plants sway in
@@ -304,6 +329,11 @@ struct foliage_view_draw
     foliage_gpu_cull_state gpu_cull;
     /// The wind the view's plants sway in.
     foliage_wind_field wind;
+    /// The stamps that bend the view's plants (apply_foliage_interaction).
+    foliage_interaction interaction;
+    /// Whether bodies bend plants in the draw's scene, near its plants or not: a type they lay over moves in its
+    /// shadows while they do, so its shadows keep their caches as bodies come and go near the camera.
+    bool is_bending = false;
     /// The G-buffer's instances of a CPU selection this render frame, which the velocity pass draws again.
     mutable bgfx::InstanceDataBuffer instances{};
     mutable uint32_t instances_frame = 0xffffffffu;

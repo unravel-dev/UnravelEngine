@@ -235,6 +235,8 @@ private:
         gfx::program::uniform_ptr u_foliage_cull_store;
         gfx::program::uniform_ptr u_foliage_cull_world;
         gfx::program::uniform_ptr u_foliage_cull_planes;
+        gfx::program::uniform_ptr u_foliage_cull_interaction;
+        gfx::program::uniform_ptr u_foliage_cull_stamps;
         gfx::program::uniform_ptr u_foliage_cull_pass;
         gfx::program::uniform_ptr u_foliage_cull_occlusion;
         gfx::program::uniform_ptr u_foliage_cull_occlusion_eye;
@@ -257,6 +259,8 @@ private:
     void fill_buffers(buffers& set, const foliage_gpu_cull_plan& plan, const std::vector<foliage_cull_draw>& draws) const;
     /// Binds @p set's buffers and sets the uniforms the cull kernel's variants share, for @p draw's plants of @p plan.
     void bind_cull(const buffers& set, const foliage_view_draw& draw, const foliage_gpu_cull_plan& plan, const cull_view& view) const;
+    /// Sets the stamps of @p interaction (null: none) the kernel bends the plants by (foliage_cull_bend).
+    void bind_interaction(const foliage_interaction* interaction) const;
     /// Binds the plants put aside, the pyramid of @p occlusion (null: one that hides nothing) and the uniforms of a pass
     /// whose counters start at @p counter_base and records at @p record_base.
     void bind_occlusion(const buffers& set, const foliage_occlusion* occlusion, uint32_t counter_base, uint32_t record_base) const;

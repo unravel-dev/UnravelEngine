@@ -1,5 +1,6 @@
 #include "foliage_culling.h"
 
+#include <engine/foliage/foliage_interaction.h>
 #include <engine/foliage/foliage_query.h>
 #include <concurrency/parallel.h>
 
@@ -51,6 +52,8 @@ struct foliage_type_frame
     float cull_radius = 0.0f;
     /// Metres the sphere grows by whatever the plant's scale (foliage_select_type::offset_margin).
     float offset_margin = 0.0f;
+    /// How far bodies lay the type's plants over (foliage_select_type::interaction).
+    float interaction = 0.0f;
     /// The centre's height along the plant's up axis, per unit of its scale (component space).
     float centre_height = 0.0f;
     float max_distance_squared = std::numeric_limits<float>::max();
@@ -68,6 +71,7 @@ auto foliage_make_type_frame(const foliage_select_type& type, float world_scale,
     const float off_axis = std::sqrt(type.center.x * type.center.x + type.center.z * type.center.z);
     frame.cull_radius = (type.get_cull_radius() + off_axis + std::max(type.sway_margin, 0.0f)) * world_scale;
     frame.offset_margin = std::max(type.offset_margin, 0.0f);
+    frame.interaction = std::isfinite(type.interaction) ? std::clamp(type.interaction, 0.0f, 1.0f) : 0.0f;
     frame.centre_height = type.center.y;
     if(type.max_distance > 0.0f)
     {
@@ -240,7 +244,26 @@ struct foliage_visible_cell
     uint8_t face_mask = 0;
     float nearest = 0.0f;
     float farthest = 0.0f;
+    /// The world box of the cell's plants with their reach.
+    math::bbox box;
 };
+
+/// For each of @p cells, the stamps of @p interaction that reach its plants, into @p masks; none without an
+/// interaction.
+void foliage_mask_interaction(const foliage_interaction* interaction,
+                              const std::vector<foliage_visible_cell>& cells,
+                              std::vector<uint32_t>& masks)
+{
+    masks.clear();
+    if(interaction == nullptr)
+    {
+        return;
+    }
+    for(const auto& cell : cells)
+    {
+        masks.push_back(get_foliage_interaction_mask(*interaction, cell.box));
+    }
+}
 
 /// The cells of @p input a camera at @p view draws plants of: their box with its plants' reach against the frustum,
 /// and its distance against the farthest any of its plants is drawn.
@@ -266,7 +289,7 @@ auto foliage_find_view_cells(const foliage_select_input& input, const std::vecto
         {
             continue;
         }
-        visible.push_back({uint32_t(c), 0, nearest, get_foliage_farthest_from_box(view.eye, box)});
+        visible.push_back({uint32_t(c), 0, nearest, get_foliage_farthest_from_box(view.eye, box), box});
     }
     return visible;
 }
@@ -353,7 +376,7 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
         mask &= faces.drawn;
         if(mask != 0)
         {
-            visible.push_back({uint32_t(c), mask, nearest, get_foliage_farthest_from_box(view.eye, box)});
+            visible.push_back({uint32_t(c), mask, nearest, get_foliage_farthest_from_box(view.eye, box), box});
         }
     }
     return visible;
@@ -405,9 +428,28 @@ void foliage_group(foliage_selection& out, size_t type_count, size_t key_count)
     {
         for(const auto& record : out.cell_records[v])
         {
-            out.records[out.key_counts[record.key]++] = make_foliage_gpu_record(record.index, record.param);
+            out.records[out.key_counts[record.key]++] =
+                make_foliage_gpu_record(record.index, record.param, record.bend);
         }
     }
+}
+
+/// The packed bend (foliage_gpu_record::bend) of a plant of a type @p frame describes, its sphere about @p centre with
+/// @p radius, under the stamps of @p interaction whose bits @p stamps holds (its cell's, foliage_mask_interaction): 0
+/// without stamps, for a type bodies do not bend, and outside the stamps' box.
+auto get_foliage_plant_bend(const foliage_interaction* interaction,
+                            const foliage_type_frame& frame,
+                            const math::vec3& centre,
+                            float radius,
+                            uint32_t stamps) -> float
+{
+    if(interaction == nullptr || stamps == 0u || !(frame.interaction > 0.0f))
+    {
+        return 0.0f;
+    }
+    const bool meets = interaction->box.intersect(math::bbox(centre - math::vec3(radius), centre + math::vec3(radius)));
+    return meets ? pack_foliage_interaction_bend(get_foliage_interaction_bend(*interaction, centre, radius, stamps))
+                 : 0.0f;
 }
 
 /// Sizes the per-cell scratch lists for the visible cells and empties them.
@@ -461,6 +503,7 @@ void foliage_selection::clear()
     buckets.clear();
     visible.clear();
     face_masks.clear();
+    interaction_masks.clear();
     visible_cells = 0;
     tested_instances = 0;
 }
@@ -534,17 +577,20 @@ void select_foliage(const foliage_select_input& input, const foliage_select_view
     std::vector<uint32_t> first_storage;
     const auto& firsts = foliage_cell_firsts(input, first_storage);
 
-    for(const auto& cell : foliage_find_view_cells(input, frames, view))
+    const auto cells = foliage_find_view_cells(input, frames, view);
+    for(const auto& cell : cells)
     {
         out.visible.push_back(cell.cell);
     }
     out.visible_cells = uint32_t(out.visible.size());
+    foliage_mask_interaction(input.interaction, cells, out.interaction_masks);
     foliage_prepare_scratch(out);
 
     std::atomic<uint32_t> tested{0};
     const auto run_cell = [&](size_t v)
     {
         const size_t c = out.visible[v];
+        const uint32_t stamps = out.interaction_masks.empty() ? 0u : out.interaction_masks[v];
         auto& records = out.cell_records[v];
         const uint32_t first = c < firsts.size() ? firsts[c] : 0u;
         uint32_t count = 0;
@@ -578,12 +624,17 @@ void select_foliage(const foliage_select_input& input, const foliage_select_view
                                    {
                                        return;
                                    }
+                                   const float bend = get_foliage_plant_bend(input.interaction,
+                                                                             frame,
+                                                                             plant.centre,
+                                                                             frame.radius * plant.scale,
+                                                                             stamps);
                                    for(uint8_t d = 0; d < choice.count; ++d)
                                    {
                                        const auto& draw = choice.draws[d];
                                        const uint32_t lod = std::min<uint32_t>(draw.lod, FOLIAGE_MAX_LODS - 1);
                                        const uint32_t key = make_foliage_run_key(0, plant.type, lod, uint32_t(input.types.size()));
-                                       records.push_back({key, first + uint32_t(i), draw.param});
+                                       records.push_back({key, first + uint32_t(i), draw.param, bend});
                                    }
                                });
         tested.fetch_add(count, std::memory_order_relaxed);
@@ -612,12 +663,14 @@ void select_foliage_shadows(const foliage_select_input& input,
     std::vector<uint32_t> first_storage;
     const auto& firsts = foliage_cell_firsts(input, first_storage);
 
-    for(const auto& cell : foliage_find_shadow_cells(input, frames, view, faces))
+    const auto cells = foliage_find_shadow_cells(input, frames, view, faces);
+    for(const auto& cell : cells)
     {
         out.visible.push_back(cell.cell);
         out.face_masks.push_back(cell.face_mask);
     }
     out.visible_cells = uint32_t(out.visible.size());
+    foliage_mask_interaction(input.interaction, cells, out.interaction_masks);
     foliage_prepare_scratch(out);
 
     const size_t type_count = input.types.size();
@@ -626,6 +679,7 @@ void select_foliage_shadows(const foliage_select_input& input,
     {
         const size_t c = out.visible[v];
         const uint8_t cell_mask = out.face_masks[v];
+        const uint32_t stamps = out.interaction_masks.empty() ? 0u : out.interaction_masks[v];
         auto& records = out.cell_records[v];
         const uint32_t first = c < firsts.size() ? firsts[c] : 0u;
         uint32_t count = 0;
@@ -656,6 +710,11 @@ void select_foliage_shadows(const foliage_select_input& input,
                                    const math::bsphere sphere(plant.centre,
                                                               frame.cull_radius * plant.scale * foliage_lod_table::get_thinning_widening(thinning.share) +
                                                                   frame.offset_margin);
+                                   const float bend = get_foliage_plant_bend(input.interaction,
+                                                                             frame,
+                                                                             plant.centre,
+                                                                             frame.radius * plant.scale,
+                                                                             stamps);
                                    for(uint8_t f = 0; f < faces.count; ++f)
                                    {
                                        if((cell_mask & (1u << f)) == 0u)
@@ -671,7 +730,7 @@ void select_foliage_shadows(const foliage_select_input& input,
                                                                                  plant.type,
                                                                                  std::min<uint32_t>(uint32_t(lod), FOLIAGE_MAX_LODS - 1),
                                                                                  uint32_t(type_count));
-                                       records.push_back({key, first + uint32_t(i), 0.0f});
+                                       records.push_back({key, first + uint32_t(i), 0.0f, bend});
                                        if(faces.nested && query == math::volume_query::inside)
                                        {
                                            break;
@@ -697,6 +756,7 @@ auto make_foliage_cull_type_row(const foliage_type_frame& frame, const foliage_l
     row.radius = frame.radius;
     row.cull_radius = frame.cull_radius;
     row.offset_margin = frame.offset_margin;
+    row.interaction = frame.interaction;
     row.centre_height = frame.centre_height;
     row.max_distance_squared = frame.max_distance_squared;
     row.shadow_distance_squared = frame.shadow_distance_squared;

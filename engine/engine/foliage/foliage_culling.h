@@ -15,6 +15,7 @@
 
 namespace unravel
 {
+struct foliage_interaction;
 
 /// A type standing in a cell: its largest scale there, which bounds how far its plants reach past the cell's box and
 /// how far away they are still drawn, its smallest, and how many of its plants the cell holds.
@@ -63,6 +64,9 @@ struct foliage_select_type
     /// scale and the component's (their largest Max World Position Offset): the sphere it is culled by and the boxes
     /// that hold it grow by as much, in the world.
     float offset_margin = 0.0f;
+    /// 0 to 1: how far bodies lay its plants over while they bend plants (foliage_type::interaction,
+    /// apply_foliage_wind); 0 works out no bend for them.
+    float interaction = 0.0f;
     float max_distance = 0.0f;
     bool casts_shadows = false;
     float shadow_distance = 0.0f;
@@ -115,6 +119,8 @@ struct foliage_select_input
     const std::unordered_set<uint32_t>* hidden = nullptr;
     /// The index of each cell's first instance in the GPU store; null counts the instances of the cells in order.
     const std::vector<uint32_t>* cell_first = nullptr;
+    /// How the bodies bend the plants this frame (foliage_interactors); null, or one without stamps, bends none.
+    const foliage_interaction* interaction = nullptr;
 };
 
 /// The larger focal scale of @p projection (max of |P[0][0]| and |P[1][1]|): what turns a sphere's radius and distance
@@ -149,25 +155,27 @@ struct foliage_shadow_faces
     uint8_t drawn = 0xff;
 };
 
-/// What a FOLIAGE vertex shader reads of a drawn plant (i_data0): its index in the GPU store and its dither, 16 bytes
-/// (bgfx's smallest instance stride). The index travels as two 16-bit halves (x low, z high): a float holds whole
-/// numbers exactly only up to 2^24, and a store's indices, its slack included, go past that.
+/// What a FOLIAGE vertex shader reads of a drawn plant (i_data0): its index in the GPU store, its dither and how far
+/// bodies bend it (pack_foliage_interaction_bend; 0 for none), 16 bytes (bgfx's smallest instance stride). The index
+/// travels as two 16-bit halves (x low, z high): a float holds whole numbers exactly only up to 2^24, and a store's
+/// indices, its slack included, go past that.
 struct foliage_gpu_record
 {
     float index_low = 0.0f;
     float param = 0.0f;
     float index_high = 0.0f;
-    float unused = 0.0f;
+    float bend = 0.0f;
 };
 static_assert(sizeof(foliage_gpu_record) == 16, "an instance of bgfx's instance data buffers is 16 bytes or more");
 
-/// The record of the plant at @p index of the GPU store, drawn with dither @p param.
-inline auto make_foliage_gpu_record(uint32_t index, float param) -> foliage_gpu_record
+/// The record of the plant at @p index of the GPU store, drawn with dither @p param and bent by the packed @p bend.
+inline auto make_foliage_gpu_record(uint32_t index, float param, float bend = 0.0f) -> foliage_gpu_record
 {
     foliage_gpu_record record;
     record.index_low = float(index & 0xFFFFu);
     record.param = param;
     record.index_high = float(index >> 16u);
+    record.bend = bend;
     return record;
 }
 
@@ -210,12 +218,17 @@ public:
         uint32_t key = 0;
         uint32_t index = 0;
         float param = 0.0f;
+        /// The plant's packed bend (foliage_gpu_record::bend).
+        float bend = 0.0f;
     };
     /// One list a visible cell, written by that cell's job alone.
     std::vector<std::vector<scratch_record>> cell_records;
     /// The visible cells, and for shadows each one's face mask.
     std::vector<uint32_t> visible;
     std::vector<uint8_t> face_masks;
+    /// For each visible cell, the stamps of the input's interaction that reach its plants
+    /// (get_foliage_interaction_mask); empty without one.
+    std::vector<uint32_t> interaction_masks;
     std::vector<uint32_t> key_counts;
 };
 

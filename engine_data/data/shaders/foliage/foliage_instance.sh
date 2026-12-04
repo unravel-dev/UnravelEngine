@@ -3,7 +3,8 @@
 
 /*
  * Foliage instances (foliage_gpu_store.h), read by the FOLIAGE variants: a draw's instance carries a plant's index in
- * the store as two 16-bit halves (i_data0.x low, i_data0.z high: foliage_gpu_record) and its dither (i_data0.y); the
+ * the store as two 16-bit halves (i_data0.x low, i_data0.z high: foliage_gpu_record), its dither (i_data0.y) and the
+ * bend bodies give it (i_data0.w, foliage_instance_bend); the
  * vertex shader reads the plant's 24 bytes from the store, a shader buffer of uint4 elements (shader_buffer.sh), and
  * its cell's box from the table at the store's start.
  *
@@ -18,6 +19,7 @@
 #include "../shader_buffer.sh"
 #include "foliage_canopy.sh"
 #include "foliage_plant.sh"
+#include "foliage_cull_constants.sh"
 #include "foliage_wind.sh"
 
 /// FOLIAGE_STORE_STAGE in foliage_gpu_store.h.
@@ -145,12 +147,21 @@ float foliage_base_light(vec3 _vertex)
 	return exp2(u_foliage_params.w * (1.0 - saturate(foliage_height_share(_vertex))));
 }
 
-/// The wind's push at clock @p _clock, its gusts rolled @p _gusts, on the vertex at @p _position (an offset from the
-/// view origin) that mesh vertex @p _vertex of plant @p _plant (foliage_plant_matrix) became.
-vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec3 _position, float _clock, vec2 _gusts)
+/// How far bodies bend the plant of instance @p _instance (i_data0.w, pack_foliage_interaction_bend): world x and z, each
+/// -1 to 1; 0 for none.
+vec2 foliage_instance_bend(vec4 _instance)
 {
-	// Still air, or a type that does not answer it: nothing to work out.
-	if(!foliage_wind_moves())
+	float row = floor(_instance.w / float(FOLIAGE_INTERACTION_PACK_ROW) + 0.5);
+	return vec2(_instance.w - row * float(FOLIAGE_INTERACTION_PACK_ROW), row) / float(FOLIAGE_INTERACTION_PACK_STEPS);
+}
+
+/// The wind's push at clock @p _clock, its gusts rolled @p _gusts, on the vertex at @p _position (an offset from the
+/// view origin) that mesh vertex @p _vertex of plant @p _plant (foliage_plant_matrix) became, the plant bent by bodies
+/// as @p _bend says (foliage_instance_bend).
+vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec2 _bend, vec3 _position, float _clock, vec2 _gusts)
+{
+	// Still air, or a type that does not answer it, and no body bending it: nothing to work out.
+	if(!foliage_wind_moves() && !(dot(_bend, _bend) > 0.0))
 	{
 		return vec3_splat(0.0);
 	}
@@ -160,17 +171,17 @@ vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec3 _position, float _clo
 	vec3 root = foliage_root_position(_vertex);
 	float share = foliage_root_height_share(root);
 	return foliage_wind_offset(base, viewOffsetToWorld(base), up_axis / max(scale, 0.000001), u_foliage_shape.z * scale, _position,
-	                           share, root.xz, _clock, _gusts);
+	                           share, root.xz, _bend, _clock, _gusts);
 }
 
 /**
  * The vertex @p _wpos (an offset from the view origin) of mesh vertex @p _vertex of plant @p _plant pushed by the wind
- * at this frame's clock: what the G-buffer and the shadows draw. While the wind blows or a material animates a type's
+ * at this frame's clock and bent by bodies as @p _bend says: what the G-buffer and the shadows draw. While the wind blows or a material animates a type's
  * shadow, a component's shadow is two draws (u_foliage_params.y, foliage_shadow_band): the plants moving near the camera (1),
  * pushed, and the others still (2); a plant the draw's band leaves out is moved out of the view. Band 0 (the G-buffer,
  * a shadow when nothing moves) pushes every plant.
  */
-vec4 foliage_instance_place(mat4 _plant, vec3 _vertex, vec4 _wpos)
+vec4 foliage_instance_place(mat4 _plant, vec3 _vertex, vec2 _bend, vec4 _wpos)
 {
 	float band = u_foliage_params.y;
 	if(band > 0.5)
@@ -185,7 +196,7 @@ vec4 foliage_instance_place(mat4 _plant, vec3 _vertex, vec4 _wpos)
 			return _wpos;
 		}
 	}
-	return vec4(_wpos.xyz + foliage_instance_wind(_plant, _vertex, _wpos.xyz, u_wind_field[0].w, u_wind_field[2].xy), 1.0);
+	return vec4(_wpos.xyz + foliage_instance_wind(_plant, _vertex, _bend, _wpos.xyz, u_wind_field[0].w, u_wind_field[2].xy), 1.0);
 }
 
 #endif // FOLIAGE_INSTANCE_SH_HEADER_GUARD

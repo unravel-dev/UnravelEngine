@@ -117,27 +117,40 @@ auto make_foliage_shadow_key(const foliage_component& component,
     return foliage_mix_key(key, &lod_bias, sizeof(lod_bias));
 }
 
-/// The key of @p draw's swaying shadow band, from its component's @p key: what moves its plants, the wind as it blows
-/// now (its clock, strength, gusts and their travel), the materials' time while one animates a type's shadows
-/// (@p is_animated), and how each type answers the wind and where its mesh bends from. A paused game holds the clocks,
-/// and the shadow still follows an edit of the Wind or of a type.
+/// The key of @p draw's swaying shadow band, from its component's @p key: what moves its plants, the wind while it
+/// blows (its clock, strength, gusts and their travel), the materials' time while one animates a type's shadows
+/// (@p is_animated), the stamps of the bodies that bend its plants, and how each type answers the wind and the bodies
+/// and where its mesh bends from. A paused game holds the clocks, and the shadow still follows an edit of the Wind or
+/// of a type.
 auto make_foliage_swaying_key(uint64_t key, const foliage_view_draw& draw, bool is_animated) -> uint64_t
 {
-    const auto& field = draw.wind.values;
-    const float wind[10] = {field[0].x,
-                            field[0].y,
-                            field[0].z,
-                            field[0].w,
-                            field[1].x,
-                            field[1].y,
-                            field[1].z,
-                            field[2].x,
-                            field[2].y,
-                            is_animated ? get_material_graph_time() : 0.0f};
-    key = foliage_mix_key(key, wind, sizeof(wind));
+    // Still air moves no plant, whatever its Wind's clock does: the band stays cached while the bodies rest.
+    if(draw.wind.is_blowing)
+    {
+        const auto& field = draw.wind.values;
+        const float wind[9] = {field[0].x,
+                               field[0].y,
+                               field[0].z,
+                               field[0].w,
+                               field[1].x,
+                               field[1].y,
+                               field[1].z,
+                               field[2].x,
+                               field[2].y};
+        key = foliage_mix_key(key, wind, sizeof(wind));
+    }
+    if(is_animated)
+    {
+        const float time = get_material_graph_time();
+        key = foliage_mix_key(key, &time, sizeof(time));
+    }
+    key = foliage_mix_key(key, &draw.interaction.key, sizeof(draw.interaction.key));
     for(const auto& type : draw.types)
     {
-        const math::vec4 answer[3] = {math::vec4(type.wind.x, type.wind.y, type.sway.x, type.sway.y), type.branches, type.shape};
+        const math::vec4 answer[4] = {math::vec4(type.wind.x, type.wind.y, type.sway.x, type.sway.y),
+                                      type.branches,
+                                      type.shape,
+                                      math::vec4(type.sway.z, 0.0f, 0.0f, 0.0f)};
         key = foliage_mix_key(key, answer, sizeof(answer));
     }
     return key;
@@ -157,13 +170,24 @@ auto has_moving_foliage(const foliage_view_draw& draw) -> bool
     return false;
 }
 
-/// Whether a material animates the shadows of a type of @p draw near the camera (apply_foliage_wind's
-/// FOLIAGE_SHADOW_MOVES: a small type that casts).
-auto is_any_type_shadow_animated(const foliage_view_draw& draw) -> bool
+/// The stamps of the bodies that bend the plants of @p scn: the main scene's (foliage_system::get_interaction); none
+/// for another scene, such as a preview's, whose plants no body of the game reaches.
+auto get_foliage_scene_interaction(const scene& scn) -> const foliage_interaction*
+{
+    auto& ctx = engine::context();
+    return &scn == &ctx.get_cached<ecs>().get_scene() ? &ctx.get_cached<foliage_system>().get_interaction() : nullptr;
+}
+
+/// Whether a type of @p draw moves in its shadows near the camera other than by the wind (apply_foliage_wind's
+/// FOLIAGE_SHADOW_MOVES: a small type that casts, which a material animates or bodies bend); with @p by_material, one a
+/// material animates alone.
+auto is_any_type_moving_in_shadows(const foliage_view_draw& draw, bool by_material) -> bool
 {
     for(size_t t = 0; t < draw.types.size() && t < draw.input.types.size(); ++t)
     {
-        if(draw.input.types[t].is_drawn && draw.types[t].wind.w == FOLIAGE_SHADOW_MOVES)
+        const auto& type = draw.types[t];
+        if(draw.input.types[t].is_drawn && type.wind.w == FOLIAGE_SHADOW_MOVES &&
+           (!by_material || type.has_animated_shadow))
         {
             return true;
         }
@@ -454,7 +478,9 @@ void deferred::collect_foliage(const run_context& run)
     select_view.eye = run.cam.get_position();
     select_view.focal = get_foliage_focal(run.cam);
     select_view.frustum = &run.cam.get_frustum();
-    const auto wind = get_foliage_wind_field(registry, select_view.eye, engine::context().get_cached<foliage_system>().get_shadow_wind_distance());
+    const auto& foliage = engine::context().get_cached<foliage_system>();
+    const auto wind = get_foliage_wind_field(registry, select_view.eye, foliage.get_shadow_wind_distance());
+    const auto* bodies = get_foliage_scene_interaction(run.scn);
     const bool wants_canopy = wants_foliage_gi_canopy(run);
     const bool wants_far_canopy = wants_foliage_far_canopy(run);
     for(const auto entity : view)
@@ -480,6 +506,8 @@ void deferred::collect_foliage(const run_context& run)
                 {
                     foliage_far_canopy_sources_.push_back(std::move(*far_canopy_source));
                 }
+                // Picked from the eye the shadows pick theirs from: a plant and its shadow bend alike.
+                apply_foliage_interaction(draw, bodies, get_foliage_shadow_eye(select_view.eye));
                 apply_foliage_wind(draw, wind);
                 apply_foliage_thinning(draw, select_view.focal);
                 select_foliage_draw(draw, select_view);
@@ -1014,9 +1042,10 @@ void deferred::gather_foliage_shadow_casters(const run_context& run)
     const math::vec3 camera_position = run.cam.get_position();
     const float focal = get_foliage_focal(run.cam);
     // The shadows sway with the view's plants: the same wind, seen from the camera's cell (get_foliage_shadow_eye).
-    const auto wind = get_foliage_wind_field(registry,
-                                             get_foliage_shadow_eye(camera_position),
-                                             engine::context().get_cached<foliage_system>().get_shadow_wind_distance());
+    const auto& foliage = engine::context().get_cached<foliage_system>();
+    const math::vec3 shadow_eye = get_foliage_shadow_eye(camera_position);
+    const auto wind = get_foliage_wind_field(registry, shadow_eye, foliage.get_shadow_wind_distance());
+    const auto* bodies = get_foliage_scene_interaction(run.scn);
     for(const auto entity : view)
     {
         const auto& component = view.get<foliage_component>(entity);
@@ -1029,7 +1058,9 @@ void deferred::gather_foliage_shadow_casters(const run_context& run)
             auto& draw = acquire_foliage_draw(foliage_shadow_draws_, foliage_shadow_caster_count_);
             if(prepare_foliage_draw(registry, entity, source, {camera_position, focal, nullptr}, draw))
             {
+                apply_foliage_shadow_interaction(draw, bodies, shadow_eye, wind.shadow_distance);
                 apply_foliage_wind(draw, wind);
+                unbend_foliage_still_shadows(draw);
                 // The plants a type keeps far away grow wider in their shadows too.
                 apply_foliage_thinning(draw, focal);
                 add_foliage_shadow_caster(component, draw, camera_position, focal);
@@ -1092,12 +1123,13 @@ void deferred::add_foliage_shadow_caster(const foliage_component& component, fol
         instance_source_casters_.push_back(entry);
         return caster;
     };
-    // In still air, with no material animating a type's shadows, every plant casts as it stands. While the wind blows,
-    // or a material animates them, the plants moving near the camera cast a shadow of their own that changes every
-    // frame and reaches the nearest cascades alone; the rest cast a still one that the far cascades keep cached. The
-    // swaying caster's box holds the crowns of the plants standing within the distance.
-    const bool is_animated = is_any_type_shadow_animated(draw);
-    if(!draw.wind.is_blowing && !is_animated)
+    // In still air, with no material animating a type's shadows and no body bending its plants, every plant casts as it
+    // stands. While the wind blows, a material animates them or bodies bend them, the plants moving near the camera
+    // cast a shadow of their own that changes as they move and reaches the nearest cascades alone; the rest cast a
+    // still one that the far cascades keep cached. The swaying caster's box holds the crowns of the plants standing
+    // within the distance.
+    const bool is_animated = is_any_type_moving_in_shadows(draw, true);
+    if(!draw.wind.is_blowing && !is_any_type_moving_in_shadows(draw, false))
     {
         add_caster(foliage_shadow_band::all, key, bounds);
         return;

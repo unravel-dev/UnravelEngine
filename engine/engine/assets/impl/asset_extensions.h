@@ -377,7 +377,8 @@ inline auto get_format_version<unravel::material>() -> uint64_t
     // 29: a graph's own vertex shader has the foliage velocity variants: a plant's World Position Offset that animates
     //     draws its motion.
     // 30: its foliage variants sway by the type's Wind Stiffness and Branch Sway.
-    return 30;
+    // 31: and lay over by the bend a plant's record carries (foliage_instance_bend).
+    return 31;
 }
 
 template<>
@@ -414,8 +415,8 @@ inline auto get_format_version<unravel::foliage_type>() -> uint64_t
     // 5: how it thins out and takes the ground's colour far away. 6: how dark its plants are at their base.
     // 7: how dark the middle of its canopy is in ambient light. 8: where its impostor draws its far form.
     // 9: the far canopy and the colour the impostor's bake gives it. 10: how its plants collide.
-    // 11: how stiff it stands in the wind and how far its branches sway.
-    return 11;
+    // 11: how stiff it stands in the wind and how far its branches sway. 12: how far bodies lay its plants over.
+    return 12;
 }
 
 template<>

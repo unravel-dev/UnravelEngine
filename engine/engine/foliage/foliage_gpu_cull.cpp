@@ -2,6 +2,7 @@
 
 #include <engine/assets/asset_manager.h>
 #include <engine/foliage/foliage_gpu_store.h>
+#include <engine/foliage/foliage_interaction.h>
 #include <engine/foliage/foliage_renderer.h>
 #include <engine/rendering/default_textures.h>
 #include <engine/rendering/gpu_resource_utils.h>
@@ -187,6 +188,12 @@ void foliage_gpu_culler::programs::cache_uniforms()
                   "u_foliage_cull_planes",
                   bgfx::UniformType::Vec4,
                   uint16_t(FOLIAGE_CULL_MAX_FACES * FOLIAGE_CULL_FACE_PLANES));
+    cache_uniform(nullptr, u_foliage_cull_interaction, "u_foliage_cull_interaction", bgfx::UniformType::Vec4, 2);
+    cache_uniform(nullptr,
+                  u_foliage_cull_stamps,
+                  "u_foliage_cull_stamps",
+                  bgfx::UniformType::Vec4,
+                  uint16_t(FOLIAGE_INTERACTION_STAMPS * 2));
     cache_uniform(nullptr, u_foliage_cull_pass, "u_foliage_cull_pass", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_foliage_cull_occlusion, "u_foliage_cull_occlusion", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_foliage_cull_occlusion_eye, "u_foliage_cull_occlusion_eye", bgfx::UniformType::Vec4);
@@ -339,6 +346,21 @@ void foliage_gpu_culler::bind_cull(const buffers& set,
     gfx::set_uniform(programs_.u_foliage_cull_world, draw.input.world);
     const auto planes = make_cull_planes(view);
     gfx::set_uniform(programs_.u_foliage_cull_planes, planes.data(), uint16_t(planes.size()));
+    bind_interaction(draw.input.interaction);
+}
+
+void foliage_gpu_culler::bind_interaction(const foliage_interaction* interaction) const
+{
+    // The stamps the bodies lay this frame; none bends no plant, and the kernel reads no stamp.
+    std::array<math::vec4, 2> box{};
+    std::array<math::vec4, FOLIAGE_INTERACTION_STAMPS * 2> stamps{};
+    const uint32_t count = interaction != nullptr ? write_foliage_interaction_stamps(*interaction, stamps.data()) : 0u;
+    if(count > 0)
+    {
+        box = {math::vec4(interaction->box.min, float(count)), math::vec4(interaction->box.max, 0.0f)};
+        gfx::set_uniform(programs_.u_foliage_cull_stamps, stamps.data(), uint16_t(count * 2));
+    }
+    gfx::set_uniform(programs_.u_foliage_cull_interaction, box.data(), uint16_t(box.size()));
 }
 
 void foliage_gpu_culler::bind_occlusion(const buffers& set, const foliage_occlusion* occlusion, uint32_t counter_base, uint32_t record_base) const

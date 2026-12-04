@@ -33,6 +33,8 @@ class foliage_scatter_ring;
 class foliage_gpu_store;
 class foliage_store;
 class foliage_colliders;
+class foliage_interactors;
+struct foliage_interaction;
 struct foliage_type;
 struct foliage_scatter_source;
 struct foliage_select_input;
@@ -86,8 +88,8 @@ struct foliage_type_draw
     /// Its mesh as the wind reads it (get_foliage_type_shape, u_foliage_shape): its lowest y, 1 over its height, its
     /// height, and the height of the centre of its bounds.
     math::vec4 shape{0.0f, 1.0f, 1.0f, 0.0f};
-    /// How it sways beyond its lean (get_foliage_type_sway, foliage_wind.sh's u_foliage_sway[0]): its Wind Stiffness and
-    /// its Branch Sway.
+    /// How it sways beyond its lean (get_foliage_type_sway, foliage_wind.sh's u_foliage_sway[0]): its Wind Stiffness,
+    /// its Branch Sway and its Interaction.
     math::vec4 sway{0.0f};
     /// Where its branches reach out from (get_foliage_type_branches, foliage_wind.sh's u_foliage_sway[1]): the x and z of
     /// its trunk's axis in the mesh's root space (its origin without a trunk), the trunk's radius, and 1 over how far
@@ -164,8 +166,9 @@ public:
                  foliage_gpu_store*& gpu) -> bool;
 
     /// Sets the project's foliage settings (settings::graphics_settings::foliage_settings): the scales on top of each
-    /// component's Density Scale and Distance Scale, and the metres within which plants sway in their shadows.
-    void set_project_settings(float density, float distance, float shadow_wind_distance);
+    /// component's Density Scale and Distance Scale, the metres within which plants sway in their shadows, and the
+    /// seconds bodies' trails take to fade (0 lays no plant over).
+    void set_project_settings(float density, float distance, float shadow_wind_distance, float interaction_recovery);
 
     /// The project's foliage Density Scale, 0 to 1: the share of every component's drawn plants it keeps.
     auto get_project_density() const -> float
@@ -191,6 +194,17 @@ public:
     {
         return project_shadow_wind_distance_;
     }
+
+    /// Seconds the plants bodies laid over take to stand up again (the project's foliage Interaction Recovery); 0 lays
+    /// no plant over.
+    auto get_interaction_recovery() const -> float
+    {
+        return project_interaction_recovery_;
+    }
+
+    /// Every stamp the bodies of the main scene lay this frame while the game runs (foliage_interactors), which each
+    /// draw picks from (select_foliage_interaction); none in edit mode.
+    auto get_interaction() const -> const foliage_interaction&;
 
     /// Lets go of the GPU copies of stores, and the rings of Around Camera rules, nothing drew for a while; once a
     /// render frame.
@@ -302,6 +316,12 @@ private:
 
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
     std::unique_ptr<foliage_colliders> colliders_;
+    std::unique_ptr<foliage_interactors> interactors_;
+    /// Seconds of game time bodies bent plants for since play began: what the bodies' trails age by.
+    double interaction_time_ = 0.0;
+    /// Where the main scene's cameras are this frame: with more bodies than the interactors take, the nearest bend
+    /// plants.
+    std::vector<math::vec3> interaction_eyes_;
     std::map<hpp::uuid, std::unique_ptr<foliage_gpu_store>> gpu_stores_;
     /// The last get_kept_instance_count of each store: the store it counted (dropped with it, release_idle), its
     /// revision and the density, and the count.
@@ -323,6 +343,7 @@ private:
     float project_density_ = 1.0f;
     float project_distance_ = 1.0f;
     float project_shadow_wind_distance_ = 15.0f;
+    float project_interaction_recovery_ = 1.5f;
 };
 
 } // namespace unravel

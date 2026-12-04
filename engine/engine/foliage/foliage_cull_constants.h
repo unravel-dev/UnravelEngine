@@ -37,6 +37,16 @@ constexpr uint32_t FOLIAGE_GI_CANOPY_FIXED_POINT = 4096;
 /// The words of a type's row in the far canopy splat (cs_foliage_far_canopy.eshader): its far colour, its crown's
 /// radius and top, its cull reach at unit focal, its max distance and its fade width.
 constexpr uint32_t FOLIAGE_FAR_CANOPY_TYPE_UINTS = 8;
+/// The most stamps that bend a draw's plants (select_foliage_interaction), the ones nearest its camera: the cull
+/// kernel reads them from a uniform array.
+constexpr uint32_t FOLIAGE_INTERACTION_STAMPS = 32;
+/// The steps a plant's bend's x and z are packed in (pack_foliage_interaction_bend): each from -this to this, a row of
+/// FOLIAGE_INTERACTION_PACK_ROW of them, so both fit a float's whole numbers exactly.
+constexpr float FOLIAGE_INTERACTION_PACK_STEPS = 2047.0f;
+constexpr float FOLIAGE_INTERACTION_PACK_ROW = 4096.0f;
+/// The least radius a plant's bend fades out over (get_foliage_interaction_bend), in metres.
+constexpr float FOLIAGE_INTERACTION_MIN_RADIUS = 0.01f;
+
 /// The fixed-point sums the far canopy splat keeps for each texel of its map.
 constexpr uint32_t FOLIAGE_FAR_CANOPY_SUMS = 8;
 
@@ -75,8 +85,10 @@ struct foliage_cull_type_row
     float thinning_keep = 1.0f;
     /// Metres the frustum's sphere grows by whatever the plant's scale (foliage_select_type::offset_margin).
     float offset_margin = 0.0f;
+    /// How far bodies lay the plants over (foliage_select_type::interaction); 0 works out no bend.
+    float interaction = 0.0f;
 };
-static_assert(sizeof(foliage_cull_type_row) == 76, "a type's row is the 19 uints cs_foliage_cull.eshader reads");
+static_assert(sizeof(foliage_cull_type_row) == 80, "a type's row is the 20 uints cs_foliage_cull.eshader reads");
 
 /// A run of records the cull appends to (foliage_gpu_cull_plan::runs).
 struct foliage_cull_run
@@ -152,6 +164,12 @@ inline constexpr foliage_cull_constant FOLIAGE_CULL_CONSTANTS[] = {
     {"FOLIAGE_TYPE_THINNING_SCREEN_SIZE", offsetof(foliage_cull_type_row, thinning_screen_size) / 4},
     {"FOLIAGE_TYPE_THINNING_KEEP", offsetof(foliage_cull_type_row, thinning_keep) / 4},
     {"FOLIAGE_TYPE_OFFSET_MARGIN", offsetof(foliage_cull_type_row, offset_margin) / 4},
+    {"FOLIAGE_TYPE_INTERACTION", offsetof(foliage_cull_type_row, interaction) / 4},
+    {"FOLIAGE_INTERACTION_STAMPS", FOLIAGE_INTERACTION_STAMPS},
+    {"FOLIAGE_INTERACTION_STAMP_VECTORS", FOLIAGE_INTERACTION_STAMPS * 2},
+    {"FOLIAGE_INTERACTION_PACK_STEPS", FOLIAGE_INTERACTION_PACK_STEPS},
+    {"FOLIAGE_INTERACTION_PACK_ROW", FOLIAGE_INTERACTION_PACK_ROW},
+    {"FOLIAGE_INTERACTION_MIN_RADIUS", FOLIAGE_INTERACTION_MIN_RADIUS},
     {"FOLIAGE_THINNING_FADE", FOLIAGE_THINNING_FADE},
     {"FOLIAGE_SHADOW_MIN_PRESENCE", FOLIAGE_SHADOW_MIN_PRESENCE},
     {"FOLIAGE_GI_CANOPY_TYPE_UINTS", FOLIAGE_GI_CANOPY_TYPE_UINTS},

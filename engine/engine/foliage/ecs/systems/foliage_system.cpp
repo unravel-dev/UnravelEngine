@@ -1,5 +1,6 @@
 #include "foliage_system.h"
 
+#include <engine/ecs/components/basic_component.h>
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/scene.h>
@@ -9,6 +10,7 @@
 #include <engine/foliage/foliage_collision.h>
 #include <engine/foliage/foliage_culling.h>
 #include <engine/foliage/foliage_gpu_store.h>
+#include <engine/foliage/foliage_interaction.h>
 #include <engine/foliage/foliage_query.h>
 #include <engine/foliage/foliage_renderer.h>
 #include <engine/foliage/foliage_scatter.h>
@@ -19,6 +21,7 @@
 #include <engine/rendering/mesh.h>
 #include <engine/physics/ecs/systems/physics_system.h>
 #include <engine/profiler/profiler.h>
+#include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/model.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/threading/threader.h>
@@ -253,9 +256,56 @@ auto get_terrain_id(const terrain_component& terrain) -> hpp::uuid
     return id != nullptr ? id->id : hpp::uuid{};
 }
 
+/// Whether bodies lay a loaded type of @p component over (foliage_type::interaction), its rules' types included.
+auto lays_plants_over(const foliage_component& component) -> bool
+{
+    const auto bends = [](const asset_handle<foliage_type>& handle)
+    {
+        const auto type = handle.try_get();
+        return type != nullptr && type->interaction > 0.0f;
+    };
+    const auto& rules = component.get_placement_rules();
+    return std::any_of(component.get_types().begin(), component.get_types().end(), bends) ||
+           std::any_of(rules.begin(),
+                       rules.end(),
+                       [&](const foliage_placement_rule& rule)
+                       {
+                           return bends(rule.type);
+                       });
+}
+
+/// Whether bodies bend the plants of @p registry: the game runs (@p physics), the plants stand up again after
+/// (@p recovery), and a loaded type of one of its active Foliage components lays its plants over.
+auto can_bodies_bend_plants(const physics_backend* physics, float recovery, entt::registry& registry) -> bool
+{
+    if(physics == nullptr || !(recovery > 0.0f))
+    {
+        return false;
+    }
+    auto view = registry.view<foliage_component, active_component>();
+    return std::any_of(view.begin(),
+                       view.end(),
+                       [&](entt::entity entity)
+                       {
+                           return lays_plants_over(view.get<foliage_component>(entity));
+                       });
+}
+
+/// Where the active cameras of @p registry are, into @p eyes.
+void gather_interaction_eyes(entt::registry& registry, std::vector<math::vec3>& eyes)
+{
+    eyes.clear();
+    for(const auto entity : registry.view<camera_component, active_component>())
+    {
+        eyes.push_back(registry.get<camera_component>(entity).get_camera().get_position());
+    }
+}
+
 } // namespace
 
-foliage_system::foliage_system() : colliders_(std::make_unique<foliage_colliders>())
+foliage_system::foliage_system()
+    : colliders_(std::make_unique<foliage_colliders>())
+    , interactors_(std::make_unique<foliage_interactors>())
 {
 }
 foliage_system::~foliage_system() = default;
@@ -273,11 +323,15 @@ auto foliage_system::init(rtti::context& ctx) -> bool
 void foliage_system::on_play_begin(rtti::context& /*ctx*/)
 {
     colliders_->reset();
+    interactors_->reset();
+    interaction_time_ = 0.0;
 }
 
 void foliage_system::on_play_end(rtti::context& /*ctx*/)
 {
     colliders_->reset();
+    interactors_->reset();
+    interaction_time_ = 0.0;
 }
 
 void foliage_system::on_destroy_component(entt::registry& r, entt::entity e)
@@ -324,6 +378,11 @@ void foliage_system::on_frame_update(scene& scn, const frame_times& times)
     auto view = registry.view<foliage_component>();
     if(view.begin() == view.end())
     {
+        // A main scene without plants keeps no trails for the ones a later scene brings.
+        if(&scn == &engine::context().get_cached<ecs>().get_scene())
+        {
+            interactors_->reset();
+        }
         return;
     }
     for(const auto entity : view)
@@ -351,11 +410,30 @@ void foliage_system::on_frame_update(scene& scn, const frame_times& times)
     {
         return;
     }
-    if(auto* physics = physics_system::find_running_backend(ctx))
+    auto* physics = physics_system::find_running_backend(ctx);
+    if(physics != nullptr)
     {
         APP_SCOPE_PERF("Foliage/Colliders");
         colliders_->update(scn, *physics, project_density_, times.scaled.count());
     }
+    // The bodies bend the plants of the types they lay over while the game runs, on its time: a paused game holds them
+    // as they are. When there are more bodies than it takes, the ones nearest the cameras bend them.
+    if(can_bodies_bend_plants(physics, project_interaction_recovery_, registry))
+    {
+        APP_SCOPE_PERF("Foliage/Interaction");
+        interaction_time_ += double(times.scaled.count());
+        gather_interaction_eyes(registry, interaction_eyes_);
+        interactors_->update(registry, interaction_eyes_, interaction_time_, project_interaction_recovery_);
+    }
+    else
+    {
+        interactors_->reset();
+    }
+}
+
+auto foliage_system::get_interaction() const -> const foliage_interaction&
+{
+    return interactors_->get_interaction();
 }
 
 auto foliage_system::get_mesh_entry(const std::shared_ptr<mesh>& mesh_ptr) -> mesh_cache_entry&
@@ -441,6 +519,7 @@ auto foliage_system::prepare_component_input(const foliage_component& component,
     input.density = get_drawn_density(component);
     input.distance_scale = component.get_distance_scale() * project_distance_;
     input.hidden = component.get_hidden_instances().empty() ? nullptr : &component.get_hidden_instances();
+    input.interaction = nullptr;
     return prepare_types(component.get_types(), component.casts_shadows, input, types);
 }
 
@@ -617,6 +696,7 @@ auto foliage_system::prepare_around_camera(const foliage_component& component,
     input.density = 1.0f;
     input.distance_scale = distance;
     input.hidden = nullptr;
+    input.interaction = nullptr;
     return any_drawn && store->get_instance_count() > 0;
 }
 
@@ -691,9 +771,14 @@ auto foliage_system::get_drawn_density(const foliage_component& component) const
     return foliage_resolve_density(component.get_density_scale() * project_density_);
 }
 
-void foliage_system::set_project_settings(float density, float distance, float shadow_wind_distance)
+void foliage_system::set_project_settings(float density,
+                                          float distance,
+                                          float shadow_wind_distance,
+                                          float interaction_recovery)
 {
     project_shadow_wind_distance_ = std::isfinite(shadow_wind_distance) ? std::clamp(shadow_wind_distance, 0.0f, 100.0f) : 0.0f;
+    project_interaction_recovery_ =
+        std::isfinite(interaction_recovery) ? std::clamp(interaction_recovery, 0.0f, 10.0f) : 0.0f;
     project_density_ = foliage_resolve_density(density);
     project_distance_ = std::isfinite(distance) ? std::max(distance, 0.0f) : 1.0f;
 }
