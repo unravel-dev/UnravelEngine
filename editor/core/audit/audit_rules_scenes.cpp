@@ -324,8 +324,35 @@ void check_foliage_impostors(rule_context& context, const document_scan& scan)
     }
 }
 
-/// The Foliage Types that collide by their trunk or their hull whose mesh's compile found neither: their plants collide
-/// with nothing.
+/// Why the plants of Foliage Type @p type collide with nothing though it asks them to, by its mesh's @p facts: it is
+/// set to collide by a trunk or a hull the mesh's compile did not find, or its Auto Collision takes plants as tall as
+/// trees by their Wind Bend or leaf cards and the mesh has no trunk; empty when they collide as asked. Auto's answer
+/// for anything else depends on its materials, which the audit does not read, and picks only a shape the mesh has.
+auto find_foliage_collision_finding(const foliage_type& type, const mesh_facts& facts) -> std::string
+{
+    if(type.collision == foliage_collision::trunk && !facts.has_trunk)
+    {
+        return "The Foliage Type collides by its trunk, and its mesh has none: its plants collide with nothing.";
+    }
+    if(type.collision == foliage_collision::convex && !facts.has_hull)
+    {
+        return "The Foliage Type collides by its convex hull, and its mesh's compile found no hull: its plants collide "
+               "with nothing.";
+    }
+    const float height = get_foliage_type_height(type, facts.detail_bounds);
+    const bool is_plant = type.wind_bend > 0.0f || facts.canopy_leaf_area > 0.0f;
+    if(type.collision == foliage_collision::automatic && is_plant && height >= FOLIAGE_AUTO_TREE_HEIGHT &&
+       !facts.has_trunk)
+    {
+        return fmt::format(
+            "The Foliage Type's plants stand {:.1f} m tall, as tall as trees, and Auto Collision finds no "
+            "trunk in its mesh: they collide with nothing.",
+            height);
+    }
+    return {};
+}
+
+/// The Foliage Types whose plants collide with nothing though they ask to (find_foliage_collision_finding).
 void check_foliage_collisions(rule_context& context, const document_scan& scan)
 {
     std::map<std::string, const asset_record*> meshes;
@@ -342,18 +369,18 @@ void check_foliage_collisions(rule_context& context, const document_scan& scan)
         const auto mesh = meshes.find(hpp::to_string(type.mesh));
         if(mesh == meshes.end() || !mesh->second->facts.mesh)
         {
-            context.count_unread();
+            // A type on Auto without a mesh asks for nothing yet.
+            if(type.definition->collision != foliage_collision::automatic || !type.mesh.is_nil())
+            {
+                context.count_unread();
+            }
             continue;
         }
-        const auto& facts = *mesh->second->facts.mesh;
-        const bool is_trunk = type.definition->collision == foliage_collision::trunk;
-        if(is_trunk ? !facts.has_trunk : !facts.has_hull)
+        const auto finding = find_foliage_collision_finding(*type.definition, *mesh->second->facts.mesh);
+        if(!finding.empty())
         {
-            context.add(context.make(rules::FOLIAGE_COLLISION_NO_SHAPE,
-                                     make_document_subject(type.type, {}, {}),
-                                     is_trunk ? "The Foliage Type collides by its trunk, and its mesh has none: its plants collide with nothing."
-                                              : "The Foliage Type collides by its convex hull, and its mesh's compile found no hull: its plants "
-                                                "collide with nothing."));
+            context.add(
+                context.make(rules::FOLIAGE_COLLISION_NO_SHAPE, make_document_subject(type.type, {}, {}), finding));
         }
     }
 }

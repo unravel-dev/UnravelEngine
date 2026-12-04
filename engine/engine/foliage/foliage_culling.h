@@ -64,8 +64,8 @@ struct foliage_select_type
     /// scale and the component's (their largest Max World Position Offset): the sphere it is culled by and the boxes
     /// that hold it grow by as much, in the world.
     float offset_margin = 0.0f;
-    /// 0 to 1: how far bodies lay its plants over while they bend plants (foliage_type::interaction,
-    /// apply_foliage_wind); 0 works out no bend for them.
+    /// 0 to 1: how far bodies lay its plants over while they bend plants (get_foliage_type_interaction through
+    /// foliage_type_draw::sway, apply_foliage_wind); 0 works out no bend for them.
     float interaction = 0.0f;
     float max_distance = 0.0f;
     bool casts_shadows = false;

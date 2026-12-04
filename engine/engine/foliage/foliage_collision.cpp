@@ -483,10 +483,15 @@ auto get_colliding_plant_ids(const std::vector<foliage_colliding_plant>& plants)
 }
 
 /// The collision shapes of @p component's palette into @p shapes, by index, of the types and meshes loaded (the
-/// foliage system starts their loads); whether any of them collides.
+/// foliage system starts their loads); whether any of them collides. None does while the component's Plants Collide is
+/// off.
 auto resolve_collision_shapes(const foliage_component& component, std::vector<foliage_collision_shape>& shapes) -> bool
 {
     shapes.clear();
+    if(!component.plants_collide)
+    {
+        return false;
+    }
     bool collides = false;
     for(const auto& handle : component.get_types())
     {
@@ -627,7 +632,8 @@ auto make_foliage_collision_shape(const foliage_type& type, const mesh* mesh_ptr
     {
         return shape;
     }
-    if(type.collision == foliage_collision::trunk && mesh_ptr->get_trunk_bounds().is_populated())
+    const auto kind = get_foliage_type_collision(type, mesh_ptr);
+    if(kind == foliage_collision::trunk && mesh_ptr->get_trunk_bounds().is_populated())
     {
         shape.kind = foliage_collision::trunk;
         shape.trunk = mesh_ptr->get_trunk_bounds();
@@ -635,7 +641,7 @@ auto make_foliage_collision_shape(const foliage_type& type, const mesh* mesh_ptr
         const float box[6] = {shape.trunk.min.x, shape.trunk.min.y, shape.trunk.min.z, shape.trunk.max.x, shape.trunk.max.y, shape.trunk.max.z};
         shape.key = foliage_mix_key(uint64_t(shape.kind), box, sizeof(box));
     }
-    else if(type.collision == foliage_collision::convex && mesh_ptr->get_hull_points().size() >= 4)
+    else if(kind == foliage_collision::convex && mesh_ptr->get_hull_points().size() >= 4)
     {
         shape.kind = foliage_collision::convex;
         shape.hull = type.mesh_asset;
@@ -651,8 +657,7 @@ auto make_foliage_collision_shape(const foliage_type& type, const mesh* mesh_ptr
                 fold = (fold ^ bits) * 0x100000001b3ull;
             }
         }
-        const auto kind = uint64_t(shape.kind);
-        shape.key = foliage_mix_key(kind, &fold, sizeof(fold));
+        shape.key = foliage_mix_key(uint64_t(shape.kind), &fold, sizeof(fold));
     }
     return shape;
 }

@@ -177,6 +177,9 @@ REFLECT_INSPECTOR_INLINE(inspector_asset_handle_physics_material, asset_handle<p
 
 struct inspector_asset_handle_foliage_type : public crtp_meta_type<inspector_asset_handle_foliage_type, inspector_asset_handle>
 {
+    /// Ends an edit of several selected Foliage Types under way: it is recorded as one undo step and saved.
+    void end_inspection(rtti::context& ctx) override;
+
     auto inspect_as_property(rtti::context& ctx, asset_handle<foliage_type>& data) -> inspect_result;
     auto inspect(rtti::context& ctx, entt::meta_any& var, const meta_any_proxy& var_proxy, const var_info& info, const entt::meta_custom& custom) -> inspect_result override;
 };

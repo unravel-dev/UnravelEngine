@@ -61,6 +61,12 @@ public:
 
     /// The instances cast shadows, where their types do.
     bool casts_shadows = true;
+    /// Characters and bodies lay the instances over as they pass, where their types' Interaction does
+    /// (get_foliage_type_interaction).
+    bool bodies_bend_plants = true;
+    /// The instances collide with the bodies near them while the physics runs, where their types' Collision does
+    /// (get_foliage_type_collision).
+    bool plants_collide = true;
 
     /// The rules that scatter types over the terrain: into the store (Generated) or around the camera (Around Camera).
     auto get_placement_rules() const -> const std::vector<foliage_placement_rule>&

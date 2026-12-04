@@ -29,6 +29,12 @@ REFLECT(foliage_collision)
             entt::attribute{"name", "foliage_collision"},
             entt::attribute{"pretty_name", "Collision"},
         })
+        .data<foliage_collision::automatic>("automatic"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "automatic"},
+            entt::attribute{"pretty_name", "Auto"},
+            entt::attribute{"tooltip", "The plants collide as the plant suits. A plant, which leans in the wind, has leaf cards or draws a material with the Foliage shading model, collides by its trunk from 3 m tall, so trees do and grass and shrubs do not, and so does anything that tall standing on a narrow trunk. Anything else, such as a rock, a stump or a log, collides by its convex hull from 0.25 m tall."},
+        })
         .data<foliage_collision::none>("none"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "none"},
@@ -46,6 +52,28 @@ REFLECT(foliage_collision)
             entt::attribute{"name", "convex"},
             entt::attribute{"pretty_name", "Convex"},
             entt::attribute{"tooltip", "The plants collide by the convex hull of their mesh. Use it for rocks, stumps and logs."},
+        });
+}
+
+REFLECT(foliage_interaction_mode)
+{
+    entt::meta_factory<foliage_interaction_mode>{}
+        .type("foliage_interaction_mode"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "foliage_interaction_mode"},
+            entt::attribute{"pretty_name", "Interaction"},
+        })
+        .data<foliage_interaction_mode::automatic>("automatic"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "automatic"},
+            entt::attribute{"pretty_name", "Auto"},
+            entt::attribute{"tooltip", "The plants lay over as far as they lean in the wind, in full up to 1 m tall, less up to 3 m, and trees not at all."},
+        })
+        .data<foliage_interaction_mode::custom>("custom"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "custom"},
+            entt::attribute{"pretty_name", "Custom"},
+            entt::attribute{"tooltip", "The plants lay over as far as Interaction Amount says."},
         });
 }
 
@@ -71,6 +99,12 @@ REFLECT(foliage_type)
         {
             const auto* type = object.try_cast<foliage_type>();
             return type != nullptr && !type->use_impostor && type->thinning_screen_size > 0.0f;
+        });
+    const auto sets_interaction = entt::property_predicate<bool>(
+        [](const entt::meta_any& object)
+        {
+            const auto* type = object.try_cast<foliage_type>();
+            return type != nullptr && type->interaction_mode == foliage_interaction_mode::custom;
         });
     // The bake writes the atlas rows; nobody types them.
     const auto is_baked = entt::property_predicate<bool>(
@@ -294,14 +328,21 @@ REFLECT(foliage_type)
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.01f},
         })
-        .data<&foliage_type::interaction>("interaction"_hs)
+        .data<&foliage_type::interaction_mode>("interaction_mode"_hs)
         .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "interaction"},
+            entt::attribute{"name", "interaction_mode"},
             entt::attribute{"pretty_name", "Interaction"},
-            entt::attribute{"tooltip", "How far the plants lay over away from the characters and bodies that walk or roll through them while the game runs: grass about 1, ferns and shrubs less, trees 0. They stand up again over the project's Interaction Recovery."},
+            entt::attribute{"tooltip", "How far the plants lay over away from the characters and bodies that walk or roll through them while the game runs. Auto works it out from the plant: as far as it leans in the wind, in full up to 1 m tall, less up to 3 m, and trees not at all. Custom takes Interaction Amount. The plants stand up again over the project's Interaction Recovery, and a Foliage component with Bodies Bend Plants off lays none of its plants over."},
+        })
+        .data<&foliage_type::interaction_amount>("interaction_amount"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "interaction_amount"},
+            entt::attribute{"pretty_name", "Interaction Amount"},
+            entt::attribute{"tooltip", "How far the plants lay over: grass about 1, ferns and shrubs less, trees 0."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.01f},
+            entt::attribute{"predicate", sets_interaction},
         })
         .data<&foliage_type::wind_distance>("wind_distance"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -406,7 +447,7 @@ REFLECT(foliage_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "collision"},
             entt::attribute{"pretty_name", "Collision"},
-            entt::attribute{"tooltip", "How the plants collide while the physics runs. Their colliders are made only near bodies, characters and falling ragdolls, and released when those leave, so a forest costs the physics only where something moves through it. A ray cast far from them passes through the plants. Plants that Around Camera rules grow never collide."},
+            entt::attribute{"tooltip", "How the plants collide while the physics runs. Their colliders are made only near bodies, characters and falling ragdolls, and released when those leave, so a forest costs the physics only where something moves through it. A ray cast far from them passes through the plants. Plants that Around Camera rules grow never collide, and neither do the plants of a Foliage component with Plants Collide off."},
         });
 }
 
@@ -451,7 +492,8 @@ SAVE(foliage_type)
     try_save(ar, ser20::make_nvp("collision", obj.collision));
     try_save(ar, ser20::make_nvp("wind_stiffness", obj.wind_stiffness));
     try_save(ar, ser20::make_nvp("wind_branch", obj.wind_branch));
-    try_save(ar, ser20::make_nvp("interaction", obj.interaction));
+    try_save(ar, ser20::make_nvp("interaction_mode", obj.interaction_mode));
+    try_save(ar, ser20::make_nvp("interaction_amount", obj.interaction_amount));
     // Changes here should be reflected in ex::get_format_version<foliage_type>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(foliage_type, ser20::oarchive_associative_t);
@@ -498,7 +540,16 @@ LOAD(foliage_type)
     try_load(ar, ser20::make_nvp("collision", obj.collision));
     try_load(ar, ser20::make_nvp("wind_stiffness", obj.wind_stiffness));
     try_load(ar, ser20::make_nvp("wind_branch", obj.wind_branch));
-    try_load(ar, ser20::make_nvp("interaction", obj.interaction));
+    const bool has_mode = try_load(ar, ser20::make_nvp("interaction_mode", obj.interaction_mode));
+    try_load(ar, ser20::make_nvp("interaction_amount", obj.interaction_amount));
+    // "interaction" is the amount of a type saved without a mode: above 0 it is the type's Custom amount, and 0 leaves
+    // it Auto.
+    float interaction = 0.0f;
+    if(!has_mode && try_load(ar, ser20::make_nvp("interaction", interaction)) && interaction > 0.0f)
+    {
+        obj.interaction_mode = foliage_interaction_mode::custom;
+        obj.interaction_amount = interaction;
+    }
 }
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_type, ser20::iarchive_binary_t);

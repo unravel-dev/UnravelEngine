@@ -1,5 +1,7 @@
 #include "foliage_type.h"
 
+#include <engine/rendering/material_graph/graph_material.h>
+#include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
 
 #define XXH_INLINE_ALL
@@ -330,6 +332,118 @@ auto foliage_lod_table::choose_single(float screen_size) const -> int
         return -1;
     }
     return foliage_find_base_lod(screen_sizes, screen_size);
+}
+
+auto get_foliage_plant_measures(const foliage_type& type, const mesh& mesh_ref) -> foliage_plant_measures
+{
+    foliage_plant_measures measures;
+    measures.detail = mesh_ref.get_detail_bounds();
+    measures.trunk = mesh_ref.get_trunk_bounds();
+    measures.has_hull = mesh_ref.get_hull_points().size() >= 4;
+    measures.leaf_area = mesh_ref.get_canopy_leaf_area();
+    // The materials only tell what the Wind Bend and the leaf cards leave open: the slots the mesh draws.
+    if(type.wind_bend > 0.0f || measures.leaf_area > 0.0f)
+    {
+        return measures;
+    }
+    const auto imported = mesh_ref.get_imported_materials();
+    for(size_t slot = 0; slot < mesh_ref.get_data_groups_count() && !measures.has_foliage_material; ++slot)
+    {
+        const auto& handle = get_foliage_slot_material(type, imported, slot);
+        const auto drawn = handle ? handle.try_get() : nullptr;
+        const auto* graph = drawn ? drawn->safe_cast<graph_material>() : nullptr;
+        measures.are_materials_loaded = measures.are_materials_loaded && (!handle || drawn != nullptr);
+        measures.has_foliage_material =
+            graph != nullptr && graph->get_shading_model() == material_shading_model::foliage;
+    }
+    return measures;
+}
+
+auto get_foliage_type_height(const foliage_type& type, const math::bbox& detail) -> float
+{
+    if(!detail.is_populated())
+    {
+        return 0.0f;
+    }
+    const float scale = 0.5f * (type.scale_range.x + type.scale_range.y);
+    const float height = (detail.max.y - detail.min.y) * scale;
+    return std::isfinite(height) ? std::max(height, 0.0f) : 0.0f;
+}
+
+auto has_foliage_narrow_trunk(const foliage_plant_measures& measures) -> bool
+{
+    if(!measures.trunk.is_populated() || !measures.detail.is_populated())
+    {
+        return false;
+    }
+    const auto& trunk = measures.trunk;
+    const auto& detail = measures.detail;
+    const float trunk_width = std::max(trunk.max.x - trunk.min.x, trunk.max.z - trunk.min.z);
+    const float width = std::max(detail.max.x - detail.min.x, detail.max.z - detail.min.z);
+    return trunk_width <= FOLIAGE_AUTO_TRUNK_SHARE * width;
+}
+
+auto is_foliage_type_plant(const foliage_type& type, const foliage_plant_measures& measures) -> bool
+{
+    return type.wind_bend > 0.0f || measures.leaf_area > 0.0f || measures.has_foliage_material;
+}
+
+auto get_foliage_type_interaction(const foliage_type& type, const mesh* mesh_ptr) -> float
+{
+    if(type.interaction_mode == foliage_interaction_mode::custom)
+    {
+        return std::isfinite(type.interaction_amount) ? std::clamp(type.interaction_amount, 0.0f, 1.0f) : 0.0f;
+    }
+    // A mesh that failed to load measures nothing: it is no low plant.
+    if(mesh_ptr == nullptr || !mesh_ptr->get_detail_bounds().is_populated() || !(type.wind_bend > 0.0f))
+    {
+        return 0.0f;
+    }
+    const float bend = std::min(type.wind_bend, 1.0f);
+    const float span = FOLIAGE_AUTO_TREE_HEIGHT - FOLIAGE_AUTO_FULL_BEND_HEIGHT;
+    const float lower =
+        (FOLIAGE_AUTO_TREE_HEIGHT - get_foliage_type_height(type, mesh_ptr->get_detail_bounds())) / span;
+    return bend * std::clamp(lower, 0.0f, 1.0f);
+}
+
+auto get_foliage_type_collision(const foliage_type& type, const foliage_plant_measures& measures) -> foliage_collision
+{
+    if(type.collision != foliage_collision::automatic)
+    {
+        return type.collision;
+    }
+    if(!measures.detail.is_populated())
+    {
+        return foliage_collision::none;
+    }
+    const float height = get_foliage_type_height(type, measures.detail);
+    if(is_foliage_type_plant(type, measures))
+    {
+        const bool is_tree = height >= FOLIAGE_AUTO_TREE_HEIGHT && measures.trunk.is_populated();
+        return is_tree ? foliage_collision::trunk : foliage_collision::none;
+    }
+    // A material still loading may make it a plant: it collides by its shape once that is known.
+    if(!measures.are_materials_loaded)
+    {
+        return foliage_collision::none;
+    }
+    // A tree whose leaves are part of its mesh stands as tall on a narrow trunk: a hull would wall in its crown.
+    if(height >= FOLIAGE_AUTO_TREE_HEIGHT && has_foliage_narrow_trunk(measures))
+    {
+        return foliage_collision::trunk;
+    }
+    return height >= FOLIAGE_AUTO_SOLID_HEIGHT && measures.has_hull ? foliage_collision::convex
+                                                                    : foliage_collision::none;
+}
+
+auto get_foliage_type_collision(const foliage_type& type, const mesh* mesh_ptr) -> foliage_collision
+{
+    if(type.collision != foliage_collision::automatic)
+    {
+        return type.collision;
+    }
+    return mesh_ptr != nullptr ? get_foliage_type_collision(type, get_foliage_plant_measures(type, *mesh_ptr))
+                               : foliage_collision::none;
 }
 
 } // namespace unravel

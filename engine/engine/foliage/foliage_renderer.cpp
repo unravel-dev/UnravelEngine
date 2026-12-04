@@ -109,14 +109,13 @@ auto get_foliage_type_wind(const foliage_type& type) -> math::vec4
     return {bend, flutter, reach, 0.0f};
 }
 
-auto get_foliage_type_sway(const foliage_type& type, const math::vec4& branches) -> math::vec4
+auto get_foliage_type_sway(const foliage_type& type, const math::vec4& branches, const mesh* mesh_ptr) -> math::vec4
 {
     const float stiffness = std::isfinite(type.wind_stiffness) ? std::clamp(type.wind_stiffness, 0.0f, 0.95f) : 0.0f;
     // Branches that reach no farther than the trunk move nothing, and cost nothing.
     const bool can_sway = branches.w > 0.0f;
     const float branch = can_sway && std::isfinite(type.wind_branch) ? std::clamp(type.wind_branch, 0.0f, 1.0f) : 0.0f;
-    const float interaction = std::isfinite(type.interaction) ? std::clamp(type.interaction, 0.0f, 1.0f) : 0.0f;
-    return {stiffness, branch, interaction, 0.0f};
+    return {stiffness, branch, get_foliage_type_interaction(type, mesh_ptr), 0.0f};
 }
 
 auto get_foliage_type_branches(const mesh& mesh_ref) -> math::vec4

@@ -125,6 +125,10 @@ struct foliage_type_draw
     }
 };
 
+/// Whether bodies lay plants of @p component over: its Bodies Bend Plants is on and a loaded type of it, its rules'
+/// types included, lays its plants over (get_foliage_type_interaction).
+ENGINE_EXPORT auto lays_foliage_plants_over(const foliage_component& component) -> bool;
+
 /**
  * @class foliage_system
  * @brief Keeps the Foliage components' types and stores loading, and their instances on the GPU between frames

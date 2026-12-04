@@ -996,7 +996,8 @@ void register_editor_tools(mcp_tool_registry& registry)
              "to it, as ctrl-click does; [] clears it). asset (a key, or a path relative to app:/data) "
              "selects an asset as a Content Browser click does, so the Inspector shows its details and "
              "import settings (mode add adds it to the selected assets, as ctrl-click does: several textures, "
-             "audio clips or meshes then share one Apply of import settings). Returns the entity selection.",
+             "audio clips or meshes then share one Apply of import settings, and an Inspector edit of several "
+             "Foliage Types reaches every one of them). Returns the entity selection.",
          .input_schema_json =
              R"({"type":"object","properties":{"entity_ids":{"type":"array","items":{"type":"string"}},"mode":{"type":"string","enum":["replace","add"],"default":"replace"},"asset":{"type":"string"}}})",
          .handler =

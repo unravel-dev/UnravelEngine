@@ -803,7 +803,9 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   first paint in app:/data/Foliage), density_scale (0 to 1: the share drawn,
   thinned by each plant's fixed rank, so a lower value keeps a part of what a
   higher one keeps), distance_scale (how much farther every type is drawn),
-  casts_shadows. The plants are in the entity's space: moving it moves them.
+  casts_shadows, bodies_bend_plants and plants_collide (both on by default:
+  off, none of its plants lay over or collide, whatever their types say). The
+  plants are in the entity's space: moving it moves them.
 - A Foliage Type (.foliage, assets_create_batch with type foliage_type; edit
   with assets_set_properties_batch) is one kind of plant: mesh (any imported model, its
   levels of detail from its import), materials (one per slot; empty slots
@@ -840,11 +842,15 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   wind_flutter (0 to 1), wind_branch (Branch Sway, 0 to 1: branches and leaf
   clusters sway on their own, the more the farther they hang out from the
   trunk) and wind_distance
-  (metres past which it stands still; 0 as far as drawn). interaction (0 to 1:
-  grass about 1, ferns and shrubs less, trees 0) is how far its plants lay over
-  away from the dynamic bodies, characters and falling ragdolls that pass
-  through them while the game runs, wind or none; they stand up again over the
-  project setting graphics/foliage interaction_recovery (1.5 s; 0 lays no plant
+  (metres past which it stands still; 0 as far as drawn). interaction_mode is
+  how far its plants lay over away from the dynamic bodies, characters and
+  falling ragdolls that pass through them while the game runs, wind or none:
+  automatic (the default) by its wind_bend up to 1, in full for plants up to
+  1 m tall, less up to 3 m and not at all from 3 m (their height at the middle
+  of scale_range, by the mesh's detail_bounds), so grass, ferns and shrubs bend
+  and rocks and trees do not; custom by interaction_amount (0 to 1, 0 at
+  first: grass about 1, ferns and shrubs less, trees 0). They stand up again
+  over the project setting graphics/foliage interaction_recovery (1.5 s; 0 lays no plant
   over), and so do the plants along the way they went. Where more than 32
   bodies and trail runs reach a view's plants, the ones nearest its camera
   bend them; a character bends them as its capsule, a body of one sphere as
@@ -861,8 +867,17 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   use_impostor on, queues the bakes and lists what is still pending (call it
   with no types until that list is empty). far_canopy (on by default) keeps a
   leafy type's forests past where its plants stop drawing, as a canopy over the
-  terrain in the colour its impostor's bake gives it. collision (none, trunk or
-  convex) makes its plants collide while the physics runs: trunk is a capsule
+  terrain in the colour its impostor's bake gives it. collision (automatic,
+  none, trunk or convex) makes its plants collide while the physics runs:
+  automatic (the default) is trunk for a plant (one with a wind_bend, leaf
+  cards or a material with the Foliage shading model) from 3 m tall and none
+  below, trunk too for anything 3 m tall on a trunk at most a quarter of its
+  width (a tree whose leaves are part of its mesh), and convex for anything
+  else (rocks, stumps, logs) from 0.25 m tall and none below, by the same
+  height as interaction_mode, so a changed scale_range changes what Auto picks
+  for plants already placed; Auto picks only a trunk or hull the mesh's
+  compile found, and none while a material that decides it still loads;
+  trunk is a capsule
   where the mesh's trunk stands, up to half its height or to where its leaf
   cards start if higher (trees);
   convex is the convex hull of the mesh (rocks, stumps; not a set of separate

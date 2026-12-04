@@ -28,7 +28,8 @@ class material;
 /// The most levels of detail a foliage type draws, its impostor included.
 constexpr uint32_t FOLIAGE_MAX_LODS = 8;
 
-/// How a Foliage Type's plants collide with the bodies that come near them (foliage_collision.h).
+/// How a Foliage Type's plants collide with the bodies that come near them (foliage_collision.h). The values are saved:
+/// append only.
 enum class foliage_collision : uint8_t
 {
     /// They do not: bodies and characters pass through.
@@ -37,6 +38,19 @@ enum class foliage_collision : uint8_t
     trunk,
     /// Their whole shape does: the convex hull of the mesh, for rocks and boulders.
     convex,
+    /// As the plant suits, worked out from it (get_foliage_type_collision): trees by their trunk, rocks, stumps and
+    /// logs by their hull, grass and shrubs not at all.
+    automatic,
+};
+
+/// How a Foliage Type sets how far bodies lay its plants over (get_foliage_type_interaction). The values are saved:
+/// append only.
+enum class foliage_interaction_mode : uint8_t
+{
+    /// Worked out from the plant: its Wind Bend and its height.
+    automatic,
+    /// Its Interaction Amount.
+    custom,
 };
 
 /**
@@ -128,9 +142,12 @@ struct foliage_type
     /// 0 to 1: how far its branches and leaf clusters sway on their own in the wind, the more the farther they hang out
     /// from the trunk, those around the plant in turn.
     float wind_branch = 0.0f;
-    /// 0 to 1: how far its plants lay over away from the characters and bodies that walk or roll through them, standing
-    /// up again over the project's Interaction Recovery (foliage_interactors).
-    float interaction = 0.0f;
+    /// How far its plants lay over away from the characters and bodies that walk or roll through them, standing up
+    /// again over the project's Interaction Recovery: worked out from the plant, or its Interaction Amount
+    /// (get_foliage_type_interaction).
+    foliage_interaction_mode interaction_mode = foliage_interaction_mode::automatic;
+    /// 0 to 1: how far its plants lay over with a Custom Interaction; 0 lays none over.
+    float interaction_amount = 0.0f;
     /// Metres from the camera past which the plant stands still in the wind; 0 sways it as far as it is drawn. Still far
     /// plants cost no velocity draw and keep their shadows cached.
     float wind_distance = 120.0f;
@@ -168,9 +185,79 @@ struct foliage_type
     /// The plant's colour seen from afar, linear, from its impostor's bake (get_foliage_impostor_far_colour); its alpha
     /// is 1 once baked, 0 before.
     math::vec4 impostor_far_colour{0.0f};
-    /// How the plants collide with bodies near them while the physics runs: never, by their trunk, or by their hull.
-    foliage_collision collision = foliage_collision::none;
+    /// How the plants collide with bodies near them while the physics runs: as the plant suits, never, by their trunk,
+    /// or by their hull (get_foliage_type_collision).
+    foliage_collision collision = foliage_collision::automatic;
 };
+
+// The Auto heights and trunk share below are named in the Interaction and Collision tooltips (meta foliage_type.cpp)
+// and in the MCP components guide: change them together.
+
+/// Metres: with Auto Interaction, plants up to this tall lay over by their whole Wind Bend, and taller ones less
+/// (get_foliage_type_interaction).
+constexpr float FOLIAGE_AUTO_FULL_BEND_HEIGHT = 1.0f;
+/// Metres: plants this tall are trees to Auto: bodies lay them over not at all, and their trunks collide.
+constexpr float FOLIAGE_AUTO_TREE_HEIGHT = 3.0f;
+/// Metres: with Auto Collision, what is no plant (a rock, a stump, a log) collides by its hull from this tall up;
+/// bodies step and roll over lower ones.
+constexpr float FOLIAGE_AUTO_SOLID_HEIGHT = 0.25f;
+/// The most of a plant's width its trunk spans for has_foliage_narrow_trunk.
+constexpr float FOLIAGE_AUTO_TRUNK_SHARE = 0.25f;
+
+/// What Auto works a Foliage Type's plants out from (get_foliage_plant_measures).
+struct foliage_plant_measures
+{
+    /// The box of the mesh's full-detail level (mesh::get_detail_bounds); empty for a mesh that measures nothing.
+    math::bbox detail;
+    /// The box of its trunk (mesh::get_trunk_bounds); empty without one.
+    math::bbox trunk;
+    /// Its compile found the points of its convex hull (mesh::get_hull_points).
+    bool has_hull = false;
+    /// The area of its leaf cards at full detail (mesh::get_canopy_leaf_area); 0 without separate cards.
+    float leaf_area = 0.0f;
+    /// A material the type draws has the Foliage shading model; read only for a type its Wind Bend and leaf cards do
+    /// not make a plant.
+    bool has_foliage_material = false;
+    /// Every material it draws that was read has finished loading, so has_foliage_material is known: a slot whose
+    /// material failed to load draws none.
+    bool are_materials_loaded = true;
+};
+
+/// What @p type's plants measure, drawing @p mesh_ref with the type's materials.
+ENGINE_EXPORT auto get_foliage_plant_measures(const foliage_type& type, const mesh& mesh_ref) -> foliage_plant_measures;
+
+/// Metres: how tall @p type's plants stand at the middle of its Scale Range, by the full-detail box @p detail; 0 for
+/// an empty box.
+ENGINE_EXPORT auto get_foliage_type_height(const foliage_type& type, const math::bbox& detail) -> float;
+
+/// Whether plants of these @p measures stand on a trunk at most FOLIAGE_AUTO_TRUNK_SHARE of their width across, as a
+/// tree does.
+ENGINE_EXPORT auto has_foliage_narrow_trunk(const foliage_plant_measures& measures) -> bool;
+
+/// Whether @p type draws a plant rather than a rock, a stump or a log, by its @p measures: it leans in the wind (its
+/// Wind Bend), has separate leaf cards, or draws a material with the Foliage shading model.
+ENGINE_EXPORT auto is_foliage_type_plant(const foliage_type& type, const foliage_plant_measures& measures) -> bool;
+
+/**
+ * @brief 0 to 1: how far bodies lay @p type's plants over. Custom: its Interaction Amount. Auto, by @p mesh_ptr: as far
+ * as the plant leans in the wind (its Wind Bend, up to 1) for plants up to FOLIAGE_AUTO_FULL_BEND_HEIGHT tall, falling
+ * to nothing at FOLIAGE_AUTO_TREE_HEIGHT, and 0 while the mesh is not loaded (null) or measures nothing.
+ */
+ENGINE_EXPORT auto get_foliage_type_interaction(const foliage_type& type, const mesh* mesh_ptr) -> float;
+
+/**
+ * @brief How @p type's plants collide: its Collision, or for Auto, by their @p measures: a plant
+ * (is_foliage_type_plant), or anything on a narrow trunk (has_foliage_narrow_trunk), by its trunk from
+ * FOLIAGE_AUTO_TREE_HEIGHT tall, anything else by its hull from FOLIAGE_AUTO_SOLID_HEIGHT tall, and lower ones not at
+ * all; none for a mesh that measures nothing. Auto picks only a shape the mesh has; a set Collision may name one it
+ * lacks (make_foliage_collision_shape).
+ */
+ENGINE_EXPORT auto get_foliage_type_collision(const foliage_type& type, const foliage_plant_measures& measures)
+    -> foliage_collision;
+
+/// How @p type's plants collide, drawing @p mesh_ptr (get_foliage_plant_measures): none for Auto while the mesh is not
+/// loaded (null).
+ENGINE_EXPORT auto get_foliage_type_collision(const foliage_type& type, const mesh* mesh_ptr) -> foliage_collision;
 
 /// The least share of its pixels a fading plant keeps: a dither of 0 would draw it whole (lod_params.x of 0).
 constexpr float FOLIAGE_MIN_FADE = 1.0f / 256.0f;

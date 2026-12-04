@@ -210,6 +210,18 @@ REFLECT(foliage_component)
             entt::attribute{"pretty_name", "Casts Shadows"},
             entt::attribute{"tooltip", "The instances cast shadows, where their types do."},
         })
+        .data<&foliage_component::bodies_bend_plants>("bodies_bend_plants"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "bodies_bend_plants"},
+            entt::attribute{"pretty_name", "Bodies Bend Plants"},
+            entt::attribute{"tooltip", "Characters and bodies lay the plants over as they pass while the game runs, as far as each type's Interaction says. Off, none of this component's plants lay over."},
+        })
+        .data<&foliage_component::plants_collide>("plants_collide"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "plants_collide"},
+            entt::attribute{"pretty_name", "Plants Collide"},
+            entt::attribute{"tooltip", "The plants collide with bodies near them while the physics runs, as each type's Collision says. Off, none of this component's plants collide."},
+        })
         .data<&foliage_component::set_placement_rules, &foliage_component::get_placement_rules>("placement_rules"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "placement_rules"},
@@ -227,6 +239,8 @@ SAVE(foliage_component)
     try_save(ar, ser20::make_nvp("distance_scale", obj.get_distance_scale()));
     try_save(ar, ser20::make_nvp("casts_shadows", obj.casts_shadows));
     try_save(ar, ser20::make_nvp("placement_rules", obj.get_placement_rules()));
+    try_save(ar, ser20::make_nvp("bodies_bend_plants", obj.bodies_bend_plants));
+    try_save(ar, ser20::make_nvp("plants_collide", obj.plants_collide));
 }
 SAVE_INSTANTIATE(foliage_component, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(foliage_component, ser20::oarchive_binary_t);
@@ -259,6 +273,8 @@ LOAD(foliage_component)
     {
         obj.set_placement_rules(rules);
     }
+    try_load(ar, ser20::make_nvp("bodies_bend_plants", obj.bodies_bend_plants));
+    try_load(ar, ser20::make_nvp("plants_collide", obj.plants_collide));
 }
 LOAD_INSTANTIATE(foliage_component, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(foliage_component, ser20::iarchive_binary_t);

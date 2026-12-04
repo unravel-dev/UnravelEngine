@@ -416,7 +416,8 @@ inline auto get_format_version<unravel::foliage_type>() -> uint64_t
     // 7: how dark the middle of its canopy is in ambient light. 8: where its impostor draws its far form.
     // 9: the far canopy and the colour the impostor's bake gives it. 10: how its plants collide.
     // 11: how stiff it stands in the wind and how far its branches sway. 12: how far bodies lay its plants over.
-    return 12;
+    // 13: Auto Interaction and Auto Collision.
+    return 13;
 }
 
 template<>

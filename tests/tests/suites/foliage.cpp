@@ -80,6 +80,7 @@
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/scene.h>
 #include <engine/engine.h>
+#include <engine/meta/ecs/components/foliage_component.hpp>
 #include <engine/meta/ecs/components/wind_component.hpp>
 #include <engine/physics/backend/physics_backend.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
@@ -91,6 +92,7 @@
 
 #include <serialization/associative_archive.h>
 #include <serialization/binary_archive.h>
+#include <serialization/sparse_document.h>
 
 #include <entt/entity/registry.hpp>
 #include <engine/foliage/foliage_store.h>
@@ -3647,14 +3649,14 @@ void test_wind()
     type.wind_stiffness = 2.0f;
     type.wind_branch = -1.0f;
     const math::vec4 reaching(0.0f, 0.0f, 0.3f, 0.5f);
-    check(get_foliage_type_sway(type, reaching) == math::vec4(0.95f, 0.0f, 0.0f, 0.0f),
+    check(get_foliage_type_sway(type, reaching, nullptr) == math::vec4(0.95f, 0.0f, 0.0f, 0.0f),
           "a type's stiffness is held to 0.95 and its branch sway to 0 or more");
     type.wind_stiffness = 0.4f;
     type.wind_branch = 0.5f;
     foliage_type_draw branching;
-    branching.sway = get_foliage_type_sway(type, reaching);
+    branching.sway = get_foliage_type_sway(type, reaching, nullptr);
     check(branching.sway == math::vec4(0.4f, 0.5f, 0.0f, 0.0f) && branching.sways(0.0f), "a type whose branches sway sways in any wind");
-    branching.sway = get_foliage_type_sway(type, math::vec4(0.0f, 0.0f, 0.3f, 0.0f));
+    branching.sway = get_foliage_type_sway(type, math::vec4(0.0f, 0.0f, 0.3f, 0.0f), nullptr);
     check(branching.sway.y == 0.0f && !branching.sways(0.0f), "branches that reach no farther than the trunk do not sway, and cost nothing");
 
 #ifdef GI_TESTS_SHADER_DIR
@@ -4115,11 +4117,12 @@ void test_interaction()
 
     // How far bodies lay a type over grows its sphere while they bend plants; a small type moves in its shadows then.
     foliage_type type;
-    type.interaction = 0.7f;
+    type.interaction_mode = foliage_interaction_mode::custom;
+    type.interaction_amount = 0.7f;
     foliage_view_draw bent;
     bent.types.resize(1);
     bent.input.types.resize(1);
-    bent.types[0].sway = get_foliage_type_sway(type, math::vec4(0.0f));
+    bent.types[0].sway = get_foliage_type_sway(type, math::vec4(0.0f), nullptr);
     auto& select = bent.input.types[0];
     select.center = math::vec3(0.0f, 0.5f, 0.0f);
     select.radius = 0.5f;
@@ -4769,15 +4772,102 @@ void test_wind_round_trips()
     type.wind_distance = 80.0f;
     type.wind_stiffness = 0.4f;
     type.wind_branch = 0.6f;
-    type.interaction = 0.8f;
+    type.interaction_mode = foliage_interaction_mode::custom;
+    type.interaction_amount = 0.8f;
     const auto loaded = round_trip<ser20::oarchive_associative_t, ser20::iarchive_associative_t>(type);
     check(loaded.wind_bend == 0.7f && loaded.wind_flutter == 0.2f && loaded.wind_distance == 80.0f &&
-              loaded.wind_stiffness == 0.4f && loaded.wind_branch == 0.6f && loaded.interaction == 0.8f,
+              loaded.wind_stiffness == 0.4f && loaded.wind_branch == 0.6f &&
+              loaded.interaction_mode == foliage_interaction_mode::custom && loaded.interaction_amount == 0.8f,
           "a Foliage Type keeps how it sways and how far bodies lay it over");
     const auto binary_type = round_trip<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(type);
-    check(binary_type.wind_stiffness == 0.4f && binary_type.wind_branch == 0.6f && binary_type.interaction == 0.8f,
+    check(binary_type.wind_stiffness == 0.4f && binary_type.wind_branch == 0.6f &&
+              binary_type.interaction_mode == foliage_interaction_mode::custom &&
+              binary_type.interaction_amount == 0.8f,
           "a Foliage Type keeps how stiff it stands, how its branches sway and how far bodies lay it over in a binary "
           "document");
+    const auto automatic = round_trip<ser20::oarchive_binary_t, ser20::iarchive_binary_t>(foliage_type{});
+    check(automatic.interaction_mode == foliage_interaction_mode::automatic &&
+              automatic.collision == foliage_collision::automatic,
+          "a Foliage Type keeps Auto Interaction and Auto Collision");
+
+    // A type saved with one Interaction value and no mode: above 0 it is that Custom amount, and 0 is Auto. Without a
+    // Collision it works its collision out, and None stays None.
+    const auto load_type = [](const std::string& values)
+    {
+        foliage_type type_loaded;
+        const bool is_read =
+            serialization::load_from_document("{\"foliage_type\": {" + values + "}}", "foliage_type", type_loaded);
+        require(is_read, "the test's Foliage Type document loads");
+        return type_loaded;
+    };
+    const auto bent_type = load_type("\"interaction\": 0.7");
+    check(bent_type.interaction_mode == foliage_interaction_mode::custom && bent_type.interaction_amount == 0.7f,
+          "a type saved with an Interaction above 0 keeps it as its Custom amount");
+    check(load_type("\"interaction\": 0.0").interaction_mode == foliage_interaction_mode::automatic,
+          "a type saved with an Interaction of 0 works it out");
+    check(load_type("\"wind_bend\": 1.0").collision == foliage_collision::automatic,
+          "a type saved without a Collision works it out");
+    check(load_type("\"collision\": 0").collision == foliage_collision::none,
+          "a type saved with Collision None keeps it");
+    check(load_type("\"interaction_mode\": 0, \"interaction\": 0.7").interaction_mode ==
+              foliage_interaction_mode::automatic,
+          "a type saved with a mode keeps it, whatever an Interaction value beside it says");
+
+    // An edit carried to another selected type reaches only what it changed: the other keeps its own Interaction and
+    // Collision, and takes them when the edit changes them.
+    const foliage_type before;
+    foliage_type edited = before;
+    edited.density = 9.0f;
+    foliage_type other;
+    other.interaction_mode = foliage_interaction_mode::custom;
+    other.interaction_amount = 0.0f;
+    other.collision = foliage_collision::none;
+    serialization::apply_edit(before, edited, "foliage_type", other);
+    check(other.density == 9.0f && other.interaction_mode == foliage_interaction_mode::custom &&
+              other.interaction_amount == 0.0f && other.collision == foliage_collision::none,
+          "an edit of the density carried to another type leaves its Interaction and Collision as they are");
+    edited.interaction_mode = foliage_interaction_mode::custom;
+    edited.interaction_amount = 0.4f;
+    edited.collision = foliage_collision::trunk;
+    foliage_type third;
+    third.wind_bend = 0.5f;
+    serialization::apply_edit(before, edited, "foliage_type", third);
+    check(
+        third.interaction_mode == foliage_interaction_mode::custom && third.interaction_amount == 0.4f &&
+            third.collision == foliage_collision::trunk && third.density == 9.0f && third.wind_bend == 0.5f,
+        "an edit carried to another type gives it the Interaction and Collision it sets, and the other keeps the rest");
+
+    // A Foliage component's master switches.
+    foliage_component still;
+    still.bodies_bend_plants = false;
+    still.plants_collide = false;
+    std::stringstream component_stream;
+    {
+        ser20::oarchive_associative_t ar(component_stream);
+        try_save(ar, ser20::make_nvp("value", still));
+    }
+    foliage_component still_loaded;
+    {
+        ser20::iarchive_associative_t ar(component_stream);
+        try_load(ar, ser20::make_nvp("value", still_loaded));
+    }
+    check(!still_loaded.bodies_bend_plants && !still_loaded.plants_collide,
+          "a Foliage component keeps Bodies Bend Plants and Plants Collide off");
+    std::stringstream binary_stream;
+    {
+        ser20::oarchive_binary_t ar(binary_stream);
+        try_save(ar, ser20::make_nvp("value", still));
+    }
+    foliage_component still_binary;
+    {
+        ser20::iarchive_binary_t ar(binary_stream);
+        try_load(ar, ser20::make_nvp("value", still_binary));
+    }
+    check(!still_binary.bodies_bend_plants && !still_binary.plants_collide,
+          "a Foliage component keeps Bodies Bend Plants and Plants Collide off in a binary document");
+    const foliage_component fresh;
+    check(fresh.bodies_bend_plants && fresh.plants_collide,
+          "a new Foliage component lets bodies bend its plants and its plants collide");
 
     // And how it thins out far away, in a scene file and a binary document.
     foliage_type thinning;
@@ -4807,7 +4897,8 @@ void test_wind_round_trips()
               distant_binary.impostor_far_colour == distant.impostor_far_colour,
           "a Foliage Type keeps its Far Canopy and its baked far colour, in a scene file and in a binary document");
 
-    for(const auto collision : {foliage_collision::trunk, foliage_collision::convex})
+    for(const auto collision :
+        {foliage_collision::none, foliage_collision::trunk, foliage_collision::convex, foliage_collision::automatic})
     {
         foliage_type colliding;
         colliding.collision = collision;
@@ -4816,7 +4907,9 @@ void test_wind_round_trips()
         check(kept.collision == collision && binary.collision == collision,
               "a Foliage Type keeps its Collision, in a scene file and in a binary document");
     }
-    check(foliage_type{}.collision == foliage_collision::none, "a new Foliage Type's plants do not collide");
+    check(foliage_type{}.collision == foliage_collision::automatic &&
+              foliage_type{}.interaction_mode == foliage_interaction_mode::automatic,
+          "a new Foliage Type works out how its plants collide and how far bodies lay them over");
 }
 
 /// The far canopy: the colour the impostor's bake gives it, which types join it, and its weight, the complement of the
@@ -4968,9 +5061,11 @@ void test_far_canopy()
 /// The trunk of the collision tests' plants: 0.3 m across each way from its middle, 2 m tall.
 const math::bbox COLLISION_TRUNK(math::vec3(-0.3f, 0.0f, -0.3f), math::vec3(0.3f, 2.0f, 0.3f));
 
-/// A 2 m box standing on its origin (a rock), its trunk box @p trunk (empty for none) and, with @p has_hull, its corners
-/// as its hull points, loaded in system memory and registered as @p name for the plants of a test to collide by.
-auto make_collision_mesh(const std::string& name, const math::bbox& trunk, bool has_hull = true) -> asset_handle<mesh>
+/// A 2 m box standing on its origin (a rock), its trunk box @p trunk (empty for none), with @p has_hull its corners as
+/// its hull points and @p leaf_area of leaf cards, loaded in system memory and registered as @p name for the plants of
+/// a test to collide by.
+auto make_collision_mesh(const std::string& name, const math::bbox& trunk, bool has_hull = true, float leaf_area = 0.0f)
+    -> asset_handle<mesh>
 {
     mesh::load_data data;
     data.vertex_format.begin(bgfx::RendererType::Noop).add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float).end();
@@ -5006,6 +5101,7 @@ auto make_collision_mesh(const std::string& name, const math::bbox& trunk, bool 
     submesh.face_start = 0;
     submesh.face_count = data.triangle_count;
     data.trunk_bbox = trunk;
+    data.canopy_leaf_area = leaf_area;
     auto made = std::make_shared<mesh>();
     if(!made->load_mesh(std::move(data), false))
     {
@@ -5102,6 +5198,146 @@ void test_collision_plants()
           "a moved and scaled component's plants collide where they stand, as far as they reach there");
 }
 
+/// Auto Interaction and Auto Collision, worked out from the plant: how far it leans in the wind, its leaf cards, and
+/// its height at the middle of its Scale Range.
+void test_auto_plants()
+{
+    // A 2 m box without leaf cards, and the same with them.
+    const auto box_mesh = make_collision_mesh("auto_box", COLLISION_TRUNK);
+    const auto leafy_mesh = make_collision_mesh("auto_leafy", COLLISION_TRUNK, true, 3.0f);
+    require(static_cast<bool>(box_mesh) && static_cast<bool>(leafy_mesh), "the Auto test meshes are made");
+    const auto box = box_mesh.get();
+    const auto leafy = leafy_mesh.get();
+    const auto at_height = [](foliage_type type, float height)
+    {
+        type.scale_range = math::vec2(height / 2.0f);
+        return type;
+    };
+
+    foliage_type grass;
+    grass.mesh_asset = box_mesh;
+    grass.wind_bend = 1.0f;
+    check_near(get_foliage_type_height(at_height(grass, 0.5f), box->get_detail_bounds()),
+               0.5f,
+               1e-5f,
+               "a type's height is its mesh's at the middle of its Scale Range");
+    check(get_foliage_type_interaction(at_height(grass, 0.5f), box.get()) == 1.0f,
+          "Auto lays a low plant over by its whole Wind Bend");
+    check_near(get_foliage_type_interaction(at_height(grass, 2.0f), box.get()),
+               0.5f,
+               1e-5f,
+               "Auto lays a plant 2 m tall over half as far");
+    check(get_foliage_type_interaction(at_height(grass, 3.0f), box.get()) == 0.0f,
+          "Auto leaves a plant as tall as a tree standing");
+    auto shrub = at_height(grass, 0.5f);
+    shrub.wind_bend = 0.45f;
+    check_near(get_foliage_type_interaction(shrub, box.get()),
+               0.45f,
+               1e-6f,
+               "Auto lays a stiffer plant over as far as it leans in the wind");
+    shrub.wind_bend = 2.0f;
+    check(get_foliage_type_interaction(shrub, box.get()) == 1.0f, "Auto lays a plant over at most fully");
+    auto rock = at_height(grass, 0.5f);
+    rock.wind_bend = 0.0f;
+    check(get_foliage_type_interaction(rock, box.get()) == 0.0f,
+          "Auto lays nothing over that does not lean in the wind");
+    check(get_foliage_type_interaction(grass, nullptr) == 0.0f, "Auto lays nothing over before its mesh loads");
+    auto set = rock;
+    set.interaction_mode = foliage_interaction_mode::custom;
+    set.interaction_amount = 0.3f;
+    check(get_foliage_type_interaction(set, nullptr) == 0.3f,
+          "a Custom Interaction is its amount, with its mesh loaded or not");
+    set.interaction_amount = 4.0f;
+    check(get_foliage_type_interaction(set, nullptr) == 1.0f, "a Custom Interaction is held to 1");
+    set.interaction_amount = std::numeric_limits<float>::quiet_NaN();
+    check(get_foliage_type_interaction(set, nullptr) == 0.0f,
+          "a Custom Interaction that is no number lays nothing over");
+
+    check(get_foliage_type_collision(at_height(grass, 3.0f), box.get()) == foliage_collision::trunk,
+          "Auto makes a tree's trunk collide");
+    check(get_foliage_type_collision(at_height(grass, 2.9f), box.get()) == foliage_collision::none,
+          "bodies pass through a plant lower than a tree");
+    auto still_tree = at_height(rock, 4.0f);
+    still_tree.mesh_asset = leafy_mesh;
+    check(is_foliage_type_plant(still_tree, get_foliage_plant_measures(still_tree, *leafy)) &&
+              get_foliage_type_collision(still_tree, leafy.get()) == foliage_collision::trunk,
+          "a tree that stands still in the wind is a plant by its leaf cards, and its trunk collides");
+    check(get_foliage_type_collision(at_height(rock, 0.25f), box.get()) == foliage_collision::convex,
+          "Auto makes a rock collide by its hull");
+    check(get_foliage_type_collision(at_height(rock, 0.2f), box.get()) == foliage_collision::none,
+          "bodies step and roll over a low stone");
+    check(get_foliage_type_collision(rock, nullptr) == foliage_collision::none,
+          "Auto makes nothing collide before its mesh loads");
+    auto passing = at_height(rock, 1.0f);
+    passing.collision = foliage_collision::none;
+    auto trunked = at_height(grass, 0.5f);
+    trunked.collision = foliage_collision::trunk;
+    check(get_foliage_type_collision(passing, box.get()) == foliage_collision::none &&
+              get_foliage_type_collision(trunked, box.get()) == foliage_collision::trunk,
+          "a Collision set by hand wins over what Auto would pick");
+    // A mesh as wide as the box on a trunk a fifth of its width: a tree whose leaves are part of its mesh.
+    const auto narrow_mesh =
+        make_collision_mesh("auto_narrow", math::bbox(math::vec3(-0.2f, 0.0f, -0.2f), math::vec3(0.2f, 1.0f, 0.2f)));
+    require(static_cast<bool>(narrow_mesh), "the narrow-trunk test mesh is made");
+    const auto narrow = narrow_mesh.get();
+    check(has_foliage_narrow_trunk(get_foliage_plant_measures(rock, *narrow)) &&
+              !has_foliage_narrow_trunk(get_foliage_plant_measures(rock, *box)),
+          "a trunk a fifth of the mesh's width is narrow, three tenths is not");
+    check(get_foliage_type_collision(at_height(rock, 4.0f), narrow.get()) == foliage_collision::trunk,
+          "something 4 m tall on a narrow trunk collides by its trunk, not by a hull around its crown");
+    check(get_foliage_type_collision(at_height(rock, 4.0f), box.get()) == foliage_collision::convex &&
+              get_foliage_type_collision(at_height(rock, 2.0f), narrow.get()) == foliage_collision::convex,
+          "a tall block on a wide foot and a low shape on a narrow one collide by their hulls");
+    // A mesh that draws a material with the Foliage shading model is a plant, wind or none: low, bodies pass through.
+    auto shaded = get_foliage_plant_measures(at_height(rock, 0.5f), *box);
+    shaded.has_foliage_material = true;
+    check(is_foliage_type_plant(rock, shaded) &&
+              get_foliage_type_collision(at_height(rock, 0.5f), shaded) == foliage_collision::none,
+          "a mesh drawn with a Foliage material is a plant without Wind Bend or leaf cards, and a low one does not "
+          "collide");
+    // Auto picks only a shape the mesh has: a tall plant without a trunk and a rock without a hull do not collide.
+    const auto bare_mesh = make_collision_mesh("auto_bare", math::bbox{}, false);
+    require(static_cast<bool>(bare_mesh), "the bare test mesh is made");
+    const auto bare = bare_mesh.get();
+    check(get_foliage_type_collision(at_height(grass, 4.0f), bare.get()) == foliage_collision::none &&
+              get_foliage_type_collision(at_height(rock, 1.0f), bare.get()) == foliage_collision::none,
+          "Auto picks no trunk or hull the mesh's compile did not find");
+    check(foliage_type{}.interaction_amount == 0.0f,
+          "a type switched to Custom lays nothing over until its amount is set");
+    auto loading = get_foliage_plant_measures(at_height(rock, 1.0f), *box);
+    loading.are_materials_loaded = false;
+    check(get_foliage_type_collision(at_height(rock, 1.0f), loading) == foliage_collision::none,
+          "a rock collides by its hull only once its materials have loaded and tell it is no plant");
+    const auto unmeasured = std::make_shared<mesh>();
+    check(get_foliage_type_interaction(at_height(grass, 0.5f), unmeasured.get()) == 0.0f &&
+              get_foliage_type_collision(at_height(rock, 1.0f), unmeasured.get()) == foliage_collision::none,
+          "a mesh that measures nothing, as one that failed to load, lays nothing over and collides with nothing");
+    const auto hull = make_foliage_collision_shape(at_height(rock, 1.0f), box.get());
+    check(hull.kind == foliage_collision::convex && hull.hull == box_mesh,
+          "a rock with Auto Collision collides by its mesh's hull");
+    check(get_foliage_type_sway(at_height(grass, 2.0f), math::vec4(0.0f), box.get()).z == 0.5f,
+          "a plant sways by the bend Auto works out for it");
+
+    // Whether bodies lay a component's plants over: its switch, and a type of it that Auto lays over.
+    auto& am = engine::context().get_cached<asset_manager>();
+    const auto register_type = [&](const std::string& name, const foliage_type& type)
+    {
+        const std::string key = "engine:/embedded/foliage_test/" + name + ".foliage";
+        am.unload_asset<foliage_type>(key);
+        return am.get_asset_from_instance<foliage_type>(key, std::make_shared<foliage_type>(type));
+    };
+    const auto grass_type = register_type("auto_grass", at_height(grass, 0.5f));
+    const auto rock_type = register_type("auto_rock", rock);
+    foliage_component meadow;
+    meadow.set_types({rock_type, grass_type});
+    check(lays_foliage_plants_over(meadow), "bodies lay over the plants of a component with a type Auto lays over");
+    meadow.bodies_bend_plants = false;
+    check(!lays_foliage_plants_over(meadow), "bodies lay over no plant of a component with Bodies Bend Plants off");
+    foliage_component stones;
+    stones.set_types({rock_type});
+    check(!lays_foliage_plants_over(stones), "bodies lay over no plant of a component whose types stand still");
+}
+
 /// What a colliding plant gets: its type's shape, where it is drawn, turned and scaled as drawn.
 void test_collision_colliders()
 {
@@ -5111,6 +5347,7 @@ void test_collision_colliders()
 
     foliage_type grass;
     grass.mesh_asset = rock_mesh;
+    grass.collision = foliage_collision::none;
     foliage_type tree = grass;
     tree.collision = foliage_collision::trunk;
     foliage_type boulder = grass;
@@ -5339,6 +5576,13 @@ void test_collision_follows_bodies(rtti::context& ctx)
     update();
     check(!hits_tree(2.0f) && hits_tree(70.0f), "the ball moved away takes the colliders along");
 
+    component.plants_collide = false;
+    update();
+    check(!hits_tree(70.0f), "a Foliage component with Plants Collide off makes none of its plants collide");
+    component.plants_collide = true;
+    update();
+    check(hits_tree(70.0f), "a Foliage component with Plants Collide on again collides again");
+
     const uint32_t far_id = store->decode_cell(get_test_cell(*store, 2, 0)).front().id;
     component.hide_instance(far_id);
     update();
@@ -5438,6 +5682,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_gi_canopy_shader_math());
     RUN_CASE(test_far_canopy());
     RUN_CASE(test_collision_plants());
+    RUN_CASE(test_auto_plants());
     RUN_CASE(test_collision_colliders());
     RUN_CASE(test_collision_backend(ctx, physics_backend_type::box3d, "Box3D"));
     RUN_CASE(test_collision_backend(ctx, physics_backend_type::bullet, "Bullet"));

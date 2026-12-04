@@ -198,6 +198,40 @@ void internal_m2n_foliage_set_casts_shadows(entt::entity id, bool value)
     }
 }
 
+auto internal_m2n_foliage_get_bodies_bend_plants(entt::entity id) -> bool
+{
+    if(auto comp = safe_get_component<foliage_component>(id))
+    {
+        return comp->bodies_bend_plants;
+    }
+    return false;
+}
+
+void internal_m2n_foliage_set_bodies_bend_plants(entt::entity id, bool value)
+{
+    if(auto comp = safe_get_component<foliage_component>(id))
+    {
+        comp->bodies_bend_plants = value;
+    }
+}
+
+auto internal_m2n_foliage_get_plants_collide(entt::entity id) -> bool
+{
+    if(auto comp = safe_get_component<foliage_component>(id))
+    {
+        return comp->plants_collide;
+    }
+    return false;
+}
+
+void internal_m2n_foliage_set_plants_collide(entt::entity id, bool value)
+{
+    if(auto comp = safe_get_component<foliage_component>(id))
+    {
+        comp->plants_collide = value;
+    }
+}
+
 } // namespace
 
 void register_foliage_component_script_bindings()
@@ -217,6 +251,10 @@ void register_foliage_component_script_bindings()
     reg.add_internal_call("internal_m2n_foliage_set_distance_scale", script_internal_call(internal_m2n_foliage_set_distance_scale));
     reg.add_internal_call("internal_m2n_foliage_get_casts_shadows", script_internal_call(internal_m2n_foliage_get_casts_shadows));
     reg.add_internal_call("internal_m2n_foliage_set_casts_shadows", script_internal_call(internal_m2n_foliage_set_casts_shadows));
+    reg.add_internal_call("internal_m2n_foliage_get_bodies_bend_plants", script_internal_call(internal_m2n_foliage_get_bodies_bend_plants));
+    reg.add_internal_call("internal_m2n_foliage_set_bodies_bend_plants", script_internal_call(internal_m2n_foliage_set_bodies_bend_plants));
+    reg.add_internal_call("internal_m2n_foliage_get_plants_collide", script_internal_call(internal_m2n_foliage_get_plants_collide));
+    reg.add_internal_call("internal_m2n_foliage_set_plants_collide", script_internal_call(internal_m2n_foliage_set_plants_collide));
 }
 
 } // namespace unravel

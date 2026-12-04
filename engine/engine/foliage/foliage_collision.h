@@ -82,8 +82,9 @@ struct foliage_colliding_plant
     uint32_t instance = 0;
 };
 
-/// The collision shape of @p type, whose mesh is @p mesh_ptr: none without the mesh, and where the mesh's compile found
-/// no trunk for a Trunk type or no hull points for a Convex one.
+/// The collision shape of @p type, whose mesh is @p mesh_ptr, by the collision it resolves to
+/// (get_foliage_type_collision): none without the mesh, and where the mesh's compile found no trunk for a trunk or no
+/// hull points for a hull.
 ENGINE_EXPORT auto make_foliage_collision_shape(const foliage_type& type, const mesh* mesh_ptr) -> foliage_collision_shape;
 
 /// The bodies of @p registry that bend plants, where they are drawn, into @p bodies: dynamic and kinematic bodies that

@@ -88,8 +88,10 @@ ENGINE_EXPORT auto get_foliage_type_wind(const foliage_type& type) -> math::vec4
 
 /// How a plant of @p type whose branches reach out as @p branches says (get_foliage_type_branches) sways beyond its
 /// lean (foliage_type_draw::sway): its Wind Stiffness (0 to 0.95), its Branch Sway (0 to 1; 0 when the branches reach
-/// no farther than the trunk, where it would move nothing), its Interaction (0 to 1) and 0.
-ENGINE_EXPORT auto get_foliage_type_sway(const foliage_type& type, const math::vec4& branches) -> math::vec4;
+/// no farther than the trunk, where it would move nothing), how far bodies lay it over (0 to 1,
+/// get_foliage_type_interaction, by its mesh @p mesh_ptr) and 0.
+ENGINE_EXPORT auto get_foliage_type_sway(const foliage_type& type, const math::vec4& branches, const mesh* mesh_ptr)
+    -> math::vec4;
 
 /// Where the branches of a plant drawn with @p mesh_ref reach out from (foliage_type_draw::branches): the x and z of its
 /// trunk's axis in the mesh's root space (get_foliage_impostor_trunk: a trunk taller than it is wide under leaf cards;

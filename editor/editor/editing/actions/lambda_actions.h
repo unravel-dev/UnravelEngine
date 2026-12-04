@@ -45,8 +45,8 @@ struct tracked_lambda_action_t : crtp_meta_type<tracked_lambda_action_t, editing
 };
 
 // Undoable lambda action that is not a scene edit: it changes settings an inspector stages for an
-// asset (import settings before Apply). Doing or undoing it marks neither the scene nor the prefab
-// being edited as unsaved.
+// asset (import settings before Apply), or assets an inspector saves itself (Foliage Types edited
+// together). Doing or undoing it marks neither the scene nor the prefab being edited as unsaved.
 struct tracked_editor_state_action_t : tracked_lambda_action_t
 {
     using tracked_lambda_action_t::tracked_lambda_action_t;

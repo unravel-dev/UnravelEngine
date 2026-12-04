@@ -1395,11 +1395,18 @@ void test_foliage_collision_rule()
     };
     const auto tree = make_mesh("app:/data/Trees/fir.gltf", true);
     const auto swaying = make_mesh("app:/data/Trees/skinned.gltf", false);
-    in.assets = {tree, swaying};
-    const auto make_type = [](const std::string& key, const audit::asset_record& mesh, unravel::foliage_collision collision)
+    // A skinned tree 8 m tall: Auto takes its swaying plants for trees and finds no trunk in its mesh.
+    auto tall_swaying = make_mesh("app:/data/Trees/skinned tall.gltf", false);
+    tall_swaying.facts.mesh->detail_bounds = math::bbox(math::vec3(-2.0f, 0.0f, -2.0f), math::vec3(2.0f, 8.0f, 2.0f));
+    in.assets = {tree, swaying, tall_swaying};
+    const auto make_type = [](const std::string& key,
+                              const audit::asset_record& mesh,
+                              unravel::foliage_collision collision,
+                              float wind_bend = 0.0f)
     {
         auto definition = std::make_shared<unravel::foliage_type>();
         definition->collision = collision;
+        definition->wind_bend = wind_bend;
         audit::foliage_type_use use;
         use.type = key;
         use.mesh = mesh.uid;
@@ -1411,7 +1418,15 @@ void test_foliage_collision_rule()
     const auto trunkless = make_type("app:/data/Trees/skinned.foliage", swaying, unravel::foliage_collision::trunk);
     const auto hull_less = make_type("app:/data/Trees/skinned hull.foliage", swaying, unravel::foliage_collision::convex);
     const auto passing = make_type("app:/data/Trees/skinned passing.foliage", swaying, unravel::foliage_collision::none);
-    in.scan.foliage_types = {trunked, hulled, trunkless, hull_less, passing};
+    const auto automatic =
+        make_type("app:/data/Trees/skinned auto.foliage", swaying, unravel::foliage_collision::automatic);
+    const auto auto_tree = make_type("app:/data/Trees/skinned tall auto.foliage",
+                                     tall_swaying,
+                                     unravel::foliage_collision::automatic,
+                                     0.2f);
+    const auto auto_rock =
+        make_type("app:/data/Trees/skinned tall rock.foliage", tall_swaying, unravel::foliage_collision::automatic);
+    in.scan.foliage_types = {trunked, hulled, trunkless, hull_less, passing, automatic, auto_tree, auto_rock};
     const auto issues = check_with(in, &audit::detail::check_scenes);
     const auto reported = [&](const std::string& key)
     {
@@ -1419,9 +1434,12 @@ void test_foliage_collision_rule()
                            issues.end(),
                            [&](const audit::issue& issue) { return issue.rule == audit::rules::FOLIAGE_COLLISION_NO_SHAPE && issue.where.key == key; });
     };
-    check(count_rule(issues, audit::rules::FOLIAGE_COLLISION_NO_SHAPE) == 2 && reported(trunkless.type) && reported(hull_less.type),
-          "a type colliding by a trunk or a hull its mesh's compile did not find is reported; types whose mesh has them and "
-          "one that does not collide are not");
+    check(count_rule(issues, audit::rules::FOLIAGE_COLLISION_NO_SHAPE) == 3 && reported(trunkless.type) &&
+              reported(hull_less.type) && reported(auto_tree.type),
+          "a type set to collide by a trunk or a hull its mesh's compile did not find is reported, and so is one on "
+          "Auto whose swaying plants are as tall as trees without a trunk; types whose mesh has them, one that does "
+          "not collide, one on Auto whose mesh measures nothing and a still one on Auto, whose materials decide, are "
+          "not");
 }
 
 void test_foliage_thinning_edge()

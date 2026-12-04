@@ -2436,25 +2436,120 @@ void inspect_foliage_impostor_bake(rtti::context& ctx, const asset_handle<foliag
     ImGui::SetItemTooltipEx("%s", "Draws the mesh from every frame again and writes the impostor's atlases beside the type.");
 }
 
-/// Puts on the rows of @p type what its settings, mesh and bake make of them: a Wind Stiffness without a Wind Bend or
-/// an Interaction changes nothing, an Interaction lays nothing over while the project's Interaction Recovery
-/// (@p interaction_recovery) is 0 and lays a mesh too tall to move in its shadows over without them, a Branch Sway over
-/// a mesh that reaches no farther than its trunk moves nothing, a Canopy Occlusion over a mesh without a canopy darkens
-/// nothing, a Far Impostor Screen Size that leaves no far form changes nothing, a far canopy waits for the impostor's
-/// colour, and a Collision whose shape the mesh's compile did not find collides with nothing.
+/// What Auto Interaction makes of @p type, whose plants lay over by @p interaction, drawing @p mesh_ref.
+auto describe_auto_interaction(const foliage_type& type, const mesh& mesh_ref, float interaction) -> std::string
+{
+    if(!mesh_ref.get_detail_bounds().is_populated())
+    {
+        return "Auto leaves the plants standing: the mesh's compile measured no bounds.";
+    }
+    if(!(type.wind_bend > 0.0f))
+    {
+        return "Auto leaves the plants standing: they do not lean in the wind.";
+    }
+    const float height = get_foliage_type_height(type, mesh_ref.get_detail_bounds());
+    if(height >= FOLIAGE_AUTO_TREE_HEIGHT)
+    {
+        return fmt::format(
+            "Auto leaves the plants standing: they are {:.1f} m tall, and plants from {:g} m up are trees.",
+            height,
+            FOLIAGE_AUTO_TREE_HEIGHT);
+    }
+    return fmt::format(
+        "Auto lays the plants over by {:.2f}, by their Wind Bend and their height of {:.1f} m at the middle "
+        "of their Scale Range.",
+        interaction,
+        height);
+}
+
+/// What Auto Collision makes of @p type, drawing @p mesh_ref: a warning where it finds no shape for plants that ask for
+/// one.
+auto describe_auto_collision(const foliage_type& type, const mesh& mesh_ref) -> row_note
+{
+    const auto measures = get_foliage_plant_measures(type, mesh_ref);
+    if(!measures.detail.is_populated())
+    {
+        return {false, "Auto picks None: the mesh's compile measured no bounds."};
+    }
+    const float height = get_foliage_type_height(type, measures.detail);
+    const bool is_plant = is_foliage_type_plant(type, measures);
+    if(!is_plant && !measures.are_materials_loaded && height >= FOLIAGE_AUTO_SOLID_HEIGHT)
+    {
+        return {
+            false,
+            "Auto picks None until the type's materials load: one with the Foliage shading model makes it a plant."};
+    }
+    if(is_plant && height >= FOLIAGE_AUTO_TREE_HEIGHT && !measures.trunk.is_populated())
+    {
+        return {true,
+                fmt::format("Auto picks None: these are plants {:.1f} m tall, as tall as trees, and the mesh's compile "
+                            "found no trunk to collide by.",
+                            height)};
+    }
+    if(!is_plant && height >= FOLIAGE_AUTO_SOLID_HEIGHT && !measures.has_hull &&
+       get_foliage_type_collision(type, measures) == foliage_collision::none)
+    {
+        return {true, "Auto picks None: these are no plants, and the mesh's compile found no hull to collide by."};
+    }
+    switch(get_foliage_type_collision(type, measures))
+    {
+        case foliage_collision::trunk:
+            return {false,
+                    is_plant
+                        ? fmt::format("Auto picks Trunk: these are plants {:.1f} m tall, and plants from {:g} m up "
+                                      "are trees.",
+                                      height,
+                                      FOLIAGE_AUTO_TREE_HEIGHT)
+                        : fmt::format("Auto picks Trunk: they stand {:.1f} m tall on a narrow trunk, as a tree "
+                                      "whose leaves are part of its mesh does.",
+                                      height)};
+        case foliage_collision::convex:
+            return {
+                false,
+                fmt::format("Auto picks Convex: these are no plants, as they do not lean in the wind, have no leaf "
+                            "cards and draw no material with the Foliage shading model, and at {:.2f} m tall they "
+                            "stop bodies. One hull wraps the whole mesh, so pick None for a set of separate stones.",
+                            height)};
+        default:
+            return {false,
+                    is_plant
+                        ? fmt::format("Auto picks None: these are plants {:.1f} m tall, and bodies pass through "
+                                      "plants lower than {:g} m.",
+                                      height,
+                                      FOLIAGE_AUTO_TREE_HEIGHT)
+                        : fmt::format("Auto picks None: at {:.2f} m tall they are lower than the {:g} m that stops "
+                                      "bodies.",
+                                      height,
+                                      FOLIAGE_AUTO_SOLID_HEIGHT)};
+    }
+}
+
+/// Puts on the rows of @p type what its settings, mesh and bake make of them: what Auto Interaction and Auto Collision
+/// pick, a Wind Stiffness without a Wind Bend or an Interaction changes nothing, an Interaction lays nothing over while
+/// the project's Interaction Recovery (@p interaction_recovery) is 0 and lays a mesh too tall to move in its shadows
+/// over without them, a Branch Sway over a mesh that reaches no farther than its trunk moves nothing, a Canopy
+/// Occlusion over a mesh without a canopy darkens nothing, a Far Impostor Screen Size that leaves no far form changes
+/// nothing, a far canopy waits for the impostor's colour, and a Collision whose shape the mesh's compile did not find
+/// collides with nothing.
 void add_foliage_type_notes(row_notes& notes, const foliage_type& type, float interaction_recovery)
 {
-    if(type.wind_stiffness > 0.0f && !(type.wind_bend > 0.0f) && !(type.interaction > 0.0f))
+    auto mesh_ptr = type.mesh_asset ? type.mesh_asset.try_get() : nullptr;
+    const bool is_mesh_loaded = mesh_ptr && !asset_handle<mesh>::is_empty(mesh_ptr);
+    const float interaction = get_foliage_type_interaction(type, is_mesh_loaded ? mesh_ptr.get() : nullptr);
+    if(type.wind_stiffness > 0.0f && !(type.wind_bend > 0.0f) && !(interaction > 0.0f))
     {
         notes.add("wind_stiffness",
                   {true, "Wind Stiffness shapes the lean, so it does nothing while Wind Bend and Interaction are 0."});
     }
-    if(type.interaction > 0.0f && !(interaction_recovery > 0.0f))
+    if(is_mesh_loaded && type.interaction_mode == foliage_interaction_mode::automatic)
     {
-        notes.add("interaction", {true, "No plant lays over while the project's Interaction Recovery is 0."});
+        notes.add("interaction_mode", {false, describe_auto_interaction(type, *mesh_ptr, interaction)});
     }
-    auto mesh_ptr = type.mesh_asset ? type.mesh_asset.try_get() : nullptr;
-    if(!mesh_ptr || asset_handle<mesh>::is_empty(mesh_ptr))
+    if(interaction > 0.0f && !(interaction_recovery > 0.0f))
+    {
+        notes.add("interaction_mode", {true, "No plant lays over while the project's Interaction Recovery is 0."});
+    }
+    if(!is_mesh_loaded)
     {
         return;
     }
@@ -2477,9 +2572,9 @@ void add_foliage_type_notes(row_notes& notes, const foliage_type& type, float in
     const auto& detail = mesh_ptr->get_detail_bounds();
     const float reach =
         detail.is_populated() ? 0.5f * math::length(detail.max - detail.min) + math::length(detail.get_center()) : 0.0f;
-    if(type.interaction > 0.0f && interaction_recovery > 0.0f && reach > FOLIAGE_SHADOW_SWAY_MAX_REACH)
+    if(interaction > 0.0f && interaction_recovery > 0.0f && reach > FOLIAGE_SHADOW_SWAY_MAX_REACH)
     {
-        notes.add("interaction",
+        notes.add("interaction_mode",
                   {true,
                    fmt::format("At scale 1 the plants reach farther than {:.0f} m from their base, so they lay over "
                                "without their shadows: only plants that reach less move in their shadows.",
@@ -2489,7 +2584,12 @@ void add_foliage_type_notes(row_notes& notes, const foliage_type& type, float in
     {
         notes.add("wind_branch", {true, "The branches do not sway: the mesh reaches out no farther than its trunk."});
     }
-    if(type.collision != foliage_collision::none && make_foliage_collision_shape(type, mesh_ptr.get()).kind == foliage_collision::none)
+    if(type.collision == foliage_collision::automatic)
+    {
+        notes.add("collision", describe_auto_collision(type, *mesh_ptr));
+    }
+    const bool collides = get_foliage_type_collision(type, mesh_ptr.get()) != foliage_collision::none;
+    if(collides && make_foliage_collision_shape(type, mesh_ptr.get()).kind == foliage_collision::none)
     {
         notes.add("collision",
                   {true,
@@ -2497,7 +2597,236 @@ void add_foliage_type_notes(row_notes& notes, const foliage_type& type, float in
                    "morph targets, and no hull for a flat mesh."});
     }
 }
+
+/// The other selected Foliage Types the drawn one's edits reach, in the project and loaded, after a load still running;
+/// one whose load failed is left out.
+auto get_other_foliage_types(rtti::context& ctx) -> std::vector<asset_handle<foliage_type>>
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    std::vector<asset_handle<foliage_type>> types;
+    for(const auto& other : multi_edit::get_other_assets())
+    {
+        auto handle = am.get_asset<foliage_type>(other.key);
+        const auto type = handle.try_get(true);
+        if(type && !asset_handle<foliage_type>::is_empty(type) && asset_actions::is_project_asset(other.key))
+        {
+            types.push_back(std::move(handle));
+        }
+    }
+    return types;
+}
+
+/// Asks for the other selected Foliage Types without waiting: a save reloads a type, and one nothing asks for loads
+/// again only when asked, which an edit reaching it would wait for.
+void keep_other_foliage_types_loaded(rtti::context& ctx)
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    for(const auto& other : multi_edit::get_other_assets())
+    {
+        (void)am.get_asset<foliage_type>(other.key).try_get();
+    }
+}
+
+/// The root a Foliage Type's document is saved under.
+constexpr const char* FOLIAGE_TYPE_DOCUMENT_ROOT = "foliage_type";
+
+/// A Foliage Type's key and its document.
+struct foliage_type_document
+{
+    std::string key;
+    std::string document;
+};
+
+/// The drawn Foliage Type's key and document, @p drawn_key and @p drawn, then those of the other selected types
+/// @p others, as they are.
+auto save_foliage_type_documents(const std::string& drawn_key,
+                                 const std::string& drawn,
+                                 const std::vector<asset_handle<foliage_type>>& others)
+    -> std::vector<foliage_type_document>
+{
+    std::vector<foliage_type_document> documents{{drawn_key, drawn}};
+    for(const auto& handle : others)
+    {
+        documents.push_back({handle.id(), serialization::save_to_document(*handle.get(), FOLIAGE_TYPE_DOCUMENT_ROOT)});
+    }
+    return documents;
+}
+
+/// The Foliage Type under @p key, loaded, after a load still running; null when it does not load.
+auto find_loaded_foliage_type(rtti::context& ctx, const std::string& key) -> std::shared_ptr<foliage_type>
+{
+    const auto type = ctx.get_cached<asset_manager>().get_asset<foliage_type>(key).try_get(true);
+    return type && !asset_handle<foliage_type>::is_empty(type) ? type : nullptr;
+}
+
+/// Loads each of @p documents into its Foliage Type, saves it and draws its thumbnail again.
+void put_foliage_types(const std::vector<foliage_type_document>& documents)
+{
+    auto& ctx = engine::context();
+    auto& am = ctx.get_cached<asset_manager>();
+    for(const auto& document : documents)
+    {
+        const auto type = find_loaded_foliage_type(ctx, document.key);
+        if(type && asset_actions::is_project_asset(document.key))
+        {
+            serialization::load_from_document(document.document, FOLIAGE_TYPE_DOCUMENT_ROOT, *type);
+            const auto handle = am.get_asset<foliage_type>(document.key);
+            asset_actions::save_foliage_type(ctx, handle);
+            ctx.get_cached<thumbnail_manager>().regenerate_thumbnail(handle.uid());
+        }
+    }
+}
+
+/// Records an edit of several selected Foliage Types: one undo step puts each back to its document in @p before and
+/// forward to its document in @p after, and saves it. Doing it saves them now; an edit that changed none records
+/// nothing.
+void record_foliage_types_edit(rtti::context& ctx,
+                               std::vector<foliage_type_document> before,
+                               std::vector<foliage_type_document> after)
+{
+    const auto changed = std::mismatch(before.begin(),
+                                       before.end(),
+                                       after.begin(),
+                                       after.end(),
+                                       [](const foliage_type_document& lhs, const foliage_type_document& rhs)
+                                       {
+                                           return lhs.document == rhs.document;
+                                       });
+    if(changed.first == before.end())
+    {
+        return;
+    }
+    ctx.get_cached<editing_manager>().do_action<tracked_editor_state_action_t>(
+        "Edit Foliage Types",
+        [after = std::move(after)]()
+        {
+            put_foliage_types(after);
+        },
+        [before = std::move(before)]()
+        {
+            put_foliage_types(before);
+        });
+}
+
+/// An edit of several selected Foliage Types, from its first change to its end.
+struct foliage_types_edit
+{
+    /// The keys of the drawn type and of the other selected types when it started.
+    std::vector<std::string> selection;
+    /// The types it reaches, the drawn one first, each as it was before the edit.
+    std::vector<foliage_type_document> before;
+    /// What each of the others loads as the drawn one changes.
+    multi_edit::asset_edit carrier;
+    /// The drawn type's document after its last change, and what each other type loaded for it: the edit's end, which
+    /// a type reloaded since then does not show.
+    std::string drawn_after;
+    std::vector<multi_edit::asset_edit::load> loads;
+};
+
+/// The edit of several selected Foliage Types under way; inspectors draw on the main thread only.
+hpp::optional<foliage_types_edit> foliage_types_edit_under_way;
+
+/// The key of the drawn Foliage Type, @p drawn_key, then those of the other selected types.
+auto get_foliage_type_selection(const std::string& drawn_key) -> std::vector<std::string>
+{
+    std::vector<std::string> keys{drawn_key};
+    for(const auto& other : multi_edit::get_other_assets())
+    {
+        keys.push_back(other.key);
+    }
+    return keys;
+}
+
+/// Starts an edit of the drawn Foliage Type @p drawn_key, as it was before this frame's change (its document
+/// @p drawn_before), and of the other selected types, as they are: one still reloading after a save is waited for.
+void start_foliage_types_edit(rtti::context& ctx, const std::string& drawn_key, const std::string& drawn_before)
+{
+    auto before = save_foliage_type_documents(drawn_key, drawn_before, get_other_foliage_types(ctx));
+    std::vector<std::string> others_before;
+    for(auto it = before.begin() + 1; it != before.end(); ++it)
+    {
+        others_before.push_back(it->document);
+    }
+    multi_edit::asset_edit carrier(entt::resolve<foliage_type>(),
+                                   FOLIAGE_TYPE_DOCUMENT_ROOT,
+                                   before.front().document,
+                                   std::move(others_before));
+    foliage_types_edit_under_way =
+        foliage_types_edit{get_foliage_type_selection(drawn_key), std::move(before), std::move(carrier)};
+}
+
+/// @p document with @p load over it: what a type loads for an edit, from where it was before the edit.
+auto load_over_document(const std::string& document, const multi_edit::asset_edit::load& load) -> std::string
+{
+    foliage_type type;
+    serialization::load_from_document(document, FOLIAGE_TYPE_DOCUMENT_ROOT, type);
+    {
+        const serialization::scoped_path_filter filter(FOLIAGE_TYPE_DOCUMENT_ROOT, load.paths);
+        serialization::load_from_document(load.document, FOLIAGE_TYPE_DOCUMENT_ROOT, type);
+    }
+    return serialization::save_to_document(type, FOLIAGE_TYPE_DOCUMENT_ROOT);
+}
+
+/// Carries the drawn Foliage Type's change in this frame, from its document @p frame_before to @p drawn, to the other
+/// types of the edit under way. A type still loading is passed over: each change carries the whole edit, and its end
+/// loads it.
+void carry_foliage_types_edit(rtti::context& ctx, const std::string& frame_before, std::string drawn)
+{
+    auto& edit = *foliage_types_edit_under_way;
+    edit.drawn_after = std::move(drawn);
+    auto loads = edit.carrier.carry(frame_before, edit.drawn_after);
+    if(loads.empty())
+    {
+        return;
+    }
+    auto& am = ctx.get_cached<asset_manager>();
+    for(size_t index = 0; index < loads.size() && index + 1 < edit.before.size(); ++index)
+    {
+        const auto type = am.get_asset<foliage_type>(edit.before[index + 1].key).try_get();
+        if(type && !asset_handle<foliage_type>::is_empty(type))
+        {
+            const serialization::scoped_path_filter filter(FOLIAGE_TYPE_DOCUMENT_ROOT, loads[index].paths);
+            serialization::load_from_document(loads[index].document, FOLIAGE_TYPE_DOCUMENT_ROOT, *type);
+        }
+    }
+    edit.loads = std::move(loads);
+}
+
+/// Ends the edit of several Foliage Types under way, if any: it is recorded from where each type was before it to where
+/// its last change took each (record_foliage_types_edit).
+void finish_foliage_types_edit(rtti::context& ctx)
+{
+    if(!foliage_types_edit_under_way)
+    {
+        return;
+    }
+    auto edit = std::move(*foliage_types_edit_under_way);
+    foliage_types_edit_under_way.reset();
+    std::vector<foliage_type_document> after;
+    after.reserve(edit.before.size());
+    for(size_t index = 0; index < edit.before.size(); ++index)
+    {
+        const auto& before = edit.before[index];
+        if(index == 0)
+        {
+            after.push_back({before.key, edit.drawn_after.empty() ? before.document : edit.drawn_after});
+        }
+        else
+        {
+            const bool is_carried = index - 1 < edit.loads.size();
+            after.push_back(
+                {before.key,
+                 is_carried ? load_over_document(before.document, edit.loads[index - 1]) : before.document});
+        }
+    }
+    record_foliage_types_edit(ctx, std::move(edit.before), std::move(after));
+}
 } // namespace
+
+void inspector_asset_handle_foliage_type::end_inspection(rtti::context& ctx)
+{
+    finish_foliage_types_edit(ctx);
+}
 
 auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
                                                   entt::meta_any& var,
@@ -2511,20 +2840,69 @@ auto inspector_asset_handle_foliage_type::inspect(rtti::context& ctx,
         return inspect_as_property(ctx, data);
     }
     inspect_result result{};
+    bool edits_others = false;
     {
         auto data_var_proxy = make_mutable_asset_proxy<foliage_type>(var, var_proxy);
         entt::meta_any data_var;
         if(data_var_proxy.impl->getter(data_var))
         {
             row_notes notes(data_var.base().data());
-            if(const auto* type = data_var.try_cast<foliage_type>())
+            const auto* type = data_var.try_cast<foliage_type>();
+            if(type != nullptr)
             {
                 add_foliage_type_notes(notes, *type, ctx.get_cached<foliage_system>().get_interaction_recovery());
             }
-            result |= ::unravel::inspect_var(ctx, data_var, data_var_proxy);
+            // Drawn for several selected types, an edit reaches the others too, and all of them take it in one undo
+            // step of their own (record_foliage_types_edit) that saves them. A changed selection ends an edit.
+            edits_others = type != nullptr && !multi_edit::get_other_assets().empty();
+            const bool is_same_selection =
+                foliage_types_edit_under_way && edits_others &&
+                foliage_types_edit_under_way->selection == get_foliage_type_selection(data.id());
+            if(!is_same_selection)
+            {
+                finish_foliage_types_edit(ctx);
+            }
+            hpp::optional<foliage_type> before;
+            if(edits_others)
+            {
+                before = *type;
+                keep_other_foliage_types_loaded(ctx);
+            }
+            {
+                // While the type reloads after a save the rows show the shared empty asset, which nothing edits.
+                const auto loaded = data.try_get();
+                ImGui::PushReadonly(!loaded || asset_handle<foliage_type>::is_empty(loaded));
+                hpp::optional<inspect_without_undo_scope> without_undo;
+                if(edits_others)
+                {
+                    without_undo.emplace();
+                }
+                result |= ::unravel::inspect_var(ctx, data_var, data_var_proxy);
+                ImGui::PopReadonly();
+            }
+            // A typed value is written in the frame its edit finishes, which reports no change of its own; a click that
+            // changes nothing starts no edit.
+            if(before && (result.changed || result.edit_finished))
+            {
+                auto frame_before = serialization::save_to_document(*before, FOLIAGE_TYPE_DOCUMENT_ROOT);
+                auto drawn = serialization::save_to_document(*type, FOLIAGE_TYPE_DOCUMENT_ROOT);
+                if(foliage_types_edit_under_way || frame_before != drawn)
+                {
+                    if(!foliage_types_edit_under_way)
+                    {
+                        start_foliage_types_edit(ctx, data.id(), frame_before);
+                    }
+                    carry_foliage_types_edit(ctx, frame_before, std::move(drawn));
+                }
+            }
+            // An edit ends where its widget ends it, or once nothing is being edited.
+            if(result.edit_finished || (!result.changed && !ImGui::IsAnyItemActive()))
+            {
+                finish_foliage_types_edit(ctx);
+            }
         }
     }
-    if(result.edit_finished && asset_actions::is_project_asset(data.id()))
+    if(result.edit_finished && !edits_others && asset_actions::is_project_asset(data.id()))
     {
         asset_actions::save_foliage_type(ctx, data);
     }

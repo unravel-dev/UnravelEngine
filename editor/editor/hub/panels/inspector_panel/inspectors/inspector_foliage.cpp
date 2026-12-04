@@ -172,6 +172,11 @@ auto inspector_foliage_component::inspect(rtti::context& ctx,
     const auto* terrain = find_foliage_terrain(data);
     const inspected_context_scope<inspected_foliage_terrain> scope(g_inspected_foliage_terrain,
                                                                    {true, terrain != nullptr ? &terrain->get_layers() : nullptr});
+    row_notes notes(var.base().data());
+    if(!(ctx.get_cached<foliage_system>().get_interaction_recovery() > 0.0f) && lays_foliage_plants_over(data))
+    {
+        notes.add("bodies_bend_plants", {true, "No plant lays over while the project's Interaction Recovery is 0."});
+    }
     return inspect_var_properties(ctx, var, var_proxy, info, custom);
 }
 

@@ -256,13 +256,18 @@ auto get_terrain_id(const terrain_component& terrain) -> hpp::uuid
     return id != nullptr ? id->id : hpp::uuid{};
 }
 
-/// Whether bodies lay a loaded type of @p component over (foliage_type::interaction), its rules' types included.
-auto lays_plants_over(const foliage_component& component) -> bool
+} // namespace
+
+auto lays_foliage_plants_over(const foliage_component& component) -> bool
 {
+    if(!component.bodies_bend_plants)
+    {
+        return false;
+    }
     const auto bends = [](const asset_handle<foliage_type>& handle)
     {
         const auto type = handle.try_get();
-        return type != nullptr && type->interaction > 0.0f;
+        return type != nullptr && get_foliage_type_interaction(*type, type->mesh_asset.try_get().get()) > 0.0f;
     };
     const auto& rules = component.get_placement_rules();
     return std::any_of(component.get_types().begin(), component.get_types().end(), bends) ||
@@ -273,6 +278,9 @@ auto lays_plants_over(const foliage_component& component) -> bool
                            return bends(rule.type);
                        });
 }
+
+namespace
+{
 
 /// Whether bodies bend the plants of @p registry: the game runs (@p physics), the plants stand up again after
 /// (@p recovery), and a loaded type of one of its active Foliage components lays its plants over.
@@ -287,7 +295,7 @@ auto can_bodies_bend_plants(const physics_backend* physics, float recovery, entt
                        view.end(),
                        [&](entt::entity entity)
                        {
-                           return lays_plants_over(view.get<foliage_component>(entity));
+                           return lays_foliage_plants_over(view.get<foliage_component>(entity));
                        });
 }
 
@@ -755,7 +763,7 @@ auto foliage_system::prepare_types(const std::vector<asset_handle<foliage_type>>
         select.shadow_distance = draw.type->shadow_distance;
         draw.wind = get_foliage_type_wind(*draw.type);
         draw.branches = get_foliage_type_branches(*draw.mesh_ptr);
-        draw.sway = get_foliage_type_sway(*draw.type, draw.branches);
+        draw.sway = get_foliage_type_sway(*draw.type, draw.branches, draw.mesh_ptr.get());
         draw.shape = get_foliage_type_shape(detail);
         draw.base_light = get_foliage_type_base_light(*draw.type);
         draw.canopy = get_foliage_type_canopy(*draw.type, draw.mesh_ptr->get_canopy_bounds());

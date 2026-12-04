@@ -489,6 +489,7 @@ void deferred::collect_foliage(const run_context& run)
         {
             continue;
         }
+        const auto* bent_by = view.get<foliage_component>(entity).bodies_bend_plants ? bodies : nullptr;
         for(const auto source : get_foliage_sources(run))
         {
             auto& draw = acquire_foliage_draw(foliage_draws_, foliage_draw_count_);
@@ -507,7 +508,7 @@ void deferred::collect_foliage(const run_context& run)
                     foliage_far_canopy_sources_.push_back(std::move(*far_canopy_source));
                 }
                 // Picked from the eye the shadows pick theirs from: a plant and its shadow bend alike.
-                apply_foliage_interaction(draw, bodies, get_foliage_shadow_eye(select_view.eye));
+                apply_foliage_interaction(draw, bent_by, get_foliage_shadow_eye(select_view.eye));
                 apply_foliage_wind(draw, wind);
                 apply_foliage_thinning(draw, select_view.focal);
                 select_foliage_draw(draw, select_view);
@@ -1053,12 +1054,13 @@ void deferred::gather_foliage_shadow_casters(const run_context& run)
         {
             continue;
         }
+        const auto* bent_by = component.bodies_bend_plants ? bodies : nullptr;
         for(const auto source : get_foliage_sources(run))
         {
             auto& draw = acquire_foliage_draw(foliage_shadow_draws_, foliage_shadow_caster_count_);
             if(prepare_foliage_draw(registry, entity, source, {camera_position, focal, nullptr}, draw))
             {
-                apply_foliage_shadow_interaction(draw, bodies, shadow_eye, wind.shadow_distance);
+                apply_foliage_shadow_interaction(draw, bent_by, shadow_eye, wind.shadow_distance);
                 apply_foliage_wind(draw, wind);
                 unbend_foliage_still_shadows(draw);
                 // The plants a type keeps far away grow wider in their shadows too.

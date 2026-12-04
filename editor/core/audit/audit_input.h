@@ -73,6 +73,8 @@ struct mesh_facts
     float canopy_leaf_area{};
     /// Whether its compile found a trunk (mesh::get_trunk_bounds): what a Foliage Type with Trunk collision collides by.
     bool has_trunk{};
+    /// The box of its full-detail level (mesh::get_detail_bounds): how tall a Foliage Type's plants stand.
+    math::bbox detail_bounds{};
     /// Whether its compile found the points of its convex hull (mesh::get_hull_points): what a Foliage Type with Convex
     /// collision collides by.
     bool has_hull{};

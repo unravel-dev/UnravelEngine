@@ -4,11 +4,14 @@
 #include <entt/entity/handle.hpp>
 #include <entt/meta/meta.hpp>
 
+#include <hpp/optional.hpp>
+#include <serialization/document_paths.h>
 #include <uuid/uuid.h>
 
 #include <functional>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace unravel
@@ -93,6 +96,49 @@ void end_assets();
 
 /// The other selected assets of the drawn asset's type; empty while one asset is drawn.
 auto get_other_assets() -> const std::vector<asset_identity>&;
+
+/**
+ * @brief An edit of the drawn asset carried to the other selected assets of its type, from its first change to its
+ *        end, as an entity's edit is carried (record_edit): only what it changed, element by element in arrays, each
+ *        list keeping the other asset's length, and while a drag moves a number, each other's moves by the same
+ *        amount. It works from every asset's document at the edit's start, so an asset reloaded meanwhile still takes
+ *        all of it, and a value dragged back to where it started puts each other's back too.
+ */
+class asset_edit
+{
+public:
+    /// What one other asset loads: a document under the edit's root, and the paths of it to load.
+    struct load
+    {
+        std::string document;
+        serialization::path_set paths;
+    };
+
+    /**
+     * @param type The assets' reflected type.
+     * @param root The node their documents hold them under.
+     * @param drawn_before The drawn asset's document before the edit.
+     * @param others_before The other assets' documents before the edit.
+     */
+    asset_edit(entt::meta_type type,
+               std::string root,
+               std::string drawn_before,
+               std::vector<std::string> others_before);
+
+    /// Carries the drawn asset's change in this frame, from @p frame_before to @p drawn_after: what each other asset
+    /// loads, in the order of @p others_before; nothing when the frame changed nothing.
+    auto carry(const std::string& frame_before, const std::string& drawn_after) -> std::vector<load>;
+
+private:
+    entt::meta_type type_;
+    std::string root_;
+    std::string drawn_before_;
+    std::vector<std::string> others_before_;
+    /// Every path the edit has changed so far.
+    serialization::path_set changed_;
+    /// The range a drag keeps each moved number in, once the edit has dragged.
+    hpp::optional<std::pair<double, double>> drag_;
+};
 
 } // namespace multi_edit
 } // namespace unravel

@@ -54,8 +54,9 @@ namespace Unravel.Core
     /// hides one with <see cref="HideInstance"/>. The plants themselves are edited in the editor only. A hidden plant
     /// stays hidden until play stops in the editor, and in a game until the scene loads again.
     /// The grass and other plants an Around Camera rule grows are not instances and are not found.
-    /// The plants of a type whose Collision is Trunk or Convex collide while the physics runs, near bodies, characters
-    /// and falling ragdolls: a ray or a cast that hits one reports this component's entity, and
+    /// While the physics runs, the plants of a type whose Collision makes them collide (Auto does for trees, rocks, stumps
+    /// and logs, and Trunk and Convex always do) collide near bodies, characters and falling ragdolls, unless
+    /// <see cref="plantsCollide"/> is off. A ray or a cast that hits one reports this component's entity, and
     /// <see cref="FindInstances"/> around the hit point finds the plant. As with a terrain, a body that touches a plant
     /// raises no collision callback. A ray cast far from every body passes through the plants; to test a line of sight
     /// across a forest, read the plants along it with <see cref="FindInstances"/>.
@@ -176,6 +177,26 @@ namespace Unravel.Core
             set => internal_m2n_foliage_set_casts_shadows(owner, value);
         }
 
+        /// <summary>
+        /// Whether characters and bodies lay the plants over as they pass, as far as each type's Interaction says. Off,
+        /// none of this component's plants lay over, and plants laid over stand straight at once.
+        /// </summary>
+        public bool bodiesBendPlants
+        {
+            get => internal_m2n_foliage_get_bodies_bend_plants(owner);
+            set => internal_m2n_foliage_set_bodies_bend_plants(owner, value);
+        }
+
+        /// <summary>
+        /// Whether the plants collide with bodies near them while the physics runs, as each type's Collision says. Off,
+        /// from the next physics step none of this component's plants collide.
+        /// </summary>
+        public bool plantsCollide
+        {
+            get => internal_m2n_foliage_get_plants_collide(owner);
+            set => internal_m2n_foliage_set_plants_collide(owner, value);
+        }
+
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern byte[] internal_m2n_foliage_find_instances(Entity eid, Vector3 center, float radius, int limit, int type, int shape);
 
@@ -217,5 +238,17 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_foliage_set_casts_shadows(Entity eid, bool value);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern bool internal_m2n_foliage_get_bodies_bend_plants(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_foliage_set_bodies_bend_plants(Entity eid, bool value);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern bool internal_m2n_foliage_get_plants_collide(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_foliage_set_plants_collide(Entity eid, bool value);
     }
 }

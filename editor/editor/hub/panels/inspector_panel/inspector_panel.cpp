@@ -1,6 +1,7 @@
 #include "inspector_panel.h"
 #include "inspectors/multi_edit.h"
 #include <engine/audio/audio_clip.h>
+#include <engine/foliage/foliage_type.h>
 #include <engine/rendering/mesh.h>
 #include <graphics/texture.h>
 #include "../panel_toolbar.h"
@@ -358,8 +359,9 @@ void inspector_panel::select_pending_copy(rtti::context& ctx)
 namespace
 {
 
-/// The key and uid of a selected asset whose import settings an Inspector edits; nothing for anything else.
-auto get_import_asset_identity(const entt::meta_any& selected) -> hpp::optional<multi_edit::asset_identity>
+/// The key and uid of a selected asset the Inspector edits together with the other selected ones of its type: one whose
+/// import settings it edits, or a Foliage Type; nothing for anything else.
+auto get_multi_asset_identity(const entt::meta_any& selected) -> hpp::optional<multi_edit::asset_identity>
 {
     if(const auto* texture = selected.try_cast<asset_handle<gfx::texture>>())
     {
@@ -373,6 +375,10 @@ auto get_import_asset_identity(const entt::meta_any& selected) -> hpp::optional<
     {
         return multi_edit::asset_identity{model->id(), model->uid()};
     }
+    if(const auto* type = selected.try_cast<asset_handle<foliage_type>>())
+    {
+        return multi_edit::asset_identity{type->id(), type->uid()};
+    }
     return hpp::nullopt;
 }
 
@@ -380,16 +386,17 @@ auto get_import_asset_identity(const entt::meta_any& selected) -> hpp::optional<
 
 void inspector_panel::inspect_selected_assets(rtti::context& ctx, entt::meta_any& selected, size_t selections_count)
 {
-    // Several assets of one type whose import settings the Inspector edits draw as the one selected last; Apply of its
-    // settings reaches them all. Any other selection has no common rows.
+    // Several assets of one type whose import settings the Inspector edits draw as the one selected last, and Apply of
+    // its settings reaches them all. Several Foliage Types draw so too, and every edit reaches them all. Any other
+    // selection has no common rows.
     auto& em = ctx.get_cached<editing_manager>();
     std::vector<multi_edit::asset_identity> others;
-    const auto shown = get_import_asset_identity(selected);
+    const auto shown = get_multi_asset_identity(selected);
     // An asset the project does not own keeps its settings: a selection holding one has no common Apply.
     bool has_shipped = shown && !asset_actions::is_project_asset(shown->key);
     for(const auto& object : em.get_selections())
     {
-        const auto other = object.type() == selected.type() ? get_import_asset_identity(object) : hpp::nullopt;
+        const auto other = object.type() == selected.type() ? get_multi_asset_identity(object) : hpp::nullopt;
         if(other && shown && other->uid != shown->uid)
         {
             has_shipped = has_shipped || !asset_actions::is_project_asset(other->key);
@@ -401,7 +408,9 @@ void inspector_panel::inspect_selected_assets(rtti::context& ctx, entt::meta_any
         ImGui::Text("%d Items Selected.", static_cast<int>(selections_count));
         return;
     }
-    ImGui::TextDisabled("%d assets selected: Apply of import settings reaches every one of them.",
+    const bool edits_directly = selected.try_cast<asset_handle<foliage_type>>() != nullptr;
+    ImGui::TextDisabled(edits_directly ? "%d Foliage Types selected: edits reach every one of them."
+                                       : "%d assets selected: Apply of import settings reaches every one of them.",
                         static_cast<int>(selections_count));
     multi_edit::begin_assets(std::move(others));
     inspect_object(ctx, selected);

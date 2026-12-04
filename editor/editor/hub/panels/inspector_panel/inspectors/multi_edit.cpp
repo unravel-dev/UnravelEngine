@@ -199,23 +199,34 @@ void collect_differing_paths(simdjson::dom::element lhs, simdjson::dom::element 
     }
 }
 
+/// The node a saved state holds its object under, @p root, parsed by @p parser.
+auto parse_root_node(simdjson::dom::parser& parser,
+                     const std::string& state,
+                     const std::string& root,
+                     simdjson::dom::element& out) -> bool
+{
+    simdjson::dom::element document;
+    return parser.parse(state).get(document) == simdjson::SUCCESS && document[root].get(out) == simdjson::SUCCESS;
+}
+
 /// The component node of a saved component state, parsed by @p parser.
 auto parse_component_node(simdjson::dom::parser& parser, const std::string& state, simdjson::dom::element& out) -> bool
 {
-    simdjson::dom::element document;
-    return parser.parse(state).get(document) == simdjson::SUCCESS &&
-           document[MULTI_EDIT_COMPONENT_ROOT].get(out) == simdjson::SUCCESS;
+    return parse_root_node(parser, state, MULTI_EDIT_COMPONENT_ROOT, out);
 }
 
-/// The paths where two saved states of a component differ, element by element in arrays: what an edit changed.
-auto find_changed_paths(const std::string& before, const std::string& after) -> serialization::path_set
+/// The paths where two saved states of an object differ, held under @p root, element by element in arrays: what an
+/// edit changed.
+auto find_changed_paths(const std::string& before, const std::string& after, const std::string& root)
+    -> serialization::path_set
 {
     serialization::path_set changed;
     simdjson::dom::parser before_parser;
     simdjson::dom::parser after_parser;
     simdjson::dom::element before_node;
     simdjson::dom::element after_node;
-    if(parse_component_node(before_parser, before, before_node) && parse_component_node(after_parser, after, after_node))
+    if(parse_root_node(before_parser, before, root, before_node) &&
+       parse_root_node(after_parser, after, root, after_node))
     {
         collect_differing_paths(before_node, after_node, {}, changed);
     }
@@ -319,7 +330,8 @@ auto find_pairing_array(const entt::meta_type& component_type, const std::string
 }
 
 /**
- * @brief The documents an edit of the drawn entity is loaded into the others from, one per target.
+ * @brief The documents an edit of the drawn entity is loaded into the others from, one per target. The states hold
+ * their object under one root: a component's, or an asset's (multi_edit::asset_edit).
  *
  * Each is the drawn entity's state after the edit, written for one target: a list keeps the target's own length,
  * and one shorter than the edited element grows to it, taking the drawn entity's elements it gains whole; the
@@ -347,19 +359,21 @@ public:
     };
 
     edit_carrier(const entt::meta_type& component_type,
+                 std::string root,
                  const std::string& before,
                  const std::string& after,
                  const serialization::path_set& changed,
                  hpp::optional<drag_range> drag)
         : type_(component_type)
+        , root_(std::move(root))
         , changed_(changed)
         , after_state_(after)
         , drag_(drag)
     {
-        has_after_ = parse_component_node(after_parser_, after, after_node_);
+        has_after_ = parse_root_node(after_parser_, after, root_, after_node_);
         simdjson::dom::parser before_parser;
         simdjson::dom::element before_node;
-        if(!has_after_ || !parse_component_node(before_parser, before, before_node))
+        if(!has_after_ || !parse_root_node(before_parser, before, root_, before_node))
         {
             return;
         }
@@ -382,7 +396,7 @@ public:
     auto make_load(const std::string& target_before) -> target_load
     {
         simdjson::dom::element target_node;
-        if(!has_after_ || !parse_component_node(target_parser_, target_before, target_node))
+        if(!has_after_ || !parse_root_node(target_parser_, target_before, root_, target_node))
         {
             return {after_state_, changed_};
         }
@@ -400,7 +414,7 @@ public:
                             own ? std::clamp(*own + offset, drag_->min, drag_->max)
                                 : read_number_at_path(after_node_, path).value_or(0.0));
         }
-        load.state = fmt::format("{{\"{}\":", MULTI_EDIT_COMPONENT_ROOT);
+        load.state = fmt::format("{{\"{}\":", root_);
         write_node(after_node_, {}, {numbers, lengths, target_node}, load.state);
         load.state += "}";
         return load;
@@ -545,6 +559,7 @@ private:
     }
 
     entt::meta_type type_;
+    std::string root_;
     serialization::path_set changed_;
     std::string after_state_;
     simdjson::dom::parser after_parser_;
@@ -682,14 +697,15 @@ void record_edit(rtti::context& ctx,
 
     write();
     const auto shown_after = prefab_override_context::save_component_state(state.shown, type);
-    const auto changed = keep_row_paths(find_changed_paths(states_before.front(), shown_after), row_path);
+    const auto changed =
+        keep_row_paths(find_changed_paths(states_before.front(), shown_after, MULTI_EDIT_COMPONENT_ROOT), row_path);
     // A drag moves every entity by the same amounts; a typed or picked value is given to all of them.
     hpp::optional<edit_carrier::drag_range> drag;
     if(state.drag_frame == ImGui::GetFrameCount())
     {
         drag = edit_carrier::drag_range{state.drag_min, state.drag_max};
     }
-    edit_carrier carrier(type, states_before.front(), shown_after, changed, drag);
+    edit_carrier carrier(type, MULTI_EDIT_COMPONENT_ROOT, states_before.front(), shown_after, changed, drag);
 
     auto edits = std::make_shared<composite_action_t>();
     const auto make_step = [&](entt::handle target, const std::string& state_before)
@@ -759,6 +775,46 @@ void end_assets()
 auto get_other_assets() -> const std::vector<asset_identity>&
 {
     return get_state().other_assets;
+}
+
+asset_edit::asset_edit(entt::meta_type type,
+                       std::string root,
+                       std::string drawn_before,
+                       std::vector<std::string> others_before)
+    : type_(std::move(type))
+    , root_(std::move(root))
+    , drawn_before_(std::move(drawn_before))
+    , others_before_(std::move(others_before))
+{
+}
+
+auto asset_edit::carry(const std::string& frame_before, const std::string& drawn_after) -> std::vector<load>
+{
+    const auto changed = find_changed_paths(frame_before, drawn_after, root_);
+    if(changed.empty())
+    {
+        return {};
+    }
+    changed_.insert(changed.begin(), changed.end());
+    const auto& state = get_state();
+    if(state.drag_frame == ImGui::GetFrameCount())
+    {
+        drag_ = std::make_pair(state.drag_min, state.drag_max);
+    }
+    hpp::optional<edit_carrier::drag_range> drag;
+    if(drag_)
+    {
+        drag = edit_carrier::drag_range{drag_->first, drag_->second};
+    }
+    edit_carrier carrier(type_, root_, drawn_before_, drawn_after, changed_, drag);
+    std::vector<load> loads;
+    loads.reserve(others_before_.size());
+    for(const auto& other_before : others_before_)
+    {
+        auto made = carrier.make_load(other_before);
+        loads.push_back({std::move(made.state), std::move(made.paths)});
+    }
+    return loads;
 }
 
 } // namespace multi_edit
