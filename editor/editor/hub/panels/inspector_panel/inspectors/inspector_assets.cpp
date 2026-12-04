@@ -1303,6 +1303,49 @@ auto make_graph_row_tooltip(const std::string& description, const char* fallback
     return description.empty() ? std::string(fallback) : description;
 }
 
+/// The component of @p parameter the Fade of @p graph's Opaque surface reads: 0 to 3 (x or r to w or a); none when the
+/// surface is not Opaque or its Fade reads something else.
+auto find_fade_component(const material_graph& graph, const material_graph_parameter& parameter) -> hpp::optional<int>
+{
+    const int output = find_material_graph_output(graph);
+    if(output < 0 || get_material_blend_mode(graph.nodes[size_t(output)]) != material_blend_mode::opaque)
+    {
+        return {};
+    }
+    const auto* fade = find_material_graph_input(graph.nodes[size_t(output)], MATERIAL_FADE_PIN);
+    const auto source = fade != nullptr ? parse_material_graph_link(fade->link) : material_graph_link_end{};
+    if(source.node.empty() || source.node != parameter.node_id || source.components.size() > 1)
+    {
+        return {};
+    }
+    // A whole value is a scalar's own; a pin named for one component reads that one ("a" of a colour).
+    const auto& component = source.components.empty() ? source.pin : source.components;
+    const int index = component.size() == 1 ? get_material_component_index(component.front()) : 0;
+    return index >= 0 ? hpp::optional<int>(index) : hpp::optional<int>();
+}
+
+/// The note under a parameter whose value fades an Opaque surface, while the value the Fade reads is below 1: what the
+/// fade does, and what makes it the Opacity instead.
+void add_fade_note(row_notes& notes,
+                   const graph_material& graph,
+                   const material_graph_parameter& parameter,
+                   const math::vec4& value)
+{
+    const auto component = find_fade_component(graph.get_graph(), parameter);
+    if(!component || !(value[*component] < 1.0f))
+    {
+        return;
+    }
+    row_note note;
+    note.is_warning = false;
+    note.text = *component == 3
+                    ? "The alpha fades the surface where the camera sees it. Its shadow and the GI keep it "
+                      "whole. A see-through Blend Mode, such as Dithered, makes the alpha its Opacity instead."
+                    : "The value fades the surface where the camera sees it. Its shadow and the GI keep it "
+                      "whole.";
+    notes.add(parameter.name, std::move(note));
+}
+
 /// One parameter's row, its value as the instance draws it, edited as the graph edits its default; an edit overrides
 /// it.
 void draw_graph_parameter_row(rtti::context& ctx,
@@ -1312,6 +1355,8 @@ void draw_graph_parameter_row(rtti::context& ctx,
                               graph_row_changes& changes)
 {
     auto value = instance.get_graph_parameter(parameter.name).value_or(parameter.default_value);
+    row_notes notes(&instance);
+    add_fade_note(notes, graph, parameter, value);
     property_layout layout;
     layout.set_data(make_graph_row_label(parameter.name),
                     make_graph_row_tooltip(parameter.description,
@@ -1319,7 +1364,9 @@ void draw_graph_parameter_row(rtti::context& ctx,
                                            "shared material's draw while it is among the graph's first four registers."));
     layout.set_mixed_path(make_graph_row_path(ctx, GRAPH_PARAMETERS_SEGMENT, parameter.name));
     layout.push_layout();
+    current_row_scope row(&instance, parameter.name, &value);
     const auto edit = inspect_vector_value(ctx, value, make_parameter_value_style(graph.get_graph(), parameter));
+    current_row_scope::draw_notes();
     changes.is_finished = changes.is_finished || edit.edit_finished;
     if(edit.changed && instance.set_graph_parameter(parameter.name, value))
     {
@@ -1419,15 +1466,19 @@ void draw_graph_default_row(rtti::context& ctx,
 {
     auto value = parameter.default_value;
     const bool is_own = is_own_graph_node(mat, parameter.node_id);
+    row_notes notes(&mat);
+    add_fade_note(notes, mat, parameter, value);
     property_layout layout(make_graph_row_label(parameter.name),
                            make_graph_row_tooltip(parameter.description,
                                                   is_own ? "A parameter of the material graph: its default, which "
                                                            "material instances and scripts may change."
                                                          : "A parameter of a material function the graph calls: its "
                                                            "default is the function's."));
+    current_row_scope row(&mat, parameter.name, &value);
     ImGui::BeginDisabled(!is_own || ImGui::IsReadonly());
     const auto edit = inspect_vector_value(ctx, value, make_parameter_value_style(mat.get_graph(), parameter));
     ImGui::EndDisabled();
+    current_row_scope::draw_notes();
     changes.is_finished = changes.is_finished || edit.edit_finished;
     if(edit.changed)
     {

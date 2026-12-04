@@ -461,6 +461,8 @@ void current_row_scope::draw_notes()
     {
         return;
     }
+    // A note reads as text under the value, not in the bold of an overridden one.
+    const property_override_plain_scope plain(engine::context().get_cached<property_override_view>());
     for(std::size_t index = 0; index < notes->size(); ++index)
     {
         const row_note& note = (*notes)[index];
