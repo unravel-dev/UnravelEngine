@@ -1754,7 +1754,18 @@ void material_graph_panel::draw_setting(material_graph_node& node, const materia
             }
             if(edited)
             {
-                set_material_graph_setting(node, setting.name, value);
+                // The Surface Output's Blend Mode keeps its Opacity with it, as the material's Blend Mode row does.
+                const bool is_blend_mode = def != nullptr && def->code == material_node_code::surface_output &&
+                                           setting.name == MATERIAL_BLEND_MODE_SETTING;
+                const auto mode = is_blend_mode ? find_material_blend_mode(value) : hpp::nullopt;
+                if(mode)
+                {
+                    apply_material_graph_blend_mode(graph_, *mode);
+                }
+                else
+                {
+                    set_material_graph_setting(node, setting.name, value);
+                }
                 commit_edit();
             }
             break;

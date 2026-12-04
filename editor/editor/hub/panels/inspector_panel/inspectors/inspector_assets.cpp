@@ -1565,7 +1565,7 @@ void draw_graph_blend_mode_row(rtti::context& ctx,
     {
         edited = mat.get_graph();
     }
-    const bool is_changed = set_material_graph_blend_mode(*edited, *picked);
+    const bool is_changed = apply_material_graph_blend_mode(*edited, *picked);
     changes.is_changed = is_changed || changes.is_changed;
     changes.is_finished = is_changed || changes.is_finished;
 }

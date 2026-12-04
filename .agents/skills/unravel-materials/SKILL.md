@@ -70,6 +70,11 @@ draws them: skill `unravel-rendering`. Driving materials through the editor's MC
   "make it see-through" default (old files' translucent "on", glTF BLEND, legacy PBR Blend, transmission) maps to
   `k_default_translucent_blend_mode` (Dithered today): change that one constant to change them all. See-through
   surfaces occlude nothing for the GI; a forward surface casts a shadow only with Cast Shadow Dithered.
+- The Blend Mode row and the Material Graph window set the mode through `apply_material_graph_blend_mode`: a
+  see-through mode links an unlinked Opacity to the alpha of what feeds Base Color (the Standard graph's
+  `albedo.out.a`), so the colour's alpha, an instance's included, is the Opacity; Opaque removes that link again
+  unless an Opacity Mask Clip masks by it. An Opaque surface never reads alpha on its own: a linked Opacity makes it
+  masked, and a masked surface draws its own shadow program (`draws_own_shadow`) in every shadow pass.
 - A forward graph's own textures get the stages the engine leaves: 7 lit, 13 unlit, one fewer per scene read
   (`get_material_graph_max_textures`, `get_forward_scene_texture_stages`); mg_forward.sh's stage defines and those two
   functions change together, with the "material graphs" suite's stage checks.

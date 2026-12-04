@@ -503,4 +503,13 @@ auto check_material_graph_link(const material_graph& graph,
                                hpp::string_view to_node,
                                hpp::string_view to_pin) -> std::string;
 
+/**
+ * @brief Sets the Blend Mode of @p graph's Surface Output, as a material's Blend Mode row does, and keeps its Opacity
+ * with it. A see-through mode whose Opacity is unlinked and 1 reads the alpha of the colour its Base Color reads (the
+ * Standard graph's Base Color times its Color Map), so that alpha is the surface's Opacity, in each material instance
+ * too. Opaque lets go an Opacity linked that way while no Opacity Mask Clip of its own masks by it: linked, it would
+ * make the surface masked. False when the graph has no Surface Output or already has @p mode.
+ */
+auto apply_material_graph_blend_mode(material_graph& graph, material_blend_mode mode) -> bool;
+
 } // namespace unravel

@@ -967,6 +967,95 @@ void test_standard_material()
           "an opaque material whose base color's alpha is below 1 dithers it out, as the PBR material did");
 }
 
+/// The Opacity of a graph's Surface Output: its link, empty while unlinked.
+auto get_opacity_link(const material_graph& graph) -> std::string
+{
+    const auto* opacity =
+        find_material_graph_input(graph.nodes[size_t(find_material_graph_output(graph))], "opacity_mask");
+    return opacity != nullptr ? opacity->link : std::string();
+}
+
+/// A Blend Mode chosen in the inspector or the Material Graph window keeps the Opacity with it: a see-through Standard
+/// material reads its colour's alpha as its Opacity, so a material instance's Base Color alpha changes it, and Opaque
+/// lets it go again unless the material masks by it on purpose.
+void test_blend_mode_keeps_opacity()
+{
+    std::printf("test_blend_mode_keeps_opacity\n");
+    auto standard = make_standard_material_graph({});
+    check(get_opacity_link(standard).empty() && !compile_material_graph(standard).uses_opacity_mask,
+          "the default Standard material is opaque and reads no alpha");
+    check(apply_material_graph_blend_mode(standard, material_blend_mode::dithered) &&
+              get_opacity_link(standard) == "albedo.out.a",
+          "Dithered reads the Base Color's alpha, times the Color Map's, as the Opacity");
+    const auto dithered = compile_material_graph(standard);
+    check(dithered.blend_mode == material_blend_mode::dithered && !dithered.has_errors() &&
+              contains(dithered.shader, "s.opacity_mask = "),
+          "the dithered surface compiles with its Opacity read from the colour: " + describe(dithered));
+    const bool has_base_color = std::any_of(dithered.parameters.begin(),
+                                            dithered.parameters.end(),
+                                            [](const material_graph_parameter& parameter)
+                                            {
+                                                return parameter.node_id == "base_color";
+                                            });
+    check(has_base_color, "the Base Color is a parameter, which a material instance sets, its alpha with it");
+    check(apply_material_graph_blend_mode(standard, material_blend_mode::translucent) &&
+              get_opacity_link(standard) == "albedo.out.a",
+          "another see-through mode keeps the link");
+    check(apply_material_graph_blend_mode(standard, material_blend_mode::opaque) &&
+              get_opacity_link(standard).empty() && !compile_material_graph(standard).uses_opacity_mask,
+          "Opaque lets the alpha go again, so the surface is not masked by it");
+    check(!apply_material_graph_blend_mode(standard, material_blend_mode::opaque),
+          "setting the mode it has changes nothing");
+
+    standard_surface faded;
+    faded.base_color = math::color(1.0f, 1.0f, 1.0f, 0.5f);
+    auto faded_graph = make_standard_material_graph(faded);
+    apply_material_graph_blend_mode(faded_graph, material_blend_mode::dithered);
+    apply_material_graph_blend_mode(faded_graph, material_blend_mode::opaque);
+    check(compile_material_graph(faded_graph).uses_opacity_mask,
+          "an opaque material masked by its alpha (an Opacity Mask Clip of its own) keeps the link");
+
+    auto textured = make_graph_with_output();
+    const std::string output = textured.nodes[size_t(find_material_graph_output(textured))].id;
+    add_node(textured, "tex", "texture_sample");
+    link(textured, output, "base_color", "tex.rgb");
+    apply_material_graph_blend_mode(textured, material_blend_mode::translucent);
+    check(get_opacity_link(textured) == "tex.a", "a Base Color read from a texture's RGB takes the texture's A");
+    auto linked = make_graph_with_output();
+    add_node(linked, "tex", "texture_sample");
+    add_node(linked, "mask", "texture_sample");
+    link(linked, output, "base_color", "tex.rgb");
+    link(linked, output, "opacity_mask", "mask.r");
+    apply_material_graph_blend_mode(linked, material_blend_mode::dithered);
+    check(get_opacity_link(linked) == "mask.r", "an Opacity linked already stays as it is");
+    apply_material_graph_blend_mode(linked, material_blend_mode::opaque);
+    check(get_opacity_link(linked) == "mask.r", "and Opaque keeps it: the graph masks by it");
+    auto plain = make_graph_with_output();
+    apply_material_graph_blend_mode(plain, material_blend_mode::dithered);
+    check(get_opacity_link(plain).empty(), "a Base Color that reads no colour leaves the Opacity unlinked");
+
+    // A three-component colour has no alpha: its "a" would read 0 and hide the surface.
+    auto narrow = make_graph_with_output();
+    add_node(narrow, "tint", "vector3");
+    add_node(narrow, "shade", "multiply");
+    link(narrow, "shade", "a", "tint");
+    link(narrow, output, "base_color", "shade.out.rgb");
+    apply_material_graph_blend_mode(narrow, material_blend_mode::translucent);
+    check(get_opacity_link(narrow).empty(), "a Base Color of three components leaves the Opacity unlinked");
+
+    // An Opacity typed in stays: a Translucent surface at 0.4 turned Additive keeps 0.4.
+    auto typed = make_graph_with_output();
+    add_node(typed, "tex", "texture_sample");
+    link(typed, output, "base_color", "tex.rgb");
+    set_value(typed, output, "opacity_mask", math::vec4(0.4f));
+    apply_material_graph_blend_mode(typed, material_blend_mode::translucent);
+    apply_material_graph_blend_mode(typed, material_blend_mode::additive);
+    const auto* typed_opacity =
+        find_material_graph_input(typed.nodes[size_t(find_material_graph_output(typed))], "opacity_mask");
+    check(get_opacity_link(typed).empty() && typed_opacity != nullptr && typed_opacity->value.x == 0.4f,
+          "an Opacity set to a value of its own keeps it");
+}
+
 /// Where scripts' Standard properties land: Roughness is Glossiness inverted on a specular material, which has no
 /// Metallic or Roughness Map.
 void test_standard_property_resolution()
@@ -4334,6 +4423,7 @@ void run_material_graph_suite(rtti::context& ctx)
     RUN_CASE(test_graph_defaults());
     RUN_CASE(test_standard_material());
     RUN_CASE(test_specular_workflow());
+    RUN_CASE(test_blend_mode_keeps_opacity());
     RUN_CASE(test_standard_property_resolution());
     RUN_CASE(test_graph_naming_and_estimates());
     RUN_CASE(test_legacy_pbr_material());

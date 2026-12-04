@@ -5205,4 +5205,99 @@ auto check_material_graph_link(const material_graph& graph,
     return find_new_link_error(graph, size_t(to), to_pin, make_material_graph_link(from_node, output.pin, output.components));
 }
 
+namespace
+{
+/// Whether output @p pin of the node at @p index holds four components, its dynamic type resolved by a compile.
+auto has_four_components(const material_graph& graph, size_t index, hpp::string_view pin) -> bool
+{
+    const auto* def = find_material_node_def(graph.nodes[index].type);
+    const auto* output = def != nullptr ? find_material_pin_def(def->outputs, pin) : nullptr;
+    if(output == nullptr)
+    {
+        return false;
+    }
+    const auto compiled = compile_material_graph(graph);
+    const auto& types = compiled.nodes[index].output_types;
+    const size_t output_index = size_t(output - def->outputs.data());
+    return output_index < types.size() && types[output_index] == material_value_type::float4;
+}
+
+/**
+ * @brief The output pin, and the components of it, that read the alpha of the colour @p output's Base Color reads:
+ * "out.a" for a Base Color reading "albedo.out.rgb" of four components, "a" for one reading a texture's "rgb" output
+ * beside its "a". Empty when the Base Color reads no colour's rgb, or when that colour has no alpha the Opacity can be
+ * linked to.
+ */
+auto find_base_color_alpha_pin(const material_graph& graph, const material_graph_node& output) -> std::string
+{
+    const auto* base_color = find_material_graph_input(output, BASE_COLOR_PIN);
+    if(base_color == nullptr || base_color->link.empty())
+    {
+        return {};
+    }
+    const auto source = parse_material_graph_link(base_color->link);
+    const int index = find_material_graph_node(graph, source.node);
+    if(index < 0)
+    {
+        return {};
+    }
+    std::string alpha;
+    const bool reads_rgb = source.components == "rgb" || source.components == "xyz";
+    if(reads_rgb && has_four_components(graph, size_t(index), source.pin))
+    {
+        alpha = fmt::format("{}.{}", source.pin, source.components == "rgb" ? "a" : "w");
+    }
+    else if(source.pin == "rgb" && source.components.empty())
+    {
+        alpha = "a";
+    }
+    const bool is_linkable =
+        !alpha.empty() && check_material_graph_link(graph, source.node, alpha, output.id, OPACITY_MASK_PIN).empty();
+    return is_linkable ? alpha : std::string();
+}
+
+/// Whether @p output's Opacity Mask Clip is its pin's default and unlinked: nothing chose to mask by the Opacity.
+auto is_opacity_mask_clip_default(const material_graph_node& output) -> bool
+{
+    const auto* clip = find_material_graph_input(output, MATERIAL_OPACITY_MASK_CLIP_PIN);
+    const auto* def = find_material_node_def(output.type);
+    const auto* clip_def =
+        def != nullptr ? find_material_pin_def(def->inputs, MATERIAL_OPACITY_MASK_CLIP_PIN) : nullptr;
+    return clip == nullptr || (clip->link.empty() && clip_def != nullptr && clip->value.x == clip_def->default_value.x);
+}
+} // namespace
+
+auto apply_material_graph_blend_mode(material_graph& graph, material_blend_mode mode) -> bool
+{
+    if(!set_material_graph_blend_mode(graph, mode))
+    {
+        return false;
+    }
+    auto& output = graph.nodes[size_t(find_material_graph_output(graph))];
+    const std::string alpha = find_base_color_alpha_pin(graph, output);
+    if(alpha.empty())
+    {
+        return true;
+    }
+    const auto* base_color = find_material_graph_input(output, BASE_COLOR_PIN);
+    const std::string alpha_link = fmt::format("{}.{}", parse_material_graph_link(base_color->link).node, alpha);
+    auto* opacity = find_material_graph_input(output, OPACITY_MASK_PIN);
+    if(mode != material_blend_mode::opaque)
+    {
+        // An Opacity set to a value of its own keeps it.
+        const bool is_free = opacity == nullptr || (opacity->link.empty() && opacity->value.x == 1.0f);
+        if(is_free)
+        {
+            get_or_add_material_graph_input(output, OPACITY_MASK_PIN, math::vec4(1.0f)).link = alpha_link;
+        }
+    }
+    else if(opacity != nullptr && opacity->link == alpha_link && is_opacity_mask_clip_default(output))
+    {
+        // Linked, the Opacity would mask the opaque surface: it would cut out pixels and its shadow would run the
+        // material's code.
+        opacity->link.clear();
+    }
+    return true;
+}
+
 } // namespace unravel
