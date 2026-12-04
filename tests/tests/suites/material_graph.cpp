@@ -901,7 +901,7 @@ void test_standard_material()
     plain_graph.set_graph(standard);
     check(!plain_result.uses_opacity_mask && plain_graph.get_cull_type() != cull_type::none && plain_graph.casts_shadow(),
           "an opaque, culled material draws and casts so");
-    check(find_parameter(plain_result, "Base Color")->changes == render_change::albedo &&
+    check(find_parameter(plain_result, "Base Color")->changes == (render_change::albedo | render_change::fade) &&
               find_parameter(plain_result, "Roughness")->changes == render_change::specular &&
               find_parameter(plain_result, "Emissive Intensity")->changes == render_change::emission &&
               find_texture(plain_result, "Color Map")->changes == render_change::albedo,
@@ -1054,6 +1054,108 @@ void test_blend_mode_keeps_opacity()
         find_material_graph_input(typed.nodes[size_t(find_material_graph_output(typed))], "opacity_mask");
     check(get_opacity_link(typed).empty() && typed_opacity != nullptr && typed_opacity->value.x == 0.4f,
           "an Opacity set to a value of its own keeps it");
+}
+
+/// The Surface Output's Fade input of @p graph: its link, "none" without the input.
+auto get_fade_link(const material_graph& graph) -> std::string
+{
+    const auto* fade =
+        find_material_graph_input(graph.nodes[size_t(find_material_graph_output(graph))], MATERIAL_FADE_PIN);
+    return fade != nullptr ? fade->link : std::string("none");
+}
+
+/// @p graph as a file written before the Fade: no Fade input, and format version 1.
+auto make_pre_fade_file(material_graph graph) -> std::string
+{
+    auto& output = graph.nodes[size_t(find_material_graph_output(graph))];
+    output.inputs.erase(std::remove_if(output.inputs.begin(),
+                                       output.inputs.end(),
+                                       [](const material_graph_input& input)
+                                       {
+                                           return input.pin == MATERIAL_FADE_PIN;
+                                       }),
+                        output.inputs.end());
+    std::string text = save_to_string(graph);
+    const auto version = text.find("\"version\": 2");
+    if(version != std::string::npos)
+    {
+        text.replace(version, std::string("\"version\": 2").size(), "\"version\": 1");
+    }
+    return text;
+}
+
+/// An Opaque Standard material fades by its Base Color's own alpha where the camera sees it, per material instance too,
+/// while its shadow stays the shared depth-only one; a see-through or masked one reads its alpha as its Opacity
+/// instead. Standard graphs saved before the Fade get it on load.
+void test_standard_fade()
+{
+    std::printf("test_standard_fade\n");
+    auto standard = make_standard_material_graph({});
+    check(get_fade_link(standard) == "base_color.a", "an opaque Standard material fades by its Base Color's own alpha");
+    const auto opaque = compile_material_graph(standard);
+    check(contains(opaque.shader, "#define MATERIAL_FADE 1") && contains(opaque.shader, "s.fade = ") &&
+              !opaque.uses_opacity_mask && !opaque.has_errors(),
+          "it compiles the fade without a mask: " + describe(opaque));
+    graph_material faded;
+    faded.set_graph(standard);
+    check(!faded.draws_own_shadow() && !faded.is_translucent(),
+          "its shadow is the shared depth-only one, and the GI keeps it whole");
+    apply_material_graph_blend_mode(standard, material_blend_mode::dithered);
+    const auto dithered = compile_material_graph(standard);
+    check(!contains(dithered.shader, "#define MATERIAL_FADE 1") && !contains(dithered.shader, "s.fade = "),
+          "a see-through mode reads its Opacity and not the Fade");
+    apply_material_graph_blend_mode(standard, material_blend_mode::opaque);
+    check(get_fade_link(standard) == "base_color.a" &&
+              contains(compile_material_graph(standard).shader, "#define MATERIAL_FADE 1"),
+          "back to Opaque it fades again");
+    standard_surface masked;
+    masked.alpha = alpha_mode::mask;
+    check(get_fade_link(make_standard_material_graph(masked)) == "none",
+          "a masked Standard material masks by its alpha and does not fade");
+    auto plain = make_graph_with_output();
+    check(!contains(compile_material_graph(plain).shader, "#define MATERIAL_FADE 1"),
+          "a surface with no Fade of its own compiles no fade");
+    // A value feeding only the Fade changes only what the camera sees: the shadow maps and the GI's cards keep theirs.
+    add_node(plain, "fade_amount", "scalar_parameter");
+    link(plain, plain.nodes[size_t(find_material_graph_output(plain))].id, MATERIAL_FADE_PIN, "fade_amount");
+    const auto scalar_fade = compile_material_graph(plain);
+    const auto fade_parameter = std::find_if(scalar_fade.parameters.begin(),
+                                             scalar_fade.parameters.end(),
+                                             [](const material_graph_parameter& parameter)
+                                             {
+                                                 return parameter.node_id == "fade_amount";
+                                             });
+    check(fade_parameter != scalar_fade.parameters.end() && fade_parameter->changes == render_change::fade &&
+              (render_interest::shadow_caster & render_change::fade) == 0u &&
+              (render_interest::gi_card_capture & render_change::fade) == 0u &&
+              (render_change::material_aspects & render_change::fade) != 0u,
+          "a value feeding only the Fade is a change of the fade alone, which no shadow or GI card reads");
+
+    // Saved before the Fade: an opaque Standard graph gets it, a Dithered one reads its colour's alpha, others nothing.
+    material_graph loaded;
+    check(load_from_string(make_pre_fade_file(make_standard_material_graph({})), loaded) &&
+              get_fade_link(loaded) == "base_color.a",
+          "an opaque Standard graph saved before the Fade gets it on load");
+    auto old_dithered = make_standard_material_graph({});
+    set_material_graph_blend_mode(old_dithered, material_blend_mode::dithered);
+    material_graph loaded_dithered;
+    check(load_from_string(make_pre_fade_file(old_dithered), loaded_dithered) &&
+              get_opacity_link(loaded_dithered) == "albedo.out.a",
+          "a Dithered Standard graph saved with its Opacity left at 1 reads its colour's alpha on load");
+    auto custom = make_graph_with_output();
+    add_node(custom, "tex", "texture_sample");
+    link(custom, custom.nodes[size_t(find_material_graph_output(custom))].id, "base_color", "tex.rgb");
+    material_graph loaded_custom;
+    check(load_from_string(make_pre_fade_file(custom), loaded_custom) && get_fade_link(loaded_custom) == "none" &&
+              get_opacity_link(loaded_custom).empty(),
+          "a graph of another shape loads as it was saved");
+    material_graph resaved;
+    auto unlinked = make_standard_material_graph({});
+    find_material_graph_input(unlinked.nodes[size_t(find_material_graph_output(unlinked))], MATERIAL_FADE_PIN)
+        ->link.clear();
+    check(get_fade_link(unlinked).empty() && load_from_string(save_to_string(unlinked), resaved) &&
+              get_fade_link(resaved).empty(),
+          "a Fade a file of this version leaves unlinked stays unlinked");
 }
 
 /// Where scripts' Standard properties land: Roughness is Glossiness inverted on a specular material, which has no
@@ -4424,6 +4526,7 @@ void run_material_graph_suite(rtti::context& ctx)
     RUN_CASE(test_standard_material());
     RUN_CASE(test_specular_workflow());
     RUN_CASE(test_blend_mode_keeps_opacity());
+    RUN_CASE(test_standard_fade());
     RUN_CASE(test_standard_property_resolution());
     RUN_CASE(test_graph_naming_and_estimates());
     RUN_CASE(test_legacy_pbr_material());

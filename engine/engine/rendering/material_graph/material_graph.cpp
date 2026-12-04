@@ -203,8 +203,9 @@ auto is_output_order_independent(const material_graph_node& output, material_ble
 /// The Surface Output's pins an Unlit surface reads (the translucency pass's refraction reads Normal besides).
 auto is_unlit_surface_pin(hpp::string_view pin) -> bool
 {
-    return pin == "emissive" || pin == "opacity_mask" || pin == MATERIAL_OPACITY_MASK_CLIP_PIN || pin == "camera_fade_distance" ||
-           pin == "world_position_offset" || pin == "material_attributes";
+    return pin == "emissive" || pin == "opacity_mask" || pin == MATERIAL_OPACITY_MASK_CLIP_PIN ||
+           pin == MATERIAL_FADE_PIN || pin == "camera_fade_distance" || pin == "world_position_offset" ||
+           pin == "material_attributes";
 }
 
 auto get_material_domain_names(material_domain domain) -> const material_domain_names&
@@ -690,7 +691,8 @@ auto is_material_output_pin_used(const material_graph_node& output, hpp::string_
 {
     const material_blend_mode mode = get_material_blend_mode(output);
     const bool is_forward = is_material_blend_mode_forward(mode);
-    if(pin == MATERIAL_OPACITY_MASK_CLIP_PIN)
+    // Only an Opaque surface clips by a mask or fades; the see-through ones read their Opacity.
+    if(pin == MATERIAL_OPACITY_MASK_CLIP_PIN || pin == MATERIAL_FADE_PIN)
     {
         return mode == material_blend_mode::opaque;
     }

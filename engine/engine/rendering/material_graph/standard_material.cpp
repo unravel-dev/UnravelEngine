@@ -280,6 +280,29 @@ void link_alpha(material_graph& graph, const standard_surface& surface)
     }
 }
 
+/// The Standard graph's Surface Output: Fade, Opacity Mask Clip and the colour it reads alpha from.
+constexpr const char* STANDARD_FADE_SOURCE = "base_color.a";
+constexpr const char* STANDARD_ALPHA_SOURCE = "albedo.out.a";
+constexpr const char* STANDARD_BASE_COLOR_SOURCE = "albedo.out.rgb";
+constexpr const char* STANDARD_OPACITY_PIN = "opacity_mask";
+
+/// Whether @p output masks by its alpha: an Opacity Mask Clip of its own (an Alpha Cutoff, or an opaque alpha below 1).
+auto is_standard_masked(const material_graph_node& output) -> bool
+{
+    return find_material_graph_input(output, MATERIAL_OPACITY_MASK_CLIP_PIN) != nullptr;
+}
+
+/// The Base Color's own alpha is an Opaque surface's Fade, unless its alpha masks it: a material, and each of its
+/// instances, fades where the camera sees it, its shadow and the GI keeping it whole. The color map's alpha is left
+/// out: an opaque texture's alpha often holds something else.
+void link_fade(material_graph& graph)
+{
+    if(!is_standard_masked(get_output(graph)))
+    {
+        link_output(graph, MATERIAL_FADE_PIN, STANDARD_FADE_SOURCE);
+    }
+}
+
 /// No culling becomes Two Sided, front-face culling (Clockwise) Cull Front Faces; the graph culls back faces otherwise.
 void set_culling(material_graph& graph, const standard_surface& surface)
 {
@@ -471,6 +494,7 @@ auto make_standard_material_graph(const standard_surface& surface) -> material_g
     link_output(graph, "subsurface_color", "subsurface_color.rgb");
     link_output(graph, "subsurface_opacity", "subsurface_color.a");
     link_alpha(graph, surface);
+    link_fade(graph);
     if(surface.refraction != 1.0f)
     {
         set_input_value(get_output(graph), MATERIAL_REFRACTION_PIN, math::vec4(surface.refraction));
@@ -493,6 +517,39 @@ auto convert_specular_to_metallic(const math::vec3& diffuse, const math::vec3& s
     result.metallic = metallic;
     result.roughness = math::clamp(1.0f - glossiness, 0.0f, 1.0f);
     return result;
+}
+
+auto is_standard_material_graph(const material_graph& graph) -> bool
+{
+    const int output = find_material_graph_output(graph);
+    const int base_color = find_material_graph_node(graph, "base_color");
+    const int albedo = find_material_graph_node(graph, "albedo");
+    if(output < 0 || base_color < 0 || albedo < 0)
+    {
+        return false;
+    }
+    const auto* read = find_material_graph_input(graph.nodes[size_t(output)], "base_color");
+    return read != nullptr && read->link == STANDARD_BASE_COLOR_SOURCE &&
+           graph.nodes[size_t(base_color)].type == "color_parameter" && graph.nodes[size_t(albedo)].type == "multiply";
+}
+
+void upgrade_standard_material_graph(material_graph& graph)
+{
+    if(!is_standard_material_graph(graph))
+    {
+        return;
+    }
+    auto& output = get_output(graph);
+    const auto* opacity = find_material_graph_input(output, STANDARD_OPACITY_PIN);
+    const bool is_opacity_free = opacity == nullptr || (opacity->link.empty() && opacity->value.x == 1.0f);
+    if(get_material_blend_mode(output) != material_blend_mode::opaque && is_opacity_free)
+    {
+        link_output(graph, STANDARD_OPACITY_PIN, STANDARD_ALPHA_SOURCE);
+    }
+    if(find_material_graph_input(output, MATERIAL_FADE_PIN) == nullptr)
+    {
+        link_fade(graph);
+    }
 }
 
 auto make_standard_material(const standard_surface& surface) -> std::shared_ptr<graph_material>

@@ -40,15 +40,19 @@ struct render_change
         occlusion = 1u << 9,
         /// Emissive color, intensity and map.
         emission = 1u << 10,
+        /// An Opaque surface's Fade: how much of it the camera sees. Only the view reads it; the shadow maps and the
+        /// GI's cards keep the surface whole.
+        fade = 1u << 11,
     };
 
     /// How many aspects there are, one bit each.
-    static constexpr std::uint32_t count = 11;
+    static constexpr std::uint32_t count = 12;
 
     /// The aspects a model's own state changes.
     static constexpr mask object_aspects = placement | pose | geometry | membership;
     /// The aspects a material's properties change (see material_property_id).
-    static constexpr mask material_aspects = coverage | sidedness | albedo | normal | specular | occlusion | emission;
+    static constexpr mask material_aspects =
+        coverage | sidedness | albedo | normal | specular | occlusion | emission | fade;
     /// Every aspect.
     static constexpr mask all = object_aspects | material_aspects;
 };

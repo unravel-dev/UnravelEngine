@@ -66,7 +66,9 @@ result to go back.
   reduce it first. A loop is an error.
 - Surface Output pins: base_color, metallic, roughness, normal (tangent space),
   emissive, ambient_occlusion, opacity_mask (values below the opacity_mask_clip
-  pin, 0.5 by default, are cut out, from its shadow too), opacity_mask_clip,
+  pin, 0.5 by default, are cut out, from its shadow too), opacity_mask_clip, fade
+  (Opaque only: the share of the surface the camera sees, dithered, while its
+  shadow and the GI keep it whole; the Standard graph links base_color.a),
   subsurface_color, subsurface_opacity, camera_fade_distance (world units within
   which the surface dithers out near the camera; 0 none), world_position_offset;
   setting two_sided "on" draws both faces; cull_front_faces "on" hides front
@@ -213,7 +215,7 @@ result to go back.
   max_world_position_offset.
 - material_attributes takes a whole surface (make_material_attributes,
   blend_material_attributes): it gives every channel, and only the channels
-  linked on the Surface Output besides replace its own; opacity_mask_clip,
+  linked on the Surface Output besides replace its own; opacity_mask_clip, fade,
   camera_fade_distance and world_position_offset stay the output's.
 
 ## Vertex stage and the object

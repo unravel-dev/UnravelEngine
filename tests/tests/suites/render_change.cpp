@@ -231,8 +231,9 @@ void test_graph_values()
     const auto before = take_snapshot(mat);
     check(mat.set_parameter("Base Color", math::vec4(0.5f, 0.25f, 0.125f, 1.0f)), "the Base Color parameter takes a value");
     const auto after_parameter = take_snapshot(mat);
-    check(get_changed(before, after_parameter, true) == render_change::albedo,
-          "a parameter moves the per-instance revision of the aspects its channels feed: the base color's albedo");
+    check(get_changed(before, after_parameter, true) == (render_change::albedo | render_change::fade),
+          "a parameter moves the per-instance revision of the aspects its channels feed: the base color's albedo, and "
+          "the fade its alpha gives an opaque surface");
     check(get_changed(before, after_parameter, false) == render_change::none, "and no state revision");
     check(mat.set_texture("Color Map", make_texture()), "the Color Map takes a texture");
     const auto after_texture = take_snapshot(mat);
@@ -260,7 +261,7 @@ void test_graph_value_edits()
     const auto before = take_snapshot(mat);
     mat.set_graph(graph);
     const auto after_parameter = take_snapshot(mat);
-    check(get_changed(before, after_parameter, true) == render_change::albedo,
+    check(get_changed(before, after_parameter, true) == (render_change::albedo | render_change::fade),
           "a parameter default moves the per-instance revision of the aspects it feeds");
     check(get_changed(before, after_parameter, false) == render_change::none, "and no state revision");
     check(set_material_graph_node_texture(graph, color_map->node_id, make_texture()), "the Color Map node takes a texture");

@@ -314,8 +314,8 @@ auto make_output_node() -> material_node_def
     def.inputs = {
         with_tooltip(in(MATERIAL_ATTRIBUTES_PIN, "Material Attributes", vt::attributes),
                      "A whole surface (Make or Blend Material Attributes): linked, it gives every channel, and only the "
-                     "channels linked here besides replace its own. Opacity Mask Clip, Camera Fade Distance and World "
-                     "Position Offset stay this node's."),
+                     "channels linked here besides replace its own. Opacity Mask Clip, Fade, Camera Fade Distance and "
+                     "World Position Offset stay this node's."),
         in_color("base_color", "Base Color", vt::float3, math::vec4(DEFAULT_GREY, DEFAULT_GREY, DEFAULT_GREY, 1.0f)),
         in_unit(MATERIAL_METALLIC_PIN, "Metallic", vt::float1),
         in_unit(MATERIAL_ROUGHNESS_PIN, "Roughness", vt::float1, math::vec4(DEFAULT_ROUGHNESS)),
@@ -336,6 +336,11 @@ auto make_output_node() -> material_node_def
         with_tooltip(in_unit(MATERIAL_OPACITY_MASK_CLIP_PIN, "Opacity Mask Clip", vt::float1, math::vec4(DEFAULT_OPACITY_MASK_CLIP)),
                      "The Opacity Mask value below which a pixel is cut out. Used only while the material is masked; "
                      "a parameter linked here lets material instances change it."),
+        with_tooltip(in_unit(MATERIAL_FADE_PIN, "Fade", vt::float1, math::vec4(1.0f)),
+                     "Opaque: how much of the surface the camera sees, dithered, 1 all of it and 0 none, while its "
+                     "shadow and the GI keep it whole. It fades an object in and out without a see-through Blend "
+                     "Mode; the Standard material links its Base Color's alpha here. Other Blend Modes read the "
+                     "Opacity instead."),
         in_color("subsurface_color", "Subsurface Color", vt::float3, math::vec4(0.0f, 0.0f, 0.0f, 1.0f)),
         in_unit("subsurface_opacity", "Subsurface Opacity", vt::float1),
         with_tooltip(in("camera_fade_distance", "Camera Fade Distance", vt::float1),

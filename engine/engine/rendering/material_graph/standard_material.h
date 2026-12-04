@@ -147,6 +147,17 @@ auto apply_standard_inversion(const standard_property_target& target, const math
  */
 auto make_standard_material_graph(const standard_surface& surface) -> material_graph;
 
+/// Whether @p graph has the Standard graph's shape: its Base Color reads the "albedo" multiply of the "base_color"
+/// Color Parameter (and the Color Map), as make_standard_material_graph builds it.
+auto is_standard_material_graph(const material_graph& graph) -> bool;
+
+/**
+ * @brief Brings a Standard graph saved before its Surface Output had a Fade to what one made now holds: an opaque one
+ * fades by its Base Color's alpha unless it masks by its alpha, and a see-through one whose Opacity was left at 1
+ * reads its colour's alpha, as choosing its Blend Mode now does. Any other graph is left as it is.
+ */
+void upgrade_standard_material_graph(material_graph& graph);
+
 /// A graph material made of make_standard_material_graph(@p surface): what the importer, a new material and a legacy
 /// PBR material become.
 auto make_standard_material(const standard_surface& surface) -> std::shared_ptr<graph_material>;

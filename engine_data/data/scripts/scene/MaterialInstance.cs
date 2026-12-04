@@ -129,8 +129,9 @@ namespace Unravel.Core
             }
         }
 
-        /// <summary>Base (albedo) color; its alpha fades a surface whose graph clips by it (a masked or translucent
-        /// material, or one made with an alpha below 1). Per instance.</summary>
+        /// <summary>Base (albedo) color, per instance. On the Standard material its alpha is the Opacity of a
+        /// see-through Blend Mode (Dithered, Translucent), and an Opaque one fades by it where the camera sees it, its
+        /// shadow staying whole; a masked one clips by it.</summary>
         public Color baseColor
         {
             get => internal_m2n_material_instance_get_color(owner, key, (int)MaterialProperty.BaseColor);

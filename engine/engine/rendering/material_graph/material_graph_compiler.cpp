@@ -1667,6 +1667,11 @@ private:
         {
             return render_change::coverage;
         }
+        // The Fade shows only where the camera sees the surface: the shadow maps and the GI's cards keep it whole.
+        if(pin == MATERIAL_FADE_PIN)
+        {
+            return render_change::fade;
+        }
         // World Position Offset moves the whole surface.
         return render_change::material_aspects;
     }
@@ -3046,7 +3051,8 @@ private:
             {
                 continue;
             }
-            const bool is_own_channel = name == MATERIAL_OPACITY_MASK_CLIP_PIN || name == CAMERA_FADE_DISTANCE_PIN;
+            const bool is_own_channel =
+                name == MATERIAL_OPACITY_MASK_CLIP_PIN || name == MATERIAL_FADE_PIN || name == CAMERA_FADE_DISTANCE_PIN;
             if(uses_attributes && !is_own_channel && !is_input_linked(state, pin))
             {
                 continue;
@@ -3494,6 +3500,15 @@ private:
         const bool uses_mask = state.sources[mask_index].is_linked() || state.is_composed[mask_index] ||
                                get_value(state, mask_index).x < mask_pin->default_value.x || attributes_mask;
         collect_blend_defines(index);
+        // An Opaque surface fades where its Fade is linked or below 1; the shader tests it only then.
+        const size_t fade_index = find_input_pin(def, MATERIAL_FADE_PIN);
+        const bool uses_fade =
+            !result_.is_translucent() && (state.sources[fade_index].is_linked() || state.is_composed[fade_index] ||
+                                          get_value(state, fade_index).x < 1.0f);
+        if(uses_fade)
+        {
+            defines_.push_back("#define MATERIAL_FADE 1");
+        }
         // A see-through surface reads its mask as its opacity; only an opaque one clips by it.
         const bool clips_by_mask = uses_mask && !result_.is_translucent();
         // A Discard node clips like the mask: the shader gets the shadow casters, which run it too.

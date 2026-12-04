@@ -329,6 +329,9 @@ inline constexpr const char* MATERIAL_REFRACTION_PIN = "refraction";
 inline constexpr const char* MATERIAL_DEPTH_FADE_TYPE = "depth_fade";
 /// The Surface Output's input holding the value the Opacity Mask clips below.
 inline constexpr const char* MATERIAL_OPACITY_MASK_CLIP_PIN = "opacity_mask_clip";
+/// The Surface Output's input dithering an Opaque surface out where the camera sees it (MATERIAL_FADE), its shadow and
+/// the GI keeping it whole.
+inline constexpr const char* MATERIAL_FADE_PIN = "fade";
 /// The settings of a scalar parameter naming the range the editor offers its value in.
 inline constexpr const char* MATERIAL_PARAMETER_SLIDER_MIN_SETTING = "slider_min";
 inline constexpr const char* MATERIAL_PARAMETER_SLIDER_MAX_SETTING = "slider_max";

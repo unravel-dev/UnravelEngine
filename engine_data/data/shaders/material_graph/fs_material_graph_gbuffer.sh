@@ -10,6 +10,7 @@
  *   MATERIAL_TWO_SIDED          back faces turn their normal toward the viewer
  *   MATERIAL_OPACITY_MASK       Opacity Mask clips pixels below Opacity Mask Clip, dithered like a masked material
  *   MATERIAL_DITHERED           the surface is see-through: dithered out by its Opacity as an alpha
+ *   MATERIAL_FADE               an Opaque surface is dithered out by its Fade where the camera sees it
  *   MATERIAL_UNLIT              the surface shows its Emissive alone: written as a black surface that reflects
  *                               nothing (Metallic 1 makes F0 0, which the shading's micro-occlusion term turns into no
  *                               specular; AO 0 takes the indirect light) and glows with its Emissive
@@ -17,9 +18,9 @@
  *                               color, metallic and roughness (mg_specular_to_metallic)
  *   MATERIAL_FOLIAGE            the surface lights by the Foliage shading model (thin transmission, wrapped diffuse,
  *                               occluded highlights): marked in the subsurface attachment's alpha (EncodeGBuffer)
- * Opacity Mask Clip and Camera Fade Distance are the surface's. A plant darkens toward its base as its type's Base Shade
- * says (v_lod_params.z), and the middle of its canopy loses ambient light as its type's Canopy Occlusion says
- * (v_lod_params.w), in every variant. The "foliage" variant (FOLIAGE_GROUND) draws plants: a far one takes on the
+ * Opacity Mask Clip, Fade and Camera Fade Distance are the surface's. A plant darkens toward its base as its type's
+ * Base Shade says (v_lod_params.z), and the middle of its canopy loses ambient light as its type's Canopy Occlusion
+ * says (v_lod_params.w), in every variant. The "foliage" variant (FOLIAGE_GROUND) draws plants: a far one takes on the
  * ground under it (foliage/foliage_ground.sh).
  */
 
@@ -114,6 +115,11 @@ void main()
 	alpha_discard = u_card_capture_clip.x > 0.5 && s.opacity_mask < s.opacity_mask_clip;
 #elif MATERIAL_OPACITY_MASK
 	alpha_discard = s.opacity_mask + 0.01 + (dither * (1.0 - s.opacity_mask_clip)) < 1.0;
+#endif
+#if MATERIAL_FADE && !DEFERRED_GEOM_CARD_CAPTURE
+	// The Fade dithers as a Dithered surface's Opacity does; the GI's cards and impostor bakes keep the surface whole,
+	// as its shadow does.
+	alpha_discard = alpha_discard || s.fade + 0.01 + (dither * (1.0 - TRANSLUCENT_DITHER_CLIP)) < 1.0;
 #endif
 	if(alpha_discard || (distance_factor + dither < 1.0) || lod_discard)
 	{

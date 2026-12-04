@@ -123,6 +123,8 @@ struct MaterialSurface
 	float opacity_mask;
 	// The Opacity Mask below which a masked material's pixel is cut out.
 	float opacity_mask_clip;
+	// An Opaque surface's share the camera sees, dithered (MATERIAL_FADE); its shadow and the GI keep it whole.
+	float fade;
 	vec3 subsurface_color;
 	float subsurface_opacity;
 	// Within this distance of the camera the surface dithers out; 0: it does not.
@@ -240,6 +242,7 @@ MaterialSurface mg_default_surface()
 	s.ambient_occlusion = 1.0;
 	s.opacity_mask = 1.0;
 	s.opacity_mask_clip = 0.5;
+	s.fade = 1.0;
 	s.subsurface_color = vec3_splat(0.0);
 	s.subsurface_opacity = 0.0;
 	s.camera_fade_distance = 0.0;
@@ -340,8 +343,8 @@ void mg_specular_to_metallic(vec3 diffuse, vec3 specular, float glossiness, out 
 }
 #endif
 
-// Make Material Attributes node: a surface of these channels; the rest (Opacity Mask Clip, Camera Fade Distance) are
-// the Surface Output's.
+// Make Material Attributes node: a surface of these channels; the rest (Opacity Mask Clip, Fade, Camera Fade
+// Distance) are the Surface Output's.
 MaterialSurface mg_make_attributes(vec3 base_color,
                                    float metallic,
                                    float roughness,

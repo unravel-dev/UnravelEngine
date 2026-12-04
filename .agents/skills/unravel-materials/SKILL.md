@@ -73,8 +73,13 @@ draws them: skill `unravel-rendering`. Driving materials through the editor's MC
 - The Blend Mode row and the Material Graph window set the mode through `apply_material_graph_blend_mode`: a
   see-through mode links an unlinked Opacity to the alpha of what feeds Base Color (the Standard graph's
   `albedo.out.a`), so the colour's alpha, an instance's included, is the Opacity; Opaque removes that link again
-  unless an Opacity Mask Clip masks by it. An Opaque surface never reads alpha on its own: a linked Opacity makes it
-  masked, and a masked surface draws its own shadow program (`draws_own_shadow`) in every shadow pass.
+  unless an Opacity Mask Clip masks by it. A linked Opacity makes an Opaque surface masked, and a masked surface draws
+  its own shadow program (`draws_own_shadow`) in every shadow pass.
+- The Surface Output's Fade (`MATERIAL_FADE_PIN`) dithers an Opaque surface out where the camera sees it
+  (`MATERIAL_FADE`, G-buffer only); its shadow, the GI's cards and impostor bakes keep it whole, so it is a coverage of
+  no cached aspect (`render_change::none`). The Standard graph links its Base Color parameter's own alpha there
+  (`base_color.a`, not the colour map's: an opaque texture's alpha often holds something else) unless it masks by its
+  alpha; Standard graphs saved before format version 2 get the link on load (`upgrade_standard_material_graph`).
 - A forward graph's own textures get the stages the engine leaves: 7 lit, 13 unlit, one fewer per scene read
   (`get_material_graph_max_textures`, `get_forward_scene_texture_stages`); mg_forward.sh's stage defines and those two
   functions change together, with the "material graphs" suite's stage checks.

@@ -3,6 +3,7 @@
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/meta/assets/asset_handle.hpp>
 #include <engine/meta/core/math/vector.hpp>
+#include <engine/rendering/material_graph/standard_material.h>
 
 #include <filesystem/file_istream.h>
 #include <serialization/associative_archive.h>
@@ -25,7 +26,8 @@ namespace unravel
 namespace
 {
 /// The file format's version, saved for migrations to read.
-constexpr uint32_t MATERIAL_GRAPH_FORMAT_VERSION = 1;
+/// 2: the Surface Output's Fade; a Standard graph saved before it gets its Fade and Opacity links on load.
+constexpr uint32_t MATERIAL_GRAPH_FORMAT_VERSION = 2;
 constexpr const char* ROOT_NAME = "material_graph";
 
 /// The value's components up to its last that is not zero, at least one: [0.5] reads better than four numbers.
@@ -168,6 +170,10 @@ LOAD(material_graph)
     try_load(ar, ser20::make_nvp("nodes", obj.nodes));
     try_load(ar, ser20::make_nvp("comments", obj.comments));
     upgrade_material_graph(obj);
+    if(version < 2)
+    {
+        upgrade_standard_material_graph(obj);
+    }
 }
 LOAD_INSTANTIATE(material_graph, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(material_graph, ser20::iarchive_binary_t);
