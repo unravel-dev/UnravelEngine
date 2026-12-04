@@ -161,11 +161,13 @@ auto get_foliage_type_canopy(const foliage_type& type, const math::bbox& canopy)
 auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_field& field, float reach, bool is_bent)
     -> float
 {
-    // Bodies lay a plant over at most as far as FOLIAGE_INTERACTION_BEND of its reach, by its Interaction.
-    const float bend = is_bent ? FOLIAGE_INTERACTION_BEND * type.sway.z * reach : 0.0f;
+    // Bodies turn a plant about its base, swaying as it stands, by at most FOLIAGE_INTERACTION_TURN times its
+    // Interaction, and a turn keeps a vertex's distance from the base: it moves the vertex no farther than the chord of
+    // that turn of the distance (foliage_wind.sh).
+    const float turn_chord = is_bent ? 2.0f * std::sin(0.5f * FOLIAGE_INTERACTION_TURN * type.sway.z) : 0.0f;
     if(!field.is_blowing || !type.sways(field.values[1].z))
     {
-        return bend;
+        return turn_chord * reach;
     }
     // The strongest gust: the strength raised by the gust strength (foliage_wind.sh's wind).
     const float wind = field.values[0].z * (1.0f + field.values[1].x);
@@ -175,7 +177,7 @@ auto get_foliage_sway_margin(const foliage_type_draw& type, const foliage_wind_f
     const float swing = type.wind.x * wind + flutter * wind;
     const float span = type.branches.w > 0.0f ? 1.0f / type.branches.w : 0.0f;
     const float branch = 1.5f * FOLIAGE_BRANCH_SWING * type.sway.y * wind * span;
-    return std::min(swing, 2.0f) * reach + branch + bend;
+    return std::min(swing, 2.0f) * reach + branch + turn_chord * (reach + branch);
 }
 
 void apply_foliage_wind(foliage_view_draw& draw, const foliage_wind_field& field)

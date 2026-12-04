@@ -102,7 +102,8 @@ ENGINE_EXPORT auto get_foliage_type_branches(const mesh& mesh_ref) -> math::vec4
 /// Metres per unit of a plant's scale that a plant of @p type reaching @p reach from its base (its sphere's radius plus
 /// its centre's distance) can swing in wind @p field: its bend and flutter times the strongest gust, at most twice its
 /// reach, its branches' sway over the span they reach out (foliage_type_draw::branches), and while bodies bend its
-/// plants (@p is_bent), as far as they lay it over (FOLIAGE_INTERACTION_BEND).
+/// plants (@p is_bent), the chord of the turn they lay it over by (FOLIAGE_INTERACTION_TURN) over its reach and,
+/// while the wind blows, its branches' sway.
 ENGINE_EXPORT auto get_foliage_sway_margin(const foliage_type_draw& type,
                                            const foliage_wind_field& field,
                                            float reach,

@@ -157,9 +157,11 @@ vec2 foliage_instance_bend(vec4 _instance)
 
 /// The wind's push at clock @p _clock, its gusts rolled @p _gusts, on the vertex at @p _position (an offset from the
 /// view origin) that mesh vertex @p _vertex of plant @p _plant (foliage_plant_matrix) became, the plant bent by bodies
-/// as @p _bend says (foliage_instance_bend).
-vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec2 _bend, vec3 _position, float _clock, vec2 _gusts)
+/// as @p _bend says (foliage_instance_bend), and @p _turn how they turned its stem at the vertex (foliage_wind_offset).
+vec3 foliage_instance_wind_turned(mat4 _plant, vec3 _vertex, vec2 _bend, vec3 _position, float _clock, vec2 _gusts,
+                                  out vec4 _turn)
 {
+	_turn = vec4_splat(0.0);
 	// Still air, or a type that does not answer it, and no body bending it: nothing to work out.
 	if(!foliage_wind_moves() && !(dot(_bend, _bend) > 0.0))
 	{
@@ -171,7 +173,14 @@ vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec2 _bend, vec3 _position
 	vec3 root = foliage_root_position(_vertex);
 	float share = foliage_root_height_share(root);
 	return foliage_wind_offset(base, viewOffsetToWorld(base), up_axis / max(scale, 0.000001), u_foliage_shape.z * scale, _position,
-	                           share, root.xz, _bend, _clock, _gusts);
+	                           share, root.xz, _bend, _clock, _gusts, _turn);
+}
+
+/// foliage_instance_wind_turned without the turn: for the passes that draw no surface.
+vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec2 _bend, vec3 _position, float _clock, vec2 _gusts)
+{
+	vec4 turn;
+	return foliage_instance_wind_turned(_plant, _vertex, _bend, _position, _clock, _gusts, turn);
 }
 
 /**
@@ -179,10 +188,12 @@ vec3 foliage_instance_wind(mat4 _plant, vec3 _vertex, vec2 _bend, vec3 _position
  * at this frame's clock and bent by bodies as @p _bend says: what the G-buffer and the shadows draw. While the wind blows or a material animates a type's
  * shadow, a component's shadow is two draws (u_foliage_params.y, foliage_shadow_band): the plants moving near the camera (1),
  * pushed, and the others still (2); a plant the draw's band leaves out is moved out of the view. Band 0 (the G-buffer,
- * a shadow when nothing moves) pushes every plant.
+ * a shadow when nothing moves) pushes every plant. @p _turn is how bodies turned the plant's stem at the vertex, which
+ * turns its normal and tangents (foliage_wind_offset).
  */
-vec4 foliage_instance_place(mat4 _plant, vec3 _vertex, vec2 _bend, vec4 _wpos)
+vec4 foliage_instance_place_turned(mat4 _plant, vec3 _vertex, vec2 _bend, vec4 _wpos, out vec4 _turn)
 {
+	_turn = vec4_splat(0.0);
 	float band = u_foliage_params.y;
 	if(band > 0.5)
 	{
@@ -196,7 +207,16 @@ vec4 foliage_instance_place(mat4 _plant, vec3 _vertex, vec2 _bend, vec4 _wpos)
 			return _wpos;
 		}
 	}
-	return vec4(_wpos.xyz + foliage_instance_wind(_plant, _vertex, _bend, _wpos.xyz, u_wind_field[0].w, u_wind_field[2].xy), 1.0);
+	return vec4(_wpos.xyz + foliage_instance_wind_turned(_plant, _vertex, _bend, _wpos.xyz, u_wind_field[0].w,
+	                                                     u_wind_field[2].xy, _turn),
+	            1.0);
+}
+
+/// foliage_instance_place_turned without the turn: for the passes that draw no surface.
+vec4 foliage_instance_place(mat4 _plant, vec3 _vertex, vec2 _bend, vec4 _wpos)
+{
+	vec4 turn;
+	return foliage_instance_place_turned(_plant, _vertex, _bend, _wpos, turn);
 }
 
 #endif // FOLIAGE_INSTANCE_SH_HEADER_GUARD

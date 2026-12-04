@@ -25,9 +25,14 @@ constexpr float FOLIAGE_INTERACTION_HELD_SHARE = 0.25f;
 /// game time, jumped there: its trail breaks instead of running across.
 constexpr float FOLIAGE_INTERACTION_JUMP = 5.0f;
 constexpr float FOLIAGE_INTERACTION_JUMP_SPEED = 100.0f;
-/// How far a plant lays over at a bend of 1 and an Interaction of 1, as a share of its height (foliage_wind.sh's
-/// FOLIAGE_INTERACTION_BEND).
-constexpr float FOLIAGE_INTERACTION_BEND = 0.8f;
+/// How far bodies turn a plant over at most, in radians: the top of a plant whose Interaction is 1, at a Wind Stiffness
+/// of 0 and pushed in full, turns this far about its base toward the push, and its stem less lower down
+/// (foliage_wind.sh's FOLIAGE_INTERACTION_TURN). About 63 degrees: the plant pressed well down, and an upright one
+/// clear of ground that rises up to about 27 degrees the way it is pushed.
+constexpr float FOLIAGE_INTERACTION_TURN = 1.1f;
+/// How high above its base's plane a part of a plant that bodies lay flat rests, as a share of the plant's height
+/// (foliage_wind.sh's FOLIAGE_INTERACTION_FLOOR).
+constexpr float FOLIAGE_INTERACTION_FLOOR = 0.02f;
 /// The most stamps the bodies and their trails lay in a frame; each draw picks the FOLIAGE_INTERACTION_STAMPS of them
 /// nearest its camera that reach its plants (select_foliage_interaction).
 constexpr uint32_t FOLIAGE_INTERACTION_CANDIDATES = 1024;

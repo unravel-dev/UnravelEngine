@@ -378,7 +378,8 @@ inline auto get_format_version<unravel::material>() -> uint64_t
     //     draws its motion.
     // 30: its foliage variants sway by the type's Wind Stiffness and Branch Sway.
     // 31: and lay over by the bend a plant's record carries (foliage_instance_bend).
-    return 31;
+    // 32: and turn over about the plant's base where bodies press it, its normal and tangents with it.
+    return 32;
 }
 
 template<>

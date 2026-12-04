@@ -4162,10 +4162,52 @@ void test_interaction()
     apply_foliage_wind(bent, still_air);
     check(select.interaction == 0.7f,
           "while bodies bend a draw's plants its cull works out the bends of a type they lay over");
+    // Every vertex turns about the base as foliage_wind.sh turns it, by at most the top's turn: whichever way it
+    // points, against the push or across it, above the base or below it, and laid on its floor once turned below it, it
+    // moves no farther than the plant's sphere grows, which is the chord of the top's turn.
+    const float bent_reach = select.get_reach();
+    const float top_turn = FOLIAGE_INTERACTION_TURN * 0.7f;
     check_near(select.sway_margin,
-               FOLIAGE_INTERACTION_BEND * 0.7f * select.get_reach(),
+               2.0f * std::sin(0.5f * top_turn) * bent_reach,
                1e-6f,
-               "while bodies bend plants a plant's sphere grows by as far as they lay it over");
+               "while bodies bend plants a plant's sphere grows by the chord of the top's turn");
+    // Each vertex turns as foliage_body_turn_above turns it: by at most the top's turn about the axis that turns up
+    // toward +x, cut short where it would come down to its floor (FOLIAGE_INTERACTION_FLOOR of the plant's height, here
+    // its reach, or its own height if lower), and not at all at or below the base.
+    const math::vec3 axis(0.0f, 0.0f, -1.0f);
+    const math::vec3 along_push = math::cross(axis, math::vec3(0.0f, 1.0f, 0.0f));
+    float farthest = 0.0f;
+    float lowest_above_floor = 1.0f;
+    const float floor_lift = FOLIAGE_INTERACTION_FLOOR * bent_reach;
+    for(int i = 0; i < 128; ++i)
+    {
+        // Levers all around, from under the base to near the top, and some between the base and the floor.
+        const float azimuth = 6.2831853f * float(i % 16) / 16.0f;
+        const int row = i / 16;
+        const float elevation = row < 6 ? -0.6f + 2.1f * float(row) / 5.0f : 0.0f;
+        const float lift = row == 6 ? 0.5f * floor_lift : (row == 7 ? 0.0f : bent_reach * std::sin(elevation));
+        const float out = row < 6 ? bent_reach * std::cos(elevation) : 0.5f * bent_reach;
+        const math::vec3 lever(out * std::cos(azimuth), lift, out * std::sin(azimuth));
+        const float floor_height = std::min(lever.y, floor_lift);
+        const float along = math::dot(lever, along_push);
+        const float size = std::sqrt(lever.y * lever.y + along * along);
+        float turn = 0.0f;
+        if(lever.y > 0.0f && size > 1e-6f)
+        {
+            const float angle = top_turn;
+            const float to_floor = std::acos(std::clamp(floor_height / size, -1.0f, 1.0f)) - std::atan2(along, lever.y);
+            turn = lever.y * std::cos(angle) - along * std::sin(angle) >= floor_height
+                       ? angle
+                       : std::clamp(to_floor, 0.0f, angle);
+        }
+        const math::vec3 turned = lever * std::cos(turn) + math::cross(axis, lever) * std::sin(turn) +
+                                  axis * (math::dot(axis, lever) * (1.0f - std::cos(turn)));
+        farthest = std::max(farthest, math::length(turned - lever));
+        lowest_above_floor = std::min(lowest_above_floor, turned.y - floor_height);
+    }
+    check(farthest > 0.0f && farthest <= select.sway_margin + 1e-5f,
+          "and no vertex moves farther: " + std::to_string(farthest) + " of " + std::to_string(select.sway_margin));
+    check(lowest_above_floor > -1e-5f, "and none comes down below its floor: " + std::to_string(lowest_above_floor));
     check(bent.types[0].wind.w == FOLIAGE_SHADOW_MOVES, "and a small type moves in its shadows");
     unbend_foliage_still_shadows(bent);
     check(select.interaction == 0.7f, "a type that moves in its shadows bends in them");
@@ -4234,14 +4276,19 @@ void test_interaction()
           "and none in a scene no body reaches");
 #ifdef GI_TESTS_SHADER_DIR
     const auto wind_shader = read_text(std::string(GI_TESTS_SHADER_DIR) + "/foliage/foliage_wind.sh");
-    const std::string bend_define = "#define FOLIAGE_INTERACTION_BEND ";
+    const std::string bend_define = "#define FOLIAGE_INTERACTION_TURN ";
     const auto bend_at = wind_shader.find(bend_define);
     const float shader_bend =
         bend_at != std::string::npos ? std::stof(wind_shader.substr(bend_at + bend_define.size())) : 0.0f;
     check_near(shader_bend,
-               FOLIAGE_INTERACTION_BEND,
+               FOLIAGE_INTERACTION_TURN,
                1e-6f,
                "the shader lays plants over as far as the cull spheres grow for");
+    const std::string floor_define = "#define FOLIAGE_INTERACTION_FLOOR ";
+    const auto floor_at = wind_shader.find(floor_define);
+    const float shader_floor =
+        floor_at != std::string::npos ? std::stof(wind_shader.substr(floor_at + floor_define.size())) : -1.0f;
+    check_near(shader_floor, FOLIAGE_INTERACTION_FLOOR, 1e-6f, "and rests what it lays flat where the suite does");
 #endif
 }
 

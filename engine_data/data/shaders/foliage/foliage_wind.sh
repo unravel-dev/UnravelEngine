@@ -17,8 +17,10 @@
  * out from the trunk's side: each by its direction from the trunk against a direction that turns with the clock, so
  * neighbours move alike, the branches around the plant move in turn, and the motion has no seam.
  *
- * Bodies lay a plant over away from them (its record's bend, foliage_interaction), by its type's Interaction, as far as
- * its lean would take it, wind or none, as far as its meshes are drawn: an impostor stands upright.
+ * Bodies lay a plant over away from them (its record's bend, foliage_interaction), by its type's Interaction, wind or
+ * none: each vertex turns about the plant's base toward their push, by an angle that grows up the stem with its lean,
+ * and a part turned below the base comes to rest just above it (foliage_body_turn_above); the G-buffer turns the normal
+ * and tangents alike. As far as its meshes are drawn: an impostor stands upright.
  *
  * The clock wraps at WIND_CLOCK_PERIOD seconds and every rate is a whole number of turns over it; the gusts' travel
  * wraps at WIND_GUST_PERIOD gust sizes and their noise repeats over as many. So neither wrap shows.
@@ -43,9 +45,13 @@ uniform vec4 u_foliage_sway[2];
 /// How far a branch swings at a Branch Sway and a wind strength of 1, as a share of its length out from the trunk
 /// (FOLIAGE_BRANCH_SWING in foliage_renderer.h).
 #define FOLIAGE_BRANCH_SWING 0.12
-/// How far a plant lays over at a bend of 1 and an Interaction of 1, as a share of its height (FOLIAGE_INTERACTION_BEND
-/// in foliage_interaction.h).
-#define FOLIAGE_INTERACTION_BEND 0.8
+/// How far bodies turn a plant over at most, in radians: the top of a plant whose Interaction is 1, at a Wind Stiffness
+/// of 0 and pushed in full, turns this far about its base toward the push, and its stem less lower down
+/// (FOLIAGE_INTERACTION_TURN in foliage_interaction.h).
+#define FOLIAGE_INTERACTION_TURN 1.1
+/// How high above its base's plane a part of a plant that bodies lay flat rests, as a share of the plant's height:
+/// clear of the ground it stands on (FOLIAGE_INTERACTION_FLOOR in foliage_interaction.h).
+#define FOLIAGE_INTERACTION_FLOOR 0.02
 
 /// Seconds the clock wraps at (WIND_CLOCK_PERIOD) and gust sizes the gusts' travel wraps at (WIND_GUST_PERIOD).
 #define FOLIAGE_WIND_CLOCK_PERIOD 60.0
@@ -82,12 +88,68 @@ float foliage_wind_rate(float _rate)
 }
 
 /**
+ * How bodies turn the vertex at @p _share of the height of a plant standing along unit @p _up, bent as @p _bend says
+ * (world x and z, at most 1 long): the axis the vertex turns about through the plant's base (xyz) and the angle (w, 0
+ * for none). The angle grows up the stem in step with the lean (the wind's push grows with its square), to
+ * FOLIAGE_INTERACTION_TURN times the push and the drawn type's Interaction at the top, less for a stiffer type.
+ */
+vec4 foliage_body_turn(vec3 _up, float _share, vec2 _bend)
+{
+	float length_bent = length(_bend);
+	float stiffness = u_foliage_sway[0].x;
+	float lean = saturate((clamp(_share, 0.0, 1.0) - stiffness) / max(1.0 - stiffness, 0.05));
+	float angle = u_foliage_sway[0].z * min(length_bent, 1.0) * FOLIAGE_INTERACTION_TURN * lean * (1.0 - stiffness);
+	vec3 axis = cross(_up, vec3(_bend.x, 0.0, _bend.y) / max(length_bent, 0.000001));
+	float axis_length = length(axis);
+	if(!(axis_length > 0.0001) || !(angle > 0.0))
+	{
+		return vec4_splat(0.0);
+	}
+	return vec4(axis / axis_length, angle);
+}
+
+/// Direction or lever @p _value turned as @p _turn says (foliage_body_turn).
+vec3 foliage_body_turned(vec3 _value, vec4 _turn)
+{
+	float turn_cos = cos(_turn.w);
+	return _value * turn_cos + cross(_turn.xyz, _value) * sin(_turn.w) +
+	       _turn.xyz * (dot(_turn.xyz, _value) * (1.0 - turn_cos));
+}
+
+/**
+ * @p _turn (foliage_body_turn) for the vertex at @p _lever from the plant's base, cut short where the vertex would come
+ * down to its floor: @p _floor above the base along unit @p _up, or where the vertex is if lower. The vertex then lies
+ * there, turned no farther than the rest of its plant. A vertex at or below the base does not turn: it is the part of
+ * the plant under the ground.
+ */
+vec4 foliage_body_turn_above(vec3 _lever, vec3 _up, float _floor, vec4 _turn)
+{
+	float height = dot(_lever, _up);
+	float along = dot(_lever, cross(_turn.xyz, _up));
+	float size = length(vec2(height, along));
+	if(!(_turn.w > 0.0) || !(height > 0.0) || !(size > 0.000001))
+	{
+		return vec4_splat(0.0);
+	}
+	// Turned by t, the vertex stands at height * cos(t) - along * sin(t) = size * cos(t + slant). Most vertices stay above
+	// their floor at the whole angle; the others stop where they reach it.
+	float floor_height = min(height, _floor);
+	if(height * cos(_turn.w) - along * sin(_turn.w) >= floor_height)
+	{
+		return _turn;
+	}
+	float to_floor = acos(clamp(floor_height / size, -1.0, 1.0)) - atan2(along, height);
+	return vec4(_turn.xyz, clamp(to_floor, 0.0, _turn.w));
+}
+
+/**
  * The push of the wind at clock @p _clock, its gusts rolled @p _gusts, on a vertex at @p _position of a plant standing
  * at @p _base along unit @p _up, @p _height metres tall, the vertex at @p _share of the mesh's height and at @p _across
  * across it (its x and z in the mesh's root space), the plant bent by bodies as @p _bend says (world x and z, at most
  * 1 long); @p _world_base is
  * the base in world space (the gusts and the sways are laid out in the world, not around the view). All positions but
- * @p _world_base are offsets from the same origin.
+ * @p _world_base are offsets from the same origin. @p _turn is how bodies turned the plant's stem at the vertex's
+ * height (foliage_body_turn), which turns its normal and tangents: smooth over the plant, as its surface turns.
  */
 vec3 foliage_wind_offset(vec3 _base,
                          vec3 _world_base,
@@ -98,8 +160,10 @@ vec3 foliage_wind_offset(vec3 _base,
                          vec2 _across,
                          vec2 _bend,
                          float _clock,
-                         vec2 _gusts)
+                         vec2 _gusts,
+                         out vec4 _turn)
 {
+	_turn = vec4_splat(0.0);
 	vec4 field = u_wind_field[0];
 	vec4 gusts = u_wind_field[1];
 	vec4 response = u_foliage_wind;
@@ -132,11 +196,9 @@ vec3 foliage_wind_offset(vec3 _base,
 	float flutter_phase = _clock * flutter_rate + dot(lever, vec3(3.1, 2.3, 2.7));
 	float flutter = sin(flutter_phase) * response.y * gusts.z * wind * share * 0.04 * reach;
 	push += (vec3(-field.y, 0.0, field.x) + _up * 0.5) * flutter;
-	// The vertex swings about the base: it keeps its distance, so the plant bends instead of stretching. Bodies lay it
-	// over as its lean would, wind or none.
+	// The vertex swings about the base: it keeps its distance, so the plant bends instead of stretching.
 	vec3 moved = lever + push * fade;
-	moved += vec3(_bend.x, 0.0, _bend.y) * (u_foliage_sway[0].z * FOLIAGE_INTERACTION_BEND * lean * lean * (1.0 - stiffness) * reach);
-	vec3 offset = moved * (reach / max(length(moved), 0.0001)) - lever;
+	vec3 swung = moved * (reach / max(length(moved), 0.0001));
 	// Branches and leaf clusters sway on their own, with the wind and up and down, by as much more as they reach out
 	// from the trunk's side: each by its direction from the trunk against a direction that turns with the clock (half a
 	// turn later at the top, and at each plant's own phase), so neighbours move alike and the motion has no seam. They
@@ -156,9 +218,26 @@ vec3 foliage_wind_offset(vec3 _base,
 		float bob = dot(direction, vec2(cos(turn), sin(turn)));
 		// The foot of the plant stays planted: the sway grows in over its lowest quarter.
 		float branch = branch_sway * wind * saturate(share * 4.0) * FOLIAGE_BRANCH_SWING * branch_length;
-		offset += (down_wind * (0.5 + 0.5 * bob) + _up * (0.5 * bob)) * (branch * fade);
+		swung += (down_wind * (0.5 + 0.5 * bob) + _up * (0.5 * bob)) * (branch * fade);
 	}
-	return offset;
+	// Bodies turn the plant over about its base toward their push, wind or none (foliage_body_turn), swaying as it stands,
+	// so it lies down from low on its stem. A turn keeps the vertex's distance and never carries it across the stem, and
+	// stops where the vertex would come down to a hair above the base's plane: clear of ground square to the plant's up
+	// axis. On a slope, a plant that does not align to the ground can turn into the side that rises.
+	if(is_bent)
+	{
+		// The turn grows from the plant's base up, wherever its mesh's lowest point is: 0 at the base, so the part under
+		// the ground (which does not turn) and the part above it stay joined.
+		float top_above_base = _height * (1.0 + u_foliage_shape.x * u_foliage_shape.y);
+		float share_above_base = saturate(dot(lever, _up) / max(top_above_base, 0.0001));
+		_turn = foliage_body_turn(_up, share_above_base, _bend);
+		vec4 vertex_turn = foliage_body_turn_above(swung, _up, FOLIAGE_INTERACTION_FLOOR * _height, _turn);
+		if(vertex_turn.w > 0.0)
+		{
+			swung = foliage_body_turned(swung, vertex_turn);
+		}
+	}
+	return swung - lever;
 }
 
 /// Whether the drawn type sways in the wind: it bends, its branches sway, or it flutters and the wind is turbulent.

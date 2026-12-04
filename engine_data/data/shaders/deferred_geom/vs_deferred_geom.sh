@@ -47,7 +47,8 @@ void main()
     vec4 wpos = vec4(mulWorldOffset(model, a_position), 1.0);
 #if FOLIAGE
     // The wind's push, as the velocity variant pushes it; a shadow draw's band leaves the other band's plants out.
-    wpos = foliage_instance_place(plant, a_position, foliage_instance_bend(i_data0), wpos);
+    vec4 body_turn;
+    wpos = foliage_instance_place_turned(plant, a_position, foliage_instance_bend(i_data0), wpos, body_turn);
 #endif
 #if MATERIAL_WORLD_POSITION_OFFSET
     // The graph's vertex stage: its offset, and what it passes the pixels. Its nodes read absolute positions.
@@ -72,6 +73,16 @@ void main()
     vec3 wnormal = normalize(mul(compute_normal_matrix(basis), normal.xyz));
     vec3 wtangent = normalize(mul(basis, tangent.xyz));
     vec3 wbitangent = normalize(mul(basis, bitangent.xyz));
+#endif
+
+#if FOLIAGE
+    // Bodies turn a plant's surfaces with its stem (foliage_instance_place_turned): its normal and tangents alike.
+    if(body_turn.w > 0.0)
+    {
+        wnormal = foliage_body_turned(wnormal, body_turn);
+        wtangent = foliage_body_turned(wtangent, body_turn);
+        wbitangent = foliage_body_turned(wbitangent, body_turn);
+    }
 #endif
 
     v_wpos = wpos.xyz;
