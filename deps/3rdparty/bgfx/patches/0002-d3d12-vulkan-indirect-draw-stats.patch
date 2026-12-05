@@ -8,7 +8,7 @@ two now do the same, and add none of its indices or instances either.
 diff --git a/src/renderer_d3d12.cpp b/src/renderer_d3d12.cpp
 --- a/src/renderer_d3d12.cpp
 +++ b/src/renderer_d3d12.cpp
-@@ -11632,13 +11632,16 @@ namespace bgfx { namespace d3d12
+@@ -11688,13 +11688,16 @@ namespace bgfx { namespace d3d12
  					}
  
  					uint32_t numIndices        = m_batch.draw(m_commandList, gpuAddress, gpuAddress + bx::strideAlign(m_program[currentProgram.idx].m_vsh->m_size, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT), draw);
@@ -31,7 +31,7 @@ diff --git a/src/renderer_d3d12.cpp b/src/renderer_d3d12.cpp
 diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
 --- a/src/renderer_vk.cpp
 +++ b/src/renderer_vk.cpp
-@@ -13336,9 +13336,13 @@ VK_DESTROY
+@@ -13952,9 +13952,13 @@ VK_DESTROY
  					uint32_t numPrimsSubmitted = 0;
  					uint32_t numIndices = 0;
  
@@ -46,7 +46,7 @@ diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
  
  						if (isValid(draw.m_indirectBuffer) )
  						{
-@@ -13388,7 +13392,7 @@ VK_DESTROY
+@@ -14004,7 +14008,7 @@ VK_DESTROY
  							: draw.m_numIndices
  							;
  
@@ -55,7 +55,7 @@ diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
  
  						if (currentState.m_indexBuffer.idx != draw.m_indexBuffer.idx
  						||  currentIndexFormat != indexFormat)
-@@ -13446,8 +13450,8 @@ VK_DESTROY
+@@ -14062,8 +14066,8 @@ VK_DESTROY
  
  					statsNumPrimsSubmitted[primIndex] += numPrimsSubmitted;
  					statsNumPrimsRendered[primIndex]  += numPrimsRendered;

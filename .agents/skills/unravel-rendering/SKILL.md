@@ -38,7 +38,7 @@ Backends (OpenGL breaks first; the other backends hide these):
   get both from bgfx's `BGFX_CONFIG_GL_NORMALIZE_NDC_CONVENTIONS` (`deps/3rdparty/bgfx/CMakeLists.txt`), and the
   renderer refuses to start on a backend reporting others. A depth buffer holds clip depth, readbacks arrive top
   row first, and no engine code or shader branches on OpenGL for either. Desktop OpenGL with ARB_clip_control
-  clips depth 0..1 natively (bgfx patch 0009); OpenGL ES, WebGL 2 and older drivers map clip z through -1..1 in
+  clips depth 0..1 natively (bgfx calls `glClipControl`); OpenGL ES, WebGL 2 and older drivers map clip z through -1..1 in
   every vertex shader. bgfx keys GL program binaries by the shaders before it rewrites them, so a change to that
   rewrite renames the GL cache folder (`renderer.cpp`).
 - Camera views store reversed depth: the near plane at 1, the far plane at 0, depth cleared to 0

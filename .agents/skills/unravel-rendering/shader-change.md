@@ -155,9 +155,10 @@ GLSL ES (WebGL 2, validated only by the browser):
 - After an ESSL-affecting change, deploy a Web profile, open the page with `?graphics=webgl2` and search the
   browser console for `Failed to compile shader`: a failed program drops its pass silently.
 - bgfx rewrites every GLSL and ESSL vertex shader's `main` to normalize clip conventions, and on Emscripten once
-  more to write `gl_PointSize`; patch 0008 folds the second into the first. A further rewrite of `main` in bgfx
-  shows on WebGL 2 alone ("'main' : macro redefined"). On desktop OpenGL with ARB_clip_control the rewrite leaves
-  clip z alone (patch 0009), so a depth bug that shows on WebGL 2 but not on desktop OpenGL may be precision.
+  more to write `gl_PointSize`; with the conventions normalized the first writes it and the second steps aside. A
+  further rewrite of `main` in bgfx shows on WebGL 2 alone ("'main' : macro redefined"). On desktop OpenGL with
+  ARB_clip_control the rewrite leaves clip z alone (bgfx calls `glClipControl`), so a depth bug that shows on
+  WebGL 2 but not on desktop OpenGL may be precision.
 
 SPIR-V and WGSL (Vulkan, OpenGL text and WebGPU all come from SPIR-V or the same HLSL path):
 
@@ -166,14 +167,15 @@ SPIR-V and WGSL (Vulkan, OpenGL text and WebGPU all come from SPIR-V or the same
   a uniform array.
 - WebGPU shaders compile with `BGFX_SHADER_LANGUAGE_WGSL` through the HLSL path: every language check naming
   SPIR-V names WGSL too (the suite checks).
-- shaderc writes WGSL loops without `continuing` blocks (bgfx patch 0007; Safari 18's WebGPU reads zeros from a
+- shaderc writes WGSL loops without `continuing` blocks (the bgfx patch
+  `shaderc-wgsl-loops-without-continuing-blocks`; Safari 18's WebGPU reads zeros from a
   loop entering one through `continue`; the suite checks). A shader-form problem on one browser is fixed in the
   converter, not shader by shader.
 - WebGPU core limits hold for every engine shader: 256 invocations per workgroup, 4 storage textures per stage
   (suite "eshader files"; GI's own limits: [gi.md](gi.md)).
 - glslang gives vertex inputs their locations in name order (`i_data10` before `i_data2`), and Vulkan and WebGPU
   bind each input at its place in the shader binary's attribute list. shaderc writes which `i_data` each instance
-  entry is (bgfx patch 0010; the suite checks). A shader binary compiled before that names none, and its instance
+  entry is (`bgfx::instanceDataToId`; the suite checks). A shader binary compiled before that names none, and its instance
   data past `i_data9` reads the wrong vec4s there: a format bump recompiles them. D3D binds by semantic, OpenGL and
   Metal by name.
 

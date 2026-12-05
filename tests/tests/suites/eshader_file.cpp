@@ -14,7 +14,7 @@
  *     program compares of its two stages;
  *   - the format: is_format, the .sh trap, the compiled file's mapping back to its source, deploy's paths;
  *   - instance inputs past i_data9: the SPIR-V and WGSL attribute lists say which i_data each instance entry is, and
- *     on SPIR-V its place in the list is its location, where the Vulkan renderer binds it (bgfx patch 0010);
+ *     on SPIR-V its place in the list is its location, where the Vulkan renderer binds it (bgfx::instanceDataToId);
  *   - gfx::shader::find_variant: the default is the shader itself;
  *   - a program's stages: a varying declared two ways is found;
  *   - dependencies: an include in the code counts, also one among the engine's shaders;
@@ -31,7 +31,7 @@
  *     check cannot read fails it;
  *   - no engine shader's WGSL holds a `continuing` block, while its loops are there: Safari 18's WebGPU reads zeros
  *     from a loop that enters one through `continue`, so shaderc writes the block's statements before each
- *     `continue` instead (bgfx patch 0007);
+ *     `continue` instead (the bgfx patch shaderc-wgsl-loops-without-continuing-blocks);
  *   - every language check in the engine's shaders that names SPIR-V names WGSL too: the WebGPU shaders are compiled
  *     with BGFX_SHADER_LANGUAGE_WGSL in place of BGFX_SHADER_LANGUAGE_SPIRV, through the same HLSL path;
  *   - every engine shader compiles to GLSL ES for WebGL 2: compute shaders and the variants that need OpenGL ES 3.1
@@ -85,7 +85,7 @@ constexpr const char* SHADER_FOLDER = "data/eshader_tests";
 /// bgfx's instance data slots (BGFX_CONFIG_MAX_INSTANCE_DATA_COUNT) and the tag the first one binds to.
 constexpr int INSTANCE_SLOT_COUNT = 16;
 constexpr int FIRST_INSTANCE_TAG_INDEX = 31;
-/// The attribute list id of i_data0 in a SPIR-V or WGSL shader binary (bgfx::instanceDataToId, bgfx patch 0010).
+/// The attribute list id of i_data0 in a SPIR-V or WGSL shader binary (bgfx::instanceDataToId).
 constexpr int FIRST_INSTANCE_DATA_ID = 0x0100;
 /// bgfx's numbered vertex attributes.
 constexpr int COLOR_ATTRIBUTE_COUNT = 4;
@@ -727,8 +727,9 @@ auto read_spirv_input_locations(const std::string& code) -> std::map<std::string
 }
 
 /// A vertex shader with more instance inputs than ten: glslang gives inputs their locations in name order, so
-/// i_data10 comes before i_data2. The attribute list says which i_data each instance entry is (bgfx patch 0010), and
-/// on SPIR-V each one's place in the list is its location, which is where the Vulkan renderer binds it.
+/// i_data10 comes before i_data2. The attribute list says which i_data each instance entry is
+/// (bgfx::instanceDataToId), and on SPIR-V each one's place in the list is its location, which is where the Vulkan
+/// renderer binds it.
 void test_instance_inputs_name_their_slots(unravel::asset_manager& am, const fs::path& root)
 {
     std::printf("test_instance_inputs_name_their_slots\n");

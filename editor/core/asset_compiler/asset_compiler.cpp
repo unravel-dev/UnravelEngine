@@ -1361,7 +1361,7 @@ auto needs_essl_310(const std::vector<std::uint8_t>& bytes) -> bool
 constexpr std::string_view ESSL_COMPILE_PARAMETERS = "bit encoders in essl 300";
 
 /// What a WGSL shader's manifest records beside its sources: shaderc writes its loops without `continuing` blocks
-/// (bgfx patch 0007), and a cooked file without this record compiles again.
+/// (the bgfx patch shaderc-wgsl-loops-without-continuing-blocks), and a cooked file without this record compiles again.
 constexpr std::string_view WGSL_COMPILE_PARAMETERS = "loops without continuing blocks";
 
 /// The compile parameters of a shader compiled to @p output, by its renderer's file name extension.
