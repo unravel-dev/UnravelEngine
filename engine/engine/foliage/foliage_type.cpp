@@ -394,16 +394,16 @@ auto get_foliage_type_interaction(const foliage_type& type, const mesh* mesh_ptr
     {
         return std::isfinite(type.interaction_amount) ? std::clamp(type.interaction_amount, 0.0f, 1.0f) : 0.0f;
     }
-    // A mesh that failed to load measures nothing: it is no low plant.
+    // Only a plant that leans in the wind lays over, by its height alone: its Wind Stiffness holds its stem upright as
+    // the turn's own share (foliage_wind.sh). A mesh that failed to load measures nothing: it is no low plant.
     if(mesh_ptr == nullptr || !mesh_ptr->get_detail_bounds().is_populated() || !(type.wind_bend > 0.0f))
     {
         return 0.0f;
     }
-    const float bend = std::min(type.wind_bend, 1.0f);
     const float span = FOLIAGE_AUTO_TREE_HEIGHT - FOLIAGE_AUTO_FULL_BEND_HEIGHT;
     const float lower =
         (FOLIAGE_AUTO_TREE_HEIGHT - get_foliage_type_height(type, mesh_ptr->get_detail_bounds())) / span;
-    return bend * std::clamp(lower, 0.0f, 1.0f);
+    return std::clamp(lower, 0.0f, 1.0f);
 }
 
 auto get_foliage_type_collision(const foliage_type& type, const foliage_plant_measures& measures) -> foliage_collision

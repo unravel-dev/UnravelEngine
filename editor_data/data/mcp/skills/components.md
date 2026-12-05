@@ -845,11 +845,12 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   (metres past which it stands still; 0 as far as drawn). interaction_mode is
   how far its plants lay over away from the dynamic bodies, characters and
   falling ragdolls that pass through them while the game runs, wind or none:
-  automatic (the default) by its wind_bend up to 1, in full for plants up to
-  1 m tall, less up to 3 m and not at all from 3 m (their height at the middle
+  automatic (the default) for a plant with a wind_bend above 0, in full up to
+  1 m tall, less up to 3 m and not at all from 3 m (its height at the middle
   of scale_range, by the mesh's detail_bounds), so grass, ferns and shrubs bend
   and rocks and trees do not; custom by interaction_amount (0 to 1, 0 at
-  first: grass about 1, ferns and shrubs less, trees 0). They stand up again
+  first: grass, ferns and low shrubs about 1, taller shrubs less, trees 0).
+  wind_stiffness holds the lower stem upright against bodies too. They stand up again
   over the project setting graphics/foliage interaction_recovery (1.5 s; 0 lays no plant
   over), and so do the plants along the way they went. Where more than 32
   bodies and trail runs reach a view's plants, the ones nearest its camera

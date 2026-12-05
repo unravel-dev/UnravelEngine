@@ -67,7 +67,7 @@ REFLECT(foliage_interaction_mode)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "automatic"},
             entt::attribute{"pretty_name", "Auto"},
-            entt::attribute{"tooltip", "The plants lay over as far as they lean in the wind, in full up to 1 m tall, less up to 3 m, and trees not at all."},
+            entt::attribute{"tooltip", "Plants that lean in the wind lay over in full up to 1 m tall, less up to 3 m, and trees and rocks not at all."},
         })
         .data<foliage_interaction_mode::custom>("custom"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -332,13 +332,13 @@ REFLECT(foliage_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "interaction_mode"},
             entt::attribute{"pretty_name", "Interaction"},
-            entt::attribute{"tooltip", "How far the plants lay over away from the characters and bodies that walk or roll through them while the game runs. Auto works it out from the plant: as far as it leans in the wind, in full up to 1 m tall, less up to 3 m, and trees not at all. Custom takes Interaction Amount. The plants stand up again over the project's Interaction Recovery, and a Foliage component with Bodies Bend Plants off lays none of its plants over."},
+            entt::attribute{"tooltip", "How far the plants lay over away from the characters and bodies that walk or roll through them while the game runs. Auto works it out from the plant: one that leans in the wind lays over in full up to 1 m tall, less up to 3 m, and trees and rocks not at all. Custom takes Interaction Amount. The plants stand up again over the project's Interaction Recovery, and a Foliage component with Bodies Bend Plants off lays none of its plants over."},
         })
         .data<&foliage_type::interaction_amount>("interaction_amount"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "interaction_amount"},
             entt::attribute{"pretty_name", "Interaction Amount"},
-            entt::attribute{"tooltip", "How far the plants lay over: grass about 1, ferns and shrubs less, trees 0."},
+            entt::attribute{"tooltip", "How far the plants lay over: grass, ferns and low shrubs about 1, taller shrubs less, trees 0."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.01f},

@@ -3753,18 +3753,19 @@ auto expected_interaction_wake(float width) -> float
 
 void test_interaction()
 {
-    // A plant bends away from a body that reaches into it, fully where the body's side touches its middle and less out
-    // across the body's wake, by the stamp's weight; not past the wake and its own reach, nor across a height its
-    // sphere does not meet; overlapping bodies bend it the way they push it together, as far as the strongest.
+    // A plant bends away from a body that reaches into it, fully where the body's side reaches
+    // FOLIAGE_INTERACTION_FULL_DEPTH of its radius into it and less out across the body's wake, by the stamp's weight;
+    // not past the wake and its own reach, nor across a height its sphere does not meet; overlapping bodies bend it the
+    // way they push it together, as far as the strongest.
     foliage_interaction interaction;
     interaction.stamps.push_back({math::vec3(0.0f, 0.0f, 0.0f), 1.0f, 1.0f});
     const auto east = get_foliage_interaction_bend(interaction, math::vec3(1.0f, 0.0f, 0.0f), 0.5f);
     check(east == math::vec2(1.0f, 0.0f),
           "a plant a body's side reaches the middle of bends fully, away from the body");
     // The wake of a body 1 m wide reaches past its side, and the plant's own 0.5 m beyond that; the push fades out
-    // across both.
+    // across the wake and the plant's sphere short of the full depth.
     const float reach = 1.0f + expected_interaction_wake(1.0f) + 0.5f;
-    const float fade = expected_interaction_wake(1.0f) + 0.5f;
+    const float fade = expected_interaction_wake(1.0f) + FOLIAGE_INTERACTION_FULL_DEPTH * 0.5f;
     check_near(get_foliage_interaction_bend(interaction, math::vec3(reach - 0.25f, 0.0f, 0.0f), 0.5f).x,
                0.25f / fade,
                1e-5f,
@@ -3775,8 +3776,17 @@ void test_interaction()
           "a body high above a plant's sphere does not bend it");
     check(get_foliage_interaction_bend(interaction, math::vec3(0.0f), 0.5f) == math::vec2(0.0f),
           "a plant right under a body has no side to bend to");
-    const auto edge = get_foliage_interaction_bend(interaction, math::vec3(1.25f, 0.0f, 0.0f), 0.5f);
-    check_near(edge.x, (reach - 1.25f) / fade, 1e-5f, "a plant past the body's side bends less");
+    const float full_depth = 1.0f + (1.0f - FOLIAGE_INTERACTION_FULL_DEPTH) * 0.5f;
+    check_near(get_foliage_interaction_bend(interaction, math::vec3(full_depth, 0.0f, 0.0f), 0.5f).x,
+               1.0f,
+               1e-5f,
+               "a plant the body's side reaches the full depth into, short of its middle, bends fully");
+    const auto edge = get_foliage_interaction_bend(interaction, math::vec3(full_depth + 0.15f, 0.0f, 0.0f), 0.5f);
+    check_near(edge.x,
+               (reach - full_depth - 0.15f) / fade,
+               1e-5f,
+               "a plant the body's side reaches less far into bends less");
+    check(edge.x < 1.0f, "and not fully");
     interaction.stamps.back().weight = 0.5f;
     check_near(get_foliage_interaction_bend(interaction, math::vec3(1.0f, 0.0f, 0.0f), 0.5f).x,
                east.x * 0.5f,
@@ -5294,7 +5304,7 @@ void test_collision_plants()
           "a moved and scaled component's plants collide where they stand, as far as they reach there");
 }
 
-/// Auto Interaction and Auto Collision, worked out from the plant: how far it leans in the wind, its leaf cards, and
+/// Auto Interaction and Auto Collision, worked out from the plant: whether it leans in the wind, its leaf cards, and
 /// its height at the middle of its Scale Range.
 void test_auto_plants()
 {
@@ -5317,8 +5327,7 @@ void test_auto_plants()
                0.5f,
                1e-5f,
                "a type's height is its mesh's at the middle of its Scale Range");
-    check(get_foliage_type_interaction(at_height(grass, 0.5f), box.get()) == 1.0f,
-          "Auto lays a low plant over by its whole Wind Bend");
+    check(get_foliage_type_interaction(at_height(grass, 0.5f), box.get()) == 1.0f, "Auto lays a low plant over fully");
     check_near(get_foliage_type_interaction(at_height(grass, 2.0f), box.get()),
                0.5f,
                1e-5f,
@@ -5327,12 +5336,10 @@ void test_auto_plants()
           "Auto leaves a plant as tall as a tree standing");
     auto shrub = at_height(grass, 0.5f);
     shrub.wind_bend = 0.45f;
-    check_near(get_foliage_type_interaction(shrub, box.get()),
-               0.45f,
-               1e-6f,
-               "Auto lays a stiffer plant over as far as it leans in the wind");
+    check(get_foliage_type_interaction(shrub, box.get()) == 1.0f,
+          "Auto lays a low plant over fully however little it leans in the wind");
     shrub.wind_bend = 2.0f;
-    check(get_foliage_type_interaction(shrub, box.get()) == 1.0f, "Auto lays a plant over at most fully");
+    check(get_foliage_type_interaction(shrub, box.get()) == 1.0f, "and at most fully however much");
     auto rock = at_height(grass, 0.5f);
     rock.wind_bend = 0.0f;
     check(get_foliage_type_interaction(rock, box.get()) == 0.0f,

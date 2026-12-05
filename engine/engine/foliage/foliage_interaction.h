@@ -27,9 +27,9 @@ constexpr float FOLIAGE_INTERACTION_JUMP = 5.0f;
 constexpr float FOLIAGE_INTERACTION_JUMP_SPEED = 100.0f;
 /// How far bodies turn a plant over at most, in radians: the top of a plant whose Interaction is 1, at a Wind Stiffness
 /// of 0 and pushed in full, turns this far about its base toward the push, and its stem less lower down
-/// (foliage_wind.sh's FOLIAGE_INTERACTION_TURN). About 63 degrees: the plant pressed well down, and an upright one
-/// clear of ground that rises up to about 27 degrees the way it is pushed.
-constexpr float FOLIAGE_INTERACTION_TURN = 1.1f;
+/// (foliage_wind.sh's FOLIAGE_INTERACTION_TURN). About 83 degrees: the plant pressed nearly flat, and an upright one
+/// clear of ground that rises up to about 7 degrees the way it is pushed.
+constexpr float FOLIAGE_INTERACTION_TURN = 1.45f;
 /// How high above its base's plane a part of a plant that bodies lay flat rests, as a share of the plant's height
 /// (foliage_wind.sh's FOLIAGE_INTERACTION_FLOOR).
 constexpr float FOLIAGE_INTERACTION_FLOOR = 0.02f;
@@ -118,9 +118,10 @@ ENGINE_EXPORT auto get_foliage_interaction_mask(const foliage_interaction& inter
  * @brief The bend of a plant whose sphere is about @p centre with @p radius, in world x and z, from the stamps of
  * @p interaction whose bits @p mask holds. Each stamp whose capsule (as wide as it is at the plant's nearest height,
  * from the nearest place along its run) or its wake (FOLIAGE_INTERACTION_WAKE of that width past it, at most
- * FOLIAGE_INTERACTION_MAX_WAKE) reaches into the plant's sphere pushes the plant away, fully where the capsule touches
- * the plant's centre and less out to the wake's edge, times its weight: the plant bends the way the pushes add up to,
- * as far as the strongest pushes it, so stamps that overlap never bend it further than one.
+ * FOLIAGE_INTERACTION_MAX_WAKE) reaches into the plant's sphere pushes the plant away, fully where the capsule reaches
+ * FOLIAGE_INTERACTION_FULL_DEPTH of the plant's radius into it and less out to the wake's edge, times its weight: the
+ * plant bends the way the pushes add up to, as far as the strongest pushes it, so stamps that overlap never bend it
+ * further than one.
  */
 ENGINE_EXPORT auto get_foliage_interaction_bend(const foliage_interaction& interaction,
                                                 const math::vec3& centre,

@@ -47,7 +47,7 @@ enum class foliage_collision : uint8_t
 /// append only.
 enum class foliage_interaction_mode : uint8_t
 {
-    /// Worked out from the plant: its Wind Bend and its height.
+    /// Worked out from the plant: whether it leans in the wind, and its height.
     automatic,
     /// Its Interaction Amount.
     custom,
@@ -193,7 +193,7 @@ struct foliage_type
 // The Auto heights and trunk share below are named in the Interaction and Collision tooltips (meta foliage_type.cpp)
 // and in the MCP components guide: change them together.
 
-/// Metres: with Auto Interaction, plants up to this tall lay over by their whole Wind Bend, and taller ones less
+/// Metres: with Auto Interaction, plants up to this tall lay over in full, and taller ones less
 /// (get_foliage_type_interaction).
 constexpr float FOLIAGE_AUTO_FULL_BEND_HEIGHT = 1.0f;
 /// Metres: plants this tall are trees to Auto: bodies lay them over not at all, and their trunks collide.
@@ -239,9 +239,9 @@ ENGINE_EXPORT auto has_foliage_narrow_trunk(const foliage_plant_measures& measur
 ENGINE_EXPORT auto is_foliage_type_plant(const foliage_type& type, const foliage_plant_measures& measures) -> bool;
 
 /**
- * @brief 0 to 1: how far bodies lay @p type's plants over. Custom: its Interaction Amount. Auto, by @p mesh_ptr: as far
- * as the plant leans in the wind (its Wind Bend, up to 1) for plants up to FOLIAGE_AUTO_FULL_BEND_HEIGHT tall, falling
- * to nothing at FOLIAGE_AUTO_TREE_HEIGHT, and 0 while the mesh is not loaded (null) or measures nothing.
+ * @brief 0 to 1: how far bodies lay @p type's plants over. Custom: its Interaction Amount. Auto, by @p mesh_ptr: for a
+ * plant that leans in the wind (a Wind Bend above 0), 1 up to FOLIAGE_AUTO_FULL_BEND_HEIGHT tall, falling to nothing
+ * at FOLIAGE_AUTO_TREE_HEIGHT; 0 for anything else, and while the mesh is not loaded (null) or measures nothing.
  */
 ENGINE_EXPORT auto get_foliage_type_interaction(const foliage_type& type, const mesh* mesh_ptr) -> float;
 

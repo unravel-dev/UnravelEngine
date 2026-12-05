@@ -2682,8 +2682,7 @@ auto describe_auto_interaction(const foliage_type& type, const mesh& mesh_ref, f
             FOLIAGE_AUTO_TREE_HEIGHT);
     }
     return fmt::format(
-        "Auto lays the plants over by {:.2f}, by their Wind Bend and their height of {:.1f} m at the middle "
-        "of their Scale Range.",
+        "Auto lays the plants over by {:.2f}, by their height of {:.1f} m at the middle of their Scale Range.",
         interaction,
         height);
 }

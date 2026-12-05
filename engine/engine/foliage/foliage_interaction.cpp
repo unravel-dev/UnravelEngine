@@ -258,7 +258,7 @@ auto get_foliage_interaction_bend(const foliage_interaction& interaction,
             continue;
         }
         const float width = stamp.is_flat ? stamp.radius : std::sqrt(stamp.radius * stamp.radius - gap * gap);
-        // The wake reaches past the side, and the push fades out across it and the plant's radius.
+        // The wake reaches past the side; the push fades out across it and the plant's sphere short of the full depth.
         const float wake = std::min(width * FOLIAGE_INTERACTION_WAKE, FOLIAGE_INTERACTION_MAX_WAKE);
         const float reach = width + wake + radius;
         // From the nearest place along the run.
@@ -272,8 +272,9 @@ auto get_foliage_interaction_bend(const foliage_interaction& interaction,
         {
             continue;
         }
-        // A plant the capsule touches lays over fully; less out to the wake's edge.
-        const float push = stamp.weight * std::min((reach - distance) / (fade + wake), 1.0f);
+        // A plant the capsule reaches FOLIAGE_INTERACTION_FULL_DEPTH into lays over fully; less out to the wake's edge.
+        const float push =
+            stamp.weight * std::min((reach - distance) / (wake + FOLIAGE_INTERACTION_FULL_DEPTH * fade), 1.0f);
         sum += away * (push / distance);
         total += push;
         strongest = std::max(strongest, push);

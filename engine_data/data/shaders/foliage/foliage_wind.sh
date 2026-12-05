@@ -48,7 +48,7 @@ uniform vec4 u_foliage_sway[2];
 /// How far bodies turn a plant over at most, in radians: the top of a plant whose Interaction is 1, at a Wind Stiffness
 /// of 0 and pushed in full, turns this far about its base toward the push, and its stem less lower down
 /// (FOLIAGE_INTERACTION_TURN in foliage_interaction.h).
-#define FOLIAGE_INTERACTION_TURN 1.1
+#define FOLIAGE_INTERACTION_TURN 1.45
 /// How high above its base's plane a part of a plant that bodies lay flat rests, as a share of the plant's height:
 /// clear of the ground it stands on (FOLIAGE_INTERACTION_FLOOR in foliage_interaction.h).
 #define FOLIAGE_INTERACTION_FLOOR 0.02
@@ -90,15 +90,17 @@ float foliage_wind_rate(float _rate)
 /**
  * How bodies turn the vertex at @p _share of the height of a plant standing along unit @p _up, bent as @p _bend says
  * (world x and z, at most 1 long): the axis the vertex turns about through the plant's base (xyz) and the angle (w, 0
- * for none). The angle grows up the stem in step with the lean (the wind's push grows with its square), to
- * FOLIAGE_INTERACTION_TURN times the push and the drawn type's Interaction at the top, less for a stiffer type.
+ * for none). The angle grows up the stem from its stiff share, quickly low down and less toward the top (the lean eased
+ * out), so the plant lies down from low on its stem rather than only tipping its top, to FOLIAGE_INTERACTION_TURN times
+ * the push and the drawn type's Interaction at the top, less for a stiffer type.
  */
 vec4 foliage_body_turn(vec3 _up, float _share, vec2 _bend)
 {
 	float length_bent = length(_bend);
 	float stiffness = u_foliage_sway[0].x;
 	float lean = saturate((clamp(_share, 0.0, 1.0) - stiffness) / max(1.0 - stiffness, 0.05));
-	float angle = u_foliage_sway[0].z * min(length_bent, 1.0) * FOLIAGE_INTERACTION_TURN * lean * (1.0 - stiffness);
+	float eased = lean * (2.0 - lean);
+	float angle = u_foliage_sway[0].z * min(length_bent, 1.0) * FOLIAGE_INTERACTION_TURN * eased * (1.0 - stiffness);
 	vec3 axis = cross(_up, vec3(_bend.x, 0.0, _bend.y) / max(length_bent, 0.000001));
 	float axis_length = length(axis);
 	if(!(axis_length > 0.0001) || !(angle > 0.0))

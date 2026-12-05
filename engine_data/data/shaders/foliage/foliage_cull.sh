@@ -142,7 +142,7 @@ float foliage_cull_bend(uint _type, vec3 _centre, float _radius)
 		float gap = max(max(stamp.y - (_centre.y + _radius), _centre.y - _radius - (stamp.y + axis)), 0.0);
 		float width_squared = is_flat ? (gap > 0.0 ? -1.0 : stamp.w * stamp.w) : stamp.w * stamp.w - gap * gap;
 		float width = sqrt(max(width_squared, 0.0));
-		// The wake reaches past the side, and the push fades out across it and the plant's radius.
+		// The wake reaches past the side; the push fades out across it and the plant's sphere short of the full depth.
 		float wake = min(width * FOLIAGE_INTERACTION_WAKE, FOLIAGE_INTERACTION_MAX_WAKE);
 		float reach = width + wake + _radius;
 		// From the nearest place along the run.
@@ -152,7 +152,7 @@ float foliage_cull_bend(uint _type, vec3 _centre, float _radius)
 		float distance = length(away);
 		if(width_squared > 0.0 && distance < reach && distance > 0.0001)
 		{
-			float push = shape.x * min((reach - distance) / (fade + wake), 1.0);
+			float push = shape.x * min((reach - distance) / (wake + FOLIAGE_INTERACTION_FULL_DEPTH * fade), 1.0);
 			sum += away * (push / distance);
 			total += push;
 			strongest = max(strongest, push);
