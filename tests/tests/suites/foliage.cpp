@@ -2110,6 +2110,24 @@ void test_select_type_bounds()
     foliage_select_type type;
     type.set_bounds(detail, every_level);
     check(type.center == math::vec3(0.0f, 0.25f, 0.0f), "the plant is measured about the full-detail box's centre");
+    check(type.get_interaction_half_size() == math::vec2(0.3f, 0.25f),
+          "bodies reach into the full-detail box: its half width across the ground and its half height");
+    const math::bbox off_axis(math::vec3(0.0f, 0.0f, -0.3f), math::vec3(0.6f, 0.5f, 0.3f));
+    foliage_select_type side;
+    side.set_bounds(off_axis, off_axis);
+    check_near(side.get_interaction_half_size().x, 0.6f, 1e-6f,
+               "a mesh off its origin is reached as far out as its far side, as the plant's centre stays on its axis");
+    const math::bbox flat(math::vec3(-0.5f, 0.0f, -0.5f), math::vec3(0.5f, 0.0f, 0.5f));
+    foliage_select_type pad;
+    pad.set_bounds(flat, flat);
+    check(pad.get_interaction_half_size() == math::vec2(0.5f, 0.0f),
+          "a flat mesh is reached across its width and no higher than it lies");
+    check(get_foliage_interaction_half_size(math::vec2(0.5f, 0.25f), 1.0f) == math::vec2(0.5f, 0.25f),
+          "an upright plant is reached as its box stands");
+    check_near(get_foliage_interaction_half_size(math::vec2(0.5f, 0.25f), std::cos(math::radians(30.0f))).y,
+               std::cos(math::radians(30.0f)) * 0.25f + 0.5f * 0.5f,
+               1e-6f,
+               "a wide plant tilted 30 degrees on a slope is reached as high as its far side rises");
     check_near(type.radius, math::length(math::vec3(0.3f, 0.25f, 0.3f)), 1e-6f, "its size is the full-detail box's");
     check_near(type.cull_radius, math::length(math::vec3(0.9f, 0.95f, 0.8f)), 1e-6f,
                "it is culled by a sphere about that centre holding every level");
@@ -2124,6 +2142,7 @@ void test_select_type_bounds()
     foliage_select_type by_hand;
     by_hand.radius = 0.7f;
     check(by_hand.get_cull_radius() == 0.7f && by_hand.get_reach() == 0.7f, "a type filled by hand is culled by the sphere it is measured by");
+    check(by_hand.get_interaction_half_size() == math::vec2(0.7f), "and bodies reach into that sphere");
 #ifdef GI_TESTS_SHADER_DIR
     // A grown card above the full-detail top sways as the top does: within the margin the cull sphere grows by.
     const auto wind = read_text(std::string(GI_TESTS_SHADER_DIR) + "/foliage/foliage_wind.sh");
@@ -3754,79 +3773,97 @@ auto expected_interaction_wake(float width) -> float
 void test_interaction()
 {
     // A plant bends away from a body that reaches into it, fully where the body's side reaches
-    // FOLIAGE_INTERACTION_FULL_DEPTH of its radius into it and less out across the body's wake, by the stamp's weight;
-    // not past the wake and its own reach, nor across a height its sphere does not meet; overlapping bodies bend it the
-    // way they push it together, as far as the strongest.
+    // FOLIAGE_INTERACTION_FULL_DEPTH of its half width into it and less out across the body's wake, by the stamp's
+    // weight; not past the wake and its own reach, nor across a height between its foot and its top it does not meet;
+    // overlapping bodies bend it the way they push it together, as far as the strongest.
     foliage_interaction interaction;
     interaction.stamps.push_back({math::vec3(0.0f, 0.0f, 0.0f), 1.0f, 1.0f});
-    const auto east = get_foliage_interaction_bend(interaction, math::vec3(1.0f, 0.0f, 0.0f), 0.5f);
+    const auto east = get_foliage_interaction_bend(interaction, math::vec3(1.0f, 0.0f, 0.0f), math::vec2(0.5f));
     check(east == math::vec2(1.0f, 0.0f),
           "a plant a body's side reaches the middle of bends fully, away from the body");
     // The wake of a body 1 m wide reaches past its side, and the plant's own 0.5 m beyond that; the push fades out
-    // across the wake and the plant's sphere short of the full depth.
+    // across the wake and the plant's half width short of the full depth.
     const float reach = 1.0f + expected_interaction_wake(1.0f) + 0.5f;
     const float fade = expected_interaction_wake(1.0f) + FOLIAGE_INTERACTION_FULL_DEPTH * 0.5f;
-    check_near(get_foliage_interaction_bend(interaction, math::vec3(reach - 0.25f, 0.0f, 0.0f), 0.5f).x,
+    check_near(get_foliage_interaction_bend(interaction, math::vec3(reach - 0.25f, 0.0f, 0.0f), math::vec2(0.5f)).x,
                0.25f / fade,
                1e-5f,
                "a plant out in the body's wake leans away from it, less the farther out");
-    check(get_foliage_interaction_bend(interaction, math::vec3(reach + 0.05f, 0.0f, 0.0f), 0.5f) == math::vec2(0.0f),
+    check(get_foliage_interaction_bend(interaction, math::vec3(reach + 0.05f, 0.0f, 0.0f), math::vec2(0.5f)) == math::vec2(0.0f),
           "a plant past the wake and its own reach does not bend");
-    check(get_foliage_interaction_bend(interaction, math::vec3(1.0f, 3.0f, 0.0f), 0.5f) == math::vec2(0.0f),
-          "a body high above a plant's sphere does not bend it");
-    check(get_foliage_interaction_bend(interaction, math::vec3(0.0f), 0.5f) == math::vec2(0.0f),
+    check(get_foliage_interaction_bend(interaction, math::vec3(1.0f, 3.0f, 0.0f), math::vec2(0.5f)) == math::vec2(0.0f),
+          "a body high above a plant's top does not bend it");
+    check(get_foliage_interaction_bend(interaction, math::vec3(0.0f), math::vec2(0.5f)) == math::vec2(0.0f),
           "a plant right under a body has no side to bend to");
     const float full_depth = 1.0f + (1.0f - FOLIAGE_INTERACTION_FULL_DEPTH) * 0.5f;
-    check_near(get_foliage_interaction_bend(interaction, math::vec3(full_depth, 0.0f, 0.0f), 0.5f).x,
+    check_near(get_foliage_interaction_bend(interaction, math::vec3(full_depth, 0.0f, 0.0f), math::vec2(0.5f)).x,
                1.0f,
                1e-5f,
                "a plant the body's side reaches the full depth into, short of its middle, bends fully");
-    const auto edge = get_foliage_interaction_bend(interaction, math::vec3(full_depth + 0.15f, 0.0f, 0.0f), 0.5f);
+    const auto edge = get_foliage_interaction_bend(interaction, math::vec3(full_depth + 0.15f, 0.0f, 0.0f), math::vec2(0.5f));
     check_near(edge.x,
                (reach - full_depth - 0.15f) / fade,
                1e-5f,
                "a plant the body's side reaches less far into bends less");
     check(edge.x < 1.0f, "and not fully");
     interaction.stamps.back().weight = 0.5f;
-    check_near(get_foliage_interaction_bend(interaction, math::vec3(1.0f, 0.0f, 0.0f), 0.5f).x,
+    check_near(get_foliage_interaction_bend(interaction, math::vec3(1.0f, 0.0f, 0.0f), math::vec2(0.5f)).x,
                east.x * 0.5f,
                1e-6f,
                "a fading stamp bends by its weight");
     interaction.stamps = {{math::vec3(0.0f, 0.8f, 0.0f), 0.8f, 1.0f}};
-    const auto touched = get_foliage_interaction_bend(interaction, math::vec3(0.7f, 0.8f, 0.0f), 0.15f);
-    const auto low = get_foliage_interaction_bend(interaction, math::vec3(0.9f, 0.15f, 0.0f), 0.15f);
-    const auto level = get_foliage_interaction_bend(interaction, math::vec3(0.9f, 0.8f, 0.0f), 0.15f);
+    const auto touched = get_foliage_interaction_bend(interaction, math::vec3(0.7f, 0.8f, 0.0f), math::vec2(0.15f));
+    const auto low = get_foliage_interaction_bend(interaction, math::vec3(0.9f, 0.15f, 0.0f), math::vec2(0.15f));
+    const auto level = get_foliage_interaction_bend(interaction, math::vec3(0.9f, 0.8f, 0.0f), math::vec2(0.15f));
     check(std::abs(touched.x - 1.0f) < 1e-5f && low.x > 0.0f && low.x < level.x - 0.1f,
           "a ball reaches out its full radius beside its middle, and less into the grass below it");
     interaction.stamps = {{math::vec3(0.0f), 1.0f, 1.0f},
                           {math::vec3(0.0f), 1.0f, 1.0f},
                           {math::vec3(0.0f), 1.0f, 0.5f}};
-    check_near(get_foliage_interaction_bend(interaction, math::vec3(1.0f, 0.0f, 0.0f), 0.5f).x,
+    check_near(get_foliage_interaction_bend(interaction, math::vec3(1.0f, 0.0f, 0.0f), math::vec2(0.5f)).x,
                east.x,
                1e-6f,
                "stamps that overlap bend a plant no further than the strongest");
     interaction.stamps = {{math::vec3(-0.1f, 0.0f, 0.0f), 5.0f, 1.0f}, {math::vec3(0.0f, 0.0f, -0.1f), 5.0f, 0.8f}};
-    const auto between = get_foliage_interaction_bend(interaction, math::vec3(0.0f), 0.5f);
+    const auto between = get_foliage_interaction_bend(interaction, math::vec3(0.0f), math::vec2(0.5f));
     check(between.x > between.y && between.y > 0.0f, "two bodies bend a plant the way they push it together");
     check_near(math::length(between),
                math::length(math::vec2(1.0f, 0.8f)) / 1.8f,
                1e-5f,
                "as far as the strongest pushes it, less where their pushes part");
     interaction.stamps = {{math::vec3(-1.0f, 0.0f, 0.0f), 2.0f, 1.0f}, {math::vec3(1.0f, 0.0f, 0.0f), 2.0f, 1.0f}};
-    check(math::length(get_foliage_interaction_bend(interaction, math::vec3(0.0f), 0.5f)) < 1e-6f,
+    check(math::length(get_foliage_interaction_bend(interaction, math::vec3(0.0f), math::vec2(0.5f))) < 1e-6f,
           "a plant pushed alike from both sides stands");
     interaction.stamps = {{math::vec3(0.0f), 3.0f, 1.0f}};
     const float large_reach = 3.0f + FOLIAGE_INTERACTION_MAX_WAKE + 0.2f;
-    check(get_foliage_interaction_bend(interaction, math::vec3(large_reach - 0.1f, 0.0f, 0.0f), 0.2f).x > 0.0f &&
-              get_foliage_interaction_bend(interaction, math::vec3(large_reach + 0.05f, 0.0f, 0.0f), 0.2f) ==
+    check(get_foliage_interaction_bend(interaction, math::vec3(large_reach - 0.1f, 0.0f, 0.0f), math::vec2(0.2f)).x > 0.0f &&
+              get_foliage_interaction_bend(interaction, math::vec3(large_reach + 0.05f, 0.0f, 0.0f), math::vec2(0.2f)) ==
                   math::vec2(0.0f),
           "a large body's wake reaches no farther past its side than the most a wake reaches");
     interaction.stamps = {{math::vec3(0.0f), 0.3f, 1.0f, 1.0f}};
-    check(get_foliage_interaction_bend(interaction, math::vec3(0.4f, 0.9f, 0.0f), 0.2f).x > 0.0f,
+    check(get_foliage_interaction_bend(interaction, math::vec3(0.4f, 0.9f, 0.0f), math::vec2(0.2f)).x > 0.0f,
           "a character's capsule bends the plants along its height");
-    check(get_foliage_interaction_bend(interaction, math::vec3(0.4f, 1.6f, 0.0f), 0.2f) == math::vec2(0.0f) &&
-              get_foliage_interaction_bend(interaction, math::vec3(0.4f, -0.6f, 0.0f), 0.2f) == math::vec2(0.0f),
+    check(get_foliage_interaction_bend(interaction, math::vec3(0.4f, 1.6f, 0.0f), math::vec2(0.2f)) == math::vec2(0.0f) &&
+              get_foliage_interaction_bend(interaction, math::vec3(0.4f, -0.6f, 0.0f), math::vec2(0.2f)) == math::vec2(0.0f),
           "and none past its ends");
+    // A clump of grass wider than it is tall, 1 m across and 0.5 m high: its sphere would reach 0.5 m over its top and
+    // 0.25 m past its side, so a box held over it or beside it would lay it over without touching it.
+    const math::vec3 clump(1.0f, 0.25f, 0.0f);
+    const math::vec2 clump_half(0.5f, 0.25f);
+    const float sphere = math::length(math::vec3(clump_half.x, clump_half.y, clump_half.x));
+    interaction.stamps = {{math::vec3(0.0f, 0.55f, 0.0f), 0.5f, 1.0f, 1.0f, math::vec2(0.0f), true}};
+    check(get_foliage_interaction_bend(interaction, clump, clump_half) == math::vec2(0.0f) &&
+              get_foliage_interaction_bend(interaction, clump, math::vec2(sphere)).x > 0.0f,
+          "a box held just over a clump's top does not lay it over, though its sphere reaches the box");
+    interaction.stamps.back().position.y = 0.45f;
+    check(get_foliage_interaction_bend(interaction, clump, clump_half).x > 0.0f,
+          "a box low enough to reach into the clump's top lays it over");
+    const float side_reach = 0.5f + expected_interaction_wake(0.5f) + clump_half.x;
+    check(get_foliage_interaction_bend(interaction, math::vec3(side_reach + 0.05f, 0.25f, 0.0f), clump_half) ==
+                  math::vec2(0.0f) &&
+              get_foliage_interaction_bend(interaction, math::vec3(side_reach - 0.05f, 0.25f, 0.0f), clump_half).x >
+                  0.0f,
+          "beside a body, a plant is reached across its half width, not its sphere");
 
     // The bend a record carries: two whole steps in one float, exactly, 0 for none.
     check(pack_foliage_interaction_bend(math::vec2(0.0f)) == 0.0f &&
@@ -3844,13 +3881,13 @@ void test_interaction()
 
     // A run bends the plants all along it, from its nearest place.
     interaction.stamps = {{math::vec3(0.0f), 0.5f, 1.0f, 0.0f, math::vec2(4.0f, 0.0f)}};
-    const auto along_run = get_foliage_interaction_bend(interaction, math::vec3(2.0f, 0.0f, 0.4f), 0.2f);
+    const auto along_run = get_foliage_interaction_bend(interaction, math::vec3(2.0f, 0.0f, 0.4f), math::vec2(0.2f));
     check(std::abs(along_run.x) < 1e-6f && along_run.y > 0.0f, "a plant beside a run bends away from it, across it");
     check(get_foliage_interaction_bend(interaction,
                                        math::vec3(4.05f + 0.5f + expected_interaction_wake(0.5f) + 0.2f, 0.0f, 0.0f),
-                                       0.2f) == math::vec2(0.0f),
+                                       math::vec2(0.2f)) == math::vec2(0.0f),
           "and none past its end and its wake");
-    check(get_foliage_interaction_bend(interaction, math::vec3(2.0f, 0.0f, 0.4f), 0.2f, 0u) == math::vec2(0.0f),
+    check(get_foliage_interaction_bend(interaction, math::vec3(2.0f, 0.0f, 0.4f), math::vec2(0.2f), 0u) == math::vec2(0.0f),
           "a stamp the plant's cell leaves out bends nothing");
 
     // The bodies stamp where they are; a resting one keeps its stamps and their key; each point of a trail stamps the
@@ -3887,7 +3924,7 @@ void test_interaction()
     check(after.stamps.size() == 2 && has_stamp(math::vec3(0.0f), 0.75f, math::vec2(5.0f, 0.0f)) &&
               after.box.contains_point(math::vec3(2.5f, 0.0f, 0.0f), 0.0f),
           "where a body rested until half the recovery ago, the run to where it went still bends at three quarters");
-    check(get_foliage_interaction_bend(after, math::vec3(2.5f, 0.0f, 0.4f), 0.2f).y > 0.0f,
+    check(get_foliage_interaction_bend(after, math::vec3(2.5f, 0.0f, 0.4f), math::vec2(0.2f)).y > 0.0f,
           "a plant halfway along the way the body went stays bent");
     interactors.update(moved, no_eyes, 11.7, 1.0f);
     check(std::none_of(interactors.get_interaction().stamps.begin(),
@@ -3920,7 +3957,7 @@ void test_interaction()
         no_eyes,
         0.3,
         1.0f);
-    check(math::length(get_foliage_interaction_bend(logs.get_interaction(), math::vec3(3.0f, 0.2f, 0.5f), 0.1f)) > 0.5f,
+    check(math::length(get_foliage_interaction_bend(logs.get_interaction(), math::vec3(3.0f, 0.2f, 0.5f), math::vec2(0.1f))) > 0.5f,
           "a long body rolling sideways keeps the whole way its footprint went bent");
     // A truck turning on the spot stays where it is: it lays no trail and keeps its key.
     foliage_interactors trucks;
@@ -3943,15 +3980,15 @@ void test_interaction()
             1.0f);
     }
     check(math::length(
-              get_foliage_interaction_bend(downhill.get_interaction(), math::vec3(1.5f, -0.72f, 0.3f), 0.15f)) > 0.2f,
+              get_foliage_interaction_bend(downhill.get_interaction(), math::vec3(1.5f, -0.72f, 0.3f), math::vec2(0.15f))) > 0.2f,
           "a trail down a slope keeps the plants bent down to each run's lower end");
     // A box's flat side bends what it reaches across and nothing below its bottom.
     foliage_interaction platform;
     foliage_interaction_stamp deck{math::vec3(0.0f, 2.5f, 0.0f), 3.0f, 1.0f, 0.5f};
     deck.is_flat = true;
     platform.stamps = {deck};
-    check(get_foliage_interaction_bend(platform, math::vec3(1.0f, 0.15f, 0.0f), 0.15f) == math::vec2(0.0f) &&
-              get_foliage_interaction_bend(platform, math::vec3(3.0f, 2.7f, 0.0f), 0.2f).x > 0.0f,
+    check(get_foliage_interaction_bend(platform, math::vec3(1.0f, 0.15f, 0.0f), math::vec2(0.15f)) == math::vec2(0.0f) &&
+              get_foliage_interaction_bend(platform, math::vec3(3.0f, 2.7f, 0.0f), math::vec2(0.2f)).x > 0.0f,
           "a flat-sided body bends nothing below its bottom and the plants beside it");
     std::vector<math::vec4> flat_uniforms(FOLIAGE_INTERACTION_STAMPS * 2);
     check(write_foliage_interaction_stamps(platform, flat_uniforms.data()) == 1 && flat_uniforms[1].y == -0.5f,

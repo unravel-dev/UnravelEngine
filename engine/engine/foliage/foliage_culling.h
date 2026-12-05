@@ -54,6 +54,9 @@ struct foliage_select_type
     /// sphere its size on screen is measured by.
     math::vec3 center{0.0f};
     float radius = 0.0f;
+    /// Half the full-detail box across the ground (the larger of its x and z) and half its height: the plant a body
+    /// reaches into (get_foliage_interaction_bend). Both 0 for a type filled without set_bounds.
+    math::vec2 half_size{0.0f};
     /// The radius about center of the sphere that holds every level of the mesh (mesh::get_bounds): coarser levels
     /// that grow their pieces reach past the full-detail one, and the frustum and the cells test all of them.
     float cull_radius = 0.0f;
@@ -78,6 +81,15 @@ struct foliage_select_type
         return std::max(cull_radius, radius);
     }
 
+    /// The half width and half height a body reaches into, the plant standing upright: half_size (the sphere it is
+    /// measured by for a type filled without set_bounds), its width grown by center's offset off the plant's up axis, on
+    /// which the plant's centre is placed.
+    auto get_interaction_half_size() const -> math::vec2
+    {
+        const math::vec2 box = half_size.x > 0.0f ? half_size : math::vec2(radius);
+        return math::vec2(box.x + std::sqrt(center.x * center.x + center.z * center.z), box.y);
+    }
+
     /// Metres per unit of the plant's scale its vertices reach from its origin, at any level, standing still.
     auto get_reach() const -> float
     {
@@ -91,12 +103,14 @@ struct foliage_select_type
         return get_reach() + std::max(sway_margin, 0.0f);
     }
 
-    /// Sets center, radius and cull_radius from the mesh's full-detail box @p detail and the box of every level
+    /// Sets center, radius, half_size and cull_radius from the mesh's full-detail box @p detail and the box of every level
     /// @p every_level (mesh::get_detail_bounds, mesh::get_bounds).
     void set_bounds(const math::bbox& detail, const math::bbox& every_level)
     {
         center = detail.get_center();
-        radius = math::length(detail.get_extents());
+        const math::vec3 extents = detail.get_extents();
+        radius = math::length(extents);
+        half_size = math::vec2(std::max(extents.x, extents.z), extents.y);
         cull_radius = get_foliage_farthest_from_box(center, every_level);
     }
 };
@@ -122,6 +136,16 @@ struct foliage_select_input
     /// How the bodies bend the plants this frame (foliage_interactors); null, or one without stamps, bends none.
     const foliage_interaction* interaction = nullptr;
 };
+
+/// The half width and half height a body reaches into of a plant whose upright ones are @p half_size, standing with an
+/// up axis whose height is @p upright (1 upright, 0 on its side): a wide plant tilted on a slope lifts its far side
+/// above its upright top (cs_foliage_cull's foliage_interaction_half_size).
+inline auto get_foliage_interaction_half_size(const math::vec2& half_size, float upright) -> math::vec2
+{
+    const float cosine = std::clamp(std::abs(upright), 0.0f, 1.0f);
+    const float sine = std::sqrt(1.0f - cosine * cosine);
+    return math::vec2(half_size.x, cosine * half_size.y + sine * half_size.x);
+}
 
 /// The larger focal scale of @p projection (max of |P[0][0]| and |P[1][1]|): what turns a sphere's radius and distance
 /// into its screen size (foliage_select_view::focal).

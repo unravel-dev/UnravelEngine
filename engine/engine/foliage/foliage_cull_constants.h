@@ -44,7 +44,7 @@ constexpr uint32_t FOLIAGE_INTERACTION_STAMPS = 32;
 /// FOLIAGE_INTERACTION_PACK_ROW of them, so both fit a float's whole numbers exactly.
 constexpr float FOLIAGE_INTERACTION_PACK_STEPS = 2047.0f;
 constexpr float FOLIAGE_INTERACTION_PACK_ROW = 4096.0f;
-/// The least radius a plant's bend fades out over (get_foliage_interaction_bend), in metres.
+/// The least half width of a plant its bend fades out over (get_foliage_interaction_bend), in metres.
 constexpr float FOLIAGE_INTERACTION_MIN_RADIUS = 0.01f;
 /// How far past a body's side its wake lays plants over, as a share of the body's width at their height, and at most
 /// how many metres: they lean away from it, fully where it reaches into them and less out to the wake's edge
@@ -52,8 +52,8 @@ constexpr float FOLIAGE_INTERACTION_MIN_RADIUS = 0.01f;
 /// body's wake, and a long body's trail stamp widened to its footprint, near a person's.
 constexpr float FOLIAGE_INTERACTION_WAKE = 1.0f;
 constexpr float FOLIAGE_INTERACTION_MAX_WAKE = 0.5f;
-/// How deep a body's side reaches into a plant's sphere, as a share of the plant's radius, where it lays the plant over
-/// in full (get_foliage_interaction_bend): a plant the body brushes against lays well over, not only one under it.
+/// How deep a body's side reaches into a plant, as a share of the plant's half width, where it lays the plant over in
+/// full (get_foliage_interaction_bend): a plant the body brushes against lays well over, not only one under it.
 constexpr float FOLIAGE_INTERACTION_FULL_DEPTH = 0.5f;
 
 /// The fixed-point sums the far canopy splat keeps for each texel of its map.
@@ -96,8 +96,12 @@ struct foliage_cull_type_row
     float offset_margin = 0.0f;
     /// How far bodies lay the plants over (foliage_select_type::interaction); 0 works out no bend.
     float interaction = 0.0f;
+    /// The half width and half height a body reaches into, per unit of the plant's scale
+    /// (foliage_select_type::get_interaction_half_size).
+    float interaction_half_width = 0.0f;
+    float interaction_half_height = 0.0f;
 };
-static_assert(sizeof(foliage_cull_type_row) == 80, "a type's row is the 20 uints cs_foliage_cull.eshader reads");
+static_assert(sizeof(foliage_cull_type_row) == 88, "a type's row is the 22 uints cs_foliage_cull.eshader reads");
 
 /// A run of records the cull appends to (foliage_gpu_cull_plan::runs).
 struct foliage_cull_run
@@ -174,6 +178,8 @@ inline constexpr foliage_cull_constant FOLIAGE_CULL_CONSTANTS[] = {
     {"FOLIAGE_TYPE_THINNING_KEEP", offsetof(foliage_cull_type_row, thinning_keep) / 4},
     {"FOLIAGE_TYPE_OFFSET_MARGIN", offsetof(foliage_cull_type_row, offset_margin) / 4},
     {"FOLIAGE_TYPE_INTERACTION", offsetof(foliage_cull_type_row, interaction) / 4},
+    {"FOLIAGE_TYPE_INTERACTION_HALF_WIDTH", offsetof(foliage_cull_type_row, interaction_half_width) / 4},
+    {"FOLIAGE_TYPE_INTERACTION_HALF_HEIGHT", offsetof(foliage_cull_type_row, interaction_half_height) / 4},
     {"FOLIAGE_INTERACTION_STAMPS", FOLIAGE_INTERACTION_STAMPS},
     {"FOLIAGE_INTERACTION_STAMP_VECTORS", FOLIAGE_INTERACTION_STAMPS * 2},
     {"FOLIAGE_INTERACTION_PACK_STEPS", FOLIAGE_INTERACTION_PACK_STEPS},

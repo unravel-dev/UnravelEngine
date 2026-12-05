@@ -110,18 +110,32 @@ uint foliage_run_key(uint _face, uint _type, uint _lod, uint _types)
 	return (_face * _types + _type) * uint(FOLIAGE_MAX_LODS) + min(_lod, uint(FOLIAGE_MAX_LODS) - 1u);
 }
 
-/// The bend of a plant of type @p _type whose sphere is about @p _centre with @p _radius, packed as its record carries
-/// it (get_foliage_interaction_bend, pack_foliage_interaction_bend): the way the pushes of the stamps that reach into the
-/// plant add up to, as far as the strongest pushes it; 0 without stamps, for a type bodies do not bend, and outside the
-/// stamps' box.
-float foliage_cull_bend(uint _type, vec3 _centre, float _radius)
+/// The half width and half height a body reaches into of a plant whose upright ones are @p _half_size, standing with an
+/// up axis whose height is @p _upright (get_foliage_interaction_half_size).
+vec2 foliage_interaction_half_size(vec2 _half_size, float _upright)
+{
+	float cosine = clamp(abs(_upright), 0.0, 1.0);
+	float sine = sqrt(1.0 - cosine * cosine);
+	return vec2(_half_size.x, cosine * _half_size.y + sine * _half_size.x);
+}
+
+/// The bend of a plant of type @p _type at @p _scale, its box's centre at @p _centre and its up axis's height
+/// @p _upright, packed as its record carries it (get_foliage_plant_bend, get_foliage_interaction_bend,
+/// pack_foliage_interaction_bend): the way the pushes of the stamps that reach into the plant add up to, as far as the
+/// strongest pushes it; 0 without stamps, for a type bodies do not bend, and outside the stamps' box.
+float foliage_cull_bend(uint _type, vec3 _centre, float _scale, float _upright)
 {
 	uint stamps = uint(u_foliage_cull_interaction[0].w);
 	if(stamps == 0u || !(foliage_type_float(_type, uint(FOLIAGE_TYPE_INTERACTION)) > 0.0))
 	{
 		return 0.0;
 	}
-	vec3 reach_box = vec3_splat(_radius);
+	vec2 upright_half = vec2(foliage_type_float(_type, uint(FOLIAGE_TYPE_INTERACTION_HALF_WIDTH)),
+	                         foliage_type_float(_type, uint(FOLIAGE_TYPE_INTERACTION_HALF_HEIGHT))) * _scale;
+	vec2 half_size = foliage_interaction_half_size(upright_half, _upright);
+	float half_width = half_size.x;
+	float half_height = half_size.y;
+	vec3 reach_box = vec3(half_width, half_height, half_width);
 	if(!all(greaterThan(_centre + reach_box, u_foliage_cull_interaction[0].xyz)) ||
 	   !all(lessThan(_centre - reach_box, u_foliage_cull_interaction[1].xyz)))
 	{
@@ -130,7 +144,7 @@ float foliage_cull_bend(uint _type, vec3 _centre, float _radius)
 	vec2 sum = vec2_splat(0.0);
 	float total = 0.0;
 	float strongest = 0.0;
-	float fade = max(_radius, FOLIAGE_INTERACTION_MIN_RADIUS);
+	float fade = max(half_width, FOLIAGE_INTERACTION_MIN_RADIUS);
 	for(uint i = 0u; i < stamps; ++i)
 	{
 		vec4 stamp = u_foliage_cull_stamps[i * 2u];
@@ -139,12 +153,13 @@ float foliage_cull_bend(uint _type, vec3 _centre, float _radius)
 		// reaches its whole radius between its axis's ends and nothing past them.
 		bool is_flat = shape.y < 0.0;
 		float axis = abs(shape.y);
-		float gap = max(max(stamp.y - (_centre.y + _radius), _centre.y - _radius - (stamp.y + axis)), 0.0);
+		float gap = max(max(stamp.y - (_centre.y + half_height), _centre.y - half_height - (stamp.y + axis)), 0.0);
 		float width_squared = is_flat ? (gap > 0.0 ? -1.0 : stamp.w * stamp.w) : stamp.w * stamp.w - gap * gap;
 		float width = sqrt(max(width_squared, 0.0));
-		// The wake reaches past the side; the push fades out across it and the plant's sphere short of the full depth.
+		// The wake reaches past the side; the push fades out across it and the plant's half width short of the full
+		// depth.
 		float wake = min(width * FOLIAGE_INTERACTION_WAKE, FOLIAGE_INTERACTION_MAX_WAKE);
-		float reach = width + wake + _radius;
+		float reach = width + wake + half_width;
 		// From the nearest place along the run.
 		float run_squared = dot(shape.zw, shape.zw);
 		float along = run_squared > 1.0e-8 ? clamp(dot(_centre.xz - stamp.xz, shape.zw) / run_squared, 0.0, 1.0) : 0.0;
@@ -324,8 +339,9 @@ void foliage_cull_plant(uint _index, uint _faces)
 	vec3 box_size = uintBitsToFloat(uvec3(s_foliage_store[cell_word + 4u], s_foliage_store[cell_word + 5u], s_foliage_store[cell_word + 6u]));
 	vec3 local_position = foliage_plant_position(box_min, box_size, w0, w1);
 	float scale = foliage_plant_scale(w2);
+	vec3 up = foliage_plant_up(w2);
 	// The sphere's centre rises along the plant's up axis; its offset off that axis widens its radius instead.
-	vec3 centre_local = local_position + foliage_plant_up(w2) * (foliage_type_float(type, uint(FOLIAGE_TYPE_CENTRE_HEIGHT)) * scale);
+	vec3 centre_local = local_position + up * (foliage_type_float(type, uint(FOLIAGE_TYPE_CENTRE_HEIGHT)) * scale);
 	vec3 centre = mul(u_foliage_cull_world, vec4(centre_local, 1.0)).xyz;
 	vec3 to_centre = centre - u_foliage_cull_view.xyz;
 	float distance_squared = dot(to_centre, to_centre);
@@ -361,7 +377,7 @@ void foliage_cull_plant(uint _index, uint _faces)
 	}
 	uint lod = min(uint(foliage_base_lod(type, levels, size)) + uint(u_foliage_cull_store.w), levels - 1u);
 	// Worked out once a plant that casts, for every face it reaches.
-	float bend = foliage_cull_bend(type, centre, plant_radius);
+	float bend = foliage_cull_bend(type, centre, scale, up.y);
 	uint faces = uint(u_foliage_cull_store.y);
 	bool nested = u_foliage_cull_store.z > 0.5;
 	for(uint f = 0u; f < faces; ++f)
@@ -401,7 +417,7 @@ void foliage_cull_plant(uint _index, uint _faces)
 	}
 #endif
 	// Worked out once a plant drawn, for every record it gets.
-	float bend = foliage_cull_bend(type, centre, plant_radius);
+	float bend = foliage_cull_bend(type, centre, scale, up.y);
 	int base = foliage_base_lod(type, levels, size);
 	// Dithered out over the fade width above the cull size: 1 at its top, 0 at the cull size; and as thinning leaves
 	// the plant out.

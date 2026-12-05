@@ -48,6 +48,9 @@ struct foliage_type_frame
     bool casts_shadows = false;
     /// World radius per unit of the plant's scale.
     float radius = 0.0f;
+    /// World half width and half height a body reaches into, per unit of the plant's scale
+    /// (foliage_select_type::get_interaction_half_size).
+    math::vec2 interaction_half_size{0.0f};
     /// The plant's sphere for the frustum, per unit of its scale: its radius and its centre's offset off the up axis.
     float cull_radius = 0.0f;
     /// Metres the sphere grows by whatever the plant's scale (foliage_select_type::offset_margin).
@@ -68,6 +71,7 @@ auto foliage_make_type_frame(const foliage_select_type& type, float world_scale,
     frame.is_drawn = type.is_drawn && type.radius > 0.0f;
     frame.casts_shadows = type.casts_shadows;
     frame.radius = type.radius * world_scale;
+    frame.interaction_half_size = type.get_interaction_half_size() * world_scale;
     const float off_axis = std::sqrt(type.center.x * type.center.x + type.center.z * type.center.z);
     frame.cull_radius = (type.get_cull_radius() + off_axis + std::max(type.sway_margin, 0.0f)) * world_scale;
     frame.offset_margin = std::max(type.offset_margin, 0.0f);
@@ -162,6 +166,8 @@ struct foliage_plant
     math::vec3 centre;
     float distance_squared = 0.0f;
     float scale = 1.0f;
+    /// The height of its up axis in the component's space: 1 upright.
+    float upright = 1.0f;
     uint32_t id = 0;
     uint16_t type = 0;
 };
@@ -230,6 +236,7 @@ void foliage_for_each_plant(const foliage_select_input& input,
         plant.centre = centre;
         plant.distance_squared = math::length2(centre - eye);
         plant.scale = scale;
+        plant.upright = up.y;
         plant.id = instance.id;
         plant.type = instance.type;
         visit(plant, i);
@@ -434,22 +441,26 @@ void foliage_group(foliage_selection& out, size_t type_count, size_t key_count)
     }
 }
 
-/// The packed bend (foliage_gpu_record::bend) of a plant of a type @p frame describes, its sphere about @p centre with
-/// @p radius, under the stamps of @p interaction whose bits @p stamps holds (its cell's, foliage_mask_interaction): 0
-/// without stamps, for a type bodies do not bend, and outside the stamps' box.
+/// The packed bend (foliage_gpu_record::bend) of @p plant, of a type @p frame describes, under the stamps of
+/// @p interaction whose bits @p stamps holds (its cell's, foliage_mask_interaction): 0 without stamps, for a type bodies
+/// do not bend, and outside the stamps' box.
 auto get_foliage_plant_bend(const foliage_interaction* interaction,
                             const foliage_type_frame& frame,
-                            const math::vec3& centre,
-                            float radius,
+                            const foliage_plant& plant,
                             uint32_t stamps) -> float
 {
     if(interaction == nullptr || stamps == 0u || !(frame.interaction > 0.0f))
     {
         return 0.0f;
     }
-    const bool meets = interaction->box.intersect(math::bbox(centre - math::vec3(radius), centre + math::vec3(radius)));
-    return meets ? pack_foliage_interaction_bend(get_foliage_interaction_bend(*interaction, centre, radius, stamps))
-                 : 0.0f;
+    const math::vec2 half_size =
+        get_foliage_interaction_half_size(frame.interaction_half_size * plant.scale, plant.upright);
+    const math::vec3 half_box(half_size.x, half_size.y, half_size.x);
+    if(!interaction->box.intersect(math::bbox(plant.centre - half_box, plant.centre + half_box)))
+    {
+        return 0.0f;
+    }
+    return pack_foliage_interaction_bend(get_foliage_interaction_bend(*interaction, plant.centre, half_size, stamps));
 }
 
 /// Sizes the per-cell scratch lists for the visible cells and empties them.
@@ -624,11 +635,8 @@ void select_foliage(const foliage_select_input& input, const foliage_select_view
                                    {
                                        return;
                                    }
-                                   const float bend = get_foliage_plant_bend(input.interaction,
-                                                                             frame,
-                                                                             plant.centre,
-                                                                             frame.radius * plant.scale,
-                                                                             stamps);
+                                   const float bend =
+                                       get_foliage_plant_bend(input.interaction, frame, plant, stamps);
                                    for(uint8_t d = 0; d < choice.count; ++d)
                                    {
                                        const auto& draw = choice.draws[d];
@@ -710,11 +718,8 @@ void select_foliage_shadows(const foliage_select_input& input,
                                    const math::bsphere sphere(plant.centre,
                                                               frame.cull_radius * plant.scale * foliage_lod_table::get_thinning_widening(thinning.share) +
                                                                   frame.offset_margin);
-                                   const float bend = get_foliage_plant_bend(input.interaction,
-                                                                             frame,
-                                                                             plant.centre,
-                                                                             frame.radius * plant.scale,
-                                                                             stamps);
+                                   const float bend =
+                                       get_foliage_plant_bend(input.interaction, frame, plant, stamps);
                                    for(uint8_t f = 0; f < faces.count; ++f)
                                    {
                                        if((cell_mask & (1u << f)) == 0u)
@@ -757,6 +762,8 @@ auto make_foliage_cull_type_row(const foliage_type_frame& frame, const foliage_l
     row.cull_radius = frame.cull_radius;
     row.offset_margin = frame.offset_margin;
     row.interaction = frame.interaction;
+    row.interaction_half_width = frame.interaction_half_size.x;
+    row.interaction_half_height = frame.interaction_half_size.y;
     row.centre_height = frame.centre_height;
     row.max_distance_squared = frame.max_distance_squared;
     row.shadow_distance_squared = frame.shadow_distance_squared;

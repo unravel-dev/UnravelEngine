@@ -232,13 +232,15 @@ auto get_foliage_interaction_mask(const foliage_interaction& interaction, const 
 
 auto get_foliage_interaction_bend(const foliage_interaction& interaction,
                                   const math::vec3& centre,
-                                  float radius,
+                                  const math::vec2& half_size,
                                   uint32_t mask) -> math::vec2
 {
     math::vec2 sum(0.0f);
     float total = 0.0f;
     float strongest = 0.0f;
-    const float fade = std::max(radius, FOLIAGE_INTERACTION_MIN_RADIUS);
+    const float half_width = half_size.x;
+    const float half_height = half_size.y;
+    const float fade = std::max(half_width, FOLIAGE_INTERACTION_MIN_RADIUS);
     const math::vec2 plant(centre.x, centre.z);
     const auto count = uint32_t(std::min<size_t>(interaction.stamps.size(), FOLIAGE_INTERACTION_STAMPS));
     for(uint32_t i = 0; i < count; ++i)
@@ -248,19 +250,21 @@ auto get_foliage_interaction_bend(const foliage_interaction& interaction,
             continue;
         }
         const auto& stamp = interaction.stamps[i];
-        // How far out from its axis the capsule reaches at the plant's nearest height: its radius beside the axis, less
-        // above or below it, as a ball's side curves in.
-        const float gap = std::max(
-            {stamp.position.y - (centre.y + radius), centre.y - radius - (stamp.position.y + stamp.height), 0.0f});
+        // How far out from its axis the capsule reaches at the plant's nearest height, from its foot to its top: its
+        // radius beside the axis, less above or below it, as a ball's side curves in.
+        const float gap = std::max({stamp.position.y - (centre.y + half_height),
+                                    centre.y - half_height - (stamp.position.y + stamp.height),
+                                    0.0f});
         // A flat side reaches its whole radius across between its axis's ends and nothing past them.
         if(stamp.is_flat ? !(gap <= 0.0f) : !(gap < stamp.radius))
         {
             continue;
         }
         const float width = stamp.is_flat ? stamp.radius : std::sqrt(stamp.radius * stamp.radius - gap * gap);
-        // The wake reaches past the side; the push fades out across it and the plant's sphere short of the full depth.
+        // The wake reaches past the side; the push fades out across it and the plant's half width short of the full
+        // depth.
         const float wake = std::min(width * FOLIAGE_INTERACTION_WAKE, FOLIAGE_INTERACTION_MAX_WAKE);
-        const float reach = width + wake + radius;
+        const float reach = width + wake + half_width;
         // From the nearest place along the run.
         const math::vec2 start(stamp.position.x, stamp.position.z);
         const float run_squared = math::dot(stamp.run, stamp.run);

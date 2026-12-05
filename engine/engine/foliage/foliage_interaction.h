@@ -110,22 +110,22 @@ ENGINE_EXPORT auto write_foliage_interaction_stamps(const foliage_interaction& i
     -> uint32_t;
 
 /// The bits of the first FOLIAGE_INTERACTION_STAMPS stamps of @p interaction whose box meets @p box: the ones that can
-/// bend a plant whose sphere @p box holds.
+/// bend a plant @p box holds.
 ENGINE_EXPORT auto get_foliage_interaction_mask(const foliage_interaction& interaction, const math::bbox& box)
     -> uint32_t;
 
 /**
- * @brief The bend of a plant whose sphere is about @p centre with @p radius, in world x and z, from the stamps of
- * @p interaction whose bits @p mask holds. Each stamp whose capsule (as wide as it is at the plant's nearest height,
- * from the nearest place along its run) or its wake (FOLIAGE_INTERACTION_WAKE of that width past it, at most
- * FOLIAGE_INTERACTION_MAX_WAKE) reaches into the plant's sphere pushes the plant away, fully where the capsule reaches
- * FOLIAGE_INTERACTION_FULL_DEPTH of the plant's radius into it and less out to the wake's edge, times its weight: the
- * plant bends the way the pushes add up to, as far as the strongest pushes it, so stamps that overlap never bend it
- * further than one.
+ * @brief The bend of a plant whose box is about @p centre with @p half_size (half its width across the ground, half its
+ * height), in world x and z, from the stamps of @p interaction whose bits @p mask holds. Each stamp whose capsule (as
+ * wide as it is at the plant's nearest height between its foot and its top, from the nearest place along its run) or
+ * its wake (FOLIAGE_INTERACTION_WAKE of that width past it, at most FOLIAGE_INTERACTION_MAX_WAKE) reaches into the
+ * plant pushes the plant away, fully where the capsule reaches FOLIAGE_INTERACTION_FULL_DEPTH of the plant's half width
+ * into it and less out to the wake's edge, times its weight: the plant bends the way the pushes add up to, as far as
+ * the strongest pushes it, so stamps that overlap never bend it further than one.
  */
 ENGINE_EXPORT auto get_foliage_interaction_bend(const foliage_interaction& interaction,
                                                 const math::vec3& centre,
-                                                float radius,
+                                                const math::vec2& half_size,
                                                 uint32_t mask = 0xffffffffu) -> math::vec2;
 
 /// @p bend (each part -1 to 1) as one float a plant's record carries: two whole steps that a float holds exactly, 0 for
