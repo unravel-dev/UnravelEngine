@@ -123,9 +123,10 @@ struct foliage_type
     /// falls across its base (get_foliage_sink), so its downhill side meets the ground, and none goes where the ground
     /// under its base is too uneven; 0 sinks it by Sink alone.
     float base_radius = 0.0f;
-    /// Metres: the least distance a brush keeps between two plants of this type.
+    /// Metres: the least distance a brush keeps between two plants of this type, divided by the square root of a
+    /// brush Density above 1.
     float min_spacing = 2.0f;
-    /// Plants a brush places on 100 square metres at full density.
+    /// Plants a brush places on 100 square metres at a brush Density of 1.
     float density = 4.0f;
     /// Degrees: a brush places no plant on ground steeper than this.
     float max_slope = 45.0f;

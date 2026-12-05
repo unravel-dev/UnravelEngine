@@ -817,7 +817,8 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   (metres at scale 1: on a slope a plant also sinks as far as the ground falls
   across its base, so a rock's downhill side meets the ground, and none goes
   where the ground under its base is too uneven, such as a sharp ridge), min_spacing,
-  density (plants per 100 square metres), max_slope. Ground cover reaches
+  density (plants per 100 square metres at a brush density of 1; a denser
+  brush also divides min_spacing by the square root of its density), max_slope. Ground cover reaches
   further for the same cost with thinning_screen_size: below it the plants thin
   out on their way to cull_screen_size, where thinning_keep (0.05 to 1) of them
   are left, and the ones left grow wider so the ground stays covered (a type
@@ -924,8 +925,8 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   keeps out of the forest. Project settings
   graphics/foliage density_scale and distance_scale scale every component
   (phones and browsers start lower).
-- foliage_paint {entity_id, points [[x, z], ...], radius, density, types} paints
-  one brush stroke on the terrain under the points, as the Scene view's foliage
+- foliage_paint {entity_id, points [[x, z], ...], radius, density (0 to 10),
+  types} paints one brush stroke on the terrain under the points, as the Scene view's foliage
   tool does; foliage_paint {entity_id, instances [{type, position, yaw_degrees,
   scale, up}]} places plants exactly. foliage_erase {entity_id, points, radius,
   types, ids} removes them (while playing it hides them until play stops).

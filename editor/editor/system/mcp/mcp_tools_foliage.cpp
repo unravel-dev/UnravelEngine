@@ -257,13 +257,14 @@ void register_foliage_tools(mcp_tool_registry& registry)
          .description =
              "Paint plants into a Foliage component, as the Scene view's foliage tool does. With points, one brush "
              "stroke: a dab at each point places plants of the chosen palette types (types, default the first) on the "
-             "terrain under the brush, up to each type's Density times density and keeping each type's Min Spacing, "
-             "turned, scaled and leaned as the type's placement settings say. With instances, those plants exactly: "
+             "terrain under the brush, up to each type's Density times density and keeping each type's Min Spacing "
+             "(above a density of 1, divided by its square root), turned, scaled and leaned as the type's placement "
+             "settings say. With instances, those plants exactly: "
              "type, world position, scale, and yaw_degrees with an optional up axis or a transform's rotation_euler. The first paint makes the component's store "
              "in app:/data/Foliage. One undo step. Edit mode only. Returns how many plants were placed and the ids of "
              "the instances given.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"points":{"type":"array","maxItems":1024,"items":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":3},"description":"Brush dabs: world [x, z] on the ground, or [x, y, z]"},"radius":{"type":"number","exclusiveMinimum":0,"description":"Brush radius in metres, default 8"},"density":{"type":"number","minimum":0,"maximum":2,"description":"Share of each type's Density, default 1"},"types":{"type":"array","items":{"type":"integer","minimum":0},"description":"Palette indices to paint, default [0]"},"instances":{"type":"array","maxItems":20000,"items":{"type":"object","properties":{"type":{"type":"integer","minimum":0},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"yaw_degrees":{"type":"number"},"rotation_euler":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"Degrees, as a transform's rotation_euler; replaces yaw_degrees and up"},"scale":{"type":"number","exclusiveMinimum":0},"up":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}},"required":["type","position"]},"description":"Exact plants in world space"}},"required":["entity_id"]})json",
+             R"json({"type":"object","properties":{"entity_id":{"type":"string","description":"The entity with the Foliage component"},"points":{"type":"array","maxItems":1024,"items":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":3},"description":"Brush dabs: world [x, z] on the ground, or [x, y, z]"},"radius":{"type":"number","exclusiveMinimum":0,"description":"Brush radius in metres, default 8"},"density":{"type":"number","minimum":0,"maximum":10,"description":"Share of each type's Density, 0 to 10, default 1"},"types":{"type":"array","items":{"type":"integer","minimum":0},"description":"Palette indices to paint, default [0]"},"instances":{"type":"array","maxItems":20000,"items":{"type":"object","properties":{"type":{"type":"integer","minimum":0},"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"yaw_degrees":{"type":"number"},"rotation_euler":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"Degrees, as a transform's rotation_euler; replaces yaw_degrees and up"},"scale":{"type":"number","exclusiveMinimum":0},"up":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}},"required":["type","position"]},"description":"Exact plants in world space"}},"required":["entity_id"]})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -289,7 +290,7 @@ void register_foliage_tools(mcp_tool_registry& registry)
              }
              if(read_double(args, "density", value))
              {
-                 brush.density = float(std::clamp(value, 0.0, 2.0));
+                 brush.density = float(std::clamp(value, 0.0, double(FOLIAGE_BRUSH_MAX_DENSITY)));
              }
              if(!read_foliage_types(args, component, brush.types, error))
              {

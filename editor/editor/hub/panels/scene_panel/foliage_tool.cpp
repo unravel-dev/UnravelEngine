@@ -427,13 +427,15 @@ void foliage_tool::draw_brush_settings(foliage_brush_settings& brush)
                                 ImGuiSliderFlags_Logarithmic);
     if(brush.mode == foliage_brush_mode::paint)
     {
-        brush_view::draw_slider_row(
-            "Density",
-            &brush.density,
-            0.0f,
-            2.0f,
-            "%.2f",
-            "The share of each type's Density the brush paints to: 1 paints each type at its own Density.");
+        brush_view::draw_slider_row("Density",
+                                    &brush.density,
+                                    0.0f,
+                                    FOLIAGE_BRUSH_MAX_DENSITY,
+                                    "%.2f",
+                                    "The share of each type's Density the brush paints to: 1 paints each type at its "
+                                    "own Density. Above 1 the plants also stand closer than their Min Spacing, so they "
+                                    "fit.",
+                                    ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
         return;
     }
     constexpr const char* tooltip =

@@ -39,13 +39,17 @@ enum class foliage_brush_mode : uint8_t
     erase,
 };
 
+/// The most of each type's Density a paint brush paints to (foliage_brush_settings::density).
+constexpr float FOLIAGE_BRUSH_MAX_DENSITY = 10.0f;
+
 /// A foliage brush: what it does, how big it is and how densely it paints.
 struct foliage_brush_settings
 {
     foliage_brush_mode mode = foliage_brush_mode::paint;
     /// Metres.
     float radius = 8.0f;
-    /// 0 to 2: the share of each type's Density the brush paints to.
+    /// 0 to FOLIAGE_BRUSH_MAX_DENSITY: the share of each type's Density the brush paints to. Above 1 it also packs the
+    /// plants closer than their Min Spacing, by the share's square root, so they fit.
     float density = 1.0f;
     /// The palette entries the brush paints with, and an erase of the chosen types removes.
     std::vector<uint16_t> types{0};

@@ -56,6 +56,14 @@ constexpr int FOLIAGE_ATTEMPTS_PER_PLANT = 6;
 /// The most plants one dab places of one type, so a large brush fills over a few frames.
 constexpr int FOLIAGE_MAX_PLANTS_PER_DAB = 64;
 
+/// The least distance a paint dab keeps between plants of a type whose Min Spacing is @p min_spacing, painting at
+/// @p density: the Min Spacing up to a density of 1, and closer by the density's square root above it, so the plants
+/// keep as much room each as the denser paint leaves them.
+auto get_paint_spacing(float min_spacing, float density) -> float
+{
+    return std::max(min_spacing, 0.0f) / std::sqrt(std::max(density, 1.0f));
+}
+
 /// @p component's palette with the type of every Generated rule in it, added at its end where missing.
 auto get_palette_with_rule_types(const foliage_component& component) -> std::vector<asset_handle<foliage_type>>
 {
@@ -624,6 +632,7 @@ auto foliage_brush_service::paint_dab(entt::handle foliage, foliage_store& store
     const float min_scale = get_foliage_world_min_scale(world);
     const math::vec3 centre_local = math::vec3(inverse * math::vec4(point, 1.0f));
     const float radius = std::max(brush.radius, 0.01f);
+    const float density = std::clamp(brush.density, 0.0f, FOLIAGE_BRUSH_MAX_DENSITY);
     std::uniform_real_distribution<float> unit(0.0f, 1.0f);
 
     std::vector<foliage_placement> placed;
@@ -639,7 +648,7 @@ auto foliage_brush_service::paint_dab(entt::handle foliage, foliage_store& store
             continue;
         }
         // The plants of this type already nearby: the dab fills up to the density and keeps their spacing.
-        const float spacing = std::max(type->min_spacing, 0.0f);
+        const float spacing = get_paint_spacing(type->min_spacing, density);
         std::vector<math::vec3> nearby;
         size_t inside = 0;
         for(const size_t index : foliage_cells_near(store, centre_local, (radius + spacing) / min_scale))
@@ -663,7 +672,7 @@ auto foliage_brush_service::paint_dab(entt::handle foliage, foliage_store& store
             }
         }
         const float area = math::pi<float>() * radius * radius;
-        const auto target = int(std::lround(std::max(type->density, 0.0f) * std::max(brush.density, 0.0f) * area / 100.0f));
+        const auto target = int(std::lround(std::max(type->density, 0.0f) * density * area / 100.0f));
         const int wanted = std::min(target - int(inside), FOLIAGE_MAX_PLANTS_PER_DAB);
         if(wanted <= 0)
         {

@@ -271,7 +271,7 @@ REFLECT(foliage_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "min_spacing"},
             entt::attribute{"pretty_name", "Min Spacing"},
-            entt::attribute{"tooltip", "The least distance in metres a brush keeps between two plants of this type."},
+            entt::attribute{"tooltip", "The least distance in metres a brush keeps between two plants of this type. A brush Density above 1 packs them closer, by its square root, so they fit."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"step", 0.1f},
         })
@@ -279,7 +279,7 @@ REFLECT(foliage_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "density"},
             entt::attribute{"pretty_name", "Density"},
-            entt::attribute{"tooltip", "The plants a brush places on 100 square metres at full density."},
+            entt::attribute{"tooltip", "The plants a brush places on 100 square metres at a brush Density of 1."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"step", 0.1f},
         })
