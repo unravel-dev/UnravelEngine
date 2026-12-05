@@ -2,6 +2,7 @@
 
 #include <editor/hub/panels/content_browser_panel/content_browser_item.h>
 #include <editor/hub/panels/panel_toolbar.h>
+#include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
 #include <editor/imgui/integration/imgui_style.h>
 
 #include <engine/ecs/components/tag_component.h>
@@ -185,28 +186,59 @@ auto get_panel_room() -> float
     return ImFloor(ImGui::GetFontSize() * BRUSH_PANEL_WIDTH) + panel_toolbar::get_bar_margin();
 }
 
-void draw_panel_header(const char* icon, const char* title, entt::handle entity)
+void draw_panel_header(const char* icon,
+                       const char* title,
+                       entt::handle entity,
+                       bool& is_folded,
+                       const std::function<std::string()>& get_summary)
 {
+    const auto& style = ImGui::GetStyle();
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float height = ImGui::GetFrameHeight();
+    // The whole row folds and unfolds the card.
+    if(ImGui::InvisibleButton("##panel_fold", ImVec2(width, height)))
+    {
+        is_folded = !is_folded;
+    }
+    const bool is_hovered = ImGui::IsItemHovered();
+    ImGui::SetItemTooltip("%s",
+                          is_folded ? "Unfolds the card." : "Folds the card to this row. The brush works on as it is.");
+    auto* draw_list = ImGui::GetWindowDrawList();
+    if(is_hovered)
+    {
+        draw_list->AddRectFilled(start,
+                                 start + ImVec2(width, height),
+                                 ImGui::GetColorU32(ImGuiCol_HeaderHovered),
+                                 style.FrameRounding);
+    }
+    const float text_y = start.y + style.FramePadding.y;
     ImGui::PushFont(ImGui::Font::Bold);
-    ImGui::AlignTextToFramePadding();
-    ImGui::Text("%s %s", icon, title);
+    const std::string heading = std::string(icon) + " " + title;
+    const float heading_right = start.x + ImGui::CalcTextSize(heading.c_str()).x;
+    draw_list->AddText(ImVec2(start.x, text_y), ImGui::GetColorU32(ImGuiCol_Text), heading.c_str());
     ImGui::PopFont();
+    ImGui::RenderIconCentered(draw_list,
+                              ImVec2(start.x + width - height * 0.5f, start.y + height * 0.5f),
+                              is_folded ? ICON_MDI_CHEVRON_DOWN : ICON_MDI_CHEVRON_UP,
+                              ImGui::GetColorU32(is_hovered ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+    // Between them, what the folded brush does, or the entity's name, cut short where it would reach the title.
     const auto* tag = entity ? entity.try_get<tag_component>() : nullptr;
-    if(tag == nullptr || tag->name.empty() || tag->name == title)
+    const bool shows_name = tag != nullptr && !tag->name.empty() && tag->name != title;
+    const std::string summary = is_folded && get_summary ? get_summary() : std::string();
+    const std::string* text = is_folded ? &summary : (shows_name ? &tag->name : nullptr);
+    if(text == nullptr || text->empty())
     {
         return;
     }
-    // The entity's name at the right end of the title, cut short where it would reach the title.
-    ImGui::SameLine();
-    const ImVec2 start = ImGui::GetCursorScreenPos();
-    const float right = start.x + ImGui::GetContentRegionAvail().x;
-    const ImVec2 size = ImGui::CalcTextSize(tag->name.c_str());
-    const ImVec2 min(ImMax(start.x, right - size.x), start.y + ImGui::GetStyle().FramePadding.y);
-    const ImVec2 max(right, min.y + size.y);
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), min, max, right, tag->name.c_str(), nullptr, &size);
+    const float right = start.x + width - height - style.ItemSpacing.x;
+    const float left = heading_right + style.ItemSpacing.x * 2.0f;
+    const ImVec2 size = ImGui::CalcTextSize(text->c_str());
+    const ImVec2 min(ImMax(left, right - size.x), text_y);
+    const ImVec2 max(right, text_y + size.y);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(is_folded ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+    ImGui::RenderTextEllipsis(draw_list, min, max, right, text->c_str(), nullptr, &size);
     ImGui::PopStyleColor();
-    ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight()));
 }
 
 auto get_mode_height() -> float

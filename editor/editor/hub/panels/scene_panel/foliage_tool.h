@@ -66,6 +66,8 @@ private:
     void choose_type(std::vector<uint16_t>& chosen, const std::vector<uint16_t>& shown, uint16_t index);
     /// What a drag does now, and the counts of plants and cells.
     void draw_footer(rtti::context& ctx, entt::handle foliage, const foliage_brush_service& brushes);
+    /// What the folded card's title row says the brush does: its mode, the types it works with and its radius.
+    static auto get_summary(entt::handle foliage, const foliage_brush_service& brushes) -> std::string;
 
     /// The panel's counts: read again only when the store or its content changes, not every frame.
     auto get_stats(rtti::context& ctx, entt::handle foliage) -> const foliage_component_stats&;
@@ -106,6 +108,8 @@ private:
     uint16_t palette_anchor_ = 0;
     /// The height the card's footer took last frame, kept free under the palette.
     float footer_height_ = 0.0f;
+    /// Whether the card is folded to its title row.
+    bool is_folded_ = false;
 };
 
 } // namespace unravel

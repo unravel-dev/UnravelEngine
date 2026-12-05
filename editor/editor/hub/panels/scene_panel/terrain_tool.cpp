@@ -16,6 +16,7 @@
 #include <filedialog/filedialog.h>
 #include <logging/logging.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <string>
@@ -94,6 +95,15 @@ auto has_compiled_file(const asset_handle<gfx::texture>& texture) -> bool
 auto get_layer_name(const std::vector<terrain_layer>& layers, uint32_t index) -> std::string
 {
     return index < layers.size() && !layers[index].name.empty() ? layers[index].name : "Layer " + std::to_string(index);
+}
+
+/// The layer of @p terrain that @p brush paints: the chosen one, or the terrain's last when it has fewer. The brush's
+/// settings outlive the terrain they were chosen on and its layers can be removed, so the choice itself stays for the
+/// terrains that have it.
+auto get_paint_layer(entt::handle terrain, const terrain_brush_settings& brush) -> uint32_t
+{
+    const auto& layers = terrain.get<terrain_component>().get_layers();
+    return layers.empty() ? brush.layer : std::min(brush.layer, uint32_t(layers.size() - 1));
 }
 
 /// Asks where to write the heights of @p terrain and writes them there.
@@ -211,6 +221,7 @@ auto terrain_tool::update(rtti::context& ctx, editing_manager& em, const camera&
     {
         auto brush = brushes.settings;
         brush.invert = ImGui::GetIO().KeyShift;
+        brush.layer = get_paint_layer(terrain, brush);
         brushes.apply(ctx, terrain, brush, point, ImGui::GetIO().DeltaTime);
     }
     if(is_hovered)
@@ -347,11 +358,11 @@ void terrain_tool::draw_palette(entt::handle terrain, terrain_brush_settings& br
         ImGui::TextWrapped("The terrain has no layers yet. Add some under Layers in the Inspector to paint them.");
         return;
     }
-    brush.layer = std::min(brush.layer, uint32_t(layers.size() - 1));
+    const uint32_t painted = get_paint_layer(terrain, brush);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Layers");
     ImGui::SameLine();
-    ImGui::TextDisabled("%s", get_layer_name(layers, brush.layer).c_str());
+    ImGui::TextDisabled("%s", get_layer_name(layers, painted).c_str());
     const auto draw_layer = [&](size_t position, float width)
     {
         const auto& albedo = layers[position].albedo;
@@ -365,7 +376,7 @@ void terrain_tool::draw_palette(entt::handle terrain, terrain_brush_settings& br
             card.texture_size = ImGui::GetSize(albedo);
         }
         card.glyph = ICON_MDI_LAYERS;
-        card.is_selected = brush.layer == position;
+        card.is_selected = painted == position;
         card.is_current = card.is_selected;
         card.size = width;
         const bool is_pressed = draw_content_card(card, ImGui::GetID("##layer"));
@@ -396,6 +407,33 @@ void terrain_tool::draw_footer(entt::handle terrain, const terrain_brush_setting
     footer_height_ = ImGui::GetCursorPosY() - start;
 }
 
+auto terrain_tool::get_summary(entt::handle terrain, const terrain_brush_service& brushes) -> std::string
+{
+    const auto& brush = brushes.settings;
+    if(!brushes.is_tool_active)
+    {
+        return "Select";
+    }
+    std::string summary;
+    if(brush.mode == terrain_brush_mode::paint)
+    {
+        const auto& layers = terrain.get<terrain_component>().get_layers();
+        summary =
+            layers.empty() ? "Paint, no layer" : "Paint " + get_layer_name(layers, get_paint_layer(terrain, brush));
+    }
+    else
+    {
+        const auto button = std::find_if(SCULPT_MODES.begin(),
+                                         SCULPT_MODES.end(),
+                                         [&](const brush_mode_button& candidate)
+                                         {
+                                             return candidate.mode == brush.mode;
+                                         });
+        summary = button != SCULPT_MODES.end() ? button->label : "Sculpt";
+    }
+    return summary + fmt::format(", {:.1f} m", brush.radius);
+}
+
 auto terrain_tool::draw_panel(rtti::context& ctx, editing_manager& em, const ImRect& area) -> hpp::optional<ImRect>
 {
     const auto terrain = find_terrain(em);
@@ -413,21 +451,31 @@ auto terrain_tool::draw_panel(rtti::context& ctx, editing_manager& em, const ImR
     brush_view::panel_frame frame;
     if(brush_view::begin_panel("##terrain_tool", area, frame))
     {
-        brush_view::draw_panel_header(ICON_MDI_IMAGE_FILTER_HDR, TERRAIN_PANEL_TITLE, terrain);
-        draw_modes(brushes);
-        if(brushes.is_tool_active)
+        brush_view::draw_panel_header(ICON_MDI_IMAGE_FILTER_HDR,
+                                      TERRAIN_PANEL_TITLE,
+                                      terrain,
+                                      is_folded_,
+                                      [&]()
+                                      {
+                                          return get_summary(terrain, brushes);
+                                      });
+        if(!is_folded_)
         {
-            ImGui::Spacing();
-            draw_brush_settings(brush);
-            if(brush.mode == terrain_brush_mode::paint)
+            draw_modes(brushes);
+            if(brushes.is_tool_active)
             {
-                ImGui::Separator();
-                draw_palette(terrain,
-                             brush,
-                             frame.get_content_bottom() - footer_height_ - ImGui::GetStyle().ItemSpacing.y);
+                ImGui::Spacing();
+                draw_brush_settings(brush);
+                if(brush.mode == terrain_brush_mode::paint)
+                {
+                    ImGui::Separator();
+                    draw_palette(terrain,
+                                 brush,
+                                 frame.get_content_bottom() - footer_height_ - ImGui::GetStyle().ItemSpacing.y);
+                }
             }
+            draw_footer(terrain, brush, brushes.is_tool_active);
         }
-        draw_footer(terrain, brush, brushes.is_tool_active);
     }
     return brush_view::end_panel();
 }

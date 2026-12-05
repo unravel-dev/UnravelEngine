@@ -634,6 +634,40 @@ void foliage_tool::draw_footer(rtti::context& ctx, entt::handle foliage, const f
     footer_height_ = ImGui::GetCursorPosY() - start;
 }
 
+auto foliage_tool::get_summary(entt::handle foliage, const foliage_brush_service& brushes) -> std::string
+{
+    const auto& brush = brushes.settings;
+    if(!brushes.is_tool_active)
+    {
+        return "Select";
+    }
+    const bool is_painting = brush.mode == foliage_brush_mode::paint;
+    const std::string mode = is_painting ? "Paint" : "Erase";
+    const std::string radius = fmt::format(", {:.1f} m", brush.radius);
+    if(!is_painting && !brush.erase_chosen_only)
+    {
+        return mode + " every type" + radius;
+    }
+    const auto& component = foliage.get<foliage_component>();
+    const size_t types = component.get_types().size();
+    const size_t chosen = count_foliage_chosen_types(brush.types, types);
+    if(chosen == 0)
+    {
+        return mode + ", no type chosen" + radius;
+    }
+    if(chosen > 1)
+    {
+        return mode + " " + std::to_string(chosen) + " types" + radius;
+    }
+    const auto entry = std::find_if(brush.types.begin(),
+                                    brush.types.end(),
+                                    [types](uint16_t index)
+                                    {
+                                        return index < types;
+                                    });
+    return mode + " " + get_foliage_palette_name(component, *entry) + radius;
+}
+
 auto foliage_tool::get_stats(rtti::context& ctx, entt::handle foliage) -> const foliage_component_stats&
 {
     const auto& component = foliage.get<foliage_component>();
@@ -666,20 +700,30 @@ void foliage_tool::draw_panel(rtti::context& ctx, editing_manager& em, const ImR
     brush_view::panel_frame frame;
     if(brush_view::begin_panel("##foliage_tool", area, frame))
     {
-        brush_view::draw_panel_header(ICON_MDI_SPROUT, FOLIAGE_PANEL_TITLE, foliage);
-        draw_modes(brushes);
-        if(brushes.is_tool_active)
+        brush_view::draw_panel_header(ICON_MDI_SPROUT,
+                                      FOLIAGE_PANEL_TITLE,
+                                      foliage,
+                                      is_folded_,
+                                      [&]()
+                                      {
+                                          return get_summary(foliage, brushes);
+                                      });
+        if(!is_folded_)
         {
-            ImGui::Spacing();
-            draw_brush_settings(brushes.settings);
-            ImGui::Separator();
-            // The palette scrolls within the card's height, over the room the footer takes.
-            draw_palette(ctx,
-                         foliage,
-                         brushes,
-                         frame.get_content_bottom() - footer_height_ - ImGui::GetStyle().ItemSpacing.y);
+            draw_modes(brushes);
+            if(brushes.is_tool_active)
+            {
+                ImGui::Spacing();
+                draw_brush_settings(brushes.settings);
+                ImGui::Separator();
+                // The palette scrolls within the card's height, over the room the footer takes.
+                draw_palette(ctx,
+                             foliage,
+                             brushes,
+                             frame.get_content_bottom() - footer_height_ - ImGui::GetStyle().ItemSpacing.y);
+            }
+            draw_footer(ctx, foliage, brushes);
         }
-        draw_footer(ctx, foliage, brushes);
     }
     brush_view::end_panel();
 }

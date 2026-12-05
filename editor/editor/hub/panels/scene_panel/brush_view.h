@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <string>
 
 namespace unravel
 {
@@ -87,8 +88,16 @@ auto end_panel() -> ImRect;
 /// The width a card takes in a view, its margin included.
 auto get_panel_room() -> float;
 
-/// A card's title: @p icon and @p title in bold, and @p entity's name at its right end unless it is the title.
-void draw_panel_header(const char* icon, const char* title, entt::handle entity);
+/**
+ * @brief A card's title row: @p icon and @p title in bold and a chevron at its right end; between them what
+ * @p get_summary says the brush does while @p is_folded, else @p entity's name unless it is the title. A click on the
+ * row folds the card to it, the brush working on as it is, or unfolds it.
+ */
+void draw_panel_header(const char* icon,
+                       const char* title,
+                       entt::handle entity,
+                       bool& is_folded,
+                       const std::function<std::string()>& get_summary);
 
 /// One button of a segmented control: its text, its tooltip and whether it is on.
 struct segment

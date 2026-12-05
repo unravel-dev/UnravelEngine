@@ -60,12 +60,16 @@ private:
     static void draw_palette(entt::handle terrain, terrain_brush_settings& brush, float bottom);
     /// What a drag does now, and Export Heights.
     void draw_footer(entt::handle terrain, const terrain_brush_settings& brush, bool is_active);
+    /// What the folded card's title row says the brush does: its sculpt brush or the layer it paints, and its radius.
+    static auto get_summary(entt::handle terrain, const terrain_brush_service& brushes) -> std::string;
 
     bool is_stroking_ = false;
     /// The sculpt brush Sculpt takes up again: the one used last.
     terrain_brush_mode sculpt_mode_ = terrain_brush_mode::raise;
     /// The height the card's footer took last frame, kept free under the palette.
     float footer_height_ = 0.0f;
+    /// Whether the card is folded to its title row.
+    bool is_folded_ = false;
 };
 
 } // namespace unravel
