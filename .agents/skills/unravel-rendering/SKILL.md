@@ -148,6 +148,11 @@ Pipeline, targets and draws:
   `screenSpaceToViewSpaceDepth`), materials cull CCW, so a front face winds clockwise on screen. A debug
   primitive takes its cull state from that rule and is checked from both sides.
 - A fade or confidence built from view-space dot products normalizes its vectors first.
+- A camera's screen points (`world_to_viewport`, `viewport_to_ray`, `viewport_to_world`) are pixels of its own
+  viewport, (0, 0) at the top left to `get_viewport_size()`; the camera does not know where a host shows it. A
+  pass that draws into a target of another size (a render scale, a preset's pixels) scales by the target's size
+  over the viewport's. The editor maps its window to a camera through `viewport_image` (skill
+  `unravel-editor-panel`).
 - A temporal accumulator's composite shows the running mean; it never mixes the current frame back in by the
   history count.
 - A light's position and axes come from `light_component::get_light_frame(global)`: it shines along the frame's +z,

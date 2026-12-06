@@ -175,10 +175,13 @@ auto compute_submesh_world_bounds_sphere(const mesh::submesh& sm, const math::ma
     return math::bsphere{world_center, local_radius * max_scale};
 }
 
+/// The square a sphere of @p screen_radius (a share of the view's height) around @p world_center covers, in pixels of
+/// @p cam's viewport, clamped to it.
 auto compute_screen_rect_from_sphere(const camera& cam, const math::vec3& world_center, float screen_radius) -> irect32_t
 {
-    const auto& viewport_pos = cam.get_viewport_pos();
     const auto& viewport_size = cam.get_viewport_size();
+    const auto width = static_cast<std::int32_t>(viewport_size.width);
+    const auto height = static_cast<std::int32_t>(viewport_size.height);
     if(viewport_size.width == 0 || viewport_size.height == 0)
     {
         return {};
@@ -188,29 +191,22 @@ auto compute_screen_rect_from_sphere(const camera& cam, const math::vec3& world_
     const float clip_w = clip.w;
     if(std::abs(clip_w) < 0.000001f)
     {
-        return {viewport_pos.x,
-                viewport_pos.y,
-                viewport_pos.x + static_cast<std::int32_t>(viewport_size.width),
-                viewport_pos.y + static_cast<std::int32_t>(viewport_size.height)};
+        return {0, 0, width, height};
     }
     const float recip_w = 1.0f / clip_w;
     const float ndc_x = clip.x * recip_w;
     const float ndc_y = clip.y * recip_w;
-    const float center_x = ((ndc_x * 0.5f) + 0.5f) * float(viewport_size.width) + float(viewport_pos.x);
-    const float center_y = ((ndc_y * -0.5f) + 0.5f) * float(viewport_size.height) + float(viewport_pos.y);
+    const float center_x = ((ndc_x * 0.5f) + 0.5f) * float(viewport_size.width);
+    const float center_y = ((ndc_y * -0.5f) + 0.5f) * float(viewport_size.height);
     const float radius_px = screen_radius * float(viewport_size.height);
     const float left_f = center_x - radius_px;
     const float right_f = center_x + radius_px;
     const float top_f = center_y - radius_px;
     const float bottom_f = center_y + radius_px;
-    const std::int32_t min_x = viewport_pos.x;
-    const std::int32_t min_y = viewport_pos.y;
-    const std::int32_t max_x = viewport_pos.x + static_cast<std::int32_t>(viewport_size.width);
-    const std::int32_t max_y = viewport_pos.y + static_cast<std::int32_t>(viewport_size.height);
-    const std::int32_t left = math::clamp(static_cast<std::int32_t>(std::floor(left_f)), min_x, max_x);
-    const std::int32_t right = math::clamp(static_cast<std::int32_t>(std::ceil(right_f)), min_x, max_x);
-    const std::int32_t top = math::clamp(static_cast<std::int32_t>(std::floor(top_f)), min_y, max_y);
-    const std::int32_t bottom = math::clamp(static_cast<std::int32_t>(std::ceil(bottom_f)), min_y, max_y);
+    const std::int32_t left = math::clamp(static_cast<std::int32_t>(std::floor(left_f)), 0, width);
+    const std::int32_t right = math::clamp(static_cast<std::int32_t>(std::ceil(right_f)), 0, width);
+    const std::int32_t top = math::clamp(static_cast<std::int32_t>(std::floor(top_f)), 0, height);
+    const std::int32_t bottom = math::clamp(static_cast<std::int32_t>(std::ceil(bottom_f)), 0, height);
     return {left, top, right, bottom};
 }
 }

@@ -150,6 +150,12 @@ window (`unravel-editor-mcp`), prefab editing and override paths (`unravel-prefa
   popped after the `End` fails ImGui's stack check, shown as a red outline around the window.
 - Never test a raw rectangle for input without checking `HoveredWindow`: it reaches through
   popups. Dropdowns open on a press only ([panel-toolbars.md](panel-toolbars.md)).
+- A camera counts screen points in pixels of its own viewport, and a view's image can sit anywhere
+  in the window and show that viewport scaled (a capture's forced size). Every point between the
+  window (the mouse, a selection rectangle, a draw list) and a camera goes through the view's
+  `viewport_image` (`editor/editor/hub/panels/viewport_image.h`; the Scene panel's `view_image_`):
+  `to_view`, `to_window`, `get_mouse_in_view`, `world_to_window`. Never hand ImGui's mouse to a
+  camera or a camera's point to a draw list unmapped.
 - An item laid over a tree node with `ImGuiTreeNodeFlags_AllowOverlap` gets the hover only
   when it is submitted after the node (`TableSetColumnIndex` can go back to an earlier
   column).

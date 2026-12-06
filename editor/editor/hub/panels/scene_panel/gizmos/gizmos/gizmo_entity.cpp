@@ -4,6 +4,7 @@
 #include "glm/ext.hpp"
 #include "imgui/imgui_internal.h"
 
+#include <editor/hub/panels/viewport_image.h>
 #include <engine/meta/ecs/components/all_components.h>
 
 #include <engine/assets/asset_manager.h>
@@ -266,19 +267,21 @@ void draw_model_bounds(model_component& model_comp,
                 aabb.max = vec3_to_bx(bounds.max);
                 dd.encoder.draw(aabb);
 
-                // Bounds passed the frustum test, so the center projects in front of
-                // the camera and the viewport position is valid.
-                const auto screen_pos = cam.world_to_viewport(bounds.get_center());
+                const auto center = bounds.get_center();
                 const auto label_color = lod_colors_im[color_index];
                 dd_2d.callbacks.push_back(
-                    [screen_pos, effective_lod, label_color]() -> void
+                    [center, effective_lod, label_color](const camera& view_camera, const viewport_image& image) -> void
                     {
+                        const auto on_window = image.world_to_window(view_camera, center);
+                        if(!on_window)
+                        {
+                            return;
+                        }
                         auto window = ImGui::GetCurrentWindow();
                         auto draw_list = window->DrawList;
                         const auto text = fmt::format("LOD: {}", effective_lod);
                         const auto text_size = ImGui::CalcTextSize(text.c_str());
-                        const ImVec2 pos(screen_pos.x - text_size.x * 0.5f,
-                                         screen_pos.y - text_size.y * 0.5f);
+                        const ImVec2 pos(on_window->x - text_size.x * 0.5f, on_window->y - text_size.y * 0.5f);
                         draw_list->AddText(pos, label_color, text.c_str());
                     });
             };

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <editor/editing/editing_manager.h>
+#include <editor/hub/panels/viewport_image.h>
 #include <editor/imgui/integration/imgui.h>
 
 #include <entt/entity/handle.hpp>
@@ -40,11 +41,8 @@ auto find_selected(editing_manager& em) -> entt::handle
     return *selections.front();
 }
 
-/// @p point of @p camera's viewport as the point of the image showing it, which a forced render size can scale.
-auto viewport_to_image(const camera& camera, const ImRect& image, const math::vec3& point) -> ImVec2;
-
 /// The ray @p camera casts through the mouse over @p image; false when the mouse is off the image.
-auto get_mouse_ray(const camera& camera, const ImRect& image, math::vec3& start, math::vec3& direction) -> bool;
+auto get_mouse_ray(const camera& camera, const viewport_image& image, math::vec3& start, math::vec3& direction) -> bool;
 
 /// The world point where a ray from @p start along unit @p direction meets @p terrain; none before its bake or off it.
 auto raycast_terrain(const terrain_component& terrain, const math::vec3& start, const math::vec3& direction) -> hpp::optional<math::vec3>;
@@ -57,7 +55,7 @@ auto raycast_terrains(entt::registry& registry, const math::vec3& start, const m
  * at its x and z (its own height where there is none), into the current window's draw list.
  */
 void draw_ring(const camera& camera,
-               const ImRect& image,
+               const viewport_image& image,
                const std::function<hpp::optional<float>(const math::vec3&)>& ground,
                const math::vec3& point,
                float radius,

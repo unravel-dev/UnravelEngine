@@ -137,7 +137,7 @@ auto terrain_tool::find_terrain(editing_manager& em) -> entt::handle
     return brush_view::find_selected<terrain_component>(em);
 }
 
-auto terrain_tool::find_point(const camera& camera, const ImRect& image, entt::handle terrain, math::vec3& point) const -> bool
+auto terrain_tool::find_point(const camera& camera, const viewport_image& image, entt::handle terrain, math::vec3& point) const -> bool
 {
     math::vec3 start;
     math::vec3 direction;
@@ -154,7 +154,7 @@ auto terrain_tool::find_point(const camera& camera, const ImRect& image, entt::h
     return true;
 }
 
-void terrain_tool::draw_ring(const camera& camera, const ImRect& image, entt::handle terrain, const math::vec3& point) const
+void terrain_tool::draw_ring(const camera& camera, const viewport_image& image, entt::handle terrain, const math::vec3& point) const
 {
     const auto& brushes = engine::context().get_cached<terrain_brush_service>();
     const auto& brush = brushes.settings;
@@ -176,15 +176,21 @@ void terrain_tool::draw_ring(const camera& camera, const ImRect& image, entt::ha
         point,
         brush.radius,
         color);
-    const ImVec2 centre = brush_view::viewport_to_image(camera, image, camera.world_to_viewport(point));
     // A ramp under way shows the line it lays.
-    if(const auto start = brushes.get_ramp_start(); start && camera.world_to_view_depth(*start) > 0.0f)
+    const auto start = brushes.get_ramp_start();
+    if(!start)
     {
-        draw_list->AddLine(brush_view::viewport_to_image(camera, image, camera.world_to_viewport(*start)), centre, color, 2.0f);
+        return;
+    }
+    const auto start_on_window = image.world_to_window(camera, *start);
+    const auto centre = image.world_to_window(camera, point);
+    if(start_on_window && centre)
+    {
+        draw_list->AddLine(*start_on_window, *centre, color, 2.0f);
     }
 }
 
-auto terrain_tool::update(rtti::context& ctx, editing_manager& em, const camera& camera, const ImRect& image) -> bool
+auto terrain_tool::update(rtti::context& ctx, editing_manager& em, const camera& camera, const viewport_image& image) -> bool
 {
     auto& brushes = ctx.get_cached<terrain_brush_service>();
     const auto terrain = find_terrain(em);

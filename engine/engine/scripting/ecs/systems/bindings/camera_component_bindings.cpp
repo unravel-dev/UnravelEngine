@@ -156,9 +156,8 @@ auto internal_m2n_camera_get_aspect(entt::entity id) -> float
 /// The screen position (pixels) of a viewport position (0..1 from the top left).
 auto viewport_point_to_screen(const camera& cam, const math::vec2& viewport_point) -> math::vec2
 {
-    const auto& pos = cam.get_viewport_pos();
     const auto& size = cam.get_viewport_size();
-    return {float(pos.x) + viewport_point.x * float(size.width), float(pos.y) + viewport_point.y * float(size.height)};
+    return {viewport_point.x * float(size.width), viewport_point.y * float(size.height)};
 }
 
 auto cast_screen_ray(const camera& cam, const math::vec2& screen_point, dotnetpp_backend::managed_interface::ray* managed_ray)
@@ -210,16 +209,13 @@ auto internal_m2n_camera_world_to_viewport_point(entt::entity id, const math::ve
     if(auto comp = safe_get_component<camera_component>(id))
     {
         const auto& cam = comp->get_camera();
-        const auto& pos = cam.get_viewport_pos();
         const auto& size = cam.get_viewport_size();
         if(size.width == 0 || size.height == 0)
         {
             return {};
         }
         const auto screen = cam.world_to_viewport(world);
-        return {(screen.x - float(pos.x)) / float(size.width),
-                (screen.y - float(pos.y)) / float(size.height),
-                cam.world_to_view_depth(world)};
+        return {screen.x / float(size.width), screen.y / float(size.height), cam.world_to_view_depth(world)};
     }
     return {};
 }

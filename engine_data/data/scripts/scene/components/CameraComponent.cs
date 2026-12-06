@@ -115,7 +115,8 @@ namespace Unravel.Core
         /// <summary>
         /// Converts a position in screen space to a ray in 3D space.
         /// </summary>
-        /// <param name="pos">The position in screen space, typically in pixel coordinates.</param>
+        /// <param name="pos">x, y in pixels of the camera's viewport from its top left (the space of
+        /// <see cref="Input.mousePosition"/>).</param>
         /// <param name="ray">When this method returns, contains the ray in 3D space corresponding to the screen space position.</param>
         /// <returns>
         /// <c>true</c> if the ray was successfully calculated; otherwise, <c>false</c>
@@ -129,7 +130,8 @@ namespace Unravel.Core
         /// <summary>
         /// Converts a 2D screen-space position to a world-space point on the camera's near plane.
         /// </summary>
-        /// <param name="pos">The position in screen space, typically in pixel coordinates.</param>
+        /// <param name="pos">x, y in pixels of the camera's viewport from its top left (the space of
+        /// <see cref="Input.mousePosition"/>).</param>
         /// <returns>The corresponding world-space position.</returns>
         public Vector3 ScreenPointToWorld(Vector2 pos)
         {

@@ -1,5 +1,6 @@
 #include "gizmos_menu.h"
 #include "../panel_toolbar.h"
+#include "../viewport_image.h"
 #include "../visualization_widgets.h"
 
 #include <editor/editing/editing_manager.h>
@@ -702,11 +703,7 @@ void draw_toolbar_controls(rtti::context& ctx, editing_manager& em, state& menu_
     }
 }
 
-void draw_find_markers(rtti::context& ctx,
-                       state& menu_state,
-                       const camera& cam,
-                       const ImVec2& image_min,
-                       const ImVec2& image_max)
+void draw_find_markers(rtti::context& ctx, state& menu_state, const camera& cam, const viewport_image& image)
 {
     if(!menu_state.hovered_row)
     {
@@ -721,10 +718,6 @@ void draw_find_markers(rtti::context& ctx,
         return;
     }
     const math::frustum& frustum = cam.get_frustum();
-    // The camera's viewport starts at the image, but a forced render size makes it larger than the image showing it.
-    const usize32_t& viewport_size = cam.get_viewport_size();
-    const ImVec2 scale((image_max.x - image_min.x) / float(viewport_size.width),
-                       (image_max.y - image_min.y) / float(viewport_size.height));
     const auto mark_object = [&](entt::entity object)
     {
         const auto* transform = scn->registry->try_get<transform_component>(object);
@@ -732,9 +725,10 @@ void draw_find_markers(rtti::context& ctx,
         {
             return;
         }
-        const math::vec3 point = cam.world_to_viewport(transform->get_position_global());
-        draw_marker(ImVec2(image_min.x + (point.x - image_min.x) * scale.x,
-                           image_min.y + (point.y - image_min.y) * scale.y));
+        if(const auto on_window = image.world_to_window(cam, transform->get_position_global()))
+        {
+            draw_marker(*on_window);
+        }
     };
     // By reference, so that the visitor does not allocate.
     row.objects.visit(*scn->registry, std::ref(mark_object));

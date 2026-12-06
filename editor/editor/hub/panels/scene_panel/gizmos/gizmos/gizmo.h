@@ -10,10 +10,12 @@
 namespace unravel
 {
 class camera;
+class viewport_image;
 
+/// What gizmos draw with ImGui over the view's image, after it is drawn: each callback is handed where the image is.
 struct dd_2d_raii
 {
-    std::vector<std::function<void()>> callbacks;
+    std::vector<std::function<void(const camera& cam, const viewport_image& image)>> callbacks;
 };
 
 struct gizmo : crtp_meta_type<gizmo>

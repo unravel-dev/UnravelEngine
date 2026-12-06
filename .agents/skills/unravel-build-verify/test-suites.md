@@ -108,6 +108,7 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 | `render feature support` | which rendering features a device runs, from its capabilities |
 | `feature limits` | project feature limits and render scale (`pipeline::apply_feature_limits`) |
 | `render view` | texture descs, `gfx::render_view` texture access, the transient texture pool |
+| `camera relative` | world positions rebuilt from depth far from the origin in float, the probe passes' view direction, the camera's eye and last frame's, and screen points in pixels of the camera's own viewport (`world_to_viewport`, `viewport_to_ray`, `viewport_to_world`) |
 | `texture mip skip` | a texture made from a parsed image without its top mips: sizes, bytes, zero-copy ranges, the tail level |
 | `texture residency` | the eviction planner and registry: drops to mip tails, rises, read kinds, accounting, the frame pass |
 | `render change` | render change tracking: what an edit changes, per aspect |

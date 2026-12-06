@@ -128,30 +128,20 @@ public:
     /**
      * @brief Sets the size of the viewport.
      *
-     * @param viewportSize The size of the viewport.
+     * The viewport is the camera's own frame of pixels: every screen point the camera takes or returns
+     * (viewport_to_ray, world_to_viewport) counts from its top left corner, (0, 0), to this size. Where the view
+     * is shown on a host's screen, and a render target of another size, are the host's to map.
+     *
+     * @param viewport_size The size of the viewport in pixels.
      */
     void set_viewport_size(const usize32_t& viewport_size);
 
     /**
-     * @brief Sets the position of the viewport.
-     *
-     * @param viewportPos The position of the viewport.
-     */
-    void set_viewport_pos(const ipoint32_t& viewport_pos);
-
-    /**
      * @brief Retrieves the size of the viewport.
      *
-     * @return The size of the viewport.
+     * @return The size of the viewport in pixels.
      */
     auto get_viewport_size() const -> const usize32_t&;
-
-    /**
-     * @brief Retrieves the position of the viewport.
-     *
-     * @return The position of the viewport.
-     */
-    auto get_viewport_pos() const -> const ipoint32_t&;
 
     /**
      * @brief Sets the aspect ratio to be used for generating the horizontal FOV angle (perspective only).
@@ -374,7 +364,7 @@ public:
     /**
      * @brief Converts the specified screen position into a ray origin and direction vector.
      *
-     * @param point The screen position.
+     * @param point The screen position, in pixels of the viewport from its top left corner.
      * @param rayOriginOut The output ray origin.
      * @param rayDirectionOut The output ray direction.
      * @return true if the conversion is successful, false otherwise.
@@ -384,10 +374,10 @@ public:
     /**
      * @brief Converts a screen position into a world space position on the specified plane.
      *
-     * @param point The screen position.
+     * @param point The screen position, in pixels of the viewport from its top left corner.
      * @param plane The plane to intersect.
      * @param position_out The output world space position.
-     * @param clip Whether to clip the result.
+     * @param clip Whether a point outside the viewport fails.
      * @return true if the conversion is successful, false otherwise.
      */
     auto viewport_to_world(const math::vec2& point, const math::plane& plane, math::vec3& position_out, bool clip) const
@@ -396,7 +386,7 @@ public:
     /**
      * @brief Converts a screen position and a depth into a world space position.
      *
-     * @param point The screen position.
+     * @param point The screen position, in pixels of the viewport from its top left corner.
      * @param depth Distance in front of the camera along its view direction (see world_to_view_depth).
      * @param position_out The output world space position.
      * @return false while the camera has no viewport size.
@@ -410,7 +400,7 @@ public:
      * the world intersection to local quad space and finally to document pixel coordinates.
      * Assumes the quad is a unit quad (-0.5 to 0.5) scaled by the transform.
      *
-     * @param viewport_point The viewport/screen position.
+     * @param viewport_point The screen position, in pixels of the viewport from its top left corner.
      * @param quad_transform The quad's model transform (world * scale for world size).
      * @param quad_width The quad width in pixels.
      * @param quad_height The quad height in pixels.
@@ -426,7 +416,7 @@ public:
     /**
      * @brief Converts a screen position into a world space intersection point on a major axis plane.
      *
-     * @param point The screen position.
+     * @param point The screen position, in pixels of the viewport from its top left corner.
      * @param axis_origin The origin of the axis.
      * @param position_out The output world space position.
      * @param major_axis_out The output major axis.
@@ -440,7 +430,7 @@ public:
     /**
      * @brief Converts a screen position into a world space intersection point on a major axis plane.
      *
-     * @param point The screen position.
+     * @param point The screen position, in pixels of the viewport from its top left corner.
      * @param axis_origin The origin of the axis.
      * @param align_normal The alignment normal.
      * @param position_out The output world space position.
@@ -460,7 +450,7 @@ public:
      * subpixel jitter. A point behind the camera projects mirrored; check world_to_view_depth.
      *
      * @param pos The world space position.
-     * @return The screen space position (pixels) and the NDC depth in z.
+     * @return The screen position, in pixels of the viewport from its top left corner, and the NDC depth in z.
      */
     auto world_to_viewport(const math::vec3& pos) const -> math::vec3;
 
@@ -593,8 +583,6 @@ protected:
     float ortho_size_ = 5;
     /// The aspect ratio used to generate the correct horizontal degrees (perspective only)
     float aspect_ratio_ = 1.0f;
-    /// Viewport position
-    ipoint32_t viewport_pos_ = {0, 0};
     /// Viewport size
     usize32_t viewport_size_ = {0, 0};
     /// Projection matrix dirty ?

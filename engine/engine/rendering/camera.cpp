@@ -33,19 +33,9 @@ void camera::set_viewport_size(const usize32_t& viewport_size)
     }
 }
 
-void camera::set_viewport_pos(const ipoint32_t& viewport_pos)
-{
-    viewport_pos_ = viewport_pos;
-}
-
 auto camera::get_viewport_size() const -> const usize32_t&
 {
     return viewport_size_;
-}
-
-auto camera::get_viewport_pos() const -> const ipoint32_t&
-{
-    return viewport_pos_;
 }
 
 void camera::set_orthographic_size(float size)
@@ -534,13 +524,11 @@ auto camera::world_to_viewport(const math::vec3& pos) const -> math::vec3
     clip.y *= recip_w;
     clip.z *= recip_w;
 
-    // Transform to final screen space position
+    // Pixels of the viewport, from its top left corner.
     math::vec3 point;
-    point.x = ((clip.x * 0.5f) + 0.5f) * float(viewport_size_.width) + float(viewport_pos_.x);
-    point.y = ((clip.y * -0.5f) + 0.5f) * float(viewport_size_.height) + float(viewport_pos_.y);
+    point.x = ((clip.x * 0.5f) + 0.5f) * float(viewport_size_.width);
+    point.y = ((clip.y * -0.5f) + 0.5f) * float(viewport_size_.height);
     point.z = clip.z;
-
-    // Point on screen!
     return point;
 }
 
@@ -563,8 +551,8 @@ auto camera::viewport_to_ray(const math::vec2& point, math::vec3& vec_ray_start,
     math::transform mtx_inv_view = math::inverse(mtx_view);
 
     // Transform pick position from viewport to normalized device coordinates (NDC)
-    float ndc_x = 2.0f * (point.x - viewport_pos_.x) / float(viewport_size_.width) - 1.0f;
-    float ndc_y = 2.0f * (point.y - viewport_pos_.y) / float(viewport_size_.height) - 1.0f;
+    float ndc_x = 2.0f * point.x / float(viewport_size_.width) - 1.0f;
+    float ndc_y = 2.0f * point.y / float(viewport_size_.height) - 1.0f;
 
            // Ensure projection matrix values are valid
     if (math::abs(mtx_proj[0][0]) < math::epsilon<float>() || math::abs(mtx_proj[1][1]) < math::epsilon<float>())
@@ -611,8 +599,8 @@ auto camera::viewport_to_world_at_depth(const math::vec2& point, float depth, ma
 auto camera::viewport_to_world(const math::vec2& point, const math::plane& pl, math::vec3& world_pos, bool clip) const
     -> bool
 {
-    if(clip && ((point.x < viewport_pos_.x) || (point.x > (viewport_pos_.x + viewport_size_.width)) ||
-                (point.y < viewport_pos_.y) || (point.y > (viewport_pos_.y + viewport_size_.height))))
+    if(clip && ((point.x < 0.0f) || (point.x > float(viewport_size_.width)) || (point.y < 0.0f) ||
+                (point.y > float(viewport_size_.height))))
     {
         return false;
     }

@@ -5,6 +5,7 @@
 #include <hpp/optional.hpp>
 #include <math/math.h>
 
+#include <editor/hub/panels/viewport_image.h>
 #include <editor/imgui/integration/imgui.h>
 #include <editor/terrain/terrain_brush.h>
 
@@ -27,11 +28,11 @@ class terrain_tool
 {
 public:
     /**
-     * @brief Reads the mouse over the view's image, the last item drawn, whose rectangle is @p image: the ring under the
+     * @brief Reads the mouse over the view's image, the last item drawn, which @p image places: the ring under the
      * mouse and the stroke the left button makes. Call before anything else reads the image's clicks.
      * @return Whether the tool takes the mouse: a click then neither selects nor starts a drag selection.
      */
-    auto update(rtti::context& ctx, editing_manager& em, const camera& camera, const ImRect& image) -> bool;
+    auto update(rtti::context& ctx, editing_manager& em, const camera& camera, const viewport_image& image) -> bool;
 
     /**
      * @brief Draws the tool's card in the top left corner of @p area, the part of the view under its toolbar, while one
@@ -45,10 +46,10 @@ private:
     static auto find_terrain(editing_manager& em) -> entt::handle;
 
     /// The point of @p terrain under the mouse, along the ray @p camera casts through it; false when it misses.
-    auto find_point(const camera& camera, const ImRect& image, entt::handle terrain, math::vec3& point) const -> bool;
+    auto find_point(const camera& camera, const viewport_image& image, entt::handle terrain, math::vec3& point) const -> bool;
 
     /// Draws the brush's ring around @p point, laid on @p terrain, and a ramp's line while one is laid.
-    void draw_ring(const camera& camera, const ImRect& image, entt::handle terrain, const math::vec3& point) const;
+    void draw_ring(const camera& camera, const viewport_image& image, entt::handle terrain, const math::vec3& point) const;
 
     /// Makes @p brush smaller or larger with [ and ].
     static void resize_with_keys(terrain_brush_settings& brush);

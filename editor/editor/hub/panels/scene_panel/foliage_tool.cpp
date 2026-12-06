@@ -116,7 +116,7 @@ auto foliage_tool::find_foliage(editing_manager& em) -> entt::handle
     return brush_view::find_selected<foliage_component>(em);
 }
 
-auto foliage_tool::update(rtti::context& ctx, editing_manager& em, const camera_component& view, const ImRect& image, bool is_mouse_taken)
+auto foliage_tool::update(rtti::context& ctx, editing_manager& em, const camera_component& view, const viewport_image& image, bool is_mouse_taken)
     -> bool
 {
     const auto& camera = view.get_camera();
@@ -208,7 +208,7 @@ auto foliage_tool::update(rtti::context& ctx, editing_manager& em, const camera_
     return is_hovered || is_stroking_;
 }
 
-auto foliage_tool::pick_plant(rtti::context& ctx, editing_manager& em, entt::handle foliage, const camera_component& view, const ImRect& image)
+auto foliage_tool::pick_plant(rtti::context& ctx, editing_manager& em, entt::handle foliage, const camera_component& view, const viewport_image& image)
     -> bool
 {
     const auto& camera = view.get_camera();
@@ -227,7 +227,7 @@ auto foliage_tool::pick_plant(rtti::context& ctx, editing_manager& em, entt::han
     return hit.has_value();
 }
 
-void foliage_tool::draw_selected_plant(rtti::context& ctx, entt::handle foliage, const camera_component& view, const ImRect& image)
+void foliage_tool::draw_selected_plant(rtti::context& ctx, entt::handle foliage, const camera_component& view, const viewport_image& image)
 {
     const auto& camera = view.get_camera();
     auto& brushes = ctx.get_cached<foliage_brush_service>();
@@ -258,12 +258,13 @@ void foliage_tool::draw_selected_plant(rtti::context& ctx, entt::handle foliage,
         in_front[corner] = math::dot(world - camera.get_position(), camera.z_unit_axis()) > camera.get_near_clip();
         if(in_front[corner])
         {
-            corners[corner] = brush_view::viewport_to_image(camera, image, camera.world_to_viewport(world));
+            const math::vec3 view_point = camera.world_to_viewport(world);
+            corners[corner] = image.to_window({view_point.x, view_point.y});
         }
     }
     constexpr std::array<std::pair<int, int>, 12> edges = {{{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}}};
     auto* draw_list = ImGui::GetWindowDrawList();
-    draw_list->PushClipRect(image.Min, image.Max, true);
+    draw_list->PushClipRect(image.get_rect().Min, image.get_rect().Max, true);
     for(const auto& [from, to] : edges)
     {
         if(in_front[size_t(from)] && in_front[size_t(to)])

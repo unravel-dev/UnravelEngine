@@ -11,7 +11,8 @@
  * the camera position (the lights, decals, post materials and the GI's previous frame, gi_motion.sh). These run that
  * math in float, as the GPU does, on the matrices the passes upload, and check that it keeps the precision of the
  * coordinates themselves; the same for the view direction the reflection probe passes take. They also check that the
- * camera reports the eye it was given and last frame's eye.
+ * camera reports the eye it was given and last frame's eye, and that the screen points it takes and returns are pixels
+ * of its own viewport, from (0, 0) at the top left corner to the viewport's size.
  */
 
 #include "../tests.h"
@@ -256,10 +257,73 @@ void test_camera_positions_and_previous_frame()
           "last frame's point is found again at the precision of its coordinates");
 }
 
+/// How far @p point lies from the line through @p start along @p direction.
+auto distance_from_ray(const math::vec3& start, const math::vec3& direction, const math::vec3& point) -> float
+{
+    return math::length(math::cross(point - start, math::normalize(direction)));
+}
+
+void test_screen_points_in_viewport_pixels()
+{
+    const math::vec3 eye(2.25f, 2.0f, -3.75f);
+    const math::vec3 forward = math::normalize(math::vec3(0.0f, -0.1f, 1.0f));
+    camera cam = make_camera(eye, forward);
+    cam.set_viewport_size({800, 450});
+
+    const math::vec3 ahead = cam.world_to_viewport(eye + forward * 5.0f);
+    check(std::abs(ahead.x - 400.0f) < 0.01f && std::abs(ahead.y - 225.0f) < 0.01f,
+          "a point straight ahead projects to the middle of the viewport, counted from its top left corner");
+
+    // The corners of the viewport are its own pixels: a ray through each lands on that pixel again.
+    const math::vec2 corners[] = {{0.0f, 0.0f}, {800.0f, 0.0f}, {0.0f, 450.0f}, {800.0f, 450.0f}};
+    float worst_corner = 0.0f;
+    for(const auto& corner : corners)
+    {
+        math::vec3 start;
+        math::vec3 direction;
+        if(!cam.viewport_to_ray(corner, start, direction))
+        {
+            check(false, "a ray is cast through each corner of the viewport");
+            return;
+        }
+        const math::vec3 back = cam.world_to_viewport(start + math::normalize(direction) * 5.0f);
+        worst_corner = std::max(worst_corner, math::length(math::vec2(back.x, back.y) - corner));
+    }
+    std::printf("  viewport corners land on their own pixels within %.3g px\n", double(worst_corner));
+    check(worst_corner < 0.05f, "a ray through a corner of the viewport projects back to that corner");
+
+    // A point off the axis round trips through its pixel.
+    const math::vec3 target = eye + forward * 6.0f + math::vec3(1.5f, 0.75f, 0.0f);
+    const math::vec3 pixel = cam.world_to_viewport(target);
+    math::vec3 start;
+    math::vec3 direction;
+    check(cam.viewport_to_ray({pixel.x, pixel.y}, start, direction), "a ray is cast through the point's pixel");
+    const float miss = distance_from_ray(start, direction, target);
+    std::printf("  the ray through a point's pixel passes %.3g m from it\n", double(miss));
+    check(miss < 0.001f, "the ray through the pixel a point projects to passes through that point");
+
+    math::vec3 on_plane;
+    const math::plane facing = math::plane::from_point_normal(target, -forward);
+    check(cam.viewport_to_world({pixel.x, pixel.y}, facing, on_plane, true) &&
+              math::length(on_plane - target) < 0.001f,
+          "a pixel inside the viewport finds the point on a plane");
+    check(!cam.viewport_to_world({-1.0f, 10.0f}, facing, on_plane, true) &&
+              !cam.viewport_to_world({801.0f, 10.0f}, facing, on_plane, true) &&
+              !cam.viewport_to_world({10.0f, 451.0f}, facing, on_plane, true),
+          "a clipped pixel outside the viewport finds nothing");
+
+    // A larger viewport of the same shape counts more pixels to the same point.
+    cam.set_viewport_size({1600, 900});
+    const math::vec3 doubled = cam.world_to_viewport(target);
+    check(std::abs(doubled.x - pixel.x * 2.0f) < 0.01f && std::abs(doubled.y - pixel.y * 2.0f) < 0.01f,
+          "a viewport twice the size places the point at twice the pixel");
+}
+
 void run_camera_relative_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_reconstruction_far_from_origin());
     RUN_CASE(test_probe_view_direction());
+    RUN_CASE(test_screen_points_in_viewport_pixels());
 
     // Recording a frame's matrices is stamped by the render frame, which only a running device advances.
     bgfx::Init init;

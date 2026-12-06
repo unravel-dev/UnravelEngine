@@ -2917,7 +2917,7 @@ auto make_prefab_with_objects(entt::const_handle root,
 }
 
 /// A camera component as documents held it before its layer rows were saved under their names: the layers as
-/// render_include_layers and render_exclude_layers.
+/// render_include_layers and render_exclude_layers, and a viewport_position, which cameras no longer save.
 constexpr const char* CAMERA_COMPONENT_WITH_FORMER_LAYER_KEYS =
     R"({"camera":{"projection_mode":1,"field_of_view":90.0,"near_clip":0.25,"far_clip":750.0,)"
     R"("viewport_position":{"x":0,"y":0},"viewport_size":{"width":320,"height":200},"orthographic_size":7.5,)"
@@ -2994,6 +2994,13 @@ void test_camera_and_light_documents_in_earlier_layouts_load()
         check_eq(camera.get_render_include_mask().mask, 2, format + "camera: it keeps its include layers");
         check_eq(camera.get_render_exclude_mask().mask, 8, format + "camera: it keeps its exclude layers");
         check_eq(camera.get_viewport_size().width, 320, format + "camera: it keeps its viewport size");
+        if(!as_binary)
+        {
+            std::stringstream saved;
+            save_to_stream(saved, scn);
+            check(saved.str().find("viewport_position") == std::string::npos,
+                  format + "camera: a save leaves out the viewport position the document held");
+        }
 
         // The rows are read under their own paths: the camera's inside its node, a layer row under the name it
         // has now.

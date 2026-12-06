@@ -13,6 +13,7 @@
 #include "foliage_tool.h"
 #include "../view_render_scale.h"
 #include "../viewport_device_frame.h"
+#include "../viewport_image.h"
 #include "../visualization_menu.h"
 
 #include <engine/frame_times.h>
@@ -33,9 +34,8 @@ struct line_point_edit
     int hovered = -1;
     /// A press on a handle is still held: it moves nothing, and the drag that follows it draws no selection rectangle.
     bool holds_press = false;
-    /// The view's image on the screen.
-    ImVec2 image_min;
-    ImVec2 image_max;
+    /// Where the view's image is in the window.
+    viewport_image image;
 };
 
 class scene_panel : public entity_panel
@@ -96,7 +96,7 @@ public:
     /// Opens the debug view popover on @p tab, or closes it, on the next frame. An MCP hook for screenshots.
     void request_debug_popover(bool is_open, visualization_menu::popover_tab tab);
     /// Renders the Scene camera at exactly @p width x @p height and shows it scaled into the panel (aspect kept);
-    /// 0 x 0 follows the panel again. A measurement aid: picking and gizmos assume the panel's own size.
+    /// 0 x 0 follows the panel again. Picking, gizmos and brushes follow the scaled image (view_image_).
     void set_forced_render_size(uint32_t width, uint32_t height);
     auto get_forced_render_size() const -> std::pair<uint32_t, uint32_t>;
 
@@ -155,7 +155,8 @@ private:
     /// Fixes the orbit pivot on the view axis, at the depth of the selection when there is one.
     void begin_camera_orbit(const editing_manager& em);
     void draw_camera_fly_speed_hint(const ImVec2& size, const ImVec2& pos);
-    void setup_camera_viewport(camera_component& camera_comp, const ImVec2& size, const ImVec2& pos);
+    /// Gives the camera its viewport, @p size pixels, and records where its image goes in the window, @p image.
+    void setup_camera_viewport(camera_component& camera_comp, const ImVec2& size, const ImRect& image);
     /// The resolution the scene renders at: the preset's pixels; empty for the view's size, with an aspect-only
     /// preset or while a capture forces the view's size.
     auto get_render_resolution(rtti::context& ctx) const -> usize32_t;
@@ -194,6 +195,9 @@ private:
 
     dd_2d_raii dd_2d_{};
     gizmos_renderer gizmos_{};
+    /// Where the view's image is in the window this frame: every point between the window (the mouse, ImGui drawing)
+    /// and the camera goes through it.
+    viewport_image view_image_{};
 
     // Track prefab mode state
     bool was_prefab_mode_{false};

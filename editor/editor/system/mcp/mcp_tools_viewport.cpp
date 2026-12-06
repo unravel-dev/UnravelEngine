@@ -636,7 +636,7 @@ void register_viewport_tools(mcp_tool_registry& registry)
         {.name = "viewport_set_render_size",
          .description = "Render a panel's camera at exactly width x height pixels and show it scaled into the panel; "
                         "0 x 0 follows the panel again. panel: scene (default; e.g. 1920 x 1080 for cost measurements "
-                        "independent of the panel size - picking and gizmos assume the panel size while it is forced) "
+                        "independent of the panel size; picking, gizmos and brushes follow the scaled image) "
                         "or game (the game, its UI layout and its input see exactly that resolution, in place of the "
                         "Game panel's resolution setting).",
          .input_schema_json = R"({"type":"object","properties":{"width":{"type":"integer","minimum":0,"maximum":8192},"height":{"type":"integer","minimum":0,"maximum":8192},"panel":{"type":"string","enum":["scene","game"]}},"required":["width","height"]})",

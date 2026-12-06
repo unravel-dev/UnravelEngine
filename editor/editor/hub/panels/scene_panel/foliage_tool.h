@@ -5,6 +5,7 @@
 #include <math/math.h>
 
 #include <editor/foliage/foliage_brush.h>
+#include <editor/hub/panels/viewport_image.h>
 #include <editor/imgui/integration/imgui.h>
 
 namespace unravel
@@ -27,12 +28,12 @@ class foliage_tool
 {
 public:
     /**
-     * @brief Reads the mouse over the view's image, the last item drawn, whose rectangle is @p image: the ring under the
+     * @brief Reads the mouse over the view's image, the last item drawn, which @p image places: the ring under the
      * mouse and the stroke the left button makes, or with Select a click on a plant. Call before anything else reads
      * the image's clicks; @p is_mouse_taken when another tool (the terrain's) took them already: Select picks nothing.
      * @return Whether the tool takes the mouse: a click then neither selects nor starts a drag selection.
      */
-    auto update(rtti::context& ctx, editing_manager& em, const camera_component& view, const ImRect& image, bool is_mouse_taken) -> bool;
+    auto update(rtti::context& ctx, editing_manager& em, const camera_component& view, const viewport_image& image, bool is_mouse_taken) -> bool;
 
     /// Draws the tool's card in the top left corner of @p area, the part of the view under its toolbar, while one
     /// Foliage entity is selected.
@@ -73,9 +74,9 @@ private:
     auto get_stats(rtti::context& ctx, entt::handle foliage) -> const foliage_component_stats&;
     /// With Select, a click on the view: selects the plant of @p foliage under the mouse, when no other surface is
     /// nearer; whether it selected one.
-    auto pick_plant(rtti::context& ctx, editing_manager& em, entt::handle foliage, const camera_component& view, const ImRect& image) -> bool;
+    auto pick_plant(rtti::context& ctx, editing_manager& em, entt::handle foliage, const camera_component& view, const viewport_image& image) -> bool;
     /// Outlines the selected plant of @p foliage: the box of its mesh where @p view draws it.
-    void draw_selected_plant(rtti::context& ctx, entt::handle foliage, const camera_component& view, const ImRect& image);
+    void draw_selected_plant(rtti::context& ctx, entt::handle foliage, const camera_component& view, const viewport_image& image);
 
     bool is_stroking_ = false;
     /// Whether the selected plant's gizmo is being dragged: its edit is open.

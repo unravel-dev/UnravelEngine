@@ -52,24 +52,13 @@ auto get_brush_text_color(const ImVec4& fill) -> ImU32
 }
 } // namespace
 
-auto viewport_to_image(const camera& camera, const ImRect& image, const math::vec3& point) -> ImVec2
+auto get_mouse_ray(const camera& camera, const viewport_image& image, math::vec3& start, math::vec3& direction) -> bool
 {
-    const auto& viewport = camera.get_viewport_size();
-    return {image.Min.x + (point.x - image.Min.x) * image.GetWidth() / float(viewport.width),
-            image.Min.y + (point.y - image.Min.y) * image.GetHeight() / float(viewport.height)};
-}
-
-auto get_mouse_ray(const camera& camera, const ImRect& image, math::vec3& start, math::vec3& direction) -> bool
-{
-    const ImVec2 mouse = ImGui::GetMousePos();
-    if(!image.Contains(mouse) || image.GetWidth() <= 0.0f || image.GetHeight() <= 0.0f)
+    if(!image.is_valid() || !image.contains(ImGui::GetMousePos()))
     {
         return false;
     }
-    const auto& viewport = camera.get_viewport_size();
-    const math::vec2 viewport_point(image.Min.x + (mouse.x - image.Min.x) * float(viewport.width) / image.GetWidth(),
-                                    image.Min.y + (mouse.y - image.Min.y) * float(viewport.height) / image.GetHeight());
-    if(!camera.viewport_to_ray(viewport_point, start, direction))
+    if(!camera.viewport_to_ray(image.get_mouse_in_view(), start, direction))
     {
         return false;
     }
@@ -117,7 +106,7 @@ auto raycast_terrains(entt::registry& registry, const math::vec3& start, const m
 }
 
 void draw_ring(const camera& camera,
-               const ImRect& image,
+               const viewport_image& image,
                const std::function<hpp::optional<float>(const math::vec3&)>& ground,
                const math::vec3& point,
                float radius,
@@ -130,11 +119,10 @@ void draw_ring(const camera& camera,
         const float angle = float(i) / float(BRUSH_RING_POINTS) * math::two_pi<float>();
         math::vec3 around = point + math::vec3(std::cos(angle), 0.0f, std::sin(angle)) * radius;
         around.y = ground ? ground(around).value_or(point.y) : point.y;
-        if(camera.world_to_view_depth(around) <= 0.0f)
+        if(const auto on_window = image.world_to_window(camera, around))
         {
-            continue;
+            ring[size_t(count++)] = *on_window;
         }
-        ring[size_t(count++)] = viewport_to_image(camera, image, camera.world_to_viewport(around));
     }
     if(count < 3)
     {
@@ -142,7 +130,10 @@ void draw_ring(const camera& camera,
     }
     auto* draw_list = ImGui::GetWindowDrawList();
     draw_list->AddPolyline(ring.data(), count, color, ImDrawFlags_Closed, 2.0f);
-    draw_list->AddCircleFilled(viewport_to_image(camera, image, camera.world_to_viewport(point)), 3.0f, color);
+    if(const auto centre = image.world_to_window(camera, point))
+    {
+        draw_list->AddCircleFilled(*centre, 3.0f, color);
+    }
 }
 
 void resize_with_keys(float& radius, float min, float max)

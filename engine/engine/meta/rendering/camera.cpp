@@ -97,7 +97,6 @@ SAVE(camera)
     try_save(ar, ser20::make_nvp("field_of_view", obj.fov_));
     try_save(ar, ser20::make_nvp("near_clip", obj.near_clip_));
     try_save(ar, ser20::make_nvp("far_clip", obj.far_clip_));
-    try_save(ar, ser20::make_nvp("viewport_position", obj.viewport_pos_));
     try_save(ar, ser20::make_nvp("viewport_size", obj.viewport_size_));
     try_save(ar, ser20::make_nvp("orthographic_size", obj.ortho_size_));
     try_save(ar, ser20::make_nvp("aspect_ratio", obj.aspect_ratio_));
@@ -113,7 +112,6 @@ LOAD(camera)
     try_load(ar, ser20::make_nvp("field_of_view", obj.fov_));
     try_load(ar, ser20::make_nvp("near_clip", obj.near_clip_));
     try_load(ar, ser20::make_nvp("far_clip", obj.far_clip_));
-    try_load(ar, ser20::make_nvp("viewport_position", obj.viewport_pos_));
     try_load(ar, ser20::make_nvp("viewport_size", obj.viewport_size_));
     try_load(ar, ser20::make_nvp("orthographic_size", obj.ortho_size_));
     try_load(ar, ser20::make_nvp("aspect_ratio", obj.aspect_ratio_));

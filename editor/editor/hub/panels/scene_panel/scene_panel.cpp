@@ -126,8 +126,11 @@ auto get_dropped_material_domain(rtti::context& ctx, const std::string& material
     return asset_handle<material>::is_empty(loaded) ? material_domain::surface : get_material_domain(*loaded);
 }
 
-// Handle material preview during drag
-void handle_material_preview(rtti::context& ctx, const camera_component& camera_comp, const std::string& material_path)
+// Handle material preview during drag; @p cursor is the mouse in pixels of the camera's viewport.
+void handle_material_preview(rtti::context& ctx,
+                             const camera_component& camera_comp,
+                             const math::vec2& cursor,
+                             const std::string& material_path)
 {
     auto& pick_manager = ctx.get_cached<picking_manager>();
     // A decal or post-process material is never a model's: its drop places a decal or runs it on the view. Until it
@@ -154,8 +157,7 @@ void handle_material_preview(rtti::context& ctx, const camera_component& camera_
 
     // Query for entity under cursor to show preview
     // picking_manager handles throttling internally
-    auto cursor_pos = ImGui::GetMousePos();
-    pick_manager.query_pick(math::vec2{cursor_pos.x, cursor_pos.y},
+    pick_manager.query_pick(cursor,
                             camera_comp.get_camera(),
                             [&ctx, material_path](entt::handle entity, const math::vec2& screen_pos)
                             {
@@ -170,6 +172,7 @@ void handle_material_preview(rtti::context& ctx, const camera_component& camera_
 
 void queue_create_at_cursor(rtti::context& ctx,
                             const camera_component& camera_comp,
+                            const math::vec2& cursor,
                             const std::string& action_name,
                             std::function<entt::handle(rtti::context&, scene&, const camera&, const math::vec2&)> producer);
 
@@ -197,8 +200,11 @@ auto set_dropped_renderer_material(editing_manager& em, entt::handle entity, con
     return false;
 }
 
-// Handle material drop on entity
-void handle_material_drop(rtti::context& ctx, const camera_component& camera_comp, const std::string& material_path)
+// Handle material drop on entity; @p cursor is the mouse in pixels of the camera's viewport.
+void handle_material_drop(rtti::context& ctx,
+                          const camera_component& camera_comp,
+                          const math::vec2& cursor,
+                          const std::string& material_path)
 {
     // A Decal material dropped on a surface places a decal there, laid onto it.
     const auto domain = get_dropped_material_domain(ctx, material_path, true);
@@ -207,6 +213,7 @@ void handle_material_drop(rtti::context& ctx, const camera_component& camera_com
         auto decal_material = ctx.get_cached<asset_manager>().get_asset<material>(material_path);
         queue_create_at_cursor(ctx,
                                camera_comp,
+                               cursor,
                                "Drop Decal",
                                [decal_material](rtti::context& ctx, scene& scn, const camera& cam, const math::vec2& cursor) -> entt::handle
                                {
@@ -234,7 +241,6 @@ void handle_material_drop(rtti::context& ctx, const camera_component& camera_com
         }
         return;
     }
-    auto cursor_pos = ImGui::GetMousePos();
     auto& pick_manager = ctx.get_cached<picking_manager>();
     auto& am = ctx.get_cached<asset_manager>();
     auto& em = ctx.get_cached<editing_manager>();
@@ -245,7 +251,7 @@ void handle_material_drop(rtti::context& ctx, const camera_component& camera_com
 
     // Use the picking system to query what's under the cursor
     pick_manager.query_pick(
-        math::vec2{cursor_pos.x, cursor_pos.y},
+        cursor,
         camera_comp.get_camera(),
         [material_asset, &em](entt::handle entity, const math::vec2& screen_pos)
         {
@@ -272,21 +278,21 @@ void handle_material_drop(rtti::context& ctx, const camera_component& camera_com
         force);
 }
 
-// Factory wrapper for viewport drops: snapshots the current cursor position and camera,
+// Factory wrapper for viewport drops: snapshots the cursor (in pixels of the camera's viewport) and the camera,
 // runs the user-supplied producer inside an undoable create_entities_action_t, and selects
 // the resulting entity. No parenting action is layered - viewport drops land at scene root.
 void queue_create_at_cursor(rtti::context& ctx,
                             const camera_component& camera_comp,
+                            const math::vec2& cursor,
                             const std::string& action_name,
                             std::function<entt::handle(rtti::context&, scene&, const camera&, const math::vec2&)> producer)
 {
-    auto cursor_pos = ImGui::GetMousePos();
     auto& em = ctx.get_cached<editing_manager>();
 
     em.push_undo_stack_enabled(true);
     em.queue_action<create_entities_action_t>(
         action_name,
-        [&ctx, camera = camera_comp.get_camera(), cursor_pos, producer = std::move(producer)]() -> entt::handle
+        [&ctx, camera = camera_comp.get_camera(), cursor, producer = std::move(producer)]() -> entt::handle
         {
             auto& em = ctx.get_cached<editing_manager>();
             auto* target_scene = em.get_active_scene(ctx);
@@ -295,7 +301,7 @@ void queue_create_at_cursor(rtti::context& ctx,
                 return {};
             }
 
-            auto object = producer(ctx, *target_scene, camera, math::vec2{cursor_pos.x, cursor_pos.y});
+            auto object = producer(ctx, *target_scene, camera, cursor);
             if(!object)
             {
                 return {};
@@ -306,24 +312,24 @@ void queue_create_at_cursor(rtti::context& ctx,
     em.pop_undo_stack_enabled();
 }
 
-// Handle mesh drop at cursor position
-void handle_mesh_drop(rtti::context& ctx, const camera_component& camera_comp, const std::string& mesh_path)
+// Handle mesh drop at cursor position, in pixels of the camera's viewport
+void handle_mesh_drop(rtti::context& ctx, const camera_component& camera_comp, const math::vec2& cursor, const std::string& mesh_path)
 {
     // Capture the modifier state at drop time; the producer may run on a later frame.
     const bool align_to_surface = ImGui::IsKeyDown(shortcuts::modifier_drop_align_to_surface);
-    queue_create_at_cursor(ctx, camera_comp, "Drop Mesh",
+    queue_create_at_cursor(ctx, camera_comp, cursor, "Drop Mesh",
         [mesh_path, align_to_surface](rtti::context& ctx, scene& scn, const camera& cam, const math::vec2& cursor) -> entt::handle
         {
             return defaults::create_mesh_entity_at(ctx, scn, mesh_path, cam, cursor, align_to_surface);
         });
 }
 
-// Handle prefab drop at cursor position
-void handle_prefab_drop(rtti::context& ctx, const camera_component& camera_comp, const std::string& prefab_path)
+// Handle prefab drop at cursor position, in pixels of the camera's viewport
+void handle_prefab_drop(rtti::context& ctx, const camera_component& camera_comp, const math::vec2& cursor, const std::string& prefab_path)
 {
     // Capture the modifier state at drop time; the producer may run on a later frame.
     const bool align_to_surface = ImGui::IsKeyDown(shortcuts::modifier_drop_align_to_surface);
-    queue_create_at_cursor(ctx, camera_comp, "Drop Prefab",
+    queue_create_at_cursor(ctx, camera_comp, cursor, "Drop Prefab",
         [prefab_path, align_to_surface](rtti::context& ctx, scene& scn, const camera& cam, const math::vec2& cursor) -> entt::handle
         {
             return defaults::create_prefab_at(ctx, scn, prefab_path, cam, cursor, align_to_surface);
@@ -934,16 +940,13 @@ auto get_line_point_world(const line_component& line, const math::transform& wor
 /// Where a point at @p position shows in the view's image; false behind the camera and outside the image.
 auto find_line_point_on_screen(const line_point_edit& edit, const math::vec3& position, const camera& camera, ImVec2& screen) -> bool
 {
-    if(camera.world_to_view_depth(position) <= 0.0f)
+    const auto on_window = edit.image.world_to_window(camera, position);
+    if(!on_window || !edit.image.contains(*on_window))
     {
         return false;
     }
-    // The camera's viewport starts at the image, but a forced render size makes it larger than the image showing it.
-    const auto& viewport_size = camera.get_viewport_size();
-    const math::vec3 point = camera.world_to_viewport(position);
-    screen.x = edit.image_min.x + (point.x - edit.image_min.x) * (edit.image_max.x - edit.image_min.x) / float(viewport_size.width);
-    screen.y = edit.image_min.y + (point.y - edit.image_min.y) * (edit.image_max.y - edit.image_min.y) / float(viewport_size.height);
-    return screen.x >= edit.image_min.x && screen.y >= edit.image_min.y && screen.x < edit.image_max.x && screen.y < edit.image_max.y;
+    screen = *on_window;
+    return true;
 }
 
 /// The point of @p line whose handle is nearest the mouse and under it, but the picked one, whose place the gizmo
@@ -982,7 +985,7 @@ auto can_hover_line_points() -> bool
 
 /// Once a frame, right after the view's image is drawn and before its clicks are read: which Line is edited, and
 /// which of its points is under the mouse. Escape in the view hands the gizmo back to the entity.
-void update_line_point_edit(line_point_edit& edit, editing_manager& em, const camera& camera)
+void update_line_point_edit(line_point_edit& edit, editing_manager& em, const camera& camera, const viewport_image& image)
 {
     const bool held_gizmo = edit.picked >= 0;
     const auto edited = find_edited_line(em);
@@ -995,8 +998,7 @@ void update_line_point_edit(line_point_edit& edit, editing_manager& em, const ca
     edit.holds_press = edit.holds_press && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     if(edit.entity)
     {
-        edit.image_min = ImGui::GetItemRectMin();
-        edit.image_max = ImGui::GetItemRectMax();
+        edit.image = image;
         const auto& line = edit.entity.get<line_component>();
         const bool cancels = ImGui::IsWindowFocused() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() &&
                              ImGui::IsKeyPressed(shortcuts::item_cancel, false);
@@ -1532,7 +1534,7 @@ void manipulation_gizmos(bool& gizmo_at_center,
 }
 
 // Process drag and drop for assets
-void process_drag_drop_target(rtti::context& ctx, const camera_component& camera_comp)
+void process_drag_drop_target(rtti::context& ctx, const camera_component& camera_comp, const viewport_image& image)
 {
     if(!ImGui::BeginDragDropTarget())
     {
@@ -1540,6 +1542,9 @@ void process_drag_drop_target(rtti::context& ctx, const camera_component& camera
         reset_preview_state();
         return;
     }
+
+    // Where a drop lands: the mouse in pixels of the camera's viewport.
+    const math::vec2 cursor = image.get_mouse_in_view();
 
     // Set cursor based on whether payload is being accepted
     if(ImGui::IsDragDropPayloadBeingAccepted())
@@ -1550,7 +1555,7 @@ void process_drag_drop_target(rtti::context& ctx, const camera_component& camera
         std::string material_path;
         if(check_material_drag(material_path))
         {
-            handle_material_preview(ctx, camera_comp, material_path);
+            handle_material_preview(ctx, camera_comp, cursor, material_path);
         }
     }
     else
@@ -1571,7 +1576,7 @@ void process_drag_drop_target(rtti::context& ctx, const camera_component& camera
             // Clear preview state since we're actually dropping now
             reset_preview_state();
 
-            handle_material_drop(ctx, camera_comp, key);
+            handle_material_drop(ctx, camera_comp, cursor, key);
         }
     }
 
@@ -1587,7 +1592,7 @@ void process_drag_drop_target(rtti::context& ctx, const camera_component& camera
             std::string absolute_path(reinterpret_cast<const char*>(payload->Data), std::size_t(payload->DataSize));
             std::string key = fs::convert_to_protocol(fs::path(absolute_path)).generic_string();
 
-            handle_mesh_drop(ctx, camera_comp, key);
+            handle_mesh_drop(ctx, camera_comp, cursor, key);
         }
     }
 
@@ -1603,7 +1608,7 @@ void process_drag_drop_target(rtti::context& ctx, const camera_component& camera
             std::string absolute_path(reinterpret_cast<const char*>(payload->Data), std::size_t(payload->DataSize));
             std::string key = fs::convert_to_protocol(fs::path(absolute_path)).generic_string();
 
-            handle_prefab_drop(ctx, camera_comp, key);
+            handle_prefab_drop(ctx, camera_comp, cursor, key);
         }
     }
 
@@ -2312,11 +2317,12 @@ void scene_panel::handle_viewport_interaction(rtti::context& ctx, const camera& 
     if(is_drag_selection_active())
     {
         auto& pick_manager = ctx.get_cached<picking_manager>();
-        auto bounds = get_drag_selection_bounds();
-
-        math::vec2 area = {bounds.second.x - bounds.first.x, bounds.second.y - bounds.first.y};
-        // Calculate the center of the drag selection area
-        math::vec2 center = {bounds.first.x + area.x * 0.5f, bounds.first.y + area.y * 0.5f};
+        // The rectangle is drawn in the window; the pick takes it in pixels of the camera's viewport.
+        const auto bounds = get_drag_selection_bounds();
+        const math::vec2 view_min = view_image_.to_view(bounds.first);
+        const math::vec2 view_max = view_image_.to_view(bounds.second);
+        const math::vec2 area = view_max - view_min;
+        const math::vec2 center = view_min + area * 0.5f;
 
         pick_manager.request_pick(camera, em.get_select_mode(), center, area);
     }
@@ -2336,9 +2342,7 @@ void scene_panel::handle_viewport_interaction(rtti::context& ctx, const camera& 
             else if(!pick_hovered_line_point(line_point_edit_))
             {
                 auto& pick_manager = ctx.get_cached<picking_manager>();
-                auto pos = ImGui::GetMousePos();
-
-                pick_manager.request_pick(camera, em.get_select_mode(), {pos.x, pos.y});
+                pick_manager.request_pick(camera, em.get_select_mode(), view_image_.get_mouse_in_view());
             }
         }
     }
@@ -2520,13 +2524,13 @@ void scene_panel::draw_camera_fly_speed_hint(const ImVec2& size, const ImVec2& p
     draw_list->AddText(text_pos, ImGui::GetColorU32(ImGuiCol_Text), text.c_str());
 }
 
-void scene_panel::setup_camera_viewport(camera_component& camera_comp, const ImVec2& size, const ImVec2& pos)
+void scene_panel::setup_camera_viewport(camera_component& camera_comp, const ImVec2& size, const ImRect& image)
 {
     if(size.x > 0 && size.y > 0)
     {
-        camera_comp.get_camera().set_viewport_pos({static_cast<int32_t>(pos.x), static_cast<int32_t>(pos.y)});
         camera_comp.set_viewport_size({static_cast<std::uint32_t>(size.x), static_cast<std::uint32_t>(size.y)});
     }
+    view_image_ = viewport_image(camera_comp.get_camera(), image);
 }
 
 void scene_panel::draw_scene_viewport(rtti::context& ctx,
@@ -2580,9 +2584,9 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
         }
     }
 
-    update_line_point_edit(line_point_edit_, em, camera);
-    terrain_tool_has_mouse_ = terrain_tool_.update(ctx, em, camera, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
-    terrain_tool_has_mouse_ = foliage_tool_.update(ctx, em, camera_comp, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()), terrain_tool_has_mouse_) ||
+    update_line_point_edit(line_point_edit_, em, camera, view_image_);
+    terrain_tool_has_mouse_ = terrain_tool_.update(ctx, em, camera, view_image_);
+    terrain_tool_has_mouse_ = foliage_tool_.update(ctx, em, camera_comp, view_image_, terrain_tool_has_mouse_) ||
                               terrain_tool_has_mouse_;
     handle_viewport_interaction(ctx, camera, em);
     handle_keyboard_shortcuts(em);
@@ -2669,9 +2673,9 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
     auto callbacks = std::move(dd_2d_.callbacks);
     for(const auto& callback : callbacks)
     {
-        callback();
+        callback(camera, view_image_);
     }
-    gizmos_menu::draw_find_markers(ctx, gizmos_menu_state_, camera, pos, pos + size);
+    gizmos_menu::draw_find_markers(ctx, gizmos_menu_state_, camera, view_image_);
 
     draw_list->PopClipRect();
 }
@@ -2719,9 +2723,9 @@ void scene_panel::draw_ui(rtti::context& ctx)
     const ImRect toolbar_area(avail_origin, avail_origin + avail);
     update_toolbar_layout(ctx, toolbar_area);
 
-    // The camera's viewport is the image's rectangle on screen, the preset's aspect fitted in the
-    // available area, so that picking and the gizmos map 1:1 between screen pixels and the camera
-    // viewport. A preset with pixels renders the scene at them (get_render_resolution) and the
+    // The camera's viewport is as many pixels as the image has on screen (a capture's forced size has
+    // more), the preset's aspect fitted in the available area; view_image_ maps between the window and
+    // the camera's pixels. A preset with pixels renders the scene at them (get_render_resolution) and the
     // pipeline resamples it to the viewport. Without a preset the view takes the whole area. A phone
     // or a tablet shows the image on the screen of its device, clear of the toolbar rows and the
     // margin under them.
@@ -2757,9 +2761,9 @@ void scene_panel::draw_ui(rtti::context& ctx)
     const ImVec2 render_size = is_render_size_forced
                                    ? ImVec2(float(forced_render_width_), float(forced_render_height_))
                                    : view_size;
-    setup_camera_viewport(camera_comp, render_size, view_pos);
+    setup_camera_viewport(camera_comp, render_size, ImRect(view_pos, view_pos + view_size));
     draw_scene_viewport(ctx, view_size, view_pos, device_frame);
-    process_drag_drop_target(ctx, camera_comp);
+    process_drag_drop_target(ctx, camera_comp, view_image_);
     // After the image: the shadows of the bars go into this window's draw list, on top of it.
     draw_toolbar(ctx, toolbar_area);
 

@@ -12,6 +12,7 @@ namespace unravel
 {
 struct editing_manager;
 class camera;
+class viewport_image;
 } // namespace unravel
 
 namespace unravel::gizmos_menu
@@ -43,13 +44,8 @@ void draw_toolbar_controls(rtti::context& ctx, editing_manager& em, state& menu_
 /// row can be traced to what it controls. Call inside the viewport's window.
 /// </summary>
 /// <param name="cam">The camera of the view the markers go on</param>
-/// <param name="image_min">Top left of the view's image on screen</param>
-/// <param name="image_max">Bottom right of the view's image on screen</param>
+/// <param name="image">Where the view's image is in the window</param>
 //-----------------------------------------------------------------------------
-void draw_find_markers(rtti::context& ctx,
-                       state& menu_state,
-                       const camera& cam,
-                       const ImVec2& image_min,
-                       const ImVec2& image_max);
+void draw_find_markers(rtti::context& ctx, state& menu_state, const camera& cam, const viewport_image& image);
 
 } // namespace unravel::gizmos_menu
