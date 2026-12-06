@@ -59,6 +59,10 @@ each time it opens the project, so this project's own rules belong in `AGENTS.md
 
 - Gameplay hooks (`OnStart` / `OnUpdate`) run in play mode; do not assume edit-time
   mutations apply while playing.
+- A scene task done twice becomes an editor command: `[ContextMenu("Label")]` on a script's public
+  method without parameters, or `[MenuItem("Tools/Label")]` on a public static method taking nothing
+  or `Entity[] selection`. The editor's menus and the `scripts_run_command` MCP tool run it, and in
+  edit mode each run is one undo step.
 
 ## RCSS / RmlUi
 

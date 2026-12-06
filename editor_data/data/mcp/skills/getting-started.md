@@ -187,6 +187,9 @@ Building a scene is not shipping a game. The rest of the chain:
 ## Do
 
 - Prefer batch tools; group related edits into one call for clean undo.
+- Turn a scene task you repeat into a script command ([ContextMenu] or
+  [MenuItem], scripting skill): scripts_run_command runs it as one undo step,
+  and the user gets it in the editor's menus.
 - Give entities meaningful names at creation - scene_find_entities works
   by name and future sessions depend on it.
 - Fetch the other skills (skills_list / skills_get) before scene building,

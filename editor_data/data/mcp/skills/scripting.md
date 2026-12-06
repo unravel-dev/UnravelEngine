@@ -1,7 +1,7 @@
 ---
 name: scripting
 title: C# scripting workflow
-description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types.
+description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus the edit-mode code scripts add to the editor - gizmo hooks, and [ContextMenu] and [MenuItem] commands that run as one undo step.
 order: 60
 ---
 # C# scripting workflow
@@ -43,8 +43,9 @@ script from memory of another engine's API.
 7. An entity can carry several scripts of one type. script_index (from 0, as
    the entity summary numbers them) picks one for the property tools and
    scene_remove_components_batch; it defaults to the first.
-8. scripts_invoke calls a method on an attached script (testing a handler
-   without play-testing it).
+8. scripts_invoke calls a method on an attached script while playing
+   (testing a handler without clicking through the game). In edit mode run
+   methods marked as commands with scripts_run_command (below).
 
 ## Gizmo hooks: the script code edit mode runs
 
@@ -56,6 +57,46 @@ each type overrides. viewport_get_debug_draw lists what they drew (source
 gizmo, with the entity and script), and viewport_set_overlays script_gizmos /
 script_gizmos_selected switch them for a capture. Only draw in these hooks:
 what they change is not recorded for undo.
+
+## Commands: editor tools written in C#
+
+A task done twice in a scene (snap props to the ground, rename a batch, lay
+out a row of prefabs) becomes a command: people run it from the editor's
+menus, and agents with scripts_run_command, and each run is one undo step.
+
+- `[ContextMenu("Aim At Nearest Enemy")]` on a public instance method of a
+  script component, without parameters: it is listed in the script's settings
+  menu in the Inspector (the cog on its header) and runs on each selected
+  entity that carries the script. `ShowAsButton = true` also shows it as a
+  button at the end of the script's block.
+- `[MenuItem("Tools/Turrets/Snap To Terrain")]` on a public static method that
+  takes nothing or `Entity[] selection` (the selected entities): the first
+  path segment names a menu of the menu bar (an existing one gets the item at
+  its end, a new name adds a menu), the segments between are submenus, and
+  `Priority` orders the items of a menu.
+- scripts_list_commands lists the commands with their summaries (the methods'
+  XML docs) and the entities that carry each context menu's script; warnings
+  names methods marked as commands whose shape is wrong (parameters, async,
+  returning a task or coroutine). scripts_list_types {"details":true} names
+  each type's commands.
+- scripts_run_command {"command":"Turret.AimAtNearestEnemy","entity_ids":[...]}
+  runs one (left out, entity_ids is the selection). In edit mode what it
+  changed in the scene is one undo step named after its label (edit_undo
+  takes it back); a command that changes nothing makes no step and leaves the
+  scene saved. In play it changes the running game, which play stopping puts
+  back. The result holds each call's return value, the counts of entities
+  created, destroyed and changed, and on an exception the error with the
+  script file and line; what ran before it stays changed.
+- What a command reaches in edit mode: the scene (find entities, instantiate
+  prefabs, add and remove components, set values, destroy) and
+  `TerrainComponent.SampleHeight` for the ground under a point. Physics
+  queries hit nothing outside play, and no script update runs, so coroutines
+  and awaits never continue: a command does all its work before it returns.
+- What the undo step cannot see: a change made through a script object kept
+  from an earlier call (a static list filled by a previous command) and files
+  a command writes. Find what a command changes in the same call.
+- scripts_invoke stays a play-mode tool: edit-mode code runs only through
+  methods marked as commands.
 
 ## Do
 

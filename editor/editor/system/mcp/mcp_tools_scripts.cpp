@@ -5,6 +5,7 @@
 #include <editor/assets/asset_actions.h>
 #include <editor/editing/actions/actions.h>
 #include <editor/editing/editor_actions.h>
+#include <editor/editing/script_commands.h>
 #include <editor/system/project_manager.h>
 #include <editor/system/mcp_manager.h>
 #include <engine/assets/asset_manager.h>
@@ -26,6 +27,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
 
 namespace unravel::mcp
 {
@@ -223,6 +225,107 @@ auto read_script_arguments(const simdjson::dom::object& args,
     return true;
 }
 
+/// How many ids of the entities carrying a command's script scripts_list_commands names.
+constexpr size_t k_command_entity_ids = 8;
+
+/// The entities of a scene that carry one script type.
+struct script_type_entities
+{
+    size_t count{};
+    std::vector<std::string> first_ids;
+};
+
+/// The entities of @p scn that carry each script type, by the type's full name.
+auto collect_script_entities(scene& scn) -> std::unordered_map<std::string, script_type_entities>
+{
+    std::unordered_map<std::string, script_type_entities> by_type;
+    auto& registry = *scn.registry;
+    for(const auto entity : registry.view<script_component>())
+    {
+        std::set<std::string> counted;
+        for(const auto& script : registry.get<script_component>(entity).get_script_components())
+        {
+            const auto obj = script.pinned ? script.pinned->get_object() : dotnet::object{};
+            if(!obj.valid())
+            {
+                continue;
+            }
+            auto type_name = obj.get_type().get_fullname();
+            if(!counted.insert(type_name).second)
+            {
+                continue;
+            }
+            auto& entities = by_type[type_name];
+            ++entities.count;
+            if(entities.first_ids.size() < k_command_entity_ids)
+            {
+                entities.first_ids.push_back(entity_id_string(entt::handle(registry, entity)));
+            }
+        }
+    }
+    return by_type;
+}
+
+/// One entry of scripts_list_commands.
+auto script_command_to_json(const script_commands::command& cmd,
+                            const std::unordered_map<std::string, script_type_entities>& entities) -> std::string
+{
+    const bool is_menu_item = cmd.kind == script_system::script_command_kind::menu_item;
+    std::string json = fmt::format(R"({{"command":{},"kind":"{}","label":{},"type_name":{},"method":{})",
+                                   make_json_string(cmd.id),
+                                   is_menu_item ? "menu_item" : "context_menu",
+                                   make_json_string(cmd.label),
+                                   make_json_string(cmd.type_name),
+                                   make_json_string(cmd.method));
+    if(is_menu_item)
+    {
+        json += fmt::format(R"(,"path":{},"takes_selection":{},"priority":{})",
+                            make_json_string(cmd.path),
+                            bool_to_json(cmd.takes_selection),
+                            cmd.priority);
+    }
+    else
+    {
+        const auto found = entities.find(cmd.type_name);
+        const auto none = script_type_entities{};
+        const auto& carrying = found != entities.end() ? found->second : none;
+        json += fmt::format(R"(,"show_as_button":{},"entity_count":{},"entity_ids":{})",
+                            bool_to_json(cmd.show_as_button),
+                            carrying.count,
+                            strings_to_json_array(carrying.first_ids));
+    }
+    return json + R"(,"summary":)" + make_json_string(cmd.summary) + "}";
+}
+
+/// What scripts_run_command returns.
+auto script_command_result_to_json(const script_commands::command& cmd, const script_commands::run_result& result)
+    -> std::string
+{
+    std::string json = fmt::format(R"({{"command":{},"ran":{},"results":[)", make_json_string(cmd.id), bool_to_json(result.is_run));
+    for(size_t index = 0; index < result.results.size(); ++index)
+    {
+        json += (index == 0 ? "" : ",") + result.results[index];
+    }
+    json += fmt::format(R"(],"undo_step":{},"created":{},"destroyed":{},"changed":{})",
+                        bool_to_json(result.made_undo_step),
+                        result.created,
+                        result.destroyed,
+                        result.changed);
+    if(!result.error.empty())
+    {
+        json += R"(,"error":)" + make_json_string(result.error);
+    }
+    if(!result.error_file.empty())
+    {
+        json += fmt::format(R"(,"file":{},"line":{})", make_json_string(result.error_file), result.error_line);
+    }
+    if(!result.missed.empty())
+    {
+        json += R"(,"missed":)" + strings_to_json_array(result.missed);
+    }
+    return json + temporary_field(result.is_temporary) + "}";
+}
+
 } // namespace
 
 void register_script_tools(mcp_tool_registry& registry)
@@ -232,8 +335,9 @@ void register_script_tools(mcp_tool_registry& registry)
          .description =
              "List the C# ScriptComponent type full names - project and engine - that "
              "scene_add_components_batch adds as component Script with that type_name. With details true each "
-             "entry is {type_name, hooks}: hooks names the editor hooks the type overrides (OnDrawGizmos, "
-             "OnDrawGizmosSelected), which the editor calls in every frame.",
+             "entry is {type_name, hooks, commands}: hooks names the editor hooks the type overrides (OnDrawGizmos, "
+             "OnDrawGizmosSelected), which the editor calls in every frame; commands names its [ContextMenu] "
+             "commands, which scripts_run_command runs.",
          .input_schema_json = R"({"type":"object","properties":{"details":{"type":"boolean"}}})",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
@@ -265,9 +369,15 @@ void register_script_tools(mcp_tool_registry& registry)
                  {
                      hook_names.emplace_back("OnDrawGizmosSelected");
                  }
-                 entries.push_back(fmt::format(R"({{"type_name":{},"hooks":{}}})",
+                 std::vector<std::string> command_names;
+                 for(const auto* cmd : script_commands::find_context_menus(ctx, type))
+                 {
+                     command_names.push_back(cmd->id);
+                 }
+                 entries.push_back(fmt::format(R"({{"type_name":{},"hooks":{},"commands":{}}})",
                                                make_json_string(type.get_fullname()),
-                                               strings_to_json_array(hook_names)));
+                                               strings_to_json_array(hook_names),
+                                               strings_to_json_array(command_names)));
              }
              if(!details)
              {
@@ -392,6 +502,135 @@ void register_script_tools(mcp_tool_registry& registry)
              return {.text = std::move(result), .is_error = failed};
          },
          .mutates_scene = false});
+
+    registry.add(
+        {.name = "scripts_list_commands",
+         .description =
+             "List the editor commands the project's and the engine's scripts declare: [ContextMenu] methods of script "
+             "components, which run on entities carrying the script, and [MenuItem] static methods, which sit in the "
+             "menu bar and may take the selected entities. Each entry: command (the name scripts_run_command takes), "
+             "kind (context_menu or menu_item), label, path (menu items), type_name, method, takes_selection, "
+             "show_as_button, priority, summary, and for a context menu entity_count with the first entity_ids of the "
+             "scene being edited (or the running game) that carry its script. Optional type_name (full or short name) "
+             "or entity_id keeps the commands of that script type or of that entity's scripts. warnings names methods "
+             "marked as commands that do not have a command's shape; refusal says why commands cannot run now.",
+         .input_schema_json =
+             R"json({"type":"object","properties":{"type_name":{"type":"string"},"entity_id":{"type":"string"}}})json",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             if(!ctx.has<script_system>())
+             {
+                 return {.text = "Script system unavailable", .is_error = true};
+             }
+             std::string type_filter;
+             std::string entity_id;
+             read_string(args, "type_name", type_filter);
+             read_string(args, "entity_id", entity_id);
+             scene* scn = nullptr;
+             std::string error;
+             if(!require_active_scene(ctx, scn, error))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             entt::handle only_entity;
+             if(!entity_id.empty())
+             {
+                 only_entity = resolve_entity(*scn, entity_id, error);
+                 if(!only_entity)
+                 {
+                     return {.text = error, .is_error = true};
+                 }
+             }
+             const auto scene_entities = collect_script_entities(*scn);
+             std::vector<std::string> entries;
+             for(const auto& cmd : script_commands::get_commands(ctx))
+             {
+                 const bool is_context_menu = cmd.kind == script_system::script_command_kind::context_menu;
+                 if(!type_filter.empty() && cmd.type_name != type_filter && !ends_with_ci(cmd.type_name, "." + type_filter))
+                 {
+                     continue;
+                 }
+                 if(only_entity &&
+                    (!is_context_menu || script_commands::find_context_menu_targets(cmd, {only_entity}).empty()))
+                 {
+                     continue;
+                 }
+                 entries.push_back(script_command_to_json(cmd, scene_entities));
+             }
+             const auto& listed = ctx.get_cached<script_system>().get_script_commands();
+             const auto refusal = script_commands::get_refusal(ctx);
+             std::string text = R"({"commands":[)";
+             for(size_t index = 0; index < entries.size(); ++index)
+             {
+                 text += (index == 0 ? "" : ",") + entries[index];
+             }
+             text += R"(],"warnings":)" + strings_to_json_array(listed.warnings);
+             if(!refusal.empty())
+             {
+                 text += R"(,"refusal":)" + make_json_string(refusal);
+             }
+             return {.text = text + "}", .is_error = false};
+         },
+         .mutates_scene = false,
+         .effect = tool_effect::read_only});
+
+    registry.add(
+        {.name = "scripts_run_command",
+         .description =
+             "Run an editor command the scripts declare (scripts_list_commands): command is its name (Type.Method) or a "
+             "menu item's path. A context menu command runs on each script of its type on entity_ids, or on the "
+             "selected entities when entity_ids is left out; a menu item that takes the selection gets entity_ids, or "
+             "the selection. In edit mode what the command changes in the scene is one undo step named after it "
+             "(edit_undo takes it back); a command that changes nothing makes no step and leaves the scene saved. "
+             "Returns results (each call's return value), the counts of entities created, destroyed and changed, and "
+             "error with the script file and line when it threw; what ran before an exception stays changed. "
+             "check_whole_scene (a developer check) saves every entity before and after and lists in missed what the "
+             "undo step could not put back. Refused while the scripts build or play starts." +
+                 std::string(k_play_edit_note),
+         .input_schema_json =
+             R"json({"type":"object","properties":{"command":{"type":"string"},"entity_ids":{"type":"array","items":{"type":"string"}},"check_whole_scene":{"type":"boolean"}},"required":["command"]})json",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             std::string name;
+             if(!read_string(args, "command", name) || name.empty())
+             {
+                 return {.text = "Missing command", .is_error = true};
+             }
+             scene* scn = nullptr;
+             bool is_temporary = false;
+             std::string error;
+             if(!require_live_scene(ctx, scn, is_temporary, error))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             const auto* cmd = script_commands::find_command(ctx, name);
+             if(cmd == nullptr)
+             {
+                 return {.text = "No command named " + name +
+                                 " in the loaded scripts; scripts_list_commands lists them.",
+                         .is_error = true};
+             }
+             std::vector<entt::handle> targets;
+             simdjson::dom::array ids;
+             if(!args["entity_ids"].get(ids))
+             {
+                 if(!read_entity_ids(args, *scn, targets, error))
+                 {
+                     return {.text = error, .is_error = true};
+                 }
+             }
+             else
+             {
+                 targets = ctx.get_cached<editing_manager>().try_get_selections_as_copy<entt::handle>();
+             }
+             bool check_whole_scene = false;
+             read_bool(args, "check_whole_scene", check_whole_scene);
+             const auto result = script_commands::run(ctx, *cmd, targets, check_whole_scene);
+             return {.text = script_command_result_to_json(*cmd, result), .is_error = !result.error.empty()};
+         },
+         .mutates_scene = true});
 
     registry.add(
         {.name = "scripts_get_compile_status",
