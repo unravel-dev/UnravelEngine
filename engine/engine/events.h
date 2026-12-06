@@ -55,6 +55,10 @@ struct frame_update_priority
     /// Physics after every script, LateUpdate included: a ragdoll whose character a script moved since the fixed
     /// steps is shown again where its bodies are, so the move does not carry the shown pose along for a frame.
     static constexpr int64_t physics_late = -200000;
+
+    /// The editor calls the scripts' gizmo hooks (OnDrawGizmos, OnDrawGizmosSelected): after every other consumer, so
+    /// the gizmos show where this frame left each entity.
+    static constexpr int64_t script_gizmos = -300000;
 };
 
 struct events

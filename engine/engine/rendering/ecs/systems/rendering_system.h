@@ -4,6 +4,8 @@
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/systems/particle_system.h>
 #include <engine/rendering/camera.h>
+#include <engine/rendering/debug_draw_list.h>
+#include <engine/rendering/debug_draw_renderer.h>
 #include <engine/rendering/instanced_draw_list.h>
 #include <engine/rendering/morph_deformer.h>
 #include <graphics/frame_buffer.h>
@@ -52,6 +54,9 @@ struct view_render_params
     bool needs_output_depth = false;
     /// The view runs the post-process materials of its volumes and camera.
     bool post_process_materials = true;
+    /// The view draws the debug shapes of its scene (get_debug_draws) over its image: the editor's Scene view with
+    /// its gizmos on and its Game view with its Gizmos toggle on; thumbnails and previews do not.
+    bool draws_debug_shapes = false;
 };
 
 /**
@@ -83,7 +88,8 @@ public:
     /// Play begins: the scene's trails forget their points.
     void on_play_begin(rtti::context& ctx);
     void on_play_end(rtti::context& ctx);
-    /// Drops the instanced draws scripts made before a frame in which they update again.
+    /// Drops the instanced draws and debug shapes scripts made before a frame in which they update again, and
+    /// advances the debug shapes' clock.
     void reset_script_draws(rtti::context& ctx, const frame_times& times);
 
     /**
@@ -144,8 +150,6 @@ public:
                       scene& scn,
                       const frame_times& times,
                       const view_render_params& view = {});
-
-    void add_debugdraw_call(const std::function<void(gfx::dd_raii& dd)>& callback);
 
     /**
      * @brief Sets the size of the view the game is shown in: the main window in the player, the
@@ -212,6 +216,12 @@ public:
      */
     auto get_instanced_draws() -> instanced_draw_list&;
 
+    /**
+     * @brief The shapes and labels scripts draw for debugging (Gizmos.Draw*). Off unless a host turns it on: the
+     * editor does, the player stores nothing. Game shapes are dropped when play mode ends.
+     */
+    auto get_debug_draws() -> debug_draw_list&;
+
     /// The animations scripts baked (BakedAnimation.Bake); released when play mode ends.
     auto get_baked_animations() -> baked_animation_store&;
 
@@ -233,8 +243,8 @@ public:
     void set_debug_pass(const hpp::optional<int>& pass);
 
 private:
-    /// Draws the debug callbacks over what the camera entity just rendered.
-    void render_debug(entt::handle camera_entity);
+    /// Draws the debug shapes of @p scn over what the camera entity just rendered, when the view asks for them.
+    void render_debug(entt::handle camera_entity, const scene& scn, const view_render_params& view);
 
     /**
      * @brief One camera's run: the UI around the pipeline, in order.
@@ -248,7 +258,8 @@ private:
                        const frame_times& times,
                        const view_render_params& view) -> gfx::frame_buffer::ptr;
 
-    std::vector<std::function<void(gfx::dd_raii& dd)>> debug_draw_callbacks_;
+    debug_draw_list debug_draws_;
+    debug_draw_renderer debug_draw_renderer_;
     instanced_draw_list instanced_draws_;
     baked_animation_store baked_animations_;
     /// Writes the morphed vertices of the models whose morph weights move their meshes, once a frame per scene.

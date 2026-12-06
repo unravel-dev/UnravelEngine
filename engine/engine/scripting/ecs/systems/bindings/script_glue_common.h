@@ -94,15 +94,19 @@ struct script_thread_call<R(Args...), func>
                                                 ::unravel::detail::script_thread_call<decltype(func), func>::call>::wrapper)
 #endif
 
+/**
+ * @brief The scene running script code reaches through entity ids and finds: the game scene, or while the editor
+ * draws the gizmos of another scene (its open prefab's), that scene (script_system::get_script_scene).
+ */
+auto get_script_scene() -> scene&;
+
 inline auto get_entity_from_id(entt::entity id) -> entt::handle
 {
     if(id == entt::entity(0))
     {
         return {};
     }
-    auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
-    return ec.get_scene().create_handle(id);
+    return get_script_scene().create_handle(id);
 }
 
 inline void raise_invalid_entity_exception()

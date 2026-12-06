@@ -126,6 +126,7 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 | `mesh skinning` | baking a skin into mesh load data |
 | `skinning palettes` | the CPU side of the skinning palette buffer |
 | `instanced draws` | scripted instance draws (`Graphics.DrawMeshInstanced`) |
+| `debug draw` | the shapes scripts draw with `Gizmos`: lifetimes (frame, timed, paused, play end), sources, the gizmo hooks' pass, caps, a disabled list storing nothing |
 | `particle emitter desc` | which kernel features an emitter description bakes |
 | `particle motion` | the closed-form particle motion against a numeric reference; sweeps against a test collider (contact time, cast limit, rest, stick); the scene collision kernel's layout against C++ (the kernel itself runs only on a GPU: check it in a running editor) |
 

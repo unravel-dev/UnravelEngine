@@ -18,6 +18,7 @@
 #include <map>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 
 namespace unravel
@@ -201,6 +202,8 @@ struct script_system
         dotnet::method on_animation_event_method;
         // ScriptComponent.internal_n2m_invoke(method name, encoded arguments) -> JSON, for tools
         dotnet::method invoke_method;
+        // ScriptComponent.internal_n2m_draw_gizmos(selected): OnDrawGizmos, or OnDrawGizmosSelected when not 0
+        dotnet::method_invoker<void(int32_t)> draw_gizmos_invoker;
 
         // UIEventManager.InternalDispatchPayload(payload, event type, target id, current id, text)
         dotnet::method ui_dispatch_method;
@@ -248,6 +251,46 @@ struct script_system
     auto invoke_script_method(const dotnet::object& script,
                               const std::string& method,
                               const std::vector<script_argument>& arguments) const -> std::string;
+
+    /// The gizmo hooks a script type overrides, as bits (get_gizmo_hooks).
+    struct gizmo_hook
+    {
+        /// OnDrawGizmos, called on the scripts of every active entity.
+        static constexpr int draw_gizmos = 1;
+        /// OnDrawGizmosSelected, called on the scripts of the selected entities.
+        static constexpr int draw_gizmos_selected = 2;
+    };
+
+    /// What the editor asks of draw_gizmos in a frame.
+    struct gizmo_draw_request
+    {
+        /// Call OnDrawGizmos on the scripts of every active entity.
+        bool all_objects{};
+        /// Call OnDrawGizmosSelected on the scripts of the selected entities.
+        bool selected_objects{};
+        /// The selected entities of the scene.
+        hpp::span<const entt::entity> selected;
+        /// Changes whenever the user edits a scene: a hook that threw is called again after an edit.
+        uint64_t edit_revision{};
+    };
+
+    /**
+     * @brief Calls the gizmo hooks of @p scn's scripts, for the editor, once a frame. The shapes they draw with Gizmos
+     * replace the gizmos of the frame before (debug_draw_list::begin_gizmo_pass); with neither hook asked for, the
+     * gizmos are dropped. Only the scripts of active entities whose type overrides a hook are called. A hook that
+     * throws is logged once and skipped until the user edits a scene, play starts or the scripts reload. Main thread;
+     * a deployed game never calls it.
+     */
+    void draw_gizmos(scene& scn, const gizmo_draw_request& request);
+
+    /// The gizmo hooks @p type overrides (gizmo_hook bits), 0 for a type that is not a script component.
+    auto get_gizmo_hooks(const dotnet::type& type) const -> int;
+
+    /**
+     * @brief The scene running script code reaches through entity ids and finds: the game scene, or while
+     * draw_gizmos calls the hooks of another scene (the editor's open prefab), that scene. Main thread.
+     */
+    auto get_script_scene() const -> scene&;
 
     auto get_type_by_fullname(const std::string& fullname) const -> dotnet::type;
     auto get_type(const std::string& name_space, const std::string& name) const -> dotnet::type;
@@ -397,6 +440,13 @@ private:
 
     void check_for_recompile(rtti::context& ctx, delta_t dt, bool emit_callback);
 
+    /// Calls @p hook (a gizmo_hook bit) on the scripts of gizmo_entities_ in @p registry that override it.
+    void call_gizmo_hook(entt::registry& registry, int hook);
+    /// Calls @p hook on @p comp's scripts that override it and did not throw since the gizmo epoch began.
+    void draw_script_gizmos(const script_component& comp, int hook);
+    /// Logs that @p hook of @p script threw: once for each exception, until play starts or the scripts reload.
+    void log_gizmo_failure(const dotnet::object& script, int hook, const dotnet::exception& e);
+
     /// True while a scheduled build of @p protocol's library should wait for script files that are still on their
     /// way to the asset manager; false once they all arrived or the wait ran out.
     auto is_waiting_for_sources(rtti::context& ctx, const std::string& protocol) -> bool;
@@ -452,6 +502,18 @@ private:
     mutable std::map<std::string, library_sources> library_sources_;
     /// get_script_source_file's answers by type handle; a handle is valid while its library is loaded.
     mutable std::unordered_map<const void*, fs::path> source_files_by_type_;
+    /// get_gizmo_hooks's answers by type handle, kept while the libraries stay loaded.
+    mutable std::unordered_map<const void*, int> gizmo_hooks_by_type_;
+    /// Rises when the hooks that threw are called again: after an edit, at play start.
+    uint64_t gizmo_epoch_{1};
+    /// The edit revision draw_gizmos saw last.
+    uint64_t gizmo_edit_revision_{};
+    /// The exceptions of gizmo hooks logged since play started or the scripts loaded, by their text.
+    std::unordered_set<size_t> logged_gizmo_failures_;
+    /// The entities whose gizmo hooks are called now.
+    std::vector<entt::entity> gizmo_entities_;
+    /// The scene whose gizmo hooks are called now, or null (get_script_scene).
+    scene* gizmo_scene_{};
 
     enum class call_progress
     {

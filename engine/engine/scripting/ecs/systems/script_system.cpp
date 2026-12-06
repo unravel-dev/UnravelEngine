@@ -13,6 +13,7 @@
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
 #include <engine/rendering/ecs/systems/particle_system.h>
+#include <engine/rendering/ecs/systems/rendering_system.h>
 #include <engine/scripting/ecs/components/script_component.h>
 #include <engine/scripting/script.h>
 
@@ -725,6 +726,8 @@ auto script_system::load_engine_domain(rtti::context& ctx, bool recompile) -> bo
     cache_.on_animation_event_method =
         cache_.script_component_type.get_method("internal_n2m_on_animation_event", 8);
     cache_.invoke_method = cache_.script_component_type.get_method("internal_n2m_invoke", 2);
+    cache_.draw_gizmos_invoker = dotnet::make_method_invoker<void(int32_t)>(
+        cache_.script_component_type.get_method("internal_n2m_draw_gizmos", 1));
 
     cache_.ui_dispatch_method = cache_.ui_event_manager_type.get_method("InternalDispatchPayload", 5);
     cache_.ui_dispatch_invoker = dotnet::make_method_invoker<ui_dispatch_signature>(cache_.ui_dispatch_method);
@@ -1042,6 +1045,10 @@ void script_system::on_play_begin(entt::registry& entities)
 void script_system::on_play_begin(rtti::context& ctx)
 {
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
+
+    // A gizmo hook that threw outside play may draw once the game has set the script up.
+    ++gizmo_epoch_;
+    logged_gizmo_failures_.clear();
 
     if(!app_domain_ || !domain_)
     {
@@ -1680,6 +1687,191 @@ auto script_system::invoke_script_method(const dotnet::object& script,
     }
 }
 
+namespace
+{
+/// Runs a gizmo pass of a debug draw list over @p scn while it lives, with @p scn as the scene scripts reach.
+struct script_gizmo_pass_guard
+{
+    debug_draw_list& list;
+    scene*& script_scene;
+
+    script_gizmo_pass_guard(debug_draw_list& draws, scene*& gizmo_scene, scene& scn)
+        : list(draws)
+        , script_scene(gizmo_scene)
+    {
+        list.begin_gizmo_pass(&scn);
+        script_scene = &scn;
+    }
+    ~script_gizmo_pass_guard()
+    {
+        script_scene = nullptr;
+        list.end_gizmo_pass();
+    }
+    script_gizmo_pass_guard(const script_gizmo_pass_guard&) = delete;
+    auto operator=(const script_gizmo_pass_guard&) -> script_gizmo_pass_guard& = delete;
+};
+
+/// The C# name of a gizmo hook.
+auto get_gizmo_hook_name(int hook) -> const char*
+{
+    return hook == script_system::gizmo_hook::draw_gizmos_selected ? "OnDrawGizmosSelected" : "OnDrawGizmos";
+}
+} // namespace
+
+void script_system::draw_gizmos(scene& scn, const gizmo_draw_request& request)
+{
+    auto& draws = engine::context().get_cached<rendering_system>().get_debug_draws();
+    const bool can_call = draws.is_enabled() && cache_.draw_gizmos_invoker.valid() && scn.registry;
+    if(!can_call || (!request.all_objects && !request.selected_objects))
+    {
+        draws.clear(debug_draw_source::gizmo);
+        return;
+    }
+    APP_SCOPE_PERF("Script/Draw Gizmos");
+    if(request.edit_revision != gizmo_edit_revision_)
+    {
+        gizmo_edit_revision_ = request.edit_revision;
+        ++gizmo_epoch_;
+    }
+
+    const script_gizmo_pass_guard pass(draws, gizmo_scene_, scn);
+    auto& registry = *scn.registry;
+    if(request.all_objects)
+    {
+        gizmo_entities_.clear();
+        for(const auto entity : registry.view<script_component, active_component>())
+        {
+            gizmo_entities_.push_back(entity);
+        }
+        call_gizmo_hook(registry, gizmo_hook::draw_gizmos);
+    }
+    if(request.selected_objects)
+    {
+        gizmo_entities_.assign(request.selected.begin(), request.selected.end());
+        call_gizmo_hook(registry, gizmo_hook::draw_gizmos_selected);
+    }
+}
+
+void script_system::call_gizmo_hook(entt::registry& registry, int hook)
+{
+    // A hook may create or destroy entities, so each entity is checked again right before its call.
+    for(const auto entity : gizmo_entities_)
+    {
+        if(!registry.valid(entity) || !registry.all_of<active_component>(entity))
+        {
+            continue;
+        }
+        if(const auto* comp = registry.try_get<script_component>(entity))
+        {
+            draw_script_gizmos(*comp, hook);
+        }
+    }
+}
+
+void script_system::draw_script_gizmos(const script_component& comp, int hook)
+{
+    const auto& scripts = comp.get_script_components();
+    // Read by index: a hook that adds or removes scripts changes the list.
+    for(size_t index = 0; index < scripts.size(); ++index)
+    {
+        const auto script = scripts[index];
+        if(!script.state || !script.pinned || script.is_marked_for_destroy() || script.is_disabled())
+        {
+            continue;
+        }
+        auto& state = *script.state;
+        const auto obj = script.pinned->get_object();
+        if(state.gizmo_hooks < 0)
+        {
+            state.gizmo_hooks = get_gizmo_hooks(obj.get_type());
+        }
+        if((state.gizmo_hooks & hook) == 0)
+        {
+            continue;
+        }
+        if(state.gizmo_failure_epoch != gizmo_epoch_)
+        {
+            state.failed_gizmo_hooks = 0;
+        }
+        if((state.failed_gizmo_hooks & hook) != 0)
+        {
+            continue;
+        }
+        try
+        {
+            cache_.draw_gizmos_invoker(obj, hook == gizmo_hook::draw_gizmos_selected ? 1 : 0);
+        }
+        catch(const dotnet::exception& e)
+        {
+            state.failed_gizmo_hooks |= hook;
+            state.gizmo_failure_epoch = gizmo_epoch_;
+            log_gizmo_failure(obj, hook, e);
+        }
+    }
+}
+
+void script_system::log_gizmo_failure(const dotnet::object& script, int hook, const dotnet::exception& e)
+{
+    // The text names the script's type and line: the instances of one type that fail alike log once.
+    if(!logged_gizmo_failures_.insert(std::hash<std::string>{}(e.what())).second)
+    {
+        return;
+    }
+    APPLOG_WARNING("{}.{} threw, so its gizmos are not drawn until a scene is edited, play starts or the scripts "
+                   "reload.",
+                   script.get_type().get_fullname(),
+                   get_gizmo_hook_name(hook));
+    log_exception(e);
+}
+
+auto script_system::get_script_scene() const -> scene&
+{
+    return gizmo_scene_ != nullptr ? *gizmo_scene_ : engine::context().get_cached<ecs>().get_scene();
+}
+
+auto script_system::get_gizmo_hooks(const dotnet::type& type) const -> int
+{
+    if(!type.valid() || !cache_.script_component_type.valid())
+    {
+        return 0;
+    }
+    const auto* handle = static_cast<const void*>(type.get_internal_ptr());
+    const auto cached = gizmo_hooks_by_type_.find(handle);
+    if(cached != gizmo_hooks_by_type_.end())
+    {
+        return cached->second;
+    }
+    int hooks = 0;
+    try
+    {
+        // A hook counts where the type or one of its bases below ScriptComponent declares it: ScriptComponent's
+        // own hooks draw nothing.
+        if(type.is_derived_from(cache_.script_component_type))
+        {
+            for(auto current = type; current.valid() && current != cache_.script_component_type;
+                current = current.has_base_type() ? current.get_base_type() : dotnet::type{})
+            {
+                for(const auto& method : current.get_methods(false))
+                {
+                    if(method.is_static() || !method.get_param_types().empty())
+                    {
+                        continue;
+                    }
+                    const auto name = method.get_name();
+                    hooks |= name == "OnDrawGizmos" ? gizmo_hook::draw_gizmos : 0;
+                    hooks |= name == "OnDrawGizmosSelected" ? gizmo_hook::draw_gizmos_selected : 0;
+                }
+            }
+        }
+    }
+    catch(const dotnet::exception& e)
+    {
+        log_exception(e);
+    }
+    gizmo_hooks_by_type_.emplace(handle, hooks);
+    return hooks;
+}
+
 auto script_system::get_type_by_fullname(const std::string& fullname) const -> dotnet::type
 {
     // App types take precedence so user code shadows engine-provided types
@@ -1816,6 +2008,8 @@ void script_system::forget_library_sources(const std::string& protocol)
 {
     library_sources_.erase(protocol);
     source_files_by_type_.clear();
+    gizmo_hooks_by_type_.clear();
+    logged_gizmo_failures_.clear();
 }
 
 auto script_system::find_library_sources(const dotnet::type& type) const -> library_sources*

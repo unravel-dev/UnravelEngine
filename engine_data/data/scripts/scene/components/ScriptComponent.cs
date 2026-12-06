@@ -273,6 +273,40 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// Called by the editor in every frame, in edit mode and in play, on the scripts of every active entity: draw
+        /// with <see cref="Gizmos"/> what the script works with (a range, a path, a spawn area), so it shows in the
+        /// Scene view without selecting anything. The shapes last one frame, whatever duration they ask for. Only draw
+        /// here: what this method changes is not recorded for undo. The Scripts row of the Scene view's Gizmos menu
+        /// turns these calls on and off, and a deployed game never makes them.
+        /// </summary>
+        /// <example><code>
+        /// public override void OnDrawGizmos()
+        /// {
+        ///     Gizmos.DrawWireSphere(transform.position, 0.5f, Color.green);
+        /// }
+        /// </code></example>
+        public virtual void OnDrawGizmos()
+        {
+        }
+
+        /// <summary>
+        /// Called by the editor in every frame, in edit mode and in play, on the scripts of the selected entities: draw
+        /// with <see cref="Gizmos"/> what only matters while the entity is selected (its reach, its targets). The
+        /// shapes last one frame, whatever duration they ask for. Only draw here: what this method changes is not
+        /// recorded for undo. The Scripts row of the Scene view's Gizmos menu turns these calls on and off, and a
+        /// deployed game never makes them.
+        /// </summary>
+        /// <example><code>
+        /// public override void OnDrawGizmosSelected()
+        /// {
+        ///     Gizmos.DrawWireSphere(transform.position, range, Color.yellow);
+        /// }
+        /// </code></example>
+        public virtual void OnDrawGizmosSelected()
+        {
+        }
+
+        /// <summary>
         /// Starts a coroutine owned by this component: it runs up to its first <c>yield return</c>
         /// now, then one step per frame after the scripts' updates. It stops when this component is
         /// disabled or destroyed. See <see cref="Coroutine"/> for what a coroutine can yield.
@@ -590,6 +624,27 @@ namespace Unravel.Core
                 if (handler.method != null)
                 {
                     AnimationEventHandlers.Invoke(this, handler, animationEvent);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Internal method the editor invokes in every frame to draw this script's gizmos: calls
+        /// <see cref="OnDrawGizmosSelected"/> when <paramref name="selected"/> is not 0, else <see cref="OnDrawGizmos"/>.
+        /// An exception reaches the editor, which logs it and skips the hook until a scene is edited, play starts or the
+        /// scripts reload.
+        /// </summary>
+        private void internal_n2m_draw_gizmos(int selected)
+        {
+            using (Run(this))
+            {
+                if (selected != 0)
+                {
+                    OnDrawGizmosSelected();
+                }
+                else
+                {
+                    OnDrawGizmos();
                 }
             }
         }

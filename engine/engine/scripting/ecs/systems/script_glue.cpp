@@ -7,6 +7,11 @@
 namespace unravel
 {
 
+auto get_script_scene() -> scene&
+{
+    return engine::context().get_cached<script_system>().get_script_scene();
+}
+
 auto script_system::bind_internal_calls(rtti::context& ctx) -> bool
 {
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);

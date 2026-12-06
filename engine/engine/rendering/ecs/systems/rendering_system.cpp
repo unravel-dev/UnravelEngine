@@ -88,7 +88,6 @@ auto rendering_system::init(rtti::context& ctx) -> bool
     baked_animations_.init();
     morph_deformer_ = std::make_unique<morph_deformer>();
     morph_deformer_->init(ctx);
-    debug_draw_callbacks_.reserve(128);
     return true;
 }
 
@@ -99,6 +98,8 @@ auto rendering_system::deinit(rtti::context& ctx) -> bool
     baked_animations_.destroy();
     morph_deformer_.reset();
     material_instances_.clear();
+    debug_draws_.clear();
+    debug_draw_renderer_.release();
     return true;
 }
 
@@ -117,6 +118,7 @@ void rendering_system::on_play_end(rtti::context& ctx)
 {
     // Scripts make draws, bakes and material instances in play mode; their scripts are gone now.
     instanced_draws_.clear();
+    debug_draws_.end_play();
     baked_animations_.clear();
     material_instances_.clear();
     decal_component::max_transient_decals = decal_component::DEFAULT_MAX_TRANSIENT_DECALS;
@@ -127,23 +129,31 @@ void rendering_system::reset_script_draws(rtti::context& ctx, const frame_times&
     // Scripts draw their instances again in every frame they update. While the game is paused they draw nothing
     // new, so the last draws stay on screen.
     const auto& play = ctx.get_cached<play_mode>();
-    if(!play.is_simulation_running() || !play.is_simulation_paused())
+    const bool scripts_update = !play.is_simulation_running() || !play.is_simulation_paused();
+    if(scripts_update)
     {
         instanced_draws_.clear();
     }
+    // Durations count game time in play, so a pause and the time scale hold them; outside play, real time.
+    const auto elapsed = play.is_simulation_running() ? times.scaled : times.real;
+    debug_draws_.begin_frame(scripts_update, double(elapsed.count()));
     baked_animations_.reclaim_released();
 }
 
 void rendering_system::on_frame_end(rtti::context& ctx, const frame_times& times)
 {
     APP_SCOPE_PERF("Rendering/On Frame End");
-    debug_draw_callbacks_.clear();
     instanced_draws_.end_frame();
 }
 
 auto rendering_system::get_instanced_draws() -> instanced_draw_list&
 {
     return instanced_draws_;
+}
+
+auto rendering_system::get_debug_draws() -> debug_draw_list&
+{
+    return debug_draws_;
 }
 
 auto rendering_system::get_baked_animations() -> baked_animation_store&
@@ -358,7 +368,7 @@ auto rendering_system::render_camera(const gfx::frame_buffer::ptr& output,
     {
         result = pipeline->run_pipeline(scn, camera, rview, times.scaled, params, camera_comp.get_render_mask());
     }
-    render_debug(camera_ent);
+    render_debug(camera_ent, scn, view);
     if(view.render_screen_space)
     {
         ui.render_screen_space(ctx, result, camera_ent, scn, times.scaled);
@@ -417,43 +427,14 @@ auto rendering_system::render_scene(const gfx::frame_buffer::ptr& output, scene&
     return has_rendered;
 }
 
-void rendering_system::render_debug(entt::handle camera_entity)
+void rendering_system::render_debug(entt::handle camera_entity, const scene& scn, const view_render_params& view)
 {
-    if(debug_draw_callbacks_.empty())
+    if(!view.draws_debug_shapes)
     {
         return;
     }
-
-    APP_SCOPE_PERF("Rendering/Render Debug");
-
     auto& camera_comp = camera_entity.get<camera_component>();
-    const auto& rview = camera_comp.get_render_view();
-    const auto& camera = camera_comp.get_camera();
-    const auto& view = camera.get_view();
-    // Drawn over the finished image, after temporal AA: a jittered projection would shake every line.
-    const auto proj = camera.get_projection_unjittered();
-    // A scaled player view upscales straight into the window and has no OBUFFER.
-    const auto& obuffer = rview.fbo_find("OBUFFER");
-    if(!obuffer)
-    {
-        return;
-    }
-
-    gfx::render_pass pass("Debug Draw Pass");
-    pass.bind(obuffer.get());
-    pass.set_view_proj(view, proj);
-
-    gfx::dd_raii dd(pass.id);
-
-    for(const auto& callback : debug_draw_callbacks_)
-    {
-        callback(dd);
-    }
-}
-
-void rendering_system::add_debugdraw_call(const std::function<void(gfx::dd_raii& dd)>& callback)
-{
-    debug_draw_callbacks_.emplace_back(callback);
+    debug_draw_renderer_.draw(debug_draws_, &scn, camera_comp.get_camera(), camera_comp.get_render_view());
 }
 
 void rendering_system::set_game_view_size(const usize32_t& size)

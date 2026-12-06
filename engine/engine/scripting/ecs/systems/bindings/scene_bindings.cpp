@@ -364,9 +364,7 @@ auto internal_m2n_is_entity_valid(entt::entity id) -> bool
 
 auto internal_m2n_find_entity_by_name(const std::string& name) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
-    auto& scn = ec.get_scene();
+    auto& scn = get_script_scene();
     auto& registry = *scn.registry;
 
     auto view = registry.view<tag_component>();
@@ -385,9 +383,7 @@ auto internal_m2n_find_entity_by_name(const std::string& name) -> entt::entity
 
 auto internal_m2n_find_entities_by_name(const std::string& name) -> hpp::small_vector<entt::entity>
 {
-    auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
-    auto& scn = ec.get_scene();
+    auto& scn = get_script_scene();
     auto& registry = *scn.registry;
 
     auto view = registry.view<tag_component>();
@@ -406,9 +402,7 @@ auto internal_m2n_find_entities_by_name(const std::string& name) -> hpp::small_v
 
 auto internal_m2n_find_entity_by_tag(const std::string& tag) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
-    auto& scn = ec.get_scene();
+    auto& scn = get_script_scene();
     auto& registry = *scn.registry;
 
     auto view = registry.view<tag_component>();
@@ -427,9 +421,7 @@ auto internal_m2n_find_entity_by_tag(const std::string& tag) -> entt::entity
 
 auto internal_m2n_find_entities_by_tag(const std::string& tag) -> hpp::small_vector<entt::entity>
 {
-    auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
-    auto& scn = ec.get_scene();
+    auto& scn = get_script_scene();
     auto& registry = *scn.registry;
 
     auto view = registry.view<tag_component>();
@@ -900,9 +892,7 @@ auto internal_m2n_has_component(entt::entity id, const dotnet::type& type) -> bo
 
 auto internal_m2n_find_entities_with_component(const dotnet::type& component_type) -> hpp::small_vector<entt::entity>
 {
-    auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
-    auto& scn = ec.get_scene();
+    auto& scn = get_script_scene();
     auto& registry = *scn.registry;
 
     hpp::small_vector<entt::entity> result;
@@ -926,9 +916,7 @@ auto internal_m2n_find_entities_with_component(const dotnet::type& component_typ
 
 auto internal_m2n_find_entities_with_components(const std::vector<dotnet::type>& component_types) -> hpp::small_vector<entt::entity>
 {
-    auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
-    auto& scn = ec.get_scene();
+    auto& scn = get_script_scene();
     auto& registry = *scn.registry;
 
     hpp::small_vector<entt::entity> result;

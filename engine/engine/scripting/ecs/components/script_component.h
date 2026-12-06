@@ -30,6 +30,11 @@ public:
         bool create_called{};
         bool start_called{};
         bool marked_for_destroy{};
+        /// The gizmo hooks the script's type overrides (script_system::gizmo_hook bits), or -1 before they are read.
+        int gizmo_hooks{-1};
+        /// The gizmo hooks that threw, skipped while the script system's gizmo epoch is still gizmo_failure_epoch.
+        int failed_gizmo_hooks{};
+        uint64_t gizmo_failure_epoch{};
     };
 
     struct script_object
