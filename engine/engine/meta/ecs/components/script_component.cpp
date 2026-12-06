@@ -33,6 +33,7 @@
 #include <uuid/uuid.h>
 
 #include <map>
+#include <sstream>
 #include <set>
 #include <utility>
 
@@ -1655,6 +1656,28 @@ auto load_from_stream(std::istream& stream, entt::handle e, script_component::sc
     }
     pop_load_context(pushed);
     return was_successful;
+}
+
+auto replace_script(entt::handle e,
+                    script_component& scripts,
+                    const hpp::uuid& slot,
+                    size_t index,
+                    const std::string& saved) -> bool
+{
+    script_component::script_object loaded;
+    std::stringstream stream(saved);
+    if(!load_from_stream(stream, e, loaded) || loaded.pinned == nullptr)
+    {
+        return false;
+    }
+    if(auto current = scripts.get_script_component_by_slot(slot); current.pinned)
+    {
+        scripts.remove_script_component(current.pinned->get_object());
+        scripts.process_pending_deletions();
+    }
+    loaded.slot = slot;
+    scripts.insert_script_component(loaded, index);
+    return true;
 }
 
 } // namespace unravel

@@ -186,6 +186,7 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 | `ecs serialization / binary documents` | the same cases with every prefab and scene asset compiled to a binary document, as a shipped game loads them |
 | `binary archive` | packed lists in compiled meshes and clips, packed vectors (JSON unchanged, per-component overrides), converted documents, refused rows (either way, the list kept), rows of nothing refused at save, names ending with the rows, broken compiled files, the zero preamble, reading a document's start alone, forward-only streams, member key listing |
 | `scene groups` | additive loads, group unloads, persistent roots |
+| `scene change recorder` | the record a script command's undo step is made from: undo and redo give byte-equal scene saves for changed values, added and removed components, made and destroyed subtrees, reparents and reorders; the whole-scene check; the cost of 10 entities in a scene of 100000 against one of 100 |
 | `transform math` | `math::transform_t` and the rotation helpers |
 | `transform parity` | `math::transform_t` against `math::transform_legacy_t` and double references: random edit sequences, matrices in, positions far from the origin, double positions (`--bench` adds timings) |
 | `curve` | `math::curve` and `math::gradient` |

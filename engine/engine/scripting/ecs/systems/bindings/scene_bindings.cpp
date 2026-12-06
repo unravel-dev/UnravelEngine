@@ -17,8 +17,26 @@ namespace unravel
 namespace
 {
 
+/// Scene loads and unloads run from the script queue, after a recorded command has ended, so a record could not
+/// take them back: while a scene observer records they are refused, with a C# exception. True when refused.
+auto refuse_scene_load_while_recording() -> bool
+{
+    if(get_script_scene_observer() == nullptr)
+    {
+        return false;
+    }
+    dotnet::raise_exception("System",
+                            "InvalidOperationException",
+                            "Scenes cannot be loaded or unloaded while the editor records what a command changes.");
+    return true;
+}
+
 void internal_m2n_load_scene(const std::string& key)
 {
+    if(refuse_scene_load_while_recording())
+    {
+        return;
+    }
     auto delay = seq::delay(0ms);
     delay.on_end.connect(
         [key]()
@@ -35,6 +53,10 @@ void internal_m2n_load_scene(const std::string& key)
 
 void internal_m2n_load_scene_uid(const hpp::uuid& uid)
 {
+    if(refuse_scene_load_while_recording())
+    {
+        return;
+    }
     auto delay = seq::delay(0ms);
     delay.on_end.connect(
         [uid]()
@@ -51,6 +73,10 @@ void internal_m2n_load_scene_uid(const hpp::uuid& uid)
 
 void internal_m2n_reload_scene()
 {
+    if(refuse_scene_load_while_recording())
+    {
+        return;
+    }
     auto delay = seq::delay(0ms);
     delay.on_end.connect(
         []()
@@ -68,6 +94,10 @@ void internal_m2n_reload_scene()
 /// before it: loads and unloads apply in the order scripts call them.
 auto queue_load_scene_additive(const asset_handle<scene_prefab>& pfb) -> scene_group_id
 {
+    if(refuse_scene_load_while_recording())
+    {
+        return MAIN_SCENE_GROUP;
+    }
     auto& ec = engine::context().get_cached<ecs>();
     const scene_group_id group = ec.get_scene().reserve_scene_group();
     auto delay = seq::delay(0ms);
@@ -95,6 +125,10 @@ auto internal_m2n_load_scene_additive_uid(const hpp::uuid& uid) -> scene_group_i
 
 void internal_m2n_unload_scene(scene_group_id group)
 {
+    if(refuse_scene_load_while_recording())
+    {
+        return;
+    }
     if(group < FIRST_ADDITIVE_SCENE_GROUP)
     {
         APPLOG_WARNING("Only a scene loaded with Scene.LoadSceneAdditive can be unloaded.");
@@ -133,10 +167,7 @@ void internal_m2n_destroy_scene(const dotnet::object& this_ptr)
 
 auto internal_m2n_create_entity(const std::string& tag) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
-
-    auto e = ec.get_scene().create_entity(tag);
+    auto e = get_script_scene().create_entity(tag);
 
     return e.entity();
 }
@@ -144,11 +175,10 @@ auto internal_m2n_create_entity(const std::string& tag) -> entt::entity
 auto internal_m2n_create_entity_from_prefab_uid(const hpp::uuid& uid) -> entt::entity
 {
     auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
     auto& am = ctx.get_cached<asset_manager>();
 
     auto pfb = am.get_asset<prefab>(uid);
-    auto e = ec.get_scene().instantiate(pfb);
+    auto e = get_script_scene().instantiate(pfb);
 
     return e.entity();
 }
@@ -156,11 +186,10 @@ auto internal_m2n_create_entity_from_prefab_uid(const hpp::uuid& uid) -> entt::e
 auto internal_m2n_create_entity_from_prefab_key(const std::string& key) -> entt::entity
 {
     auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
     auto& am = ctx.get_cached<asset_manager>();
 
     auto pfb = am.get_asset<prefab>(key);
-    auto e = ec.get_scene().instantiate(pfb);
+    auto e = get_script_scene().instantiate(pfb);
 
     return e.entity();
 }
@@ -168,12 +197,11 @@ auto internal_m2n_create_entity_from_prefab_key(const std::string& key) -> entt:
 auto internal_m2n_create_entity_from_prefab_uid_with_parent(const hpp::uuid& uid, entt::entity parent) -> entt::entity
 {
     auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
     auto& am = ctx.get_cached<asset_manager>();
 
     auto pfb = am.get_asset<prefab>(uid);
     auto parent_handle = get_entity_from_id(parent);
-    auto e = ec.get_scene().instantiate(pfb, parent_handle);
+    auto e = get_script_scene().instantiate(pfb, parent_handle);
 
     return e.entity();
 }
@@ -181,12 +209,11 @@ auto internal_m2n_create_entity_from_prefab_uid_with_parent(const hpp::uuid& uid
 auto internal_m2n_create_entity_from_prefab_key_with_parent(const std::string& key, entt::entity parent) -> entt::entity
 {
     auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
     auto& am = ctx.get_cached<asset_manager>();
 
     auto pfb = am.get_asset<prefab>(key);
     auto parent_handle = get_entity_from_id(parent);
-    auto e = ec.get_scene().instantiate(pfb, parent_handle);
+    auto e = get_script_scene().instantiate(pfb, parent_handle);
 
     return e.entity();
 }
@@ -194,11 +221,10 @@ auto internal_m2n_create_entity_from_prefab_key_with_parent(const std::string& k
 auto internal_m2n_create_entity_from_prefab_uid_with_position(const hpp::uuid& uid, const math::vec3& position) -> entt::entity
 {
     auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
     auto& am = ctx.get_cached<asset_manager>();
 
     auto pfb = am.get_asset<prefab>(uid);
-    auto e = ec.get_scene().instantiate(pfb);
+    auto e = get_script_scene().instantiate(pfb);
 
     if(auto comp = e.try_get<transform_component>())
     {
@@ -211,11 +237,10 @@ auto internal_m2n_create_entity_from_prefab_uid_with_position(const hpp::uuid& u
 auto internal_m2n_create_entity_from_prefab_key_with_position(const std::string& key, const math::vec3& position) -> entt::entity
 {
     auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
     auto& am = ctx.get_cached<asset_manager>();
 
     auto pfb = am.get_asset<prefab>(key);
-    auto e = ec.get_scene().instantiate(pfb);
+    auto e = get_script_scene().instantiate(pfb);
 
     if(auto comp = e.try_get<transform_component>())
     {
@@ -230,12 +255,11 @@ auto internal_m2n_create_entity_from_prefab_uid_with_position_parent(const hpp::
                                                                       entt::entity parent) -> entt::entity
 {
     auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
     auto& am = ctx.get_cached<asset_manager>();
 
     auto pfb = am.get_asset<prefab>(uid);
     auto parent_handle = get_entity_from_id(parent);
-    auto e = ec.get_scene().instantiate(pfb, parent_handle);
+    auto e = get_script_scene().instantiate(pfb, parent_handle);
 
     if(auto comp = e.try_get<transform_component>())
     {
@@ -250,12 +274,11 @@ auto internal_m2n_create_entity_from_prefab_key_with_position_parent(const std::
                                                                        entt::entity parent) -> entt::entity
 {
     auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
     auto& am = ctx.get_cached<asset_manager>();
 
     auto pfb = am.get_asset<prefab>(key);
     auto parent_handle = get_entity_from_id(parent);
-    auto e = ec.get_scene().instantiate(pfb, parent_handle);
+    auto e = get_script_scene().instantiate(pfb, parent_handle);
 
     if(auto comp = e.try_get<transform_component>())
     {
@@ -271,12 +294,11 @@ auto internal_m2n_create_entity_from_prefab_uid_with_position_rotation_parent(co
                                                                                entt::entity parent) -> entt::entity
 {
     auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
     auto& am = ctx.get_cached<asset_manager>();
 
     auto pfb = am.get_asset<prefab>(uid);
     auto parent_handle = get_entity_from_id(parent);
-    auto e = ec.get_scene().instantiate(pfb, parent_handle);
+    auto e = get_script_scene().instantiate(pfb, parent_handle);
 
     if(auto comp = e.try_get<transform_component>())
     {
@@ -293,12 +315,11 @@ auto internal_m2n_create_entity_from_prefab_key_with_position_rotation_parent(co
                                                                                 entt::entity parent) -> entt::entity
 {
     auto& ctx = engine::context();
-    auto& ec = ctx.get_cached<ecs>();
     auto& am = ctx.get_cached<asset_manager>();
 
     auto pfb = am.get_asset<prefab>(key);
     auto parent_handle = get_entity_from_id(parent);
-    auto e = ec.get_scene().instantiate(pfb, parent_handle);
+    auto e = get_script_scene().instantiate(pfb, parent_handle);
 
     if(auto comp = e.try_get<transform_component>())
     {
@@ -314,10 +335,7 @@ auto internal_m2n_clone_entity(entt::entity id) -> entt::entity
     auto e = get_entity_from_id(id);
     if(e)
     {
-        auto& ctx = engine::context();
-        auto& ec = ctx.get_cached<ecs>();
-
-        auto cloned = ec.get_scene().clone_entity(e);
+        auto cloned = get_script_scene().clone_entity(e);
         return cloned.entity();
     }
 
@@ -330,7 +348,11 @@ auto internal_m2n_destroy_entity_immediate(entt::entity id) -> bool
     auto e = get_entity_from_id(id);
     if(e)
     {
-        scene::destroy_entity(e);
+        auto* observer = get_script_scene_observer();
+        if(observer == nullptr || !observer->destroy_entity(e))
+        {
+            scene::destroy_entity(e);
+        }
         return true;
     }
     return false;
@@ -338,6 +360,16 @@ auto internal_m2n_destroy_entity_immediate(entt::entity id) -> bool
 
 auto internal_m2n_destroy_entity(entt::entity id, float seconds) -> bool
 {
+    // A destroy on the script queue would come after a recorded command has ended: while one records it is now.
+    if(get_script_scene_observer() != nullptr)
+    {
+        if(seconds > 0.0f)
+        {
+            APPLOG_WARNING("An entity destroyed with a delay while the editor records a command is destroyed at once.");
+        }
+        return internal_m2n_destroy_entity_immediate(id);
+    }
+
     seconds = std::max(0.0f, seconds);
 
     delta_t secs(seconds);

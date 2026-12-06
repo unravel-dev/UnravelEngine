@@ -41,6 +41,12 @@ Glue and API:
   them (`ApiIndex.cs`). A public signature change breaks user projects.
 - Never expose a raw native pointer to C#: pass entity ids, asset uids or handles the glue resolves
   per call (`get_entity_from_id`).
+- A binding reaches an entity through `get_entity_from_id` and a component through
+  `safe_get_component<T>`, destroys through the destroy bindings and makes entities in
+  `get_script_scene()`: the script scene observer (`script_scene_observer.h`) hears those, and
+  `scene_change_recorder` builds an undo step from them alone. A binding that writes scene state
+  any other way is missed by the record; the recorder's `check_whole_scene` names such a write
+  (suite "scene change recorder"). Scene loads are refused while a record runs.
 - The gizmo hooks (`OnDrawGizmos`, `OnDrawGizmosSelected`) are the only script code the editor runs
   in edit mode: `editing_manager::on_frame_draw_script_gizmos` calls `script_system::draw_gizmos` on
   the edited scene every frame at `frame_update_priority::script_gizmos`, in play too. Which hooks a

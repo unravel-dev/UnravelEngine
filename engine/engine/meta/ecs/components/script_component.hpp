@@ -40,5 +40,16 @@ SAVE_EXTERN(script_component::script_object);
 auto save_to_stream(std::ostream& stream, entt::const_handle e, const script_component::script_object& obj) -> bool;
 auto load_from_stream(std::istream& stream, entt::handle e, script_component::script_object& obj) -> bool;
 
+/**
+ * @brief Puts the script @p saved holds (as save_to_stream wrote it) in the place of the script in @p slot, at
+ *        @p index of the entity's list, keeping the slot; a slot the entity does not have yet is inserted there.
+ * @return False when @p saved does not load: the entity's scripts are left as they were.
+ */
+auto replace_script(entt::handle e,
+                    script_component& scripts,
+                    const hpp::uuid& slot,
+                    size_t index,
+                    const std::string& saved) -> bool;
+
 
 } // namespace unravel

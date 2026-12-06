@@ -181,7 +181,7 @@ auto internal_m2n_decals_spawn(const hpp::uuid& material_uid,
     // In the scene of the entity it follows: parents and children share a registry.
     const auto parent = get_entity_from_id(attach_to);
     auto* parent_scene = parent ? scene::get_scene(parent) : nullptr;
-    auto& scn = parent_scene != nullptr ? *parent_scene : ctx.get_cached<ecs>().get_scene();
+    auto& scn = parent_scene != nullptr ? *parent_scene : get_script_scene();
     const auto chosen = material_uid.is_nil() ? asset_handle<material>{} : am.get_asset<material>(material_uid);
     return defaults::spawn_transient_decal(ctx, scn, chosen, point, normal, size, rotation, lifetime, fade_out, parent).entity();
 }

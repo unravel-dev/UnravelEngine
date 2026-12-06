@@ -2,6 +2,7 @@
 
 #include <engine/ecs/ecs.h>
 #include <engine/engine.h>
+#include <engine/scripting/script_scene_observer.h>
 #include <dotnetpp/dotnetpp.h>
 #include <logging/logging.h>
 #include <hpp/type_name.hpp>
@@ -100,13 +101,25 @@ struct script_thread_call<R(Args...), func>
  */
 auto get_script_scene() -> scene&;
 
-inline auto get_entity_from_id(entt::entity id) -> entt::handle
+/// The entity @p id names in the script scene, without telling the scene observer.
+inline auto resolve_script_entity(entt::entity id) -> entt::handle
 {
     if(id == entt::entity(0))
     {
         return {};
     }
     return get_script_scene().create_handle(id);
+}
+
+/// The entity @p id names in the script scene. A scene observer that records is told the entity is reached.
+inline auto get_entity_from_id(entt::entity id) -> entt::handle
+{
+    auto entity = resolve_script_entity(id);
+    if(auto* observer = get_script_scene_observer(); observer != nullptr && entity.valid())
+    {
+        observer->on_entity_reached(entity);
+    }
+    return entity;
 }
 
 inline void raise_invalid_entity_exception()
@@ -122,10 +135,12 @@ inline void raise_missing_component_exception()
                             fmt::format("Entity does not have component of type {}.", hpp::type_name_str<T>()));
 }
 
+/// The component @p T of the entity @p id names; null, with a C# exception raised, when either is missing. A scene
+/// observer that records is told the component is reached.
 template<typename T>
 inline auto safe_get_component(entt::entity id) -> T*
 {
-    auto e = get_entity_from_id(id);
+    auto e = resolve_script_entity(id);
     if(!e)
     {
         raise_invalid_entity_exception();
@@ -136,6 +151,10 @@ inline auto safe_get_component(entt::entity id) -> T*
     {
         raise_missing_component_exception<T>();
         return nullptr;
+    }
+    if(auto* observer = get_script_scene_observer())
+    {
+        observer->on_component_reached(e, entt::type_hash<T>::value());
     }
     return comp;
 }

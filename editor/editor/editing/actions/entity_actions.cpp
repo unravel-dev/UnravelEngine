@@ -1640,25 +1640,6 @@ auto load_script_object(entt::handle entity, const std::string& saved, script_co
     return load_from_stream(stream, entity, out) && out.pinned != nullptr;
 }
 
-/// Puts the script @p saved holds in the place of the script in @p slot, keeping the slot and the place.
-auto replace_script(entt::handle entity, script_component& scripts, const hpp::uuid& slot, size_t index, const std::string& saved)
-    -> bool
-{
-    script_component::script_object loaded;
-    if(!load_script_object(entity, saved, loaded))
-    {
-        return false;
-    }
-    if(auto current = scripts.get_script_component_by_slot(slot); current.pinned)
-    {
-        scripts.remove_script_component(current.pinned->get_object());
-        scripts.process_pending_deletions();
-    }
-    loaded.slot = slot;
-    scripts.insert_script_component(loaded, index);
-    return true;
-}
-
 } // namespace
 
 entity_load_script_values_action_t::entity_load_script_values_action_t(entt::handle ent,
