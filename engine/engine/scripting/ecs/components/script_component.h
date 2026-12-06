@@ -24,17 +24,31 @@ class script_component : public component_crtp<script_component, owned_component
 {
 public:
 
+    /// A warning a script's OnValidate gave one of its members (WarnField).
+    struct field_note
+    {
+        /// The member's name, as the script wrote it.
+        std::string field;
+        std::string message;
+        /// Whether @ref field names a public field or property of the script: only those have a row.
+        bool is_member{true};
+    };
+
     struct script_object_state
     {
         int active{-1};
         bool create_called{};
         bool start_called{};
         bool marked_for_destroy{};
-        /// The gizmo hooks the script's type overrides (script_system::gizmo_hook bits), or -1 before they are read.
-        int gizmo_hooks{-1};
+        /// The editor hooks the script's type overrides (script_system::editor_hook bits), or -1 before they are read.
+        int editor_hooks{-1};
         /// The gizmo hooks that threw, skipped while the script system's gizmo epoch is still gizmo_failure_epoch.
         int failed_gizmo_hooks{};
         uint64_t gizmo_failure_epoch{};
+        /// Whether the script's values were loaded since its OnValidate last ran (script_system::mark_for_validation).
+        bool needs_validation{};
+        /// The warnings of the script's last OnValidate run.
+        std::vector<field_note> field_notes;
     };
 
     struct script_object

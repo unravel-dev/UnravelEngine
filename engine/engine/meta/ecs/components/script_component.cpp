@@ -1484,7 +1484,8 @@ LOAD(script_component::script_object)
     auto pinned_object = obj.pinned->get_object();
 
     LOAD_FUNCTION_NAME(ar, pinned_object);
-
+    // In the editor, values that were loaded are checked by the script's OnValidate.
+    script_system::mark_for_validation(obj);
 }
 LOAD_INSTANTIATE(script_component::script_object, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(script_component::script_object, ser20::iarchive_binary_t);

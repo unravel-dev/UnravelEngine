@@ -27,6 +27,7 @@
 
 #include <core/base/platform/config.hpp>
 #include <filesystem/filesystem.h>
+#include <hpp/optional.hpp>
 #include <hpp/string_view.hpp>
 #include <logging/logging.h>
 #include <seq/seq.h>
@@ -34,6 +35,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <iterator>
 
@@ -729,6 +731,8 @@ auto script_system::load_engine_domain(rtti::context& ctx, bool recompile) -> bo
     cache_.invoke_method = cache_.script_component_type.get_method("internal_n2m_invoke", 2);
     cache_.draw_gizmos_invoker = dotnet::make_method_invoker<void(int32_t)>(
         cache_.script_component_type.get_method("internal_n2m_draw_gizmos", 1));
+    cache_.validate_invoker = dotnet::make_method_invoker<std::string()>(
+        cache_.script_component_type.get_method("internal_n2m_validate", 0));
     cache_.run_command_invoker = dotnet::make_method_invoker<std::string(std::string)>(
         cache_.script_component_type.get_method("internal_n2m_run_command", 1));
     const auto script_commands_type = assembly.get_type("Unravel.Core", "ScriptCommands");
@@ -1732,7 +1736,7 @@ struct script_gizmo_pass_guard
 /// The C# name of a gizmo hook.
 auto get_gizmo_hook_name(int hook) -> const char*
 {
-    return hook == script_system::gizmo_hook::draw_gizmos_selected ? "OnDrawGizmosSelected" : "OnDrawGizmos";
+    return hook == script_system::editor_hook::draw_gizmos_selected ? "OnDrawGizmosSelected" : "OnDrawGizmos";
 }
 } // namespace
 
@@ -1761,12 +1765,12 @@ void script_system::draw_gizmos(scene& scn, const gizmo_draw_request& request)
         {
             gizmo_entities_.push_back(entity);
         }
-        call_gizmo_hook(registry, gizmo_hook::draw_gizmos);
+        call_gizmo_hook(registry, editor_hook::draw_gizmos);
     }
     if(request.selected_objects)
     {
         gizmo_entities_.assign(request.selected.begin(), request.selected.end());
-        call_gizmo_hook(registry, gizmo_hook::draw_gizmos_selected);
+        call_gizmo_hook(registry, editor_hook::draw_gizmos_selected);
     }
 }
 
@@ -1799,11 +1803,11 @@ void script_system::draw_script_gizmos(const script_component& comp, int hook)
         }
         auto& state = *script.state;
         const auto obj = script.pinned->get_object();
-        if(state.gizmo_hooks < 0)
+        if(state.editor_hooks < 0)
         {
-            state.gizmo_hooks = get_gizmo_hooks(obj.get_type());
+            state.editor_hooks = get_editor_hooks(obj.get_type());
         }
-        if((state.gizmo_hooks & hook) == 0)
+        if((state.editor_hooks & hook) == 0)
         {
             continue;
         }
@@ -1817,7 +1821,7 @@ void script_system::draw_script_gizmos(const script_component& comp, int hook)
         }
         try
         {
-            cache_.draw_gizmos_invoker(obj, hook == gizmo_hook::draw_gizmos_selected ? 1 : 0);
+            cache_.draw_gizmos_invoker(obj, hook == editor_hook::draw_gizmos_selected ? 1 : 0);
         }
         catch(const dotnet::exception& e)
         {
@@ -1847,15 +1851,15 @@ auto script_system::get_script_scene() const -> scene&
     return script_scene_ != nullptr ? *script_scene_ : engine::context().get_cached<ecs>().get_scene();
 }
 
-auto script_system::get_gizmo_hooks(const dotnet::type& type) const -> int
+auto script_system::get_editor_hooks(const dotnet::type& type) const -> int
 {
     if(!type.valid() || !cache_.script_component_type.valid())
     {
         return 0;
     }
     const auto* handle = static_cast<const void*>(type.get_internal_ptr());
-    const auto cached = gizmo_hooks_by_type_.find(handle);
-    if(cached != gizmo_hooks_by_type_.end())
+    const auto cached = editor_hooks_by_type_.find(handle);
+    if(cached != editor_hooks_by_type_.end())
     {
         return cached->second;
     }
@@ -1863,7 +1867,7 @@ auto script_system::get_gizmo_hooks(const dotnet::type& type) const -> int
     try
     {
         // A hook counts where the type or one of its bases below ScriptComponent declares it: ScriptComponent's
-        // own hooks draw nothing.
+        // own hooks do nothing.
         if(type.is_derived_from(cache_.script_component_type))
         {
             for(auto current = type; current.valid() && current != cache_.script_component_type;
@@ -1876,8 +1880,9 @@ auto script_system::get_gizmo_hooks(const dotnet::type& type) const -> int
                         continue;
                     }
                     const auto name = method.get_name();
-                    hooks |= name == "OnDrawGizmos" ? gizmo_hook::draw_gizmos : 0;
-                    hooks |= name == "OnDrawGizmosSelected" ? gizmo_hook::draw_gizmos_selected : 0;
+                    hooks |= name == "OnDrawGizmos" ? editor_hook::draw_gizmos : 0;
+                    hooks |= name == "OnDrawGizmosSelected" ? editor_hook::draw_gizmos_selected : 0;
+                    hooks |= name == "OnValidate" ? editor_hook::validate : 0;
                 }
             }
         }
@@ -1886,7 +1891,7 @@ auto script_system::get_gizmo_hooks(const dotnet::type& type) const -> int
     {
         log_exception(e);
     }
-    gizmo_hooks_by_type_.emplace(handle, hooks);
+    editor_hooks_by_type_.emplace(handle, hooks);
     return hooks;
 }
 
@@ -1992,23 +1997,23 @@ private:
 };
 
 /// Makes @p scn the scene script code reaches while it lives (script_system::get_script_scene).
-struct script_command_scene_scope
+struct script_scene_scope
 {
     scene*& script_scene;
     scene* previous{};
 
-    script_command_scene_scope(scene*& current, scene& scn)
+    script_scene_scope(scene*& current, scene& scn)
         : script_scene(current)
         , previous(current)
     {
         script_scene = &scn;
     }
-    ~script_command_scene_scope()
+    ~script_scene_scope()
     {
         script_scene = previous;
     }
-    script_command_scene_scope(const script_command_scene_scope&) = delete;
-    auto operator=(const script_command_scene_scope&) -> script_command_scene_scope& = delete;
+    script_scene_scope(const script_scene_scope&) = delete;
+    auto operator=(const script_scene_scope&) -> script_scene_scope& = delete;
 };
 
 /// Reads a run's answer, "result TAB <JSON>" or "refused TAB <message>", into @p run.
@@ -2121,7 +2126,7 @@ auto script_system::run_script_command(const script_command& command,
         return run;
     }
     APP_SCOPE_PERF("Script/Run Command");
-    const script_command_scene_scope scene_scope(script_scene_, scn);
+    const script_scene_scope scene_scope(script_scene_, scn);
     try
     {
         if(command.kind == script_command_kind::context_menu)
@@ -2161,6 +2166,169 @@ auto script_system::get_libraries_version() const -> uint64_t
 auto script_system::is_scripting_loaded() const -> bool
 {
     return domain_ != nullptr && cache_.script_component_type.valid();
+}
+
+namespace
+{
+/// Whether the editor validates scripts, so loads mark them; and the marks since validate_marked_scripts last looked.
+std::atomic<bool> script_validation_enabled{false};
+std::atomic<uint64_t> script_validation_marks{0};
+
+/// The scene whose registry holds @p owner, or null.
+auto find_script_owner_scene(const entt::handle& owner) -> scene*
+{
+    for(auto* scn : scene::get_all_scenes())
+    {
+        if(scn != nullptr && scn->registry && scn->registry.get() == owner.registry())
+        {
+            return scn;
+        }
+    }
+    return nullptr;
+}
+} // namespace
+
+void script_system::set_validation_enabled(bool enabled)
+{
+    script_validation_enabled = enabled;
+}
+
+void script_system::mark_for_validation(const script_component::script_object& script)
+{
+    if(!script_validation_enabled || !script.state)
+    {
+        return;
+    }
+    script.state->needs_validation = true;
+    ++script_validation_marks;
+}
+
+void script_system::validate_script(entt::handle owner, const script_component::script_object& script)
+{
+    if(!script.state || !script.pinned || !owner || !cache_.validate_invoker.valid())
+    {
+        return;
+    }
+    auto& state = *script.state;
+    state.needs_validation = false;
+    const auto obj = script.pinned->get_object();
+    if(!obj.valid())
+    {
+        return;
+    }
+    if(state.editor_hooks < 0)
+    {
+        state.editor_hooks = get_editor_hooks(obj.get_type());
+    }
+    if((state.editor_hooks & editor_hook::validate) == 0)
+    {
+        return;
+    }
+    APP_SCOPE_PERF("Script/Validate");
+    // The script's own entity is found in the scene it belongs to: an open prefab's script reaches the prefab.
+    auto* scn = find_script_owner_scene(owner);
+    hpp::optional<script_scene_scope> scene_scope;
+    if(scn != nullptr)
+    {
+        scene_scope.emplace(script_scene_, *scn);
+    }
+    const auto type_name = obj.get_type().get_fullname();
+    try
+    {
+        state.field_notes = read_field_notes(cache_.validate_invoker(obj), type_name);
+    }
+    catch(const dotnet::exception& e)
+    {
+        // A run that failed says nothing about the values: its warnings go with it.
+        state.field_notes.clear();
+        if(logged_validation_problems_.insert(std::hash<std::string>{}(e.what())).second)
+        {
+            APPLOG_WARNING("{}.OnValidate threw, so the values it keeps in range may be out of it until they change "
+                           "again.",
+                           type_name);
+            log_exception(e);
+        }
+    }
+}
+
+auto script_system::read_field_notes(const std::string& answer, const std::string& type_name)
+    -> std::vector<script_component::field_note>
+{
+    std::vector<script_component::field_note> notes;
+    hpp::string_view rest(answer);
+    while(!rest.empty())
+    {
+        const auto end = rest.find('\n');
+        const auto line = rest.substr(0, end);
+        rest = end == hpp::string_view::npos ? hpp::string_view{} : rest.substr(end + 1);
+        const auto fields = split_script_command_fields(line);
+        if(fields.size() != 3)
+        {
+            continue;
+        }
+        const bool is_member = fields[0] != "unknown";
+        if(!is_member)
+        {
+            const auto problem = fmt::format("{}.OnValidate warned about {}, which is not a public field or property of "
+                                             "the script, so the Inspector shows the warning above the script's fields "
+                                             "instead of at a row.",
+                                             type_name,
+                                             fields[1]);
+            if(logged_validation_problems_.insert(std::hash<std::string>{}(problem)).second)
+            {
+                APPLOG_WARNING("{}", problem);
+            }
+        }
+        notes.push_back({fields[1], fields[2], is_member});
+    }
+    return notes;
+}
+
+void script_system::validate_marked_scripts()
+{
+    if(script_validation_marks.exchange(0) == 0 || !cache_.validate_invoker.valid())
+    {
+        return;
+    }
+    // What loads while the game runs is the game's own doing, which a deployed game does without OnValidate.
+    if(engine::context().get_cached<play_mode>().current_phase() == play_mode::phase::running)
+    {
+        return;
+    }
+    APP_SCOPE_PERF("Script/Validate Loaded");
+    // OnValidate may open a scene or make entities: the scenes and each scene's scripted entities are listed first.
+    const auto scenes = scene::get_all_scenes();
+    std::vector<entt::entity> entities;
+    for(auto* scn : scenes)
+    {
+        if(scn == nullptr || !scn->registry)
+        {
+            continue;
+        }
+        auto& registry = *scn->registry;
+        entities.clear();
+        for(const auto entity : registry.view<script_component>())
+        {
+            entities.push_back(entity);
+        }
+        for(const auto entity : entities)
+        {
+            // The component is found again for each script: OnValidate may add or remove scripts and components.
+            for(size_t index = 0;; ++index)
+            {
+                const auto* comp = registry.valid(entity) ? registry.try_get<script_component>(entity) : nullptr;
+                if(comp == nullptr || index >= comp->get_script_components().size())
+                {
+                    break;
+                }
+                const auto script = comp->get_script_components()[index];
+                if(script.state && script.state->needs_validation)
+                {
+                    validate_script(entt::handle(registry, entity), script);
+                }
+            }
+        }
+    }
 }
 
 auto script_system::get_type_by_fullname(const std::string& fullname) const -> dotnet::type
@@ -2299,8 +2467,9 @@ void script_system::forget_library_sources(const std::string& protocol)
 {
     library_sources_.erase(protocol);
     source_files_by_type_.clear();
-    gizmo_hooks_by_type_.clear();
+    editor_hooks_by_type_.clear();
     logged_gizmo_failures_.clear();
+    logged_validation_problems_.clear();
 }
 
 auto script_system::find_library_sources(const dotnet::type& type) const -> library_sources*

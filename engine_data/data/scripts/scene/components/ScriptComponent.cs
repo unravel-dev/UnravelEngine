@@ -51,6 +51,25 @@ namespace Unravel.Core
         [ThreadStatic]
         private static ScriptComponent t_running;
 
+        /// <summary>A warning <see cref="WarnField"/> gave a member.</summary>
+        private readonly struct FieldWarning
+        {
+            public readonly string field;
+            public readonly string message;
+
+            public FieldWarning(string field, string message)
+            {
+                this.field = field;
+                this.message = message;
+            }
+        }
+
+        /// <summary>The warnings of the <see cref="OnValidate"/> run on this thread, and the script it runs on.</summary>
+        [ThreadStatic]
+        private static System.Collections.Generic.List<FieldWarning> t_fieldWarnings;
+        [ThreadStatic]
+        private static ScriptComponent t_validated;
+
         /// <summary>
         /// The script whose code runs now on this thread (a lifecycle call, an update, a coroutine
         /// step, a UI callback), or null; worker threads a script starts have none. What it subscribes
@@ -304,6 +323,44 @@ namespace Unravel.Core
         /// </code></example>
         public virtual void OnDrawGizmosSelected()
         {
+        }
+
+        /// <summary>
+        /// Called by the editor after the script's values change: an edit in the Inspector or by a tool, its undo and
+        /// redo, a paste or a reset, a scene or prefab with the script opening, and the scripts reloading. Keep values
+        /// in range here, derive the values that follow from others, and call <see cref="WarnField"/> on a value that
+        /// is allowed but will not do what it asks for. What it changes in this script is part of the edit: an undo
+        /// puts the edited values back and runs it again. It also runs while playing, after the Inspector or a tool
+        /// edits the running script, but not for scripts the game itself creates or loads. Read and write this
+        /// script's own values only: in edit mode the game has not started. A deployed game never calls it.
+        /// </summary>
+        /// <example><code>
+        /// public override void OnValidate()
+        /// {
+        ///     fireRate = Mathf.Max(0.1f, fireRate);
+        ///     if (range > 40.0f)
+        ///         WarnField(nameof(range), "Targets past 40 m are outside the turret camera's view.");
+        /// }
+        /// </code></example>
+        public virtual void OnValidate()
+        {
+        }
+
+        /// <summary>
+        /// Warns about the value of one of this script's public fields or properties: the Inspector shows
+        /// <paramref name="message"/> under its row, with the row's label in the warning colour, and tools read it in
+        /// the script's notes. Only <see cref="OnValidate"/> warns: each run replaces the warnings of the run before,
+        /// and a call anywhere else does nothing.
+        /// </summary>
+        /// <param name="field">The member's name, written as <c>nameof(range)</c>.</param>
+        /// <param name="message">What is wrong with the value, in full sentences.</param>
+        protected void WarnField(string field, string message)
+        {
+            if (t_fieldWarnings == null || !ReferenceEquals(t_validated, this))
+            {
+                return;
+            }
+            t_fieldWarnings.Add(new FieldWarning(field ?? "", message ?? ""));
         }
 
         /// <summary>
@@ -647,6 +704,61 @@ namespace Unravel.Core
                     OnDrawGizmos();
                 }
             }
+        }
+
+        /// <summary>
+        /// Internal method the editor invokes after this script's values change: runs <see cref="OnValidate"/> with the
+        /// script as the running one and returns the warnings it gave, one per line, "note TAB member TAB message", or
+        /// "unknown TAB member TAB message" for a name that is not a public field or property of the script. An
+        /// exception reaches the editor, which logs it.
+        /// </summary>
+        private string internal_n2m_validate()
+        {
+            System.Collections.Generic.List<FieldWarning> previousWarnings = t_fieldWarnings;
+            ScriptComponent previousValidated = t_validated;
+            var warnings = new System.Collections.Generic.List<FieldWarning>();
+            t_fieldWarnings = warnings;
+            t_validated = this;
+            try
+            {
+                using (Run(this))
+                {
+                    OnValidate();
+                }
+            }
+            finally
+            {
+                t_fieldWarnings = previousWarnings;
+                t_validated = previousValidated;
+            }
+            var lines = new StringBuilder();
+            foreach (FieldWarning warning in warnings)
+            {
+                lines.Append(HasMember(warning.field) ? "note" : "unknown")
+                     .Append('\t').Append(warning.field.Replace('\t', ' ').Replace('\n', ' '))
+                     .Append('\t').Append(warning.message.Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' '))
+                     .Append('\n');
+            }
+            return lines.ToString();
+        }
+
+        /// <summary>Whether <paramref name="name"/> names a public instance field or property of this script.</summary>
+        private bool HasMember(string name)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
+            Type type = GetType();
+            if (type.GetField(name, flags) != null)
+            {
+                return true;
+            }
+            foreach (PropertyInfo property in type.GetProperties(flags))
+            {
+                if (property.Name == name)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>

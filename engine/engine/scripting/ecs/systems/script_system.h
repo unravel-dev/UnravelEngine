@@ -204,6 +204,8 @@ struct script_system
         dotnet::method invoke_method;
         // ScriptComponent.internal_n2m_draw_gizmos(selected): OnDrawGizmos, or OnDrawGizmosSelected when not 0
         dotnet::method_invoker<void(int32_t)> draw_gizmos_invoker;
+        // ScriptComponent.internal_n2m_validate() -> its warnings, "note	<member>	<message>" lines
+        dotnet::method_invoker<std::string()> validate_invoker;
         // ScriptComponent.internal_n2m_run_command(method) -> "result\t<JSON>" or "refused\t<message>"
         dotnet::method_invoker<std::string(std::string)> run_command_invoker;
         // ScriptCommands.internal_n2m_list(library type, doc paths) -> the commands, one per line
@@ -258,13 +260,15 @@ struct script_system
                               const std::string& method,
                               const std::vector<script_argument>& arguments) const -> std::string;
 
-    /// The gizmo hooks a script type overrides, as bits (get_gizmo_hooks).
-    struct gizmo_hook
+    /// The editor hooks a script type overrides, as bits (get_editor_hooks).
+    struct editor_hook
     {
         /// OnDrawGizmos, called on the scripts of every active entity.
         static constexpr int draw_gizmos = 1;
         /// OnDrawGizmosSelected, called on the scripts of the selected entities.
         static constexpr int draw_gizmos_selected = 2;
+        /// OnValidate, called after the script's values change.
+        static constexpr int validate = 4;
     };
 
     /// What the editor asks of draw_gizmos in a frame.
@@ -289,8 +293,31 @@ struct script_system
      */
     void draw_gizmos(scene& scn, const gizmo_draw_request& request);
 
-    /// The gizmo hooks @p type overrides (gizmo_hook bits), 0 for a type that is not a script component.
-    auto get_gizmo_hooks(const dotnet::type& type) const -> int;
+    /// The editor hooks @p type overrides (editor_hook bits), 0 for a type that is not a script component.
+    auto get_editor_hooks(const dotnet::type& type) const -> int;
+
+    /**
+     * @brief Turns on the marks validate_marked_scripts reads: the editor validates scripts, and a load of a script's
+     * values marks the script. Off in a deployed game, where nothing is marked.
+     */
+    static void set_validation_enabled(bool enabled);
+    /// Marks @p script as having had its values loaded, for validate_marked_scripts; nothing while validation is off.
+    static void mark_for_validation(const script_component::script_object& script);
+
+    /**
+     * @brief Runs OnValidate of @p script, a script of @p owner, for the editor after it changed the script's values:
+     * in the scene @p owner belongs to, which the script's code then reaches. Keeps the warnings it gives in the
+     * script's state (field_notes) and logs an exception once. Nothing when the script's type does not override
+     * OnValidate or the scripts are not loaded. Main thread.
+     */
+    void validate_script(entt::handle owner, const script_component::script_object& script);
+
+    /**
+     * @brief Runs OnValidate of the scripts whose values were loaded since the last call (mark_for_validation), in
+     * every scene: a scene or prefab opened, values pasted or put back, the scripts reloaded. Free when nothing was
+     * loaded. While the game runs, the loads are the game's own and are dropped. Main thread.
+     */
+    void validate_marked_scripts();
 
     /// The two kinds of editor command a script library declares (ContextMenuAttribute, MenuItemAttribute).
     enum class script_command_kind
@@ -376,8 +403,8 @@ struct script_system
 
     /**
      * @brief The scene running script code reaches through entity ids and finds: the game scene, or while
-     * draw_gizmos calls the hooks of another scene (the editor's open prefab) or run_script_command runs a command
-     * there, that scene. Main thread.
+     * draw_gizmos calls the hooks of another scene (the editor's open prefab), run_script_command runs a command or
+     * validate_script runs OnValidate there, that scene. Main thread.
      */
     auto get_script_scene() const -> scene&;
 
@@ -532,12 +559,16 @@ private:
     /// Lists the commands of the loaded libraries (get_script_commands).
     auto collect_script_commands() const -> script_command_list;
 
-    /// Calls @p hook (a gizmo_hook bit) on the scripts of gizmo_entities_ in @p registry that override it.
+    /// Calls @p hook (an editor_hook gizmo bit) on the scripts of gizmo_entities_ in @p registry that override it.
     void call_gizmo_hook(entt::registry& registry, int hook);
     /// Calls @p hook on @p comp's scripts that override it and did not throw since the gizmo epoch began.
     void draw_script_gizmos(const script_component& comp, int hook);
     /// Logs that @p hook of @p script threw: once for each exception, until play starts or the scripts reload.
     void log_gizmo_failure(const dotnet::object& script, int hook, const dotnet::exception& e);
+    /// Reads an OnValidate run's answer (ScriptComponent.internal_n2m_validate) of a script of @p type_name into its
+    /// warnings, logging once each warning about a member the script does not have.
+    auto read_field_notes(const std::string& answer, const std::string& type_name)
+        -> std::vector<script_component::field_note>;
 
     /// True while a scheduled build of @p protocol's library should wait for script files that are still on their
     /// way to the asset manager; false once they all arrived or the wait ran out.
@@ -603,17 +634,20 @@ private:
     mutable std::map<std::string, library_sources> library_sources_;
     /// get_script_source_file's answers by type handle; a handle is valid while its library is loaded.
     mutable std::unordered_map<const void*, fs::path> source_files_by_type_;
-    /// get_gizmo_hooks's answers by type handle, kept while the libraries stay loaded.
-    mutable std::unordered_map<const void*, int> gizmo_hooks_by_type_;
+    /// get_editor_hooks's answers by type handle, kept while the libraries stay loaded.
+    mutable std::unordered_map<const void*, int> editor_hooks_by_type_;
     /// Rises when the hooks that threw are called again: after an edit, at play start.
     uint64_t gizmo_epoch_{1};
     /// The edit revision draw_gizmos saw last.
     uint64_t gizmo_edit_revision_{};
     /// The exceptions of gizmo hooks logged since play started or the scripts loaded, by their text.
     std::unordered_set<size_t> logged_gizmo_failures_;
+    /// The exceptions and the warnings about members a script lacks that OnValidate runs logged since the scripts
+    /// loaded, by their text.
+    std::unordered_set<size_t> logged_validation_problems_;
     /// The entities whose gizmo hooks are called now.
     std::vector<entt::entity> gizmo_entities_;
-    /// The scene whose gizmo hooks or command run now, or null (get_script_scene).
+    /// The scene whose gizmo hooks, command or OnValidate run now, or null (get_script_scene).
     scene* script_scene_{};
 
     enum class call_progress
