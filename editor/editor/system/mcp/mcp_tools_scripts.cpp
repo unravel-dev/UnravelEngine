@@ -335,9 +335,10 @@ void register_script_tools(mcp_tool_registry& registry)
          .description =
              "List the C# ScriptComponent type full names - project and engine - that "
              "scene_add_components_batch adds as component Script with that type_name. With details true each "
-             "entry is {type_name, hooks, commands}: hooks names the editor hooks the type overrides (OnDrawGizmos, "
-             "OnDrawGizmosSelected), which the editor calls in every frame; commands names its [ContextMenu] "
-             "commands, which scripts_run_command runs.",
+             "entry is {type_name, hooks, commands}: hooks names the editor hooks the type overrides (OnDrawGizmos "
+             "and OnDrawGizmosSelected, which the editor calls in every frame, and OnValidate, which it calls after "
+             "the script's values change); commands names its [ContextMenu] commands, which scripts_run_command "
+             "runs.",
          .input_schema_json = R"({"type":"object","properties":{"details":{"type":"boolean"}}})",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
@@ -359,15 +360,19 @@ void register_script_tools(mcp_tool_registry& registry)
                      entries.push_back(type.get_fullname());
                      continue;
                  }
-                 const int hooks = scripts.get_gizmo_hooks(type);
+                 const int hooks = scripts.get_editor_hooks(type);
                  std::vector<std::string> hook_names;
-                 if((hooks & script_system::gizmo_hook::draw_gizmos) != 0)
+                 if((hooks & script_system::editor_hook::draw_gizmos) != 0)
                  {
                      hook_names.emplace_back("OnDrawGizmos");
                  }
-                 if((hooks & script_system::gizmo_hook::draw_gizmos_selected) != 0)
+                 if((hooks & script_system::editor_hook::draw_gizmos_selected) != 0)
                  {
                      hook_names.emplace_back("OnDrawGizmosSelected");
+                 }
+                 if((hooks & script_system::editor_hook::validate) != 0)
+                 {
+                     hook_names.emplace_back("OnValidate");
                  }
                  std::vector<std::string> command_names;
                  for(const auto* cmd : script_commands::find_context_menus(ctx, type))

@@ -1,7 +1,7 @@
 ---
 name: scripting
 title: C# scripting workflow
-description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus the edit-mode code scripts add to the editor - gizmo hooks, and [ContextMenu] and [MenuItem] commands that run as one undo step.
+description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus the edit-mode code scripts add to the editor - gizmo hooks, OnValidate with its field warnings, and [ContextMenu] and [MenuItem] commands that run as one undo step.
 order: 60
 ---
 # C# scripting workflow
@@ -57,6 +57,34 @@ each type overrides. viewport_get_debug_draw lists what they drew (source
 gizmo, with the entity and script), and viewport_set_overlays script_gizmos /
 script_gizmos_selected switch them for a capture. Only draw in these hooks:
 what they change is not recorded for undo.
+
+## OnValidate: values kept in range, wrong ones flagged
+
+The editor calls OnValidate after a script's values were set: an Inspector
+edit with its undo and redo, scene_set_component_properties_batch with its
+undo, a paste, a reset, an add of the script, and a scene or prefab opened in
+the editor (play end and a recompile open them again). While playing it runs
+after the Inspector or a tool edits a running script; scripts the game itself
+creates or loads are not validated, and the player never calls it.
+
+- Clamp and derive there: `fireRate = Mathf.Max(0.1f, fireRate);`. A write
+  that breaks the rule reads back corrected. Values it derives are no prefab
+  overrides and need no undo step of their own: undo puts the edited values
+  back and OnValidate derives the rest again. What it changes outside its own
+  script is not undone with the edit, so it changes only the script's values.
+- `WarnField(nameof(range), "Targets past 40 m are outside the camera's view.")`
+  flags a value without changing it. The note shows under that field's row in
+  the Inspector, the script's block names the warned fields, and
+  scene_get_component_properties_batch returns them as the item's notes
+  ([{field, message}]), so read the script back after a write. Each run
+  replaces the notes of the run before. A name that is not a public field or
+  property of the script is logged as a warning, its note carries
+  member false, and the Inspector shows it above the script's fields.
+- The run at scene open does not mark the scene unsaved.
+- An exception in OnValidate is logged once and clears the notes; what it set
+  before the throw stays.
+- scripts_list_types {"details":true} lists OnValidate among the hooks a type
+  overrides.
 
 ## Commands: editor tools written in C#
 

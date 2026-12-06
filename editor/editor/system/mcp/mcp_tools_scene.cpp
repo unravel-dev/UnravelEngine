@@ -18,6 +18,7 @@
 #include <engine/meta/ecs/components/all_components.h>
 #include <engine/rendering/light.h>
 #include <engine/scripting/ecs/components/script_component.h>
+#include <engine/scripting/ecs/systems/script_system.h>
 #include <filesystem/filesystem.h>
 #include <hpp/utility.hpp>
 #include <math/math.h>
@@ -156,12 +157,52 @@ auto apply_properties_json(rtti::context& ctx,
     return apply_component_properties(ctx, entity, component, script, props);
 }
 
+/// Runs OnValidate of the script @p script selects on @p entity, after its values were written.
+void validate_selected_script(rtti::context& ctx, entt::handle entity, const script_selector& script)
+{
+    const auto position = find_script_position(entity, script);
+    const auto* scripts = entity.try_get<script_component>();
+    if(!position || scripts == nullptr || position->index >= scripts->get_script_components().size())
+    {
+        return;
+    }
+    ctx.get_cached<script_system>().validate_script(entity, scripts->get_script_components()[position->index]);
+}
+
+/// The warnings of the last OnValidate run of the script @p script selects on @p entity, as
+/// [{"field":...,"message":...}], with "member":false on a warning that names no member of the script; empty when it
+/// has none.
+auto script_notes_json(entt::handle entity, const script_selector& script) -> std::string
+{
+    const auto position = find_script_position(entity, script);
+    const auto* scripts = entity.try_get<script_component>();
+    if(!position || scripts == nullptr || position->index >= scripts->get_script_components().size())
+    {
+        return {};
+    }
+    const auto& state = scripts->get_script_components()[position->index].state;
+    if(!state || state->field_notes.empty())
+    {
+        return {};
+    }
+    std::vector<std::string> notes;
+    for(const auto& note : state->field_notes)
+    {
+        notes.push_back(fmt::format(R"({{"field":{},"message":{}{}}})",
+                                    make_json_string(note.field),
+                                    make_json_string(note.message),
+                                    note.is_member ? "" : R"(,"member":false)"));
+    }
+    return fmt::format("[{}]", fmt::join(notes, ","));
+}
+
 /**
  * @brief Records an edit already made to one script's fields.
  *
  * Undone and redone through the fields themselves (loading a script component rebuilds its
  * scripts); @p state_before, the script component before the edit, tells which fields became
- * prefab overrides.
+ * prefab overrides. Each way ends with the script's OnValidate, after the overrides are marked:
+ * values it derives are derived again at load, not overrides.
  */
 auto make_script_fields_action(rtti::context& ctx,
                                entt::handle entity,
@@ -192,6 +233,7 @@ auto make_script_fields_action(rtti::context& ctx,
             }
             state->is_edit_live = false;
             state->overrides = prefab_override_context::mark_changed_properties(entity, script_type, state_before);
+            validate_selected_script(ctx, entity, script);
         },
         [&ctx, handle, script, old_fields, state]()
         {
@@ -203,6 +245,7 @@ auto make_script_fields_action(rtti::context& ctx,
             (void)apply_properties_json(ctx, entity, "Script", script, old_fields);
             prefab_override_context::restore_overrides(state->overrides);
             state->overrides = {};
+            validate_selected_script(ctx, entity, script);
         });
     action->name = "Edit Script " + script.type;
     return action;
@@ -421,7 +464,9 @@ void register_scene_tools(mcp_tool_registry& registry)
              "item: entity_id, component, optional type_name "
              "(and script_index, from 0, for the second script of a type and on) "
              "(required for Script), optional names: only these properties (read even while hidden); names that "
-             "match no property come back in unknown_names.",
+             "match no property come back in unknown_names. A Script item also returns notes, the warnings its "
+             "OnValidate gave its fields ([{field, message}], member false when the name is no field of the "
+             "script), when it has any.",
          .input_schema_json =
              R"json({"type":"object","properties":{"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"entity_id":{"type":"string"},"component":{"type":"string"},"type_name":{"type":"string"},"script_index":{"type":"integer","minimum":0,"description":"Which script of that type, from 0 (default 0)"},"names":{"type":"array","items":{"type":"string"}}},"required":["entity_id","component"]}}},"required":["items"]})json",
          .handler =
@@ -438,6 +483,9 @@ void register_scene_tools(mcp_tool_registry& registry)
              {
                  return {.text = error, .is_error = true};
              }
+             // Scripts loaded since the last frame (an opened scene, a paste) run OnValidate first,
+             // so the values and notes read are the ones the Inspector shows.
+             ctx.get_cached<script_system>().validate_marked_scripts();
              std::string json = "[";
              size_t count = 0;
              for(auto el : items)
@@ -506,11 +554,13 @@ void register_scene_tools(mcp_tool_registry& registry)
                  }
                  else
                  {
-                     json += fmt::format(R"({{"ok":true,"entity_id":{},"component":{},"properties":{}{}}})",
+                     const auto notes = component == "Script" ? script_notes_json(entity, script) : std::string{};
+                     json += fmt::format(R"({{"ok":true,"entity_id":{},"component":{},"properties":{}{}{}}})",
                                          make_json_string(entity_id),
                                          make_json_string(component),
                                          props,
-                                         list_unread_names(props, property_filter));
+                                         list_unread_names(props, property_filter),
+                                         notes.empty() ? std::string{} : R"(,"notes":)" + notes);
                  }
                  ++count;
              }
