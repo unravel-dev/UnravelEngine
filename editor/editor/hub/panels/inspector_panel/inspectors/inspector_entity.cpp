@@ -489,6 +489,64 @@ void draw_script_command_buttons(rtti::context& ctx,
     ImGui::EndDisabled();
 }
 
+/// Runs OnValidate of the script at @p index of the entity @p entity_proxy reads, after its values were written.
+void validate_edited_script(const meta_any_proxy& entity_proxy, size_t index)
+{
+    entt::meta_any var;
+    if(!entity_proxy.impl->getter(var) || !var)
+    {
+        return;
+    }
+    const auto entity = var.cast<entt::handle>();
+    const auto* scripts = entity ? entity.try_get<script_component>() : nullptr;
+    if(scripts == nullptr || index >= scripts->get_script_components().size())
+    {
+        return;
+    }
+    engine::context().get_cached<script_system>().validate_script(entity, scripts->get_script_components()[index]);
+}
+
+/// Puts the warnings of @p script's last OnValidate run on the rows of the members they name.
+void add_script_field_notes(row_notes& notes, const script_component::script_object& script)
+{
+    if(!script.state)
+    {
+        return;
+    }
+    for(const auto& note : script.state->field_notes)
+    {
+        if(note.is_member)
+        {
+            notes.add(note.field, {true, note.message});
+        }
+    }
+}
+
+/// Draws the warnings of @p script's last OnValidate run that name no member of the script, which have no row.
+void draw_script_memberless_notes(const script_component::script_object& script)
+{
+    if(!script.state)
+    {
+        return;
+    }
+    for(const auto& note : script.state->field_notes)
+    {
+        if(note.is_member)
+        {
+            continue;
+        }
+        const std::string text = std::string(ICON_MDI_ALERT) + " " + note.message;
+        ImGui::PushStyleColor(ImGuiCol_Text, imgui_style::get_warning_color());
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::SetItemTooltipEx("OnValidate gave this warning to %s, which is not a public field or property of the "
+                                "script.",
+                                note.field.c_str());
+    }
+}
+
 void draw_component_disable_notes(const std::vector<std::string>& notes)
 {
     for(size_t index = 0; index < notes.size(); ++index)
@@ -1768,6 +1826,10 @@ auto inspector_entity::inspect(rtti::context& ctx,
                 callbacks.on_inspect = [&]() -> inspect_result
                 {
                     inspect_result inspect_res{};
+                    // What the script's OnValidate said about its members, at their rows, which a line above them
+                    // names. The rows find the notes by the script object they draw.
+                    row_notes notes(script.pinned.get());
+                    add_script_field_notes(notes, script);
 
                     if(!source_loc.empty())
                     {
@@ -1795,6 +1857,8 @@ auto inspector_entity::inspect(rtti::context& ctx,
                         }
                         ImGui::PopReadonly();
                     }
+                    notes.draw_summary({});
+                    draw_script_memberless_notes(script);
 
                     meta_any_proxy obj_proxy;
                     obj_proxy.impl->parent = var_proxy.impl;
@@ -1830,9 +1894,12 @@ auto inspector_entity::inspect(rtti::context& ctx,
                         }
                         return false;
                     };
-                    obj_proxy.impl->setter = [parent_proxy = var_proxy](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
+                    obj_proxy.impl->setter = [parent_proxy = var_proxy, i](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
                     {
-                        return parent_proxy.impl->setter(parent_proxy, value, execution_count);
+                        const bool is_set = parent_proxy.impl->setter(parent_proxy, value, execution_count);
+                        // Every write of the script's values goes through here, an edit's undo and redo included.
+                        validate_edited_script(parent_proxy, i);
+                        return is_set;
                     };
                     // entt::meta_any obj_var;
                     // call_var_getter(obj_var, obj_getter);

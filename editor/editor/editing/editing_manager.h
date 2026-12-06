@@ -90,11 +90,16 @@ struct editing_manager
     void on_play_after_end(rtti::context& ctx);
     void on_frame_update(rtti::context& ctx, const frame_times& times);
     /**
+     * @brief Runs the scripts' editor hooks of the frame: OnValidate of the scripts whose values were loaded, then
+     * the gizmo hooks (draw_script_gizmos).
+     */
+    void on_frame_run_script_hooks(rtti::context& ctx, const frame_times& times);
+    /**
      * @brief Calls the scripts' gizmo hooks on the edited scene (the open prefab's, or the game's), as the Gizmos
      * menu's Scripts row asks, while a view shows gizmos: the Scene view with its gizmos on or the Game view with its
      * Gizmos toggle on.
      */
-    void on_frame_draw_script_gizmos(rtti::context& ctx, const frame_times& times);
+    void draw_script_gizmos(rtti::context& ctx);
     void on_script_recompile(rtti::context& ctx, const std::string& protocol, uint64_t version);
     void on_prefab_updated(const asset_handle<prefab>& pfb);
 

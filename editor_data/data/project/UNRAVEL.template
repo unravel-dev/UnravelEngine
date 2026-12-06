@@ -37,6 +37,9 @@ each time it opens the project, so this project's own rules belong in `AGENTS.md
 - Inherit `ScriptComponent`.
 - Lifecycle: `OnCreate` -> `OnEnable` -> `OnStart` (play mode) -> `OnUpdate` /
   `OnFixedUpdate` / `OnLateUpdate` -> `OnDisable` / `OnDestroy`.
+- Editor hooks, in edit mode too: `OnValidate` runs after the editor sets a script's values
+  (clamp and derive there, flag a wrong value with `WarnField(nameof(field), "Message.")`);
+  `OnDrawGizmos` / `OnDrawGizmosSelected` draw with `Gizmos`.
 - Load assets with `Assets.GetAsset<T>("app:/data/...")` (or by `Guid`), not a Unity-style Load API.
 - Prefabs: `Scene.Instantiate("app:/data/....pfb")`. Scenes: `Scene.LoadScene(...)`.
 - Hot-reload: avoid static caches of `Type`, delegates, or script instances across recompile;

@@ -141,6 +141,13 @@ public:
     void set_mixed_path(std::string path);
 
     /**
+     * @brief Makes a row drawn by name the row of @p property of @p object for the notes its object's inspector gives
+     *        (row_notes): its label warns, the summary's link scrolls to it and its notes show under its value, as a
+     *        reflected row's do. Call before push_layout; a null @p object gives the row none.
+     */
+    void set_notes_row(const void* object, std::string property);
+
+    /**
      * @brief Gets the currently active property layout from the global stack
      * @return Pointer to current layout, or nullptr if stack is empty
      */
@@ -192,6 +199,9 @@ private:
     entt::meta_any object_{};
     /// The path a row drawn by name is marked by; empty for none.
     std::string mixed_path_;
+    /// The object and property a row drawn by name takes its notes for; null for none.
+    const void* notes_object_{};
+    std::string notes_property_;
 };
 
 /**

@@ -60,6 +60,38 @@ auto get_current_mono_type() -> dotnet::type
 
 namespace
 {
+/// The script objects whose members are being drawn, the innermost last, by their pinned object: the key their
+/// inspector's row_notes take.
+auto get_drawn_mono_objects() -> std::vector<const void*>&
+{
+    static std::vector<const void*> objects;
+    return objects;
+}
+
+/// Makes @p object the innermost object whose members are drawn while it lives.
+struct drawn_mono_object_scope
+{
+    explicit drawn_mono_object_scope(const void* object)
+    {
+        get_drawn_mono_objects().push_back(object);
+    }
+    ~drawn_mono_object_scope()
+    {
+        get_drawn_mono_objects().pop_back();
+    }
+    drawn_mono_object_scope(const drawn_mono_object_scope&) = delete;
+    auto operator=(const drawn_mono_object_scope&) -> drawn_mono_object_scope& = delete;
+};
+
+/// Lays out the row of the member @p name of the object being drawn: its label and tooltip, and under its value the
+/// notes its object's inspector gives the member (the warnings of a script's OnValidate).
+void push_member_row(property_layout& layout, const std::string& name, const std::string& tooltip = {})
+{
+    layout.set_data(name, tooltip);
+    layout.set_notes_row(get_drawn_mono_objects().empty() ? nullptr : get_drawn_mono_objects().back(), name);
+    layout.push_layout();
+}
+
 /// The first line of an exception's text: a managed exception's type and message, without its stack trace.
 auto get_first_line(const std::string& text) -> std::string
 {
@@ -92,7 +124,8 @@ auto inspect_getter_exception(rtti::context& ctx, const std::string& name, const
     std::string text = "Getter threw " + get_first_line(e.what());
     entt::meta_any var = entt::forward_as_meta(text);
     auto var_proxy = make_proxy(var);
-    property_layout layout(name);
+    property_layout layout;
+    push_member_row(layout, name);
     const inspect_result result = inspect_var(ctx, var, var_proxy, field_info);
     ImGui::SetItemTooltipEx("%s", e.what());
     return result;
@@ -884,7 +917,8 @@ struct mono_inspector
         auto custom = entt::make_custom<entt::attributes>(meta_attribs);
 
         {
-            property_layout layout(script_proxy.get_name(), tooltip);
+            property_layout layout;
+            push_member_row(layout, script_proxy.get_name(), tooltip);
             result |= inspect_var(ctx, var, field_proxy, info, custom);
         }
 
@@ -981,7 +1015,8 @@ struct mono_inspector
         auto custom = entt::make_custom<entt::attributes>(meta_attribs);
 
         {
-            property_layout layout(script_proxy.get_name(), tooltip);
+            property_layout layout;
+            push_member_row(layout, script_proxy.get_name(), tooltip);
             result |= inspect_var(ctx, var, prop_proxy, info, custom);
         }
 
@@ -1059,7 +1094,8 @@ struct mono_inspector_enum
             i++;
         }
 
-        property_layout layout(mutable_field.get_name(), tooltip);
+        property_layout layout;
+        push_member_row(layout, mutable_field.get_name(), tooltip);
 
         if(info.read_only)
         {
@@ -1171,7 +1207,8 @@ struct mono_inspector_enum
             i++;
         }
 
-        property_layout layout(script_proxy.get_name(), tooltip);
+        property_layout layout;
+        push_member_row(layout, script_proxy.get_name(), tooltip);
 
         if(info.read_only)
         {
@@ -1286,7 +1323,8 @@ struct mono_inspector_enum
             i++;
         }
 
-        property_layout layout(script_proxy.get_name(), tooltip);
+        property_layout layout;
+        push_member_row(layout, script_proxy.get_name(), tooltip);
 
         if(info.read_only)
         {
@@ -1459,7 +1497,8 @@ struct mono_inspector<entt::handle>
         }
 
         {
-            property_layout layout(mutable_field.get_name(), tooltip);
+            property_layout layout;
+            push_member_row(layout, mutable_field.get_name(), tooltip);
             result |= inspect_var(ctx, var, handle_proxy, info);
         }
 
@@ -1613,7 +1652,8 @@ struct mono_inspector<asset_handle<T>>
         }
 
         {
-            property_layout layout(mutable_field.get_name(), tooltip);
+            property_layout layout;
+            push_member_row(layout, mutable_field.get_name(), tooltip);
             result |= inspect_var(ctx, var, asset_proxy, info);
         }
 
@@ -2218,7 +2258,8 @@ private:
         {
             return {};
         }
-        property_layout layout(member.get_name(), get_member_tooltip(member));
+        property_layout layout;
+        push_member_row(layout, member.get_name(), get_member_tooltip(member));
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%zu entries - %s keys are not supported",
                             dotnet::dictionary(dictionary_obj).size(),
@@ -2271,6 +2312,7 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
     {
         return {};
     }
+    const drawn_mono_object_scope drawn_object(pinned_ptr.get());
     const auto& data = pinned_ptr->get_object();
 
     inspect_result result{};
@@ -2575,7 +2617,8 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
                         auto null_var_proxy = make_proxy(null_var);
                         
                         {
-                            property_layout layout(field.get_name());
+                            property_layout layout;
+                            push_member_row(layout, field.get_name());
                             result |= inspect_var(ctx, null_var, null_var_proxy, field_info);
                         }
                     }
@@ -2817,7 +2860,8 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
                         auto null_var_proxy = make_proxy(null_var);
                         
                         {
-                            property_layout layout(prop.get_name());
+                            property_layout layout;
+                            push_member_row(layout, prop.get_name());
                             result |= inspect_var(ctx, null_var, null_var_proxy, field_info);
                         }
                     }

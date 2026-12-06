@@ -1171,6 +1171,7 @@ void entity_add_script_component_action_t::do_action()
             auto added = script_comp->add_script_component(script_obj);
             added_slot = added.slot;
             do_was_successful = added.pinned != nullptr;
+            script_sys.validate_script(ent, added);
         }
     }
 }
@@ -1518,9 +1519,11 @@ void entity_reset_script_component_action_t::do_action()
     script_comp->process_pending_deletions();
     script_component::script_object defaults(script_type.new_instance());
     defaults.slot = slot;
-    script_comp->insert_script_component(defaults, index);
+    const auto inserted = script_comp->insert_script_component(defaults, index);
 
     prefab_record = prefab_override_context::mark_changed_properties(ent, component_type, state_before);
+    // After the overrides are marked: values OnValidate derives are derived again at load, not overrides.
+    engine::context().get_cached<script_system>().validate_script(ent, inserted);
 }
 
 void entity_reset_script_component_action_t::undo_action()

@@ -234,6 +234,11 @@ auto find_drawn_row(const void* value) -> const drawn_row*
 /// A warned row as the summary names it: its group first where its own name does not hold it.
 auto make_summary_row_name(const entt::meta_type& type, const std::string& property) -> std::string
 {
+    // Rows drawn by name (a script's members) are named as their rows name them.
+    if(!type)
+    {
+        return string_utils::capitalize(property);
+    }
     const auto prop = type.data(entt::hashed_string{property.c_str()}.value());
     if(!prop)
     {
@@ -243,6 +248,19 @@ auto make_summary_row_name(const entt::meta_type& type, const std::string& prope
     const auto group = entt::get_attribute_as<std::string>(prop, "group");
     return group.empty() || name.find(group) != std::string::npos ? name : group + " > " + name;
 }
+/// Scrolls to the row of @p property of @p object when a summary's link asked for it in the last frames.
+void reveal_row_if_asked(const void* object, const std::string& property)
+{
+    const auto& reveal = pending_row_reveal;
+    const bool is_asked = reveal.object == object && reveal.property == property && !reveal.property.empty();
+    if(is_asked && ImGui::GetFrameCount() - reveal.frame <= ROW_REVEAL_FRAMES)
+    {
+        ImGui::SetScrollHereY(ROW_REVEAL_Y);
+    }
+}
+
+/// Draws the notes of the row of @p property of @p object under its value.
+void draw_row_notes(const void* object, const std::string& property);
 } // namespace
 
 row_notes::row_notes(const void* object)
@@ -372,12 +390,7 @@ void row_notes::draw_summary(const entt::meta_type& type) const
 
 current_row_scope::current_row_scope(const void* object, std::string property, const void* value)
 {
-    const auto& reveal = pending_row_reveal;
-    const bool is_asked = reveal.object == object && reveal.property == property && !reveal.property.empty();
-    if(is_asked && ImGui::GetFrameCount() - reveal.frame <= ROW_REVEAL_FRAMES)
-    {
-        ImGui::SetScrollHereY(ROW_REVEAL_Y);
-    }
+    reveal_row_if_asked(object, property);
     drawn_row_stack.push_back({object, std::move(property), value});
 }
 
@@ -455,8 +468,17 @@ void draw_inspector_banner(const char* id,
 
 void current_row_scope::draw_notes()
 {
-    const auto* notes = drawn_row_stack.empty() ? nullptr
-                                                : row_notes::find_notes(drawn_row_stack.back().object, drawn_row_stack.back().property);
+    if(!drawn_row_stack.empty())
+    {
+        draw_row_notes(drawn_row_stack.back().object, drawn_row_stack.back().property);
+    }
+}
+
+namespace
+{
+void draw_row_notes(const void* object, const std::string& property)
+{
+    const auto* notes = row_notes::find_notes(object, property);
     if(notes == nullptr)
     {
         return;
@@ -491,6 +513,7 @@ void current_row_scope::draw_notes()
         }
     }
 }
+} // namespace
 
 auto property_layout::get_current() -> property_layout*
 {
@@ -660,13 +683,22 @@ void property_layout::push_layout(bool auto_proceed_to_next_column, float label_
     }
 
     // A row its object's inspector warns about says so in its label, with the warning in its tooltip; the row's notes
-    // are under its value.
-    const bool may_carry_notes = prop_ && object_ && !row_notes_stack.empty();
-    const std::string row_property = may_carry_notes ? entt::get_name(prop_) : std::string();
-    const bool is_warned = may_carry_notes && row_notes::has_warning(object_.base().data(), row_property);
+    // are under its value. A reflected row is found by its property, a row drawn by name by set_notes_row.
+    const void* row_object = prop_ && object_ ? object_.base().data() : notes_object_;
+    const bool may_carry_notes = row_object != nullptr && !row_notes_stack.empty();
+    std::string row_property;
+    if(may_carry_notes)
+    {
+        row_property = prop_ ? std::string(entt::get_name(prop_)) : notes_property_;
+    }
+    if(may_carry_notes && !prop_)
+    {
+        reveal_row_if_asked(row_object, row_property);
+    }
+    const bool is_warned = may_carry_notes && row_notes::has_warning(row_object, row_property);
     if(is_warned)
     {
-        for(const auto& note : *row_notes::find_notes(object_.base().data(), row_property))
+        for(const auto& note : *row_notes::find_notes(row_object, row_property))
         {
             if(note.is_warning)
             {
@@ -757,6 +789,12 @@ auto take_property_paste(const void* object, const entt::meta_data& property) ->
 void property_layout::set_mixed_path(std::string path)
 {
     mixed_path_ = std::move(path);
+}
+
+void property_layout::set_notes_row(const void* object, std::string property)
+{
+    notes_object_ = object;
+    notes_property_ = std::move(property);
 }
 
 void property_layout::draw_value_clipboard_items()
@@ -917,6 +955,11 @@ void property_layout::pop_layout()
     if(!pushed_)
     {
         return;
+    }
+    // A row drawn by name shows its notes under its value, as inspect_property shows a reflected row's.
+    if(notes_object_ != nullptr && !prop_)
+    {
+        draw_row_notes(notes_object_, notes_property_);
     }
 
     ImGui::PopID();

@@ -126,11 +126,13 @@ auto editing_manager::init(rtti::context& ctx) -> bool
     ev.on_frame_update.connect(sentinel_,
                                frame_update_priority::script_gizmos,
                                this,
-                               &editing_manager::on_frame_draw_script_gizmos);
+                               &editing_manager::on_frame_run_script_hooks);
     ev.on_script_recompile.connect(sentinel_, 1000, this, &editing_manager::on_script_recompile);
 
     // The editor shows what scripts draw with Gizmos; the player keeps the list off and stores nothing.
     ctx.get_cached<rendering_system>().get_debug_draws().set_enabled(true);
+    // The editor runs the scripts' OnValidate on what loads; the player marks nothing.
+    script_system::set_validation_enabled(true);
 
     return true;
 }
@@ -1051,7 +1053,17 @@ auto editing_manager::save_prefab_changes(rtti::context& ctx) -> bool
 }
 
 
-void editing_manager::on_frame_draw_script_gizmos(rtti::context& ctx, const frame_times& /*times*/)
+void editing_manager::on_frame_run_script_hooks(rtti::context& ctx, const frame_times& /*times*/)
+{
+    if(!ctx.has<script_system>())
+    {
+        return;
+    }
+    ctx.get_cached<script_system>().validate_marked_scripts();
+    draw_script_gizmos(ctx);
+}
+
+void editing_manager::draw_script_gizmos(rtti::context& ctx)
 {
     auto* scn = get_active_scene(ctx);
     if(scn == nullptr || !scn->registry || !ctx.has<script_system>())
