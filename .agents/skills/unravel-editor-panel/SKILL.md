@@ -39,6 +39,13 @@ window (`unravel-editor-mcp`), prefab editing and override paths (`unravel-prefa
   of only such steps records no undo step and leaves the scene saved. A function other callers
   may group exposes an `add_..._step(sequence)` beside the call that runs it alone
   (`editor_actions::add_post_process_material_step`).
+- Recording an edit for undo costs in proportion to what the edit touches, never to the scene's
+  size (user rule): save an entity or component the first time the edit reaches it and compare
+  only those after. A save or compare of the whole scene is a developer check, never the path an
+  edit takes.
+- Script code run as an editor edit records through `record_scene_changes`
+  (`editing/actions/scene_changes_action.h`): one undo step from what the code reached, marking
+  prefab overrides as the Inspector's own actions do.
 - Editor code that rewrites scene content returns while `play_mode::is_active()`: at play end
   the game scene reloads from its play-start checkpoint, and every scene reloads after a
   script recompile, so handles kept into any scene go stale (`unravel-ecs-component`).

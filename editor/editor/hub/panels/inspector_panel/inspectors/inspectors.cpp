@@ -846,9 +846,27 @@ void erase_overrides_below(prefab_component& prefab_comp, const hpp::uuid& entit
     }
 }
 
+/// The saved script of @p scripts whose slot is @p slot, as the script save writes it.
+auto find_saved_script_by_slot(const simdjson::dom::array& scripts, const std::string& slot, simdjson::dom::object& found)
+    -> bool
+{
+    for(auto element : scripts)
+    {
+        simdjson::dom::object fields;
+        std::string_view saved_slot;
+        if(!element.get(fields) && !fields[SCRIPT_SLOT_KEY].get(saved_slot) && saved_slot == slot)
+        {
+            found = fields;
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Script fields, one per field, under the path the loader checks: the script's slot, its type, then
 /// the field - the path the inspector records for the same edit. Shown by the script's place in
-/// the list, as the inspector shows it.
+/// the list, as the inspector shows it. Each script is compared with the one of the same slot, so an edit that also
+/// adds, removes or moves scripts compares each script with itself; a script the state before lacks has no changes.
 void collect_changed_script_fields(const script_component& scripts,
                                    const simdjson::dom::object& before,
                                    const simdjson::dom::object& after,
@@ -861,12 +879,13 @@ void collect_changed_script_fields(const script_component& scripts,
         return;
     }
     const auto& objects = scripts.get_script_components();
-    const auto count = std::min({objects.size(), old_scripts.size(), new_scripts.size()});
-    for(size_t i = 0; i < count; ++i)
+    for(size_t i = 0; i < objects.size(); ++i)
     {
         simdjson::dom::object old_fields;
         simdjson::dom::object new_fields;
-        if(!objects[i].pinned || old_scripts.at(i).get(old_fields) || new_scripts.at(i).get(new_fields))
+        const auto slot = hpp::to_string(objects[i].slot);
+        if(!objects[i].pinned || !find_saved_script_by_slot(old_scripts, slot, old_fields) ||
+           !find_saved_script_by_slot(new_scripts, slot, new_fields))
         {
             continue;
         }
