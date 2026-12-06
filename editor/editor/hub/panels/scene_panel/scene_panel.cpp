@@ -1886,6 +1886,8 @@ void scene_panel::draw_scene(rtti::context& ctx, const frame_times& times)
         view.render_resolution = get_render_resolution(ctx);
         // The gizmos, the grid and the selection outline draw over the image with the scene's depth.
         view.needs_output_depth = true;
+        // The shapes scripts draw go with the other gizmos.
+        view.draws_debug_shapes = em.show_gizmos;
         view.post_process_materials = visualization_menu_state_.show_post_process_materials;
         path.render_scene(handle, camera_comp, *target_scene, times, view);
         gizmos_.on_frame_render(ctx, *target_scene, handle, dd_2d_);

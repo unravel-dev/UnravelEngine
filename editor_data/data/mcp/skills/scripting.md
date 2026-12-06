@@ -46,6 +46,17 @@ script from memory of another engine's API.
 8. scripts_invoke calls a method on an attached script (testing a handler
    without play-testing it).
 
+## Gizmo hooks: the script code edit mode runs
+
+OnDrawGizmos (every active entity) and OnDrawGizmosSelected (the selected
+entities) are called by the editor in every frame, in edit mode and in play:
+a script draws its ranges, paths and targets there with Gizmos, and they show
+while entities are placed. scripts_list_types {"details":true} names the hooks
+each type overrides. viewport_get_debug_draw lists what they drew (source
+gizmo, with the entity and script), and viewport_set_overlays script_gizmos /
+script_gizmos_selected switch them for a capture. Only draw in these hooks:
+what they change is not recorded for undo.
+
 ## Do
 
 - Fetch `scripting-api` first, and copy from `engine:/data/scripts/samples/`

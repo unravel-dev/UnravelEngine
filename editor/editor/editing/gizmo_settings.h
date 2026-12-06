@@ -124,6 +124,11 @@ struct gizmos_data
     /// The axis Orbit and Radial act about and the point the particles converge on. Drawn while
     /// show_particle_emitter is on.
     bool show_particle_emitter_forces {true};
+    /// The gizmos scripts draw in OnDrawGizmos, for every active entity: the one flag here that is not only for the
+    /// selected objects (the Scripts row's "all objects" cell).
+    bool show_script_gizmos {true};
+    /// The gizmos scripts draw in OnDrawGizmosSelected, for the selected entities.
+    bool show_script_gizmos_selected {true};
 
     auto operator==(const gizmos_data&) const -> bool = default;
 };
@@ -164,6 +169,7 @@ inline auto merge_gizmo_change(gizmo_setup saved, const gizmo_setup& before, con
     carry_change(saved.billboards, before.billboards, after.billboards, &billboard_gizmos::show_reflection_probe);
     carry_change(saved.billboards, before.billboards, after.billboards, &billboard_gizmos::show_audio_source);
     carry_change(saved.billboards, before.billboards, after.billboards, &billboard_gizmos::show_particle_emitter);
+    carry_change(saved.billboards, before.billboards, after.billboards, &billboard_gizmos::show_decal);
     carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_selection_outline);
     carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_selection_wireframe);
     carry_change(saved.selection, before.selection, after.selection, &gizmos_data::selection_wireframe_color);
@@ -182,6 +188,8 @@ inline auto merge_gizmo_change(gizmo_setup saved, const gizmo_setup& before, con
     carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_particle_emitter_shape);
     carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_particle_emitter_direction);
     carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_particle_emitter_forces);
+    carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_script_gizmos);
+    carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_script_gizmos_selected);
     return saved;
 }
 

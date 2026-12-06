@@ -31,6 +31,12 @@ struct project_editor_settings
     /// The icons and gizmos of the Scene view as the user last set them on its toolbar, given to the editing manager
     /// when the project opens. What a tool changes for a capture never gets here.
     gizmo_setup gizmos;
+    /// The Game view as the user last set it on its toolbar, given to the editing manager when the project opens.
+    struct game_view_setup
+    {
+        /// The view draws the shapes and labels scripts draw (Gizmos.Draw*).
+        bool show_gizmos{true};
+    } game_view;
 };
 
 } // namespace unravel

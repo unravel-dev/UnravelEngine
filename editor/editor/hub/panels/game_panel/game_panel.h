@@ -85,6 +85,8 @@ private:
     void draw_toolbar(rtti::context& ctx, const ImRect& area);
     void draw_resolution_dropdown(rtti::context& ctx);
     void draw_ui_debugger_toggle(rtti::context& ctx);
+    /// Shows or hides the shapes and labels scripts draw (Gizmos.Draw*); the user's choice is the project's.
+    void draw_gizmos_toggle(rtti::context& ctx);
     auto begin_panel(const char* name, ImGuiWindowFlags flags) -> bool override;
 
     int visualize_passes_{-1};

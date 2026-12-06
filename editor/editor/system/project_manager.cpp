@@ -291,6 +291,7 @@ auto project_manager::open_project(rtti::context& ctx, const fs::path& project_p
     load_deploy_settings();
     load_project_editor_settings();
     ctx.get_cached<editing_manager>().apply_gizmo_setup(project_editor_settings_.gizmos);
+    ctx.get_cached<editing_manager>().show_game_view_gizmos = project_editor_settings_.game_view.show_gizmos;
 
     ls.begin_module("Profiles");
     load_profiles();

@@ -50,6 +50,16 @@ LOAD_INLINE(project_editor_settings::profile_setup)
     try_load(ar, ser20::make_nvp("preview_profile", obj.preview_profile));
 }
 
+SAVE_INLINE(project_editor_settings::game_view_setup)
+{
+    try_save(ar, ser20::make_nvp("show_gizmos", obj.show_gizmos));
+}
+
+LOAD_INLINE(project_editor_settings::game_view_setup)
+{
+    try_load(ar, ser20::make_nvp("show_gizmos", obj.show_gizmos));
+}
+
 SERIALIZE_INLINE(billboard_gizmos)
 {
     try_serialize(ar, ser20::make_nvp("opacity", obj.opacity));
@@ -83,6 +93,8 @@ SERIALIZE_INLINE(gizmos_data)
     try_serialize(ar, ser20::make_nvp("show_particle_emitter_shape", obj.show_particle_emitter_shape));
     try_serialize(ar, ser20::make_nvp("show_particle_emitter_direction", obj.show_particle_emitter_direction));
     try_serialize(ar, ser20::make_nvp("show_particle_emitter_forces", obj.show_particle_emitter_forces));
+    try_serialize(ar, ser20::make_nvp("show_script_gizmos", obj.show_script_gizmos));
+    try_serialize(ar, ser20::make_nvp("show_script_gizmos_selected", obj.show_script_gizmos_selected));
 }
 
 SERIALIZE_INLINE(gizmo_setup)
@@ -113,6 +125,7 @@ SAVE(project_editor_settings)
     try_save(ar, ser20::make_nvp("scene", obj.scene));
     try_save(ar, ser20::make_nvp("profiles", obj.profiles));
     try_save(ar, ser20::make_nvp("gizmos", obj.gizmos));
+    try_save(ar, ser20::make_nvp("game_view", obj.game_view));
 }
 SAVE_INSTANTIATE(project_editor_settings, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(project_editor_settings, ser20::oarchive_binary_t);
@@ -122,6 +135,7 @@ LOAD(project_editor_settings)
     try_load(ar, ser20::make_nvp("scene", obj.scene));
     try_load(ar, ser20::make_nvp("profiles", obj.profiles));
     try_load(ar, ser20::make_nvp("gizmos", obj.gizmos));
+    try_load(ar, ser20::make_nvp("game_view", obj.game_view));
 }
 LOAD_INSTANTIATE(project_editor_settings, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(project_editor_settings, ser20::iarchive_binary_t);

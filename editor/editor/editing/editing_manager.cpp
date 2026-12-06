@@ -123,7 +123,14 @@ auto editing_manager::init(rtti::context& ctx) -> bool
     ev.on_play_begin.connect(sentinel_, PLAY_BEGIN_PRIORITY, this, &editing_manager::on_play_begin);
     ev.on_play_after_end.connect(sentinel_, -1000, this, &editing_manager::on_play_after_end);
     ev.on_frame_update.connect(sentinel_, frame_update_priority::editing, this, &editing_manager::on_frame_update);
+    ev.on_frame_update.connect(sentinel_,
+                               frame_update_priority::script_gizmos,
+                               this,
+                               &editing_manager::on_frame_draw_script_gizmos);
     ev.on_script_recompile.connect(sentinel_, 1000, this, &editing_manager::on_script_recompile);
+
+    // The editor shows what scripts draw with Gizmos; the player keeps the list off and stores nothing.
+    ctx.get_cached<rendering_system>().get_debug_draws().set_enabled(true);
 
     return true;
 }
@@ -1044,6 +1051,33 @@ auto editing_manager::save_prefab_changes(rtti::context& ctx) -> bool
 }
 
 
+void editing_manager::on_frame_draw_script_gizmos(rtti::context& ctx, const frame_times& /*times*/)
+{
+    auto* scn = get_active_scene(ctx);
+    if(scn == nullptr || !scn->registry || !ctx.has<script_system>())
+    {
+        return;
+    }
+    const bool is_shown = show_gizmos || show_game_view_gizmos;
+    script_system::gizmo_draw_request request;
+    request.all_objects = is_shown && gizmos.show_script_gizmos;
+    request.selected_objects = is_shown && gizmos.show_script_gizmos_selected;
+    request.edit_revision = edit_revision_;
+    std::vector<entt::entity> selected;
+    if(request.selected_objects)
+    {
+        for(const auto* handle : try_get_selections_as<entt::handle>())
+        {
+            if(handle->registry() == scn->registry.get())
+            {
+                selected.push_back(handle->entity());
+            }
+        }
+    }
+    request.selected = selected;
+    ctx.get_cached<script_system>().draw_gizmos(*scn, request);
+}
+
 auto editing_manager::get_active_scene(rtti::context& ctx) -> scene*
 {
     if (is_prefab_mode())
@@ -1243,6 +1277,7 @@ auto editing_manager::undo() -> std::shared_ptr<editing_action_t>
 {
     if (undo_stack.can_undo())
     {
+        ++edit_revision_;
         has_unsaved_changes_ = true;
         prefab_has_unsaved_changes_ |= is_prefab_mode();
         return undo_stack.undo();
@@ -1254,6 +1289,7 @@ auto editing_manager::redo() -> std::shared_ptr<editing_action_t>
 {
     if (undo_stack.can_redo())
     {
+        ++edit_revision_;
         has_unsaved_changes_ = true;
         prefab_has_unsaved_changes_ |= is_prefab_mode();
         return undo_stack.redo();
@@ -1268,6 +1304,7 @@ void editing_manager::on_action_executed(std::shared_ptr<editing_action_t> actio
     // We intentionally do nothing in play mode - runtime behavior is governed by probe_update_mode.
     if(action->modifies_scene_content())
     {
+        ++edit_revision_;
         has_unsaved_changes_ = true;
         if(is_prefab_mode())
         {

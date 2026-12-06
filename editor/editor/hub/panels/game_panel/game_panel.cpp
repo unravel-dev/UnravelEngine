@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <string>
+#include <editor/editing/editing_manager.h>
 #include <editor/system/project_manager.h>
 #include <engine/ecs/ecs.h>
 #include <engine/events.h>
@@ -265,10 +266,16 @@ void game_panel::on_frame_render(rtti::context& ctx, const frame_times& times)
         return;
     }
 
+    // The scripts' debug shapes hide behind the game's geometry: a scaled view then also needs the scene's depth at
+    // its output's size.
+    const bool draws_debug_shapes = ctx.get_cached<editing_manager>().show_game_view_gizmos;
+    const bool needs_output_depth = draws_debug_shapes && path.get_debug_draws().has_shapes_of(&scene);
     path.render_scene(scene,
                       times,
                       {.render_scale = view_render_scale::get_render_scale(render_scale_),
-                       .post_process_materials = visualization_menu_state_.show_post_process_materials});
+                       .needs_output_depth = needs_output_depth,
+                       .post_process_materials = visualization_menu_state_.show_post_process_materials,
+                       .draws_debug_shapes = draws_debug_shapes});
 
     end_forced_frame();
 }
@@ -492,6 +499,7 @@ void game_panel::draw_toolbar(rtti::context& ctx, const ImRect& area)
         view_render_scale::draw_toolbar_dropdown(ctx, render_scale_, toolbar_layout_.is_compact);
         panel_toolbar::separator();
         visualization_menu::draw_toolbar_dropdown(visualize_passes_, visualization_menu_state_);
+        draw_gizmos_toggle(ctx);
         draw_ui_debugger_toggle(ctx);
         panel_toolbar::separator();
         viewport_stats_overlay::draw_toolbar_toggle(stats_overlay_state_);
@@ -515,6 +523,21 @@ void game_panel::draw_resolution_dropdown(rtti::context& ctx)
         resolution.set_current_resolution_index(index);
         resolution.orientation = orientation;
         pm.save_project_settings(ctx);
+    }
+}
+
+void game_panel::draw_gizmos_toggle(rtti::context& ctx)
+{
+    auto& em = ctx.get_cached<editing_manager>();
+    const bool is_enabled = em.show_game_view_gizmos;
+    const std::string text = panel_toolbar::make_text(ICON_MDI_SELECTION_MARKER, "Gizmos", toolbar_layout_.is_compact);
+    const char* tooltip = is_enabled ? "Hide the shapes and labels scripts draw with Gizmos."
+                                     : "Show the shapes and labels scripts draw with Gizmos.";
+    if(panel_toolbar::toggle("##game_gizmos", text.c_str(), is_enabled, tooltip))
+    {
+        // A change made here is the user's and stays with the project; what a tool changes ends with the session.
+        em.show_game_view_gizmos = !is_enabled;
+        ctx.get_cached<project_manager>().get_project_editor_settings().game_view.show_gizmos = !is_enabled;
     }
 }
 

@@ -134,6 +134,9 @@ struct row_desc
     const char* gizmo_tooltip{nullptr};
     bool billboard_gizmos::*icon_flag{nullptr};
     bool gizmos_data::*gizmo_flag{nullptr};
+    /// A flag of the "all objects" column that is not an icon, for a type without one; icon_flag stays null.
+    bool gizmos_data::*all_objects_flag{nullptr};
+    const char* all_objects_tooltip{nullptr};
     std::span<const detail_option> details{};
     bool is_open_by_default{false};
 };
@@ -215,6 +218,13 @@ constexpr auto ROWS = std::to_array<row_desc>({
                         spring_bone_component>,
      .gizmo_tooltip = "Physics shapes and the physics world's debug lines, character controllers, IK and spring bones.",
      .gizmo_flag = &gizmos_data::show_component_gizmos},
+    {.icon = ICON_MDI_LANGUAGE_CSHARP,
+     .name = "Scripts",
+     .objects = OBJECTS<script_component>,
+     .gizmo_tooltip = "What the scripts of the selected objects draw in OnDrawGizmosSelected.",
+     .gizmo_flag = &gizmos_data::show_script_gizmos_selected,
+     .all_objects_flag = &gizmos_data::show_script_gizmos,
+     .all_objects_tooltip = "What the scripts of every object draw in OnDrawGizmos."},
 });
 
 static_assert(std::all_of(ROWS.begin(),
@@ -225,6 +235,14 @@ static_assert(std::all_of(ROWS.begin(),
                           }),
               "The details of a row are drawn while its gizmo is on, so the row needs a gizmo.");
 
+static_assert(std::all_of(ROWS.begin(),
+                          ROWS.end(),
+                          [](const row_desc& row)
+                          {
+                              return row.icon_flag == nullptr || row.all_objects_flag == nullptr;
+                          }),
+              "A row has one flag in the all objects column: its icon or another one.");
+
 static_assert(size_t(std::count_if(ROWS.begin(),
                                    ROWS.end(),
                                    [](const row_desc& row)
@@ -233,9 +251,14 @@ static_assert(size_t(std::count_if(ROWS.begin(),
                                    })) == std::tuple_size_v<billboard_components>,
               "Every component with an icon needs a row.");
 
+/// The row's flag in the "all objects" column: its icon, or the flag it has there instead.
 auto get_icon_flag(editing_manager& em, const row_desc& row) -> bool*
 {
-    return row.icon_flag != nullptr ? &(em.billboard_data.*row.icon_flag) : nullptr;
+    if(row.icon_flag != nullptr)
+    {
+        return &(em.billboard_data.*row.icon_flag);
+    }
+    return row.all_objects_flag != nullptr ? &(em.gizmos.*row.all_objects_flag) : nullptr;
 }
 
 auto get_gizmo_flag(editing_manager& em, const row_desc& row) -> bool*
@@ -254,7 +277,8 @@ struct column_desc
 
 constexpr column_desc ICONS_COLUMN{"Icons",
                                    "all objects",
-                                   "Icons draw for every object in the scene. Click to turn the column on or off.",
+                                   "Icons, and what scripts draw in OnDrawGizmos, show for every object in the scene. "
+                                   "Click to turn the column on or off.",
                                    &get_icon_flag};
 
 constexpr column_desc GIZMOS_COLUMN{"Gizmos",
@@ -542,7 +566,7 @@ void draw_row(const table_context& table, size_t index)
     const size_t count = table.scn != nullptr ? row.objects.count(*table.scn->registry) : 0;
     draw_row_label_button(table, row, count, min.y);
     draw_row_label(row, count, table.layout, center_y);
-    draw_cell(get_icon_flag(table.em, row), "##icon", nullptr, table.layout.icons_center, center_y);
+    draw_cell(get_icon_flag(table.em, row), "##icon", row.all_objects_tooltip, table.layout.icons_center, center_y);
     draw_cell(get_gizmo_flag(table.em, row), "##gizmo", row.gizmo_tooltip, table.layout.gizmos_center, center_y);
     // The row as one item of its size, for the layout after it.
     ImGui::SetCursorScreenPos(min);

@@ -89,6 +89,12 @@ struct editing_manager
     void on_play_begin(rtti::context& ctx);
     void on_play_after_end(rtti::context& ctx);
     void on_frame_update(rtti::context& ctx, const frame_times& times);
+    /**
+     * @brief Calls the scripts' gizmo hooks on the edited scene (the open prefab's, or the game's), as the Gizmos
+     * menu's Scripts row asks, while a view shows gizmos: the Scene view with its gizmos on or the Game view with its
+     * Gizmos toggle on.
+     */
+    void on_frame_draw_script_gizmos(rtti::context& ctx, const frame_times& times);
     void on_script_recompile(rtti::context& ctx, const std::string& protocol, uint64_t version);
     void on_prefab_updated(const asset_handle<prefab>& pfb);
 
@@ -513,6 +519,8 @@ struct editing_manager
     
     auto has_unsaved_changes() const -> bool { return has_unsaved_changes_; }
     void clear_unsaved_changes() { has_unsaved_changes_ = false; }
+    /// Rises with every action that changes scene content and every undo and redo, in edit mode and in play.
+    auto get_edit_revision() const -> uint64_t { return edit_revision_; }
 
     /// Starts a new undo step: the next action never merges into the previous one. For edits made outside a
     /// mouse gesture (MCP tool calls), where the per-gesture merge boundary never comes.
@@ -556,6 +564,8 @@ struct editing_manager
     /// Every icon and gizmo of the Scene view: the master switch over billboard_data and gizmos. The transform
     /// handles and the grid have controls of their own.
     bool show_gizmos = true;
+    /// The Game view draws the shapes and labels scripts draw (Gizmos.Draw*); its toolbar's Gizmos toggle.
+    bool show_game_view_gizmos = true;
     /// enable wireframe selection
     bool wireframe_selection = true;
     /// Automatically flag reflection probes dirty whenever the scene is modified (while not playing).
@@ -765,6 +775,8 @@ struct editing_manager
     /// has_unsaved_changes_ when play started: play edits go with the play scene, so play end puts it back.
     bool has_unsaved_changes_before_play_{};
     bool prefab_has_unsaved_changes_{};
+    /// get_edit_revision.
+    uint64_t edit_revision_{};
     
 
     // Prompts the user to save changes and returns true if changes should be saved

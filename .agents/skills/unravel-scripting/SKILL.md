@@ -41,6 +41,16 @@ Glue and API:
   them (`ApiIndex.cs`). A public signature change breaks user projects.
 - Never expose a raw native pointer to C#: pass entity ids, asset uids or handles the glue resolves
   per call (`get_entity_from_id`).
+- The gizmo hooks (`OnDrawGizmos`, `OnDrawGizmosSelected`) are the only script code the editor runs
+  in edit mode: `editing_manager::on_frame_draw_script_gizmos` calls `script_system::draw_gizmos` on
+  the edited scene every frame at `frame_update_priority::script_gizmos`, in play too. Which hooks a
+  type overrides is read from its declared methods (`get_gizmo_hooks`), never by calling it; their
+  shapes go through the debug draw list's gizmo pass (one frame, the pass's scene). A hook that throws
+  is skipped until the editor's edit revision changes, play starts or the libraries reload, and each
+  exception text logs once.
+- Bindings reach entities through `get_entity_from_id` and the finds through `get_script_scene()`
+  (`script_glue_common.h`): the game scene, or the open prefab's while its gizmo hooks run. A binding
+  that reads `ecs::get_scene()` itself misses the prefab, and its hook fails with "Entity is invalid."
 
 Script members:
 

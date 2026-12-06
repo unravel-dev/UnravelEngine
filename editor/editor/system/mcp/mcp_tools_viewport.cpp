@@ -13,7 +13,9 @@
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/profiler/profiler.h>
+#include <engine/rendering/debug_draw_list.h>
 #include <engine/rendering/ecs/components/camera_component.h>
+#include <engine/rendering/ecs/systems/rendering_system.h>
 #include <engine/rendering/gi/mesh_sdf_baker.h>
 #include <engine/rendering/gi/surface_cache_system.h>
 #include <engine/rendering/pipeline/pipeline.h>
@@ -354,6 +356,129 @@ struct probe_session
         }
     }
 };
+
+/// What viewport_get_debug_draw keeps of the debug draw list.
+struct debug_draw_query
+{
+    /// The entity whose scripts drew the shapes, or null for any.
+    entt::entity owner{entt::null};
+    bool has_near{};
+    math::vec3 near_point{};
+    float radius{10.0f};
+    std::vector<std::string> kinds;
+};
+
+/// Distance from @p point to the segment @p a - @p b.
+auto debug_draw_segment_distance(const math::vec3& point, const math::vec3& a, const math::vec3& b) -> float
+{
+    const math::vec3 ab = b - a;
+    const float length2 = math::dot(ab, ab);
+    const float t = length2 > 0.0f ? math::clamp(math::dot(point - a, ab) / length2, 0.0f, 1.0f) : 0.0f;
+    return math::length(point - (a + ab * t));
+}
+
+/// Distance from @p point to where @p shape is drawn: its segment for lines, arrows and capsules, else its anchor.
+auto debug_draw_shape_distance(const debug_shape& shape, const math::vec3& point) -> float
+{
+    switch(shape.kind)
+    {
+        case debug_shape_kind::line:
+        case debug_shape_kind::arrow:
+        case debug_shape_kind::wire_capsule:
+            return debug_draw_segment_distance(point, shape.a, shape.b);
+        default:
+            return math::length(point - shape.a);
+    }
+}
+
+auto debug_draw_matches(const debug_shape& shape, const debug_draw_query& query) -> bool
+{
+    if(query.owner != entt::null && shape.owner != query.owner)
+    {
+        return false;
+    }
+    if(query.has_near && debug_draw_shape_distance(shape, query.near_point) > query.radius)
+    {
+        return false;
+    }
+    if(!query.kinds.empty() &&
+       std::find(query.kinds.begin(), query.kinds.end(), to_string(shape.kind)) == query.kinds.end())
+    {
+        return false;
+    }
+    return true;
+}
+
+auto debug_draw_rotation_json(const math::quat& rotation) -> std::string
+{
+    math::transform turned;
+    turned.set_rotation(rotation);
+    return vec3_to_json(turned.get_rotation_euler_degrees());
+}
+
+/// One shape as viewport_get_debug_draw returns it: the values its kind reads, its colour, who drew it and how long
+/// it stays.
+auto debug_draw_shape_json(const debug_draw_list& list, const debug_shape& shape, scene& scn) -> std::string
+{
+    std::string json = fmt::format(R"({{"kind":"{}","source":"{}")", to_string(shape.kind), to_string(shape.source));
+    switch(shape.kind)
+    {
+        case debug_shape_kind::line:
+        case debug_shape_kind::arrow:
+            json += fmt::format(R"(,"from":{},"to":{})", position_to_json(shape.a), position_to_json(shape.b));
+            break;
+        case debug_shape_kind::wire_box:
+            json += fmt::format(R"(,"center":{},"size":{},"rotation_euler":{})",
+                                position_to_json(shape.a),
+                                vec3_to_json(shape.b),
+                                debug_draw_rotation_json(shape.rotation));
+            break;
+        case debug_shape_kind::wire_sphere:
+            json += fmt::format(R"(,"center":{},"radius":{:.6g})", position_to_json(shape.a), shape.radius);
+            break;
+        case debug_shape_kind::wire_capsule:
+            json += fmt::format(R"(,"a":{},"b":{},"radius":{:.6g})",
+                                position_to_json(shape.a),
+                                position_to_json(shape.b),
+                                shape.radius);
+            break;
+        case debug_shape_kind::circle:
+            json += fmt::format(R"(,"center":{},"normal":{},"radius":{:.6g})",
+                                position_to_json(shape.a),
+                                vec3_to_json(shape.b),
+                                shape.radius);
+            break;
+        case debug_shape_kind::axes:
+            json += fmt::format(R"(,"position":{},"rotation_euler":{},"size":{:.6g})",
+                                position_to_json(shape.a),
+                                debug_draw_rotation_json(shape.rotation),
+                                shape.radius);
+            break;
+        case debug_shape_kind::label:
+            json += fmt::format(R"(,"position":{},"text":{})", position_to_json(shape.a), make_json_string(shape.text));
+            break;
+    }
+    if(shape.kind != debug_shape_kind::axes)
+    {
+        json += fmt::format(R"(,"color":{})", color_to_json(shape.color));
+    }
+    if(shape.kind != debug_shape_kind::label)
+    {
+        json += fmt::format(R"(,"depth_test":{})", bool_to_json(shape.depth_test));
+    }
+    const auto owner = shape.owner != entt::null ? scn.create_handle(shape.owner) : entt::handle{};
+    json += fmt::format(R"(,"entity_id":{})", owner ? make_json_string(entity_id_string(owner)) : "null");
+    const auto& script = list.get_script_type_name(shape.script_type);
+    json += fmt::format(R"(,"script":{})", script.empty() ? "null" : make_json_string(script));
+    const double seconds_left = list.get_seconds_left(shape);
+    json += seconds_left < 0.0 ? R"(,"seconds_left":null})" : fmt::format(R"(,"seconds_left":{:.3g}}})", seconds_left);
+    return json;
+}
+
+auto debug_draw_query_schema() -> const char*
+{
+    return R"({"type":"object","properties":{"view":{"type":"string","enum":["game","scene"]},"entity_id":{"type":"string"},"near":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3},"radius":{"type":"number","minimum":0},"kinds":{"type":"array","items":{"type":"string","enum":["line","arrow","wire_box","wire_sphere","wire_capsule","circle","axes","label"]}},"limit":{"type":"integer","minimum":1,"maximum":1000}}})";
+}
 
 } // namespace
 
@@ -1493,11 +1618,15 @@ void register_viewport_tools(mcp_tool_registry& registry)
              "gizmo (billboards, selection gizmos, outline and wireframe); icons false hides only the billboards and "
              "icons true brings back the ones the project shows; the grid; the selection outline; the selection "
              "wireframe (the selected models' edges, in their animated and morphed shape). Omitted keys keep "
-             "their state. None of this is saved: the project keeps what the user set on the Scene panel's toolbar. "
-             "viewport_capture_scene includes them. Returns what is drawn now, so icons and selection_outline read "
-             "false while gizmos is off.",
+             "their state. game_gizmos shows or hides, in the Game panel, the shapes and labels scripts draw with "
+             "Gizmos (the Scene panel draws them with its gizmos). script_gizmos switches the calls of the scripts' "
+             "OnDrawGizmos on every object and script_gizmos_selected those of OnDrawGizmosSelected on the selected "
+             "objects (the Gizmos menu's Scripts row); they run while the Scene panel's gizmos or the Game panel's "
+             "game_gizmos are on. None of this is saved: the project keeps what the user set on the panels' "
+             "toolbars. viewport_capture_scene and viewport_capture_game include them. Returns what is drawn now, "
+             "so icons and selection_outline read false while gizmos is off.",
          .input_schema_json =
-             R"({"type":"object","properties":{"gizmos":{"type":"boolean"},"icons":{"type":"boolean"},"grid":{"type":"boolean"},"selection_outline":{"type":"boolean"},"selection_wireframe":{"type":"boolean"}}})",
+             R"({"type":"object","properties":{"gizmos":{"type":"boolean"},"icons":{"type":"boolean"},"grid":{"type":"boolean"},"selection_outline":{"type":"boolean"},"selection_wireframe":{"type":"boolean"},"game_gizmos":{"type":"boolean"},"script_gizmos":{"type":"boolean"},"script_gizmos_selected":{"type":"boolean"}}})",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -1511,6 +1640,13 @@ void register_viewport_tools(mcp_tool_registry& registry)
              const bool set_selection_outline = args["selection_outline"].get(selection_outline) == simdjson::SUCCESS;
              bool selection_wireframe = false;
              const bool set_selection_wireframe = args["selection_wireframe"].get(selection_wireframe) == simdjson::SUCCESS;
+             bool game_gizmos = false;
+             const bool set_game_gizmos = args["game_gizmos"].get(game_gizmos) == simdjson::SUCCESS;
+             bool script_gizmos = false;
+             const bool set_script_gizmos = args["script_gizmos"].get(script_gizmos) == simdjson::SUCCESS;
+             bool script_gizmos_selected = false;
+             const bool set_script_gizmos_selected =
+                 args["script_gizmos_selected"].get(script_gizmos_selected) == simdjson::SUCCESS;
              const auto run =
                  [&]() -> std::string
                  {
@@ -1539,18 +1675,124 @@ void register_viewport_tools(mcp_tool_registry& registry)
                      {
                          em.gizmos.show_selection_wireframe = selection_wireframe;
                      }
+                     if(set_game_gizmos)
+                     {
+                         em.show_game_view_gizmos = game_gizmos;
+                     }
+                     if(set_script_gizmos)
+                     {
+                         em.gizmos.show_script_gizmos = script_gizmos;
+                     }
+                     if(set_script_gizmos_selected)
+                     {
+                         em.gizmos.show_script_gizmos_selected = script_gizmos_selected;
+                     }
+                     const bool is_any_view_showing_gizmos = em.show_gizmos || em.show_game_view_gizmos;
                      return fmt::format(
-                         R"({{"gizmos":{},"icons":{},"grid":{},"selection_outline":{},"selection_wireframe":{}}})",
+                         R"({{"gizmos":{},"icons":{},"grid":{},"selection_outline":{},"selection_wireframe":{},)"
+                         R"("game_gizmos":{},"script_gizmos":{},"script_gizmos_selected":{}}})",
                          em.show_gizmos,
                          em.show_gizmos && em.billboard_data.is_any_shown(),
                          em.show_grid,
                          em.show_gizmos && em.gizmos.show_selection_outline,
-                         em.show_gizmos && em.gizmos.show_selection_wireframe);
+                         em.show_gizmos && em.gizmos.show_selection_wireframe,
+                         em.show_game_view_gizmos,
+                         is_any_view_showing_gizmos && em.gizmos.show_script_gizmos,
+                         is_any_view_showing_gizmos && em.gizmos.show_script_gizmos_selected);
                  };
              return {.text = run(), .is_error = false};
          },
          .mutates_scene = false,
          .idempotent = true});
+
+    registry.add(
+        {.name = "viewport_get_debug_draw",
+         .description =
+             "List the shapes and labels scripts draw with Gizmos (DrawLine, DrawWireSphere, DrawLabel, ...) in a "
+             "view's scene: view game (default; the game scene) or scene (the scene the Scene panel edits). Each entry "
+             "has its kind and the values it is drawn with (from/to, center/size/rotation_euler, radius, text), its "
+             "color, depth_test, the entity_id and script that drew it, its source (game: game code; gizmo: a gizmo "
+             "hook) and seconds_left (null: it stays until the scripts update again, so a paused game keeps it). "
+             "Filters: entity_id, near [x,y,z] with radius (default 10, measured to a line's segment), kinds. limit "
+             "(default 100, at most 1000) caps the entries; total and matched count them all. drawn says whether the "
+             "view shows them now (the Game panel's Gizmos toggle, the Scene panel's gizmos; viewport_set_overlays "
+             "game_gizmos and gizmos switch them). Script shapes exist in the editor only: a deployed game stores none.",
+         .input_schema_json = debug_draw_query_schema(),
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             std::string view = "game";
+             read_string(args, "view", view);
+             auto& em = ctx.get_cached<editing_manager>();
+             scene* scn = view == "scene" ? em.get_active_scene(ctx) : &ctx.get_cached<ecs>().get_scene();
+             if(scn == nullptr)
+             {
+                 return {.text = "The Scene panel has no scene open. Open a scene, or ask for view game.",
+                         .is_error = true};
+             }
+             const bool drawn = view == "scene" ? em.show_gizmos : em.show_game_view_gizmos;
+
+             debug_draw_query query;
+             std::string error;
+             std::string entity_id;
+             if(read_string(args, "entity_id", entity_id) && !entity_id.empty())
+             {
+                 auto entity = resolve_entity(*scn, entity_id, error);
+                 if(!entity)
+                 {
+                     return {.text = error, .is_error = true};
+                 }
+                 query.owner = entity.entity();
+             }
+             query.has_near = read_vec3(args, "near", query.near_point);
+             double radius = query.radius;
+             if(read_double(args, "radius", radius))
+             {
+                 query.radius = float(radius);
+             }
+             if(!read_string_array(args, "kinds", query.kinds, error, false))
+             {
+                 return {.text = error, .is_error = true};
+             }
+             const auto limit = size_t(read_clamped_int64(args, "limit", 100, 1));
+
+             const auto& list = ctx.get_cached<rendering_system>().get_debug_draws();
+             size_t total = 0;
+             size_t matched = 0;
+             std::string shapes;
+             for(const auto& shape : list.get_shapes())
+             {
+                 if(shape.owner_scene != scn)
+                 {
+                     continue;
+                 }
+                 ++total;
+                 if(!debug_draw_matches(shape, query))
+                 {
+                     continue;
+                 }
+                 if(matched < limit)
+                 {
+                     if(!shapes.empty())
+                     {
+                         shapes += ",";
+                     }
+                     shapes += debug_draw_shape_json(list, shape, *scn);
+                 }
+                 ++matched;
+             }
+             return {.text = fmt::format(R"({{"view":{},"drawn":{},"time":{:.3f},"total":{},"matched":{},"returned":{},"shapes":[{}]}})",
+                                         make_json_string(view),
+                                         bool_to_json(drawn),
+                                         list.get_time(),
+                                         total,
+                                         matched,
+                                         std::min(matched, limit),
+                                         shapes),
+                     .is_error = false};
+         },
+         .mutates_scene = false,
+         .effect = tool_effect::read_only});
 
     registry.add(
         {.name = "viewport_list_debug_views",

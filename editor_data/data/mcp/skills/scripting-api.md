@@ -182,6 +182,52 @@ reset state there instead of in `OnStart`, which runs only once per instance.
   the names the material gives them: `line.materialInstance.SetColor("Beam Color", Color.red)`;
   the engine's strip material has none), `castsShadow` and `sortPriority`.
 
+## Seeing what a script computes: Gizmos
+
+`Gizmos` draws lines, wire shapes and labels in the scene: an aim, a range, a path, a state.
+`DrawLine`, `DrawRay` (as long as its direction), `DrawArrow`, `DrawPath(points, color, closed)`,
+`DrawWireBox` (with or without a rotation), `DrawWireSphere`, `DrawWireCapsule`, `DrawCircle(center,
+normal, radius)`, `DrawAxes(position, rotation, size)` and `DrawLabel(position, text, color)`. Unity's
+`Debug.DrawLine` and `Debug.DrawRay` are `Gizmos.DrawLine` and `Gizmos.DrawRay` here.
+
+```csharp
+public override void OnUpdate()
+{
+    Gizmos.DrawLine(muzzle.position, target.position, Color.red, duration: 0.2f);
+    Gizmos.DrawWireSphere(transform.position, range, Color.yellow);
+    Gizmos.DrawLabel(transform.position + Vector3.up * 2.0f, state.ToString(), Color.white);
+}
+```
+
+- A shape without a duration stays until the scripts update again: draw it in every update that
+  should show it. A paused game keeps its last frame's shapes. `duration` is in game seconds, so a
+  pause and the time scale hold it. Every shape is dropped when play stops.
+- `depthTest` (default true) hides a shape behind the scene's geometry; false draws it on top.
+  Labels are always on top, at a size that follows the view's height.
+- They show in the Game panel while its Gizmos toggle is on and in the Scene panel with its gizmos;
+  captures include them. A deployed game draws none, so they never need removing before shipping.
+- `viewport_get_debug_draw` lists what is drawn, with the entity and script that drew each shape:
+  read it to check a script's numbers instead of judging lines in a capture.
+- At most 16384 shapes and 512 labels at once; past that new ones are dropped with one warning.
+  `AddSphere` and `AddRay` are the old names, kept for old scripts.
+
+Gizmos outside play: override `OnDrawGizmos` (called on the scripts of every active entity) or
+`OnDrawGizmosSelected` (the selected entities only). The editor calls them in every frame, in edit
+mode and in play, so a range or a path shows while entities are placed:
+
+```csharp
+public override void OnDrawGizmosSelected()
+{
+    Gizmos.DrawWireSphere(transform.position, range, Color.yellow);
+}
+```
+
+- Their shapes last one frame, whatever duration they ask for. Only draw in them: a change they make
+  is not recorded for undo, and `OnUpdate` and the other game hooks do not run in edit mode.
+- The Gizmos menu's Scripts row switches them, as `viewport_set_overlays` does with `script_gizmos`
+  and `script_gizmos_selected`. A hook that throws is logged once with its line and skipped until a
+  scene is edited, play starts or the scripts reload.
+
 ## Random is the engine's
 
 The math types (`Vector3`, `Mathf`, `Random`, `Color`, ...) are in the global namespace, so

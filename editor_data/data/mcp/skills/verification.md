@@ -83,6 +83,14 @@ live, not to build the scene.
    away from its entity and slides back afterwards means motion stayed in the
    pose. IK and other rig modifiers only show in captures (see components).
 
+10. Scripts that draw with `Gizmos` (aims, ranges, paths, labels with a state)
+   show those shapes in game captures while the Game panel's Gizmos toggle is
+   on (viewport_set_overlays {"game_gizmos":false} hides them for a clean
+   capture). viewport_get_debug_draw {"entity_id"} lists them as numbers:
+   where a line starts and ends, a label's text, which script drew it.
+   Paused, the last frame's shapes stay, so play_set_paused then
+   viewport_get_debug_draw reads one frame's state.
+
 Two captures a few seconds apart prove motion (dominoes mid-fall, animation
 pose changes) better than one.
 
