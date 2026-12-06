@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <iterator>
 
 namespace unravel
@@ -728,6 +729,14 @@ auto script_system::load_engine_domain(rtti::context& ctx, bool recompile) -> bo
     cache_.invoke_method = cache_.script_component_type.get_method("internal_n2m_invoke", 2);
     cache_.draw_gizmos_invoker = dotnet::make_method_invoker<void(int32_t)>(
         cache_.script_component_type.get_method("internal_n2m_draw_gizmos", 1));
+    cache_.run_command_invoker = dotnet::make_method_invoker<std::string(std::string)>(
+        cache_.script_component_type.get_method("internal_n2m_run_command", 1));
+    const auto script_commands_type = assembly.get_type("Unravel.Core", "ScriptCommands");
+    cache_.list_commands_invoker = dotnet::make_method_invoker<std::string(dotnet::type, std::string)>(
+        script_commands_type.get_method("internal_n2m_list", 2));
+    cache_.run_menu_item_invoker =
+        dotnet::make_method_invoker<std::string(dotnet::type, std::string, std::string, std::string)>(
+            script_commands_type.get_method("internal_n2m_run_menu_item", 4));
 
     cache_.ui_dispatch_method = cache_.ui_event_manager_type.get_method("InternalDispatchPayload", 5);
     cache_.ui_dispatch_invoker = dotnet::make_method_invoker<ui_dispatch_signature>(cache_.ui_dispatch_method);
@@ -751,11 +760,14 @@ auto script_system::load_engine_domain(rtti::context& ctx, bool recompile) -> bo
     cache_.ui_model_describe_invoker = dotnet::make_method_invoker<std::string(entt::entity, std::string, int32_t, int32_t)>(
         models.get_method("internal_n2m_describe", 4));
 
+    ++libraries_version_;
     return true;
 }
 void script_system::unload_engine_domain()
 {
     APPLOG_TRACE_PERF_NAMED(std::chrono::milliseconds, "Unload Engine Domain");
+    ++libraries_version_;
+    commands_ = {};
     cache_ = {};
     forget_library_sources("engine");
     if(domain_)
@@ -801,7 +813,10 @@ auto script_system::load_app_domain(rtti::context& ctx, bool recompile) -> bool
         copy_compiled_lib(app_script_lib_temp, app_script_lib);
     }
 
+    // Everything a load changes is set on this thread before the next frame reads it.
+    ++libraries_version_;
     app_cache_.scriptable_component_types.clear();
+    app_cache_.assembly = {};
     if(!is_deploy_mode)
     {
         auto& am = ctx.get_cached<asset_manager>();
@@ -831,6 +846,7 @@ auto script_system::load_app_domain(rtti::context& ctx, bool recompile) -> bool
 
             if(!has_compilation_errors_)
             {
+                app_cache_.assembly = assembly;
                 app_cache_.scriptable_component_types = get_addable_script_component_types(assembly);
 
                 // Same-named types in the engine and app assemblies are two
@@ -909,6 +925,8 @@ void script_system::unload_app_domain()
 {
     APPLOG_TRACE_PERF_NAMED(std::chrono::milliseconds, "Unload App Domain");
 
+    ++libraries_version_;
+    commands_ = {};
     app_cache_ = {};
     forget_library_sources("app");
 
@@ -1734,7 +1752,7 @@ void script_system::draw_gizmos(scene& scn, const gizmo_draw_request& request)
         ++gizmo_epoch_;
     }
 
-    const script_gizmo_pass_guard pass(draws, gizmo_scene_, scn);
+    const script_gizmo_pass_guard pass(draws, script_scene_, scn);
     auto& registry = *scn.registry;
     if(request.all_objects)
     {
@@ -1826,7 +1844,7 @@ void script_system::log_gizmo_failure(const dotnet::object& script, int hook, co
 
 auto script_system::get_script_scene() const -> scene&
 {
-    return gizmo_scene_ != nullptr ? *gizmo_scene_ : engine::context().get_cached<ecs>().get_scene();
+    return script_scene_ != nullptr ? *script_scene_ : engine::context().get_cached<ecs>().get_scene();
 }
 
 auto script_system::get_gizmo_hooks(const dotnet::type& type) const -> int
@@ -1870,6 +1888,279 @@ auto script_system::get_gizmo_hooks(const dotnet::type& type) const -> int
     }
     gizmo_hooks_by_type_.emplace(handle, hooks);
     return hooks;
+}
+
+namespace
+{
+/// The tab-separated fields of one line of a command listing (ScriptCommands.internal_n2m_list).
+auto split_script_command_fields(hpp::string_view line) -> std::vector<std::string>
+{
+    std::vector<std::string> fields;
+    while(true)
+    {
+        const size_t tab = line.find('\t');
+        fields.emplace_back(line.substr(0, tab));
+        if(tab == hpp::string_view::npos)
+        {
+            return fields;
+        }
+        line.remove_prefix(tab + 1);
+    }
+}
+
+/// The last segment of a menu item's path: the item's text.
+auto get_script_menu_item_label(const std::string& path) -> std::string
+{
+    const size_t slash = path.rfind('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+/// What a listing line says of one command or warning, added to @p list.
+struct script_command_listing
+{
+    /// The library the listing comes from, and a type of it for running its menu items.
+    dotnet::assembly library;
+    dotnet::type library_type;
+    /// The script types an entity can take: a context menu command is listed under the one of its type and library.
+    const std::vector<dotnet::type>* scriptable{};
+
+    void add(hpp::string_view text, script_system::script_command_list& list) const
+    {
+        while(!text.empty())
+        {
+            const size_t line_end = std::min(text.find('\n'), text.size());
+            const auto fields = split_script_command_fields(text.substr(0, line_end));
+            text.remove_prefix(std::min(line_end + 1, text.size()));
+            if(fields.size() == 2 && fields[0] == "warning")
+            {
+                list.warnings.push_back(fields[1]);
+            }
+            else if(fields.size() == 6 && fields[0] == "context_menu")
+            {
+                add_context_menu(fields, list);
+            }
+            else if(fields.size() == 8 && fields[0] == "menu_item")
+            {
+                add_menu_item(fields, list);
+            }
+        }
+    }
+
+private:
+    void add_context_menu(const std::vector<std::string>& fields, script_system::script_command_list& list) const
+    {
+        const auto& type_name = fields[1];
+        const auto found = std::find_if(scriptable->begin(),
+                                        scriptable->end(),
+                                        [&](const dotnet::type& type)
+                                        {
+                                            return type.get_fullname() == type_name;
+                                        });
+        // A type of this name from the other library (an app type shadowing an engine one) is not this command's.
+        if(found == scriptable->end() || !library.get_type(type_name).equals(*found))
+        {
+            return;
+        }
+        script_system::script_command command;
+        command.kind = script_system::script_command_kind::context_menu;
+        command.type_name = type_name;
+        command.method = fields[2];
+        command.id = type_name + "." + command.method;
+        command.label = fields[3];
+        command.show_as_button = fields[4] == "1";
+        command.summary = fields[5];
+        command.type = *found;
+        list.commands.push_back(std::move(command));
+    }
+
+    void add_menu_item(const std::vector<std::string>& fields, script_system::script_command_list& list) const
+    {
+        script_system::script_command command;
+        command.kind = script_system::script_command_kind::menu_item;
+        command.type_name = fields[1];
+        command.reflection_type_name = fields[2];
+        command.method = fields[3];
+        command.id = command.type_name + "." + command.method;
+        command.path = fields[4];
+        command.label = get_script_menu_item_label(command.path);
+        command.takes_selection = fields[5] == "1";
+        command.priority = std::atoi(fields[6].c_str());
+        command.summary = fields[7];
+        command.type = library_type;
+        list.commands.push_back(std::move(command));
+    }
+};
+
+/// Makes @p scn the scene script code reaches while it lives (script_system::get_script_scene).
+struct script_command_scene_scope
+{
+    scene*& script_scene;
+    scene* previous{};
+
+    script_command_scene_scope(scene*& current, scene& scn)
+        : script_scene(current)
+        , previous(current)
+    {
+        script_scene = &scn;
+    }
+    ~script_command_scene_scope()
+    {
+        script_scene = previous;
+    }
+    script_command_scene_scope(const script_command_scene_scope&) = delete;
+    auto operator=(const script_command_scene_scope&) -> script_command_scene_scope& = delete;
+};
+
+/// Reads a run's answer, "result TAB <JSON>" or "refused TAB <message>", into @p run.
+void read_script_command_answer(const std::string& answer, script_system::script_command_run& run)
+{
+    const auto fields = split_script_command_fields(answer);
+    if(fields.size() == 2 && fields[0] == "result")
+    {
+        run.result = fields[1];
+    }
+    else if(fields.size() == 2 && fields[0] == "refused")
+    {
+        run.error = fields[1];
+    }
+    else
+    {
+        run.error = "The command's answer could not be read.";
+    }
+}
+
+/// The error of a run that threw @p e: the exception and the script line it came from.
+void read_script_command_exception(const std::string& command_id,
+                                   const std::string& exception_name,
+                                   const std::string& message,
+                                   const dotnet::exception& e,
+                                   script_system::script_command_run& run)
+{
+    const auto frame = dotnet::extract_relevant_stack_frame(e.what());
+    run.error_file = frame.file_name;
+    run.error_line = frame.line;
+    const std::string where = frame.file_name.empty() ? "" : fmt::format(" at {}:{}", frame.file_name, frame.line);
+    run.error = fmt::format("{} threw {}{}: {}", command_id, exception_name, where, message);
+}
+} // namespace
+
+auto script_system::collect_script_commands() const -> script_command_list
+{
+    script_command_list list;
+    if(!is_scripting_loaded() || !cache_.list_commands_invoker.valid())
+    {
+        return list;
+    }
+    APP_SCOPE_PERF("Script/Collect Commands");
+    const auto doc_paths = get_api_doc_paths();
+    auto list_commands = cache_.list_commands_invoker;
+    const auto add_library = [&](const dotnet::assembly& library, const dotnet::type& library_type)
+    {
+        try
+        {
+            const script_command_listing listing{library, library_type, &get_all_scriptable_components()};
+            listing.add(list_commands(library_type, doc_paths), list);
+        }
+        catch(const dotnet::exception& e)
+        {
+            log_exception(e);
+        }
+    };
+    if(app_cache_.assembly.valid())
+    {
+        try
+        {
+            const auto app_types = app_cache_.assembly.get_types();
+            if(!app_types.empty())
+            {
+                add_library(app_cache_.assembly, app_types.front());
+            }
+        }
+        catch(const dotnet::exception& e)
+        {
+            log_exception(e);
+        }
+    }
+    add_library(get_engine_assembly(), cache_.script_component_type);
+    return list;
+}
+
+auto script_system::get_script_commands() const -> const script_command_list&
+{
+    if(commands_version_ == libraries_version_)
+    {
+        return commands_;
+    }
+    commands_version_ = libraries_version_;
+    commands_ = collect_script_commands();
+    if(!is_scripting_loaded())
+    {
+        return commands_;
+    }
+    for(const auto& warning : commands_.warnings)
+    {
+        if(std::find(logged_command_warnings_.begin(), logged_command_warnings_.end(), warning) ==
+           logged_command_warnings_.end())
+        {
+            APPLOG_WARNING("{}", warning);
+        }
+    }
+    logged_command_warnings_ = commands_.warnings;
+    return commands_;
+}
+
+auto script_system::run_script_command(const script_command& command,
+                                       scene& scn,
+                                       const dotnet::object& script,
+                                       hpp::span<const entt::entity> selection) -> script_command_run
+{
+    script_command_run run;
+    if(!is_scripting_loaded() || !cache_.run_command_invoker.valid() || !command.type.valid())
+    {
+        run.error = "Scripting is not loaded.";
+        return run;
+    }
+    APP_SCOPE_PERF("Script/Run Command");
+    const script_command_scene_scope scene_scope(script_scene_, scn);
+    try
+    {
+        if(command.kind == script_command_kind::context_menu)
+        {
+            read_script_command_answer(cache_.run_command_invoker(script, command.method), run);
+        }
+        else
+        {
+            std::string ids;
+            for(const auto entity : selection)
+            {
+                ids += fmt::format("{}{}", ids.empty() ? "" : ",", entt::to_integral(entity));
+            }
+            read_script_command_answer(
+                cache_.run_menu_item_invoker(command.type, command.reflection_type_name, command.method, ids),
+                run);
+        }
+    }
+    catch(const dotnet::thunk_exception& e)
+    {
+        log_exception(e);
+        read_script_command_exception(command.id, e.exception_typename(), e.message(), e, run);
+    }
+    catch(const dotnet::exception& e)
+    {
+        log_exception(e);
+        read_script_command_exception(command.id, "an exception", e.what(), e, run);
+    }
+    return run;
+}
+
+auto script_system::get_libraries_version() const -> uint64_t
+{
+    return libraries_version_;
+}
+
+auto script_system::is_scripting_loaded() const -> bool
+{
+    return domain_ != nullptr && cache_.script_component_type.valid();
 }
 
 auto script_system::get_type_by_fullname(const std::string& fullname) const -> dotnet::type

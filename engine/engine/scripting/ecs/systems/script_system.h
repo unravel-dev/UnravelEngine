@@ -204,6 +204,12 @@ struct script_system
         dotnet::method invoke_method;
         // ScriptComponent.internal_n2m_draw_gizmos(selected): OnDrawGizmos, or OnDrawGizmosSelected when not 0
         dotnet::method_invoker<void(int32_t)> draw_gizmos_invoker;
+        // ScriptComponent.internal_n2m_run_command(method) -> "result\t<JSON>" or "refused\t<message>"
+        dotnet::method_invoker<std::string(std::string)> run_command_invoker;
+        // ScriptCommands.internal_n2m_list(library type, doc paths) -> the commands, one per line
+        dotnet::method_invoker<std::string(dotnet::type, std::string)> list_commands_invoker;
+        // ScriptCommands.internal_n2m_run_menu_item(library type, type name, method, entity ids) -> as run_command
+        dotnet::method_invoker<std::string(dotnet::type, std::string, std::string, std::string)> run_menu_item_invoker;
 
         // UIEventManager.InternalDispatchPayload(payload, event type, target id, current id, text)
         dotnet::method ui_dispatch_method;
@@ -286,9 +292,92 @@ struct script_system
     /// The gizmo hooks @p type overrides (gizmo_hook bits), 0 for a type that is not a script component.
     auto get_gizmo_hooks(const dotnet::type& type) const -> int;
 
+    /// The two kinds of editor command a script library declares (ContextMenuAttribute, MenuItemAttribute).
+    enum class script_command_kind
+    {
+        /// A method of a script component, run on each target entity's script of that type.
+        context_menu,
+        /// A static method, run once with the selected entities when it takes them.
+        menu_item
+    };
+
+    /// An editor command a script library declares (ScriptCommands.cs).
+    struct script_command
+    {
+        script_command_kind kind{script_command_kind::context_menu};
+        /// "Type.Method", unique among the commands.
+        std::string id;
+        /// The full name of the type that declares a menu item, or of the script type a context menu command runs on.
+        std::string type_name;
+        std::string method;
+        /// The text in a menu and the name of the undo step: a context menu's label, a menu item's last path segment.
+        std::string label;
+        /// A menu item's path, "Menu/Submenu/Item"; empty for a context menu command.
+        std::string path;
+        /// The method's XML documentation summary; empty when it has none.
+        std::string summary;
+        /// A menu item that takes the selected entities.
+        bool takes_selection{};
+        /// A context menu command also shown as a button at the end of its script's Inspector block.
+        bool show_as_button{};
+        /// A menu item's order within its menu: lower first.
+        int priority{};
+        /// The script type of a context menu command; for a menu item, a type of the library that declares it.
+        dotnet::type type;
+        /// A menu item's type as reflection names it, nested types with '+'.
+        std::string reflection_type_name;
+    };
+
+    /// The commands of the loaded script libraries, and why methods marked as commands are not among them.
+    struct script_command_list
+    {
+        std::vector<script_command> commands;
+        /// One sentence for each method marked as a command whose shape is not a command's.
+        std::vector<std::string> warnings;
+    };
+
+    /**
+     * @brief The commands the loaded script libraries declare: the game's, then the engine's. A context menu command
+     * is listed under each script type an entity can take (get_all_scriptable_components) that has it, the ones it
+     * inherits included. Listed on the first call after the libraries load, when each warning that the list before
+     * did not have is logged once; empty while scripting is not loaded. Main thread.
+     */
+    auto get_script_commands() const -> const script_command_list&;
+
+    /// What a run of a command returned.
+    struct script_command_run
+    {
+        /// The method's return value as JSON: null for a void method and for a failed run.
+        std::string result{"null"};
+        /// Why the run failed, one sentence naming the script line an exception came from; empty when it did not.
+        std::string error;
+        /// The script file and line the exception came from, when it names them.
+        std::string error_file;
+        int error_line{};
+    };
+
+    /**
+     * @brief Runs a command once, with @p scn as the scene its code reaches through entity ids and finds.
+     * @param script For a context menu command, the script of the command's type to run it on.
+     * @param selection For a menu item that takes the selection, the selected entities of @p scn.
+     * An exception the command throws is logged with its script line and returned as the error. Main thread.
+     */
+    auto run_script_command(const script_command& command,
+                            scene& scn,
+                            const dotnet::object& script,
+                            hpp::span<const entt::entity> selection) -> script_command_run;
+
+    /// Changes whenever a script library loads or unloads: the commands and the cached types of the libraries change
+    /// with it.
+    auto get_libraries_version() const -> uint64_t;
+
+    /// Whether the engine's script library is loaded, so commands and hooks can run.
+    auto is_scripting_loaded() const -> bool;
+
     /**
      * @brief The scene running script code reaches through entity ids and finds: the game scene, or while
-     * draw_gizmos calls the hooks of another scene (the editor's open prefab), that scene. Main thread.
+     * draw_gizmos calls the hooks of another scene (the editor's open prefab) or run_script_command runs a command
+     * there, that scene. Main thread.
      */
     auto get_script_scene() const -> scene&;
 
@@ -440,6 +529,9 @@ private:
 
     void check_for_recompile(rtti::context& ctx, delta_t dt, bool emit_callback);
 
+    /// Lists the commands of the loaded libraries (get_script_commands).
+    auto collect_script_commands() const -> script_command_list;
+
     /// Calls @p hook (a gizmo_hook bit) on the scripts of gizmo_entities_ in @p registry that override it.
     void call_gizmo_hook(entt::registry& registry, int hook);
     /// Calls @p hook on @p comp's scripts that override it and did not throw since the gizmo epoch began.
@@ -495,8 +587,17 @@ private:
     struct app_script_cache
     {
         std::vector<dotnet::type> scriptable_component_types;
-
+        /// The game's library, when it loaded without compilation errors.
+        dotnet::assembly assembly;
     } app_cache_;
+
+    /// Rises at every load and unload of a script library (get_libraries_version).
+    uint64_t libraries_version_{1};
+    /// get_script_commands's list, and the libraries version it was listed at.
+    mutable script_command_list commands_;
+    mutable uint64_t commands_version_{};
+    /// The warnings of the list before, so a load that lists the same ones logs nothing.
+    mutable std::vector<std::string> logged_command_warnings_;
 
     /// Loaded libraries' sources by protocol.
     mutable std::map<std::string, library_sources> library_sources_;
@@ -512,8 +613,8 @@ private:
     std::unordered_set<size_t> logged_gizmo_failures_;
     /// The entities whose gizmo hooks are called now.
     std::vector<entt::entity> gizmo_entities_;
-    /// The scene whose gizmo hooks are called now, or null (get_script_scene).
-    scene* gizmo_scene_{};
+    /// The scene whose gizmo hooks or command run now, or null (get_script_scene).
+    scene* script_scene_{};
 
     enum class call_progress
     {

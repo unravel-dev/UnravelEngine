@@ -696,6 +696,18 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// Internal method the editor invokes to run a <see cref="ContextMenuAttribute"/> command of this script, with
+        /// the script as the running one. An exception the command throws reaches the editor, which reports it with
+        /// the script line.
+        /// </summary>
+        /// <returns>"result TAB value as JSON" (null for a void method), or "refused TAB message" when the script has
+        /// no such command.</returns>
+        private string internal_n2m_run_command(string method)
+        {
+            return ScriptCommands.RunContextMenu(this, method);
+        }
+
+        /// <summary>
         /// The arguments for @p parameters from the decoded @p values, or false when they do not fit.
         /// </summary>
         private static bool TryBuildInvokeArguments(ParameterInfo[] parameters, object[] values, out object[] arguments)

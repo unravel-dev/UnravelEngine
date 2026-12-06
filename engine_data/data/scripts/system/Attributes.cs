@@ -164,4 +164,70 @@ namespace Unravel.Core
         {
         }
     }
+
+    /// <summary>
+    /// Makes a method of a script component an editor command: the script's settings menu in the Inspector lists it,
+    /// and the scripts_run_command MCP tool runs it.
+    /// </summary>
+    /// <remarks>
+    /// The method is a public instance method without parameters that returns no task, awaitable or coroutine. It runs
+    /// on each selected entity that carries the script. In edit mode what it changes in the scene is one undo step,
+    /// named after the label; in play it changes the running game until play ends. The editor alone runs commands: a
+    /// deployed game never shows them.
+    /// </remarks>
+    [AttributeUsage(AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
+    public sealed class ContextMenuAttribute : Attribute
+    {
+        /// <summary>
+        /// The text of the command in the menu and the name of its undo step.
+        /// </summary>
+        public readonly string label;
+
+        /// <summary>
+        /// Also shows the command as a button at the end of the script's block in the Inspector.
+        /// </summary>
+        public bool ShowAsButton { get; set; }
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="ContextMenuAttribute"/> class.
+        /// </summary>
+        /// <param name="label">The text of the command in the menu and the name of its undo step.</param>
+        public ContextMenuAttribute(string label)
+        {
+            this.label = label;
+        }
+    }
+
+    /// <summary>
+    /// Makes a static method an editor command in the editor's menu bar: the scripts_run_command MCP tool runs it too.
+    /// </summary>
+    /// <remarks>
+    /// The method is public and static, takes no parameters or one <c>Entity[] selection</c>, which holds the selected
+    /// entities, and returns no task, awaitable or coroutine. In edit mode what it changes in the scene is one undo
+    /// step, named after the last segment of the path; in play it changes the running game until play ends. The editor
+    /// alone runs commands: a deployed game never shows them.
+    /// </remarks>
+    [AttributeUsage(AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
+    public sealed class MenuItemAttribute : Attribute
+    {
+        /// <summary>
+        /// Where the item sits, as "Menu/Submenu/Item": the first segment names a menu of the menu bar, an existing
+        /// one or a new one, the last segment is the item's text, and the segments between are submenus.
+        /// </summary>
+        public readonly string path;
+
+        /// <summary>
+        /// Orders the items of a menu: lower first, then by text.
+        /// </summary>
+        public int Priority { get; set; }
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="MenuItemAttribute"/> class.
+        /// </summary>
+        /// <param name="path">Where the item sits, as "Menu/Submenu/Item".</param>
+        public MenuItemAttribute(string path)
+        {
+            this.path = path;
+        }
+    }
 }

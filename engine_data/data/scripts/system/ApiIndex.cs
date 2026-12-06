@@ -451,6 +451,24 @@ namespace Unravel.Core
             return docs.TryGetValue(id, out string summary) ? summary : null;
         }
 
+        /// <summary>
+        /// The documentation summaries of the XML files in <paramref name="docPaths"/> (';'-separated), as plain text by
+        /// member id.
+        /// </summary>
+        internal static Dictionary<string, string> ReadSummaries(string docPaths)
+        {
+            return LoadDocs(docPaths);
+        }
+
+        /// <summary>
+        /// The summary of a non-generic <paramref name="method"/> in <paramref name="summaries"/>
+        /// (<see cref="ReadSummaries"/>), or null.
+        /// </summary>
+        internal static string FindMethodSummary(Dictionary<string, string> summaries, MethodInfo method)
+        {
+            return Doc(summaries, "M:" + DocTypeName(method.DeclaringType) + "." + method.Name + DocParameters(method.GetParameters()));
+        }
+
         private static Dictionary<string, string> LoadDocs(string docPaths)
         {
             var docs = new Dictionary<string, string>();
