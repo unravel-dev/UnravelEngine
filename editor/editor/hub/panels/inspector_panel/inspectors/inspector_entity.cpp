@@ -7,6 +7,7 @@
 #include <editor/imgui/integration/imgui_context_menu_style.h>
 #include <editor/imgui/integration/imgui_style.h>
 #include <editor/editing/component_clipboard.h>
+#include <editor/editing/script_commands.h>
 #include <editor/editing/actions/composite_action.h>
 #include "multi_edit.h"
 #include <editor/editing/editing_manager.h>
@@ -298,6 +299,8 @@ struct inspect_callbacks
     std::function<hpp::optional<component_clipboard::copied_component>()> find_pasted;
     /// Loads a copied component's values into this one.
     std::function<void(const component_clipboard::copied_component&)> on_paste_values;
+    /// Draws the component's own items of the settings popup, after the copy items: a script's commands.
+    std::function<void()> on_draw_commands;
 
     std::string icon;
     /// What other components on the entity have taken over from this one, shown above its
@@ -413,6 +416,79 @@ void draw_component_disable_note(const std::string& message)
     ImGui::PopStyleVar(2);
 }
 
+/// What a script command's item says when hovered: why it cannot run now, else its documentation.
+auto get_script_command_tooltip(const script_commands::command& cmd, const std::string& refusal) -> std::string
+{
+    if(!refusal.empty())
+    {
+        return refusal;
+    }
+    if(!cmd.summary.empty())
+    {
+        return cmd.summary;
+    }
+    return fmt::format("Runs {} on each selected entity that carries the script.", cmd.id);
+}
+
+/// A script's [ContextMenu] commands in its settings popup, after a separator. A command runs on @p targets that carry
+/// the script.
+void draw_script_command_items(rtti::context& ctx,
+                               const std::vector<const script_commands::command*>& commands,
+                               const std::vector<entt::handle>& targets)
+{
+    if(commands.empty())
+    {
+        return;
+    }
+    const auto refusal = script_commands::get_refusal(ctx);
+    ImGui::Separator();
+    for(const auto* cmd : commands)
+    {
+        ImGui::PushID(cmd->id.c_str());
+        if(ImGui::MenuItemIcon(ICON_MDI_PLAY, cmd->label.c_str(), nullptr, refusal.empty()))
+        {
+            script_commands::queue_run(ctx, cmd->id, targets);
+        }
+        ImGui::SetItemTooltipEx("%s", get_script_command_tooltip(*cmd, refusal).c_str());
+        ImGui::PopID();
+    }
+}
+
+/// The commands a script shows as buttons (ContextMenu's ShowAsButton), one a row at the end of its block.
+void draw_script_command_buttons(rtti::context& ctx,
+                                 const std::vector<const script_commands::command*>& commands,
+                                 const std::vector<entt::handle>& targets)
+{
+    const auto shown = std::count_if(commands.begin(),
+                                     commands.end(),
+                                     [](const script_commands::command* cmd)
+                                     {
+                                         return cmd->show_as_button;
+                                     });
+    if(shown == 0)
+    {
+        return;
+    }
+    const auto refusal = script_commands::get_refusal(ctx);
+    ImGui::Spacing();
+    ImGui::BeginDisabled(ImGui::IsReadonly() || !refusal.empty());
+    for(const auto* cmd : commands)
+    {
+        if(!cmd->show_as_button)
+        {
+            continue;
+        }
+        ImGui::PushID(cmd->id.c_str());
+        if(ImGui::Button(cmd->label.c_str(), ImVec2(-1.0f, 0.0f)))
+        {
+            script_commands::queue_run(ctx, cmd->id, targets);
+        }
+        ImGui::SetItemTooltipEx("%s", get_script_command_tooltip(*cmd, refusal).c_str());
+        ImGui::PopID();
+    }
+    ImGui::EndDisabled();
+}
+
 void draw_component_disable_notes(const std::vector<std::string>& notes)
 {
     for(size_t index = 0; index < notes.size(); ++index)
@@ -489,6 +565,10 @@ auto inspect_component(inspector_context& inspector_ctx, const std::string& name
                 callbacks.on_copy_all();
             }
             ImGui::SetItemTooltipEx("Copies every component of the entity. Add Component pastes them onto another one.");
+            if(callbacks.on_draw_commands)
+            {
+                callbacks.on_draw_commands();
+            }
             ImGui::Separator();
 
             bool removal_allowed = callbacks.can_remove();
@@ -1681,6 +1761,8 @@ auto inspector_entity::inspect(rtti::context& ctx,
 
                 auto name = type.get_fullname();
                 const auto& pretty_name = name;
+                // The script's [ContextMenu] commands, run on the selected entities that carry the script.
+                const auto commands = script_commands::find_context_menus(ctx, type);
 
                 inspect_callbacks callbacks;
                 callbacks.on_inspect = [&]() -> inspect_result
@@ -1763,6 +1845,7 @@ auto inspector_entity::inspect(rtti::context& ctx,
                     ImGui::PushReadonly(multi_edit::is_active());
                     inspect_res |= ::unravel::inspect_var(ctx, obj_var, obj_proxy, obj_info);
                     ImGui::PopReadonly();
+                    draw_script_command_buttons(ctx, commands, get_edit_targets(data));
                     return inspect_res;
                 };
 
@@ -1793,6 +1876,10 @@ auto inspector_entity::inspect(rtti::context& ctx,
                 callbacks.on_copy_all = [&]()
                 {
                     component_clipboard::set_clipboard(component_clipboard::copy_all_components(data));
+                };
+                callbacks.on_draw_commands = [&]()
+                {
+                    draw_script_command_items(ctx, commands, get_edit_targets(data));
                 };
 
                 callbacks.can_remove = []()

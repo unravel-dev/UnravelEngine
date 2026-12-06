@@ -7,6 +7,7 @@
 
 #include <editor/editing/editing_manager.h>
 #include <editor/editing/editor_actions.h>
+#include <editor/editing/script_commands.h>
 #include <editor/editing/prefab_bake.h>
 #include <editor/shortcuts.h>
 #include <editor/imgui/integration/imgui_context_menu_style.h>
@@ -29,9 +30,11 @@
 #include <editor/hub/panels/project_settings_panel/project_settings_panel.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/threading/threader.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <exception>
+#include <iterator>
 #include <string>
 #include <simulation/simulation.h>
 #include <version/version.h>
@@ -74,6 +77,139 @@ constexpr float HEADER_MCP_DOT_GAP = 0.4f;
 constexpr float HEADER_MCP_HEIGHT_SHARE = 0.8f;
 constexpr float HEADER_MCP_ROUNDING = 0.3f;
 constexpr ImU32 HEADER_MCP_HOVERED_COLOR = IM_COL32(255, 255, 255, 26);
+
+/// The menus of the menu bar a script's [MenuItem] path can name; its items go at their ends.
+constexpr std::array<const char*, 7> HEADER_BUILTIN_MENUS = {"File", "Edit", "Deploy", "Build", "Developer", "Windows", "Help"};
+
+/// The segments of a menu item's path.
+auto split_header_menu_path(const std::string& path) -> std::vector<std::string>
+{
+    std::vector<std::string> segments;
+    size_t start = 0;
+    while(start <= path.size())
+    {
+        const size_t slash = std::min(path.find('/', start), path.size());
+        segments.push_back(path.substr(start, slash - start));
+        start = slash + 1;
+    }
+    return segments;
+}
+
+/// The scripts' menu items under menu @p menu, by priority, then path.
+auto get_header_script_items(rtti::context& ctx, const std::string& menu) -> std::vector<const script_commands::command*>
+{
+    std::vector<const script_commands::command*> items;
+    for(const auto& cmd : script_commands::get_commands(ctx))
+    {
+        if(cmd.kind == script_system::script_command_kind::menu_item && split_header_menu_path(cmd.path).front() == menu)
+        {
+            items.push_back(&cmd);
+        }
+    }
+    std::stable_sort(items.begin(),
+                     items.end(),
+                     [](const script_commands::command* a, const script_commands::command* b)
+                     {
+                         return a->priority != b->priority ? a->priority < b->priority : a->path < b->path;
+                     });
+    return items;
+}
+
+/// Draws @p items, whose path segments before @p depth name the menus open now; a deeper segment opens a submenu at
+/// the place of its first item.
+void draw_header_script_items(rtti::context& ctx,
+                              const std::vector<const script_commands::command*>& items,
+                              size_t depth,
+                              const std::string& refusal)
+{
+    std::vector<std::string> drawn_submenus;
+    for(const auto* cmd : items)
+    {
+        const auto segments = split_header_menu_path(cmd->path);
+        if(segments.size() == depth + 1)
+        {
+            ImGui::PushID(cmd->id.c_str());
+            if(ImGui::MenuItem(cmd->label.c_str(), nullptr, false, refusal.empty()))
+            {
+                const auto selection = cmd->takes_selection
+                                           ? ctx.get_cached<editing_manager>().try_get_selections_as_copy<entt::handle>()
+                                           : std::vector<entt::handle>{};
+                script_commands::queue_run(ctx, cmd->id, selection);
+            }
+            ImGui::SetItemTooltipEx("%s",
+                                    !refusal.empty()        ? refusal.c_str()
+                                    : !cmd->summary.empty() ? cmd->summary.c_str()
+                                                            : "A command of the project's scripts.");
+            ImGui::PopID();
+            continue;
+        }
+        const auto& submenu = segments[depth];
+        if(std::find(drawn_submenus.begin(), drawn_submenus.end(), submenu) != drawn_submenus.end())
+        {
+            continue;
+        }
+        drawn_submenus.push_back(submenu);
+        if(ImGui::BeginMenu(submenu.c_str()))
+        {
+            std::vector<const script_commands::command*> inside;
+            std::copy_if(items.begin(),
+                         items.end(),
+                         std::back_inserter(inside),
+                         [&](const script_commands::command* other)
+                         {
+                             const auto other_segments = split_header_menu_path(other->path);
+                             return other_segments.size() > depth + 1 && other_segments[depth] == submenu;
+                         });
+            draw_header_script_items(ctx, inside, depth + 1, refusal);
+            ImGui::EndMenu();
+        }
+    }
+}
+
+/// The scripts' items of the built-in menu @p menu, after a separator at its end.
+void draw_header_script_menu_end(rtti::context& ctx, const char* menu)
+{
+    const auto items = get_header_script_items(ctx, menu);
+    if(items.empty())
+    {
+        return;
+    }
+    ImGui::Separator();
+    draw_header_script_items(ctx, items, 1, script_commands::get_refusal(ctx));
+}
+
+/// The menus the scripts' menu items name that the menu bar does not have, by name.
+void draw_header_script_menus(rtti::context& ctx)
+{
+    std::vector<std::string> menus;
+    for(const auto& cmd : script_commands::get_commands(ctx))
+    {
+        if(cmd.kind != script_system::script_command_kind::menu_item)
+        {
+            continue;
+        }
+        auto menu = split_header_menu_path(cmd.path).front();
+        const bool is_builtin = std::any_of(HEADER_BUILTIN_MENUS.begin(),
+                                            HEADER_BUILTIN_MENUS.end(),
+                                            [&](const char* builtin)
+                                            {
+                                                return menu == builtin;
+                                            });
+        if(!is_builtin && std::find(menus.begin(), menus.end(), menu) == menus.end())
+        {
+            menus.push_back(std::move(menu));
+        }
+    }
+    std::sort(menus.begin(), menus.end());
+    for(const auto& menu : menus)
+    {
+        if(ImGui::BeginMenu(menu.c_str()))
+        {
+            draw_header_script_items(ctx, get_header_script_items(ctx, menu), 1, script_commands::get_refusal(ctx));
+            ImGui::EndMenu();
+        }
+    }
+}
 
 void draw_script_mode_items()
 {
@@ -270,6 +406,7 @@ void header_panel::draw_menubar_child(rtti::context& ctx)
             {
                 editor_actions::close_project(ctx);
             }
+            draw_header_script_menu_end(ctx, "File");
             ImGui::EndMenu();
         }
 
@@ -313,6 +450,7 @@ void header_panel::draw_menubar_child(rtti::context& ctx)
                 parent_->get_project_settings_panel().show(true, "{}");
             }
 
+            draw_header_script_menu_end(ctx, "Edit");
             ImGui::EndMenu();
         }
 
@@ -323,6 +461,7 @@ void header_panel::draw_menubar_child(rtti::context& ctx)
                 editor_actions::open_deploy_window(ctx);
             }
 
+            draw_header_script_menu_end(ctx, "Deploy");
             ImGui::EndMenu();
         }
 
@@ -386,6 +525,7 @@ void header_panel::draw_menubar_child(rtti::context& ctx)
                 "One-time: tag the textures referenced by material slots with their authored color\n"
                 "space (base color / emissive = sRGB, data maps = linear), tag normal maps as normal\n"
                 "maps, which compile to two channels, and recompile the changed ones.");
+            draw_header_script_menu_end(ctx, "Build");
             ImGui::EndMenu();
         }
 
@@ -581,8 +721,10 @@ void header_panel::draw_menubar_child(rtti::context& ctx)
                 ImGui::EndMenu();
             }
 
+            draw_header_script_menu_end(ctx, "Developer");
             ImGui::EndMenu();
         }
+        draw_header_script_menus(ctx);
         if(ImGui::BeginMenu("Windows"))
         {
             if(ImGui::MenuItem("Style"))
@@ -618,6 +760,7 @@ void header_panel::draw_menubar_child(rtti::context& ctx)
                 parent_->get_profiler_timeline_panel().show(true);
             }
 
+            draw_header_script_menu_end(ctx, "Windows");
             ImGui::EndMenu();
         }
 
@@ -634,6 +777,7 @@ void header_panel::draw_menubar_child(rtti::context& ctx)
                 about_window_.open();
             }
 
+            draw_header_script_menu_end(ctx, "Help");
             ImGui::EndMenu();
         }
 
