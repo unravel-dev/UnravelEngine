@@ -13,6 +13,9 @@ using Unravel.Core;
 /// draws the flashing members in a call of their own. Other scripts
 /// spawn, find, damage and remove members through its methods; none of them allocates.
 /// Main thread only, except the step it runs on worker threads itself.
+/// In the editor, <see cref="OnValidate"/> keeps the settings in range and flags the ones that leave the horde
+/// unseen or still, <see cref="OnDrawGizmosSelected"/> draws where members stop and, in play, each member's
+/// radius, and <see cref="SpawnTestRing"/> and <see cref="Clear"/> are commands to test the horde in play.
 /// </summary>
 public class SampleHorde : ScriptComponent
 {
@@ -144,6 +147,13 @@ public class SampleHorde : ScriptComponent
     private const float DEGREES_TO_RADIANS = MathF.PI / 180.0f;
     /// <summary>Fastest the walk clip plays, as a share of its own speed, when a member is pushed faster than it walks.</summary>
     private const float MAX_WALK_RATE = 1.5f;
+    /// <summary>Most members whose radius <see cref="OnDrawGizmosSelected"/> draws, well below the editor's shape cap.</summary>
+    private const int GIZMO_MEMBER_LIMIT = 256;
+    private const int TEST_RING_COUNT = 64;
+    /// <summary>How far (m) outside the target's edge <see cref="SpawnTestRing"/> puts the members.</summary>
+    private const float TEST_RING_GAP = 8.0f;
+    private static readonly Color STOP_COLOR = new Color(1.0f, 0.35f, 0.2f, 1.0f);
+    private static readonly Color MEMBER_COLOR = new Color(0.3f, 0.8f, 1.0f, 1.0f);
 
     private Vector3[] positions;
     private Vector3[] nextPositions;
@@ -178,6 +188,8 @@ public class SampleHorde : ScriptComponent
     private readonly List<Event> pendingDeaths = new List<Event>();
     private readonly List<Event> deaths = new List<Event>();
     private readonly List<Event> contacts = new List<Event>();
+    // Set when play starts the script: the horde steps and draws only in play.
+    private bool isRunning;
 
     /// <summary>How many members are alive.</summary>
     public int count => memberCount;
@@ -187,6 +199,11 @@ public class SampleHorde : ScriptComponent
 
     /// <summary>The members touching the target at the last step (see <see cref="GetContacts"/>).</summary>
     public int contactCount => contacts.Count;
+
+    public override void OnStart()
+    {
+        isRunning = true;
+    }
 
     public override void OnUpdate()
     {
@@ -378,10 +395,101 @@ public class SampleHorde : ScriptComponent
     public int GetContacts(Span<Event> buffer) => Copy(contacts, buffer);
 
     /// <summary>Removes every member without deaths.</summary>
+    [ContextMenu("Remove All Members")]
     public void Clear()
     {
         positions = null;
         EnsureCapacity();
+    }
+
+    /// <summary>
+    /// Spawns a ring of members around the target, or around the horde's entity without one, to test the horde
+    /// in play. Outside play it spawns nothing: the horde steps and draws only while the game runs.
+    /// </summary>
+    /// <returns>How many members spawned; fewer than the ring holds when the horde is full.</returns>
+    [ContextMenu("Spawn Test Ring", ShowAsButton = true)]
+    public int SpawnTestRing()
+    {
+        if (!isRunning)
+        {
+            Log.Warning("SampleHorde spawns its test ring only in play, where the horde steps and draws its members.");
+            return 0;
+        }
+        Vector3 center = target.IsValid() ? target.transform.position : transform.position;
+        float ringRadius = targetRadius + TEST_RING_GAP;
+        int spawned = 0;
+        for (int i = 0; i < TEST_RING_COUNT; i++)
+        {
+            float angle = i * (2.0f * MathF.PI / TEST_RING_COUNT);
+            var offset = new Vector3(MathF.Sin(angle), 0.0f, MathF.Cos(angle)) * ringRadius;
+            if (!Spawn(center + offset).isValid)
+            {
+                break;
+            }
+            spawned++;
+        }
+        return spawned;
+    }
+
+    /// <summary>
+    /// Keeps the settings in range and flags the ones that leave the horde unseen or still. The editor calls it
+    /// after the values change: an Inspector edit, a tool's write, a paste, an undo, and when the scene opens.
+    /// </summary>
+    public override void OnValidate()
+    {
+        // A capacity of 0 would make every step reallocate the rows.
+        capacity = Math.Max(capacity, 1);
+        scale = MathF.Max(scale, 0.0f);
+        radius = MathF.Max(radius, MIN_RADIUS);
+        maxSpeed = MathF.Max(maxSpeed, 0.0f);
+        acceleration = MathF.Max(acceleration, 0.0f);
+        turnRate = MathF.Max(turnRate, 0.0f);
+        targetRadius = MathF.Max(targetRadius, 0.0f);
+        separation = MathF.Max(separation, 0.0f);
+        bakeFramesPerSecond = MathF.Max(bakeFramesPerSecond, 1.0f);
+        hurtFlashSeconds = MathF.Max(hurtFlashSeconds, 0.0f);
+        if (mesh == null)
+        {
+            WarnField(nameof(mesh), "No mesh is set, so the members are not drawn.");
+        }
+        if (!target.IsValid())
+        {
+            WarnField(nameof(target), "No target is set, so the members stand where they spawn.");
+        }
+        if (health <= 0.0f)
+        {
+            WarnField(nameof(health), "Members that spawn without health die at the first hit, however small.");
+        }
+        if (attackClip != null && walkClip == null)
+        {
+            WarnField(nameof(attackClip), "The attack clip plays only when a walk clip is set.");
+        }
+    }
+
+    /// <summary>
+    /// Draws, while the horde's entity is selected, the circle where members stop around the target and, in play,
+    /// the radius of the first members alive with a label of how many are alive.
+    /// </summary>
+    public override void OnDrawGizmosSelected()
+    {
+        if (target.IsValid())
+        {
+            Gizmos.DrawCircle(target.transform.position, Vector3.up, targetRadius + radius, STOP_COLOR);
+        }
+        if (!isRunning || positions == null)
+        {
+            return;
+        }
+        int drawn = 0;
+        for (int row = 0; row < rowCount && drawn < GIZMO_MEMBER_LIMIT; row++)
+        {
+            if (alive[row])
+            {
+                Gizmos.DrawCircle(positions[row], Vector3.up, radius, MEMBER_COLOR);
+                drawn++;
+            }
+        }
+        Gizmos.DrawLabel(transform.position + Vector3.up * 2.0f, $"{memberCount} alive", Color.white);
     }
 
     private void Step(float dt)

@@ -48,15 +48,19 @@ scripts_get_source {"path":"engine:/data/scripts/input/Input.cs"}
 
 ## Start from a sample, not a blank file
 
-`engine:/data/scripts/samples/` holds five working components. They are the fastest
+`engine:/data/scripts/samples/` holds working components. They are the fastest
 way to see the idioms in context:
 
 - `SampleCharacterController.cs` - movement driven by `Input` actions through
   `CharacterControllerComponent`
 - `SampleMouseLookComponent.cs` - mouse-delta look
-- `SampleOrbitComponent.cs` - transform animation over time
+- `SampleOrbitComponent.cs` - transform animation over time, with the editor hooks: `OnValidate`
+  with a `WarnField`, `OnDrawGizmosSelected` and a `[ContextMenu]` shown as a button
+- `SampleHorde.cs` - thousands of enemies as arrays drawn with one instanced call, with gizmos and
+  `[ContextMenu]` commands that spawn and clear members in play
 - `SampleUIWrapperController.cs` - driving a `UIDocument` from script
 - `SampleHudController.cs` - a HUD bound to a data model
+- `SampleTouchJoystick.cs` - on-screen stick and buttons that drive the virtual gamepad
 
 Read the one closest to the task before writing anything.
 
