@@ -6,6 +6,8 @@
 #include <editor/editing/actions/actions.h>
 #include <editor/editing/editor_actions.h>
 #include <editor/editing/script_commands.h>
+#include <editor/hub/panels/inspector_panel/inspectors/inspector_script_members.h>
+#include <editor/scripting/editor_script_system.h>
 #include <editor/system/project_manager.h>
 #include <editor/system/mcp_manager.h>
 #include <engine/assets/asset_manager.h>
@@ -133,13 +135,31 @@ void note_written_source(const fs::path& absolute)
     sources.paths.insert_or_assign(normalize_source_path(absolute), absolute);
 }
 
-/// Drops the noted sources the last build compiled, or that no longer exist; whether any are left.
-auto has_unbuilt_sources(const asset_compiler::script_compilation_result& last) -> bool
+/// Queues a build of each library the scripts at @p keys belong to: the project's, or its editor scripts'.
+void queue_builds_of(const std::vector<std::string>& keys)
+{
+    std::set<std::string> libraries;
+    for(const auto& key : keys)
+    {
+        libraries.insert(script_system::get_script_library(key));
+    }
+    for(const auto& library : libraries)
+    {
+        script_system::set_needs_recompile(library, true);
+    }
+}
+
+/// Drops the noted sources the last builds of the project's libraries compiled, or that no longer exist; whether any
+/// are left.
+auto has_unbuilt_sources(const std::vector<asset_compiler::script_compilation_result>& builds) -> bool
 {
     std::set<std::string> built;
-    for(const auto& file : last.files)
+    for(const auto& last : builds)
     {
-        built.insert(normalize_source_path(file));
+        for(const auto& file : last.files)
+        {
+            built.insert(normalize_source_path(file));
+        }
     }
     auto& sources = get_unbuilt_sources();
     std::lock_guard<std::mutex> lock(sources.mutex);
@@ -266,6 +286,157 @@ auto collect_script_entities(scene& scn) -> std::unordered_map<std::string, scri
     return by_type;
 }
 
+/// The name a condition's effect or a help box's type has in the JSON of scripts_list_types.
+auto condition_effect_name(script_member_presentation::condition_effect effect) -> const char*
+{
+    using condition_effect = script_member_presentation::condition_effect;
+    switch(effect)
+    {
+        case condition_effect::show:
+            return "show";
+        case condition_effect::hide:
+            return "hide";
+        case condition_effect::enable:
+            return "enable";
+        case condition_effect::disable:
+            return "disable";
+    }
+    return "show";
+}
+
+auto message_type_name(script_member_presentation::message_type type) -> const char*
+{
+    using message_type = script_member_presentation::message_type;
+    switch(type)
+    {
+        case message_type::none:
+            return "none";
+        case message_type::info:
+            return "info";
+        case message_type::warning:
+            return "warning";
+        case message_type::error:
+            return "error";
+    }
+    return "info";
+}
+
+/// What the attributes of one member ask of its Inspector row, only what differs from a plain row.
+auto script_member_presentation_to_json(const script_member_presentation& member) -> std::string
+{
+    std::vector<std::string> fields;
+    if(member.order != 0)
+    {
+        fields.push_back(fmt::format(R"("order":{})", member.order));
+    }
+    if(member.is_flags_enum)
+    {
+        fields.emplace_back(R"("flags":true)");
+    }
+    if(!member.label.empty())
+    {
+        fields.push_back(R"("label":)" + make_json_string(member.label));
+    }
+    if(!member.tooltip.empty())
+    {
+        fields.push_back(R"("tooltip":)" + make_json_string(member.tooltip));
+    }
+    if(!member.headers.empty())
+    {
+        fields.push_back(R"("headers":)" + strings_to_json_array(member.headers));
+    }
+    if(member.space > 0.0f)
+    {
+        fields.push_back(fmt::format(R"("space":{})", member.space));
+    }
+    if(member.min)
+    {
+        fields.push_back(fmt::format(R"("min":{})", *member.min));
+    }
+    if(member.max)
+    {
+        fields.push_back(fmt::format(R"("max":{})", *member.max));
+    }
+    if(member.step)
+    {
+        fields.push_back(fmt::format(R"("step":{})", *member.step));
+    }
+    if(member.is_read_only)
+    {
+        fields.emplace_back(R"("read_only":true)");
+    }
+    if(member.is_delayed)
+    {
+        fields.emplace_back(R"("delayed":true)");
+    }
+    if(member.is_foldable)
+    {
+        fields.emplace_back(R"("foldable":true)");
+    }
+    if(member.text_area_min_lines > 0)
+    {
+        fields.push_back(fmt::format(R"("text_area":{{"min_lines":{},"max_lines":{}}})",
+                                     member.text_area_min_lines,
+                                     member.text_area_max_lines));
+    }
+    if(!member.shows_alpha || member.is_hdr)
+    {
+        fields.push_back(fmt::format(R"("color":{{"alpha":{},"hdr":{}}})",
+                                     bool_to_json(member.shows_alpha),
+                                     bool_to_json(member.is_hdr)));
+    }
+    if(!member.help_boxes.empty())
+    {
+        std::vector<std::string> boxes;
+        for(const auto& box : member.help_boxes)
+        {
+            boxes.push_back(fmt::format(R"({{"type":"{}","text":{}}})",
+                                        message_type_name(box.type),
+                                        make_json_string(box.text)));
+        }
+        fields.push_back(fmt::format(R"("help":[{}])", fmt::join(boxes, ",")));
+    }
+    if(!member.conditions.empty())
+    {
+        std::vector<std::string> conditions;
+        for(const auto& condition : member.conditions)
+        {
+            conditions.push_back(fmt::format(R"({{"effect":"{}","member":{},"values":[{}]}})",
+                                             condition_effect_name(condition.effect),
+                                             make_json_string(condition.member),
+                                             fmt::join(condition.values, ",")));
+        }
+        fields.push_back(fmt::format(R"("conditions":[{}])", fmt::join(conditions, ",")));
+    }
+    return fmt::format("{{{}}}", fmt::join(fields, ","));
+}
+
+/// The members of a script type whose attributes change their Inspector rows, by name. A [Hide] member has no row
+/// and is left out, as is one whose attributes ask for nothing the editor follows.
+auto script_members_to_json(const script_type_presentation& presentation) -> std::string
+{
+    std::vector<std::string> names;
+    names.reserve(presentation.members.size());
+    for(const auto& entry : presentation.members)
+    {
+        if(!entry.second.is_hidden)
+        {
+            names.push_back(entry.first);
+        }
+    }
+    std::sort(names.begin(), names.end());
+    std::vector<std::string> entries;
+    for(const auto& name : names)
+    {
+        const auto member = script_member_presentation_to_json(presentation.find(name));
+        if(member != "{}")
+        {
+            entries.push_back(make_json_string(name) + ":" + member);
+        }
+    }
+    return fmt::format("{{{}}}", fmt::join(entries, ","));
+}
+
 /// One entry of scripts_list_commands.
 auto script_command_to_json(const script_commands::command& cmd,
                             const std::unordered_map<std::string, script_type_entities>& entities) -> std::string
@@ -289,6 +460,10 @@ auto script_command_to_json(const script_commands::command& cmd,
         const auto found = entities.find(cmd.type_name);
         const auto none = script_type_entities{};
         const auto& carrying = found != entities.end() ? found->second : none;
+        if(!cmd.member.empty())
+        {
+            json += R"(,"field":)" + make_json_string(cmd.member);
+        }
         json += fmt::format(R"(,"show_as_button":{},"entity_count":{},"entity_ids":{})",
                             bool_to_json(cmd.show_as_button),
                             carrying.count,
@@ -335,10 +510,13 @@ void register_script_tools(mcp_tool_registry& registry)
          .description =
              "List the C# ScriptComponent type full names - project and engine - that "
              "scene_add_components_batch adds as component Script with that type_name. With details true each "
-             "entry is {type_name, hooks, commands}: hooks names the editor hooks the type overrides (OnDrawGizmos "
-             "and OnDrawGizmosSelected, which the editor calls in every frame, and OnValidate, which it calls after "
-             "the script's values change); commands names its [ContextMenu] commands, which scripts_run_command "
-             "runs.",
+             "entry is {type_name, hooks, commands, members}: hooks names the editor hooks the type overrides "
+             "(OnDrawGizmos and OnDrawGizmosSelected, which the editor calls in every frame, and OnValidate, which it "
+             "calls after the script's values change); commands names its [ContextMenu] commands and the "
+             "[ContextMenuItem] items of its fields, which scripts_run_command runs; members maps each field or "
+             "property whose attributes change its Inspector row to what they ask for (order, flags, label, "
+             "tooltip, headers, space, min, max, step, read_only, delayed, foldable, text_area, color, help, "
+             "conditions); a [Hide] member has no row and is not listed.",
          .input_schema_json = R"({"type":"object","properties":{"details":{"type":"boolean"}}})",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
@@ -375,14 +553,18 @@ void register_script_tools(mcp_tool_registry& registry)
                      hook_names.emplace_back("OnValidate");
                  }
                  std::vector<std::string> command_names;
-                 for(const auto* cmd : script_commands::find_context_menus(ctx, type))
+                 for(const auto& cmd : script_commands::get_commands(ctx))
                  {
-                     command_names.push_back(cmd->id);
+                     if(cmd.kind == script_system::script_command_kind::context_menu && cmd.type.equals(type))
+                     {
+                         command_names.push_back(cmd.id);
+                     }
                  }
-                 entries.push_back(fmt::format(R"({{"type_name":{},"hooks":{},"commands":{}}})",
+                 entries.push_back(fmt::format(R"({{"type_name":{},"hooks":{},"commands":{},"members":{}}})",
                                                make_json_string(type.get_fullname()),
                                                strings_to_json_array(hook_names),
-                                               strings_to_json_array(command_names)));
+                                               strings_to_json_array(command_names),
+                                               script_members_to_json(get_script_type_presentation(ctx, type))));
              }
              if(!details)
              {
@@ -512,9 +694,11 @@ void register_script_tools(mcp_tool_registry& registry)
         {.name = "scripts_list_commands",
          .description =
              "List the editor commands the project's and the engine's scripts declare: [ContextMenu] methods of script "
-             "components, which run on entities carrying the script, and [MenuItem] static methods, which sit in the "
-             "menu bar and may take the selected entities. Each entry: command (the name scripts_run_command takes), "
-             "kind (context_menu or menu_item), label, path (menu items), type_name, method, takes_selection, "
+             "components and the methods [ContextMenuItem] items of their fields name, which run on entities carrying "
+             "the script, and [MenuItem] static methods, which sit in the menu bar and may take the selected entities. "
+             "Each entry: command (the name scripts_run_command takes), kind (context_menu or menu_item), label, "
+             "field (the field whose Inspector row lists a [ContextMenuItem] item), path (menu items), type_name, "
+             "method, takes_selection, "
              "show_as_button, priority, summary, and for a context menu entity_count with the first entity_ids of the "
              "scene being edited (or the running game) that carry its script. Optional type_name (full or short name) "
              "or entity_id keeps the commands of that script type or of that entity's scripts. warnings names methods "
@@ -654,6 +838,7 @@ void register_script_tools(mcp_tool_registry& registry)
              constexpr int64_t k_max_wait_ms = 300000;
              constexpr auto k_poll_interval = std::chrono::milliseconds(100);
              constexpr const char* k_protocol = "app";
+             constexpr const char* k_editor_library = asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY;
 
              auto& mcp = ctx.get_cached<mcp_manager>();
              bool wait = false;
@@ -664,6 +849,7 @@ void register_script_tools(mcp_tool_registry& registry)
              {
                  bool pending{false};
                  bool has_errors{false};
+                 std::vector<asset_compiler::script_compilation_result> editor_builds;
              };
              auto query = [&]() -> hpp::optional<build_state>
              {
@@ -675,9 +861,14 @@ void register_script_tools(mcp_tool_registry& registry)
                              return {};
                          }
                          const auto& scripts = ctx.get_cached<script_system>();
-                         const bool pending = scripts.is_build_pending(k_protocol) ||
-                                              has_unbuilt_sources(asset_compiler::get_last_script_compilation(k_protocol));
-                         return {.pending = pending, .has_errors = scripts.has_compilation_errors()};
+                         const bool pending =
+                             scripts.is_build_pending(k_protocol) || editor_script_system::is_build_pending(scripts) ||
+                             has_unbuilt_sources({asset_compiler::get_last_script_compilation(k_protocol),
+                                                  asset_compiler::get_last_script_compilation(k_editor_library)});
+                         return {.pending = pending,
+                                 .has_errors =
+                                     scripts.has_compilation_errors() || editor_script_system::has_compilation_errors(ctx),
+                                 .editor_builds = editor_script_system::get_last_builds(ctx)};
                      });
              };
 
@@ -715,7 +906,16 @@ void register_script_tools(mcp_tool_registry& registry)
                  return json;
              };
 
-             const auto last = asset_compiler::get_last_script_compilation(k_protocol);
+             // The editor's libraries build on their own: the diagnostics of those that count for this project join
+             // the game's.
+             auto last = asset_compiler::get_last_script_compilation(k_protocol);
+             for(const auto& editor_last : state->editor_builds)
+             {
+                 last.has_run = true;
+                 last.succeeded = last.succeeded && editor_last.succeeded;
+                 last.errors.insert(last.errors.end(), editor_last.errors.begin(), editor_last.errors.end());
+                 last.warnings.insert(last.warnings.end(), editor_last.warnings.begin(), editor_last.warnings.end());
+             }
              return {.text = fmt::format(
                          R"({{"building":{},"has_errors":{},"last_build":{{"ran":{},"succeeded":{},"errors":{},"warnings":{}}}{}}})",
                          bool_to_json(state->pending),
@@ -819,6 +1019,7 @@ void register_script_tools(mcp_tool_registry& registry)
              size_t ok_count = 0;
              size_t requested = 0;
              const std::string protocol = k_script_protocol;
+             std::vector<std::string> written_keys;
              bool all_imported = true;
              for(auto el : items_arr)
              {
@@ -881,6 +1082,7 @@ void register_script_tools(mcp_tool_registry& registry)
                      continue;
                  }
                  note_written_source(absolute);
+                 written_keys.push_back(source_key);
                  all_imported &= is_script_imported(ctx, absolute);
                  ++ok_count;
                  results += fmt::format(R"({{"ok":true,"key":{},"bytes":{}}})", make_json_string(source_key), code.size());
@@ -889,7 +1091,7 @@ void register_script_tools(mcp_tool_registry& registry)
              const bool build_now = recompile && ok_count > 0 && !protocol.empty() && all_imported;
              if(build_now)
              {
-                 script_system::set_needs_recompile(protocol, true);
+                 queue_builds_of(written_keys);
              }
              return {.text = fmt::format(R"({{"results":{},"count":{},"requested":{},"recompile":{},"build":"{}","protocol":{}}})",
                                          results,
@@ -934,6 +1136,7 @@ std::string results = "[";
              size_t ok_count = 0;
              size_t requested = 0;
              const std::string protocol = k_script_protocol;
+             std::vector<std::string> written_keys;
              bool all_imported = true;
              for(auto el : items_arr)
              {
@@ -983,6 +1186,7 @@ std::string results = "[";
                  all_imported &= is_script_imported(ctx, dst);
                  ++ok_count;
                  const auto key = fs::convert_to_protocol(dst).generic_string();
+                 written_keys.push_back(key);
                  results += fmt::format(R"({{"ok":true,"path":{},"key":{},"type_name":{}}})",
                                         make_json_string(dst.generic_string()),
                                         make_json_string(key),
@@ -992,7 +1196,7 @@ std::string results = "[";
              const bool build_now = recompile && ok_count > 0 && !protocol.empty() && all_imported;
              if(build_now)
              {
-                 script_system::set_needs_recompile(protocol, true);
+                 queue_builds_of(written_keys);
              }
              return {.text = fmt::format(R"({{"results":{},"count":{},"requested":{},"recompile":{},"build":"{}","protocol":{}}})",
                                          results,

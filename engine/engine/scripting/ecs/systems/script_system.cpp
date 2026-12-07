@@ -59,7 +59,6 @@ constexpr std::chrono::milliseconds compilation_poll_interval(16);
 std::atomic<recompile_command> needs_recompile{};
 std::mutex container_mutex;
 std::vector<std::string> needs_to_recompile;
-std::atomic<uint64_t> compilation_version{};
 
 /// What a protocol's library was last built from. Every change queued for its sources bumps
 /// source_generation and a build records the generation it read, so the library is current when
@@ -70,12 +69,79 @@ struct library_build
     uint64_t source_generation{};
     uint64_t built_generation{};
     uint64_t sources_stamp{};
+    /// The installs of its references (library_installs) that were in place when the last build read them.
+    std::map<std::string, uint64_t> reference_installs;
     bool is_built{};
     bool is_debug{};
 };
 
 /// Guarded by container_mutex.
 std::map<std::string, library_build> library_builds;
+
+/// How many builds of each library were moved to its compiled key (script_system::install_library): a library built
+/// against another is out of date once a newer build of that one is in place. Guarded by container_mutex.
+std::map<std::string, uint64_t> library_installs;
+
+/// The libraries the script system builds: the engine's, the app's, and the ones registered besides them.
+struct library_registry
+{
+    std::mutex mutex;
+    std::vector<script_system::library_desc> libraries{
+        {.name = "engine", .protocol = "engine"},
+        {.name = "app", .protocol = "app", .references = {"engine"}},
+    };
+};
+
+/// Whether loading a build of @p library reloads the scenes: the engine's and the game's libraries, which this system
+/// loads itself. Other systems load the other libraries (the editor's).
+auto is_scene_script_library(const std::string& library) -> bool
+{
+    return library == "engine" || library == "app";
+}
+
+/// Takes the queued libraries that build now, leaving the others queued: while @p game_libraries_wait, the engine's
+/// and the game's stay.
+auto take_queued_script_libraries(bool game_libraries_wait) -> std::vector<std::string>
+{
+    std::lock_guard<std::mutex> lock(container_mutex);
+    std::vector<std::string> taken;
+    std::erase_if(needs_to_recompile,
+                  [&](const std::string& library)
+                  {
+                      if(game_libraries_wait && is_scene_script_library(library))
+                      {
+                          return false;
+                      }
+                      taken.push_back(library);
+                      return true;
+                  });
+    if(!needs_to_recompile.empty())
+    {
+        needs_recompile = recompile_command::compile_at_schedule;
+    }
+    return taken;
+}
+
+auto get_library_registry() -> library_registry&
+{
+    static library_registry registry;
+    return registry;
+}
+
+/// The registered library named @p library, copied, or empty when none is.
+auto find_registered_library(const std::string& library) -> hpp::optional<script_system::library_desc>
+{
+    auto& registry = get_library_registry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    for(const auto& desc : registry.libraries)
+    {
+        if(desc.name == library)
+        {
+            return desc;
+        }
+    }
+    return {};
+}
 
 /// The result of a script build, with the loading screen drawn while it runs: a build takes
 /// seconds and reports nothing on its own.
@@ -90,15 +156,22 @@ auto wait_for_compilation(rtti::context& ctx, tpp::job_future<bool> job) -> bool
     return job.get();
 }
 
-/// Caller holds container_mutex.
-void mark_sources_changed(const std::string& protocol)
+/// Caller holds container_mutex. The libraries built against this one see its change once a build of it is installed
+/// (library_installs).
+void mark_sources_changed(const std::string& library)
 {
-    ++library_builds[protocol].source_generation;
-    // App scripts are built against the engine library: a new engine library needs a new app build.
-    if(protocol == "engine")
+    ++library_builds[library].source_generation;
+}
+
+/// The installs of @p library's references in place now. Caller holds container_mutex.
+auto get_reference_installs(const std::string& library) -> std::map<std::string, uint64_t>
+{
+    std::map<std::string, uint64_t> installs;
+    for(const auto& reference : script_system::get_library_references(library))
     {
-        ++library_builds["app"].source_generation;
+        installs[reference] = library_installs[reference];
     }
+    return installs;
 }
 
 auto get_source_generation(const std::string& protocol) -> uint64_t
@@ -110,6 +183,7 @@ auto get_source_generation(const std::string& protocol) -> uint64_t
 void record_library_build(const std::string& protocol,
                           uint64_t generation,
                           uint64_t sources_stamp,
+                          std::map<std::string, uint64_t> reference_installs,
                           bool debug,
                           bool is_built)
 {
@@ -117,23 +191,20 @@ void record_library_build(const std::string& protocol,
     auto& build = library_builds[protocol];
     build.built_generation = generation;
     build.sources_stamp = sources_stamp;
+    build.reference_installs = std::move(reference_installs);
     build.is_debug = debug;
     build.is_built = is_built;
 }
 
-/// A digest of the protocol's script sources as they are on disk, their paths and write times; it
+/// A digest of the library's script sources as they are on disk, their paths and write times; it
 /// does not depend on the order the asset manager lists them in.
-auto get_sources_stamp(asset_manager& am, const std::string& protocol) -> uint64_t
+auto get_sources_stamp(asset_manager& am, const std::string& library) -> uint64_t
 {
     constexpr uint64_t mix = 0x9E3779B97F4A7C15ull;
     uint64_t stamp = 0;
-    for(const auto& asset : am.get_assets<script>(protocol))
+    for(const auto& key : script_system::get_library_scripts(am, library))
     {
-        if(!asset)
-        {
-            continue;
-        }
-        const auto path = fs::resolve_protocol(asset.id());
+        const auto path = fs::resolve_protocol(key);
         fs::error_code ec;
         const auto write_time = uint64_t(fs::last_write_time(path, ec).time_since_epoch().count());
         uint64_t entry = uint64_t(std::hash<std::string>{}(path.string()));
@@ -158,20 +229,15 @@ auto is_script_source(const std::string& location) -> bool
 /// import, a package, a pull) enters the database at once, but each file reaches the asset manager, which a build
 /// reads its sources from, only when its own asset compile has finished, behind the compile jobs queued before it.
 /// A build in between reads part of the batch and fails on the types the rest declares.
-auto count_sources_in_flight(asset_manager& am, const std::string& protocol) -> std::size_t
+auto count_sources_in_flight(asset_manager& am, const std::string& library) -> std::size_t
 {
-    std::set<std::string> loaded;
-    for(const auto& asset : am.get_assets<script>(protocol))
-    {
-        if(asset)
-        {
-            loaded.insert(asset.id());
-        }
-    }
+    const auto keys = script_system::get_library_scripts(am, library);
+    std::set<std::string> loaded(keys.begin(), keys.end());
     std::size_t not_loaded = 0;
-    for(const auto& location : am.get_all_assets(protocol + ":/"))
+    for(const auto& location : am.get_all_assets(script_system::get_library_protocol(library) + ":/"))
     {
-        if(is_script_source(location) && loaded.erase(location) == 0)
+        if(is_script_source(location) && script_system::get_script_library(location) == library &&
+           loaded.erase(location) == 0)
         {
             ++not_loaded;
         }
@@ -323,12 +389,12 @@ void script_system::log_exception(const dotnet::exception& e, const hpp::source_
     }
 }
 
-void script_system::copy_compiled_lib(const fs::path& from, const fs::path& to)
+auto script_system::copy_compiled_lib(const fs::path& from, const fs::path& to) -> bool
 {
     fs::error_code er;
     if(!fs::copy_file(from, to, fs::copy_options::overwrite_existing, er))
     {
-        return;
+        return false;
     }
     fs::remove(from, er);
 
@@ -344,6 +410,7 @@ void script_system::copy_compiled_lib(const fs::path& from, const fs::path& to)
         }
         fs::remove(from_companions[i], er);
     }
+    return true;
 }
 
 void script_system::remove_compiled_lib(const fs::path& lib)
@@ -523,6 +590,7 @@ auto script_system::init(rtti::context& ctx, const cmd_line::parser& parser) -> 
 {
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
     get_script_thread_id() = std::this_thread::get_id();
+    ctx_ = &ctx;
 
     auto& ev = ctx.get_cached<events>();
     // Scripts run after the scene-system band on purpose: animation_system
@@ -666,13 +734,7 @@ auto script_system::load_engine_domain(rtti::context& ctx, bool recompile) -> bo
     domain_ = std::make_unique<dotnet::domain>("Unravel.Engine");
     dotnet::domain::set_current_domain(domain_.get());
 
-    auto engine_script_lib = fs::resolve_protocol(get_lib_compiled_key("engine"));
-    auto engine_script_lib_temp = fs::resolve_protocol(get_lib_temp_compiled_key("engine"));
-
-    {
-        std::lock_guard<std::mutex> lock(library_files_mutex);
-        copy_compiled_lib(engine_script_lib_temp, engine_script_lib);
-    }
+    const auto engine_script_lib = install_library("engine");
 
     auto assembly = domain_->get_assembly(engine_script_lib.string());
     // print_assembly_info(assembly);
@@ -765,11 +827,16 @@ auto script_system::load_engine_domain(rtti::context& ctx, bool recompile) -> bo
         models.get_method("internal_n2m_describe", 4));
 
     ++libraries_version_;
+    ctx.get_cached<events>().on_script_library_loaded(ctx, "engine");
     return true;
 }
 void script_system::unload_engine_domain()
 {
     APPLOG_TRACE_PERF_NAMED(std::chrono::milliseconds, "Unload Engine Domain");
+    if(domain_ && ctx_)
+    {
+        ctx_->get_cached<events>().on_script_library_unloading(*ctx_, "engine");
+    }
     ++libraries_version_;
     commands_ = {};
     cache_ = {};
@@ -809,28 +876,17 @@ auto script_system::load_app_domain(rtti::context& ctx, bool recompile) -> bool
     app_domain_ = std::make_unique<dotnet::domain>("Unravel.App");
     dotnet::domain::set_current_domain(app_domain_.get());
 
-    auto app_script_lib = fs::resolve_protocol(get_lib_compiled_key("app"));
-    auto app_script_lib_temp = fs::resolve_protocol(get_lib_temp_compiled_key("app"));
-
-    {
-        std::lock_guard<std::mutex> lock(library_files_mutex);
-        copy_compiled_lib(app_script_lib_temp, app_script_lib);
-    }
+    const auto app_script_lib = install_library("app");
 
     // Everything a load changes is set on this thread before the next frame reads it.
     ++libraries_version_;
     app_cache_.scriptable_component_types.clear();
     app_cache_.assembly = {};
-    if(!is_deploy_mode)
+    if(!is_deploy_mode && get_library_scripts(ctx.get_cached<asset_manager>(), "app").empty())
     {
-        auto& am = ctx.get_cached<asset_manager>();
-        auto assets = am.get_assets<script>("app");
-        // assets include the empty asset
-        if(assets.size() <= 1)
-        {
-            append_engine_scriptable_component_types();
-            return result;
-        }
+        append_engine_scriptable_component_types();
+        ctx.get_cached<events>().on_script_library_loaded(ctx, "app");
+        return result;
     }
 
     fs::error_code ec;
@@ -877,7 +933,51 @@ auto script_system::load_app_domain(rtti::context& ctx, bool recompile) -> bool
     }
 
     append_engine_scriptable_component_types();
+    ctx.get_cached<events>().on_script_library_loaded(ctx, "app");
     return result;
+}
+
+auto script_system::is_app_domain_loaded() const -> bool
+{
+    return app_domain_ != nullptr;
+}
+
+auto script_system::install_library(const std::string& library) -> fs::path
+{
+    const auto lib = fs::resolve_protocol(get_lib_compiled_key(library));
+    const auto temp = fs::resolve_protocol(get_lib_temp_compiled_key(library));
+    {
+        std::lock_guard<std::mutex> lock(library_files_mutex);
+        fs::error_code ec;
+        if(fs::exists(temp, ec))
+        {
+            if(copy_compiled_lib(temp, lib))
+            {
+                std::lock_guard<std::mutex> installs_lock(container_mutex);
+                ++library_installs[library];
+            }
+            else
+            {
+                APPLOG_WARNING("The new build of the {} scripts could not replace the old one, which stays in use.",
+                               library);
+            }
+        }
+    }
+    reloads_pending_.erase(library);
+    return lib;
+}
+
+void script_system::set_command_library(const std::string& library, const dotnet::assembly& assembly)
+{
+    if(assembly.valid())
+    {
+        command_libraries_[library] = assembly;
+    }
+    else
+    {
+        command_libraries_.erase(library);
+    }
+    ++libraries_version_;
 }
 
 auto script_system::get_addable_script_component_types(const dotnet::assembly& assembly) const -> std::vector<dotnet::type>
@@ -929,6 +1029,10 @@ void script_system::unload_app_domain()
 {
     APPLOG_TRACE_PERF_NAMED(std::chrono::milliseconds, "Unload App Domain");
 
+    if(app_domain_ && ctx_)
+    {
+        ctx_->get_cached<events>().on_script_library_unloading(*ctx_, "app");
+    }
     ++libraries_version_;
     commands_ = {};
     app_cache_ = {};
@@ -1210,11 +1314,9 @@ void script_system::on_frame_update(rtti::context& ctx, const frame_times& times
     APP_SCOPE_PERF("Script/System Update");
 
     auto& play = ctx.get_cached<play_mode>();
-    if(!play.is_active())
-    {
-        // Polls on real time, so a time scale of 0 set while editing does not stop it.
-        check_for_recompile(ctx, times.real, true);
-    }
+    // Polls on real time, so a time scale of 0 does not stop it. While playing, only the editor's libraries build:
+    // loading the engine's or the game's would reload the scenes.
+    check_for_recompile(ctx, times.real, true, play.is_active());
 
     is_updating_ = true;
 
@@ -1603,14 +1705,16 @@ auto encode_script_argument(const script_system::script_argument& argument) -> s
         argument);
 }
 
-/// The XML documentation files of the engine and game script libraries, ';'-separated. A
-/// library that was never built simply has no file; the index skips it.
-auto get_api_doc_paths() -> std::string
+/// The XML documentation files of the engine and game script libraries and of @p more_libraries,
+/// ';'-separated. A library that was never built simply has no file; the index skips it.
+auto get_api_doc_paths(const std::vector<std::string>& more_libraries = {}) -> std::string
 {
+    std::vector<std::string> libraries{"engine", "app"};
+    libraries.insert(libraries.end(), more_libraries.begin(), more_libraries.end());
     std::string paths;
-    for(const char* protocol : {"engine", "app"})
+    for(const auto& library : libraries)
     {
-        auto doc = fs::resolve_protocol(script_system::get_lib_compiled_key(protocol));
+        auto doc = fs::resolve_protocol(script_system::get_lib_compiled_key(library));
         doc.replace_extension(".xml");
         paths += (paths.empty() ? "" : ";") + doc.string();
     }
@@ -1944,6 +2048,10 @@ struct script_command_listing
             {
                 add_context_menu(fields, list);
             }
+            else if(fields.size() == 6 && fields[0] == "field_menu")
+            {
+                add_field_menu(fields, list);
+            }
             else if(fields.size() == 8 && fields[0] == "menu_item")
             {
                 add_menu_item(fields, list);
@@ -1952,9 +2060,9 @@ struct script_command_listing
     }
 
 private:
-    void add_context_menu(const std::vector<std::string>& fields, script_system::script_command_list& list) const
+    /// The script type named @p type_name in this listing's library; invalid when an entity cannot take it.
+    auto find_script_type(const std::string& type_name) const -> dotnet::type
     {
-        const auto& type_name = fields[1];
         const auto found = std::find_if(scriptable->begin(),
                                         scriptable->end(),
                                         [&](const dotnet::type& type)
@@ -1963,6 +2071,17 @@ private:
                                         });
         // A type of this name from the other library (an app type shadowing an engine one) is not this command's.
         if(found == scriptable->end() || !library.get_type(type_name).equals(*found))
+        {
+            return {};
+        }
+        return *found;
+    }
+
+    void add_context_menu(const std::vector<std::string>& fields, script_system::script_command_list& list) const
+    {
+        const auto& type_name = fields[1];
+        const auto type = find_script_type(type_name);
+        if(!type.valid())
         {
             return;
         }
@@ -1974,7 +2093,38 @@ private:
         command.label = fields[3];
         command.show_as_button = fields[4] == "1";
         command.summary = fields[5];
-        command.type = *found;
+        command.type = type;
+        list.commands.push_back(std::move(command));
+    }
+
+    /// A [ContextMenuItem]: "Type.Method", or "Type.member.Method" when another command has that id already.
+    void add_field_menu(const std::vector<std::string>& fields, script_system::script_command_list& list) const
+    {
+        const auto& type_name = fields[1];
+        const auto type = find_script_type(type_name);
+        if(!type.valid())
+        {
+            return;
+        }
+        script_system::script_command command;
+        command.kind = script_system::script_command_kind::context_menu;
+        command.type_name = type_name;
+        command.method = fields[2];
+        command.label = fields[3];
+        command.member = fields[4];
+        command.summary = fields[5];
+        command.type = type;
+        command.id = type_name + "." + command.method;
+        const bool is_id_taken = std::any_of(list.commands.begin(),
+                                             list.commands.end(),
+                                             [&](const script_system::script_command& other)
+                                             {
+                                                 return other.id == command.id;
+                                             });
+        if(is_id_taken)
+        {
+            command.id = type_name + "." + command.member + "." + command.method;
+        }
         list.commands.push_back(std::move(command));
     }
 
@@ -2057,7 +2207,12 @@ auto script_system::collect_script_commands() const -> script_command_list
         return list;
     }
     APP_SCOPE_PERF("Script/Collect Commands");
-    const auto doc_paths = get_api_doc_paths();
+    std::vector<std::string> command_library_names;
+    for(const auto& [name, library] : command_libraries_)
+    {
+        command_library_names.push_back(name);
+    }
+    const auto doc_paths = get_api_doc_paths(command_library_names);
     auto list_commands = cache_.list_commands_invoker;
     const auto add_library = [&](const dotnet::assembly& library, const dotnet::type& library_type)
     {
@@ -2071,20 +2226,29 @@ auto script_system::collect_script_commands() const -> script_command_list
             log_exception(e);
         }
     };
-    if(app_cache_.assembly.valid())
+    // A library is reached through one of its types; an empty one has no commands.
+    const auto add_library_of_types = [&](const dotnet::assembly& library)
     {
         try
         {
-            const auto app_types = app_cache_.assembly.get_types();
-            if(!app_types.empty())
+            const auto types = library.get_types();
+            if(!types.empty())
             {
-                add_library(app_cache_.assembly, app_types.front());
+                add_library(library, types.front());
             }
         }
         catch(const dotnet::exception& e)
         {
             log_exception(e);
         }
+    };
+    if(app_cache_.assembly.valid())
+    {
+        add_library_of_types(app_cache_.assembly);
+    }
+    for(const auto& [name, library] : command_libraries_)
+    {
+        add_library_of_types(library);
     }
     add_library(get_engine_assembly(), cache_.script_component_type);
     return list;
@@ -2174,8 +2338,9 @@ namespace
 std::atomic<bool> script_validation_enabled{false};
 std::atomic<uint64_t> script_validation_marks{0};
 
-/// The scene whose registry holds @p owner, or null.
-auto find_script_owner_scene(const entt::handle& owner) -> scene*
+} // namespace
+
+auto script_system::find_owner_scene(const entt::handle& owner) -> scene*
 {
     for(auto* scn : scene::get_all_scenes())
     {
@@ -2186,7 +2351,12 @@ auto find_script_owner_scene(const entt::handle& owner) -> scene*
     }
     return nullptr;
 }
-} // namespace
+
+void script_system::run_in_script_scene(scene& scn, const std::function<void()>& run)
+{
+    const script_scene_scope scene_scope(script_scene_, scn);
+    run();
+}
 
 void script_system::set_validation_enabled(bool enabled)
 {
@@ -2226,7 +2396,7 @@ void script_system::validate_script(entt::handle owner, const script_component::
     }
     APP_SCOPE_PERF("Script/Validate");
     // The script's own entity is found in the scene it belongs to: an open prefab's script reaches the prefab.
-    auto* scn = find_script_owner_scene(owner);
+    auto* scn = find_owner_scene(owner);
     hpp::optional<script_scene_scope> scene_scope;
     if(scn != nullptr)
     {
@@ -2452,12 +2622,9 @@ void script_system::gather_library_sources(rtti::context& ctx, const std::string
 {
     library_sources sources;
     sources.library = fs::resolve_protocol(get_lib_compiled_key(protocol));
-    for(const auto& asset : ctx.get_cached<asset_manager>().get_assets<script>(protocol))
+    for(const auto& key : get_library_scripts(ctx.get_cached<asset_manager>(), protocol))
     {
-        if(asset)
-        {
-            sources.scripts.emplace_back(fs::resolve_protocol(asset.id()));
-        }
+        sources.scripts.emplace_back(fs::resolve_protocol(key));
     }
     library_sources_[protocol] = std::move(sources);
     source_files_by_type_.clear();
@@ -2516,7 +2683,7 @@ auto script_system::is_debugger_attached() -> bool
     return dotnet::is_debugger_attached();
 }
 
-void script_system::check_for_recompile(rtti::context& ctx, delta_t dt, bool emit_callback)
+void script_system::check_for_recompile(rtti::context& ctx, delta_t dt, bool emit_callback, bool game_libraries_wait)
 {
     time_since_last_check_ += dt;
 
@@ -2528,23 +2695,16 @@ void script_system::check_for_recompile(rtti::context& ctx, delta_t dt, bool emi
 
         if(should_recompile != recompile_command::none)
         {
-            auto container = []()
-            {
-                std::lock_guard<std::mutex> lock(container_mutex);
-                auto result = std::move(needs_to_recompile);
-                return result;
-            }();
+            const auto container = take_queued_script_libraries(game_libraries_wait);
 
-            compilation_version++;
-
-            auto current_version = compilation_version.load();
             for(const auto& protocol : container)
             {
                 if(is_compiling(protocol))
                 {
-                    // The running build may have read the sources before this change: build
-                    // once more after it ends instead of queueing builds behind it. The version
-                    // bump above already drops its now outdated reload.
+                    // The running build may have read the sources before this change: its reload
+                    // is dropped and the library builds once more after it ends, instead of
+                    // queueing builds behind it.
+                    ++build_versions_[protocol];
                     set_needs_recompile(protocol);
                     continue;
                 }
@@ -2554,11 +2714,18 @@ void script_system::check_for_recompile(rtti::context& ctx, delta_t dt, bool emi
                     set_needs_recompile(protocol);
                     continue;
                 }
+                if(is_waiting_for_references(protocol, container))
+                {
+                    // Built against what its references' builds produce, once they have run.
+                    set_needs_recompile(protocol);
+                    continue;
+                }
                 source_waits_.erase(protocol);
 
+                const auto version = ++build_versions_[protocol];
                 auto job = create_compilation_job(ctx, protocol, get_script_debug_mode())
                                .then(tpp::this_thread::get_id(),
-                                     [this, &ctx, protocol, emit_callback, current_version](auto f)
+                                     [this, &ctx, protocol, emit_callback, version](auto f)
                                      {
                                          if(!emit_callback)
                                          {
@@ -2566,21 +2733,28 @@ void script_system::check_for_recompile(rtti::context& ctx, delta_t dt, bool emi
                                          }
                                          auto& play = ctx.get_cached<play_mode>();
                                          auto& ev = ctx.get_cached<events>();
-                                         if(play.is_simulation_running())
+                                         if(is_scene_script_library(protocol) && play.is_simulation_running())
                                          {
                                              return;
                                          }
 
-                                         if(compilation_version > current_version)
+                                         if(build_versions_[protocol] != version)
                                          {
+                                             // Sources changed while it built: the next build reloads.
                                              return;
                                          }
 
-                                         has_compilation_errors_ = !f.get();
-                                         if(!has_compilation_errors_)
+                                         const bool is_built = f.get();
+                                         // The flag covers the libraries this system loads; others report their
+                                         // own builds.
+                                         if(is_scene_script_library(protocol))
+                                         {
+                                             has_compilation_errors_ = !is_built;
+                                         }
+                                         if(is_built)
                                          {
                                              reloads_pending_.insert(protocol);
-                                             ev.on_script_recompile(ctx, protocol, current_version);
+                                             ev.on_script_recompile(ctx, protocol, version);
                                          }
                                      });
 
@@ -2674,20 +2848,25 @@ auto script_system::create_compilation_job(rtti::context& ctx,
         tpp::job_desc{"Compiling " + ex::get_type<script_library>(), protocol},
         [&am, flags, protocol, debug, builder = script_library_builder]()
         {
-            auto key = get_lib_data_key(protocol);
             auto output = get_lib_temp_compiled_key(protocol);
 
             std::lock_guard<std::mutex> lock(library_files_mutex);
             // Taken once the build owns the files, just before it reads the sources: a change
-            // queued or saved after this point leaves the library out of date.
+            // queued or saved after this point leaves the library out of date. Installs of its
+            // references happen under the same lock, so the build reads the ones counted here.
             const uint64_t generation = get_source_generation(protocol);
+            auto reference_installs = [&]()
+            {
+                std::lock_guard<std::mutex> installs_lock(container_mutex);
+                return get_reference_installs(protocol);
+            }();
             const uint64_t sources_stamp = get_sources_stamp(am, protocol);
             if(!builder)
             {
                 APPLOG_ERROR("The {} script library cannot be built: no script compiler is installed.", protocol);
             }
-            const bool is_built = builder && builder(am, key, fs::resolve_protocol(output), flags);
-            record_library_build(protocol, generation, sources_stamp, debug, is_built);
+            const bool is_built = builder && builder(am, protocol, fs::resolve_protocol(output), flags);
+            record_library_build(protocol, generation, sources_stamp, std::move(reference_installs), debug, is_built);
             return is_built;
         });
 }
@@ -2699,7 +2878,8 @@ auto script_system::is_library_current(rtti::context& ctx, const std::string& pr
         std::lock_guard<std::mutex> lock(container_mutex);
         const auto it = library_builds.find(protocol);
         if(it == library_builds.end() || !it->second.is_built || it->second.is_debug != debug ||
-           it->second.built_generation != it->second.source_generation)
+           it->second.built_generation != it->second.source_generation ||
+           it->second.reference_installs != get_reference_installs(protocol))
         {
             return false;
         }
@@ -2726,7 +2906,89 @@ auto script_system::build_library_to(asset_manager& am, const std::string& proto
     const uint32_t flags = debug ? uint32_t(script_library::compilation_flags::debug) : 0u;
     // Every build compiles at the same temp path, whatever its output.
     std::lock_guard<std::mutex> lock(library_files_mutex);
-    return script_library_builder && script_library_builder(am, get_lib_data_key(protocol), output, flags);
+    return script_library_builder && script_library_builder(am, protocol, output, flags);
+}
+
+void script_system::register_library(library_desc desc)
+{
+    auto& registry = get_library_registry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    for(auto& registered : registry.libraries)
+    {
+        if(registered.name == desc.name)
+        {
+            registered = std::move(desc);
+            return;
+        }
+    }
+    registry.libraries.emplace_back(std::move(desc));
+}
+
+auto script_system::get_library_protocol(const std::string& library) -> std::string
+{
+    const auto desc = find_registered_library(library);
+    return desc ? desc->protocol : library;
+}
+
+auto script_system::get_library_references(const std::string& library) -> std::vector<std::string>
+{
+    const auto desc = find_registered_library(library);
+    return desc ? desc->references : std::vector<std::string>{};
+}
+
+auto script_system::get_script_library(const std::string& key) -> std::string
+{
+    const auto script_key = fs::convert_to_protocol(fs::path(key));
+    const auto protocol = fs::extract_protocol(script_key).generic_string();
+    auto& registry = get_library_registry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    for(const auto& library : registry.libraries)
+    {
+        if(library.folder.empty() || library.protocol != protocol)
+        {
+            continue;
+        }
+        for(const auto& folder : script_key.parent_path())
+        {
+            if(folder.generic_string() == library.folder)
+            {
+                return library.name;
+            }
+        }
+    }
+    return protocol;
+}
+
+auto script_system::get_library_scripts(asset_manager& am, const std::string& library) -> std::vector<std::string>
+{
+    std::vector<std::string> keys;
+    for(const auto& asset : am.get_assets<script>(get_library_protocol(library)))
+    {
+        if(asset && get_script_library(asset.id()) == library)
+        {
+            keys.emplace_back(asset.id());
+        }
+    }
+    return keys;
+}
+
+auto script_system::is_waiting_for_references(const std::string& library, const std::vector<std::string>& scheduled) const
+    -> bool
+{
+    for(const auto& reference : get_library_references(library))
+    {
+        if(std::find(scheduled.begin(), scheduled.end(), reference) != scheduled.end() || is_compiling(reference) ||
+           reloads_pending_.contains(reference))
+        {
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(container_mutex);
+        if(std::find(needs_to_recompile.begin(), needs_to_recompile.end(), reference) != needs_to_recompile.end())
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void script_system::set_needs_recompile(const std::string& protocol, bool now)
@@ -2759,27 +3021,24 @@ void script_system::set_script_debug_mode(bool debug)
     debug_mode = debug;
 }
 
-auto script_system::get_lib_name(const std::string& protocol) -> std::string
+auto script_system::get_lib_name(const std::string& library) -> std::string
 {
-    return protocol + "-script.dll";
+    return library + "-script.dll";
 }
 
-auto script_system::get_lib_data_key(const std::string& protocol) -> std::string
+auto script_system::get_lib_data_key(const std::string& library) -> std::string
 {
-    std::string output = get_lib_name(protocol + ex::get_data_directory() + "/" + protocol);
-    return output;
+    return get_lib_name(get_library_protocol(library) + ex::get_data_directory() + "/" + library);
 }
 
-auto script_system::get_lib_temp_compiled_key(const std::string& protocol) -> std::string
+auto script_system::get_lib_temp_compiled_key(const std::string& library) -> std::string
 {
-    std::string output = get_lib_name(protocol + ex::get_compiled_directory() + "/temp-" + protocol);
-    return output;
+    return get_lib_name(get_library_protocol(library) + ex::get_compiled_directory() + "/temp-" + library);
 }
 
-auto script_system::get_lib_compiled_key(const std::string& protocol) -> std::string
+auto script_system::get_lib_compiled_key(const std::string& library) -> std::string
 {
-    std::string output = get_lib_name(protocol + ex::get_compiled_directory() + "/" + protocol);
-    return output;
+    return get_lib_name(get_library_protocol(library) + ex::get_compiled_directory() + "/" + library);
 }
 
 void script_system::on_sensor_enter(entt::handle sensor, entt::handle other, const std::vector<manifold_point>& manifolds)

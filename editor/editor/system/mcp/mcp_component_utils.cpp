@@ -18,6 +18,8 @@
 #include <engine/scripting/ecs/components/script_component.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/scripting/script_asset_reference.h>
+#include <engine/scripting/script_gradient.h>
+#include <editor/hub/panels/inspector_panel/inspectors/inspector_script_members.h>
 #include <graphics/texture.h>
 
 #include <algorithm>
@@ -154,27 +156,31 @@ auto make_script_field_codec() -> script_field_codec
             }};
 }
 
-/// @p value spelled by the name enum @p type gives it, or as its number when no name declares it (a combination of
-/// flags).
+/// @p value spelled by the name enum @p type gives it; a combination of a [Flags] enum's flags as C# spells it
+/// ("Ground, Water"); else its number.
 template<typename T>
 auto script_enum_to_json(const dotnet::type& type, T value) -> std::string
 {
-    for(const auto& [candidate, name] : type.get_enum_values<T>())
+    const auto values = type.get_enum_values<T>();
+    for(const auto& [candidate, name] : values)
     {
         if(candidate == value)
         {
             return make_json_string(name);
         }
     }
-    return fmt::format("{}", value);
+    const auto flags = is_script_flags_enum(type) ? get_script_flags_text(values, value) : std::string{};
+    return flags.empty() ? fmt::format("{}", value) : make_json_string(flags);
 }
 
-/// The value of enum @p type that @p element names; false with @p error listing the names when none matches.
+/// The value of enum @p type that @p element names; for a [Flags] enum also a combination of names as
+/// script_enum_to_json spells it, or a number. False with @p error listing the names when none matches.
 template<typename T>
 auto script_enum_from_json(const dotnet::type& type, const simdjson::dom::element& element, T& value, std::string& error)
     -> bool
 {
     const auto values = type.get_enum_values<T>();
+    const bool is_flags = is_script_flags_enum(type);
     hpp::string_view name;
     if(element.get_string().get(name) == simdjson::SUCCESS)
     {
@@ -186,6 +192,16 @@ auto script_enum_from_json(const dotnet::type& type, const simdjson::dom::elemen
                 return true;
             }
         }
+        if(is_flags && parse_script_flags_text(values, name, value))
+        {
+            return true;
+        }
+    }
+    int64_t number{};
+    if(is_flags && element.get_int64().get(number) == simdjson::SUCCESS)
+    {
+        value = static_cast<T>(number);
+        return true;
     }
     std::vector<std::string> names;
     std::transform(values.begin(),
@@ -196,6 +212,10 @@ auto script_enum_from_json(const dotnet::type& type, const simdjson::dom::elemen
                        return entry.second;
                    });
     error = "expected one of " + fmt::format("{}", fmt::join(names, ", "));
+    if(is_flags)
+    {
+        error += ", several of them separated by commas, or a number";
+    }
     return false;
 }
 
@@ -359,6 +379,56 @@ auto make_script_asset_codec() -> script_field_codec
             }};
 }
 
+/// A Gradient field or collection element (Gradient.cs), read and written as the color gradient its keys make: the
+/// JSON a color gradient of a component takes.
+auto make_script_gradient_codec() -> script_field_codec
+{
+    return {.to_json = [](rtti::context& ctx, const dotnet::object& obj, const dotnet::field& field)
+                -> hpp::optional<std::string>
+            {
+                const auto gradient = dotnet::make_field_invoker<dotnet::object>(field).get_value(obj);
+                entt::meta_any value{read_script_gradient(gradient)};
+                return meta_value_to_json(ctx, value);
+            },
+            .from_json = [](rtti::context& ctx,
+                            dotnet::object& obj,
+                            const dotnet::field& field,
+                            const simdjson::dom::element& element,
+                            std::string& error) -> bool
+            {
+                auto invoker = dotnet::make_field_invoker<dotnet::object>(field);
+                entt::meta_any value{read_script_gradient(invoker.get_value(obj))};
+                if(!meta_value_from_json(ctx, element, value, error))
+                {
+                    return false;
+                }
+                invoker.set_value(obj,
+                                  make_script_gradient_object(field.get_type(),
+                                                             value.cast<const math::gradient<math::color>&>()));
+                return true;
+            },
+            .element_to_json = [](rtti::context& ctx, const dotnet::type&, const dotnet::object& element)
+                -> hpp::optional<std::string>
+            {
+                entt::meta_any value{read_script_gradient(element)};
+                return meta_value_to_json(ctx, value);
+            },
+            .element_from_json = [](rtti::context& ctx,
+                                    const dotnet::type& element_type,
+                                    const simdjson::dom::element& json,
+                                    dotnet::object& element,
+                                    std::string& error) -> bool
+            {
+                entt::meta_any value{math::gradient<math::color>{}};
+                if(!meta_value_from_json(ctx, json, value, error))
+                {
+                    return false;
+                }
+                element = make_script_gradient_object(element_type, value.cast<const math::gradient<math::color>&>());
+                return true;
+            }};
+}
+
 /// C# field types by name, each with the C++ type the inspector's field table edits it as.
 auto script_field_codecs() -> const std::map<std::string, script_field_codec>&
 {
@@ -391,6 +461,7 @@ auto script_field_codecs() -> const std::map<std::string, script_field_codec>&
         {"PhysicsMaterial", make_script_asset_codec<physics_material>()},
         {"AudioClip", make_script_asset_codec<audio_clip>()},
         {"Font", make_script_asset_codec<font>()},
+        {"Gradient", make_script_gradient_codec()},
     };
     return table;
 }

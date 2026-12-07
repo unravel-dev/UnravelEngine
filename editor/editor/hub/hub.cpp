@@ -13,6 +13,7 @@
 #include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
 #include <engine/engine.h>
 #include <engine/events.h>
+#include <engine/play_mode.h>
 #include <engine/rendering/renderer.h>
 #include <hpp/optional.hpp>
 #include <logging/logging.h>
@@ -159,7 +160,11 @@ void hub::on_frame_ui_render(rtti::context& ctx, const frame_times& times)
 
 void hub::on_script_recompile(rtti::context& ctx, const std::string& protocol, uint64_t version)
 {
-    panels_.get_console_log_panel().on_recompile();
+    // The editor's libraries also build while playing: the game's log stays.
+    if(!ctx.get_cached<play_mode>().is_active())
+    {
+        panels_.get_console_log_panel().on_recompile();
+    }
 }
 
 void hub::on_play_before_begin(rtti::context& ctx)

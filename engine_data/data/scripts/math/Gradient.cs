@@ -46,11 +46,59 @@ public sealed class Gradient
     }
 
     /// <summary>
+    /// Creates a gradient from white to white.
+    /// </summary>
+    public Gradient()
+        : this(new GradientKey(0.0f, Color.white), new GradientKey(1.0f, Color.white))
+    {
+    }
+
+    /// <summary>
     /// The color at @p time; times outside the keys clamp to the first or last key.
     /// </summary>
     public Color Evaluate(float time)
     {
         return CurveSampling.Evaluate(keys, time, k => k.time, k => k.color, Color.Lerp, Color.white);
+    }
+
+    /// <summary>
+    /// The keys as five numbers each: the time, then the color's red, green, blue and alpha. The editor and saved
+    /// scenes read a gradient through it.
+    /// </summary>
+    /// <returns>The numbers of every key, in key order.</returns>
+    internal float[] internal_n2m_get_key_values()
+    {
+        GradientKey[] current = keys ?? Array.Empty<GradientKey>();
+        var values = new float[current.Length * 5];
+        for (int i = 0; i < current.Length; i++)
+        {
+            int at = i * 5;
+            values[at] = current[i].time;
+            values[at + 1] = current[i].color.r;
+            values[at + 2] = current[i].color.g;
+            values[at + 3] = current[i].color.b;
+            values[at + 4] = current[i].color.a;
+        }
+        return values;
+    }
+
+    /// <summary>
+    /// A gradient whose keys are <paramref name="values"/>, five numbers a key as
+    /// <see cref="internal_n2m_get_key_values"/> gives them. The editor and saved scenes write a gradient through
+    /// it.
+    /// </summary>
+    /// <param name="values">The numbers of every key, in key order.</param>
+    /// <returns>The new gradient.</returns>
+    internal static Gradient internal_n2m_create(float[] values)
+    {
+        int count = values == null ? 0 : values.Length / 5;
+        var created = new GradientKey[count];
+        for (int i = 0; i < count; i++)
+        {
+            int at = i * 5;
+            created[i] = new GradientKey(values[at], new Color(values[at + 1], values[at + 2], values[at + 3], values[at + 4]));
+        }
+        return new Gradient(created);
     }
 }
 

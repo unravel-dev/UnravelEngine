@@ -24,6 +24,7 @@
 #include "hub/hub.h"
 #include "imgui/imgui_interface.h"
 #include "imgui/integration/imgui_notify.h"
+#include "scripting/editor_script_system.h"
 #include "system/mcp_manager.h"
 #include "system/project_manager.h"
 #include "system/project_thumbnail.h"
@@ -85,7 +86,8 @@ auto editor::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     engine::open_log(fs::resolve_protocol("binary:/"));
 
     // The engine's first script build runs while its systems initialize.
-    script_system::set_library_builder(&asset_compiler::compile<script_library>);
+    script_system::set_library_builder(&asset_compiler::build_script_library);
+    asset_compiler::register_editor_script_libraries();
 
     fs::path binary_path = fs::resolve_protocol("binary:/");
     fs::path editor_data = binary_path / "data" / "editor";
@@ -96,6 +98,7 @@ auto editor::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     ctx.add<imgui_interface>(ctx);
     ctx.add<hub>(ctx);
     ctx.add<editing_manager>();
+    ctx.add<editor_script_system>();
     ctx.add<picking_manager>();
     ctx.add<terrain_bake_service>();
     ctx.add<foliage_impostor_baker>();
@@ -253,6 +256,13 @@ auto editor::init(const cmd_line::parser& parser) -> bool
         return false;
     }
 
+    // Before a project opens: it loads the project's editor scripts when the project's scripts load.
+    ls.begin_module("Editor Scripts");
+    if(!ls.check(ctx.get_cached<editor_script_system>().init(ctx)))
+    {
+        return false;
+    }
+
     ls.begin_module("Project Manager");
     if(!ls.check(ctx.get_cached<project_manager>().init(ctx, parser)))
     {
@@ -395,6 +405,12 @@ auto editor::deinit() -> bool
         return false;
     }
 
+    // Before the project closes: its editor scripts unload before the project's scripts.
+    if(!ctx.get_cached<editor_script_system>().deinit(ctx))
+    {
+        return false;
+    }
+
     if(!ctx.get_cached<project_manager>().deinit(ctx))
     {
         return false;
@@ -436,6 +452,7 @@ auto editor::destroy() -> bool
     ctx.remove<foliage_impostor_baker>();
     ctx.remove<terrain_bake_service>();
     ctx.remove<picking_manager>();
+    ctx.remove<editor_script_system>();
     ctx.remove<editing_manager>();
 
     ctx.remove<hub>();

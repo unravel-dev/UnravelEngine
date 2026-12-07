@@ -53,7 +53,8 @@ auto is_debug_companion_file(const fs::path& file) -> bool;
 /// Files a pack does not take: script libraries and their companions, which the runtime loads by path.
 auto is_loose_only_file(const fs::path& file) -> bool;
 /// Whether a deploy ships a file of the compiled cache: not compiled script sources (their library ships
-/// instead), not the compiler's manifests and temporary files, debug companions only when asked for.
+/// instead), not the library of the project's editor scripts or its companions, not the compiler's manifests and
+/// temporary files, debug companions only when asked for.
 auto is_shipped_compiled_file(const fs::path& file, bool with_debug_symbols) -> bool;
 
 /// Decides whether a deploy ships a compiled file, given the file and its path relative to the protocol's

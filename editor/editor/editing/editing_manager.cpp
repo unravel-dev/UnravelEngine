@@ -315,6 +315,12 @@ void editing_manager::on_play_after_end(rtti::context& ctx)
 
 void editing_manager::on_script_recompile(rtti::context& ctx, const std::string& protocol, uint64_t version)
 {
+    // The scenes hold the engine's and the app's script types only: the editor's libraries reload on their own
+    // (editor_script_system).
+    if(protocol != "engine" && protocol != "app")
+    {
+        return;
+    }
     // The scenes come back from their checkpoints as they were, unsaved flag included (clear(false)):
     // a recompile is not an edit.
     queue_action<untracked_editor_state_action_t>("Script Recompile", [&]() {

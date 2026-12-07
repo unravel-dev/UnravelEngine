@@ -51,7 +51,18 @@ auto get_mixed_value_color() -> ImVec4
 namespace
 {
 constexpr ImU32 STYLE_WARNING_COLOR = IM_COL32(255, 191, 77, 255);
+constexpr ImU32 STYLE_ERROR_COLOR = IM_COL32(255, 95, 95, 255);
 } // namespace
+
+auto get_error_color() -> ImVec4
+{
+    return ImGui::ColorConvertU32ToFloat4(STYLE_ERROR_COLOR);
+}
+
+auto get_error_color_u32() -> ImU32
+{
+    return STYLE_ERROR_COLOR;
+}
 
 auto get_warning_color() -> ImVec4
 {

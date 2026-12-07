@@ -51,6 +51,15 @@ auto get_warning_color_u32() -> ImU32;
 
 //-----------------------------------------------------------------------------
 /// <summary>
+/// The color of what does not work: an error a script's help box reports, a failed call. Red,
+/// apart from the amber of a warning.
+/// </summary>
+//-----------------------------------------------------------------------------
+auto get_error_color() -> ImVec4;
+auto get_error_color_u32() -> ImU32;
+
+//-----------------------------------------------------------------------------
+/// <summary>
 /// The colors that mark an asset an import writes, such as a model's default material: one
 /// while imports still rewrite it, one once it is edited and imports keep it. The inspector
 /// and the content browser mark it the same way.

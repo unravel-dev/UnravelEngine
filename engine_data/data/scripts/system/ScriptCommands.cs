@@ -11,8 +11,9 @@ namespace Unravel.Core
 {
     /// <summary>
     /// Finds and runs the editor commands of a script library: the <see cref="ContextMenuAttribute"/> methods of its
-    /// script components and its <see cref="MenuItemAttribute"/> methods. The editor lists them after every load of the
-    /// scripts and runs them from its menus, the Inspector and its MCP tools.
+    /// script components, the methods the <see cref="ContextMenuItemAttribute"/> items of their members run, and its
+    /// <see cref="MenuItemAttribute"/> methods. The editor lists them after every load of the scripts and runs them from
+    /// its menus, the Inspector and its MCP tools.
     /// </summary>
     /// <remarks>
     /// Keeps nothing between calls, so it holds no game types when a library unloads.
@@ -30,6 +31,13 @@ namespace Unravel.Core
             "a context menu command is a public instance method of a script component that takes no parameters and " +
             "returns no task, awaitable or coroutine";
 
+        private const string ContextMenuItemShape =
+            "the method it names is an instance method of the script component that takes no parameters and returns no " +
+            "task, awaitable or coroutine";
+
+        private const BindingFlags DeclaredMembers =
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+
         private const string MenuItemShape =
             "a menu item is a public static method of a non-generic type that takes no parameters or one Entity[] " +
             "selection and returns no task, awaitable or coroutine";
@@ -39,6 +47,8 @@ namespace Unravel.Core
         /// tabs, with type names as the native side names them (nested types with '.'):
         /// "context_menu, type, method, label, shows as button (0 or 1), summary" for each script component type that
         /// is not abstract, with the methods it inherits;
+        /// "field_menu, type, method, label, member, summary" for each <see cref="ContextMenuItemAttribute"/> of the
+        /// members of those types;
         /// "menu_item, type, reflection type name, method, path, takes the selection (0 or 1), priority, summary";
         /// and "warning, message" for each method marked as a command that does not have a command's shape.
         /// </summary>
@@ -64,9 +74,11 @@ namespace Unravel.Core
                         AppendMenuItem(text, type, method, menuItem, summaries);
                     }
                 }
+                AppendFieldMenuWarnings(text, type);
                 if (IsCommandHost(type))
                 {
                     AppendContextMenus(text, type, summaries);
+                    AppendFieldMenus(text, type, summaries);
                 }
             }
             return text.ToString();
@@ -98,18 +110,24 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Runs the <see cref="ContextMenuAttribute"/> method <paramref name="method"/> of <paramref name="script"/>,
-        /// with the script as the running one. An exception it throws reaches the caller as it was thrown.
+        /// Runs the <see cref="ContextMenuAttribute"/> method <paramref name="method"/> of <paramref name="script"/>, or
+        /// the method a <see cref="ContextMenuItemAttribute"/> of one of its members names, with the script as the
+        /// running one. An exception it throws reaches the caller as it was thrown.
         /// </summary>
         /// <returns>"result TAB value as JSON" (null for a void method), or "refused TAB message" when the script has
         /// no such command.</returns>
         internal static string RunContextMenu(ScriptComponent script, string method)
         {
-            MethodInfo found = script.GetType().GetMethod(method, BindingFlags.Public | BindingFlags.Instance, null,
-                                                          Type.EmptyTypes, null);
-            if (found == null || !found.IsDefined(typeof(ContextMenuAttribute), true) || !IsContextMenuShape(found))
+            Type type = script.GetType();
+            MethodInfo found = type.GetMethod(method, BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+            bool isContextMenu = found != null && found.IsDefined(typeof(ContextMenuAttribute), true) && IsContextMenuShape(found);
+            if (!isContextMenu)
             {
-                return Refuse($"{NativeName(script.GetType())}.{method} is not a context menu command of the script.");
+                found = IsFieldMenuMethod(type, method) ? FindInstanceMethod(type, method) : null;
+            }
+            if (found == null || (!isContextMenu && !IsFieldMenuShape(found)))
+            {
+                return Refuse($"{NativeName(type)}.{method} is not a context menu command of the script.");
             }
             using (ScriptComponent.Run(script))
             {
@@ -162,6 +180,103 @@ namespace Unravel.Core
             }
         }
 
+        /// <summary>
+        /// Lists the <see cref="ContextMenuItemAttribute"/> items of the members of the script component
+        /// <paramref name="type"/>, the members it inherits included, whose method has the shape of a command.
+        /// </summary>
+        private static void AppendFieldMenus(StringBuilder text, Type type, Dictionary<string, string> summaries)
+        {
+            foreach (MemberInfo member in GetInstanceMembers(type))
+            {
+                foreach (ContextMenuItemAttribute item in member.GetCustomAttributes<ContextMenuItemAttribute>(true))
+                {
+                    MethodInfo method = FindInstanceMethod(type, item.function);
+                    if (method == null || !IsFieldMenuShape(method))
+                    {
+                        continue;
+                    }
+                    string label = string.IsNullOrWhiteSpace(item.name) ? method.Name : item.name;
+                    AppendLine(text, "field_menu", NativeName(type), method.Name, label, member.Name,
+                               ApiIndex.FindMethodSummary(summaries, method));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Warns about the <see cref="ContextMenuItemAttribute"/> items declared on the members of
+        /// <paramref name="type"/> that no row can offer: on a type that is not a script component, or naming no method
+        /// with the shape of a command.
+        /// </summary>
+        private static void AppendFieldMenuWarnings(StringBuilder text, Type type)
+        {
+            bool isScript = typeof(ScriptComponent).IsAssignableFrom(type);
+            IEnumerable<MemberInfo> declared =
+                type.GetFields(DeclaredMembers).Cast<MemberInfo>().Concat(type.GetProperties(DeclaredMembers));
+            foreach (MemberInfo member in declared)
+            {
+                foreach (ContextMenuItemAttribute item in member.GetCustomAttributes<ContextMenuItemAttribute>(false))
+                {
+                    string where = $"{NativeName(type)}.{member.Name} has " +
+                                   $"[ContextMenuItem(\"{item.name}\", \"{item.function}\")]";
+                    if (!isScript)
+                    {
+                        AppendWarning(text, $"{where}, but only the members of a script component get the item.");
+                        continue;
+                    }
+                    MethodInfo method = FindInstanceMethod(type, item.function);
+                    if (method == null || !IsFieldMenuShape(method))
+                    {
+                        AppendWarning(text, $"{where}, but the item is not listed: {ContextMenuItemShape}.");
+                    }
+                }
+            }
+        }
+
+        /// <summary>The instance fields and properties of <paramref name="type"/> and its base types.</summary>
+        private static IEnumerable<MemberInfo> GetInstanceMembers(Type type)
+        {
+            for (Type current = type; current != null && current != typeof(object); current = current.BaseType)
+            {
+                foreach (FieldInfo field in current.GetFields(DeclaredMembers))
+                {
+                    yield return field;
+                }
+                foreach (PropertyInfo property in current.GetProperties(DeclaredMembers))
+                {
+                    yield return property;
+                }
+            }
+        }
+
+        /// <summary>
+        /// The instance method named <paramref name="name"/> that takes no parameters, of any visibility, declared on
+        /// <paramref name="type"/> or one of its base types; null when there is none.
+        /// </summary>
+        private static MethodInfo FindInstanceMethod(Type type, string name)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                return null;
+            }
+            for (Type current = type; current != null && current != typeof(object); current = current.BaseType)
+            {
+                MethodInfo method = current.GetMethod(name, DeclaredMembers, null, Type.EmptyTypes, null);
+                if (method != null)
+                {
+                    return method;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>Whether a <see cref="ContextMenuItemAttribute"/> of a member of <paramref name="type"/> names
+        /// <paramref name="method"/>.</summary>
+        private static bool IsFieldMenuMethod(Type type, string method)
+        {
+            return GetInstanceMembers(type).Any(member => member.GetCustomAttributes<ContextMenuItemAttribute>(true)
+                                                                .Any(item => item.function == method));
+        }
+
         private static void AppendMenuItem(StringBuilder text, Type type, MethodInfo method, MenuItemAttribute menuItem,
                                            Dictionary<string, string> summaries)
         {
@@ -189,6 +304,12 @@ namespace Unravel.Core
             return method.IsPublic && !method.IsStatic && !method.IsGenericMethodDefinition &&
                    method.GetParameters().Length == 0 && typeof(ScriptComponent).IsAssignableFrom(method.DeclaringType) &&
                    !RunsLater(method);
+        }
+
+        private static bool IsFieldMenuShape(MethodInfo method)
+        {
+            return !method.IsStatic && !method.IsGenericMethodDefinition && method.GetParameters().Length == 0 &&
+                   typeof(ScriptComponent).IsAssignableFrom(method.DeclaringType) && !RunsLater(method);
         }
 
         private static bool IsMenuItemShape(MethodInfo method)

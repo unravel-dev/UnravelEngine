@@ -1,7 +1,9 @@
 #include "files.h"
 #include "keys.h"
 
+#include <asset_compiler/asset_compiler.h>
 #include <engine/assets/impl/asset_extensions.h>
+#include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/meta/assets/asset_database.hpp>
 #include <graphics/graphics.h>
 #include <logging/logging.h>
@@ -180,6 +182,17 @@ auto is_shipped_compiled_file(const fs::path& file, bool with_debug_symbols) -> 
     if(extension == ".manifest" || extension == ".temp")
     {
         return false;
+    }
+    // The project's editor scripts run in the editor alone: their library, a build of it not yet installed, and their
+    // symbols and docs stay out.
+    const auto name = file.filename().generic_string();
+    for(const auto& key : {script_system::get_lib_compiled_key(asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY),
+                           script_system::get_lib_temp_compiled_key(asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY)})
+    {
+        if(name.starts_with(fs::path(key).stem().generic_string() + "."))
+        {
+            return false;
+        }
     }
     if(is_debug_companion_file(file))
     {

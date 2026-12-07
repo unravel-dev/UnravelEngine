@@ -40,6 +40,12 @@ struct scene_changes_action_t : crtp_meta_type<scene_changes_action_t, editing_a
     std::vector<marked_override> marked_overrides{};
     /// The changes are live when the step is made; only a redo puts them back.
     bool is_edit_live{true};
+    /**
+     * @brief Merges the step with the step before it when that one merges too, has the same name and changed the same
+     *        registry, and neither made, destroyed or reordered entities: the frames of one drag in a custom editor
+     *        become one step. Set before the step is done.
+     */
+    bool merges_with_same_name{};
 
     /**
      * @param step_name The undo step's name.
@@ -51,9 +57,14 @@ struct scene_changes_action_t : crtp_meta_type<scene_changes_action_t, editing_a
     void do_action() override;
     void undo_action() override;
     auto is_valid() const -> bool override;
+    auto is_mergeable(const editing_action_t& previous) const -> bool override;
+    /// Keeps the earlier step's states from before it and its override records ahead of this step's.
+    void merge_with(const editing_action_t& previous) override;
 
 private:
     void mark_overrides();
+    /// Whether the step only changed entities that existed before and after it, in the same order.
+    auto changes_values_only() const -> bool;
 };
 
 /// What record_scene_changes saw.
@@ -67,6 +78,41 @@ struct scene_changes_record
     std::vector<std::string> missed{};
     /// How many entities the record saved: those the code reached and those it made.
     size_t saved_entity_count{};
+};
+
+/**
+ * @brief A record of what code changes in a scene, which its owner starts and finishes: the code runs between the two,
+ *        in any number of calls. A custom editor's button records from its click until its editor returns.
+ *
+ * It is the script scene observer while it records, so it lives where it was made until it is finished.
+ */
+class scene_changes_recording
+{
+public:
+    /**
+     * @brief Starts recording @p target_scene for the undo step @p name, saving @p targets whole, as code reaching them
+     *        would. is_recording() is false when another record runs: nothing is recorded then.
+     * @param check_whole_scene Saves every entity before and after, to list what the record missed.
+     */
+    scene_changes_recording(scene& target_scene,
+                            std::string name,
+                            const std::vector<entt::handle>& targets,
+                            bool check_whole_scene = false);
+    /// Finishes a record that is still running and drops its undo step: what changed stays changed.
+    ~scene_changes_recording();
+    scene_changes_recording(const scene_changes_recording&) = delete;
+    auto operator=(const scene_changes_recording&) -> scene_changes_recording& = delete;
+
+    auto is_recording() const -> bool;
+    /// The undo step's name.
+    auto get_name() const -> const std::string&;
+    /// Stops recording and returns what changed; an entity removal marked on an instance is put back when nothing did.
+    auto finish() -> scene_changes_record;
+
+private:
+    std::string name_;
+    std::vector<prefab_removal_record> removals_;
+    std::unique_ptr<scene_change_recorder> recorder_;
 };
 
 /**

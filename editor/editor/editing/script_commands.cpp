@@ -4,6 +4,7 @@
 #include <editor/editing/actions/scene_changes_action.h>
 #include <editor/editing/editing_manager.h>
 #include <editor/imgui/integration/imgui_notify.h>
+#include <editor/scripting/editor_script_system.h>
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/scene.h>
 #include <engine/engine.h>
@@ -145,7 +146,26 @@ auto find_context_menus(rtti::context& ctx, const dotnet::type& type) -> std::ve
     }
     for(const auto& cmd : get_commands(ctx))
     {
-        if(cmd.kind == script_system::script_command_kind::context_menu && cmd.type.equals(type))
+        if(cmd.kind == script_system::script_command_kind::context_menu && cmd.member.empty() && cmd.type.equals(type))
+        {
+            found.push_back(&cmd);
+        }
+    }
+    return found;
+}
+
+auto find_field_menus(rtti::context& ctx, const dotnet::type& type, const std::string& member)
+    -> std::vector<const command*>
+{
+    std::vector<const command*> found;
+    if(!type.valid() || member.empty())
+    {
+        return found;
+    }
+    for(const auto& cmd : get_commands(ctx))
+    {
+        if(cmd.kind == script_system::script_command_kind::context_menu && cmd.member == member &&
+           cmd.type.equals(type))
         {
             found.push_back(&cmd);
         }
@@ -159,6 +179,19 @@ auto find_context_menu_targets(const command& cmd, const std::vector<entt::handl
     return get_script_command_entities(find_script_command_calls(cmd, entities));
 }
 
+auto get_tooltip(const command& cmd, const std::string& refusal) -> std::string
+{
+    if(!refusal.empty())
+    {
+        return refusal;
+    }
+    if(!cmd.summary.empty())
+    {
+        return cmd.summary;
+    }
+    return fmt::format("Runs {} on each selected entity that carries the script.", cmd.id);
+}
+
 auto get_refusal(rtti::context& ctx) -> std::string
 {
     if(!ctx.has<script_system>() || !ctx.has<editing_manager>())
@@ -170,7 +203,8 @@ auto get_refusal(rtti::context& ctx) -> std::string
     {
         return "The scripts are not loaded, so their commands cannot run.";
     }
-    if(scripts.is_build_pending("app") || scripts.is_build_pending("engine"))
+    if(scripts.is_build_pending("app") || scripts.is_build_pending("engine") ||
+       editor_script_system::is_build_pending(scripts))
     {
         return "The scripts are being built: their commands run once the new build is loaded.";
     }

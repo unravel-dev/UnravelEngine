@@ -1,11 +1,13 @@
 # Editor tools in C#
 
 The scripts of a game can also work for the people and agents who build it. A component can draw
-what it computes, keep its own values in range, and offer the actions that set it up, all from the
-same C# file and without a line of editor code. This page shows the four parts: drawing with
-`Gizmos`, the gizmo hooks, `OnValidate` with field warnings, and commands. It is written for
-people working in the editor and for agents driving the editor over MCP; the last section maps the
-code for engine work.
+what it computes, lay out its rows in the Inspector, keep its own values in range, and offer the
+actions that set it up, all from the same C# file and without a line of editor code. This page shows
+the seven parts: drawing with `Gizmos`, the gizmo hooks, attributes that shape the Inspector's rows,
+`OnValidate` with field warnings, commands, editor scripts, which keep tools out of the game, and
+custom editors, which draw a script's whole block in the Inspector. It is written for people working
+in the editor and for agents driving the editor over MCP; the last section maps the code for engine
+work.
 
 ## Quick start
 
@@ -60,8 +62,15 @@ and clear members while the game runs), in `engine:/data/scripts/samples/`.
   see it in the views; agents see it in captures and read it as numbers.
 - **Hook.** A method of `ScriptComponent` the editor calls: `OnDrawGizmos`,
   `OnDrawGizmosSelected` and `OnValidate`. A deployed game never calls them.
-- **Command.** A method marked with `[ContextMenu]` or `[MenuItem]`. The editor shows it in its
-  menus, MCP lists and runs it, and in edit mode each run is one undo step.
+- **Inspector attribute.** A C# attribute on a public field or property, such as `[Range]` or
+  `[ShowIf]`, that changes the member's row in the Inspector. It changes nothing in the game.
+- **Command.** A method marked with `[ContextMenu]` or `[MenuItem]`, or named by a field's
+  `[ContextMenuItem]`. The editor shows it in its menus, MCP lists and runs it, and in edit mode
+  each run is one undo step.
+- **Editor script.** A `.cs` file in a folder named `Editor`. It builds into a library of its own,
+  which the editor loads and a deployed game never ships.
+- **Custom editor.** An editor script class that draws a script type's block in the Inspector in
+  place of its default rows.
 
 ## 1. Drawing with Gizmos
 
@@ -100,7 +109,100 @@ patrol route or a trigger's reach shows while entities are placed.
 - A hook that throws is logged once with its file and line, and skipped until the scene is edited,
   play starts or the scripts build again.
 
-## 3. OnValidate and field warnings
+## 3. Inspector attributes
+
+Attributes of `Unravel.Core` on a public field or property change its row in the Inspector: its
+name, its bounds, the rows around it and when it shows. They change nothing in the game: the
+values are saved and read as without them.
+
+```csharp
+using System;
+using Unravel.Core;
+
+public enum RigMode { Orbit, Follow }
+
+[Flags]
+public enum Layers { None = 0, Ground = 1, Water = 2, Air = 4 }
+
+public class CameraRig : ScriptComponent
+{
+    [Order(-1)]
+    public RigMode mode = RigMode.Orbit;
+
+    [Header("Orbit")]
+    [ShowIf("mode", RigMode.Orbit)]
+    [Label("Radius"), Tooltip("How far the camera circles, in meters."), Range(1, 20)]
+    [ContextMenuItem("Reset Radius", nameof(ResetRadius))]
+    public float orbitRadius = 6.0f;
+
+    [Space(12), TextArea(2, 6)]
+    public string notes = "";
+
+    [ColorUsage(false)]
+    public Color tint = Color.white;
+
+    [ReadOnly]
+    public int framesFollowed;
+
+    [Delayed]
+    public string target = "Player";
+
+    [HelpBox("Each layer adds a test per frame.", MessageType.Info)]
+    public Layers layers = Layers.Ground;
+
+    public Gradient fade = new Gradient(new GradientKey(0.0f, Color.white), new GradientKey(1.0f, Color.black));
+
+    private void ResetRadius()
+    {
+        orbitRadius = 6.0f;
+    }
+}
+```
+
+| Attribute | The row |
+|---|---|
+| `[Header("Text")]`, `[Space(12)]` | A title, or a gap in points, above the row. |
+| `[Order(n)]` | Moves the row: lower first. Rows of equal order keep the declaration order, fields before properties. |
+| `[Label("Text")]`, `[Tooltip("Text.")]` | Names the row; explains it on hover. |
+| `[Range(min, max)]`, `[Min(v)]`, `[Max(v)]`, `[Step(v)]` | Bounds a number, and sets how far a drag moves it. |
+| `[TextArea(min, max)]` | A wrapped text box of `min` lines that grows to `max`. |
+| `[ColorUsage(false)]`, `[ColorUsage(true, true)]` | Hides a color's alpha; lets its channels go above 1. |
+| `[ReadOnly]` | Shows the value and does not let it be edited. |
+| `[Delayed]` | Writes the value when its edit ends (Enter, or the field losing focus), as one undo step. |
+| `[ShowIf]`, `[HideIf]`, `[EnableIf]`, `[DisableIf]` | Shows or hides the row, or lets it be edited or not, by another member's value (below). |
+| `[HelpBox("Text.", MessageType.Info)]` | A box under the row: `None`, `Info`, `Warning` or `Error`. |
+| `[ContextMenuItem("Label", nameof(Method))]` | An item in the row's menu (right-click its label) that runs the method. |
+| `[Foldable]` | Lets a nested object's section fold. |
+| `[Hide]` | No row, and the value is not saved. |
+
+Conditions name another field or property of the same object, and the values to compare with:
+
+- a bool: true, or one of the values given;
+- an enum: one of the values given; for a `[Flags]` enum, holding all the flags of one of them;
+- an integer: not 0, or one of the values given.
+
+A hidden row hides its header, gap and help boxes too. Reading the member runs no code of the
+script beyond a property's getter. A condition that names no member, or a member that is not a
+bool, an enum or an integer, is logged as a warning when the type is first shown; its row then
+shows and can be edited.
+
+Two kinds of value get a row of their own:
+
+- A `[Flags]` enum lists its flags with a check box each, under **Nothing** and **Everything**.
+- A `Gradient` opens the editor's gradient window and is saved with the scene, as a field, a property
+  or an element of an array, a list or a dictionary.
+
+Notes:
+
+- A help box shows whatever the value is. A warning about the value as it is now belongs in
+  `OnValidate`'s `WarnField` (section 4).
+- A `[ContextMenuItem]` method is an instance method without parameters, of any visibility. It runs
+  on each selected entity that carries the script, as one undo step: it is a command (section 5),
+  and MCP lists it with the field it belongs to.
+- On a list or a dictionary, a member's label and tooltip apply to its row, but its menu items do
+  not show.
+
+## 4. OnValidate and field warnings
 
 The editor calls `OnValidate` after it sets a script's values:
 
@@ -130,7 +232,7 @@ once and clears the script's warnings; what it set before the throw stays. A nam
 `WarnField` that is no public field or property of the script is logged, and its warning shows
 above the script's fields instead of at a row.
 
-## 4. Commands
+## 5. Commands
 
 A task done twice by hand (snap props to the ground, rename a batch, lay out a row of prefabs)
 becomes a command. People run it from the editor's menus, agents run it over MCP, and in edit mode
@@ -159,24 +261,132 @@ continue: a command does all its work before it returns. The undo step cannot se
 through script objects kept from an earlier call (a static list filled by a previous command) or
 files a command writes.
 
-## 5. For agents: the same tools over MCP
+## 6. Editor scripts
+
+A tool only the editor needs goes in a folder named `Editor`, at any depth of the project's `data`
+folder (`data/scripts/Editor/`, `data/levels/forest/Editor/`). Every `.cs` file under such a folder
+is an editor script:
+
+```csharp
+// data/scripts/Editor/LevelTools.cs
+using Unravel.Core;
+
+public static class LevelTools
+{
+    /// <summary>Logs how many entities are selected.</summary>
+    [MenuItem("Tools/Level/Count Selected")]
+    public static void CountSelected(Entity[] selection)
+    {
+        Log.Info($"{selection.Length} entities are selected.");
+    }
+}
+```
+
+- Editor scripts build into a library of their own, which the editor loads after the game's scripts.
+  A deployed game never ships it.
+- Editor scripts may use the game's types; the game's scripts cannot use theirs. A game script that
+  names an editor script's type does not build, and the build's errors end with a line that says so.
+- Their `[MenuItem]` commands are listed and run as any other. A script component in an Editor
+  folder cannot be added to an entity: the editor logs a warning that names it.
+- An edit of editor scripts alone builds their library alone: the scenes are not reloaded and the
+  undo history stays. An edit of the game's scripts builds both, the game's first.
+- A build error in an editor script keeps play from starting, as one in a game script does.
+
+## 7. Custom editors
+
+An editor script can draw a script's whole block in the Inspector: a class derived from `Editor`,
+marked `[CustomEditor(typeof(T))]`, in an Editor folder. It reads and writes the script's saved
+values through `serializedObject`, so its edits undo, mark prefab overrides and run `OnValidate` as
+the Inspector's own rows do:
+
+```csharp
+// data/scripts/Editor/TurretEditor.cs
+using Unravel.Core;
+using Unravel.EditorTools;
+
+[CustomEditor(typeof(Turret))]
+public class TurretEditor : Editor
+{
+    private SerializedProperty range;
+    private SerializedProperty fireRate;
+
+    public override void OnEnable()
+    {
+        range = serializedObject.FindProperty("range");
+        fireRate = serializedObject.FindProperty("fireRate");
+    }
+
+    public override void OnInspectorGUI()
+    {
+        EditorGUILayout.PropertyField(range);
+        fireRate.floatValue = EditorGUILayout.Slider("Shots Per Second", fireRate.floatValue, 0.1f, 10.0f);
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            if (EditorGUILayout.Button("Double Range"))
+                range.floatValue *= 2.0f;
+            EditorGUILayout.CommandButton(nameof(Turret.AimAtNearestEnemy));
+        }
+        DrawPropertiesExcluding(serializedObject, "range", "fireRate");
+    }
+}
+```
+
+- `OnEnable` runs when the Inspector starts showing the script (a new selection, a recompile) and
+  `OnDisable` when it stops. `OnInspectorGUI` runs on each frame the block is drawn and draws with
+  `EditorGUILayout` alone.
+- `serializedObject.FindProperty("waves[2].delay")` finds a saved value by its path: member names
+  joined by dots, list elements by index. Its typed values (`floatValue`, `intValue`, `boolValue`,
+  `stringValue`, `vector3Value`, `colorValue`, `entityValue`, `assetValue`, `enumValueIndex`,
+  `boxedValue`, `arraySize` and the others) read the value with the writes made so far;
+  `isPrefabOverride`, `hasMultipleDifferentValues` and `editable` describe it.
+- A write waits until `OnInspectorGUI` returns, `ApplyModifiedProperties` is called or a default row
+  is drawn. It then lands as one undo step named after the member, records the prefab override and
+  runs `OnValidate`; the steps of one drag merge into one. A write of the value the script already
+  holds is skipped.
+- `boxedValue` of a list or a nested object is a copy: change it and assign it back.
+- `EditorGUILayout.PropertyField(property)` draws the member's default row (label, tooltip, range,
+  warning, override mark), and `DrawDefaultInspector()` or `DrawPropertiesExcluding(...)` the rest.
+- `EditorGUILayout.Button("Double Range")` is true on the frame it is clicked. What the code changes
+  until `OnInspectorGUI` returns, through properties or on `target` directly, is one undo step named
+  after the button. `CommandButton("Method")` draws the button of a `[ContextMenu]` command.
+- Widgets: `IntField`, `LongField`, `FloatField`, `DoubleField`, `Slider`, `IntSlider`,
+  `MinMaxSlider`, `TextField`, `TextArea`, `Toggle`, `Vector2Field`, `Vector3Field`, `Vector4Field`,
+  `ColorField`, `Popup`, `EnumPopup`, `EnumFlagsField`, `LayerField`, `ObjectField<T>` (assets),
+  `EntityField`, `LabelField`, `HelpBox`, `Foldout`, `Space`, `Separator` and `ProgressBar`. Layout:
+  `EditorGUILayout.HorizontalScope` and `VerticalScope`, `EditorGUI.DisabledScope` and
+  `EditorGUI.IndentLevelScope`, each opened with `using`. `EditorGUI.BeginChangeCheck` and
+  `EndChangeCheck` tell whether the widgets between them changed a value.
+- With several entities selected, `targets` holds each one's script and the values are shown, not
+  written: a write is dropped and a `Button` is disabled, while a `CommandButton` runs its command on
+  each selected entity. In play, the editor's changes go to the running game and make no undo step.
+- `[CustomEditor(typeof(Turret), true)]` also draws the scripts derived from `Turret`.
+- An editor that throws is replaced by the default rows under a note that names the exception, which
+  the log shows once. The editor draws again after a value changes or the scripts reload.
+
+## 8. For agents: the same tools over MCP
 
 | Task | Tool |
 |---|---|
 | List what the scripts and hooks drew, with the entity and script of each shape | `viewport_get_debug_draw` |
 | Switch the Game view's gizmos and the Scripts row for a capture | `viewport_set_overlays` (`game_gizmos`, `script_gizmos`, `script_gizmos_selected`) |
-| See which hooks and commands a script type has | `scripts_list_types` with `details` |
-| Read a script's values with its warnings (`notes`) | `scene_get_component_properties_batch` |
+| See which hooks and commands a script type has, and how its members' rows are shown (`members`: order, label, bounds, conditions) | `scripts_list_types` with `details` |
+| Read a script's values with its warnings (`notes`) and which rows are hidden or read only now (`inspector`) | `scene_get_component_properties_batch` |
+| Write a script's values, a `[Flags]` enum and a `Gradient` included | `scene_set_component_properties_batch` |
 | List the commands with their descriptions and the entities they run on | `scripts_list_commands` |
 | Run a command on chosen entities or the selection | `scripts_run_command` |
 | Take back a command's run or a property write | `edit_undo` |
 
 Read a script back after writing its values: the values `OnValidate` corrected and the warnings it
-gave are in the read. A paused game keeps its shapes, so pausing and reading the draw list reads
+gave are in the read. A `[Flags]` enum reads and writes as the names of its flags separated by
+commas (`"Ground, Water"`), or as a number when no name covers it; a `Gradient` takes the form of a
+component's color gradient. A `[ContextMenuItem]` command is listed with the field it belongs to.
+`scripts_set_sources_batch` builds the library each written file belongs to, and
+`scripts_get_compile_status` waits for the editor scripts' build too and lists its errors with the
+game's. A paused game keeps its shapes, so pausing and reading the draw list reads
 one frame of what the code believed. The editor's own guides, served by the MCP server, hold the
 full rules (`scripting`, `scripting-api`, `verification`).
 
-## 6. When something looks wrong
+## 9. When something looks wrong
 
 - **Nothing is drawn.** Check the Game view's **Gizmos** toggle, or the Scene view's **Gizmos**
   menu (its master switch and the Scripts row). Code in `OnUpdate` draws only in play; edit mode
@@ -192,14 +402,30 @@ full rules (`scripting`, `scripting-api`, `verification`).
   an earlier call, or on a file. Make it inside the command, from what the call finds.
 - **A value keeps changing back.** `OnValidate` corrects it: read the script's warnings, or its
   `OnValidate`, for the range it keeps.
+- **A row is missing or greyed out.** A `[ShowIf]`, `[HideIf]`, `[EnableIf]` or `[DisableIf]`
+  decides it from another member's value; a `[Hide]` member has no row. A condition that names no
+  member is logged as a warning when the script is first shown.
+- **A game script stopped building after a file moved into an Editor folder.** The game's scripts
+  cannot use an editor script's types. Move the type the game needs out of the Editor folder, or the
+  code that uses it into one.
+- **A script cannot be added to an entity.** Its file is in a folder named `Editor`, so it is an
+  editor script: move the file out of that folder.
+- **A custom editor is not used.** Its class must be in an Editor folder, derive from `Editor`, have a
+  constructor without parameters and name a script component in `[CustomEditor]`; the log names an
+  editor that breaks one of these. A red note over the default rows names the exception it threw.
+- **A custom editor's change does not undo.** The code changed `target` outside a `Button`'s branch.
+  Write the value through `serializedObject` instead, or make the change inside the branch.
 
-## 7. Where it lives (engine work)
+## 10. Where it lives (engine work)
 
 | Part | Files |
 |---|---|
 | C# API | `engine_data/data/scripts/gizmos/Gizmos.cs`, `engine_data/data/scripts/scene/components/ScriptComponent.cs` (hooks, `WarnField`), `engine_data/data/scripts/system/Attributes.cs` (`ContextMenu`, `MenuItem`), `engine_data/data/scripts/system/ScriptCommands.cs` (the command collector) |
+| Inspector attributes | `engine_data/data/scripts/system/Attributes.cs` (the attributes), `engine_data/data/scripts/system/ScriptMembers.cs` (describes a type's members to the editor), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_script_members.h` (the description, conditions, flags text), `inspector_script.cpp` (the rows), `engine/engine/scripting/script_gradient.h` and `engine/engine/meta/ecs/components/script_component.cpp` (`Gradient` across the bridge and in the scene file) |
 | Draw list and pass | `engine/engine/rendering/debug_draw_list.h`, `engine/engine/rendering/debug_draw_renderer.h`, `engine/engine/scripting/ecs/systems/bindings/gizmos_bindings.cpp` |
 | Calling the hooks and commands | `engine/engine/scripting/ecs/systems/script_system.h` (`draw_gizmos`, `validate_script`, `validate_marked_scripts`, the command list) |
 | Undo for commands | `engine/engine/scripting/scene_change_recorder.h`, `editor/editor/editing/actions/scene_changes_action.h`, `editor/editor/editing/script_commands.h` |
 | Editor UI | `editor/editor/hub/panels/scene_panel/gizmos_menu.cpp` (Scripts row), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_script.cpp` (row warnings, buttons), the header panel's menus |
+| Editor scripts | `editor/editor/scripting/editor_script_system.h` (loads and unloads their libraries), `engine/engine/scripting/ecs/systems/script_system.h` (the library registry: `register_library`, `get_script_library`, `install_library`), `editor/core/asset_compiler/asset_compiler.h` (`register_editor_script_libraries`, `build_script_library`), `editor/core/deploy/files.h` (`is_shipped_compiled_file`) |
+| Custom editors | `editor_data/data/scripts/inspector/` (`Editor`, `SerializedObject`, `SerializedProperty`, `EditorGUILayout`, `EditorGUI`, `EditorHost`: the editors the Inspector made, by script block), `editor/editor/scripting/custom_editors.h` (the host, its internal calls and the Inspector's widget sink), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_entity.cpp` (where a script block hands over to its editor) |
 | MCP | `editor/editor/system/mcp/mcp_tools_scripts.cpp`, `editor/editor/system/mcp/mcp_tools_viewport.cpp`, `editor/editor/system/mcp/mcp_tools_scene.cpp` |

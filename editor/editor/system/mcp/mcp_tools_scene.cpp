@@ -8,6 +8,7 @@
 
 #include <editor/editing/actions/actions.h>
 #include <editor/editing/editor_actions.h>
+#include <editor/hub/panels/inspector_panel/inspectors/inspector_script_members.h>
 #include <editor/system/project_manager.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_writer.h>
@@ -194,6 +195,55 @@ auto script_notes_json(entt::handle entity, const script_selector& script) -> st
                                     note.is_member ? "" : R"(,"member":false)"));
     }
     return fmt::format("[{}]", fmt::join(notes, ","));
+}
+
+/**
+ * @brief The rows the Inspector draws differently for the script @p script selects on @p entity, as its attributes
+ * decide them now: {"hidden":[...],"read_only":[...]}, the members a [ShowIf] or [HideIf] hides and the ones a
+ * [ReadOnly], [EnableIf] or [DisableIf] keeps from being edited. Empty when every row shows and can be edited.
+ */
+auto script_rows_json(rtti::context& ctx, entt::handle entity, const script_selector& script) -> std::string
+{
+    const auto position = find_script_position(entity, script);
+    const auto* scripts = entity.try_get<script_component>();
+    if(!position || scripts == nullptr || position->index >= scripts->get_script_components().size())
+    {
+        return {};
+    }
+    const auto& pinned = scripts->get_script_components()[position->index].pinned;
+    if(!pinned || !pinned->get_object().valid())
+    {
+        return {};
+    }
+    const auto& object = pinned->get_object();
+    const auto& presentation = get_script_type_presentation(ctx, object.get_type());
+    std::vector<std::string> hidden;
+    std::vector<std::string> read_only;
+    for(const auto& [name, member] : presentation.members)
+    {
+        if(member.is_hidden)
+        {
+            continue;
+        }
+        const auto state = evaluate_script_member_state(member, object);
+        if(!state.is_shown)
+        {
+            hidden.push_back(name);
+        }
+        else if(member.is_read_only || !state.is_enabled)
+        {
+            read_only.push_back(name);
+        }
+    }
+    if(hidden.empty() && read_only.empty())
+    {
+        return {};
+    }
+    std::sort(hidden.begin(), hidden.end());
+    std::sort(read_only.begin(), read_only.end());
+    return fmt::format(R"({{"hidden":{},"read_only":{}}})",
+                       strings_to_json_array(hidden),
+                       strings_to_json_array(read_only));
 }
 
 /**
@@ -466,7 +516,8 @@ void register_scene_tools(mcp_tool_registry& registry)
              "(required for Script), optional names: only these properties (read even while hidden); names that "
              "match no property come back in unknown_names. A Script item also returns notes, the warnings its "
              "OnValidate gave its fields ([{field, message}], member false when the name is no field of the "
-             "script), when it has any.",
+             "script), when it has any, and inspector, the members its attributes hide or keep from being edited "
+             "now ({hidden, read_only}), when there are any.",
          .input_schema_json =
              R"json({"type":"object","properties":{"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"entity_id":{"type":"string"},"component":{"type":"string"},"type_name":{"type":"string"},"script_index":{"type":"integer","minimum":0,"description":"Which script of that type, from 0 (default 0)"},"names":{"type":"array","items":{"type":"string"}}},"required":["entity_id","component"]}}},"required":["items"]})json",
          .handler =
@@ -554,13 +605,16 @@ void register_scene_tools(mcp_tool_registry& registry)
                  }
                  else
                  {
-                     const auto notes = component == "Script" ? script_notes_json(entity, script) : std::string{};
-                     json += fmt::format(R"({{"ok":true,"entity_id":{},"component":{},"properties":{}{}{}}})",
+                     const bool is_script = component == "Script";
+                     const auto notes = is_script ? script_notes_json(entity, script) : std::string{};
+                     const auto rows = is_script ? script_rows_json(ctx, entity, script) : std::string{};
+                     json += fmt::format(R"({{"ok":true,"entity_id":{},"component":{},"properties":{}{}{}{}}})",
                                          make_json_string(entity_id),
                                          make_json_string(component),
                                          props,
                                          list_unread_names(props, property_filter),
-                                         notes.empty() ? std::string{} : R"(,"notes":)" + notes);
+                                         notes.empty() ? std::string{} : R"(,"notes":)" + notes,
+                                         rows.empty() ? std::string{} : R"(,"inspector":)" + rows);
                  }
                  ++count;
              }

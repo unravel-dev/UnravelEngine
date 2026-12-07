@@ -1,7 +1,7 @@
 ---
 name: scripting
 title: C# scripting workflow
-description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus the edit-mode code scripts add to the editor - gizmo hooks, OnValidate with its field warnings, and [ContextMenu] and [MenuItem] commands that run as one undo step.
+description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus what scripts add to the editor - Inspector attributes (headers, ranges, conditions, help boxes, field menu items), gizmo hooks, OnValidate with its field warnings, [ContextMenu] and [MenuItem] commands that run as one undo step, editor scripts in Editor folders, which the game does not ship, and custom editors that draw a script's Inspector block in C#.
 order: 60
 ---
 # C# scripting workflow
@@ -39,13 +39,60 @@ script from memory of another engine's API.
    their ranges), Vector2/3/4, Color, LayerMask, Entity (an entity id, or
    null), assets (Prefab, Texture, Material, Mesh, AnimationClip, Scene,
    PhysicsMaterial, AudioClip, Font: a key such as app:/data/Prefabs/Enemy.pfb,
-   or null), strings and enums by value name. Undo puts the fields back.
+   or null), Gradient (as a color gradient of a component is written), strings
+   and enums by value name (a [Flags] enum's flags separated by commas, as
+   "Ground, Water" reads). Undo puts the fields back.
 7. An entity can carry several scripts of one type. script_index (from 0, as
    the entity summary numbers them) picks one for the property tools and
    scene_remove_components_batch; it defaults to the first.
 8. scripts_invoke calls a method on an attached script while playing
    (testing a handler without clicking through the game). In edit mode run
    methods marked as commands with scripts_run_command (below).
+
+## Inspector attributes: how a script's values show
+
+Attributes of `Unravel.Core` on public fields and properties change their rows
+in the Inspector. They change nothing the script does at run time.
+
+- `[Header("Movement")]` and `[Space(12)]` put a title and a gap above the
+  row. `[Order(-1)]` moves a row: lower first; rows of equal order keep the
+  declaration order, fields before properties.
+- `[Label("Top Speed")]` names the row, `[Tooltip("...")]` explains it.
+- `[Range(0, 10)]`, `[Min(0)]`, `[Max(1)]` and `[Step(0.5f)]` bound and step
+  a number.
+- `[TextArea(3, 10)]` shows a string as a wrapped box of 3 lines that grows
+  to 10.
+- `[ColorUsage(false)]` hides a Color's alpha, `[ColorUsage(true, true)]` lets
+  its channels go above 1.
+- `[ReadOnly]` shows a value that cannot be edited. `[Delayed]` writes a value
+  when its edit ends (Enter, or the field losing focus), as one undo step.
+- `[ShowIf("mode", Mode.Orbit)]`, `[HideIf("useDefaults")]`,
+  `[EnableIf("isCustom")]` and `[DisableIf(...)]` hide the row, or make it
+  read only, by another field or property of the same object: a bool (true,
+  or one of the values given), an enum (one of the values given; for a
+  [Flags] enum, holding all the flags of one of them) or an integer (not 0,
+  or one of the values given). A hidden row hides its header, gap and help
+  boxes too. No method of the script runs for it beyond a property's getter.
+- `[HelpBox("Text.", MessageType.Warning)]` shows a box under the row (None,
+  Info, Warning, Error). It always shows: a warning about the value belongs
+  in OnValidate's WarnField (below).
+- `[ContextMenuItem("Reset Speed", nameof(ResetSpeed))]` adds an item to the
+  row's menu (right-click its label). It runs the script's instance method
+  without parameters, of any visibility, on each selected entity that carries
+  the script, as one undo step; it is a command (below), and
+  scripts_list_commands names its field.
+- A [Flags] enum's row checks each flag, with Nothing and Everything. A
+  Gradient's row is the gradient editor, in an array, a List or a dictionary
+  too; it is saved with the scene.
+- `[Hide]` removes the row, and the value is not saved. `[Foldable]` folds a
+  nested object's section.
+- scripts_list_types {"details":true} gives each type's members, what their
+  attributes ask for. scene_get_component_properties_batch returns
+  inspector {hidden, read_only} for a script: the rows its conditions hide
+  and the rows that cannot be edited now.
+- A condition naming no member, or a member that is not a bool, an enum or an
+  integer, is logged as a warning when the type is first shown; its row shows
+  and can be edited.
 
 ## Gizmo hooks: the script code edit mode runs
 
@@ -102,6 +149,9 @@ menus, and agents with scripts_run_command, and each run is one undo step.
   path segment names a menu of the menu bar (an existing one gets the item at
   its end, a new name adds a menu), the segments between are submenus, and
   `Priority` orders the items of a menu.
+- `[ContextMenuItem]` items of a script's fields are commands too (above):
+  their id is "Type.Method", or "Type.field.Method" when another command has
+  that id.
 - scripts_list_commands lists the commands with their summaries (the methods'
   XML docs) and the entities that carry each context menu's script; warnings
   names methods marked as commands whose shape is wrong (parameters, async,
@@ -125,6 +175,51 @@ menus, and agents with scripts_run_command, and each run is one undo step.
   a command writes. Find what a command changes in the same call.
 - scripts_invoke stays a play-mode tool: edit-mode code runs only through
   methods marked as commands.
+
+## Editor scripts: tools the game does not ship
+
+- Every .cs file under a folder named `Editor`, at any depth of the data
+  folder (scripts/Editor/LevelTools.cs), is an editor script. Editor scripts
+  build into a library of their own, which the editor loads and a deploy
+  never ships: a tool only the editor needs (a [MenuItem] command) goes there.
+- Editor scripts may use the game's types; the game's scripts cannot use
+  theirs. A game script that names an editor script's type does not build,
+  and the build's errors end with a line that says so: move the type the game
+  needs out of the Editor folder, or the code that uses it into one.
+- A script component in an Editor folder cannot be attached: the editor logs
+  a warning that names it, and scripts_list_types does not list it.
+- scripts_set_sources_batch builds the library each written file belongs to.
+  An edit of editor scripts alone keeps the scenes and the undo history; an
+  edit of the game's scripts builds the editor scripts again after them.
+  scripts_get_compile_status waits for both builds and lists the errors of
+  both, and play does not start while either has errors.
+
+## Custom editors: a script's Inspector block drawn in C#
+
+- An editor script class derived from `Editor` (namespace
+  `Unravel.EditorTools`) and marked `[CustomEditor(typeof(Turret))]` draws the
+  Inspector block of that script type in place of its default rows;
+  `[CustomEditor(typeof(Turret), true)]` draws derived types too. `OnEnable`
+  finds the values (`range = serializedObject.FindProperty("range")`), and
+  `OnInspectorGUI` draws each frame with `EditorGUILayout`: `PropertyField` for
+  a member's default row, widgets such as `Slider`, `Toggle` and `HelpBox`,
+  `Button`, `CommandButton("Method")` for a `[ContextMenu]` command, and the
+  `HorizontalScope` / `EditorGUI.DisabledScope` scopes.
+- Values are written through the properties
+  (`range.floatValue = EditorGUILayout.Slider(...)`): each member's write is
+  one undo step (a drag is one), records the prefab override and runs
+  OnValidate. What a `Button`'s branch changes, `target` included, is one undo
+  step named after the button. `boxedValue` of a list or an object is a copy:
+  change it and assign it back.
+- With several entities selected the values are shown, not written.
+- A custom editor changes only how the Inspector draws the script:
+  scene_get_component_properties_batch and scene_set_component_properties_batch
+  read and write the same values with or without it.
+- An editor that throws is replaced by the default rows under a note naming
+  the exception, logged once (logs_get_recent); it draws again after a value
+  changes or the scripts reload. An editor class the Inspector cannot use (no
+  `[CustomEditor]`, no constructor without parameters, a type that is not a
+  script component) is named in a warning in the log.
 
 ## Do
 

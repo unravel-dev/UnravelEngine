@@ -40,6 +40,10 @@ each time it opens the project, so this project's own rules belong in `AGENTS.md
 - Editor hooks, in edit mode too: `OnValidate` runs after the editor sets a script's values
   (clamp and derive there, flag a wrong value with `WarnField(nameof(field), "Message.")`);
   `OnDrawGizmos` / `OnDrawGizmosSelected` draw with `Gizmos`.
+- Inspector rows follow attributes of `Unravel.Core`: `[Header]`, `[Space]`, `[Tooltip]`,
+  `[Label]`, `[Range]`, `[TextArea]`, `[ColorUsage]`, `[ReadOnly]`, `[Delayed]`, `[ShowIf]` /
+  `[HideIf]` / `[EnableIf]` / `[DisableIf]` (by another member's value), `[HelpBox]`,
+  `[ContextMenuItem]` (a method in the row's menu) and `[Order]`.
 - Load assets with `Assets.GetAsset<T>("app:/data/...")` (or by `Guid`), not a Unity-style Load API.
 - Prefabs: `Scene.Instantiate("app:/data/....pfb")`. Scenes: `Scene.LoadScene(...)`.
 - Hot-reload: avoid static caches of `Type`, delegates, or script instances across recompile;
@@ -66,6 +70,13 @@ each time it opens the project, so this project's own rules belong in `AGENTS.md
   method without parameters, or `[MenuItem("Tools/Label")]` on a public static method taking nothing
   or `Entity[] selection`. The editor's menus and the `scripts_run_command` MCP tool run it, and in
   edit mode each run is one undo step.
+- Scripts under a folder named `Editor` (any depth of `data/`) are editor scripts: the editor loads
+  them and a deployed game never ships them. They may use the game's types; the game's scripts cannot
+  use theirs. Put tools only the editor needs there.
+- A custom Inspector block is an editor script class derived from `Editor` with
+  `[CustomEditor(typeof(T))]` (`using Unravel.EditorTools;`): it finds values with
+  `serializedObject.FindProperty("member")`, draws with `EditorGUILayout` and writes through the
+  properties (`range.floatValue = ...`), so edits undo, record prefab overrides and run `OnValidate`.
 
 ## RCSS / RmlUi
 

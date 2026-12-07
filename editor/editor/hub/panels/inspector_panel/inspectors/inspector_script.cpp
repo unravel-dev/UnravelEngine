@@ -1,5 +1,9 @@
 #include "inspector_script.h"
+#include "inspector_script_members.h"
 #include "editor/imgui/integration/imgui.h"
+#include <editor/editing/script_commands.h>
+#include <editor/imgui/integration/imgui_context_menu_style.h>
+#include <editor/imgui/integration/imgui_style.h>
 #include "entt/core/any.hpp"
 #include "imgui/imgui.h"
 #include "imgui/imgui_internal.h"
@@ -10,8 +14,12 @@
 #include <engine/scripting/ecs/systems/script_interop.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/scripting/script_asset_reference.h>
-#include <type_traits>
+#include <engine/scripting/script_gradient.h>
+#include <hpp/optional.hpp>
+
+#include <algorithm>
 #include <functional>
+#include <type_traits>
 
 #include <core/string_utils/utils.h>
 
@@ -58,6 +66,12 @@ auto get_current_mono_type() -> dotnet::type
     return get_mono_type_stack().top();
 }
 
+auto get_script_command_targets() -> std::vector<entt::handle>&
+{
+    static std::vector<entt::handle> targets;
+    return targets;
+}
+
 namespace
 {
 /// The script objects whose members are being drawn, the innermost last, by their pinned object: the key their
@@ -83,13 +97,390 @@ struct drawn_mono_object_scope
     auto operator=(const drawn_mono_object_scope&) -> drawn_mono_object_scope& = delete;
 };
 
-/// Lays out the row of the member @p name of the object being drawn: its label and tooltip, and under its value the
-/// notes its object's inspector gives the member (the warnings of a script's OnValidate).
-void push_member_row(property_layout& layout, const std::string& name, const std::string& tooltip = {})
+/// The member of the innermost drawn object whose row is being drawn: how its attributes present it, and what its
+/// row's label menu lists after the row's own items (its [ContextMenuItem] items).
+struct drawn_script_member
 {
-    layout.set_data(name, tooltip);
+    const void* object{};
+    std::string name;
+    const script_member_presentation* presentation{};
+    std::function<void()> menu_items;
+};
+
+/// What a script_member_filter_scope asks of the object drawn next: the member at a path, or all but some members.
+struct script_member_filter
+{
+    std::vector<std::string> path;
+    std::string label;
+    std::vector<std::string> excluded;
+
+    auto is_active() const -> bool
+    {
+        return !path.empty() || !excluded.empty();
+    }
+
+    auto allows(const std::string& name) const -> bool
+    {
+        if(!path.empty())
+        {
+            return path.front() == name;
+        }
+        return std::find(excluded.begin(), excluded.end(), name) == excluded.end();
+    }
+
+    /// What the objects nested in the member @p name are drawn with: the rest of the path, or everything.
+    auto get_nested() const -> script_member_filter
+    {
+        script_member_filter nested;
+        if(path.size() > 1)
+        {
+            nested.path.assign(path.begin() + 1, path.end());
+            nested.label = label;
+        }
+        return nested;
+    }
+
+    /// Whether the member drawn is one the path only passes through.
+    auto passes_through() const -> bool
+    {
+        return path.size() > 1;
+    }
+};
+
+auto get_script_member_filters() -> std::vector<script_member_filter>&
+{
+    static std::vector<script_member_filter> filters;
+    return filters;
+}
+
+/// Makes @p filter the one the objects drawn next read, while it lives.
+struct script_member_filter_push
+{
+    explicit script_member_filter_push(script_member_filter filter)
+    {
+        get_script_member_filters().push_back(std::move(filter));
+    }
+    ~script_member_filter_push()
+    {
+        get_script_member_filters().pop_back();
+    }
+    script_member_filter_push(const script_member_filter_push&) = delete;
+    auto operator=(const script_member_filter_push&) -> script_member_filter_push& = delete;
+};
+
+/// The filter of the object drawn now; inactive when none is set.
+auto get_current_script_member_filter() -> script_member_filter
+{
+    const auto& filters = get_script_member_filters();
+    return filters.empty() ? script_member_filter{} : filters.back();
+}
+
+auto get_drawn_script_members() -> std::vector<drawn_script_member>&
+{
+    static std::vector<drawn_script_member> members;
+    return members;
+}
+
+/// Makes @p member the member whose row is drawn while it lives.
+struct drawn_script_member_scope
+{
+    explicit drawn_script_member_scope(drawn_script_member member)
+    {
+        get_drawn_script_members().push_back(std::move(member));
+    }
+    ~drawn_script_member_scope()
+    {
+        get_drawn_script_members().pop_back();
+    }
+    drawn_script_member_scope(const drawn_script_member_scope&) = delete;
+    auto operator=(const drawn_script_member_scope&) -> drawn_script_member_scope& = delete;
+};
+
+/// The member being drawn when the row of @p name is its row: a row of the innermost drawn object, not an element of
+/// its list or a row of an object nested in it. Null for any other row.
+auto find_drawn_script_member(const std::string& name) -> const drawn_script_member*
+{
+    const auto& members = get_drawn_script_members();
+    const auto& objects = get_drawn_mono_objects();
+    if(members.empty() || objects.empty() || members.back().object != objects.back() || members.back().name != name)
+    {
+        return nullptr;
+    }
+    return &members.back();
+}
+
+/// How the attributes of the member @p name present it while its row is drawn; the defaults for any other row.
+auto get_member_presentation(const std::string& name) -> const script_member_presentation&
+{
+    static const script_member_presentation defaults;
+    const auto* member = find_drawn_script_member(name);
+    return member != nullptr && member->presentation != nullptr ? *member->presentation : defaults;
+}
+
+/// The attributes a member's presentation hands to the inspector of its value: a number's limits, a text area's
+/// lines, a color's channels.
+auto make_presentation_attributes(const script_member_presentation& presentation) -> entt::attributes
+{
+    entt::attributes attributes;
+    if(presentation.min)
+    {
+        attributes["min"] = *presentation.min;
+    }
+    if(presentation.max)
+    {
+        attributes["max"] = *presentation.max;
+    }
+    if(presentation.step)
+    {
+        attributes["step"] = *presentation.step;
+    }
+    if(presentation.text_area_min_lines > 0)
+    {
+        attributes["multiline"] = true;
+        attributes["wrap"] = true;
+        attributes["min_lines"] = presentation.text_area_min_lines;
+        attributes["max_lines"] = presentation.text_area_max_lines;
+    }
+    if(!presentation.shows_alpha)
+    {
+        attributes["opaque"] = true;
+    }
+    if(presentation.is_hdr)
+    {
+        attributes["hdr"] = true;
+    }
+    return attributes;
+}
+
+/// Lays out the row of the member @p name of the object being drawn: its label, tooltip and label menu items as its
+/// attributes give them, and under its value the notes its object's inspector gives the member (the warnings of a
+/// script's OnValidate).
+void push_member_row(property_layout& layout, const std::string& name)
+{
+    const auto& presentation = get_member_presentation(name);
+    layout.set_data(presentation.get_label(name), presentation.tooltip);
     layout.set_notes_row(get_drawn_mono_objects().empty() ? nullptr : get_drawn_mono_objects().back(), name);
+    if(const auto* member = find_drawn_script_member(name); member != nullptr && member->menu_items)
+    {
+        layout.set_menu_items(member->menu_items);
+    }
     layout.push_layout();
+}
+
+/// The value a [Delayed] row shows while its edit is under way: one row is edited at a time.
+struct delayed_member_edit
+{
+    ImGuiID row{};
+    int frame{};
+    entt::meta_any value;
+};
+
+auto get_delayed_member_edit() -> delayed_member_edit&
+{
+    static delayed_member_edit edit;
+    return edit;
+}
+
+/**
+ * @brief Draws the row of the member @p name, its value read and written through @p proxy, with what the member's
+ * attributes ask for. A [Delayed] member shows its edit while it is under way and writes it, as one step, when it ends.
+ */
+auto inspect_member_value(rtti::context& ctx,
+                          entt::meta_any& var,
+                          meta_any_proxy& proxy,
+                          const var_info& info,
+                          const std::string& name) -> inspect_result
+{
+    const auto& presentation = get_member_presentation(name);
+    auto attributes = make_presentation_attributes(presentation);
+    attributes["pretty_name"] = presentation.get_label(name);
+    const auto custom = entt::make_custom<entt::attributes>(attributes);
+    property_layout layout;
+    push_member_row(layout, name);
+    if(!presentation.is_delayed || info.read_only || ImGui::IsReadonly())
+    {
+        return inspect_var(ctx, var, proxy, info, custom);
+    }
+
+    // The edit is kept while the row is drawn each frame; a row that was not drawn last frame drops it.
+    auto& pending = get_delayed_member_edit();
+    const ImGuiID row = ImGui::GetID("##delayed_value");
+    const int frame = ImGui::GetFrameCount();
+    const bool is_pending = pending.row == row && pending.frame >= frame - 1 && pending.value;
+    entt::meta_any shown = is_pending ? pending.value : var;
+    var_info shown_info = info;
+    shown_info.is_property = false;
+    const inspect_result drawn = inspect_var(ctx, shown, proxy, shown_info, custom);
+    if(drawn.changed)
+    {
+        pending = {row, frame, shown};
+    }
+    else if(is_pending)
+    {
+        pending.frame = frame;
+    }
+
+    inspect_result result{};
+    if(pending.row != row || !pending.value)
+    {
+        return result;
+    }
+    if(drawn.edit_finished)
+    {
+        entt::meta_any edited = std::move(pending.value);
+        pending = {};
+        result.changed = true;
+        result.edit_finished = true;
+        auto& override_ctx = ctx.get_cached<prefab_override_context>();
+        add_property_action(ctx, override_ctx, result, proxy, var, edited, custom);
+    }
+    else if(!ImGui::IsAnyItemActive())
+    {
+        // The edit ended without being finished (Escape): nothing is written.
+        pending = {};
+    }
+    return result;
+}
+
+/// A read-only row saying the member @p name holds no object of type @p type.
+auto inspect_null_member(rtti::context& ctx, const std::string& name, const dotnet::type& type) -> inspect_result
+{
+    var_info field_info;
+    field_info.is_property = true;
+    field_info.read_only = true;
+    std::string null_text = "null (" + type.get_name() + ")";
+    entt::meta_any null_var = entt::forward_as_meta(null_text);
+    auto null_var_proxy = make_proxy(null_var);
+    property_layout layout;
+    push_member_row(layout, name);
+    return inspect_var(ctx, null_var, null_var_proxy, field_info);
+}
+
+/// The [ContextMenuItem] items of the member @p name of the script type @p type, for its row's label menu: each runs
+/// its method on the entities the Inspector edits. Empty when the member has none.
+auto make_field_menu_items(rtti::context& ctx, const dotnet::type& type, const std::string& name)
+    -> std::function<void()>
+{
+    auto commands = script_commands::find_field_menus(ctx, type, name);
+    if(commands.empty())
+    {
+        return {};
+    }
+    return [&ctx, commands = std::move(commands), targets = get_script_command_targets()]()
+    {
+        const auto refusal = script_commands::get_refusal(ctx);
+        for(const auto* cmd : commands)
+        {
+            ImGui::PushID(cmd->id.c_str());
+            if(ImGui::MenuItemIcon(ICON_MDI_PLAY, cmd->label.c_str(), nullptr, refusal.empty()))
+            {
+                script_commands::queue_run(ctx, cmd->id, targets);
+            }
+            ImGui::SetItemTooltipEx("%s", script_commands::get_tooltip(*cmd, refusal).c_str());
+            ImGui::PopID();
+        }
+    };
+}
+
+/// A field or property of a script object the Inspector draws.
+struct listed_script_member
+{
+    dotnet::field* field{};
+    dotnet::property* property{};
+    std::string name;
+    /// Whether the member is public; one that is not shows in the debug view only, read only.
+    bool is_public{};
+    const script_member_presentation* presentation{};
+};
+
+/**
+ * @brief The members of a script object the Inspector draws, in the order it draws them: the fields, then the
+ * properties, each in declaration order, then moved by [Order]. Static and [Hide] members are left out, and members
+ * that are not public unless @p is_debug_view.
+ */
+auto list_script_members(std::vector<dotnet::field>& fields,
+                         std::vector<dotnet::property>& properties,
+                         const script_type_presentation& presentation,
+                         bool is_debug_view) -> std::vector<listed_script_member>
+{
+    std::vector<listed_script_member> members;
+    for(auto& field : fields)
+    {
+        const bool is_public = field.get_visibility() == dotnet::visibility::vis_public;
+        const bool is_listed = is_debug_view ? !field.is_backing_field() : is_public;
+        auto name = field.get_name();
+        const auto& member_presentation = presentation.find(name);
+        if(is_listed && !field.is_static() && !member_presentation.is_hidden)
+        {
+            members.push_back({&field, nullptr, std::move(name), is_public, &member_presentation});
+        }
+    }
+    for(auto& property : properties)
+    {
+        const bool is_public = property.get_visibility() == dotnet::visibility::vis_public;
+        auto name = property.get_name();
+        const auto& member_presentation = presentation.find(name);
+        if((is_public || is_debug_view) && !property.is_static() && !member_presentation.is_hidden)
+        {
+            members.push_back({nullptr, &property, std::move(name), is_public, &member_presentation});
+        }
+    }
+    std::stable_sort(members.begin(),
+                     members.end(),
+                     [](const listed_script_member& lhs, const listed_script_member& rhs)
+                     {
+                         return lhs.presentation->order < rhs.presentation->order;
+                     });
+    return members;
+}
+
+/// What a member's attributes draw above its row: its [Space] gap, then its [Header] titles.
+void draw_member_decorations(const script_member_presentation& presentation, bool has_rows_above)
+{
+    if(presentation.space > 0.0f)
+    {
+        // [Space] is in pixels at a display scale of 100%, where the Inspector's text has the size its font was
+        // loaded at.
+        const float scale = ImGui::GetFontSize() / ImGui::GetFont()->LegacySize;
+        ImGui::Dummy(ImVec2(0.0f, presentation.space * scale));
+        has_rows_above = false;
+    }
+    for(const auto& header : presentation.headers)
+    {
+        draw_property_header(header, has_rows_above);
+        has_rows_above = false;
+    }
+}
+
+/// The [HelpBox] boxes of a member, under its row.
+void draw_member_help_boxes(const script_member_presentation& presentation)
+{
+    using message_type = script_member_presentation::message_type;
+    int index = 0;
+    for(const auto& box : presentation.help_boxes)
+    {
+        const char* icon = nullptr;
+        ImU32 color = imgui_style::get_muted_text_color_u32();
+        switch(box.type)
+        {
+            case message_type::none:
+                break;
+            case message_type::info:
+                icon = ICON_MDI_INFORMATION_OUTLINE;
+                color = ImGui::ColorConvertFloat4ToU32(imgui_style::get_accent_color());
+                break;
+            case message_type::warning:
+                icon = ICON_MDI_ALERT;
+                color = imgui_style::get_warning_color_u32();
+                break;
+            case message_type::error:
+                icon = ICON_MDI_ALERT_CIRCLE;
+                color = imgui_style::get_error_color_u32();
+                break;
+        }
+        const std::string id = "##help_box" + std::to_string(index++);
+        draw_inspector_help_box(id.c_str(), icon, color, box.text);
+    }
 }
 
 /// The first line of an exception's text: a managed exception's type and message, without its stack trace.
@@ -158,47 +549,17 @@ auto inspect_property_guarded(rtti::context& ctx, const std::string& name, Inspe
 }
 } // namespace
 
-auto find_attribute(const std::string& name, const std::vector<dotnet::object>& attribs) -> dotnet::object
+script_member_filter_scope::script_member_filter_scope(std::vector<std::string> path,
+                                                       std::string label,
+                                                       std::vector<std::string> excluded)
 {
-    auto it = std::find_if(std::begin(attribs),
-                           std::end(attribs),
-                           [&](const dotnet::object& obj)
-                           {
-                               return obj.get_type().get_name() == name;
-                           });
-
-    if(it != std::end(attribs))
-    {
-        return *it;
-    }
-
-    return {};
+    get_script_member_filters().push_back({std::move(path), std::move(label), std::move(excluded)});
 }
 
-
-auto get_header(const dotnet::field& field) -> std::string
+script_member_filter_scope::~script_member_filter_scope()
 {
-    auto attribs = field.get_attributes();
-    auto header_attrib = find_attribute("HeaderAttribute", attribs);
-    if(header_attrib.valid())
-    {
-        auto invoker = dotnet::make_field_invoker<std::string>(header_attrib.get_type(), "header");
-        return invoker.get_value(header_attrib);
-    }
-    return "";
+    get_script_member_filters().pop_back();
 }
-auto get_header(const dotnet::property& property) -> std::string
-{
-    auto attribs = property.get_attributes();
-    auto header_attrib = find_attribute("HeaderAttribute", attribs);
-    if(header_attrib.valid())
-    {
-        auto invoker = dotnet::make_property_invoker<std::string>(header_attrib.get_type(), "header");
-        return invoker.get_value(header_attrib);
-    }
-    return "";
-}
-
 
 /**
  * @brief Creates a proxy for a nested serializable object field
@@ -366,8 +727,10 @@ auto make_nested_property_proxy(const meta_any_proxy& obj_proxy, const Invoker& 
 /// or a foldout when the member has [Foldable].
 struct nested_object_layout
 {
-    /// The member's name: the section's title or the foldout's label.
+    /// The member's name: what the section is known by.
     std::string name;
+    /// The section's title or the foldout's label: [Label]'s text, or the member's name.
+    std::string label;
     /// [Foldable]: a foldout instead of a titled section.
     bool is_foldable{};
     /// [Header] titles the member already, so the section draws no title of its own.
@@ -863,66 +1226,7 @@ struct mono_inspector
             return {};
         }
 
-        inspect_result result;
-
-        // Extract attributes for custom metadata
-        auto attribs = script_proxy.get_attributes();
-        auto range_attrib = find_attribute("RangeAttribute", attribs);
-        auto min_attrib = find_attribute("MinAttribute", attribs);
-        auto max_attrib = find_attribute("MaxAttribute", attribs);
-        auto step_attrib = find_attribute("StepAttribute", attribs);
-        auto tooltip_attrib = find_attribute("TooltipAttribute", attribs);
-
-        std::string tooltip;
-        if(tooltip_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<std::string>(tooltip_attrib.get_type(), "tooltip");
-            tooltip = invoker.get_value(tooltip_attrib);
-        }
-
-        entt::attributes meta_attribs;
-
-        if(min_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<float>(min_attrib.get_type(), "min");
-            float min_value = invoker.get_value(min_attrib);
-            meta_attribs["min"] = min_value;
-        }
-
-        if(range_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<float>(range_attrib.get_type(), "min");
-            float min_value = invoker.get_value(range_attrib);
-            meta_attribs["min"] = min_value;
-            
-            auto max_invoker = dotnet::make_field_invoker<float>(range_attrib.get_type(), "max");
-            float max_value = max_invoker.get_value(range_attrib);
-            meta_attribs["max"] = max_value;
-        }
-
-        if(max_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<float>(max_attrib.get_type(), "max");
-            float max_value = invoker.get_value(max_attrib);
-            meta_attribs["max"] = max_value;
-        }
-
-        if(step_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<float>(step_attrib.get_type(), "step");
-            float step_value = invoker.get_value(step_attrib);
-            meta_attribs["step"] = step_value;
-        }
-
-        auto custom = entt::make_custom<entt::attributes>(meta_attribs);
-
-        {
-            property_layout layout;
-            push_member_row(layout, script_proxy.get_name(), tooltip);
-            result |= inspect_var(ctx, var, field_proxy, info, custom);
-        }
-
-        return result;
+        return inspect_member_value(ctx, var, field_proxy, info, script_proxy.get_name());
     }
 
     static auto inspect_property(rtti::context& ctx,
@@ -961,184 +1265,148 @@ struct mono_inspector
             return {};
         }
 
-        inspect_result result;
-
-        // Extract attributes for custom metadata
-        auto attribs = script_proxy.get_attributes();
-        auto range_attrib = find_attribute("RangeAttribute", attribs);
-        auto min_attrib = find_attribute("MinAttribute", attribs);
-        auto max_attrib = find_attribute("MaxAttribute", attribs);
-        auto step_attrib = find_attribute("StepAttribute", attribs);
-        auto tooltip_attrib = find_attribute("TooltipAttribute", attribs);
-
-        std::string tooltip;
-        if(tooltip_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<std::string>(tooltip_attrib.get_type(), "tooltip");
-            tooltip = invoker.get_value(tooltip_attrib);
-        }
-
-        entt::attributes meta_attribs;
-
-        if(min_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<float>(min_attrib.get_type(), "min");
-            float min_value = invoker.get_value(min_attrib);
-            meta_attribs["min"] = min_value;
-        }
-
-        if(range_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<float>(range_attrib.get_type(), "min");
-            float min_value = invoker.get_value(range_attrib);
-            meta_attribs["min"] = min_value;
-            
-            auto max_invoker = dotnet::make_field_invoker<float>(range_attrib.get_type(), "max");
-            float max_value = max_invoker.get_value(range_attrib);
-            meta_attribs["max"] = max_value;
-        }
-
-        if(max_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<float>(max_attrib.get_type(), "max");
-            float max_value = invoker.get_value(max_attrib);
-            meta_attribs["max"] = max_value;
-        }
-
-        if(step_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<float>(step_attrib.get_type(), "step");
-            float step_value = invoker.get_value(step_attrib);
-            meta_attribs["step"] = step_value;
-        }
-
-        auto custom = entt::make_custom<entt::attributes>(meta_attribs);
-
-        {
-            property_layout layout;
-            push_member_row(layout, script_proxy.get_name(), tooltip);
-            result |= inspect_var(ctx, var, prop_proxy, info, custom);
-        }
-
-        return result;
+        return inspect_member_value(ctx, var, prop_proxy, info, script_proxy.get_name());
     }
 };
 
+/**
+ * @brief The row of an enum member: a combo of its names, or for an enum marked [Flags] a combo with a check box for
+ * each flag. A choice is one undo step.
+ */
 template<typename T>
 struct mono_inspector_enum
 {
-    static auto value_to_name(T value, const std::vector<std::pair<T, std::string>>& mapping) -> const std::string&
+    using mapping = std::vector<std::pair<T, std::string>>;
+
+    static auto find_name(T value, const mapping& names) -> const std::string*
     {
-        for(const auto& kvp : mapping)
+        for(const auto& [entry_value, entry_name] : names)
         {
-            if(kvp.first == value)
+            if(entry_value == value)
             {
-                return kvp.second;
+                return &entry_name;
             }
         }
-
-        static const std::string empty;
-        return empty;
+        return nullptr;
     }
 
-    static auto name_to_value(const std::string& name, const std::vector<std::pair<T, std::string>>& mapping) -> T
+    /// What the combo shows: the value's name; for flags, the names of the single flags it holds, or Nothing.
+    static auto get_preview(T value, const mapping& names, bool is_flags) -> std::string
     {
-        for(const auto& kvp : mapping)
+        if(const auto* name = find_name(value, names))
         {
-            if(kvp.second == name)
-            {
-                return kvp.first;
-            }
+            return *name;
         }
-
-        return std::numeric_limits<T>::max();
+        if(is_flags && script_enum_to_bits(value) == 0)
+        {
+            return "Nothing";
+        }
+        const auto flags = is_flags ? get_script_flags_text(names, value) : std::string{};
+        return flags.empty() ? std::to_string(static_cast<std::int64_t>(value)) : flags;
     }
 
-    template<typename Invoker>
-    static auto inspect_invoker(rtti::context& ctx,
-                                dotnet::object& obj,
-                                const meta_any_proxy& obj_proxy,
-                                const Invoker& mutable_field,
-                                const std::vector<std::pair<T, std::string>>& mapping,
-                                const var_info& info) -> inspect_result
+    /// The names of the enum; returns whether a choice changed @p value.
+    static auto draw_names(T& value, const mapping& names, const std::string& preview) -> bool
     {
-        auto val = mutable_field.get_value(obj);
-
-        inspect_result result;
-
-        auto attribs = mutable_field.get_attributes();
-        auto tooltip_attrib = find_attribute("TooltipAttribute", attribs);
-
-        std::string tooltip;
-        if(tooltip_attrib.valid())
+        bool is_changed = false;
+        if(ImGui::BeginCombo("##enum", preview.c_str()))
         {
-            auto invoker = dotnet::make_field_invoker<std::string>(tooltip_attrib.get_type(), "tooltip");
-            tooltip = invoker.get_value(tooltip_attrib);
-        }
-
-        auto current_name = value_to_name(val, mapping);
-
-        std::vector<const char*> cstrings{};
-        cstrings.reserve(mapping.size());
-
-        int current_idx = 0;
-        int i = 0;
-        for(const auto& pair : mapping)
-        {
-            cstrings.push_back(pair.second.c_str());
-
-            if(current_name == pair.second)
+            for(const auto& [entry_value, entry_name] : names)
             {
-                current_idx = i;
+                const bool is_selected = entry_value == value;
+                if(ImGui::Selectable(entry_name.c_str(), is_selected))
+                {
+                    is_changed = entry_value != value;
+                    value = entry_value;
+                }
+                ImGui::DrawItemActivityOutline();
+                if(is_selected)
+                {
+                    ImGui::SetItemDefaultFocus();
+                }
             }
-            i++;
+            ImGui::EndCombo();
         }
+        ImGui::DrawItemActivityOutline();
+        return is_changed;
+    }
+
+    /// Nothing, Everything and a check box for each named value; returns whether one changed @p value.
+    static auto draw_flags(T& value, const mapping& names, const std::string& preview) -> bool
+    {
+        bool is_changed = false;
+        if(ImGui::BeginCombo("##enum", preview.c_str()))
+        {
+            const auto bits = script_enum_to_bits(value);
+            std::uint64_t all = 0;
+            for(const auto& entry : names)
+            {
+                all |= script_enum_to_bits(entry.first);
+            }
+            if(ImGui::Selectable("Nothing", bits == 0))
+            {
+                is_changed = bits != 0;
+                value = script_enum_from_bits<T>(0);
+            }
+            if(ImGui::Selectable("Everything", all != 0 && bits == all))
+            {
+                is_changed = bits != all;
+                value = script_enum_from_bits<T>(all);
+            }
+            ImGui::Separator();
+            for(const auto& [entry_value, entry_name] : names)
+            {
+                const auto entry_bits = script_enum_to_bits(entry_value);
+                if(entry_bits == 0)
+                {
+                    continue;
+                }
+                bool is_set = (bits & entry_bits) == entry_bits;
+                if(ImGui::Checkbox(entry_name.c_str(), &is_set))
+                {
+                    value = script_enum_from_bits<T>(is_set ? (bits | entry_bits) : (bits & ~entry_bits));
+                    is_changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::DrawItemActivityOutline();
+        return is_changed;
+    }
+
+    template<typename ScriptProxy>
+    static auto inspect_member(rtti::context& ctx,
+                               dotnet::object& obj,
+                               const meta_any_proxy& obj_proxy,
+                               const ScriptProxy& script_proxy,
+                               const mapping& names,
+                               const var_info& info) -> inspect_result
+    {
+        auto member_proxy = make_script_proxy<T>(obj_proxy, script_proxy);
+        const auto name = script_proxy.get_name();
+        const bool is_flags = get_member_presentation(name).is_flags_enum;
+        const T old_value = script_proxy.get_value(obj);
+        T value = old_value;
+        const std::string preview = get_preview(value, names, is_flags);
 
         property_layout layout;
-        push_member_row(layout, mutable_field.get_name(), tooltip);
-
+        push_member_row(layout, name);
+        inspect_result result;
         if(info.read_only)
         {
-            ImGui::LabelText("##enum", "%s", cstrings[current_idx]);
+            ImGui::LabelText("##enum", "%s", preview.c_str());
+            return result;
         }
-        else
+        const bool is_changed = is_flags ? draw_flags(value, names, preview) : draw_names(value, names, preview);
+        if(is_changed)
         {
-            int listbox_item_size = static_cast<int>(cstrings.size());
-
-            ImGuiComboFlags flags = 0;
-
-            if(ImGui::BeginCombo("##enum", cstrings[current_idx], flags))
-            {
-                for(int n = 0; n < listbox_item_size; n++)
-                {
-                    const bool is_selected = (current_idx == n);
-
-                    if(ImGui::Selectable(cstrings[n], is_selected))
-                    {
-                        current_idx = n;
-                        result.changed = true;
-                        result.edit_finished |= true;
-                        val = name_to_value(cstrings[current_idx], mapping);
-                    }
-
-                    ImGui::DrawItemActivityOutline();
-
-                    if(is_selected)
-                    {
-                        ImGui::SetItemDefaultFocus();
-                    }
-                }
-
-                ImGui::EndCombo();
-            }
-            ImGui::DrawItemActivityOutline();
+            result.changed = true;
+            result.edit_finished = true;
+            const entt::meta_any old_var = entt::forward_as_meta(old_value);
+            const entt::meta_any new_var = entt::forward_as_meta(value);
+            auto& override_ctx = ctx.get_cached<prefab_override_context>();
+            add_property_action(ctx, override_ctx, result, member_proxy, old_var, new_var, {});
         }
-
-        if(result.changed)
-        {
-            mutable_field.set_value(obj, val);
-        }
-
         return result;
     }
 
@@ -1151,111 +1419,12 @@ struct mono_inspector_enum
         var_info field_info;
         field_info.is_property = true;
         field_info.read_only = ImGui::IsReadonly() || info.read_only || field.is_readonly() || field.is_const();
-
-        const auto& field_type = field.get_type();
-
-        auto mapping = field_type.get_enum_values<T>();
-
-        // Use the new proxy system to enable undo/redo for enum script fields
-        return inspect_enum_field_with_proxy(ctx, obj, obj_proxy, field, mapping, field_info);
-    }
-    
-    // New method that uses the proxy system for proper undo/redo support for enum fields
-    static auto inspect_enum_field_with_proxy(rtti::context& ctx,
-                                              dotnet::object& obj,
-                                              const meta_any_proxy& obj_proxy,
-                                              dotnet::field& field,
-                                              const std::vector<std::pair<T, std::string>>& mapping,
-                                              const var_info& info) -> inspect_result
-    {
-        // Create script proxy wrapper
-        mono_field_proxy<T> script_proxy(field);
-        
-        // Create meta_any_proxy that bridges to the script system
-        auto field_proxy = make_script_proxy<T>(obj_proxy, script_proxy);
-        
-        // Get current value for display
-        auto val = script_proxy.get_value(obj);
-
-        inspect_result result;
-
-        auto attribs = script_proxy.get_attributes();
-        auto tooltip_attrib = find_attribute("TooltipAttribute", attribs);
-
-        std::string tooltip;
-        if(tooltip_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<std::string>(tooltip_attrib.get_type(), "tooltip");
-            tooltip = invoker.get_value(tooltip_attrib);
-        }
-
-        auto current_name = value_to_name(val, mapping);
-
-        std::vector<const char*> cstrings{};
-        cstrings.reserve(mapping.size());
-
-        int current_idx = 0;
-        int i = 0;
-        for(const auto& pair : mapping)
-        {
-            cstrings.push_back(pair.second.c_str());
-
-            if(current_name == pair.second)
-            {
-                current_idx = i;
-            }
-            i++;
-        }
-
-        property_layout layout;
-        push_member_row(layout, script_proxy.get_name(), tooltip);
-
-        if(info.read_only)
-        {
-            ImGui::LabelText("##enum", "%s", cstrings[current_idx]);
-        }
-        else
-        {
-            int listbox_item_size = static_cast<int>(cstrings.size());
-
-            ImGuiComboFlags flags = 0;
-
-            if(ImGui::BeginCombo("##enum", cstrings[current_idx], flags))
-            {
-                for(int n = 0; n < listbox_item_size; n++)
-                {
-                    const bool is_selected = (current_idx == n);
-
-                    if(ImGui::Selectable(cstrings[n], is_selected))
-                    {
-                        current_idx = n;
-                        result.changed = true;
-                        result.edit_finished |= true;
-                        val = name_to_value(cstrings[current_idx], mapping);
-                        
-                        // Record the change using the proxy
-                        entt::meta_any new_value = entt::forward_as_meta(val);
-                        entt::meta_any old_value;
-                        field_proxy.impl->getter(old_value);
-                        
-                        auto& override_ctx = ctx.get_cached<prefab_override_context>();
-                        add_property_action(ctx, override_ctx, result, field_proxy, old_value, new_value, {});
-                    }
-
-                    ImGui::DrawItemActivityOutline();
-
-                    if(is_selected)
-                    {
-                        ImGui::SetItemDefaultFocus();
-                    }
-                }
-
-                ImGui::EndCombo();
-            }
-            ImGui::DrawItemActivityOutline();
-        }
-
-        return result;
+        return inspect_member(ctx,
+                              obj,
+                              obj_proxy,
+                              mono_field_proxy<T>(field),
+                              field.get_type().get_enum_values<T>(),
+                              field_info);
     }
 
     static auto inspect_property(rtti::context& ctx,
@@ -1267,111 +1436,12 @@ struct mono_inspector_enum
         var_info field_info;
         field_info.is_property = true;
         field_info.read_only = ImGui::IsReadonly() || info.read_only || property.is_readonly();
-
-        const auto& field_type = property.get_type();
-
-        auto mapping = field_type.get_enum_values<T>();
-
-        // Use the new proxy system to enable undo/redo for enum script properties
-        return inspect_enum_property_with_proxy(ctx, obj, obj_proxy, property, mapping, field_info);
-    }
-    
-    // New method that uses the proxy system for proper undo/redo support for enum properties
-    static auto inspect_enum_property_with_proxy(rtti::context& ctx,
-                                                 dotnet::object& obj,
-                                                 const meta_any_proxy& obj_proxy,
-                                                 dotnet::property& property,
-                                                 const std::vector<std::pair<T, std::string>>& mapping,
-                                                 const var_info& info) -> inspect_result
-    {
-        // Create script proxy wrapper
-        mono_property_proxy<T> script_proxy(property);
-        
-        // Create meta_any_proxy that bridges to the script system
-        auto prop_proxy = make_script_proxy<T>(obj_proxy, script_proxy);
-        
-        // Get current value for display
-        auto val = script_proxy.get_value(obj);
-
-        inspect_result result;
-
-        auto attribs = script_proxy.get_attributes();
-        auto tooltip_attrib = find_attribute("TooltipAttribute", attribs);
-
-        std::string tooltip;
-        if(tooltip_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<std::string>(tooltip_attrib.get_type(), "tooltip");
-            tooltip = invoker.get_value(tooltip_attrib);
-        }
-
-        auto current_name = value_to_name(val, mapping);
-
-        std::vector<const char*> cstrings{};
-        cstrings.reserve(mapping.size());
-
-        int current_idx = 0;
-        int i = 0;
-        for(const auto& pair : mapping)
-        {
-            cstrings.push_back(pair.second.c_str());
-
-            if(current_name == pair.second)
-            {
-                current_idx = i;
-            }
-            i++;
-        }
-
-        property_layout layout;
-        push_member_row(layout, script_proxy.get_name(), tooltip);
-
-        if(info.read_only)
-        {
-            ImGui::LabelText("##enum", "%s", cstrings[current_idx]);
-        }
-        else
-        {
-            int listbox_item_size = static_cast<int>(cstrings.size());
-
-            ImGuiComboFlags flags = 0;
-
-            if(ImGui::BeginCombo("##enum", cstrings[current_idx], flags))
-            {
-                for(int n = 0; n < listbox_item_size; n++)
-                {
-                    const bool is_selected = (current_idx == n);
-
-                    if(ImGui::Selectable(cstrings[n], is_selected))
-                    {
-                        current_idx = n;
-                        result.changed = true;
-                        result.edit_finished |= true;
-                        val = name_to_value(cstrings[current_idx], mapping);
-                        
-                        // Record the change using the proxy
-                        entt::meta_any new_value = entt::forward_as_meta(val);
-                        entt::meta_any old_value;
-                        prop_proxy.impl->getter(old_value);
-                        
-                        auto& override_ctx = ctx.get_cached<prefab_override_context>();
-                        add_property_action(ctx, override_ctx, result, prop_proxy, old_value, new_value, {});
-                    }
-
-                    ImGui::DrawItemActivityOutline();
-
-                    if(is_selected)
-                    {
-                        ImGui::SetItemDefaultFocus();
-                    }
-                }
-
-                ImGui::EndCombo();
-            }
-            ImGui::DrawItemActivityOutline();
-        }
-
-        return result;
+        return inspect_member(ctx,
+                              obj,
+                              obj_proxy,
+                              mono_property_proxy<T>(property),
+                              property.get_type().get_enum_values<T>(),
+                              field_info);
     }
 };
 
@@ -1474,18 +1544,6 @@ struct mono_inspector<entt::handle>
                                 const Invoker& mutable_field,
                                 const var_info& info) -> inspect_result
     {
-        inspect_result result;
-
-        auto attribs = mutable_field.get_attributes();
-        auto tooltip_attrib = find_attribute("TooltipAttribute", attribs);
-
-        std::string tooltip;
-        if(tooltip_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<std::string>(tooltip_attrib.get_type(), "tooltip");
-            tooltip = invoker.get_value(tooltip_attrib);
-        }
-
         // Use the helper function to create a clean entity handle proxy
         auto handle_proxy = make_entity_handle_proxy(obj_proxy, mutable_field, ctx);
 
@@ -1496,13 +1554,7 @@ struct mono_inspector<entt::handle>
             return {};
         }
 
-        {
-            property_layout layout;
-            push_member_row(layout, mutable_field.get_name(), tooltip);
-            result |= inspect_var(ctx, var, handle_proxy, info);
-        }
-
-        return result;
+        return inspect_member_value(ctx, var, handle_proxy, info, mutable_field.get_name());
     }
 
     static auto inspect_field(rtti::context& ctx,
@@ -1629,18 +1681,6 @@ struct mono_inspector<asset_handle<T>>
                                 const Invoker& mutable_field,
                                 const var_info& info) -> inspect_result
     {
-        inspect_result result;
-
-        auto attribs = mutable_field.get_attributes();
-        auto tooltip_attrib = find_attribute("TooltipAttribute", attribs);
-
-        std::string tooltip;
-        if(tooltip_attrib.valid())
-        {
-            auto invoker = dotnet::make_field_invoker<std::string>(tooltip_attrib.get_type(), "tooltip");
-            tooltip = invoker.get_value(tooltip_attrib);
-        }
-
         // Use the helper function to create a clean asset handle proxy
         auto asset_proxy = make_asset_handle_proxy<T>(obj_proxy, mutable_field, ctx);
 
@@ -1651,13 +1691,7 @@ struct mono_inspector<asset_handle<T>>
             return {};
         }
 
-        {
-            property_layout layout;
-            push_member_row(layout, mutable_field.get_name(), tooltip);
-            result |= inspect_var(ctx, var, asset_proxy, info);
-        }
-
-        return result;
+        return inspect_member_value(ctx, var, asset_proxy, info, mutable_field.get_name());
     }
 
     static auto inspect_field(rtti::context& ctx,
@@ -1691,30 +1725,174 @@ struct mono_inspector<asset_handle<T>>
     }
 };
 
-/// The text of the member's Tooltip attribute, empty when it has none.
-template<typename Invoker>
-auto get_member_tooltip(const Invoker& member) -> std::string
+/**
+ * @brief The row of a Gradient member (Gradient.cs): the editor of the engine's color gradients, its keys written back
+ * as the keys a script evaluates, linear between them.
+ */
+struct mono_inspector_gradient
 {
-    auto tooltip_attrib = find_attribute("TooltipAttribute", member.get_attributes());
-    if(!tooltip_attrib.valid())
+    template<typename Member>
+    static auto make_invoker(const Member& member)
     {
-        return {};
+        if constexpr(std::is_same_v<Member, dotnet::field>)
+        {
+            return dotnet::make_field_invoker<dotnet::object>(member);
+        }
+        else
+        {
+            return dotnet::make_property_invoker<dotnet::object>(member);
+        }
     }
-    auto invoker = dotnet::make_field_invoker<std::string>(tooltip_attrib.get_type(), "tooltip");
-    return invoker.get_value(tooltip_attrib);
-}
 
-/// The attributes a script member hands to the inspector of its value: its name and tooltip.
-template<typename Invoker>
-auto make_member_attributes(const Invoker& member) -> entt::attributes
-{
-    entt::attributes attributes;
-    attributes["name"] = member.get_name();
-    attributes["pretty_name"] = member.get_name();
-    auto tooltip = get_member_tooltip(member);
-    if(!tooltip.empty())
+    template<typename Member>
+    static auto make_gradient_proxy(const meta_any_proxy& obj_proxy, const Member& member) -> meta_any_proxy
     {
-        attributes["tooltip"] = tooltip;
+        meta_any_proxy gradient_proxy;
+        gradient_proxy.impl->parent = obj_proxy.impl;
+        gradient_proxy.impl->type_name = member.get_type().get_fullname();
+        gradient_proxy.impl->name = obj_proxy.impl->name.empty()
+                                        ? member.get_name()
+                                        : fmt::format("{}/{}", obj_proxy.impl->name, member.get_name());
+        gradient_proxy.impl->getter = [obj_proxy, member](entt::meta_any& result) -> bool
+        {
+            entt::meta_any obj_var;
+            if(!obj_proxy.impl->getter(obj_var) || !obj_var)
+            {
+                return false;
+            }
+            auto pinned_ptr = obj_var.cast<dotnet::object_pinned_ptr>();
+            if(!pinned_ptr || !pinned_ptr->get_object().valid())
+            {
+                return false;
+            }
+            const auto gradient = make_invoker(member).get_value(pinned_ptr->get_object());
+            result = entt::meta_any{std::in_place_type<math::gradient<math::color>>, read_script_gradient(gradient)};
+            return true;
+        };
+        gradient_proxy.impl->setter =
+            [obj_proxy, member](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
+        {
+            entt::meta_any obj_var;
+            if(!obj_proxy.impl->getter(obj_var) || !obj_var)
+            {
+                return false;
+            }
+            auto pinned_ptr = obj_var.cast<dotnet::object_pinned_ptr>();
+            const auto* gradient = value.try_cast<math::gradient<math::color>>();
+            if(!pinned_ptr || gradient == nullptr)
+            {
+                return false;
+            }
+            auto mono_obj = pinned_ptr->get_object();
+            make_invoker(member).set_value(mono_obj, make_script_gradient_object(member.get_type(), *gradient));
+            return obj_proxy.impl->setter(proxy, obj_var, execution_count);
+        };
+        return gradient_proxy;
+    }
+
+    template<typename Member>
+    static auto inspect_member(rtti::context& ctx,
+                               const meta_any_proxy& obj_proxy,
+                               const Member& member,
+                               const var_info& info) -> inspect_result
+    {
+        auto gradient_proxy = make_gradient_proxy(obj_proxy, member);
+        entt::meta_any var;
+        if(!gradient_proxy.impl->getter(var))
+        {
+            return {};
+        }
+        return inspect_member_value(ctx, var, gradient_proxy, info, member.get_name());
+    }
+
+    static auto inspect_field(rtti::context& ctx,
+                              dotnet::object& /*obj*/,
+                              const meta_any_proxy& obj_proxy,
+                              dotnet::field& field,
+                              const var_info& info) -> inspect_result
+    {
+        var_info field_info;
+        field_info.is_property = true;
+        field_info.read_only = ImGui::IsReadonly() || info.read_only || field.is_readonly() || field.is_const();
+        return inspect_member(ctx, obj_proxy, field, field_info);
+    }
+
+    static auto inspect_property(rtti::context& ctx,
+                                 dotnet::object& /*obj*/,
+                                 const meta_any_proxy& obj_proxy,
+                                 dotnet::property& property,
+                                 const var_info& info) -> inspect_result
+    {
+        var_info field_info;
+        field_info.is_property = true;
+        field_info.read_only = ImGui::IsReadonly() || info.read_only || property.is_readonly();
+        return inspect_member(ctx, obj_proxy, property, field_info);
+    }
+
+    /// The row of a Gradient element of a list or a dictionary: an edit hands its collection a new Gradient.
+    static auto inspect_object(rtti::context& ctx,
+                               dotnet::object& obj,
+                               const meta_any_proxy& obj_proxy,
+                               const var_info& info) -> inspect_result
+    {
+        auto element_type = obj.get_type();
+        if(!element_type.valid())
+        {
+            element_type = get_current_mono_type();
+        }
+        meta_any_proxy gradient_proxy;
+        gradient_proxy.impl->parent = obj_proxy.impl;
+        gradient_proxy.impl->type_name = element_type.get_fullname();
+        gradient_proxy.impl->name = obj_proxy.impl->name;
+        gradient_proxy.impl->getter = [obj_proxy](entt::meta_any& result) -> bool
+        {
+            entt::meta_any obj_var;
+            if(!obj_proxy.impl->getter(obj_var) || !obj_var)
+            {
+                return false;
+            }
+            auto pinned_ptr = obj_var.cast<dotnet::object_pinned_ptr>();
+            if(!pinned_ptr)
+            {
+                return false;
+            }
+            result = entt::meta_any{std::in_place_type<math::gradient<math::color>>,
+                                    read_script_gradient(pinned_ptr->get_object())};
+            return true;
+        };
+        gradient_proxy.impl->setter =
+            [parent_proxy = obj_proxy,
+             element_type](meta_any_proxy&, const entt::meta_any& value, uint64_t execution_count) mutable
+        {
+            const auto* gradient = value.try_cast<math::gradient<math::color>>();
+            if(gradient == nullptr)
+            {
+                return false;
+            }
+            auto pinned_ptr = dotnet::make_object_pinned(make_script_gradient_object(element_type, *gradient));
+            entt::meta_any obj_var{std::in_place_type<dotnet::object_pinned_ptr>, pinned_ptr};
+            return parent_proxy.impl->setter(parent_proxy, obj_var, execution_count);
+        };
+        entt::meta_any var;
+        if(!gradient_proxy.impl->getter(var))
+        {
+            return {};
+        }
+        return inspect_var(ctx, var, gradient_proxy, info);
+    }
+};
+
+/// The attributes a script member hands to the inspector of its list or dictionary: its name, and its row's label and
+/// tooltip as its attributes give them.
+auto make_member_attributes(const std::string& name) -> entt::attributes
+{
+    const auto& presentation = get_member_presentation(name);
+    entt::attributes attributes;
+    attributes["name"] = name;
+    attributes["pretty_name"] = presentation.get_label(name);
+    if(!presentation.tooltip.empty())
+    {
+        attributes["tooltip"] = presentation.tooltip;
     }
     return attributes;
 }
@@ -1869,7 +2047,7 @@ struct mono_inspector_collection
         };
 
 
-        auto meta_attribs = make_member_attributes(mutable_field);
+        auto meta_attribs = make_member_attributes(mutable_field.get_name());
         meta_attribs["is_fixed_size_array"] = is_array;
         auto custom = entt::make_custom<entt::attributes>(meta_attribs);
         {
@@ -2157,7 +2335,7 @@ struct mono_inspector_dictionary
             return {};
         }
         dotnet::dictionary dictionary(dictionary_obj);
-        auto attributes = make_member_attributes(member);
+        auto attributes = make_member_attributes(member.get_name());
         if constexpr(std::is_same_v<Key, mono_enum_key>)
         {
             attributes[ASSOCIATIVE_KEY_CANDIDATES_ATTRIBUTE] = make_enum_key_candidates(dictionary.get_key_type());
@@ -2259,7 +2437,7 @@ private:
             return {};
         }
         property_layout layout;
-        push_member_row(layout, member.get_name(), get_member_tooltip(member));
+        push_member_row(layout, member.get_name());
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%zu entries - %s keys are not supported",
                             dotnet::dictionary(dictionary_obj).size(),
@@ -2380,6 +2558,7 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
             {"PhysicsMaterial", &mono_inspector<asset_handle<physics_material>>::inspect_object},
             {"AudioClip",       &mono_inspector<asset_handle<audio_clip>>::inspect_object},
             {"Font",            &mono_inspector<asset_handle<font>>::inspect_object},
+            {"Gradient",        &mono_inspector_gradient::inspect_object},
         };
         // clang-format on
 
@@ -2434,7 +2613,7 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
             {"PhysicsMaterial", &mono_inspector<asset_handle<physics_material>>::inspect_field},
             {"AudioClip",       &mono_inspector<asset_handle<audio_clip>>::inspect_field},
             {"Font",            &mono_inspector<asset_handle<font>>::inspect_field},
-
+            {"Gradient",        &mono_inspector_gradient::inspect_field},
         };
         // clang-format on
 
@@ -2526,147 +2705,6 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
 
         // ImGui::SameLine();
 
-        bool include_base = true;
-        auto fields = type.get_fields(      include_base);
-        int i = 0;
-        for(auto& field : fields)
-        {
-            bool inspect_predicate = field.get_visibility() == dotnet::visibility::vis_public;
-
-            ImGui::PushReadonly(!inspect_predicate);
-
-            if(is_debug_view())
-            {
-                inspect_predicate = !field.is_backing_field();
-            }
-
-            if(field.is_static() || field.has_attribute("HideAttribute"))
-            {
-                inspect_predicate = false;
-            }
-
-
-            if(inspect_predicate)
-            {
-                std::string header = get_header(field);
-                if(!header.empty())
-                {
-                    draw_property_header(header, i != 0);
-                }
-                
-
-                const auto& field_type = field.get_type();
-
-                auto field_inspector = get_field_inspector(field_type.get_name());
-
-                auto& override_ctx = ctx.get_cached<prefab_override_context>();
-                override_ctx.push_segment(field.get_name(), field.get_name());
-
-                if(field_inspector)
-                {
-                    auto mono_obj = pinned_ptr->get_object();
-                    result |= field_inspector(ctx, mono_obj, obj_proxy, field, info);
-                }
-                else if(field_type.is_enum())
-                {
-                    auto enum_type = field_type.get_enum_base_type();
-                    auto enum_inspector = get_enum_field_inspector(enum_type.get_name());
-                    if(enum_inspector)
-                    {
-                        auto mono_obj = pinned_ptr->get_object();
-                        result |= enum_inspector(ctx, mono_obj, obj_proxy, field, info);
-                    }
-                }
-                else if(field_type.is_array() || field_type.is_list())
-                {
-                    //Handle arrays and List<T> with add/remove support
-                    auto mono_obj = pinned_ptr->get_object();
-                    result |= mono_inspector_collection::inspect_field(ctx, mono_obj, obj_proxy, field, info);
-                }
-                else if(field_type.is_dictionary())
-                {
-                    auto mono_obj = pinned_ptr->get_object();
-                    result |= mono_inspector_dictionary_member::inspect_field(ctx, mono_obj, obj_proxy, field, info);
-                }
-                else if(field_type.is_serializable())
-                {
-                    // Recursively inspect serializable nested objects
-                    auto mono_obj = pinned_ptr->get_object();
-                    auto invoker = dotnet::make_field_invoker<dotnet::object>(field);
-                    auto nested_obj = invoker.get_value(mono_obj);
-                    
-                    if(nested_obj.valid())
-                    {
-                        auto nested_pinned = dotnet::make_object_pinned(nested_obj);
-                        auto nested_proxy = make_nested_object_proxy(obj_proxy, invoker);
-                        const nested_object_layout layout{.name = field.get_name(),
-                                                          .is_foldable = field.has_attribute("FoldableAttribute"),
-                                                          .has_header = !header.empty(),
-                                                          .has_rows_above = i != 0};
-                        result |= inspect_serializable_object(ctx, nested_pinned, nested_proxy, layout, info);
-                    }
-                    else
-                    {
-                        // Object is null, show as read-only field
-                        var_info field_info;
-                        field_info.is_property = true;
-                        field_info.read_only = true;
-
-                        std::string null_text = "null (" + field_type.get_name() + ")";
-                        entt::meta_any null_var = entt::forward_as_meta(null_text);
-                        auto null_var_proxy = make_proxy(null_var);
-                        
-                        {
-                            property_layout layout;
-                            push_member_row(layout, field.get_name());
-                            result |= inspect_var(ctx, null_var, null_var_proxy, field_info);
-                        }
-                    }
-                }
-                // else
-                // {
-                //     // Fallback to unknown type display
-                //     var_info field_info;
-                //     field_info.is_property = true;
-                //     field_info.read_only = true;
-
-                //     std::string unknown_text;
-
-                //     try
-                //     {
-                //         auto invoker = dotnet::make_field_invoker<dotnet::object>(field);
-                //         auto nested_obj = invoker.get_value(data);
-                //         if(nested_obj.valid())
-                //         {
-                //             unknown_text = fmt::format("Unknown ({})", nested_obj.get_type().get_name());
-                //         }
-                //         else
-                //         {
-                //             unknown_text = "null (" + field_type.get_name() + ")";
-                //         }
-                //     }
-                //     catch(const std::exception& e)
-                //     {
-                //         unknown_text = fmt::format("Unknown ({})", e.what());
-                //     }
-
-                    
-                //     entt::meta_any unknown_var = entt::forward_as_meta(unknown_text);
-                //     auto unknown_var_proxy = make_proxy(unknown_var);
-                    
-                //     {
-                //         property_layout layout(field.get_name());
-                //         result |= inspect_var(ctx, unknown_var, unknown_var_proxy, field_info);
-                //     }
-                // }
-
-                override_ctx.pop_segment();
-            }
-            ImGui::PopReadonly();
-
-            i++;
-        }
-
         using mono_property_inspector = std::function<inspect_result(rtti::context&,
                                                                     dotnet::object&,
                                                                     const meta_any_proxy& obj_proxy,
@@ -2706,8 +2744,8 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
                 {"Scene",           &mono_inspector<asset_handle<scene_prefab>>::inspect_property},
                 {"PhysicsMaterial", &mono_inspector<asset_handle<physics_material>>::inspect_property},
                 {"AudioClip",       &mono_inspector<asset_handle<audio_clip>>::inspect_property},
-                {"Font",            &mono_inspector<asset_handle<font>>::inspect_property}
-
+                {"Font",            &mono_inspector<asset_handle<font>>::inspect_property},
+                {"Gradient",        &mono_inspector_gradient::inspect_property},
             };
             // clang-format on
 
@@ -2744,169 +2782,201 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
             return empty;
         };
 
-        auto properties = type.get_properties(include_base);
-        for(auto& prop : properties)
+        // A custom editor's PropertyField or DrawPropertiesExcluding limits the members drawn; the objects the members
+        // hold are drawn with what is left of it.
+        const script_member_filter filter = get_current_script_member_filter();
+        bool passes_through = false;
+
+        // A field's row, or its section when it holds a nested object.
+        auto draw_field = [&](dotnet::field& field, const script_member_presentation& presentation, bool has_rows_above)
         {
-            bool inspect_predicate = prop.get_visibility() == dotnet::visibility::vis_public;
-            ImGui::PushReadonly(!inspect_predicate);
-
-            if(is_debug_view())
+            const auto& field_type = field.get_type();
+            auto mono_obj = pinned_ptr->get_object();
+            if(const auto& field_inspector = get_field_inspector(field_type.get_name()))
             {
-                inspect_predicate = true;
+                result |= field_inspector(ctx, mono_obj, obj_proxy, field, info);
             }
-
-            if(prop.is_static() || prop.has_attribute("HideAttribute"))
+            else if(field_type.is_enum())
             {
-                inspect_predicate = false;
+                if(const auto& enum_inspector = get_enum_field_inspector(field_type.get_enum_base_type().get_name()))
+                {
+                    result |= enum_inspector(ctx, mono_obj, obj_proxy, field, info);
+                }
             }
-
-            if(inspect_predicate)
+            else if(field_type.is_array() || field_type.is_list())
             {
-                std::string header = get_header(prop);
-                if(!header.empty())
+                result |= mono_inspector_collection::inspect_field(ctx, mono_obj, obj_proxy, field, info);
+            }
+            else if(field_type.is_dictionary())
+            {
+                result |= mono_inspector_dictionary_member::inspect_field(ctx, mono_obj, obj_proxy, field, info);
+            }
+            else if(field_type.is_serializable())
+            {
+                auto invoker = dotnet::make_field_invoker<dotnet::object>(field);
+                auto nested_obj = invoker.get_value(mono_obj);
+                if(nested_obj.valid())
                 {
-                    draw_property_header(header, i != 0);
+                    auto nested_pinned = dotnet::make_object_pinned(nested_obj);
+                    auto nested_proxy = make_nested_object_proxy(obj_proxy, invoker);
+                    const nested_object_layout layout{.name = field.get_name(),
+                                                      .label = presentation.get_label(field.get_name()),
+                                                      .is_foldable = presentation.is_foldable && !passes_through,
+                                                      .has_header = !presentation.headers.empty() || passes_through,
+                                                      .has_rows_above = has_rows_above};
+                    result |= inspect_serializable_object(ctx, nested_pinned, nested_proxy, layout, info);
                 }
-                const auto& prop_type = prop.get_type();
-
-                auto property_inspector = get_property_inspector(prop_type.get_name());
-
-                auto& override_ctx = ctx.get_cached<prefab_override_context>();
-                override_ctx.push_segment(prop.get_name(), prop.get_name());
-
-                if(property_inspector)
+                else
                 {
-                    auto mono_obj = pinned_ptr->get_object();
-                    result |= inspect_property_guarded(ctx,
-                                                       prop.get_name(),
-                                                       [&]()
-                                                       {
-                                                           return property_inspector(ctx, mono_obj, obj_proxy, prop, info);
-                                                       });
+                    result |= inspect_null_member(ctx, field.get_name(), field_type);
                 }
-                else if(prop_type.is_enum())
-                {
-                    auto enum_type = prop_type.get_enum_base_type();
-                    auto enum_inspector = get_enum_property_inspector(enum_type.get_name());
-                    if(enum_inspector)
+            }
+        };
+
+        // A property's row, or its section when it holds a nested object. Its getter is the script's own code: a
+        // throw shows in the row.
+        auto draw_property = [&](dotnet::property& prop, const script_member_presentation& presentation, bool has_rows_above)
+        {
+            const auto& prop_type = prop.get_type();
+            const auto prop_name = prop.get_name();
+            auto mono_obj = pinned_ptr->get_object();
+            const auto guarded = [&](auto&& inspect)
+            {
+                result |= inspect_property_guarded(ctx, prop_name, inspect);
+            };
+            if(const auto& property_inspector = get_property_inspector(prop_type.get_name()))
+            {
+                guarded(
+                    [&]()
                     {
-                        auto mono_obj = pinned_ptr->get_object();
-                        result |= inspect_property_guarded(ctx,
-                                                           prop.get_name(),
-                                                           [&]()
-                                                           {
-                                                               return enum_inspector(ctx, mono_obj, obj_proxy, prop, info);
-                                                           });
-                    }
-                }
-                else if(prop_type.is_array() || prop_type.is_list())
+                        return property_inspector(ctx, mono_obj, obj_proxy, prop, info);
+                    });
+            }
+            else if(prop_type.is_enum())
+            {
+                if(const auto& enum_inspector = get_enum_property_inspector(prop_type.get_enum_base_type().get_name()))
                 {
-                    // Handle arrays and List<T> with add/remove support
-                    auto mono_obj = pinned_ptr->get_object();
-                    result |= inspect_property_guarded(
-                        ctx,
-                        prop.get_name(),
+                    guarded(
                         [&]()
                         {
-                            return mono_inspector_collection::inspect_property(ctx, mono_obj, obj_proxy, prop, info);
+                            return enum_inspector(ctx, mono_obj, obj_proxy, prop, info);
                         });
                 }
-                else if(prop_type.is_dictionary())
-                {
-                    auto mono_obj = pinned_ptr->get_object();
-                    result |= inspect_property_guarded(
-                        ctx,
-                        prop.get_name(),
-                        [&]()
-                        {
-                            return mono_inspector_dictionary_member::inspect_property(ctx, mono_obj, obj_proxy, prop, info);
-                        });
-                }
-                else if(prop_type.is_serializable())
-                {
-                    // Recursively inspect serializable nested objects
-                    auto mono_obj = pinned_ptr->get_object();
-                    auto invoker = dotnet::make_property_invoker<dotnet::object>(prop);
-                    dotnet::object nested_obj;
-                    bool is_read = false;
-                    result |= inspect_property_guarded(ctx,
-                                                       prop.get_name(),
-                                                       [&]() -> inspect_result
-                                                       {
-                                                           nested_obj = invoker.get_value(mono_obj);
-                                                           is_read = true;
-                                                           return {};
-                                                       });
-
-                    if(is_read && nested_obj.valid())
-                    {
-                        auto nested_pinned = dotnet::make_object_pinned(nested_obj);
-                        auto nested_proxy = make_nested_property_proxy(obj_proxy, invoker);
-                        const nested_object_layout layout{.name = prop.get_name(),
-                                                          .is_foldable = prop.has_attribute("FoldableAttribute"),
-                                                          .has_header = !header.empty(),
-                                                          .has_rows_above = i != 0};
-                        result |= inspect_serializable_object(ctx, nested_pinned, nested_proxy, layout, info);
-                    }
-                    else if(is_read)
-                    {
-                        // Object is null, show as read-only field
-                        var_info field_info;
-                        field_info.is_property = true;
-                        field_info.read_only = true;
-
-                        std::string null_text = "null (" + prop_type.get_name() + ")";
-                        entt::meta_any null_var = entt::forward_as_meta(null_text);
-                        auto null_var_proxy = make_proxy(null_var);
-                        
-                        {
-                            property_layout layout;
-                            push_member_row(layout, prop.get_name());
-                            result |= inspect_var(ctx, null_var, null_var_proxy, field_info);
-                        }
-                    }
-                }
-                // else
-                // {
-                //     // Fallback to unknown type display
-                //     var_info field_info;
-                //     field_info.is_property = true;
-                //     field_info.read_only = true;
-
-                //     std::string unknown_text;
-
-                //     try
-                //     {
-                //         auto invoker = dotnet::make_property_invoker<dotnet::object>(prop);
-                //         auto nested_obj = invoker.get_value(data);
-                //         if(nested_obj.valid())
-                //         {
-                //             unknown_text = fmt::format("Unknown ({})", nested_obj.get_type().get_name());
-                //         }
-                //         else
-                //         {
-                //             unknown_text = "null (" + prop.get_type().get_name() + ")";
-                //         }
-                //     }
-                //     catch(const std::exception& e)
-                //     {
-                //         unknown_text = fmt::format("Unknown ({})", e.what());
-                //     }
-
-                    
-                //     entt::meta_any unknown_var = entt::forward_as_meta(unknown_text);
-                //     auto unknown_var_proxy = make_proxy(unknown_var);
-                    
-                //     {
-                //         property_layout layout(prop.get_name());
-                //         result |= inspect_var(ctx, unknown_var, unknown_var_proxy, field_info);
-                //     }
-                // }
-
-                override_ctx.pop_segment();
             }
+            else if(prop_type.is_array() || prop_type.is_list())
+            {
+                guarded(
+                    [&]()
+                    {
+                        return mono_inspector_collection::inspect_property(ctx, mono_obj, obj_proxy, prop, info);
+                    });
+            }
+            else if(prop_type.is_dictionary())
+            {
+                guarded(
+                    [&]()
+                    {
+                        return mono_inspector_dictionary_member::inspect_property(ctx, mono_obj, obj_proxy, prop, info);
+                    });
+            }
+            else if(prop_type.is_serializable())
+            {
+                auto invoker = dotnet::make_property_invoker<dotnet::object>(prop);
+                dotnet::object nested_obj;
+                bool is_read = false;
+                guarded(
+                    [&]() -> inspect_result
+                    {
+                        nested_obj = invoker.get_value(mono_obj);
+                        is_read = true;
+                        return {};
+                    });
+                if(!is_read)
+                {
+                    return;
+                }
+                if(nested_obj.valid())
+                {
+                    auto nested_pinned = dotnet::make_object_pinned(nested_obj);
+                    auto nested_proxy = make_nested_property_proxy(obj_proxy, invoker);
+                    const nested_object_layout layout{.name = prop_name,
+                                                      .label = presentation.get_label(prop_name),
+                                                      .is_foldable = presentation.is_foldable && !passes_through,
+                                                      .has_header = !presentation.headers.empty() || passes_through,
+                                                      .has_rows_above = has_rows_above};
+                    result |= inspect_serializable_object(ctx, nested_pinned, nested_proxy, layout, info);
+                }
+                else
+                {
+                    result |= inspect_null_member(ctx, prop_name, prop_type);
+                }
+            }
+        };
+
+        auto& override_ctx = ctx.get_cached<prefab_override_context>();
+        const auto& type_presentation = get_script_type_presentation(ctx, type);
+        // Only a script component's members have menu items: its commands run on the entities that carry it.
+        const bool has_commands = type.is_derived_from(script_sys.get_scriptable_component_base_type());
+        auto fields = type.get_fields(true);
+        auto properties = type.get_properties(true);
+        bool has_rows_above = false;
+        for(const auto& member : list_script_members(fields, properties, type_presentation, is_debug_view()))
+        {
+            if(!filter.allows(member.name))
+            {
+                continue;
+            }
+            // A row a custom editor draws with its own label shows that label.
+            script_member_presentation relabeled;
+            const bool is_relabeled = filter.path.size() == 1 && !filter.label.empty();
+            if(is_relabeled)
+            {
+                relabeled = *member.presentation;
+                relabeled.label = filter.label;
+            }
+            const auto& presentation = is_relabeled ? relabeled : *member.presentation;
+            const script_member_state state = evaluate_script_member_state(presentation, data);
+            // A member a custom editor asks for by name shows whatever its conditions say.
+            if(!state.is_shown && filter.path.empty())
+            {
+                continue;
+            }
+            passes_through = filter.passes_through();
+            ImGui::PushID(member.name.c_str());
+            if(!passes_through)
+            {
+                draw_member_decorations(presentation, has_rows_above);
+            }
+            ImGui::PushReadonly(!member.is_public || presentation.is_read_only || !state.is_enabled);
+            override_ctx.push_segment(member.name, member.name);
+            {
+                hpp::optional<script_member_filter_push> nested_filter;
+                if(filter.is_active())
+                {
+                    nested_filter.emplace(filter.get_nested());
+                }
+                const drawn_script_member_scope drawn_member(
+                    {pinned_ptr.get(),
+                     member.name,
+                     &presentation,
+                     has_commands ? make_field_menu_items(ctx, type, member.name) : std::function<void()>{}});
+                if(member.field != nullptr)
+                {
+                    draw_field(*member.field, presentation, has_rows_above);
+                }
+                else
+                {
+                    draw_property(*member.property, presentation, has_rows_above);
+                }
+            }
+            override_ctx.pop_segment();
             ImGui::PopReadonly();
-            i++;
+            if(!passes_through)
+            {
+                draw_member_help_boxes(presentation);
+            }
+            ImGui::PopID();
+            has_rows_above = true;
         }
     }
     else
@@ -2992,7 +3062,7 @@ auto inspect_serializable_object(rtti::context& ctx,
     {
         if(!layout.has_header)
         {
-            draw_property_header(layout.name, layout.has_rows_above);
+            draw_property_header(layout.label, layout.has_rows_above);
         }
         // The nested members' ids stay apart from those of the members around the object.
         ImGui::PushID(layout.name.c_str());
@@ -3005,7 +3075,7 @@ auto inspect_serializable_object(rtti::context& ctx,
     if(ImGui::TreeNodeEx(layout.name.c_str(),
                          ImGuiTreeNodeFlags_DefaultOpen,
                          "%s",
-                         string_utils::capitalize(layout.name).c_str()))
+                         string_utils::capitalize(layout.label).c_str()))
     {
         ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing, 8.0f);
         {

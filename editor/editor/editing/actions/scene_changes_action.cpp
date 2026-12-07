@@ -237,29 +237,128 @@ void scene_changes_action_t::mark_overrides()
     }
 }
 
+auto scene_changes_action_t::changes_values_only() const -> bool
+{
+    return removal_records.empty() && changes.orders_before.empty() && changes.orders_after.empty() &&
+           changes.count_created() == 0 && changes.count_destroyed() == 0;
+}
+
+auto scene_changes_action_t::is_mergeable(const editing_action_t& previous) const -> bool
+{
+    const auto& prev = static_cast<const scene_changes_action_t&>(previous);
+    return merges_with_same_name && prev.merges_with_same_name && prev.name == name &&
+           prev.changes.registry == changes.registry && changes_values_only() && prev.changes_values_only();
+}
+
+void scene_changes_action_t::merge_with(const editing_action_t& previous)
+{
+    const auto& prev = static_cast<const scene_changes_action_t&>(previous);
+    // Each entity goes back to its state before the earlier step and forward to its state after this one.
+    std::vector<recorded_entity_change> merged = prev.changes.changes;
+    for(auto& change : changes.changes)
+    {
+        auto earlier = std::find_if(merged.begin(),
+                                    merged.end(),
+                                    [&](const recorded_entity_change& was)
+                                    {
+                                        return was.id == change.id;
+                                    });
+        if(earlier == merged.end())
+        {
+            merged.push_back(std::move(change));
+        }
+        else
+        {
+            earlier->after = std::move(change.after);
+        }
+    }
+    changes.changes = std::move(merged);
+    for(const auto& [id, entity] : prev.changes.known_entities)
+    {
+        changes.known_entities.emplace(id, entity);
+    }
+    // Undo puts the override lists back in the reverse of the order the steps recorded them.
+    marked_overrides.insert(marked_overrides.begin(), prev.marked_overrides.begin(), prev.marked_overrides.end());
+}
+
+scene_changes_recording::scene_changes_recording(scene& target_scene,
+                                                 std::string name,
+                                                 const std::vector<entt::handle>& targets,
+                                                 bool check_whole_scene)
+    : name_(std::move(name))
+    , recorder_(std::make_unique<scene_change_recorder>(*target_scene.registry))
+{
+    recorder_->check_whole_scene = check_whole_scene;
+    recorder_->on_destroy = [this](entt::handle top)
+    {
+        forget_recorded_entity(top);
+        removals_.push_back(prefab_override_context::mark_entity_as_removed(top));
+    };
+    if(!recorder_->start())
+    {
+        recorder_.reset();
+        return;
+    }
+    for(const auto& target : targets)
+    {
+        recorder_->reach_entity(target);
+    }
+}
+
+scene_changes_recording::~scene_changes_recording()
+{
+    if(is_recording())
+    {
+        finish();
+    }
+}
+
+auto scene_changes_recording::is_recording() const -> bool
+{
+    return recorder_ != nullptr && recorder_->is_recording();
+}
+
+auto scene_changes_recording::get_name() const -> const std::string&
+{
+    return name_;
+}
+
+auto scene_changes_recording::finish() -> scene_changes_record
+{
+    scene_changes_record record;
+    if(!is_recording())
+    {
+        return record;
+    }
+    record.is_recorded = true;
+    auto changes = recorder_->stop();
+    record.missed = recorder_->get_missed_changes();
+    record.saved_entity_count = recorder_->get_saved_entity_count();
+    if(changes.empty())
+    {
+        // Nothing to undo: the removals marked on instances go too.
+        for(auto it = removals_.rbegin(); it != removals_.rend(); ++it)
+        {
+            prefab_override_context::restore_entity_removal(*it);
+        }
+        removals_.clear();
+        return record;
+    }
+    record.action = std::make_shared<scene_changes_action_t>(name_, std::move(changes), std::move(removals_));
+    removals_.clear();
+    return record;
+}
+
 auto record_scene_changes(scene& target_scene,
                           const std::string& name,
                           const std::vector<entt::handle>& targets,
                           const std::function<void()>& run,
                           bool check_whole_scene) -> scene_changes_record
 {
-    scene_changes_record record;
-    std::vector<prefab_removal_record> removals;
-    scene_change_recorder recorder(*target_scene.registry);
-    recorder.check_whole_scene = check_whole_scene;
-    recorder.on_destroy = [&removals](entt::handle top)
+    scene_changes_recording recording(target_scene, name, targets, check_whole_scene);
+    if(!recording.is_recording())
     {
-        forget_recorded_entity(top);
-        removals.push_back(prefab_override_context::mark_entity_as_removed(top));
-    };
-    if(!recorder.start())
-    {
-        return record;
-    }
-    record.is_recorded = true;
-    for(const auto& target : targets)
-    {
-        recorder.reach_entity(target);
+        return {};
     }
     try
     {
@@ -270,20 +369,7 @@ auto record_scene_changes(scene& target_scene,
         // What the code changed before it failed is still changed, so it still becomes the undo step.
         APPLOG_ERROR("'{}' failed while the editor recorded its changes: {}", name, e.what());
     }
-    auto changes = recorder.stop();
-    record.missed = recorder.get_missed_changes();
-    record.saved_entity_count = recorder.get_saved_entity_count();
-    if(changes.empty())
-    {
-        // Nothing to undo: the removals marked on instances go too.
-        for(auto it = removals.rbegin(); it != removals.rend(); ++it)
-        {
-            prefab_override_context::restore_entity_removal(*it);
-        }
-        return record;
-    }
-    record.action = std::make_shared<scene_changes_action_t>(name, std::move(changes), std::move(removals));
-    return record;
+    return recording.finish();
 }
 
 } // namespace unravel

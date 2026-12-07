@@ -1,6 +1,7 @@
 #include "inspector_entity.h"
 #include "entt/meta/meta.hpp"
 #include "inspector.h"
+#include "inspector_script.h"
 #include "inspectors.h"
 #include "reflection/reflection.h"
 
@@ -13,6 +14,7 @@
 #include <editor/editing/editing_manager.h>
 #include <editor/hub/panels/entity_panel.h>
 #include <editor/imgui/imgui_interface.h>
+#include <editor/scripting/editor_script_system.h>
 #include <editor/system/project_manager.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/engine.h>
@@ -416,20 +418,6 @@ void draw_component_disable_note(const std::string& message)
     ImGui::PopStyleVar(2);
 }
 
-/// What a script command's item says when hovered: why it cannot run now, else its documentation.
-auto get_script_command_tooltip(const script_commands::command& cmd, const std::string& refusal) -> std::string
-{
-    if(!refusal.empty())
-    {
-        return refusal;
-    }
-    if(!cmd.summary.empty())
-    {
-        return cmd.summary;
-    }
-    return fmt::format("Runs {} on each selected entity that carries the script.", cmd.id);
-}
-
 /// A script's [ContextMenu] commands in its settings popup, after a separator. A command runs on @p targets that carry
 /// the script.
 void draw_script_command_items(rtti::context& ctx,
@@ -449,7 +437,7 @@ void draw_script_command_items(rtti::context& ctx,
         {
             script_commands::queue_run(ctx, cmd->id, targets);
         }
-        ImGui::SetItemTooltipEx("%s", get_script_command_tooltip(*cmd, refusal).c_str());
+        ImGui::SetItemTooltipEx("%s", script_commands::get_tooltip(*cmd, refusal).c_str());
         ImGui::PopID();
     }
 }
@@ -483,7 +471,7 @@ void draw_script_command_buttons(rtti::context& ctx,
         {
             script_commands::queue_run(ctx, cmd->id, targets);
         }
-        ImGui::SetItemTooltipEx("%s", get_script_command_tooltip(*cmd, refusal).c_str());
+        ImGui::SetItemTooltipEx("%s", script_commands::get_tooltip(*cmd, refusal).c_str());
         ImGui::PopID();
     }
     ImGui::EndDisabled();
@@ -1909,6 +1897,23 @@ auto inspector_entity::inspect(rtti::context& ctx,
                     var_info obj_info;
                     obj_info.is_copyable = false;
 
+                    const inspected_context_scope<std::vector<entt::handle>> command_targets(
+                        get_script_command_targets(),
+                        get_edit_targets(data));
+                    auto& custom_editors = ctx.get_cached<editor_script_system>().get_custom_editors();
+                    if(custom_editors.has_editor(type))
+                    {
+                        // The editor draws the rows and the buttons it wants, the commands' among them.
+                        custom_editor_request request;
+                        request.owner = data;
+                        request.script = &script;
+                        request.targets = get_edit_targets(data);
+                        request.object = &obj_var;
+                        request.object_proxy = obj_proxy;
+                        request.object_info = obj_info;
+                        inspect_res |= custom_editors.draw(ctx, request);
+                        return inspect_res;
+                    }
                     ImGui::PushReadonly(multi_edit::is_active());
                     inspect_res |= ::unravel::inspect_var(ctx, obj_var, obj_proxy, obj_info);
                     ImGui::PopReadonly();

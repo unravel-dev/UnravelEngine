@@ -36,9 +36,20 @@ references it, so one static field in a surviving context (an engine manager, a 
   `[AutoStaticsCleanup]`.
 - Before adding a cleanup for a leak, read the roots the report names: they say which field or handle
   holds the context. A guard written from a guessed mechanism changes nothing when the guess is wrong.
+- A library built against another unloads first: the project's editor library (`Unravel.AppEditor`)
+  before the app or engine library, the editor's (`Unravel.EditorTools`) before the engine's
+  (`editor_script_system::on_library_unloading`). Its types reference theirs, so it would keep them.
+- The custom editor host drops every editor (`custom_editor_host::clear`, each editor's `OnDisable`)
+  before any library unloads: an editor holds script instances and types of the app and its own library.
+  `EditorHost` is `[AutoStaticsCleanup]` for what is left.
 - A native handle to a managed object (`dotnet::make_object_pinned`, GC handles in components) is freed
   before its domain unloads: the editor unloads every scene's scripting before the domains for this
   reason (`editing_manager::on_script_recompile`).
+- clrpp's member metadata caches (`clr_field`, `clr_property`, `clr_type`) are cleared only after the
+  unload check, so they keep names and flags, never a managed object. An attribute instance holds its
+  constructor's arguments: a cached `[ShowIf("mode", Mode.Orbit)]` keeps the app enum and with it the
+  app context. `has_attribute` answers from the attribute type names the cache keeps;
+  `get_attributes` makes new instances on each call, which the caller drops before the unload.
 
 ## Bridge files
 

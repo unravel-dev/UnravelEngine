@@ -95,6 +95,13 @@ struct events
 
     hpp::event<void(rtti::context&, const std::string& protocol, uint64_t version)> on_script_recompile;
 
+    /// The script system loaded the library named @p library ("engine", "app"). Libraries built against it load
+    /// after this.
+    hpp::event<void(rtti::context&, const std::string& library)> on_script_library_loaded;
+    /// The script system is about to unload the library named @p library ("engine", "app"). Libraries built against
+    /// it unload here, before it: a library left loaded would keep it loaded.
+    hpp::event<void(rtti::context&, const std::string& library)> on_script_library_unloading;
+
     void toggle_play_mode(rtti::context& ctx);
     void set_play_mode(rtti::context& ctx, bool play);
     void toggle_pause(rtti::context& ctx);

@@ -12,8 +12,9 @@ namespace unravel
 {
 
 /**
- * @brief The editor commands scripts declare ([ContextMenu] and [MenuItem] methods) and the one function that runs
- * them, for the menu bar, the Inspector and the MCP tools.
+ * @brief The editor commands scripts declare ([ContextMenu] methods, the methods [ContextMenuItem] items of script
+ * members name, and [MenuItem] methods) and the one function that runs them, for the menu bar, the Inspector and the
+ * MCP tools.
  *
  * The list is the script system's, listed again after every load of the script libraries (play start, play end, a
  * recompile). In edit mode a run is recorded with record_scene_changes and becomes one undo step named after the
@@ -30,8 +31,13 @@ auto get_commands(rtti::context& ctx) -> const std::vector<command>&;
 /// The command whose id ("Type.Method") or menu item path is @p name, or null.
 auto find_command(rtti::context& ctx, const std::string& name) -> const command*;
 
-/// The context menu commands of the script type @p type, in the order the library declares them.
+/// The context menu commands of the script type @p type, in the order the library declares them: the commands of its
+/// settings menu, without the items of its members' rows.
 auto find_context_menus(rtti::context& ctx, const dotnet::type& type) -> std::vector<const command*>;
+
+/// The [ContextMenuItem] commands the row of @p member of the script type @p type lists in its menu.
+auto find_field_menus(rtti::context& ctx, const dotnet::type& type, const std::string& member)
+    -> std::vector<const command*>;
 
 /// The entities of @p entities that carry a script of @p cmd's type: what a context menu command runs on.
 auto find_context_menu_targets(const command& cmd, const std::vector<entt::handle>& entities)
@@ -39,6 +45,10 @@ auto find_context_menu_targets(const command& cmd, const std::vector<entt::handl
 
 /// Why no command can run now, one sentence; empty when commands can run.
 auto get_refusal(rtti::context& ctx) -> std::string;
+
+/// What a menu item or button of @p cmd says when hovered: @p refusal when the command cannot run now, else its
+/// documentation, else what it runs on.
+auto get_tooltip(const command& cmd, const std::string& refusal) -> std::string;
 
 /// What a run did.
 struct run_result

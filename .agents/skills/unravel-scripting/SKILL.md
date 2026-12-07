@@ -29,6 +29,8 @@ Glue and API:
   specializations live in `dotnetpp_backend::managed_interface`. The build forces
   `DOTNETPP_BACKEND=coreclr` (`deps/dotnetpp/CMakeLists.txt`) and monopp is not built; the backend
   `#if`s that exist stay where they are.
+- A `string[]` of an internal call or a managed method binds as `std::vector<std::string>` on both
+  backends (`clr_array.h`, `mono_array.h`); a null element reads as an empty string.
 - Blittable payloads mirror a managed struct field for field (`script_system::frame_update_data`,
   `ui_event_payload`, the POD converters in `script_interop.h`): change both sides together.
 - A script API extends the engine's own object instead of adding parallel value types or
@@ -81,14 +83,21 @@ Builds and reloads:
   `script_system::set_library_builder`; the player only loads prebuilt libraries.
 - `library_files_mutex` (`script_system.cpp`) guards every build's fixed temp outputs and the copies
   into place, for all protocols. `copy_compiled_lib` runs under it: never lock inside it.
-- A protocol whose build is still running is queued again, never stacked; a newer
+- Libraries are registered (`script_system::register_library`): `engine` and `app` are seeded, and the
+  editor adds `editor` and `app-editor` (`asset_compiler::register_editor_script_libraries`). A library
+  has a protocol, a folder name and its references: a script belongs to the library whose folder name
+  is a folder of its key at any depth (`get_script_library`), else to its protocol's. Its files are
+  keyed under its protocol (`app:/compiled/app-editor-script.dll`), and a build waits while one of its
+  references is scheduled, queued or compiling (`is_waiting_for_references`).
+- A library whose build is still running is queued again, never stacked; a newer
   `compilation_version` drops the reload of an older build.
 - A scheduled build waits until the asset manager holds every `.cs` the asset database lists
   (`is_waiting_for_sources`, at most `SOURCE_WAIT_LIMIT`): each file arrives after its own compile job.
-- Play start skips the app build when `is_library_current`: the last build succeeded in the same debug
-  mode, from the same source generation and sources stamp (paths and write times), and its dll exists.
-  Any other build input bumps the generation through `set_needs_recompile` (an engine change also
-  bumps the app's).
+- Play start skips a library's build when `is_library_current`: the last build succeeded in the same
+  debug mode, from the same source generation and sources stamp (paths and write times), against the
+  installs of its references it was built with, and its dll exists. `install_library` moves a build to
+  the compiled key and counts an install, so a new engine library makes the app's out of date. Any
+  other build input bumps the generation through `set_needs_recompile`.
 - A library moves with its pdb, mdb and xml (`copy_compiled_lib`), and a companion the source lacks is
   removed at the destination. Exceptions name the script line only when the pdb lies beside the dll.
 - The editor's build always writes a pdb (`params.debug_symbols` in
@@ -115,7 +124,10 @@ dotnetpp:
 - The icall weaver (`deps/dotnetpp/dotnetpp/clrpp/managed/Weaver.cs`, Mono.Cecil) rewrites the dll and
   pdb inside the script build, never at load: a game with prebuilt libraries does not need Cecil. It
   strips the pdb's TypeDefinitionDocuments records, which Cecil's round trip corrupts, and any other
-  per-type debug info Cecil reads lazily during Write lands on another type.
+  per-type debug info Cecil reads lazily during Write lands on another type. It reads attribute
+  arguments, and an enum argument's type comes from the assembly that declares it, so it takes the
+  build's reference folders (`weave_assembly(path, references)`): without them a script with
+  `[ShowIf("mode", SomeEngineEnum.Value)]` fails with "Failed to resolve assembly".
 - `Clrpp.Managed.dll` and the native bridge check each other's export table at start (`clr_bridge.cpp`,
   "bridge export count mismatch"): a new export redeploys both.
 
@@ -127,7 +139,27 @@ dotnetpp:
   Play hooks: `on_play_begin` -1000, `on_play_end` 1000, `on_pause` 100, `on_resume` -100.
 - Domains: the engine library (`engine:` scripts, `Unravel.Core`) and the app library (`app:`
   scripts) load into separate collectible contexts; an app type shadows an engine sample of the same
-  name (`append_engine_scriptable_component_types`).
+  name (`append_engine_scriptable_component_types`). `events::on_script_library_loaded` and
+  `on_script_library_unloading` are raised for each.
+- Editor scripts (every `.cs` under a folder named `Editor` in `app:/data`) build into
+  `app-editor-script.dll` against the engine, app and editor libraries. `editor_script_system`
+  (`editor/editor/scripting/editor_script_system.h`) loads the editor libraries into domains of their
+  own after the engine and app load, lists their commands (`set_command_library`), and on a rebuild of
+  one reloads only it: `editing_manager::on_script_recompile` ignores libraries other than engine and
+  app, so no checkpoint runs and the undo history stays. A deploy never ships `app-editor-script.*`
+  (`is_shipped_compiled_file`, `editor/core/deploy/files.h`).
+- Custom editors: the editor's own C# library (`editor_data/data/scripts/`, `Unravel.EditorTools`)
+  holds `Editor`, `SerializedObject`, `SerializedProperty` and `EditorGUILayout` (`inspector/`).
+  `custom_editor_host` (`editor/editor/scripting/custom_editors.h`) registers the `Editor` types of the
+  editor libraries after each load (`set_libraries`), and the Inspector hands a script block to it when
+  the type has one (`inspector_entity.cpp`). One managed call per drawn block
+  (`EditorHost.internal_n2m_draw`) runs the editor; its widgets are internal calls on
+  `Unravel.EditorTools.EditorInternal`, valid only inside that call (`require_draw`), which draw through a
+  `custom_editor_sink`. Typed writes and a Button's branch record through `scene_changes_recording`
+  (`begin_editor_change`), and the record becomes one undo step when the call returns
+  (`finish_editor_change`). `SerializedProperty` hands out and stores deep copies of lists and saved
+  objects (`PropertyPath.DeepCopy`): a live reference would let an editor change the script outside the
+  record.
 - Build: a `.cs` change calls `set_needs_recompile`; `check_for_recompile` schedules
   `create_compilation_job` on the pool; a successful build raises `events::on_script_recompile`, and the
   editor reloads the domains and the scenes (above).

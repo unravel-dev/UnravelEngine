@@ -112,11 +112,31 @@ struct script_compilation_result
 };
 
 /**
- * @brief The diagnostics of the last build of `protocol`'s script library ("app", "engine").
+ * @brief The diagnostics of the last build of the script library `library` ("app", "engine", "app-editor").
  *        The build already parses them for the log; this keeps the latest set so a caller can
  *        read exactly one build's errors instead of searching the log. Thread-safe.
  */
-auto get_last_script_compilation(const std::string& protocol) -> script_compilation_result;
+auto get_last_script_compilation(const std::string& library) -> script_compilation_result;
+
+/// The editor's own C# API (namespace Unravel.EditorTools): the scripts of editor:/data, built against the engine's
+/// library. Editor data never ships.
+inline constexpr const char* EDITOR_SCRIPT_LIBRARY = "editor";
+/// A project's editor scripts: the scripts under a folder named Editor (EDITOR_SCRIPT_FOLDER), built against the
+/// engine's, the project's and the editor's libraries. The project's own library leaves them out and they never ship.
+inline constexpr const char* PROJECT_EDITOR_SCRIPT_LIBRARY = "app-editor";
+/// The folder name, at any depth of a project's data, whose scripts are editor scripts.
+inline constexpr const char* EDITOR_SCRIPT_FOLDER = "Editor";
+
+/// Registers the editor's script libraries with the script system; before the first build of them.
+void register_editor_script_libraries();
+
+/**
+ * @brief Builds the script library `library` from its scripts, against the libraries it references, into `output`
+ *        (flags: script_library::compilation_flags), and records its diagnostics. A library without scripts builds no
+ *        file and succeeds, but the engine's needs scripts. Slow (it runs the C# compiler); any thread.
+ */
+auto build_script_library(asset_manager& am, const std::string& library, const fs::path& output, uint32_t flags)
+    -> bool;
 
 /**
  * @brief Builds `files` alone against the engine's script library, into a temporary folder that is removed after:

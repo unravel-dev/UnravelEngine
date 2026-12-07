@@ -398,6 +398,22 @@ auto inspector_uint64::inspect(rtti::context& ctx,
     return inspect_scalar<uint64_t>(ctx, var, info, custom);
 }
 
+namespace
+{
+/// The height of a text box that shows @p text, at least @p min_lines lines and at most @p max_lines: the lines it
+/// holds, wrapped lines counted when @p wrap.
+auto get_text_area_height(const std::string& text, bool wrap, int min_lines, int max_lines) -> float
+{
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float line_height = ImGui::GetTextLineHeight();
+    const float wrap_width = wrap ? ImGui::CalcItemWidth() - style.FramePadding.x * 2.0f : -1.0f;
+    const float text_height = ImGui::CalcTextSize(text.c_str(), nullptr, false, wrap_width).y;
+    const int text_lines = std::max(1, static_cast<int>(text_height / line_height + 0.5f));
+    const int lines = std::clamp(text_lines, min_lines, std::max(min_lines, max_lines));
+    return line_height * static_cast<float>(lines) + style.FramePadding.y * 2.0f;
+}
+} // namespace
+
 auto inspector_string::inspect(rtti::context& ctx,
                                entt::meta_any& var,
                                const meta_any_proxy& var_proxy,
@@ -430,6 +446,12 @@ auto inspector_string::inspect(rtti::context& ctx,
         if(wrap)
         {
             flags |= ImGuiInputTextFlags_WordWrap;
+        }
+        // "min_lines" and "max_lines": the box shows at least the one and grows with its text to the other.
+        const int min_lines = entt::get_attribute_as<int>(custom, "min_lines");
+        if(min_lines > 0)
+        {
+            widget_size.y = get_text_area_height(data, wrap, min_lines, entt::get_attribute_as<int>(custom, "max_lines"));
         }
      
         result.changed |= ImGui::InputTextWidget<4096*16>("##", data, multiline, flags, widget_size);

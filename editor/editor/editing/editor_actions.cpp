@@ -23,6 +23,7 @@
 #include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>
 #include <editor/imgui/integration/imgui_messagebox.h>
 #include <editor/imgui/integration/imgui_notify.h>
+#include <editor/scripting/editor_script_system.h>
 #include <editor/system/project_manager.h>
 #include <editor/system/project_thumbnail.h>
 #include <engine/assets/asset_dependency_graph.h>
@@ -1643,7 +1644,7 @@ auto editor_actions::can_enter_play(rtti::context& ctx, std::string* error) -> b
         return true;
     }
     auto& scripting = ctx.get_cached<script_system>();
-    if(scripting.has_compilation_errors())
+    if(scripting.has_compilation_errors() || editor_script_system::has_compilation_errors(ctx))
     {
         if(error)
         {

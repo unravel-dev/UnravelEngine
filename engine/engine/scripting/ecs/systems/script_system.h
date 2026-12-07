@@ -28,9 +28,37 @@ class asset_manager;
 
 struct script_system
 {
-    /// Builds the script library at key into output (flags: script_library::compilation_flags).
+    /// Builds the script library named library into output (flags: script_library::compilation_flags).
     using library_builder =
-        std::function<bool(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags)>;
+        std::function<bool(asset_manager& am, const std::string& library, const fs::path& output, uint32_t flags)>;
+
+    /**
+     * @brief A script library besides the engine's and the app's, which the script system builds as it builds those:
+     *        the editor's own tools. Whoever registers one loads it.
+     */
+    struct library_desc
+    {
+        /// The library's name: its file is <name>-script.dll.
+        std::string name;
+        /// The protocol its scripts and its compiled file live in.
+        std::string protocol;
+        /// When set, the library takes the protocol's scripts under a folder of this name, at any depth, and the
+        /// protocol's own library leaves them out.
+        std::string folder;
+        /// The libraries it is built against.
+        std::vector<std::string> references;
+    };
+    /// Adds a library to build, or replaces the one of the same name. Before any build of it.
+    static void register_library(library_desc desc);
+    /// The protocol @p library's scripts and compiled file live in: its own name for the engine's and the app's.
+    static auto get_library_protocol(const std::string& library) -> std::string;
+    /// The libraries @p library is built against: the engine's for the app's.
+    static auto get_library_references(const std::string& library) -> std::vector<std::string>;
+    /// The library the script at @p key is built into: a registered library that takes the folder it is in, else
+    /// its protocol's.
+    static auto get_script_library(const std::string& key) -> std::string;
+    /// The keys of the scripts the asset manager holds for @p library.
+    static auto get_library_scripts(asset_manager& am, const std::string& library) -> std::vector<std::string>;
 
     /**
      * @brief Installs what builds script libraries. The engine owns no compiler: the editor
@@ -46,17 +74,19 @@ struct script_system
      */
     static auto build_library_to(asset_manager& am, const std::string& protocol, const fs::path& output, bool debug)
         -> bool;
-    static void set_needs_recompile(const std::string& protocol, bool now = false);
+    /// Queues a build of @p library. One whose references are queued or building waits for them.
+    static void set_needs_recompile(const std::string& library, bool now = false);
     static auto get_script_debug_mode() -> bool;
     static void set_script_debug_mode(bool debug);
-    static auto get_lib_name(const std::string& protocol) -> std::string;
-    static auto get_lib_data_key(const std::string& protocol) -> std::string;
-    static auto get_lib_temp_compiled_key(const std::string& protocol) -> std::string;
-    static auto get_lib_compiled_key(const std::string& protocol) -> std::string;
+    static auto get_lib_name(const std::string& library) -> std::string;
+    static auto get_lib_data_key(const std::string& library) -> std::string;
+    static auto get_lib_temp_compiled_key(const std::string& library) -> std::string;
+    static auto get_lib_compiled_key(const std::string& library) -> std::string;
     /// Moves a compiled library dll with its pdb/mdb/xml. A companion the source lacks is removed
     /// at the destination, so the dll never sits beside another build's symbols. Does nothing
     /// when the dll cannot be copied.
-    static void copy_compiled_lib(const fs::path& from, const fs::path& to);
+    /// @return True when the dll was copied.
+    static auto copy_compiled_lib(const fs::path& from, const fs::path& to) -> bool;
     /// Removes a compiled library dll with its pdb/mdb/xml.
     static void remove_compiled_lib(const fs::path& lib);
     static auto is_debugger_attached() -> bool;
@@ -78,6 +108,21 @@ struct script_system
     /// process already built it from the sources as they are now.
     auto load_app_domain(rtti::context& ctx, bool recompile) -> bool;
     void unload_app_domain();
+    /// Whether the app scripts' domain is loaded: a project is open, with or without scripts.
+    auto is_app_domain_loaded() const -> bool;
+
+    /**
+     * @brief Moves the last successful build of @p library to its compiled key, where its domain loads it from, and
+     *        counts a new install when there was one: the libraries built against it are out of date from then on.
+     * @return The library's compiled file, which does not exist when the library has no scripts.
+     */
+    auto install_library(const std::string& library) -> fs::path;
+
+    /**
+     * @brief Lists the commands of @p assembly with the loaded libraries' (get_script_commands): the menu items of a
+     *        library another system loads. An invalid assembly takes the library's away again. Main thread.
+     */
+    void set_command_library(const std::string& library, const dotnet::assembly& assembly);
 
     /// The script components an entity can take: the app's, then the engine's (the samples) that no
     /// app type of the same name shadows.
@@ -312,6 +357,14 @@ struct script_system
      */
     void validate_script(entt::handle owner, const script_component::script_object& script);
 
+    /// The scene whose registry holds @p owner, or null.
+    static auto find_owner_scene(const entt::handle& owner) -> scene*;
+    /**
+     * @brief Runs @p run with @p scn as the scene script code reaches (get_script_scene): the editor runs a script's
+     * editor code in the scene the script belongs to, an open prefab's say. Main thread.
+     */
+    void run_in_script_scene(scene& scn, const std::function<void()>& run);
+
     /**
      * @brief Runs OnValidate of the scripts whose values were loaded since the last call (mark_for_validation), in
      * every scene: a scene or prefab opened, values pasted or put back, the scripts reloaded. Free when nothing was
@@ -322,7 +375,8 @@ struct script_system
     /// The two kinds of editor command a script library declares (ContextMenuAttribute, MenuItemAttribute).
     enum class script_command_kind
     {
-        /// A method of a script component, run on each target entity's script of that type.
+        /// A method of a script component, run on each target entity's script of that type: a [ContextMenu] method,
+        /// or the method a [ContextMenuItem] of one of its members names (script_command::member).
         context_menu,
         /// A static method, run once with the selected entities when it takes them.
         menu_item
@@ -347,6 +401,9 @@ struct script_system
         bool takes_selection{};
         /// A context menu command also shown as a button at the end of its script's Inspector block.
         bool show_as_button{};
+        /// For a [ContextMenuItem], the script member whose Inspector row lists it in its menu; empty for a command of
+        /// the script's settings menu and for a menu item.
+        std::string member;
         /// A menu item's order within its menu: lower first.
         int priority{};
         /// The script type of a context menu command; for a menu item, a type of the library that declares it.
@@ -486,6 +543,14 @@ struct script_system
     void on_play_begin(hpp::span<const entt::handle> entities);
     void on_play_begin(entt::registry& entities);
 
+    /// The assembly's script component types an entity can take: the ones that are not abstract.
+    auto get_addable_script_component_types(const dotnet::assembly& assembly) const -> std::vector<dotnet::type>;
+
+    /// True when the last build of @p library succeeded, in @p debug mode, from sources with no change queued or
+    /// saved since it read them, against the installs of its references that are in place now, and the library is
+    /// still there.
+    static auto is_library_current(rtti::context& ctx, const std::string& library, bool debug) -> bool;
+
 private:
     /**
      * @brief Sets the managed Time to this frame's values while play runs, before any system runs script code.
@@ -531,8 +596,6 @@ private:
 
     auto bind_internal_calls(rtti::context& ctx) -> bool;
 
-    /// The assembly's script component types an entity can take: the ones that are not abstract.
-    auto get_addable_script_component_types(const dotnet::assembly& assembly) const -> std::vector<dotnet::type>;
     /// Lists the engine's script components after the app's, leaving out the ones an app type shadows.
     void append_engine_scriptable_component_types();
 
@@ -554,7 +617,9 @@ private:
     /// Fills files_by_type from the library's symbols (see ScriptSources.internal_n2m_read).
     void read_library_symbols(library_sources& sources) const;
 
-    void check_for_recompile(rtti::context& ctx, delta_t dt, bool emit_callback);
+    /// Schedules the queued library builds once a check is due. @p emit_callback announces each finished build
+    /// (on_script_recompile); while @p game_libraries_wait, the engine's and the game's libraries stay queued.
+    void check_for_recompile(rtti::context& ctx, delta_t dt, bool emit_callback, bool game_libraries_wait = false);
 
     /// Lists the commands of the loaded libraries (get_script_commands).
     auto collect_script_commands() const -> script_command_list;
@@ -573,6 +638,9 @@ private:
     /// True while a scheduled build of @p protocol's library should wait for script files that are still on their
     /// way to the asset manager; false once they all arrived or the wait ran out.
     auto is_waiting_for_sources(rtti::context& ctx, const std::string& protocol) -> bool;
+    /// True while a library @p library is built against is in @p scheduled, queued, building or built and not yet
+    /// installed: its build would read the reference's last installed build instead of the one coming.
+    auto is_waiting_for_references(const std::string& library, const std::vector<std::string>& scheduled) const -> bool;
 
     /**
      * @brief Delivers the animation events every player recorded this frame to the scripts on the
@@ -595,9 +663,6 @@ private:
 
     auto create_compilation_job(rtti::context& ctx, const std::string& protocol, bool debug) -> tpp::job_future<bool>;
 
-    /// True when the last build of @p protocol's library succeeded, in @p debug mode, from sources
-    /// with no change queued or saved since it read them, and the library is still there.
-    static auto is_library_current(rtti::context& ctx, const std::string& protocol, bool debug) -> bool;
 
     /// True until the last build scheduled for the protocol's library has finished.
     auto is_compiling(const std::string& protocol) const -> bool;
@@ -624,6 +689,10 @@ private:
 
     /// Rises at every load and unload of a script library (get_libraries_version).
     uint64_t libraries_version_{1};
+    /// The libraries other systems load whose commands are listed too (set_command_library).
+    std::map<std::string, dotnet::assembly> command_libraries_;
+    /// The context the library events are raised in; set by init.
+    rtti::context* ctx_{};
     /// get_script_commands's list, and the libraries version it was listed at.
     mutable script_command_list commands_;
     mutable uint64_t commands_version_{};
@@ -661,6 +730,10 @@ private:
     bool is_updating_{};
     ///< Last scheduled library build per protocol.
     std::map<std::string, tpp::future<void>> compilation_jobs_;
+
+    /// The version of each library's latest build, bumped when a build is scheduled and when its sources change
+    /// while it runs: a finished build reloads only while its version is still the latest. Main thread only.
+    std::map<std::string, uint64_t> build_versions_;
 
     /// Since when a scheduled build of each protocol has waited for its script files. Main thread only.
     std::map<std::string, std::chrono::steady_clock::time_point> source_waits_;

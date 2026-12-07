@@ -398,7 +398,7 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
                    
                     if constexpr(std::is_same<T, script>::value)
                     {
-                        script_system::set_needs_recompile(fs::extract_protocol(fs::convert_to_protocol(key)).string());
+                        script_system::set_needs_recompile(script_system::get_script_library(key));
                     }
                 }
                 else if(entry.status == fs::watcher::entry_status::renamed)
@@ -408,7 +408,9 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
 
                     if constexpr(std::is_same<T, script>::value)
                     {
-                        script_system::set_needs_recompile(fs::extract_protocol(fs::convert_to_protocol(key)).string());
+                        // A move into or out of a folder of editor scripts changes the library on both sides.
+                        script_system::set_needs_recompile(script_system::get_script_library(old_key));
+                        script_system::set_needs_recompile(script_system::get_script_library(key));
                     }
                 }
                 else // created or modified
@@ -425,7 +427,7 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
 
                     if constexpr(std::is_same<T, script>::value)
                     {
-                        script_system::set_needs_recompile(fs::extract_protocol(fs::convert_to_protocol(key)).string());
+                        script_system::set_needs_recompile(script_system::get_script_library(key));
                     }
                 }
             }

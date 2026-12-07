@@ -12,6 +12,7 @@
 #include <engine/profiler/profiler.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/scripting/script_asset_reference.h>
+#include <engine/scripting/script_gradient.h>
 #include <dotnetpp/dotnetpp.h>
 
 #include <engine/meta/core/math/vector.hpp>
@@ -240,6 +241,55 @@ struct mono_saver<Archive, asset_handle<T>>
     }
 };
 
+/// The type tag of a script Gradient (Gradient.cs), a member or an element of a list or a dictionary: saved as the
+/// color gradient its keys make.
+struct script_gradient_member
+{
+};
+
+template<typename Archive>
+struct mono_saver<Archive, script_gradient_member>
+{
+    template<typename Invoker>
+    static auto try_save_mono_invoker(ser20::detail::OutputArchiveBase& arbase,
+                                      const dotnet::object& obj,
+                                      const Invoker& invoker) -> bool
+    {
+        if(!is_script_gradient_type(invoker.get_type()))
+        {
+            return false;
+        }
+        const auto value = invoker.get_value(obj);
+        if(!value.valid())
+        {
+            // Left out, as a null list or object member is: the member loads as its script makes it.
+            return true;
+        }
+        auto& ar = static_cast<Archive&>(arbase);
+        return try_save(ar, ser20::make_nvp(invoker.get_name(), read_script_gradient(value)));
+    }
+
+    static auto try_save_mono_object(ser20::detail::OutputArchiveBase& arbase, const dotnet::object& obj) -> bool
+    {
+        auto& ar = static_cast<Archive&>(arbase);
+        return try_save(ar, ser20::make_nvp("value", read_script_gradient(obj)));
+    }
+
+    static auto try_save_mono_field(ser20::detail::OutputArchiveBase& arbase,
+                                    const dotnet::object& obj,
+                                    const dotnet::field& field) -> bool
+    {
+        return try_save_mono_invoker(arbase, obj, dotnet::make_field_invoker<dotnet::object>(field));
+    }
+
+    static auto try_save_mono_property(ser20::detail::OutputArchiveBase& arbase,
+                                       const dotnet::object& obj,
+                                       const dotnet::property& prop) -> bool
+    {
+        return try_save_mono_invoker(arbase, obj, dotnet::make_property_invoker<dotnet::object>(prop));
+    }
+};
+
 template<typename Archive, typename T>
 struct mono_loader
 {
@@ -304,6 +354,58 @@ struct mono_loader
     }
 };
 
+
+template<typename Archive>
+struct mono_loader<Archive, script_gradient_member>
+{
+    template<typename Invoker>
+    static auto try_load_mono_invoker(ser20::detail::InputArchiveBase& arbase,
+                                      dotnet::object& obj,
+                                      const Invoker& invoker) -> bool
+    {
+        const auto& member_type = invoker.get_type();
+        if(!is_script_gradient_type(member_type))
+        {
+            return false;
+        }
+        auto& ar = static_cast<Archive&>(arbase);
+        math::gradient<math::color> value;
+        if(!try_load(ar, ser20::make_nvp(invoker.get_name(), value)))
+        {
+            return false;
+        }
+        invoker.set_value(obj, make_script_gradient_object(member_type, value));
+        return true;
+    }
+
+    /// Replaces the element @p obj with a new Gradient holding the saved keys.
+    static auto try_load_mono_object(ser20::detail::InputArchiveBase& arbase, dotnet::object& obj) -> bool
+    {
+        const auto element_type = obj.get_type();
+        auto& ar = static_cast<Archive&>(arbase);
+        math::gradient<math::color> value;
+        if(!is_script_gradient_type(element_type) || !try_load(ar, ser20::make_nvp("value", value)))
+        {
+            return false;
+        }
+        obj = make_script_gradient_object(element_type, value);
+        return true;
+    }
+
+    static auto try_load_mono_field(ser20::detail::InputArchiveBase& arbase,
+                                    dotnet::object& obj,
+                                    dotnet::field& field) -> bool
+    {
+        return try_load_mono_invoker(arbase, obj, dotnet::make_field_invoker<dotnet::object>(field));
+    }
+
+    static auto try_load_mono_property(ser20::detail::InputArchiveBase& arbase,
+                                       dotnet::object& obj,
+                                       dotnet::property& prop) -> bool
+    {
+        return try_load_mono_invoker(arbase, obj, dotnet::make_property_invoker<dotnet::object>(prop));
+    }
+};
 
 template<typename Archive>
 struct mono_loader<Archive, std::string>
@@ -842,6 +944,7 @@ SAVE(dotnet::object)
             {"PhysicsMaterial", &mono_saver<Archive, asset_handle<physics_material>>::try_save_mono_object},
             {"AudioClip",       &mono_saver<Archive, asset_handle<audio_clip>>::try_save_mono_object},
             {"Font",            &mono_saver<Archive, asset_handle<font>>::try_save_mono_object},
+            {"Gradient",        &mono_saver<Archive, script_gradient_member>::try_save_mono_object},
         };
         // clang-format on
 
@@ -919,6 +1022,7 @@ SAVE(dotnet::object)
             {"PhysicsMaterial", &mono_saver<Archive, asset_handle<physics_material>>::try_save_mono_field},
             {"AudioClip",       &mono_saver<Archive, asset_handle<audio_clip>>::try_save_mono_field},
             {"Font",            &mono_saver<Archive, asset_handle<font>>::try_save_mono_field},
+            {"Gradient",        &mono_saver<Archive, script_gradient_member>::try_save_mono_field},
         };
         // clang-format on
 
@@ -968,6 +1072,7 @@ SAVE(dotnet::object)
             {"PhysicsMaterial", &mono_saver<Archive, asset_handle<physics_material>>::try_save_mono_property},
             {"AudioClip",       &mono_saver<Archive, asset_handle<audio_clip>>::try_save_mono_property},
             {"Font",            &mono_saver<Archive, asset_handle<font>>::try_save_mono_property},
+            {"Gradient",        &mono_saver<Archive, script_gradient_member>::try_save_mono_property},
         };
         // clang-format on
 
@@ -1170,6 +1275,7 @@ LOAD(dotnet::object)
             {"PhysicsMaterial", &mono_loader<Archive, asset_handle<physics_material>>::try_load_mono_object},
             {"AudioClip",       &mono_loader<Archive, asset_handle<audio_clip>>::try_load_mono_object},
             {"Font",            &mono_loader<Archive, asset_handle<font>>::try_load_mono_object},
+            {"Gradient",        &mono_loader<Archive, script_gradient_member>::try_load_mono_object},
         };
         // clang-format on
 
@@ -1244,6 +1350,7 @@ LOAD(dotnet::object)
             {"PhysicsMaterial", &mono_loader<Archive, asset_handle<physics_material>>::try_load_mono_field},
             {"AudioClip",       &mono_loader<Archive, asset_handle<audio_clip>>::try_load_mono_field},
             {"Font",            &mono_loader<Archive, asset_handle<font>>::try_load_mono_field},
+            {"Gradient",        &mono_loader<Archive, script_gradient_member>::try_load_mono_field},
         };
         // clang-format on
 
@@ -1293,6 +1400,7 @@ LOAD(dotnet::object)
             {"PhysicsMaterial", &mono_loader<Archive, asset_handle<physics_material>>::try_load_mono_property},
             {"AudioClip",       &mono_loader<Archive, asset_handle<audio_clip>>::try_load_mono_property},
             {"Font",            &mono_loader<Archive, asset_handle<font>>::try_load_mono_property},
+            {"Gradient",        &mono_loader<Archive, script_gradient_member>::try_load_mono_property},
         };
         // clang-format on
 

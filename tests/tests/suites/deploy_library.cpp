@@ -24,6 +24,9 @@
  *   - files: classification, compiled paths, a target's shader variants, pack inputs with cooked
  *     variants from several folders (the first wins) and cooked files without a compiled file, stale
  *     binaries, older runtime versions;
+ *   - editor scripts: a script under a folder named Editor, at any depth, builds into the project's editor
+ *     library and out of the game's, which is built against no editor library; that library and its
+ *     companions never ship;
  *   - cooked shaders: the renderers a web build ships and cooks, the plan of what a deploy cooks;
  *   - web: the browser player template's stamp checks, the player copied beside the deployed data, and
  *     the list of the data's files the page loads; a trimmed build's runtime files left out of the copy, not
@@ -62,6 +65,7 @@
 
 #include "../tests.h"
 
+#include <asset_compiler/asset_compiler.h>
 #include <deploy/android.h>
 #include <deploy/android_icon.h>
 #include <deploy/cancellation.h>
@@ -86,6 +90,7 @@
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/defaults/engine_asset_keys.h>
 #include <engine/meta/assets/asset_database.hpp>
+#include <engine/scripting/ecs/systems/script_system.h>
 #include <filesystem/file_fingerprint.h>
 #include <filesystem/filesystem.h>
 #include <filesystem/pack.h>
@@ -856,6 +861,44 @@ void test_file_classification(const fs::path& root)
     check(!deployment::is_shipped_compiled_file(root / "libs/game.pdb", false) &&
               deployment::is_shipped_compiled_file(root / "libs/game.pdb", true),
           "symbols ship only when asked for");
+}
+
+void test_editor_script_libraries()
+{
+    std::printf("test_editor_script_libraries\n");
+    using unravel::script_system;
+    namespace ac = unravel::asset_compiler;
+    const std::string editor_library = ac::PROJECT_EDITOR_SCRIPT_LIBRARY;
+    check(script_system::get_script_library("app:/data/scripts/player.cs") == "app", "a game script builds into the game's library");
+    check(script_system::get_script_library("app:/data/Editor/tools.cs") == editor_library &&
+              script_system::get_script_library("app:/data/scripts/Editor/tools/level.cs") == editor_library,
+          "a script under a folder named Editor, at any depth, builds into the project's editor library");
+    check(script_system::get_script_library("app:/data/Editors/tools.cs") == "app" &&
+              script_system::get_script_library("app:/data/editor/tools.cs") == "app" &&
+              script_system::get_script_library("app:/data/scripts/EditorTools.cs") == "app",
+          "only a folder named exactly Editor makes editor scripts");
+    check(script_system::get_script_library("engine:/data/Editor/a.cs") == "engine" &&
+              script_system::get_script_library("editor:/data/scripts/a.cs") == ac::EDITOR_SCRIPT_LIBRARY,
+          "the engine's scripts stay in its library and the editor's form the editor's");
+    const auto game_references = script_system::get_library_references("app");
+    check(game_references == std::vector<std::string>{"engine"}, "the game's library is built against the engine's alone");
+    const auto editor_references = script_system::get_library_references(editor_library);
+    check(std::find(editor_references.begin(), editor_references.end(), "app") != editor_references.end() &&
+              std::find(editor_references.begin(), editor_references.end(), ac::EDITOR_SCRIPT_LIBRARY) !=
+                  editor_references.end(),
+          "the project's editor library is built against the game's and the editor's");
+    check(script_system::get_lib_compiled_key(editor_library) == "app:/compiled/app-editor-script.dll" &&
+              script_system::get_lib_compiled_key("app") == "app:/compiled/app-script.dll",
+          "the project's editor library is compiled beside the game's");
+    const fs::path compiled = "C:/project/compiled";
+    check(!deployment::is_shipped_compiled_file(compiled / "app-editor-script.dll", true) &&
+              !deployment::is_shipped_compiled_file(compiled / "app-editor-script.pdb", true) &&
+              !deployment::is_shipped_compiled_file(compiled / "app-editor-script.xml", true) &&
+              !deployment::is_shipped_compiled_file(compiled / "temp-app-editor-script.dll", true) &&
+              !deployment::is_shipped_compiled_file(compiled / "temp-app-editor-script.pdb", true) &&
+              deployment::is_shipped_compiled_file(compiled / "app-script.dll", false),
+          "the project's editor library, a build of it not yet installed and their companions never ship, the game's "
+          "library does");
 }
 
 void test_shader_variants(const fs::path& root)
@@ -3304,6 +3347,7 @@ void run_deploy_library_suite(rtti::context&)
         RUN_CASE(test_engine_loaded_keys());
         RUN_CASE(test_tree(walked));
         RUN_CASE(test_file_classification(temp / "files"));
+        RUN_CASE(test_editor_script_libraries());
         RUN_CASE(test_shader_variants(temp / "variants"));
         RUN_CASE(test_cooked_shader_variants());
         RUN_CASE(test_web_shader_sets());

@@ -2,6 +2,7 @@
 
 #include "runner.h"
 
+#include <asset_compiler/asset_compiler.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/engine.h>
 #include <engine/threading/threader.h>
@@ -313,6 +314,8 @@ auto tests::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     }
     // A worker logs beside its suite's output: workers run at once and would share one log otherwise.
     engine::open_log(worker_suite.empty() ? fs::resolve_protocol("binary:/") : get_suite_folder(worker_suite));
+    // The editor libraries the suites test build and deploy scripts as the editor does, with its libraries known.
+    asset_compiler::register_editor_script_libraries();
 
     parser.set_optional<std::string>("s", "suite", "", "Run only suites whose name contains this.");
     parser.set_optional<std::string>("", "case", "", "Run only the cases whose name contains this.");

@@ -142,6 +142,8 @@ Designs that span several areas: skill `unravel-architect`.
   not start (skill `unravel-editor-mcp`).
 - Done means verified: the touched targets build in the configured trees and the relevant
   suites pass. Say what was not verified.
+- Work planned in phases: once a phase builds and its checks pass, run `/code-review` on it and
+  fix the findings before the next phase starts.
 - When the user corrects you, fix the work and write the rule into the file that owns it
   (`.agents/README.md`, "When the user corrects an agent").
 - `tasks/` is local scratch for plans and analyses (not in git); repository docs never link

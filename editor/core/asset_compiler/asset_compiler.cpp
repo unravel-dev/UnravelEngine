@@ -3385,21 +3385,21 @@ auto script_compilation_store() -> std::pair<std::mutex&, std::map<std::string, 
     return {mutex, results};
 }
 
-void record_script_compilation(const std::string& protocol, script_compilation_result result)
+void record_script_compilation(const std::string& library, script_compilation_result result)
 {
     auto [mutex, results] = script_compilation_store();
     std::lock_guard<std::mutex> lock(mutex);
     result.has_run = true;
-    results[protocol] = std::move(result);
+    results[library] = std::move(result);
 }
 
 } // namespace
 
-auto get_last_script_compilation(const std::string& protocol) -> script_compilation_result
+auto get_last_script_compilation(const std::string& library) -> script_compilation_result
 {
     auto [mutex, results] = script_compilation_store();
     std::lock_guard<std::mutex> lock(mutex);
-    const auto found = results.find(protocol);
+    const auto found = results.find(library);
     return found == results.end() ? script_compilation_result{} : found->second;
 }
 
@@ -3488,14 +3488,88 @@ auto check_script_files(const std::vector<fs::path>& files, std::vector<script_c
     return builds;
 }
 
+void register_editor_script_libraries()
+{
+    script_system::register_library({.name = EDITOR_SCRIPT_LIBRARY, .protocol = "editor", .references = {"engine"}});
+    script_system::register_library({.name = PROJECT_EDITOR_SCRIPT_LIBRARY,
+                                     .protocol = "app",
+                                     .folder = EDITOR_SCRIPT_FOLDER,
+                                     .references = {"engine", "app", EDITOR_SCRIPT_LIBRARY}});
+}
+
 namespace
 {
-/// Builds the script library of `key`'s protocol into `build_folder`, then moves it to `output`.
-auto build_script_library(asset_manager& am,
-                          const fs::path& key,
-                          const fs::path& output,
-                          uint32_t flags,
-                          const fs::path& build_folder) -> bool
+/// The names a failed build's compiler could not find (CS0246, CS0234, CS0103), each as its error quotes it first:
+/// what a game script that names an editor script's type gets.
+auto get_unknown_names(const std::vector<script_compilation_entry>& errors) -> std::set<std::string>
+{
+    static const std::regex quoted_name("'([A-Za-z_][A-Za-z0-9_]*)'");
+    std::set<std::string> names;
+    for(const auto& entry : errors)
+    {
+        for(const char* code : {"CS0246", "CS0234", "CS0103"})
+        {
+            const auto at = entry.msg.find(code);
+            std::smatch match;
+            const auto message = at == std::string::npos ? std::string{} : entry.msg.substr(at);
+            if(std::regex_search(message, match, quoted_name))
+            {
+                names.insert(match[1].str());
+            }
+        }
+    }
+    return names;
+}
+
+/// Whether a script of the library @p library declares a type, or a namespace part, named @p name (an identifier).
+auto declares_script_name(asset_manager& am, const std::string& library, const std::string& name) -> bool
+{
+    const std::regex declaration("\\b(class|struct|enum|interface|record)\\s+" + name + "\\b|\\bnamespace\\s+[\\w.]*\\b" +
+                                 name + "\\b");
+    for(const auto& key : script_system::get_library_scripts(am, library))
+    {
+        std::ifstream file(fs::resolve_protocol(key));
+        std::stringstream text;
+        text << file.rdbuf();
+        if(std::regex_search(text.str(), declaration))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The line a failed build of the project's own library adds when the compiler missed a name that an editor script or
+/// the editor's API declares: the game's scripts cannot use them.
+auto make_editor_scripts_hint(asset_manager& am,
+                              const std::string& library,
+                              const std::vector<script_compilation_entry>& errors) -> std::string
+{
+    if(library != "app")
+    {
+        return {};
+    }
+    for(const auto& name : get_unknown_names(errors))
+    {
+        if(declares_script_name(am, PROJECT_EDITOR_SCRIPT_LIBRARY, name) ||
+           declares_script_name(am, EDITOR_SCRIPT_LIBRARY, name))
+        {
+            return fmt::format("The game's scripts cannot use {0}: it belongs to the editor scripts (the scripts in a "
+                               "folder named {1}) or to the editor's API. Move a type the game needs out of the {1} "
+                               "folder, or the code that uses it into one.",
+                               name,
+                               EDITOR_SCRIPT_FOLDER);
+        }
+    }
+    return {};
+}
+
+/// Builds the script library `library` into `build_folder`, then moves it to `output`.
+auto build_script_library_in(asset_manager& am,
+                             const std::string& library,
+                             const fs::path& output,
+                             uint32_t flags,
+                             const fs::path& build_folder) -> bool
 {
     bool result = true;
     fs::error_code err;
@@ -3503,24 +3577,23 @@ auto build_script_library(asset_manager& am,
 
     dotnet::compiler_params params;
 
-    auto protocol = fs::extract_protocol(fs::convert_to_protocol(key)).generic_string();
+    const auto& protocol = library;
 
-    if(protocol != "engine")
+    // Each reference as it is installed: a library with no scripts has no file to reference.
+    for(const auto& reference : script_system::get_library_references(library))
     {
-        auto lib_compiled_key = fs::resolve_protocol(script_system::get_lib_compiled_key("engine"));
-
-        params.references.emplace_back(lib_compiled_key.filename().string());
-
-        params.references_locations.emplace_back(lib_compiled_key.parent_path().string());
+        const auto reference_file = fs::resolve_protocol(script_system::get_lib_compiled_key(reference));
+        if(!fs::exists(reference_file, err))
+        {
+            continue;
+        }
+        params.references.emplace_back(reference_file.filename().string());
+        params.references_locations.emplace_back(reference_file.parent_path().string());
     }
 
-    auto assets = am.get_assets<script>(protocol);
-    for(const auto& asset : assets)
+    for(const auto& key : script_system::get_library_scripts(am, library))
     {
-        if(asset)
-        {
-            params.files.emplace_back(fs::resolve_protocol(asset.id()).string());
-        }
+        params.files.emplace_back(fs::resolve_protocol(key).string());
     }
 
     temp /= script_system::get_lib_name(protocol);
@@ -3565,8 +3638,6 @@ auto build_script_library(asset_manager& am,
     if(!run_process(cmd.cmd, cmd.args, true, error))
     {
         auto parsed_errors = parse_compilation_errors(error);
-        record_script_compilation(protocol, {.succeeded = false, .errors = parsed_errors, .files = params.files});
-
         if(!parsed_errors.empty())
         {
             for(const auto& error : parsed_errors)
@@ -3578,6 +3649,13 @@ auto build_script_library(asset_manager& am,
         {
             APPLOG_ERROR("Failed compilation of {0} with error: {1}", output.string(), error);
         }
+        auto hint = make_editor_scripts_hint(am, library, parsed_errors);
+        if(!hint.empty())
+        {
+            APPLOG_ERROR("{}", hint);
+            parsed_errors.push_back({.msg = std::move(hint)});
+        }
+        record_script_compilation(protocol, {.succeeded = false, .errors = parsed_errors, .files = params.files});
         result = false;
     }
     else
@@ -3606,21 +3684,25 @@ auto build_script_library(asset_manager& am,
 
         // Part of script compilation: rewrite mono-style [InternalCall]
         // externs with real bodies (coreclr backend; no-op on mono).
-        if(!dotnet::weave_assembly(str_output))
+        if(!dotnet::weave_assembly(str_output, params.references_locations))
         {
             APPLOG_ERROR("Failed internal call weaving of {0}", output.string());
             return false;
         }
 
-        script_system::copy_compiled_lib(temp, output);
+        if(!script_system::copy_compiled_lib(temp, output))
+        {
+            APPLOG_ERROR("Could not move the built {0} into place.", output.string());
+            return false;
+        }
     }
 
     return result;
 }
 } // namespace
 
-template<>
-auto compile<script_library>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+auto build_script_library(asset_manager& am, const std::string& library, const fs::path& output, uint32_t flags)
+    -> bool
 {
     fs::error_code err;
     // One folder per build: every editor on the computer builds its libraries under the same temp folder, and two
@@ -3628,9 +3710,15 @@ auto compile<script_library>(asset_manager& am, const fs::path& key, const fs::p
     const auto build_folder =
         fs::temp_directory_path(err) / ("unravel-script-build-" + hpp::to_string(generate_uuid()));
     fs::create_directories(build_folder, err);
-    const bool result = build_script_library(am, key, output, flags, build_folder);
+    const bool result = build_script_library_in(am, library, output, flags, build_folder);
     fs::remove_all(build_folder, err);
     return result;
+}
+
+template<>
+auto compile<script_library>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+{
+    return build_script_library(am, fs::extract_protocol(fs::convert_to_protocol(key)).generic_string(), output, flags);
 }
 
 template<>

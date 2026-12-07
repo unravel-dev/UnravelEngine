@@ -139,6 +139,11 @@ public:
      *        selected entities, as a reflected row is marked by its own path.
      */
     void set_mixed_path(std::string path);
+    /**
+     * @brief Marks the row as showing values that differ, whatever the selection: a custom editor's row drawn while
+     *        EditorGUI.showMixedValue is set. Call before push_layout.
+     */
+    void set_mixed(bool is_mixed);
 
     /**
      * @brief Makes a row drawn by name the row of @p property of @p object for the notes its object's inspector gives
@@ -146,6 +151,12 @@ public:
      *        reflected row's do. Call before push_layout; a null @p object gives the row none.
      */
     void set_notes_row(const void* object, std::string property);
+
+    /**
+     * @brief Adds what @p draw_items draws to the row's label menu, under the row's own items (reset, copy, paste):
+     *        the menu items a script gives one of its members. Call before push_layout.
+     */
+    void set_menu_items(std::function<void()> draw_items);
 
     /**
      * @brief Gets the currently active property layout from the global stack
@@ -161,8 +172,9 @@ private:
     /// gets a tooltip naming it in full.
     void draw_label_menu_and_tooltip(bool show_help_marker, bool is_label_shortened);
 
-    /// Copy and Paste of the row's value in its label menu; nothing for a row drawn by name.
-    void draw_value_clipboard_items();
+    /// Copy and Paste of the row's value in its label menu; nothing for a row drawn by name. Returns whether it drew
+    /// them.
+    auto draw_value_clipboard_items() -> bool;
 
     /// Whether the row is drawn inside the value cell of another row.
     static auto is_inside_value_cell(const property_layout* self) -> bool;
@@ -199,9 +211,13 @@ private:
     entt::meta_any object_{};
     /// The path a row drawn by name is marked by; empty for none.
     std::string mixed_path_;
+    /// set_mixed: the row shows values that differ.
+    bool is_forced_mixed_{};
     /// The object and property a row drawn by name takes its notes for; null for none.
     const void* notes_object_{};
     std::string notes_property_;
+    /// The items the row's label menu lists after its own; empty for none.
+    std::function<void()> menu_items_;
 };
 
 /**
@@ -215,6 +231,12 @@ void draw_inspector_banner(const char* id,
                            const std::string& title,
                            const std::string& message,
                            const std::function<void()>& draw_actions = {});
+
+/**
+ * @brief A box as wide as the rows, tinted with @p color, holding @p text wrapped beside @p icon (no icon when it is
+ * null): what a script's [HelpBox] says about a value, drawn under its row. @p id names the box among its siblings.
+ */
+void draw_inspector_help_box(const char* id, const char* icon, ImU32 color, const std::string& text);
 
 /**
  * @brief Gives @p slot the value @p value while it lives and its value before after: what an object's inspector tells

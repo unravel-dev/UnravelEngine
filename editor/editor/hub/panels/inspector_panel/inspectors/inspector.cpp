@@ -466,6 +466,30 @@ void draw_inspector_banner(const char* id,
     ImGui::PopStyleVar(2);
 }
 
+void draw_inspector_help_box(const char* id, const char* icon, ImU32 color, const std::string& text)
+{
+    ImVec4 background = ImGui::ColorConvertU32ToFloat4(color);
+    background.w = INSPECTOR_BANNER_BACKGROUND_ALPHA;
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, INSPECTOR_BANNER_ROUNDING);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImGui::GetStyle().FramePadding);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, background);
+    const bool is_visible =
+        ImGui::BeginChild(id, ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_AutoResizeY);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    if(is_visible)
+    {
+        if(icon != nullptr)
+        {
+            draw_inspector_banner_icon(icon, color);
+        }
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::EndChild();
+}
+
 void current_row_scope::draw_notes()
 {
     if(!drawn_row_stack.empty())
@@ -674,6 +698,7 @@ void property_layout::push_layout(bool auto_proceed_to_next_column, float label_
         const auto mixed_path = prop_ ? engine::context().get_cached<prefab_override_context>().get_row_path() : mixed_path_;
         is_mixed = !mixed_path.empty() && multi_edit::is_row_mixed(mixed_path);
     }
+    is_mixed = is_mixed || is_forced_mixed_;
     if(is_mixed)
     {
         tooltip_ += (tooltip_.empty() ? "" : "\n\n") +
@@ -791,24 +816,34 @@ void property_layout::set_mixed_path(std::string path)
     mixed_path_ = std::move(path);
 }
 
+void property_layout::set_mixed(bool is_mixed)
+{
+    is_forced_mixed_ = is_mixed;
+}
+
 void property_layout::set_notes_row(const void* object, std::string property)
 {
     notes_object_ = object;
     notes_property_ = std::move(property);
 }
 
-void property_layout::draw_value_clipboard_items()
+void property_layout::set_menu_items(std::function<void()> draw_items)
+{
+    menu_items_ = std::move(draw_items);
+}
+
+auto property_layout::draw_value_clipboard_items() -> bool
 {
     if(!prop_ || !object_)
     {
-        return;
+        return false;
     }
     auto& ctx = engine::context();
     auto value = prop_.get(object_);
     const auto value_json = value ? mcp::meta_value_to_json(ctx, value) : hpp::nullopt;
     if(!value_json)
     {
-        return;
+        return false;
     }
     const auto type_name = get_value_type_name(prop_.type());
     if(ImGui::MenuItem("Copy"))
@@ -822,6 +857,7 @@ void property_layout::draw_value_clipboard_items()
     }
     ImGui::SetItemTooltipEx("Gives the property the value copied from a property of the same type, or the text on the "
                             "clipboard when it reads as one.");
+    return true;
 }
 
 void property_layout::draw_label_menu_and_tooltip(bool show_help_marker, bool is_label_shortened)
@@ -835,19 +871,33 @@ void property_layout::draw_label_menu_and_tooltip(bool show_help_marker, bool is
             auto& ctx = engine::context();
             auto& override_ctx = ctx.get_cached<prefab_override_context>();
 
+            bool has_items = false;
             if(override_ctx.is_path_overridden())
             {
+                has_items = true;
                 if(ImGui::MenuItem(fmt::format("Reset {} to default", name_).c_str()))
                 {
                     override_ctx.reset_override();
                 }
             }
             const auto& profile_overrides = ctx.get_cached<property_override_view>();
-            if(const auto& label = profile_overrides.get_revert_label(); !label.empty() && ImGui::MenuItem(label.c_str()))
+            if(const auto& label = profile_overrides.get_revert_label(); !label.empty())
             {
-                profile_overrides.revert_current();
+                has_items = true;
+                if(ImGui::MenuItem(label.c_str()))
+                {
+                    profile_overrides.revert_current();
+                }
             }
-            draw_value_clipboard_items();
+            has_items |= draw_value_clipboard_items();
+            if(menu_items_)
+            {
+                if(has_items)
+                {
+                    ImGui::Separator();
+                }
+                menu_items_();
+            }
         }
         ImGui::EndPopup();
     }
