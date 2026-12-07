@@ -16,6 +16,8 @@
 
 namespace unravel
 {
+class material;
+
 /**
  * @brief Registry for managing type-specific inspector instances
  * 
@@ -230,8 +232,9 @@ struct prefab_override_context
     /**
      * @brief Record a property override when a change is detected
      * 
-     * Uses the current property path context to determine what was changed.
-     * Automatically removes any parent or child overrides to keep only the most specific path.
+     * Uses the current property path context to determine what was changed. The override list
+     * keeps the widest path (prefab_statements::add_override): this override replaces the ones
+     * below it, and is not added under one that covers it already.
      * @return true if override was successfully recorded
      */
     auto record_override() -> bool;
@@ -288,10 +291,13 @@ struct prefab_override_context
     static void mark_text_area_as_changed(entt::handle entity);
     static void mark_ui_document_size_as_changed(entt::handle entity);
     /**
-     * @brief Marks material as changed in prefab override system
-     * @param entity Entity whose material was modified
+     * @brief Records the material slots whose shared material differs from @p before, each at
+     *        the path the inspector records for the slot ("model/materials[2]"), so setting one
+     *        slot overrides that slot alone. A change in the number of slots overrides the list.
+     * @param entity Entity whose model's materials were set
+     * @param before The model's shared materials before they were set
      */
-    static void mark_material_as_changed(entt::handle entity);
+    static void mark_materials_as_changed(entt::handle entity, const std::vector<asset_handle<material>>& before);
 
     /**
      * @brief Marks one slot's material instance as changed in prefab override system

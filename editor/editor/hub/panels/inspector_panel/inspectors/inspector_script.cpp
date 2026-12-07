@@ -728,10 +728,10 @@ auto make_nested_object_proxy(const meta_any_proxy& obj_proxy, const Invoker& mu
         return false;
     };
     
-    nested_proxy.impl->setter = [obj_proxy, field_name](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
+    nested_proxy.impl->setter = [parent_proxy = obj_proxy, field_name](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
     {
         entt::meta_any obj_var;
-        if(obj_proxy.impl->getter(obj_var) && obj_var)
+        if(parent_proxy.impl->getter(obj_var) && obj_var)
         {
             auto pinned_ptr = obj_var.cast<dotnet::object_pinned_ptr>();
             if(!pinned_ptr)
@@ -748,7 +748,7 @@ auto make_nested_object_proxy(const meta_any_proxy& obj_proxy, const Invoker& mu
                 
                 auto nested_obj = (*nested_pinned_ptr)->get_object();
                 invoker.set_value(mono_obj, nested_obj);
-                return obj_proxy.impl->setter(proxy, obj_var, execution_count);
+                return parent_proxy.impl->setter(parent_proxy, obj_var, execution_count);
             }
         }
         return false;
@@ -809,10 +809,10 @@ auto make_nested_property_proxy(const meta_any_proxy& obj_proxy, const Invoker& 
         return false;
     };
     
-    nested_proxy.impl->setter = [obj_proxy, prop_name](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
+    nested_proxy.impl->setter = [parent_proxy = obj_proxy, prop_name](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
     {
         entt::meta_any obj_var;
-        if(obj_proxy.impl->getter(obj_var) && obj_var)
+        if(parent_proxy.impl->getter(obj_var) && obj_var)
         {
             auto pinned_ptr = obj_var.cast<dotnet::object_pinned_ptr>();
             if(!pinned_ptr)
@@ -829,7 +829,7 @@ auto make_nested_property_proxy(const meta_any_proxy& obj_proxy, const Invoker& 
                 
                 const auto& nested_obj = (*nested_pinned_ptr)->get_object();
                 invoker.set_value(mono_obj, nested_obj);
-                return obj_proxy.impl->setter(proxy, obj_var, execution_count);
+                return parent_proxy.impl->setter(parent_proxy, obj_var, execution_count);
             }
         }
         return false;
@@ -992,10 +992,10 @@ auto make_script_proxy(const meta_any_proxy& obj_proxy, const ProxyType& script_
         return false;
     };
     
-    field_proxy.impl->setter = [obj_proxy, script_proxy](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
+    field_proxy.impl->setter = [parent_proxy = obj_proxy, script_proxy](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
     {
         entt::meta_any obj_var;
-        if(obj_proxy.impl->getter(obj_var) && obj_var)
+        if(parent_proxy.impl->getter(obj_var) && obj_var)
         {
             auto pinned_ptr = obj_var.cast<dotnet::object_pinned_ptr>();
             if(!pinned_ptr)
@@ -1006,7 +1006,7 @@ auto make_script_proxy(const meta_any_proxy& obj_proxy, const ProxyType& script_
             {
                 auto mono_obj = pinned_ptr->get_object();
                 script_proxy.set_value(mono_obj, value.cast<T>());
-                return obj_proxy.impl->setter(proxy, obj_var, execution_count);
+                return parent_proxy.impl->setter(parent_proxy, obj_var, execution_count);
             }
         }
         return false;
@@ -1081,10 +1081,10 @@ auto make_entity_handle_proxy(const meta_any_proxy& obj_proxy, const Invoker& mu
         return false;
     };
     
-    handle_proxy.impl->setter = [obj_proxy, field_name](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
+    handle_proxy.impl->setter = [parent_proxy = obj_proxy, field_name](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
     {
         entt::meta_any obj_var;
-        if(obj_proxy.impl->getter(obj_var) && obj_var)
+        if(parent_proxy.impl->getter(obj_var) && obj_var)
         {
             auto pinned_ptr = obj_var.cast<dotnet::object_pinned_ptr>();
             if(!pinned_ptr)
@@ -1110,7 +1110,7 @@ auto make_entity_handle_proxy(const meta_any_proxy& obj_proxy, const Invoker& mu
                     auto handle = value.cast<entt::handle>();
                     invoker.set_value(mono_obj, handle.entity());
                 }
-                return obj_proxy.impl->setter(proxy, obj_var, execution_count);
+                return parent_proxy.impl->setter(parent_proxy, obj_var, execution_count);
             }
         }
         return false;
@@ -1166,10 +1166,10 @@ auto make_asset_handle_proxy(const meta_any_proxy& obj_proxy, const Invoker& mut
         return false;
     };
     
-    asset_proxy.impl->setter = [obj_proxy, field_name](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
+    asset_proxy.impl->setter = [parent_proxy = obj_proxy, field_name](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
     {
         entt::meta_any obj_var;
-        if(obj_proxy.impl->getter(obj_var) && obj_var)
+        if(parent_proxy.impl->getter(obj_var) && obj_var)
         {
             auto pinned_ptr = obj_var.cast<dotnet::object_pinned_ptr>();
             if(!pinned_ptr)
@@ -1184,7 +1184,7 @@ auto make_asset_handle_proxy(const meta_any_proxy& obj_proxy, const Invoker& mut
                 auto field = obj_type.get_field(field_name);
                 auto invoker = dotnet::make_field_invoker<dotnet::object>(field);
                 set_script_asset(mono_obj, invoker, value.cast<asset_handle<T>>());
-                return obj_proxy.impl->setter(proxy, obj_var, execution_count);
+                return parent_proxy.impl->setter(parent_proxy, obj_var, execution_count);
             }
         }
         return false;
@@ -1885,10 +1885,10 @@ struct mono_inspector_gradient
             return true;
         };
         gradient_proxy.impl->setter =
-            [obj_proxy, member](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
+            [parent_proxy = obj_proxy, member](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
         {
             entt::meta_any obj_var;
-            if(!obj_proxy.impl->getter(obj_var) || !obj_var)
+            if(!parent_proxy.impl->getter(obj_var) || !obj_var)
             {
                 return false;
             }
@@ -1900,7 +1900,7 @@ struct mono_inspector_gradient
             }
             auto mono_obj = pinned_ptr->get_object();
             make_invoker(member).set_value(mono_obj, make_script_gradient_object(member.get_type(), *gradient));
-            return obj_proxy.impl->setter(proxy, obj_var, execution_count);
+            return parent_proxy.impl->setter(parent_proxy, obj_var, execution_count);
         };
         return gradient_proxy;
     }

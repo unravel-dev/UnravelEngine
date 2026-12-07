@@ -65,6 +65,9 @@ namespace
         /// Live scripts the document states as removed.
         std::vector<hpp::uuid> removed_slots;
 
+        /// Whether the script whose members load now is a live one, loaded in place.
+        bool is_loading_live_script{};
+
         auto find_live(const hpp::uuid& slot) -> script_component::script_object*
         {
             auto it = std::find_if(std::begin(live_scripts),
@@ -78,6 +81,12 @@ namespace
     };
 
     thread_local script_list_load_context* script_list_ctx{};
+
+    /// Whether the script whose members load now is one the entity has already: a prefab replay loads over it.
+    auto is_loading_live_script() -> bool
+    {
+        return script_list_ctx != nullptr && script_list_ctx->is_loading_live_script;
+    }
 
     /// What precedes a script's slot in a property path below the script component.
     constexpr hpp::string_view SCRIPT_LIST_SEGMENT = "script_components[";
@@ -697,7 +706,8 @@ void save_mono_elements(Archive& ar, const dotnet::type& type, const VectorLike&
     try_save(ar, ser20::make_nvp("container", container));
 }
 
-/// Loads the size and the elements of a saved list into new objects of the given type.
+/// Loads the size and the elements of a saved list. An element the container holds already is loaded into, so one
+/// the path filter in force leaves out keeps its value; every other element is a new object of the given type.
 template<typename Archive, typename VectorLike>
 void load_mono_elements(Archive& ar, const dotnet::type& type, VectorLike& container)
 {
@@ -708,7 +718,10 @@ void load_mono_elements(Archive& ar, const dotnet::type& type, VectorLike& conta
     element_pins.reserve(container.size());
     for(auto& v : container)
     {
-        v = type.new_instance();
+        if(!v.valid())
+        {
+            v = type.new_instance();
+        }
         element_pins.push_back(dotnet::make_object_pinned(v));
     }
     {
@@ -745,9 +758,47 @@ inline void LOAD_FUNCTION_NAME(Archive& ar, mono_element_list& obj)
     load_mono_elements(ar, obj.type, obj.container);
 }
 
+/// The elements the array or List member of @p obj holds; none when the member holds no collection. An object the
+/// member holds at more than one index is kept at the first: the later indices read as empty, so each loads into an
+/// object of its own and a load into one index cannot change another.
+template<typename Invoker>
+auto get_mono_collection_elements(const dotnet::object& obj, const Invoker& invoker) -> std::vector<dotnet::object>
+{
+    const auto collection_obj = invoker.get_value(obj);
+    if(!collection_obj.valid())
+    {
+        return {};
+    }
+    const auto collection_type = invoker.get_type();
+    auto elements = collection_type.is_array() ? dotnet::array<dotnet::object>(collection_obj).to_vector()
+                                               : dotnet::list<dotnet::object>(collection_obj).to_vector();
+    if(collection_type.get_element_type().is_valuetype())
+    {
+        return elements;
+    }
+    for(size_t index = 1; index < elements.size(); ++index)
+    {
+        if(!elements[index].valid())
+        {
+            continue;
+        }
+        for(size_t earlier = 0; earlier < index; ++earlier)
+        {
+            if(elements[earlier].valid() && elements[earlier].equals(elements[index]))
+            {
+                elements[index] = {};
+                break;
+            }
+        }
+    }
+    return elements;
+}
+
 //-----------------------------------------------------------------------------
 /// <summary>
-/// Loads an array or a List member as a new collection of the element type the member declares.
+/// Loads an array or a List member as a new collection of the element type the member declares. Over a script the
+/// entity has already (a prefab replay), each element loads into the element the member holds at that index, so an
+/// element the replay leaves out (an override of "list[1]") or a member of one ("list[1]/min") keeps its value.
 /// </summary>
 //-----------------------------------------------------------------------------
 template<typename Archive, typename Invoker>
@@ -755,7 +806,16 @@ void try_load_mono_collection(Archive& ar, dotnet::object& obj, const Invoker& i
 {
     const auto collection_type = invoker.get_type();
     mono_element_list elements{collection_type.get_element_type(), {}};
-    if(!elements.type.valid() || !try_load(ar, ser20::make_nvp(invoker.get_name(), elements)))
+    if(!elements.type.valid())
+    {
+        return;
+    }
+    if(unravel::is_loading_live_script())
+    {
+        elements.container = get_mono_collection_elements(obj, invoker);
+    }
+    auto current_pins = dotnet::pin_vector_elements(elements.container);
+    if(!try_load(ar, ser20::make_nvp(invoker.get_name(), elements)))
     {
         return;
     }
@@ -1591,6 +1651,18 @@ LOAD(script_component::script_object)
 
     auto pinned_object = obj.pinned->get_object();
 
+    if(list_ctx != nullptr)
+    {
+        list_ctx->is_loading_live_script = existing_obj != nullptr;
+    }
+    auto end_live_load = hpp::finally(
+        [&]()
+        {
+            if(list_ctx != nullptr)
+            {
+                list_ctx->is_loading_live_script = false;
+            }
+        });
     LOAD_FUNCTION_NAME(ar, pinned_object);
     // In the editor, values that were loaded are checked by the script's OnValidate.
     script_system::mark_for_validation(obj);

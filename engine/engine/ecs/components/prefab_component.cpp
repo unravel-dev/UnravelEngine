@@ -153,20 +153,20 @@ void prefab_statements::add_override(const std::vector<hpp::uuid>& instance_path
                                      const std::string& component_path,
                                      const std::string& pretty_component_path)
 {
-    std::vector<prefab_property_override_data> to_remove;
+    std::vector<prefab_property_override_data> narrower;
     auto it = overrides.lower_bound(prefab_property_override_data{instance_path, entity_uuid, std::string{}, std::string{}});
     for(; it != overrides.end() && it->instance_path == instance_path && it->entity_uuid == entity_uuid; ++it)
     {
-        if(is_parent_path(it->component_path, component_path))
-        {
-            to_remove.push_back(*it);
-        }
-        else if(is_parent_path(component_path, it->component_path))
+        if(it->component_path == component_path || is_parent_path(it->component_path, component_path))
         {
             return;
         }
+        if(is_parent_path(component_path, it->component_path))
+        {
+            narrower.push_back(*it);
+        }
     }
-    for(const auto& existing : to_remove)
+    for(const auto& existing : narrower)
     {
         overrides.erase(existing);
     }

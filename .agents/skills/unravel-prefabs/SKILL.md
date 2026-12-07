@@ -32,8 +32,11 @@ Component serialization in general belongs to `unravel-ecs-component`; MCP prefa
 - A statement's key is (instance path of slot ids, qualified id, component path), and the component
   path is the serialization path (`transform_component/position/x`). Renaming a component type or a
   reflected field orphans every override on it; slot chains and component paths are file format.
-- `prefab_statements::add_override` collapses along the path: an override on an ancestor path
-  replaces or absorbs the narrower one.
+- `prefab_statements::add_override` keeps the widest path: an override replaces the ones below it,
+  and a path on or below an existing override is not added. So a recorder states only what changed,
+  as deep as the Inspector rows go (`collect_changed_properties`, `collect_changed_script_fields`
+  compare objects and same-length lists value by value): a wider path stops the instance following
+  the asset there.
 - Use `has_override_on_or_above` to decide what a replay must not overwrite (a field override must not
   shield its siblings), and `has_override_touching` to decide whether a read may pass a level.
 - `remove_entity` drops that entity's overrides with it, so a revert cannot bring them back without

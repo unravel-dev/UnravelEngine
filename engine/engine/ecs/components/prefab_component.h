@@ -80,9 +80,9 @@ struct prefab_statements
     void merge(const prefab_statements& other);
 
     /**
-     * @brief Adds an override, collapsing along the property path: an existing override on an
-     *        ancestor path of the new one is replaced, and a new override on an ancestor path
-     *        of an existing one is not added.
+     * @brief Adds an override, collapsing along the property path so the widest one stays: a
+     *        new override replaces the existing ones below it, and one on or below an existing
+     *        override is not added, since the replay keeps everything under that one already.
      */
     void add_override(const std::vector<hpp::uuid>& instance_path,
                       const hpp::uuid& entity_uuid,

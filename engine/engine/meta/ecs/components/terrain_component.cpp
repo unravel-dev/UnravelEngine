@@ -527,7 +527,8 @@ LOAD(terrain_component)
     {
         obj.set_bake_key(parse_bake_key(bake_key));
     }
-    std::vector<terrain_layer> layers;
+    // Starts from the live layers, so a layer field a prefab replay leaves out keeps its value.
+    auto layers = obj.get_layers();
     if(try_load(ar, ser20::make_nvp("layers", layers)))
     {
         obj.set_layers(layers);

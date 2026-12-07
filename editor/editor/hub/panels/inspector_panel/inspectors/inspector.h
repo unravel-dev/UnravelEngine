@@ -502,6 +502,9 @@ struct meta_any_proxy
         
         /// Function to set a new value by navigating the property path
         /// execution_count tracks undo/redo cycles to avoid duplicate recordings
+        /// proxy is the proxy the setter belongs to: a setter that hands the value on to its
+        /// parent's setter passes the parent proxy. Returns true when the value reached the
+        /// object that owns it; an edit's undo bookkeeping (prefab overrides) runs only then.
         std::function<bool(meta_any_proxy& proxy, const entt::meta_any&, uint64_t execution_count)> setter;
 
     };

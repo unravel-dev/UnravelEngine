@@ -352,7 +352,8 @@ void register_scene_batch_tools(mcp_tool_registry& registry)
                          if(auto* mc = entity ? entity.try_get<model_component>() : nullptr)
                          {
                              mc->set_model(e.new_model);
-                             prefab_override_context::mark_material_as_changed(entity);
+                             prefab_override_context::mark_materials_as_changed(entity,
+                                                                                e.old_model.get_shared_materials());
                          }
                      }
                  },
@@ -364,7 +365,8 @@ void register_scene_batch_tools(mcp_tool_registry& registry)
                          if(auto* mc = entity ? entity.try_get<model_component>() : nullptr)
                          {
                              mc->set_model(e.old_model);
-                             prefab_override_context::mark_material_as_changed(entity);
+                             prefab_override_context::mark_materials_as_changed(entity,
+                                                                                e.new_model.get_shared_materials());
                          }
                      }
                  });

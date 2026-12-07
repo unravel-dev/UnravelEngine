@@ -8095,20 +8095,39 @@ void test_override_path_parsing()
 
 void test_add_override_collapses_nested_paths()
 {
-    begin_test("add_override keeps the most specific path only");
+    begin_test("add_override keeps the widest path only");
 
     prefab_component comp;
     const auto uid = generate_uuid();
 
-    comp.add_override(uid, "transform_component/local_transform", "Transform/Local");
     comp.add_override(uid, "transform_component/local_transform/scale", "Transform/Local/Scale");
-    check_eq(comp.local.overrides.size(), 1, "the child path replaces the parent path");
-    check(comp.has_override(uid, "transform_component/local_transform/scale"), "the surviving entry is the child");
+    comp.add_override(uid, "transform_component/local_transform/position", "Transform/Local/Position");
+    comp.add_override(uid, "transform_component/local_transform", "Transform/Local");
+    check_eq(comp.local.overrides.size(), 1, "the parent path replaces every child path");
+    check(comp.has_override(uid, "transform_component/local_transform"), "the surviving entry is the parent");
 
-    // The other direction: a broader path must not displace a narrower one already there.
+    // The other direction: a narrower path under an override already there adds nothing.
+    comp.add_override(uid, "transform_component/local_transform/scale", "Transform/Local/Scale");
+    check_eq(comp.local.overrides.size(), 1, "the narrower path is not added");
+    check(comp.has_override(uid, "transform_component/local_transform"), "the parent entry is still the one kept");
+
+    // A list element and the list: a list whose length changed is one override of the list.
+    comp.add_override(uid, "script_component/values[1]/min", "Script/values[1]/min");
+    comp.add_override(uid, "script_component/values", "Script/values");
+    check(comp.has_override(uid, "script_component/values"), "the list override is kept");
+    check(!comp.has_override(uid, "script_component/values[1]/min"), "the element override under it is dropped");
+
+    // A sibling whose name extends another's is not below it.
+    comp.add_override(uid, "script_component/values_extra", "Script/values_extra");
+    check(comp.has_override(uid, "script_component/values_extra"), "a sibling with a longer name is added");
+    check_eq(comp.local.overrides.size(), 3, "the transform, the list and the sibling");
+
+    // Overrides of another entity are not touched.
+    const auto other = generate_uuid();
+    comp.add_override(other, "transform_component/local_transform/scale", "Transform/Local/Scale");
     comp.add_override(uid, "transform_component", "Transform");
-    check_eq(comp.local.overrides.size(), 1, "the broader path is dropped");
-    check(comp.has_override(uid, "transform_component/local_transform/scale"), "the specific entry is still the one kept");
+    check(comp.has_override(other, "transform_component/local_transform/scale"), "the other entity's override stays");
+    check(!comp.has_override(uid, "transform_component/local_transform"), "the whole component replaces its field");
 }
 
 void test_remove_entity_clears_all_of_its_overrides()

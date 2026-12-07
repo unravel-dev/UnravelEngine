@@ -51,6 +51,8 @@ struct prefab_reparent_record
     std::vector<stripped_slot> stripped_slots{};
     entt::uhandle override_root{};
     std::vector<prefab_property_override_data> added_overrides{};
+    /// Overrides below the recorded parent and placement, which those replaced.
+    std::vector<prefab_property_override_data> removed_overrides{};
 };
 
 struct prefab_removal_record
@@ -72,7 +74,7 @@ struct prefab_removal_record
  * @brief What prefab_override_context::mark_changed_properties changed in an instance's
  *        override list, so undo can put the list back as it was.
  *
- * Both directions: recording a property drops the overrides above it (the narrower path
+ * Both directions: recording a property drops the overrides below it (the wider path
  * replaces them), and an undo that only removed the new entries would lose those.
  */
 struct prefab_override_record

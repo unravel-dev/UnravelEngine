@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cctype>
 #include <functional>
+#include <hpp/optional.hpp>
 #include <iterator>
 #include <ser20/external/simdjson/simdjson.h>
 #include <editor/system/mcp/mcp_meta_properties.h>
@@ -112,6 +113,8 @@ namespace
 {
 /// Defined further down, next to the other prefab-root helpers.
 auto is_another_documents_content(entt::handle entity, const asset_handle<prefab>& source) -> bool;
+/// Defined further down, next to the change collection.
+auto diff_overrides(entt::handle root, const std::set<prefab_property_override_data>& before) -> prefab_override_record;
 
 /// Open inspect_without_undo_scope instances; inspectors draw on the main thread only.
 int no_undo_depth = 0;
@@ -166,20 +169,25 @@ auto add_property_action(rtti::context& ctx,
         result.change_recorded = true;
         return true;
     }
+    if(result.change_recorded)
+    {
+        // A row inside this value took the edit and recorded its override at its own path; an
+        // override recorded here would cover the whole value and replace that one.
+        return true;
+    }
 
     std::function<void()> on_success = nullptr;
     std::function<void()> on_undo = nullptr;
 
-    // Whether this property was already overridden here, read before recording: undo puts
-    // the value back, and if nothing was overridden before, the override goes with it - or
-    // the changes list keeps showing an override equal to the prefab's value.
-    bool was_overridden = true;
+    // The override list as it is before this edit records anything (record_override records at
+    // once), so undo can put it back as it was: the new override goes, and the narrower ones it
+    // replaced come back. An edit of a row overridden already changes nothing in the list.
+    std::set<prefab_property_override_data> overrides_before;
     if(override_ctx.is_active && override_ctx.prefab_root_entity)
     {
         if(const auto* root_prefab = override_ctx.prefab_root_entity.try_get<prefab_component>())
         {
-            was_overridden = root_prefab->has_override(override_ctx.path_context.get_entity_uuid(),
-                                                       override_ctx.path_context.get_current_path_with_component_type());
+            overrides_before = root_prefab->local.overrides;
         }
     }
 
@@ -189,41 +197,41 @@ auto add_property_action(rtti::context& ctx,
         auto component_type_pretty_name = override_ctx.pretty_path_context.get_component_type_name();
         auto prop_path = override_ctx.path_context.get_current_path();
         auto prop_pretty_path = override_ctx.pretty_path_context.get_current_path();
-        on_success = [entity = override_ctx.entity, component_type_name, component_type_pretty_name, prop_path, prop_pretty_path]()
+        // What the edit changed in the list: what record_override changed, and once the action
+        // has run the first time, what it marked besides (the local path of a global transform
+        // edit). The setter may report no change on that run (a field that wrote the live value
+        // as it was drawn), so the first part is read here. A redo changes the list the same way.
+        struct override_changes
+        {
+            prefab_override_record record;
+            bool includes_first_run{};
+        };
+        auto changes = std::make_shared<override_changes>();
+        changes->record = diff_overrides(override_ctx.prefab_root_entity, overrides_before);
+        on_success = [entity = override_ctx.entity,
+                      component_type_name,
+                      component_type_pretty_name,
+                      prop_path,
+                      prop_pretty_path,
+                      overrides_before = std::move(overrides_before),
+                      changes]()
         {
             prefab_override_context::mark_property_as_changed(entity, component_type_name, component_type_pretty_name, prop_path, prop_pretty_path);
-        };
-        if(!was_overridden)
-        {
-            on_undo = [root = entt::make_uhandle(override_ctx.prefab_root_entity),
-                       entity_uuid = override_ctx.path_context.get_entity_uuid(),
-                       component_path = override_ctx.path_context.get_current_path_with_component_type()]()
+            if(!changes->includes_first_run)
             {
-                if(auto root_entity = root.resolve())
-                {
-                    if(auto* root_prefab = root_entity.try_get<prefab_component>())
-                    {
-                        root_prefab->remove_override(entity_uuid, component_path);
-                        root_prefab->changed = true;
-                    }
-                }
-            };
-        }
+                changes->record = diff_overrides(prefab_override_context::find_prefab_root_entity(entity), overrides_before);
+                changes->includes_first_run = true;
+            }
+        };
+        on_undo = [changes]()
+        {
+            prefab_override_context::restore_overrides(changes->record);
+        };
     }
-    if(!result.change_recorded)
-    {
-        auto& em = ctx.get_cached<editing_manager>();
-        em.do_action<property_action_t>({},
-                                         var_proxy,
-                                         old_var,
-                                         new_var,
-                                         custom,
-                                         on_success,
-                                         on_undo);
-        result.change_recorded = true;
-    }
-
-    return result.change_recorded;
+    auto& em = ctx.get_cached<editing_manager>();
+    em.do_action<property_action_t>({}, var_proxy, old_var, new_var, custom, on_success, on_undo);
+    result.change_recorded = true;
+    return true;
 }
 
 auto prefab_override_context::begin_prefab_inspection(entt::handle e) -> bool
@@ -636,9 +644,32 @@ void prefab_override_context::mark_ui_document_size_as_changed(entt::handle enti
     mark_property_as_changed(entity, entt::resolve<ui_document_component>(), "size");
 }
 
-void prefab_override_context::mark_material_as_changed(entt::handle entity)
+void prefab_override_context::mark_materials_as_changed(entt::handle entity,
+                                                        const std::vector<asset_handle<material>>& before)
 {
-    mark_property_as_changed(entity, entt::resolve<model_component>(), "model/materials");
+    const auto* model_comp = entity ? entity.try_get<model_component>() : nullptr;
+    if(model_comp == nullptr)
+    {
+        return;
+    }
+    const auto& after = model_comp->get_model().get_shared_materials();
+    if(after.size() != before.size())
+    {
+        mark_property_as_changed(entity, entt::resolve<model_component>(), "model/materials");
+        return;
+    }
+    for(size_t slot = 0; slot < after.size(); ++slot)
+    {
+        if(after[slot] == before[slot])
+        {
+            continue;
+        }
+        const auto element = "[" + std::to_string(slot) + "]";
+        mark_property_as_changed(entity,
+                                 entt::resolve<model_component>(),
+                                 "model/materials" + element,
+                                 "Model/Materials" + element);
+    }
 }
 
 void prefab_override_context::mark_material_instance_as_changed(entt::handle entity, uint32_t slot)
@@ -735,6 +766,11 @@ void prefab_override_context::mark_property_as_changed(entt::handle entity,
                     }
 
                     type = prop ? prop.type() : entt::meta_type{};
+                    // Inside an element the next name is one of the element's properties.
+                    if(!element.empty() && type.is_sequence_container() && type.is_template_specialization())
+                    {
+                        type = type.template_arg(0);
+                    }
                 }
             }
 
@@ -808,6 +844,19 @@ auto is_saved_value_changed(const simdjson::dom::object& before,
     return before[key].get(old_value) || simdjson::minify(old_value) != simdjson::minify(new_value);
 }
 
+/// Whether the inspector edits a list of this type element by element, each element a row of
+/// its own under its index ("points[3]").
+auto is_edited_by_element(const entt::meta_type& type) -> bool
+{
+    return type && type.is_sequence_container() && !get_inspector(engine::context(), type);
+}
+
+void collect_changed_value(entt::meta_any& value,
+                           const simdjson::dom::element& old_value,
+                           const simdjson::dom::element& new_value,
+                           const std::string& path,
+                           std::vector<changed_property>& changed);
+
 /**
  * @brief Collects the reflected properties whose saved value differs, as deep as the inspector goes.
  *
@@ -835,17 +884,75 @@ void collect_changed_properties(const entt::meta_any& object,
             continue;
         }
         const auto property_path = path.empty() ? name : path + "/" + name;
-        auto value = prop.get(object);
-        entt::as_derived(value);
-        simdjson::dom::object old_object;
-        simdjson::dom::object new_object;
-        if(is_edited_as_one_value(value.type()) || old_value.get(old_object) || new_value.get(new_object))
+        // Saved only after the edit: the whole value is new.
+        if(before[name].error() != simdjson::SUCCESS)
         {
             changed.push_back({property_path, {}});
             continue;
         }
-        collect_changed_properties(value, old_object, new_object, property_path, changed);
+        auto value = prop.get(object);
+        collect_changed_value(value, old_value, new_value, property_path, changed);
     }
+}
+
+/// Collects the elements that differ between two saved states of a list of the same length,
+/// each under its index, as deep inside the element as the inspector goes.
+void collect_changed_elements(entt::meta_any& list,
+                              const simdjson::dom::array& old_elements,
+                              const simdjson::dom::array& new_elements,
+                              const std::string& path,
+                              std::vector<changed_property>& changed)
+{
+    auto view = list.as_sequence_container();
+    std::size_t index = 0;
+    auto old_it = old_elements.begin();
+    for(auto new_element : new_elements)
+    {
+        const auto old_element = *old_it;
+        if(simdjson::minify(old_element) != simdjson::minify(new_element))
+        {
+            auto element = view[index];
+            collect_changed_value(element, old_element, new_element, path + "[" + std::to_string(index) + "]", changed);
+        }
+        ++old_it;
+        ++index;
+    }
+}
+
+/**
+ * @brief Collects what differs inside one saved value, naming each change as the inspector rows
+ *        do: the fields of an object the inspector shows as a group, the elements of a list whose
+ *        length stayed, and otherwise the value as a whole. A list whose length changed is one
+ *        change of the list.
+ */
+void collect_changed_value(entt::meta_any& value,
+                           const simdjson::dom::element& old_value,
+                           const simdjson::dom::element& new_value,
+                           const std::string& path,
+                           std::vector<changed_property>& changed)
+{
+    entt::as_derived(value);
+    const auto type = value.type();
+    simdjson::dom::array old_elements;
+    simdjson::dom::array new_elements;
+    if(is_edited_by_element(type) && !old_value.get(old_elements) && !new_value.get(new_elements))
+    {
+        if(old_elements.size() == new_elements.size() && value.as_sequence_container().size() == new_elements.size())
+        {
+            collect_changed_elements(value, old_elements, new_elements, path, changed);
+            return;
+        }
+        changed.push_back({path, {}});
+        return;
+    }
+    simdjson::dom::object old_object;
+    simdjson::dom::object new_object;
+    if(is_edited_as_one_value(type) || old_value.get(old_object) || new_value.get(new_object))
+    {
+        changed.push_back({path, {}});
+        return;
+    }
+    collect_changed_properties(value, old_object, new_object, path, changed);
 }
 
 /// What a call into the override bookkeeping changed in the root's list, both directions.
@@ -868,21 +975,6 @@ auto diff_overrides(entt::handle root, const std::set<prefab_property_override_d
     return record;
 }
 
-/// Drops an entity's overrides below a point in its properties - a component's fields, or a
-/// script's - but not the point itself.
-void erase_overrides_below(prefab_component& prefab_comp, const hpp::uuid& entity_uuid, const std::string& component_path)
-{
-    auto& overrides = prefab_comp.local.overrides;
-    auto it = overrides.lower_bound(prefab_property_override_data{entity_uuid, component_path});
-    while(it != overrides.end() && it->instance_path.empty() && it->entity_uuid == entity_uuid &&
-          it->component_path.starts_with(component_path))
-    {
-        const char next =
-            it->component_path.size() > component_path.size() ? it->component_path[component_path.size()] : '\0';
-        it = (next == '/' || next == '[') ? overrides.erase(it) : std::next(it);
-    }
-}
-
 /// The saved script of @p scripts whose slot is @p slot, as the script save writes it.
 auto find_saved_script_by_slot(const simdjson::dom::array& scripts, const std::string& slot, simdjson::dom::object& found)
     -> bool
@@ -900,10 +992,175 @@ auto find_saved_script_by_slot(const simdjson::dom::array& scripts, const std::s
     return false;
 }
 
-/// Script fields, one per field, under the path the loader checks: the script's slot, its type, then
-/// the field - the path the inspector records for the same edit. Shown by the script's place in
-/// the list, as the inspector shows it. Each script is compared with the one of the same slot, so an edit that also
-/// adds, removes or moves scripts compares each script with itself; a script the state before lacks has no changes.
+/// The members a script save writes for an object of a C# type, by name: its public instance fields and properties,
+/// its base types' included.
+using script_member_types = std::unordered_map<std::string, dotnet::type>;
+
+auto read_script_member_types(const dotnet::type& type) -> script_member_types
+{
+    script_member_types members;
+    for(const auto& field : type.get_fields(true))
+    {
+        if(field.get_visibility() == dotnet::visibility::vis_public && !field.is_static())
+        {
+            members.emplace(field.get_name(), field.get_type());
+        }
+    }
+    for(const auto& prop : type.get_properties(true))
+    {
+        if(prop.get_visibility() == dotnet::visibility::vis_public && !prop.is_static())
+        {
+            members.emplace(prop.get_name(), prop.get_type());
+        }
+    }
+    return members;
+}
+
+/// Whether values of @p type may be saved member by member: a [Serializable] class or struct, not a collection.
+auto is_script_object_type(const dotnet::type& type) -> bool
+{
+    return type.valid() && type.is_serializable() && !type.is_enum() && !type.is_string() && !type.is_array() &&
+           !type.is_list() && !type.is_dictionary();
+}
+
+/// The saved elements of an array or a List member: the container its save writes beside the element type and size.
+auto get_saved_script_elements(const dotnet::type& type, const simdjson::dom::element& value, simdjson::dom::array& elements)
+    -> bool
+{
+    simdjson::dom::object list;
+    return (type.is_array() || type.is_list()) && !value.get(list) && !list["container"].get(elements);
+}
+
+/**
+ * @brief Collects the parts of two saved states of a script's values that differ, named as the Inspector's rows name
+ *        them: an object member by member ("settings/delay/min"), a list that kept its length element by element
+ *        ("ranges[1]", "ranges[1]/min"), and anything else - a list whose length changed included - as one value.
+ */
+class script_value_diff
+{
+public:
+    explicit script_value_diff(std::vector<std::string>& changed) : changed_(changed)
+    {
+    }
+
+    /// The member @p key of a saved object of @p type, if its value changed.
+    void compare_member(const dotnet::type& type,
+                        const simdjson::dom::object& before,
+                        const simdjson::dom::object& after,
+                        hpp::string_view key,
+                        const std::string& parent_path)
+    {
+        simdjson::dom::element old_value;
+        simdjson::dom::element new_value;
+        if(!is_saved_value_changed(before, after, key, old_value, new_value))
+        {
+            return;
+        }
+        const std::string name(key);
+        const auto path = parent_path.empty() ? name : parent_path + "/" + name;
+        const auto& members = get_members(type);
+        const auto member = members.find(name);
+        // A value the state before lacks (a null object or list then) changed as a whole; old_value holds nothing.
+        const bool is_new = before[key].error() != simdjson::SUCCESS;
+        if(member == members.end() || is_new)
+        {
+            changed_.push_back(path);
+            return;
+        }
+        compare_value(member->second, old_value, new_value, path);
+    }
+
+private:
+    /// A changed value of @p type at @p path.
+    void compare_value(const dotnet::type& type,
+                       const simdjson::dom::element& old_value,
+                       const simdjson::dom::element& new_value,
+                       const std::string& path)
+    {
+        simdjson::dom::object old_object;
+        simdjson::dom::object new_object;
+        if(get_saved_object(type, old_value, old_object) && get_saved_object(type, new_value, new_object))
+        {
+            for(auto member : new_object)
+            {
+                compare_member(type, old_object, new_object, member.key, path);
+            }
+            return;
+        }
+        simdjson::dom::array old_elements;
+        simdjson::dom::array new_elements;
+        if(get_saved_script_elements(type, old_value, old_elements) &&
+           get_saved_script_elements(type, new_value, new_elements) && old_elements.size() == new_elements.size())
+        {
+            compare_elements(type.get_element_type(), old_elements, new_elements, path);
+            return;
+        }
+        changed_.push_back(path);
+    }
+
+    /// The elements of a list of @p element_type that kept its length, each that changed.
+    void compare_elements(const dotnet::type& element_type,
+                          const simdjson::dom::array& before,
+                          const simdjson::dom::array& after,
+                          const std::string& path)
+    {
+        auto old_element = before.begin();
+        size_t index = 0;
+        for(auto new_element : after)
+        {
+            if(simdjson::minify(*old_element) != simdjson::minify(new_element))
+            {
+                compare_value(element_type, *old_element, new_element, path + "[" + std::to_string(index) + "]");
+            }
+            ++old_element;
+            ++index;
+        }
+    }
+
+    /**
+     * @brief Whether a saved value of @p type was saved member by member, as the Inspector shows it, one row per
+     *        member: an object of a [Serializable] class or struct whose every key names a member. The engine's own
+     *        types (vectors, colors, assets) are not [Serializable], and a number in a list saves under a key that
+     *        names no member of its type.
+     */
+    auto get_saved_object(const dotnet::type& type, const simdjson::dom::element& value, simdjson::dom::object& object)
+        -> bool
+    {
+        if(!is_script_object_type(type) || value.get(object))
+        {
+            return false;
+        }
+        const auto& members = get_members(type);
+        for(auto member : object)
+        {
+            if(!members.contains(std::string(member.key)))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// The members of @p type, read once per type.
+    auto get_members(const dotnet::type& type) -> const script_member_types&
+    {
+        auto [it, is_new] = members_by_type_.try_emplace(type.get_fullname());
+        if(is_new)
+        {
+            it->second = read_script_member_types(type);
+        }
+        return it->second;
+    }
+
+    std::vector<std::string>& changed_;
+    std::unordered_map<std::string, script_member_types> members_by_type_;
+};
+
+/// Script values, under the path the loader checks: the script's slot, its type, then the value as the Inspector's
+/// rows name it (script_value_diff) - the path the Inspector records for the same edit. Shown by the
+/// script's place in the list, as the Inspector shows it. Each script is compared with the one of the same slot, so an
+/// edit that also adds, removes or moves scripts compares each script with itself; a script the state before lacks
+/// has no changes.
 void collect_changed_script_fields(const script_component& scripts,
                                    const simdjson::dom::object& before,
                                    const simdjson::dom::object& after,
@@ -916,6 +1173,8 @@ void collect_changed_script_fields(const script_component& scripts,
         return;
     }
     const auto& objects = scripts.get_script_components();
+    std::vector<std::string> changed_values;
+    script_value_diff diff(changed_values);
     for(size_t i = 0; i < objects.size(); ++i)
     {
         simdjson::dom::object old_fields;
@@ -926,19 +1185,20 @@ void collect_changed_script_fields(const script_component& scripts,
         {
             continue;
         }
-        const auto type_name = objects[i].pinned->get_object().get_type().get_fullname();
+        const auto script_type = objects[i].pinned->get_object().get_type();
+        changed_values.clear();
         for(auto field : new_fields)
         {
-            simdjson::dom::element old_value;
-            simdjson::dom::element new_value;
-            if(field.key == SCRIPT_TYPE_KEY || field.key == SCRIPT_SLOT_KEY ||
-               !is_saved_value_changed(old_fields, new_fields, field.key, old_value, new_value))
+            if(field.key != SCRIPT_TYPE_KEY && field.key != SCRIPT_SLOT_KEY)
             {
-                continue;
+                diff.compare_member(script_type, old_fields, new_fields, field.key, {});
             }
-            const std::string field_name(field.key);
-            changed.push_back({"script_components" + script_slot_segment(objects[i].slot) + "/" + type_name + "/" + field_name,
-                               "Scripts[" + std::to_string(i) + "]/" + type_name + "/" + field_name});
+        }
+        const auto type_name = script_type.get_fullname();
+        for(const auto& value_path : changed_values)
+        {
+            changed.push_back({"script_components" + script_slot_segment(objects[i].slot) + "/" + type_name + "/" + value_path,
+                               "Scripts[" + std::to_string(i) + "]/" + type_name + "/" + value_path});
         }
     }
 }
@@ -1037,7 +1297,6 @@ auto prefab_override_context::mark_component_removed(entt::handle entity, const 
     }
     // A copy, to compare the list with once the removal is recorded.
     const auto overrides_before = prefab_comp->local.overrides;
-    erase_overrides_below(*prefab_comp, entity_uuid, entt::get_name(component_type));
     mark_property_as_changed(entity, component_type, {});
     return diff_overrides(root, overrides_before);
 }
@@ -1058,7 +1317,6 @@ auto prefab_override_context::mark_script_removed(entt::handle entity,
     const auto overrides_before = prefab_comp->local.overrides;
     const auto script_type = entt::resolve<script_component>();
     const auto script_path = "script_components" + script_slot_segment(slot);
-    erase_overrides_below(*prefab_comp, entity_uuid, entt::get_name(script_type) + "/" + script_path);
     mark_property_as_changed(entity, script_type, script_path, "Scripts[" + std::to_string(index) + "]/" + type_name);
     return diff_overrides(root, overrides_before);
 }
@@ -1311,19 +1569,19 @@ auto prefab_override_context::mark_entity_reparented(entt::handle entity, entt::
         {
             return record;
         }
+        // A copy, to compare the list with once the parent and placement are recorded.
+        const auto overrides_before = prefab_comp->local.overrides;
+        prefab_comp->add_override(entity_uuid, "transform_component/parent", "Transform/Parent");
+        prefab_comp->add_override(entity_uuid,
+                                  "transform_component/local_transform/position",
+                                  "Transform/Local Transform/Position");
+        prefab_comp->add_override(entity_uuid,
+                                  "transform_component/local_transform/rotation",
+                                  "Transform/Local Transform/Rotation");
+        auto changes = diff_overrides(override_root, overrides_before);
         record.override_root = entt::make_uhandle(override_root);
-        const auto record_if_new = [&](const std::string& path, const std::string& pretty)
-        {
-            if(prefab_comp->has_override(entity_uuid, path))
-            {
-                return;
-            }
-            prefab_comp->add_override(entity_uuid, path, pretty);
-            record.added_overrides.emplace_back(entity_uuid, path, pretty);
-        };
-        record_if_new("transform_component/parent", "Transform/Parent");
-        record_if_new("transform_component/local_transform/position", "Transform/Local Transform/Position");
-        record_if_new("transform_component/local_transform/rotation", "Transform/Local Transform/Rotation");
+        record.added_overrides = std::move(changes.added_overrides);
+        record.removed_overrides = std::move(changes.removed_overrides);
         prefab_comp->changed = true;
         return record;
     }
@@ -1376,8 +1634,9 @@ void prefab_override_context::restore_entity_reparent(const prefab_reparent_reco
         {
             for(const auto& added : record.added_overrides)
             {
-                prefab_comp->remove_override(added.entity_uuid, added.component_path);
+                prefab_comp->local.overrides.erase(added);
             }
+            prefab_comp->local.overrides.insert(record.removed_overrides.begin(), record.removed_overrides.end());
             prefab_comp->changed = true;
         }
     }
