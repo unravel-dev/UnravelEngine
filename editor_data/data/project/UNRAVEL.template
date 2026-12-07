@@ -77,6 +77,10 @@ each time it opens the project, so this project's own rules belong in `AGENTS.md
   `[CustomEditor(typeof(T))]` (`using Unravel.EditorTools;`): it finds values with
   `serializedObject.FindProperty("member")`, draws with `EditorGUILayout` and writes through the
   properties (`range.floatValue = ...`), so edits undo, record prefab overrides and run `OnValidate`.
+- A property drawer is an editor script class derived from `PropertyDrawer` with
+  `[CustomPropertyDrawer(typeof(T))]`, `T` a serializable type or a `PropertyAttribute`: its
+  `OnGUI(property, label)` draws every such value's row, list elements included, and writes through
+  `property` as a custom editor does.
 
 ## RCSS / RmlUi
 

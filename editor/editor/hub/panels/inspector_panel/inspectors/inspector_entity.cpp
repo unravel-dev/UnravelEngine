@@ -1897,20 +1897,23 @@ auto inspector_entity::inspect(rtti::context& ctx,
                     var_info obj_info;
                     obj_info.is_copyable = false;
 
+                    custom_editor_request request;
+                    request.owner = data;
+                    request.script = &script;
+                    request.targets = get_edit_targets(data);
+                    request.object = &obj_var;
+                    request.object_proxy = obj_proxy;
+                    request.object_info = obj_info;
+                    request.path_depth = override_ctx.row_segments.size();
                     const inspected_context_scope<std::vector<entt::handle>> command_targets(
                         get_script_command_targets(),
-                        get_edit_targets(data));
+                        request.targets);
+                    // The drawers of the script's values write to this block.
+                    const custom_editor_block_scope block(request);
                     auto& custom_editors = ctx.get_cached<editor_script_system>().get_custom_editors();
                     if(custom_editors.has_editor(type))
                     {
                         // The editor draws the rows and the buttons it wants, the commands' among them.
-                        custom_editor_request request;
-                        request.owner = data;
-                        request.script = &script;
-                        request.targets = get_edit_targets(data);
-                        request.object = &obj_var;
-                        request.object_proxy = obj_proxy;
-                        request.object_info = obj_info;
                         inspect_res |= custom_editors.draw(ctx, request);
                         return inspect_res;
                     }

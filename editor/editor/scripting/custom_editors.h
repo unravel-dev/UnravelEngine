@@ -7,9 +7,11 @@
 #include <context/context.hpp>
 #include <dotnetpp/dotnetpp.h>
 #include <entt/entity/handle.hpp>
+#include <hpp/optional.hpp>
 #include <math/math.h>
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -40,6 +42,9 @@ public:
     /// The default row of the member at @p path (member names from the script down), labelled @p label when not
     /// empty. Returns whether it changed the value.
     virtual auto property_field(const std::vector<std::string>& path, const std::string& label) -> bool = 0;
+    /// The value at @p path ("waves[2]", as SerializedProperty names it) drawn by its C# drawer, labelled @p label.
+    /// Returns 1 when it changed the value, 0 when not, and -1 when no drawer drew it: the caller draws its widget.
+    virtual auto drawer_field(const std::string& path, const std::string& label) -> int = 0;
     /// The default rows of every member but @p excluded. Returns whether one changed a value.
     virtual auto default_inspector(const std::vector<std::string>& excluded) -> bool = 0;
     /**
@@ -100,16 +105,64 @@ struct custom_editor_request
     entt::meta_any* object{};
     meta_any_proxy object_proxy;
     var_info object_info;
+    /// How many row segments (prefab_override_context::row_segments) name the script itself: its values' rows are
+    /// named from there down, whatever row a drawer draws them from.
+    size_t path_depth{};
+};
+
+/**
+ * @brief Makes @p request the script block the Inspector draws while the scope lives: the block whose values the C#
+ *        drawers in its rows (PropertyDrawer) read and write. The Inspector opens it around a script's rows, whether a
+ *        custom editor or the default rows draw them.
+ */
+class custom_editor_block_scope
+{
+public:
+    explicit custom_editor_block_scope(const custom_editor_request& request);
+    ~custom_editor_block_scope();
+    custom_editor_block_scope(const custom_editor_block_scope&) = delete;
+    auto operator=(const custom_editor_block_scope&) -> custom_editor_block_scope& = delete;
+
+    /// The block drawn now, or null.
+    static auto get_current() -> const custom_editor_request*;
+
+private:
+    const custom_editor_request* previous_{};
+};
+
+/// What draws a member of a script object.
+enum class member_drawer
+{
+    /// Its default row.
+    none,
+    /// A C# drawer, in place of its row.
+    row,
+    /// A C# drawer in each element's row of its list or array; the list's own row is the default.
+    elements,
+};
+
+/// What a member's row gives the rows a drawer draws for it with the member's label: its tooltip, the notes its
+/// object's inspector gives it, and its label menu items, as its default row shows them.
+struct custom_drawer_row
+{
+    std::string label;
+    std::string tooltip;
+    const void* notes_object{};
+    std::string notes_property;
+    std::function<void()> menu_items;
 };
 
 /**
  * @brief Draws the scripts whose type has a C# custom editor ([CustomEditor] on an Editor of the editor's libraries)
- *        with that editor, through the editor API's EditorHost.
+ *        with that editor, and the values whose type or attribute has a C# drawer ([CustomPropertyDrawer] on a
+ *        PropertyDrawer) with that drawer, through the editor API's EditorHost.
  *
  * Writes through SerializedProperty and clicks of EditorGUILayout.Button are recorded, from the first until the
- * editor's call returns, as one undo step that records prefab overrides; the frames of one drag merge. OnValidate runs
- * on the scripts after. While playing they change the running game. An editor that throws gives way to the default rows
- * under a note naming the exception until a value changes or the libraries reload, and its exception is logged once.
+ * editor's or the drawer's call returns, as one undo step that records prefab overrides; the frames of one drag merge.
+ * A drawer called inside an editor's call adds to the editor's step. OnValidate runs on the scripts after. While
+ * playing they change the running game. An editor that throws gives way to the default rows under a note naming the
+ * exception until a value changes or the libraries reload; a drawer that throws gives way to its value's default row
+ * until the libraries reload. Each exception is logged once.
  */
 class custom_editor_host
 {
@@ -139,7 +192,17 @@ public:
     auto has_editor(const dotnet::type& type) -> bool;
     /// Draws @p request's script with its custom editor, or its default rows when the editor threw. Main thread.
     auto draw(rtti::context& ctx, const custom_editor_request& request) -> inspect_result;
-    /// Drops the editors no Inspector drew this frame; once a frame.
+    /// What draws the member @p member of the script object type @p owner. Main thread.
+    auto find_member_drawer(const dotnet::type& owner, const std::string& member) -> member_drawer;
+    /**
+     * @brief Draws the value at @p path of the script block drawn now (custom_editor_block_scope) with its C# drawer.
+     *        @p path names the value from the script down: "stats.range", "waves[2]". Returns nothing when the value's
+     *        default row draws instead: no block is drawn, the drawer's own call draws @p path (its PropertyField), or
+     *        the drawer threw, which a note at the row says. Main thread.
+     */
+    auto draw_property(rtti::context& ctx, const std::string& path, const custom_drawer_row& row)
+        -> hpp::optional<inspect_result>;
+    /// Drops the editors and drawers no Inspector drew this frame; once a frame.
     void end_frame();
 
 private:
@@ -157,16 +220,26 @@ private:
     /// The default rows under a note naming what the script type's editor threw.
     auto draw_failed(rtti::context& ctx, const custom_editor_request& request, const std::string& type_name)
         -> inspect_result;
+    /// Logs @p e once per text, under @p key, and returns what a note says of it: @p summary, and its whole text.
+    auto note_failure(const std::string& key, const dotnet::exception& e, std::string summary) -> editor_failure;
+    /// The note at a value's row saying its drawer threw, and that the default row shows.
+    static void draw_drawer_failure(const std::string& path, const editor_failure& failure);
 
     std::unique_ptr<invokers> invokers_;
     std::vector<dotnet::assembly> libraries_;
     bool needs_registration_{};
-    /// Whether an editor may be alive in EditorHost, so end_frame has editors to look at.
+    /// Whether an editor or a drawer may be alive in EditorHost, so end_frame has them to look at.
     bool has_live_editors_{};
+    /// Whether any drawer is registered: without one, no member is looked up.
+    bool has_drawers_{};
     /// Script type full name -> whether an editor draws it.
     std::map<std::string, bool> has_editor_;
+    /// Object type full name, '/', member name -> what draws the member.
+    std::map<std::string, member_drawer> member_drawers_;
     /// Script type full name -> what its editor threw last.
     std::map<std::string, editor_failure> failures_;
+    /// Script type full name, '/', value path -> what the value's drawer threw last.
+    std::map<std::string, editor_failure> drawer_failures_;
     /// The exception texts logged, once each.
     std::set<size_t> logged_failures_;
 };

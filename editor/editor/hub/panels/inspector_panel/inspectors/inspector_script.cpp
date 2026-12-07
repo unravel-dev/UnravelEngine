@@ -2,6 +2,8 @@
 #include "inspector_script_members.h"
 #include "editor/imgui/integration/imgui.h"
 #include <editor/editing/script_commands.h>
+#include <editor/scripting/custom_editors.h>
+#include <editor/scripting/editor_script_system.h>
 #include <editor/imgui/integration/imgui_context_menu_style.h>
 #include <editor/imgui/integration/imgui_style.h>
 #include "entt/core/any.hpp"
@@ -546,6 +548,119 @@ auto inspect_property_guarded(rtti::context& ctx, const std::string& name, Inspe
         }
         return inspect_getter_exception(ctx, name, e);
     }
+}
+
+/// How many row segments lead to each script object drawn now, the innermost last: the segments after them name a
+/// value of that script.
+auto get_script_root_depths() -> std::vector<size_t>&
+{
+    static std::vector<size_t> depths;
+    return depths;
+}
+
+/// Makes the script object drawn from @p depth row segments the innermost one while it lives.
+struct script_root_scope
+{
+    explicit script_root_scope(size_t depth)
+    {
+        get_script_root_depths().push_back(depth);
+    }
+    ~script_root_scope()
+    {
+        get_script_root_depths().pop_back();
+    }
+    script_root_scope(const script_root_scope&) = delete;
+    auto operator=(const script_root_scope&) -> script_root_scope& = delete;
+};
+
+/// The depths of the drawn objects whose list member a drawer draws the elements of, the innermost last: an object
+/// drawn while the drawn objects are that many is one of the elements.
+auto get_script_element_drawer_depths() -> std::vector<size_t>&
+{
+    static std::vector<size_t> depths;
+    return depths;
+}
+
+/// Makes the elements of the list member drawn now ones a drawer draws, while it lives.
+struct script_element_drawer_scope
+{
+    script_element_drawer_scope()
+    {
+        get_script_element_drawer_depths().push_back(get_drawn_mono_objects().size());
+    }
+    ~script_element_drawer_scope()
+    {
+        get_script_element_drawer_depths().pop_back();
+    }
+    script_element_drawer_scope(const script_element_drawer_scope&) = delete;
+    auto operator=(const script_element_drawer_scope&) -> script_element_drawer_scope& = delete;
+};
+
+/// The path of the value whose row is drawn now from the innermost script down, as SerializedProperty names it
+/// ("stats.range", "waves[2]"); empty outside a script.
+auto get_drawn_script_value_path(const prefab_override_context& override_ctx) -> std::string
+{
+    const auto& roots = get_script_root_depths();
+    const auto& segments = override_ctx.row_segments;
+    if(roots.empty() || roots.back() >= segments.size())
+    {
+        return {};
+    }
+    std::string path;
+    for(size_t i = roots.back(); i < segments.size(); ++i)
+    {
+        const auto& segment = segments[i];
+        if(!path.empty() && !segment.empty() && segment.front() != '[')
+        {
+            path += '.';
+        }
+        path += segment;
+    }
+    return path;
+}
+
+/// Draws the row of the member @p name, whose row segment is pushed, with its C# drawer: nothing when its default row
+/// must draw instead.
+auto draw_script_member_with_drawer(rtti::context& ctx,
+                                    const script_member_presentation& presentation,
+                                    const std::string& name) -> hpp::optional<inspect_result>
+{
+    const auto path = get_drawn_script_value_path(ctx.get_cached<prefab_override_context>());
+    if(path.empty())
+    {
+        return {};
+    }
+    custom_drawer_row row;
+    row.label = presentation.get_label(name);
+    row.tooltip = presentation.tooltip;
+    row.notes_object = get_drawn_mono_objects().empty() ? nullptr : get_drawn_mono_objects().back();
+    row.notes_property = name;
+    if(const auto* member = find_drawn_script_member(name); member != nullptr)
+    {
+        row.menu_items = member->menu_items;
+    }
+    return ctx.get_cached<editor_script_system>().get_custom_editors().draw_property(ctx, path, row);
+}
+
+/// Draws the object about to be drawn with the C# drawer of its list's elements, when it is such an element: nothing
+/// when it is not one, or its default row must draw.
+auto draw_script_element_with_drawer(rtti::context& ctx) -> hpp::optional<inspect_result>
+{
+    const auto& depths = get_script_element_drawer_depths();
+    const auto& override_ctx = ctx.get_cached<prefab_override_context>();
+    const auto& segments = override_ctx.row_segments;
+    if(depths.empty() || depths.back() != get_drawn_mono_objects().size() || segments.empty() ||
+       segments.back().empty() || segments.back().front() != '[')
+    {
+        return {};
+    }
+    const auto path = get_drawn_script_value_path(override_ctx);
+    if(path.empty())
+    {
+        return {};
+    }
+    // The element's row shows its label: the drawer draws beside it.
+    return ctx.get_cached<editor_script_system>().get_custom_editors().draw_property(ctx, path, {});
 }
 } // namespace
 
@@ -2490,6 +2605,10 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
     {
         return {};
     }
+    if(auto drawn = draw_script_element_with_drawer(ctx))
+    {
+        return *drawn;
+    }
     const drawn_mono_object_scope drawn_object(pinned_ptr.get());
     const auto& data = pinned_ptr->get_object();
 
@@ -2917,6 +3036,13 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
         const auto& type_presentation = get_script_type_presentation(ctx, type);
         // Only a script component's members have menu items: its commands run on the entities that carry it.
         const bool has_commands = type.is_derived_from(script_sys.get_scriptable_component_base_type());
+        // A script's values are named from it down.
+        hpp::optional<script_root_scope> script_root;
+        if(has_commands)
+        {
+            script_root.emplace(override_ctx.row_segments.size());
+        }
+        auto& custom_editors = ctx.get_cached<editor_script_system>().get_custom_editors();
         auto fields = type.get_fields(true);
         auto properties = type.get_properties(true);
         bool has_rows_above = false;
@@ -2960,7 +3086,26 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
                      member.name,
                      &presentation,
                      has_commands ? make_field_menu_items(ctx, type, member.name) : std::function<void()>{}});
-                if(member.field != nullptr)
+                // A C# drawer draws the member's row, or the rows of its list's elements; a member the path only
+                // passes through draws its default rows.
+                const auto drawer = member.is_public && !passes_through
+                                        ? custom_editors.find_member_drawer(type, member.name)
+                                        : member_drawer::none;
+                hpp::optional<inspect_result> drawn;
+                if(drawer == member_drawer::row)
+                {
+                    drawn = draw_script_member_with_drawer(ctx, presentation, member.name);
+                }
+                hpp::optional<script_element_drawer_scope> element_drawers;
+                if(drawer == member_drawer::elements)
+                {
+                    element_drawers.emplace();
+                }
+                if(drawn)
+                {
+                    result |= *drawn;
+                }
+                else if(member.field != nullptr)
                 {
                     draw_field(*member.field, presentation, has_rows_above);
                 }

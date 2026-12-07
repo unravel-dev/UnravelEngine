@@ -35,13 +35,17 @@ namespace unravel
 namespace custom_editors_detail
 {
 
-/// The custom editor drawing now: what the editor API's internal calls act on.
+/// The custom editor or drawer drawing now: what the editor API's internal calls act on.
 struct editor_draw
 {
     rtti::context* ctx{};
     const custom_editor_request* request{};
     custom_editor_sink* sink{};
+    /// The draw this drawer's call runs inside, whose undo step it adds to; null for the outermost.
+    editor_draw* parent{};
     std::string type_name;
+    /// What the draw's foldouts are kept by: the script type, and a drawer's value path after it.
+    std::string state_key;
     /// Whether the scripts' values may change: false while several entities are selected or the script is read only.
     bool is_editable{};
     /// The record of the editor's changes, from the first write or click until its call returns.
@@ -75,6 +79,47 @@ struct current_draw_scope
 
     editor_draw* previous{};
 };
+
+/// The script block the Inspector draws now.
+auto get_current_block() -> const custom_editor_request*&
+{
+    static const custom_editor_request* current = nullptr;
+    return current;
+}
+
+/// The values whose drawers' calls run now, by block and path: a drawer's own PropertyField of its value draws the
+/// default row.
+auto get_drawing_paths() -> std::vector<std::pair<const custom_editor_request*, std::string>>&
+{
+    static std::vector<std::pair<const custom_editor_request*, std::string>> paths;
+    return paths;
+}
+
+/// Makes the value at @p path of @p block one a drawer draws while it lives.
+struct drawing_path_scope
+{
+    drawing_path_scope(const custom_editor_request& block, std::string path)
+    {
+        get_drawing_paths().emplace_back(&block, std::move(path));
+    }
+    ~drawing_path_scope()
+    {
+        get_drawing_paths().pop_back();
+    }
+    drawing_path_scope(const drawing_path_scope&) = delete;
+    auto operator=(const drawing_path_scope&) -> drawing_path_scope& = delete;
+};
+
+auto is_drawing_path(const custom_editor_request& block, const std::string& path) -> bool
+{
+    const auto& paths = get_drawing_paths();
+    return std::any_of(paths.begin(),
+                       paths.end(),
+                       [&](const auto& drawing)
+                       {
+                           return drawing.first == &block && drawing.second == path;
+                       });
+}
 
 /// Editor state of foldouts and expanded properties, by script type and path: kept across reloads, never saved.
 auto get_expanded_states() -> std::map<std::string, bool>&
@@ -110,18 +155,51 @@ void raise_in_script(const std::exception& e)
     dotnet::raise_exception("System", "InvalidOperationException", e.what());
 }
 
-/// Restores ImGui's stacks after an editor's call threw partway through its widgets; the imbalance is expected, so
-/// ImGui reports nothing.
-void recover_imgui_state_quietly(const ImGuiErrorRecoveryState& state)
+/**
+ * @brief Restores ImGui's stacks after an editor's or a drawer's call threw partway through its widgets; the
+ *        imbalance is expected, so ImGui reports nothing.
+ *
+ * Only the windows and tables begun since @p state go: a drawer draws inside its row's table, @p outer_table, the
+ * table current when @p state was stored. ImGui's own recovery ends every table of the window, so that table is out
+ * of its sight while it runs.
+ */
+void recover_imgui_state_quietly(const ImGuiErrorRecoveryState& state, ImGuiTable* outer_table)
 {
-    ImGuiIO& io = ImGui::GetIO();
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    ImGuiIO& io = g.IO;
     const bool was_asserting = io.ConfigErrorRecoveryEnableAssert;
     const bool was_logging = io.ConfigErrorRecoveryEnableDebugLog;
     const bool was_showing_tooltip = io.ConfigErrorRecoveryEnableTooltip;
     io.ConfigErrorRecoveryEnableAssert = false;
     io.ConfigErrorRecoveryEnableDebugLog = false;
     io.ConfigErrorRecoveryEnableTooltip = false;
-    ImGui::ErrorRecoveryTryToRecoverState(&state);
+    while(g.CurrentWindowStack.Size > state.SizeOfWindowStack)
+    {
+        if((g.CurrentWindow->Flags & ImGuiWindowFlags_ChildWindow) == 0)
+        {
+            ImGui::End();
+        }
+        else if(g.CurrentTable != nullptr && g.CurrentTable->InnerWindow == g.CurrentWindow)
+        {
+            ImGui::EndTable();
+        }
+        else
+        {
+            ImGui::EndChild();
+        }
+    }
+    if(g.CurrentWindowStack.Size == state.SizeOfWindowStack)
+    {
+        while(g.CurrentTable != nullptr && g.CurrentTable != outer_table &&
+              g.CurrentTable->InnerWindow == g.CurrentWindow)
+        {
+            ImGui::EndTable();
+        }
+        ImGuiTable* const table = g.CurrentTable;
+        g.CurrentTable = nullptr;
+        ImGui::ErrorRecoveryTryToRecoverWindowState(&state);
+        g.CurrentTable = table;
+    }
     io.ConfigErrorRecoveryEnableAssert = was_asserting;
     io.ConfigErrorRecoveryEnableDebugLog = was_logging;
     io.ConfigErrorRecoveryEnableTooltip = was_showing_tooltip;
@@ -170,11 +248,24 @@ auto make_editor_key(const custom_editor_request& request) -> int64_t
     return static_cast<int64_t>(key);
 }
 
+/// The identity across frames of the drawer of the value at @p path of the block @p request.
+auto make_drawer_key(const custom_editor_request& request, const std::string& path) -> int64_t
+{
+    auto key = static_cast<size_t>(make_editor_key(request));
+    key ^= std::hash<std::string>{}(path) + 0x9e3779b97f4a7c15ULL + (key << 6) + (key >> 2);
+    return static_cast<int64_t>(key);
+}
+
 /// Starts recording the editor's changes as the undo step @p name, when none records yet; a step a click starts does
 /// not merge. While playing nothing is recorded: the changes go to the running game.
 void begin_editor_change(editor_draw& draw, const std::string& name, bool merges)
 {
     draw.needs_validation = true;
+    if(draw.parent != nullptr)
+    {
+        begin_editor_change(*draw.parent, name, merges);
+        return;
+    }
     if(draw.recording)
     {
         draw.merges = draw.merges && merges;
@@ -228,12 +319,16 @@ void validate_edited_scripts(editor_draw& draw)
     }
 }
 
-/// After the editor's call: OnValidate, then the record becomes the undo step.
+/// After the editor's call: OnValidate, then the record becomes the undo step. A drawer's call inside another call
+/// leaves both to that call.
 void finish_editor_change(editor_draw& draw)
 {
     if(draw.needs_validation)
     {
-        validate_edited_scripts(draw);
+        if(draw.parent == nullptr)
+        {
+            validate_edited_scripts(draw);
+        }
         draw.result.changed = true;
         draw.result.edit_finished = true;
         draw.result.change_recorded = true;
@@ -259,11 +354,25 @@ void finish_editor_change(editor_draw& draw)
 class imgui_sink final : public custom_editor_sink
 {
 public:
-    imgui_sink(rtti::context& ctx, const custom_editor_request& request, std::string type_name, bool commands_disabled)
+    /**
+     * @param host The host whose drawers draw the values the editor or drawer asks a drawer for.
+     * @param state_key What the rows' cell counts are kept by.
+     * @param member_row What the rows labelled as a drawer's member show from the member's row; null for an editor.
+     */
+    imgui_sink(rtti::context& ctx,
+               custom_editor_host& host,
+               const custom_editor_request& request,
+               std::string type_name,
+               std::string state_key,
+               bool commands_disabled,
+               const custom_drawer_row* member_row = nullptr)
         : ctx_(ctx)
+        , host_(host)
         , request_(request)
         , type_name_(std::move(type_name))
+        , state_key_(std::move(state_key))
         , commands_disabled_(commands_disabled)
+        , member_row_(member_row)
     {
     }
 
@@ -285,6 +394,21 @@ public:
         return draw_rows();
     }
 
+    auto drawer_field(const std::string& path, const std::string& label) -> int override
+    {
+        next_cell();
+        const widget_id widget(*this, "/" + path);
+        custom_drawer_row row;
+        row.label = label;
+        const auto drawn = host_.draw_property(ctx_, path, row);
+        if(!drawn)
+        {
+            return -1;
+        }
+        result_ |= *drawn;
+        return drawn->changed ? 1 : 0;
+    }
+
     auto default_inspector(const std::vector<std::string>& excluded) -> bool override
     {
         next_cell();
@@ -295,9 +419,9 @@ public:
 
     auto value_field(const std::string& label, entt::meta_any& value, const entt::attributes& attributes) -> bool override
     {
-        next_cell();
+        const bool is_label_shown = next_cell(label);
         const widget_id widget(*this, label);
-        const row_layout row(*this, label);
+        const row_layout row(*this, is_label_shown ? std::string() : label);
         auto proxy = make_proxy(value, label);
         var_info info;
         info.is_property = true;
@@ -308,9 +432,9 @@ public:
 
     auto popup(const std::string& label, int index, const std::vector<std::string>& options) -> int override
     {
-        next_cell();
+        const bool is_label_shown = next_cell(label);
         const widget_id widget(*this, label);
-        const row_layout row(*this, label);
+        const row_layout row(*this, is_label_shown ? std::string() : label);
         int chosen = index;
         const bool is_shown = index >= 0 && index < static_cast<int>(options.size());
         ImGui::BeginDisabled(ImGui::IsReadonly());
@@ -336,9 +460,9 @@ public:
                const std::vector<std::string>& names,
                const std::vector<int64_t>& values) -> int64_t override
     {
-        next_cell();
+        const bool is_label_shown = next_cell(label);
         const widget_id widget(*this, label);
-        const row_layout row(*this, label);
+        const row_layout row(*this, is_label_shown ? std::string() : label);
         const auto count = std::min(names.size(), values.size());
         std::string preview;
         for(size_t i = 0; i < count; ++i)
@@ -374,9 +498,9 @@ public:
 
     auto min_max_slider(const std::string& label, math::vec2 value, float min, float max) -> math::vec2 override
     {
-        next_cell();
+        const bool is_label_shown = next_cell(label);
         const widget_id widget(*this, label);
-        const row_layout row(*this, label);
+        const row_layout row(*this, is_label_shown ? std::string() : label);
         const float speed = max > min ? (max - min) / 200.0f : 0.01f;
         ImGui::DragFloatRange2("##range", &value.x, &value.y, speed, min, max);
         return value;
@@ -384,14 +508,14 @@ public:
 
     void label_field(const std::string& label, const std::string& text) override
     {
-        next_cell();
+        const bool is_label_shown = next_cell(text.empty() ? std::string() : label);
         const widget_id widget(*this, label);
         if(text.empty())
         {
             ImGui::TextWrapped("%s", label.c_str());
             return;
         }
-        const row_layout row(*this, label);
+        const row_layout row(*this, is_label_shown ? std::string() : label);
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(text.c_str());
     }
@@ -453,14 +577,12 @@ public:
         switch(kind)
         {
             case scope_kind::horizontal:
-            {
                 next_cell();
-                scope.key = type_name_ + "#" + std::to_string(row_count_++);
-                const int cells = std::max(1, get_row_cell_counts()[scope.key]);
+                scope.key = state_key_ + "#" + std::to_string(row_count_++);
                 ImGui::PushID(scope.key.c_str());
-                scope.is_table_open = ImGui::BeginTable("##row", cells, ImGuiTableFlags_SizingStretchSame);
+                // The row's cells open at its first widget, whose label may go in the label column first.
+                scope.is_table_pending = true;
                 break;
-            }
             case scope_kind::vertical:
                 next_cell();
                 ImGui::BeginGroup();
@@ -492,6 +614,7 @@ public:
                 {
                     ImGui::EndTable();
                 }
+                scope.label_row.reset();
                 ImGui::PopID();
                 get_row_cell_counts()[scope.key] = std::max(1, scope.cells);
                 break;
@@ -568,15 +691,6 @@ public:
     }
 
 private:
-    struct open_scope
-    {
-        scope_kind kind{};
-        bool flag{};
-        bool is_table_open{};
-        int cells{};
-        std::string key;
-    };
-
     /// The id of one widget: its label, and how many widgets with that label came before it in this call.
     struct widget_id
     {
@@ -606,7 +720,20 @@ private:
                 return;
             }
             layout.emplace();
-            layout->set_data(label);
+            const auto* member = sink.member_row_;
+            if(member != nullptr && label == member->label)
+            {
+                layout->set_data(label, member->tooltip);
+                layout->set_notes_row(member->notes_object, member->notes_property);
+                if(member->menu_items)
+                {
+                    layout->set_menu_items(member->menu_items);
+                }
+            }
+            else
+            {
+                layout->set_data(label);
+            }
             layout->set_mixed(sink.is_mixed_);
             layout->push_layout();
         }
@@ -624,31 +751,65 @@ private:
         bool is_full_width{};
     };
 
-    /// Moves to the next cell when the widget is in a horizontal row. The innermost row or column decides: the
-    /// disabled and indent scopes inside it lay nothing out.
-    void next_cell()
+    struct open_scope
+    {
+        scope_kind kind{};
+        bool flag{};
+        /// A horizontal row whose cells open at its first widget.
+        bool is_table_pending{};
+        bool is_table_open{};
+        int cells{};
+        std::string key;
+        /// The label of a horizontal row's first widget, in the label column with the row's cells beside it.
+        std::unique_ptr<row_layout> label_row;
+    };
+
+    /**
+     * @brief Moves to the next cell when the widget is in a horizontal row. The innermost row or column decides: the
+     *        disabled and indent scopes inside it lay nothing out. The first widget of a row, labelled @p label, puts
+     *        its label in the label column, with the row's cells beside it, as a row of its own would.
+     * @return Whether the row shows @p label: the widget then draws without it.
+     */
+    auto next_cell(const std::string& label = {}) -> bool
     {
         for(auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope)
         {
             if(scope->kind == scope_kind::vertical)
             {
-                return;
+                return false;
             }
-            if(scope->kind == scope_kind::horizontal)
+            if(scope->kind != scope_kind::horizontal)
             {
-                ++scope->cells;
-                if(scope->is_table_open)
-                {
-                    ImGui::TableNextColumn();
-                }
-                return;
+                continue;
             }
+            ++scope->cells;
+            bool is_label_shown = false;
+            if(scope->is_table_pending)
+            {
+                scope->is_table_pending = false;
+                if(!label.empty())
+                {
+                    scope->label_row = std::make_unique<row_layout>(*this, label);
+                    is_label_shown = true;
+                }
+                const int cells = std::max(1, get_row_cell_counts()[scope->key]);
+                scope->is_table_open = ImGui::BeginTable("##row", cells, ImGuiTableFlags_SizingStretchSame);
+            }
+            if(scope->is_table_open)
+            {
+                ImGui::TableNextColumn();
+            }
+            return is_label_shown;
         }
+        return false;
     }
 
     /// The script's default rows, limited by the filter in scope.
     auto draw_rows() -> bool
     {
+        // A drawer's rows are named from the script, not from the value the drawer draws.
+        const prefab_override_path_cut_scope script_path(ctx_.get_cached<prefab_override_context>(),
+                                                         request_.path_depth);
         const inspect_result drawn =
             inspect_var(ctx_, *request_.object, request_.object_proxy, request_.object_info);
         result_ |= drawn;
@@ -656,9 +817,12 @@ private:
     }
 
     rtti::context& ctx_;
+    custom_editor_host& host_;
     const custom_editor_request& request_;
     std::string type_name_;
+    std::string state_key_;
     bool commands_disabled_{};
+    const custom_drawer_row* member_row_{};
     bool is_mixed_{};
     int row_count_{};
     std::map<std::string, int> label_counts_;
@@ -760,7 +924,9 @@ auto internal_m2n_is_override(const std::vector<std::string>& segments) -> bool
     {
         return false;
     }
-    // The value is overridden when its own path or a path above it is.
+    // The value's path is named from the script, whatever row a drawer draws now. The value is overridden when its own
+    // path or a path above it is.
+    const prefab_override_path_cut_scope script_path(override_ctx, draw->request->path_depth);
     bool is_overridden = false;
     size_t pushed = 0;
     for(const auto& segment : segments)
@@ -831,6 +997,24 @@ auto internal_m2n_property_field(const std::vector<std::string>& path, const std
     {
         raise_in_script(e);
         return false;
+    }
+}
+
+auto internal_m2n_drawer_field(const std::string& path, const std::string& label) -> int
+{
+    auto* draw = require_draw();
+    if(draw == nullptr)
+    {
+        return -1;
+    }
+    try
+    {
+        return draw->sink->drawer_field(path, label);
+    }
+    catch(const std::exception& e)
+    {
+        raise_in_script(e);
+        return -1;
     }
 }
 
@@ -1033,7 +1217,7 @@ auto internal_m2n_foldout(const std::string& label, int open) -> bool
     }
     // Without a state from the script, the editor keeps it.
     auto& states = get_expanded_states();
-    const std::string key = draw->type_name + "/foldout/" + label;
+    const std::string key = draw->state_key + "/foldout/" + label;
     const bool is_open = open < 0 ? states[key] : open != 0;
     const bool now = draw->sink->foldout(label, is_open);
     if(open < 0)
@@ -1142,12 +1326,32 @@ using namespace custom_editors_detail;
 struct custom_editor_host::invokers
 {
     dotnet::type editor_type;
+    dotnet::type drawer_type;
     dotnet::method_invoker<std::string(dotnet::type)> register_editor;
+    dotnet::method_invoker<std::string(dotnet::type)> register_drawer;
+    dotnet::method_invoker<int32_t()> get_drawer_count;
     dotnet::method_invoker<void()> clear;
     dotnet::method_invoker<int32_t(dotnet::type)> has_editor;
+    dotnet::method_invoker<int32_t(dotnet::type, std::string)> find_member_drawer;
     dotnet::method_invoker<void(dotnet::object, int64_t)> draw;
+    dotnet::method_invoker<void(dotnet::object, int64_t, std::string, std::string)> draw_property;
     dotnet::method_invoker<int32_t()> sweep;
 };
+
+custom_editor_block_scope::custom_editor_block_scope(const custom_editor_request& request)
+    : previous_(std::exchange(get_current_block(), &request))
+{
+}
+
+custom_editor_block_scope::~custom_editor_block_scope()
+{
+    get_current_block() = previous_;
+}
+
+auto custom_editor_block_scope::get_current() -> const custom_editor_request*
+{
+    return get_current_block();
+}
 
 custom_editor_host::custom_editor_host() = default;
 custom_editor_host::~custom_editor_host() = default;
@@ -1164,6 +1368,7 @@ void custom_editor_host::register_internal_calls()
     reg.add_internal_call("internal_m2n_begin_change", script_internal_call(internal_m2n_begin_change));
     reg.add_internal_call("internal_m2n_set_mixed", script_internal_call(internal_m2n_set_mixed));
     reg.add_internal_call("internal_m2n_property_field", script_internal_call(internal_m2n_property_field));
+    reg.add_internal_call("internal_m2n_drawer_field", script_internal_call(internal_m2n_drawer_field));
     reg.add_internal_call("internal_m2n_default_inspector", script_internal_call(internal_m2n_default_inspector));
     reg.add_internal_call("internal_m2n_int_field", script_internal_call(internal_m2n_int_field));
     reg.add_internal_call("internal_m2n_long_field", script_internal_call(internal_m2n_long_field));
@@ -1199,20 +1404,31 @@ void custom_editor_host::on_api_loaded(const dotnet::assembly& api)
     {
         auto host = api.get_type("Unravel.EditorTools", "EditorHost");
         auto editor = api.get_type("Unravel.EditorTools", "Editor");
-        if(!host.valid() || !editor.valid())
+        auto drawer = api.get_type("Unravel.EditorTools", "PropertyDrawer");
+        if(!host.valid() || !editor.valid() || !drawer.valid())
         {
-            APPLOG_ERROR("The editor's script library has no EditorHost or Editor type, so custom editors do not draw.");
+            APPLOG_ERROR("The editor's script library has no EditorHost, Editor or PropertyDrawer type, so custom "
+                         "editors and drawers do not draw.");
             return;
         }
         auto loaded = std::make_unique<invokers>();
         loaded->editor_type = editor;
+        loaded->drawer_type = drawer;
         loaded->register_editor =
             dotnet::make_method_invoker<std::string(dotnet::type)>(host.get_method("internal_n2m_register", 1));
+        loaded->register_drawer =
+            dotnet::make_method_invoker<std::string(dotnet::type)>(host.get_method("internal_n2m_register_drawer", 1));
+        loaded->get_drawer_count =
+            dotnet::make_method_invoker<int32_t()>(host.get_method("internal_n2m_get_drawer_count", 0));
         loaded->clear = dotnet::make_method_invoker<void()>(host.get_method("internal_n2m_clear", 0));
         loaded->has_editor =
             dotnet::make_method_invoker<int32_t(dotnet::type)>(host.get_method("internal_n2m_has_editor", 1));
+        loaded->find_member_drawer = dotnet::make_method_invoker<int32_t(dotnet::type, std::string)>(
+            host.get_method("internal_n2m_find_member_drawer", 2));
         loaded->draw =
             dotnet::make_method_invoker<void(dotnet::object, int64_t)>(host.get_method("internal_n2m_draw", 2));
+        loaded->draw_property = dotnet::make_method_invoker<void(dotnet::object, int64_t, std::string, std::string)>(
+            host.get_method("internal_n2m_draw_property", 4));
         loaded->sweep = dotnet::make_method_invoker<int32_t()>(host.get_method("internal_n2m_sweep", 0));
         invokers_ = std::move(loaded);
     }
@@ -1222,6 +1438,7 @@ void custom_editor_host::on_api_loaded(const dotnet::assembly& api)
     }
     needs_registration_ = true;
     has_editor_.clear();
+    member_drawers_.clear();
 }
 
 void custom_editor_host::on_api_unloading()
@@ -1252,8 +1469,11 @@ void custom_editor_host::clear()
         }
     }
     has_live_editors_ = false;
+    has_drawers_ = false;
     has_editor_.clear();
+    member_drawers_.clear();
     failures_.clear();
+    drawer_failures_.clear();
     logged_failures_.clear();
     needs_registration_ = true;
 }
@@ -1265,6 +1485,13 @@ void custom_editor_host::register_editors()
     {
         return;
     }
+    const auto warn_once = [this](const std::string& problem)
+    {
+        if(!problem.empty() && logged_failures_.insert(std::hash<std::string>{}(problem)).second)
+        {
+            APPLOG_WARNING("{}", problem);
+        }
+    };
     for(const auto& library : libraries_)
     {
         if(!library.valid())
@@ -1275,17 +1502,25 @@ void custom_editor_host::register_editors()
         {
             for(const auto& type : library.get_types_derived_from(invokers_->editor_type))
             {
-                const auto problem = invokers_->register_editor(type);
-                if(!problem.empty() && logged_failures_.insert(std::hash<std::string>{}(problem)).second)
-                {
-                    APPLOG_WARNING("{}", problem);
-                }
+                warn_once(invokers_->register_editor(type));
+            }
+            for(const auto& type : library.get_types_derived_from(invokers_->drawer_type))
+            {
+                warn_once(invokers_->register_drawer(type));
             }
         }
         catch(const dotnet::exception& e)
         {
             script_system::log_exception(e);
         }
+    }
+    try
+    {
+        has_drawers_ = invokers_->get_drawer_count() > 0;
+    }
+    catch(const dotnet::exception& e)
+    {
+        script_system::log_exception(e);
     }
 }
 
@@ -1335,27 +1570,21 @@ auto custom_editor_host::draw(rtti::context& ctx, const custom_editor_request& r
         return result;
     }
 
-    imgui_sink sink(ctx, request, type_name, ImGui::IsReadonly());
+    imgui_sink sink(ctx, *this, request, type_name, type_name, ImGui::IsReadonly());
     editor_draw draw;
     draw.ctx = &ctx;
     draw.request = &request;
     draw.sink = &sink;
     draw.type_name = type_name;
+    draw.state_key = type_name;
     draw.is_editable = !ImGui::IsReadonly() && !multi_edit::is_active();
 
     // Several entities' script values are shown, not edited, as the default rows show them.
     ImGui::PushReadonly(ImGui::IsReadonly() || multi_edit::is_active());
     ImGuiErrorRecoveryState imgui_state;
     ImGui::ErrorRecoveryStoreState(&imgui_state);
+    ImGuiTable* const outer_table = ImGui::GetCurrentContext()->CurrentTable;
     hpp::optional<editor_failure> failure;
-    const auto note_failure = [&](const dotnet::exception& e, std::string summary)
-    {
-        failure = editor_failure{std::move(summary), e.what()};
-        if(logged_failures_.insert(std::hash<std::string>{}(type_name + failure->details)).second)
-        {
-            script_system::log_exception(e);
-        }
-    };
     {
         const current_draw_scope current(draw);
         try
@@ -1368,17 +1597,17 @@ auto custom_editor_host::draw(rtti::context& ctx, const custom_editor_request& r
         }
         catch(const dotnet::thunk_exception& e)
         {
-            note_failure(e, describe_thrown(e));
+            failure = note_failure(type_name, e, describe_thrown(e));
         }
         catch(const dotnet::exception& e)
         {
-            note_failure(e, get_first_line(e.what()));
+            failure = note_failure(type_name, e, get_first_line(e.what()));
         }
         sink.close_scopes();
     }
     if(failure)
     {
-        recover_imgui_state_quietly(imgui_state);
+        recover_imgui_state_quietly(imgui_state, outer_table);
     }
     ImGui::PopReadonly();
     has_live_editors_ = true;
@@ -1412,6 +1641,148 @@ auto custom_editor_host::draw_failed(rtti::context& ctx, const custom_editor_req
         failures_.erase(type_name);
     }
     return result;
+}
+
+void custom_editor_host::draw_drawer_failure(const std::string& path, const editor_failure& failure)
+{
+    draw_inspector_help_box("##drawer_failed",
+                            ICON_MDI_ALERT_CIRCLE,
+                            imgui_style::get_error_color_u32(),
+                            fmt::format("{} The default row shows until the scripts reload.",
+                                        end_sentence(fmt::format("The drawer of {} threw {}", path, failure.summary))));
+    ImGui::SetItemTooltipEx("%s", failure.details.c_str());
+}
+
+auto custom_editor_host::note_failure(const std::string& key, const dotnet::exception& e, std::string summary)
+    -> editor_failure
+{
+    editor_failure failure{std::move(summary), e.what()};
+    if(logged_failures_.insert(std::hash<std::string>{}(key + failure.details)).second)
+    {
+        script_system::log_exception(e);
+    }
+    return failure;
+}
+
+auto custom_editor_host::find_member_drawer(const dotnet::type& owner, const std::string& member) -> member_drawer
+{
+    if(!invokers_ || !owner.valid())
+    {
+        return member_drawer::none;
+    }
+    if(needs_registration_)
+    {
+        register_editors();
+    }
+    if(!has_drawers_)
+    {
+        return member_drawer::none;
+    }
+    const auto key = owner.get_fullname() + "/" + member;
+    const auto found = member_drawers_.find(key);
+    if(found != member_drawers_.end())
+    {
+        return found->second;
+    }
+    auto kind = member_drawer::none;
+    try
+    {
+        switch(invokers_->find_member_drawer(owner, member))
+        {
+            case 1:
+                kind = member_drawer::row;
+                break;
+            case 2:
+                kind = member_drawer::elements;
+                break;
+            default:
+                break;
+        }
+    }
+    catch(const dotnet::exception& e)
+    {
+        script_system::log_exception(e);
+    }
+    member_drawers_[key] = kind;
+    return kind;
+}
+
+auto custom_editor_host::draw_property(rtti::context& ctx, const std::string& path, const custom_drawer_row& row)
+    -> hpp::optional<inspect_result>
+{
+    const auto* block = custom_editor_block_scope::get_current();
+    if(!invokers_ || block == nullptr || block->script == nullptr || !block->script->pinned ||
+       is_drawing_path(*block, path))
+    {
+        return {};
+    }
+    auto* scn = script_system::find_owner_scene(block->owner);
+    if(scn == nullptr)
+    {
+        return {};
+    }
+    const auto object = block->script->pinned->get_object();
+    const auto type_name = object.get_type().get_fullname();
+    const auto failure_key = type_name + "/" + path;
+    if(const auto failed = drawer_failures_.find(failure_key); failed != drawer_failures_.end())
+    {
+        draw_drawer_failure(path, failed->second);
+        return {};
+    }
+
+    const std::string state_key = type_name + "/" + path;
+    imgui_sink sink(ctx, *this, *block, type_name, state_key, ImGui::IsReadonly(), &row);
+    editor_draw draw;
+    draw.ctx = &ctx;
+    draw.request = block;
+    draw.sink = &sink;
+    draw.parent = get_current_draw();
+    draw.type_name = type_name;
+    draw.state_key = state_key;
+    draw.is_editable = !ImGui::IsReadonly() && !multi_edit::is_active();
+
+    ImGuiErrorRecoveryState imgui_state;
+    ImGui::ErrorRecoveryStoreState(&imgui_state);
+    ImGuiTable* const outer_table = ImGui::GetCurrentContext()->CurrentTable;
+    hpp::optional<editor_failure> failure;
+    {
+        const current_draw_scope current(draw);
+        const drawing_path_scope drawing(*block, path);
+        try
+        {
+            ctx.get_cached<script_system>().run_in_script_scene(
+                *scn,
+                [&]()
+                {
+                    invokers_->draw_property(object, make_drawer_key(*block, path), path, row.label);
+                });
+        }
+        // A drawer that throws for each value it draws is logged once: each value's row shows its note.
+        catch(const dotnet::thunk_exception& e)
+        {
+            failure = note_failure(type_name, e, describe_thrown(e));
+        }
+        catch(const dotnet::exception& e)
+        {
+            failure = note_failure(type_name, e, get_first_line(e.what()));
+        }
+        sink.close_scopes();
+    }
+    if(failure)
+    {
+        recover_imgui_state_quietly(imgui_state, outer_table);
+    }
+    has_live_editors_ = true;
+
+    finish_editor_change(draw);
+    draw.result |= sink.get_result();
+    if(failure)
+    {
+        draw_drawer_failure(path, *failure);
+        drawer_failures_[failure_key] = std::move(*failure);
+        return {};
+    }
+    return draw.result;
 }
 
 void custom_editor_host::end_frame()

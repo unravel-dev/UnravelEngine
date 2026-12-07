@@ -3,11 +3,11 @@
 The scripts of a game can also work for the people and agents who build it. A component can draw
 what it computes, lay out its rows in the Inspector, keep its own values in range, and offer the
 actions that set it up, all from the same C# file and without a line of editor code. This page shows
-the seven parts: drawing with `Gizmos`, the gizmo hooks, attributes that shape the Inspector's rows,
-`OnValidate` with field warnings, commands, editor scripts, which keep tools out of the game, and
-custom editors, which draw a script's whole block in the Inspector. It is written for people working
-in the editor and for agents driving the editor over MCP; the last section maps the code for engine
-work.
+the eight parts: drawing with `Gizmos`, the gizmo hooks, attributes that shape the Inspector's rows,
+`OnValidate` with field warnings, commands, editor scripts, which keep tools out of the game, custom
+editors, which draw a script's whole block in the Inspector, and property drawers, which draw one kind
+of value wherever it shows. It is written for people working in the editor and for agents driving
+the editor over MCP; the last section maps the code for engine work.
 
 ## Quick start
 
@@ -71,6 +71,8 @@ and clear members while the game runs), in `engine:/data/scripts/samples/`.
   which the editor loads and a deployed game never ships.
 - **Custom editor.** An editor script class that draws a script type's block in the Inspector in
   place of its default rows.
+- **Property drawer.** An editor script class that draws the rows of one type, or of the members
+  that carry one attribute, in every script.
 
 ## 1. Drawing with Gizmos
 
@@ -344,8 +346,9 @@ public class TurretEditor : Editor
   runs `OnValidate`; the steps of one drag merge into one. A write of the value the script already
   holds is skipped.
 - `boxedValue` of a list or a nested object is a copy: change it and assign it back.
-- `EditorGUILayout.PropertyField(property)` draws the member's default row (label, tooltip, range,
-  warning, override mark), and `DrawDefaultInspector()` or `DrawPropertiesExcluding(...)` the rest.
+- `EditorGUILayout.PropertyField(property)` draws the member's row (label, tooltip, range, warning,
+  override mark), with its drawer when it has one, and `DrawDefaultInspector()` or
+  `DrawPropertiesExcluding(...)` the rest.
 - `EditorGUILayout.Button("Double Range")` is true on the frame it is clicked. What the code changes
   until `OnInspectorGUI` returns, through properties or on `target` directly, is one undo step named
   after the button. `CommandButton("Method")` draws the button of a `[ContextMenu]` command.
@@ -363,14 +366,99 @@ public class TurretEditor : Editor
 - An editor that throws is replaced by the default rows under a note that names the exception, which
   the log shows once. The editor draws again after a value changes or the scripts reload.
 
-## 8. For agents: the same tools over MCP
+## 8. Property drawers
+
+A drawer draws one kind of value wherever the Inspector shows it: every value of a type, or every
+member that carries an attribute. It is an editor script class derived from `PropertyDrawer` and
+marked `[CustomPropertyDrawer(typeof(T))]`:
+
+```csharp
+// data/scripts/FloatRange.cs (game scripts)
+using System;
+using Unravel.Core;
+
+[Serializable]
+public class FloatRange
+{
+    public float min = 1.0f;
+    public float max = 5.0f;
+}
+
+public class PercentAttribute : PropertyAttribute
+{
+}
+```
+
+```csharp
+// data/scripts/Editor/Drawers.cs
+using Unravel.Core;
+using Unravel.EditorTools;
+
+[CustomPropertyDrawer(typeof(FloatRange))]
+public class FloatRangeDrawer : PropertyDrawer
+{
+    public override void OnGUI(SerializedProperty property, string label)
+    {
+        var min = property.FindPropertyRelative("min");
+        var max = property.FindPropertyRelative("max");
+        float low = min.floatValue;
+        float high = max.floatValue;
+        if (EditorGUILayout.MinMaxSlider(label, ref low, ref high, 0.0f, 10.0f))
+        {
+            min.floatValue = low;
+            max.floatValue = high;
+        }
+    }
+}
+
+[CustomPropertyDrawer(typeof(PercentAttribute))]
+public class PercentDrawer : PropertyDrawer
+{
+    public override void OnGUI(SerializedProperty property, string label)
+    {
+        using (new EditorGUILayout.HorizontalScope())
+        {
+            property.floatValue = EditorGUILayout.Slider(label, property.floatValue, 0.0f, 1.0f);
+            EditorGUILayout.LabelField($"{property.floatValue * 100.0f:0} %");
+        }
+    }
+}
+```
+
+With these, every `FloatRange` in the project's scripts is a range slider, and every member marked
+`[Percent]` is a slider with its percentage beside it.
+
+- A type's drawer draws each value of that type: a member of a script, a member of a nested object
+  and each element of a list or an array. An attribute's drawer draws the member that carries it, and
+  each element when the member is a list or an array. The attribute derives from `PropertyAttribute`
+  and stays with the game's scripts, which use it.
+- An attribute's drawer comes before a type's. `[CustomPropertyDrawer(typeof(T), true)]` also draws
+  the types derived from `T`, and the project's drawers come before the editor's own.
+- `OnGUI` draws with `EditorGUILayout`, as a custom editor does, and writes through `property`. The
+  writes land when `OnGUI` returns, as one undo step that records the prefab override and runs
+  `OnValidate`; inside a custom editor they join the editor's step. `attribute` is the attribute that
+  chose the drawer (null for a type's drawer) and `fieldInfo` the member's field.
+- `label` is the row's label. An element's row already shows its own ("Element 1"), so an element's
+  drawer gets an empty label and draws beside it.
+- `EditorGUILayout.PropertyField(property)` inside a drawer draws the value's default row, so a drawer
+  can add to a row instead of replacing it. In a custom editor, `PropertyField` draws a value's drawer
+  when it has one, a list element included.
+- A dictionary member is drawn whole: only an attribute's drawer draws it, and its entries keep their
+  default rows.
+- A drawer that throws gives way to the value's default row under a red note that names the
+  exception, which the log shows once. It draws again after the scripts reload.
+- On a prefab instance, a drawer's write of a value inside a member (a field of a nested object, an
+  element of a list) marks the whole member overridden, as a custom editor's write does; the default
+  rows mark the value alone.
+
+## 9. For agents: the same tools over MCP
 
 | Task | Tool |
 |---|---|
 | List what the scripts and hooks drew, with the entity and script of each shape | `viewport_get_debug_draw` |
 | Switch the Game view's gizmos and the Scripts row for a capture | `viewport_set_overlays` (`game_gizmos`, `script_gizmos`, `script_gizmos_selected`) |
 | See which hooks and commands a script type has, and how its members' rows are shown (`members`: order, label, bounds, conditions) | `scripts_list_types` with `details` |
-| Read a script's values with its warnings (`notes`) and which rows are hidden or read only now (`inspector`) | `scene_get_component_properties_batch` |
+| Read a script's values with its warnings (`notes`) and which rows are hidden or read only now (`inspector`); custom editors and drawers change nothing here | `scene_get_component_properties_batch` |
 | Write a script's values, a `[Flags]` enum and a `Gradient` included | `scene_set_component_properties_batch` |
 | List the commands with their descriptions and the entities they run on | `scripts_list_commands` |
 | Run a command on chosen entities or the selection | `scripts_run_command` |
@@ -386,7 +474,7 @@ game's. A paused game keeps its shapes, so pausing and reading the draw list rea
 one frame of what the code believed. The editor's own guides, served by the MCP server, hold the
 full rules (`scripting`, `scripting-api`, `verification`).
 
-## 9. When something looks wrong
+## 10. When something looks wrong
 
 - **Nothing is drawn.** Check the Game view's **Gizmos** toggle, or the Scene view's **Gizmos**
   menu (its master switch and the Scripts row). Code in `OnUpdate` draws only in play; edit mode
@@ -415,8 +503,12 @@ full rules (`scripting`, `scripting-api`, `verification`).
   editor that breaks one of these. A red note over the default rows names the exception it threw.
 - **A custom editor's change does not undo.** The code changed `target` outside a `Button`'s branch.
   Write the value through `serializedObject` instead, or make the change inside the branch.
+- **A drawer is not used.** Its class must be in an Editor folder, derive from `PropertyDrawer`, have
+  a constructor without parameters and name a type or a `PropertyAttribute` other than a script
+  component in `[CustomPropertyDrawer]`; the log names a drawer that breaks one of these. A red note
+  under the row names the exception it threw.
 
-## 10. Where it lives (engine work)
+## 11. Where it lives (engine work)
 
 | Part | Files |
 |---|---|
@@ -427,5 +519,5 @@ full rules (`scripting`, `scripting-api`, `verification`).
 | Undo for commands | `engine/engine/scripting/scene_change_recorder.h`, `editor/editor/editing/actions/scene_changes_action.h`, `editor/editor/editing/script_commands.h` |
 | Editor UI | `editor/editor/hub/panels/scene_panel/gizmos_menu.cpp` (Scripts row), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_script.cpp` (row warnings, buttons), the header panel's menus |
 | Editor scripts | `editor/editor/scripting/editor_script_system.h` (loads and unloads their libraries), `engine/engine/scripting/ecs/systems/script_system.h` (the library registry: `register_library`, `get_script_library`, `install_library`), `editor/core/asset_compiler/asset_compiler.h` (`register_editor_script_libraries`, `build_script_library`), `editor/core/deploy/files.h` (`is_shipped_compiled_file`) |
-| Custom editors | `editor_data/data/scripts/inspector/` (`Editor`, `SerializedObject`, `SerializedProperty`, `EditorGUILayout`, `EditorGUI`, `EditorHost`: the editors the Inspector made, by script block), `editor/editor/scripting/custom_editors.h` (the host, its internal calls and the Inspector's widget sink), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_entity.cpp` (where a script block hands over to its editor) |
+| Custom editors and drawers | `editor_data/data/scripts/inspector/` (`Editor`, `PropertyDrawer`, `CustomPropertyDrawerAttribute`, `SerializedObject`, `SerializedProperty`, `EditorGUILayout`, `EditorGUI`, `EditorHost`: the editors and drawers the Inspector made, by script block and value), `editor/editor/scripting/custom_editors.h` (the host, its internal calls and the Inspector's widget sink), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_entity.cpp` (where a script block hands over to its editor), `inspector_script.cpp` (where a member's or an element's row hands over to its drawer) |
 | MCP | `editor/editor/system/mcp/mcp_tools_scripts.cpp`, `editor/editor/system/mcp/mcp_tools_viewport.cpp`, `editor/editor/system/mcp/mcp_tools_scene.cpp` |

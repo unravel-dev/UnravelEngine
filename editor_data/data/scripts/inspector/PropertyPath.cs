@@ -422,7 +422,7 @@ namespace Unravel.EditorTools
 
         /// <summary>A saved member of @p type named @p name: a public instance field or a public property with a
         /// getter, without [Hide].</summary>
-        private static MemberInfo FindMember(Type type, string name)
+        internal static MemberInfo FindMember(Type type, string name)
         {
             const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
             MemberInfo member = (MemberInfo)type.GetField(name, flags) ?? type.GetProperty(name, flags);
@@ -441,7 +441,7 @@ namespace Unravel.EditorTools
                    (property.GetGetMethod() != null && property.GetIndexParameters().Length == 0);
         }
 
-        private static Type GetMemberType(MemberInfo member)
+        internal static Type GetMemberType(MemberInfo member)
         {
             return member is FieldInfo field ? field.FieldType : ((PropertyInfo)member).PropertyType;
         }

@@ -44,6 +44,16 @@ namespace Unravel.EditorTools
                 return EditorGUI.NoteChange(
                     EditorInternal.internal_m2n_property_field(property.path.GetMemberNames(), label ?? string.Empty));
             }
+            if (EditorHost.HasDrawer(property.path))
+            {
+                // An element with a drawer: the drawer reads the script, so the writes that wait are applied first.
+                property.serializedObject.ApplyModifiedProperties();
+                int drawn = EditorInternal.internal_m2n_drawer_field(property.propertyPath, label ?? property.displayName);
+                if (drawn >= 0)
+                {
+                    return EditorGUI.NoteChange(drawn > 0);
+                }
+            }
             // An element's row: a widget for its type, written back through the property.
             return DrawValue(property, label ?? property.displayName);
         }

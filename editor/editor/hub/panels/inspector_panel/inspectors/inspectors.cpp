@@ -419,6 +419,43 @@ void prefab_override_context::pop_segment()
     pretty_path_context.pop_segment();
 }
 
+prefab_override_path_cut_scope::prefab_override_path_cut_scope(prefab_override_context& override_ctx, size_t depth)
+    : override_ctx_(override_ctx)
+    , is_cut_(override_ctx.row_segments.size() > depth)
+{
+    if(!is_cut_)
+    {
+        return;
+    }
+    path_ = override_ctx_.path_context;
+    pretty_path_ = override_ctx_.pretty_path_context;
+    rows_ = override_ctx_.row_segments;
+    pretty_rows_ = override_ctx_.pretty_row_segments;
+    // The segments go without pop_segment: the rows they name are still drawn, in the style they began with.
+    while(override_ctx_.row_segments.size() > depth)
+    {
+        override_ctx_.row_segments.pop_back();
+        override_ctx_.pretty_row_segments.pop_back();
+        if(override_ctx_.is_active)
+        {
+            override_ctx_.path_context.pop_segment();
+            override_ctx_.pretty_path_context.pop_segment();
+        }
+    }
+}
+
+prefab_override_path_cut_scope::~prefab_override_path_cut_scope()
+{
+    if(!is_cut_)
+    {
+        return;
+    }
+    override_ctx_.path_context = path_;
+    override_ctx_.pretty_path_context = pretty_path_;
+    override_ctx_.row_segments = rows_;
+    override_ctx_.pretty_row_segments = pretty_rows_;
+}
+
 /**
  * @brief Finds the prefab root entity by traversing up the parent hierarchy
  * @param entity The entity to start searching from

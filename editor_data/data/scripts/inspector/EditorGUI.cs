@@ -127,19 +127,38 @@ namespace Unravel.EditorTools
             }
         }
 
-        /// <summary>Starts an editor's call: no change noted, labels not mixed.</summary>
-        internal static void BeginDraw()
+        /// <summary>The state of the call a drawer's call runs inside: put back when the drawer's call ends.</summary>
+        internal struct DrawState
         {
+            internal bool[] changeChecks;
+            internal bool isMixed;
+        }
+
+        /// <summary>Starts an editor's or a drawer's call: no change noted, labels not mixed. Returns the state of the
+        /// call it runs inside, for <see cref="EndDraw"/>.</summary>
+        internal static DrawState BeginDraw()
+        {
+            var outer = new DrawState
+            {
+                changeChecks = changeChecks.Count > 0 ? changeChecks.ToArray() : null,
+                isMixed = isMixed,
+            };
             changeChecks.Clear();
             changeChecks.Add(false);
             isMixed = false;
+            return outer;
         }
 
-        /// <summary>Ends an editor's call: change checks left open are dropped.</summary>
-        internal static void EndDraw()
+        /// <summary>Ends an editor's or a drawer's call: change checks left open are dropped, and the call it ran inside
+        /// gets its state back.</summary>
+        internal static void EndDraw(DrawState outer)
         {
             changeChecks.Clear();
-            isMixed = false;
+            if (outer.changeChecks != null)
+            {
+                changeChecks.AddRange(outer.changeChecks);
+            }
+            isMixed = outer.isMixed;
         }
 
         /// <summary>Notes a change when @p isChanged; returns it.</summary>

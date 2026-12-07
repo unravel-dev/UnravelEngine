@@ -442,6 +442,28 @@ struct prefab_override_context
     static void restore_entity_removal(const prefab_removal_record& record);
 };
 
+/**
+ * @brief While alive, the drawn row's path keeps only its first @p depth segments, so the rows drawn in the scope are
+ *        named from there down: a C# drawer that draws its script's rows again names them from the script, not from
+ *        the value it draws. The segments come back when it ends; the override style of the rows it cut stays.
+ */
+class prefab_override_path_cut_scope
+{
+public:
+    prefab_override_path_cut_scope(prefab_override_context& override_ctx, size_t depth);
+    ~prefab_override_path_cut_scope();
+    prefab_override_path_cut_scope(const prefab_override_path_cut_scope&) = delete;
+    auto operator=(const prefab_override_path_cut_scope&) -> prefab_override_path_cut_scope& = delete;
+
+private:
+    prefab_override_context& override_ctx_;
+    bool is_cut_{};
+    property_path_context path_;
+    property_path_context pretty_path_;
+    std::vector<std::string> rows_;
+    std::vector<std::string> pretty_rows_;
+};
+
 auto add_property_action(rtti::context& ctx,
                          prefab_override_context& override_ctx,
                          inspect_result& result,

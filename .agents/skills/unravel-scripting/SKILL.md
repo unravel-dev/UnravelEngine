@@ -157,7 +157,13 @@ dotnetpp:
   `Unravel.EditorTools.EditorInternal`, valid only inside that call (`require_draw`), which draw through a
   `custom_editor_sink`. Typed writes and a Button's branch record through `scene_changes_recording`
   (`begin_editor_change`), and the record becomes one undo step when the call returns
-  (`finish_editor_change`). `SerializedProperty` hands out and stores deep copies of lists and saved
+  (`finish_editor_change`). Property drawers: the member loop of `inspector_script.cpp` asks the host
+  which members a drawer draws (`find_member_drawer`: the row, or each element) and hands their rows
+  to `draw_property`, one `EditorHost.internal_n2m_draw_property` call per value inside the script
+  block the Inspector opened (`custom_editor_block_scope`). A drawer's call inside an editor's
+  (`editor_draw::parent`) adds to the editor's record, and rows it draws again are named from the
+  script (`custom_editor_request::path_depth`, `prefab_override_path_cut_scope`), never from the
+  value the drawer draws. `SerializedProperty` hands out and stores deep copies of lists and saved
   objects (`PropertyPath.DeepCopy`): a live reference would let an editor change the script outside the
   record.
 - Build: a `.cs` change calls `set_needs_recompile`; `check_for_recompile` schedules

@@ -1,7 +1,7 @@
 ---
 name: scripting
 title: C# scripting workflow
-description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus what scripts add to the editor - Inspector attributes (headers, ranges, conditions, help boxes, field menu items), gizmo hooks, OnValidate with its field warnings, [ContextMenu] and [MenuItem] commands that run as one undo step, editor scripts in Editor folders, which the game does not ship, and custom editors that draw a script's Inspector block in C#.
+description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus what scripts add to the editor - Inspector attributes (headers, ranges, conditions, help boxes, field menu items), gizmo hooks, OnValidate with its field warnings, [ContextMenu] and [MenuItem] commands that run as one undo step, editor scripts in Editor folders, which the game does not ship, custom editors that draw a script's Inspector block in C#, and property drawers that draw one type's or one attribute's rows.
 order: 60
 ---
 # C# scripting workflow
@@ -204,7 +204,8 @@ menus, and agents with scripts_run_command, and each run is one undo step.
   `OnInspectorGUI` draws each frame with `EditorGUILayout`: `PropertyField` for
   a member's default row, widgets such as `Slider`, `Toggle` and `HelpBox`,
   `Button`, `CommandButton("Method")` for a `[ContextMenu]` command, and the
-  `HorizontalScope` / `EditorGUI.DisabledScope` scopes.
+  `HorizontalScope` / `EditorGUI.DisabledScope` scopes. `PropertyField` draws
+  a value's property drawer when it has one.
 - Values are written through the properties
   (`range.floatValue = EditorGUILayout.Slider(...)`): each member's write is
   one undo step (a drag is one), records the prefab override and runs
@@ -220,6 +221,28 @@ menus, and agents with scripts_run_command, and each run is one undo step.
   changes or the scripts reload. An editor class the Inspector cannot use (no
   `[CustomEditor]`, no constructor without parameters, a type that is not a
   script component) is named in a warning in the log.
+
+## Property drawers: one type's or one attribute's rows
+
+- An editor script class derived from `PropertyDrawer` and marked
+  `[CustomPropertyDrawer(typeof(FloatRange))]` draws every value of that type
+  (members, nested members, list and array elements);
+  `[CustomPropertyDrawer(typeof(PercentAttribute))]` draws every member that
+  carries that attribute, element by element for a list. The attribute class
+  derives from `PropertyAttribute` and stays in the game's scripts. An
+  attribute's drawer comes before a type's.
+- `OnGUI(SerializedProperty property, string label)` draws with
+  `EditorGUILayout` and writes through `property`, one undo step per call
+  that records the prefab override and runs OnValidate. `attribute` is the
+  attribute that chose it; an element's label is empty, its row shows
+  "Element N". `PropertyField(property)` inside it draws the default row.
+- A drawer changes only how the Inspector draws the value: the component
+  read and write tools are the same with or without it.
+- A drawer that throws gives way to the default row under a note naming the
+  exception, logged once, until the scripts reload. A drawer class the
+  Inspector cannot use is named in a warning in the log.
+- On a prefab instance, a drawer's write of a value inside a member marks
+  the whole member overridden.
 
 ## Do
 
