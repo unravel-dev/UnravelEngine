@@ -37,6 +37,23 @@ public:
     auto operator=(const script_member_filter_scope&) -> script_member_filter_scope& = delete;
 };
 
+/**
+ * @brief Has the Inspector draw the members of @p object while the scope lives, whatever its type: for objects the
+ *        editor keeps that are no script and not [Serializable], its C# windows. Objects its members hold are drawn
+ *        by the usual rule.
+ */
+class script_member_owner_scope
+{
+public:
+    explicit script_member_owner_scope(const dotnet::object_pinned_ptr& object);
+    ~script_member_owner_scope();
+    script_member_owner_scope(const script_member_owner_scope&) = delete;
+    auto operator=(const script_member_owner_scope&) -> script_member_owner_scope& = delete;
+
+private:
+    const void* previous_{};
+};
+
 struct inspector_mono_object : public crtp_meta_type<inspector_mono_object, inspector>
 {
     auto inspect(rtti::context& ctx, entt::meta_any& var, const meta_any_proxy& var_proxy, const var_info& info, const entt::meta_custom& custom) -> inspect_result override;

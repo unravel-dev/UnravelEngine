@@ -41,6 +41,21 @@ auto save_to_stream(std::ostream& stream, entt::const_handle e, const script_com
 auto load_from_stream(std::istream& stream, entt::handle e, script_component::script_object& obj) -> bool;
 
 /**
+ * @brief Writes the public fields and properties of @p object as a script's members are saved, whatever its type: for
+ *        objects the editor keeps that are no script, its C# windows. An Entity member is written as a link to
+ *        nothing, since the object belongs to no scene.
+ * @return The saved members; empty when the save failed, as the log says.
+ */
+auto save_members_to_string(const dotnet::object& object) -> std::string;
+
+/**
+ * @brief Loads into @p object the members @p saved holds, as save_members_to_string wrote them. A member that does not
+ *        load keeps its value, and an Entity member loads as no entity.
+ * @return False when @p saved does not read.
+ */
+auto load_members_from_string(const std::string& saved, dotnet::object& object) -> bool;
+
+/**
  * @brief Puts the script @p saved holds (as save_to_stream wrote it) in the place of the script in @p slot, at
  *        @p index of the entity's list, keeping the slot; a slot the entity does not have yet is inserted there.
  * @return False when @p saved does not load: the entity's scripts are left as they were.

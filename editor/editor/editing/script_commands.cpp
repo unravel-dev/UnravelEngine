@@ -101,17 +101,16 @@ auto take_script_command_run(const script_system::script_command_run& call, run_
     return true;
 }
 
-/// The scene commands run in: the game while playing, else the scene being edited.
-auto get_script_command_scene(rtti::context& ctx, bool is_playing) -> scene*
+} // namespace
+
+auto get_scene(rtti::context& ctx) -> scene*
 {
-    if(is_playing)
+    if(ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active())
     {
         return &ctx.get_cached<ecs>().get_scene();
     }
     return ctx.get_cached<editing_manager>().get_active_scene(ctx);
 }
-
-} // namespace
 
 auto get_commands(rtti::context& ctx) -> const std::vector<command>&
 {
@@ -225,7 +224,7 @@ auto run(rtti::context& ctx, const command& cmd, const std::vector<entt::handle>
         return result;
     }
     const bool is_playing = ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active();
-    auto* scn = get_script_command_scene(ctx, is_playing);
+    auto* scn = get_scene(ctx);
     if(scn == nullptr || !scn->registry)
     {
         result.error = "No scene is open for the command to run in.";

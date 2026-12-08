@@ -23,6 +23,7 @@
 #include <engine/scripting/ecs/systems/script_system.h>
 
 #include <graphics/texture.h>
+#include <hpp/finally.hpp>
 #include <hpp/optional.hpp>
 #include <imgui/imgui_internal.h>
 #include <logging/logging.h>
@@ -35,11 +36,16 @@ namespace unravel
 namespace custom_editors_detail
 {
 
-/// The custom editor or drawer drawing now: what the editor API's internal calls act on.
+/// The custom editor, drawer or window drawing now: what the editor API's internal calls act on.
 struct editor_draw
 {
     rtti::context* ctx{};
+    /// The script block an editor or a drawer draws; null for a window.
     const custom_editor_request* request{};
+    /// The window drawn; null for an editor or a drawer.
+    const editor_window_request* window{};
+    /// The scene the code reaches and a click's undo step records.
+    scene* target_scene{};
     custom_editor_sink* sink{};
     /// The draw this drawer's call runs inside, whose undo step it adds to; null for the outermost.
     editor_draw* parent{};
@@ -143,8 +149,27 @@ auto require_draw() -> editor_draw*
     {
         dotnet::raise_exception("System",
                                 "InvalidOperationException",
-                                "EditorGUILayout and EditorGUI work only while an editor draws: call them from "
-                                "OnInspectorGUI.");
+                                "EditorGUILayout and EditorGUI work only while an editor, a drawer or a window draws: "
+                                "call them from OnInspectorGUI or OnGUI.");
+    }
+    return draw;
+}
+
+/**
+ * @brief The draw the internal calls that read inspected scripts act on. Null, with InvalidOperationException raised in
+ *        C#, when none draws or a window does: a window inspects no script. @p member names the API member.
+ */
+auto require_inspected_draw(const char* member) -> editor_draw*
+{
+    auto* draw = require_draw();
+    if(draw != nullptr && draw->window != nullptr)
+    {
+        dotnet::raise_exception("System",
+                                "InvalidOperationException",
+                                fmt::format("{} reads the values of an inspected script, and a window inspects none: "
+                                            "draw the window's own fields with DrawFields.",
+                                            member));
+        return nullptr;
     }
     return draw;
 }
@@ -275,12 +300,14 @@ void begin_editor_change(editor_draw& draw, const std::string& name, bool merges
     {
         return;
     }
-    auto* scn = script_system::find_owner_scene(draw.request->owner);
-    if(scn == nullptr)
+    if(draw.target_scene == nullptr)
     {
         return;
     }
-    auto recording = std::make_unique<scene_changes_recording>(*scn, name, draw.request->targets);
+    // A window's record starts with no entities saved: it saves what the code reaches.
+    static const std::vector<entt::handle> no_targets;
+    const auto& targets = draw.request != nullptr ? draw.request->targets : no_targets;
+    auto recording = std::make_unique<scene_changes_recording>(*draw.target_scene, name, targets);
     if(!recording->is_recording())
     {
         APPLOG_WARNING("'{}' changed the scene while another change was recorded, so it made no undo step.", name);
@@ -320,12 +347,12 @@ void validate_edited_scripts(editor_draw& draw)
 }
 
 /// After the editor's call: OnValidate, then the record becomes the undo step. A drawer's call inside another call
-/// leaves both to that call.
+/// leaves both to that call; a window inspects no script to validate.
 void finish_editor_change(editor_draw& draw)
 {
     if(draw.needs_validation)
     {
-        if(draw.parent == nullptr)
+        if(draw.parent == nullptr && draw.request != nullptr)
         {
             validate_edited_scripts(draw);
         }
@@ -358,6 +385,7 @@ public:
      * @param host The host whose drawers draw the values the editor or drawer asks a drawer for.
      * @param state_key What the rows' cell counts are kept by.
      * @param member_row What the rows labelled as a drawer's member show from the member's row; null for an editor.
+     * @param window The window drawn, whose fields window_fields draws; null for an editor or a drawer.
      */
     imgui_sink(rtti::context& ctx,
                custom_editor_host& host,
@@ -365,7 +393,8 @@ public:
                std::string type_name,
                std::string state_key,
                bool commands_disabled,
-               const custom_drawer_row* member_row = nullptr)
+               const custom_drawer_row* member_row = nullptr,
+               const editor_window_request* window = nullptr)
         : ctx_(ctx)
         , host_(host)
         , request_(request)
@@ -373,6 +402,7 @@ public:
         , state_key_(std::move(state_key))
         , commands_disabled_(commands_disabled)
         , member_row_(member_row)
+        , window_(window)
     {
     }
 
@@ -415,6 +445,48 @@ public:
         const widget_id widget(*this, "##default_rows");
         const script_member_filter_scope filter({}, {}, excluded);
         return draw_rows();
+    }
+
+    auto window_fields(const std::vector<std::string>& excluded) -> bool override
+    {
+        next_cell();
+        const widget_id widget(*this, "##window_fields");
+        if(window_ == nullptr || !window_->object)
+        {
+            return false;
+        }
+        const script_member_filter_scope filter({}, {}, excluded);
+        const script_member_owner_scope owner(window_->object);
+        entt::meta_any object{std::in_place_type<dotnet::object_pinned_ptr>, window_->object};
+        meta_any_proxy proxy;
+        proxy.impl->name = type_name_;
+        proxy.impl->type_name = type_name_;
+        proxy.impl->getter = [pinned = window_->object](entt::meta_any& result)
+        {
+            result = entt::meta_any{std::in_place_type<dotnet::object_pinned_ptr>, pinned};
+            return true;
+        };
+        // Each row writes its member into the window itself: there is nothing above the window to write.
+        proxy.impl->setter = [](meta_any_proxy&, const entt::meta_any&, uint64_t)
+        {
+            return true;
+        };
+        var_info info;
+        info.is_copyable = false;
+        // Entity fields pick and show the entities of the scene the window's code reaches.
+        auto& inspected = ctx_.get_cached<inspector_context>();
+        entt::registry* const previous_registry = inspected.inspected_registry;
+        inspected.inspected_registry = window_->target_scene != nullptr ? window_->target_scene->registry.get() : nullptr;
+        const auto restore_registry = hpp::finally(
+            [&]()
+            {
+                inspected.inspected_registry = previous_registry;
+            });
+        // The fields are the window's settings, not part of the scene: an edit makes no undo step.
+        const inspect_without_undo_scope no_undo;
+        const inspect_result drawn = inspect_var(ctx_, object, proxy, info);
+        result_ |= drawn;
+        return drawn.changed;
     }
 
     auto value_field(const std::string& label, entt::meta_any& value, const entt::attributes& attributes) -> bool override
@@ -823,6 +895,7 @@ private:
     std::string state_key_;
     bool commands_disabled_{};
     const custom_drawer_row* member_row_{};
+    const editor_window_request* window_{};
     bool is_mixed_{};
     int row_count_{};
     std::map<std::string, int> label_counts_;
@@ -891,13 +964,13 @@ auto draw_value(const std::string& label, T value, const entt::attributes& attri
 
 auto internal_m2n_get_target_count() -> int
 {
-    auto* draw = require_draw();
+    auto* draw = require_inspected_draw("An editor");
     return draw == nullptr ? 0 : static_cast<int>(draw->request->targets.size());
 }
 
 auto internal_m2n_get_target(int index) -> entt::entity
 {
-    auto* draw = require_draw();
+    auto* draw = require_inspected_draw("An editor");
     if(draw == nullptr || index < 0 || index >= static_cast<int>(draw->request->targets.size()))
     {
         return entt::entity(0);
@@ -908,13 +981,13 @@ auto internal_m2n_get_target(int index) -> entt::entity
 
 auto internal_m2n_is_editable() -> bool
 {
-    auto* draw = require_draw();
+    auto* draw = require_inspected_draw("SerializedProperty");
     return draw != nullptr && draw->is_editable;
 }
 
 auto internal_m2n_is_override(const std::vector<std::string>& segments) -> bool
 {
-    auto* draw = require_draw();
+    auto* draw = require_inspected_draw("SerializedProperty.isPrefabOverride");
     if(draw == nullptr)
     {
         return false;
@@ -948,7 +1021,7 @@ auto internal_m2n_is_override(const std::vector<std::string>& segments) -> bool
 
 auto internal_m2n_get_expanded(const std::string& path) -> bool
 {
-    auto* draw = require_draw();
+    auto* draw = require_inspected_draw("SerializedProperty.isExpanded");
     if(draw == nullptr)
     {
         return false;
@@ -960,7 +1033,7 @@ auto internal_m2n_get_expanded(const std::string& path) -> bool
 
 void internal_m2n_set_expanded(const std::string& path, bool expanded)
 {
-    if(auto* draw = require_draw(); draw != nullptr)
+    if(auto* draw = require_inspected_draw("SerializedProperty.isExpanded"); draw != nullptr)
     {
         get_expanded_states()[draw->type_name + "/" + path] = expanded;
     }
@@ -968,7 +1041,7 @@ void internal_m2n_set_expanded(const std::string& path, bool expanded)
 
 void internal_m2n_begin_change(const std::string& name)
 {
-    if(auto* draw = require_draw(); draw != nullptr)
+    if(auto* draw = require_inspected_draw("SerializedProperty"); draw != nullptr)
     {
         begin_editor_change(*draw, name, true);
     }
@@ -984,7 +1057,7 @@ void internal_m2n_set_mixed(bool mixed)
 
 auto internal_m2n_property_field(const std::vector<std::string>& path, const std::string& label) -> bool
 {
-    auto* draw = require_draw();
+    auto* draw = require_inspected_draw("PropertyField");
     if(draw == nullptr)
     {
         return false;
@@ -1002,7 +1075,7 @@ auto internal_m2n_property_field(const std::vector<std::string>& path, const std
 
 auto internal_m2n_drawer_field(const std::string& path, const std::string& label) -> int
 {
-    auto* draw = require_draw();
+    auto* draw = require_inspected_draw("PropertyField");
     if(draw == nullptr)
     {
         return -1;
@@ -1020,7 +1093,7 @@ auto internal_m2n_drawer_field(const std::string& path, const std::string& label
 
 auto internal_m2n_default_inspector(const std::vector<std::string>& excluded) -> bool
 {
-    auto* draw = require_draw();
+    auto* draw = require_inspected_draw("DrawDefaultInspector");
     if(draw == nullptr)
     {
         return false;
@@ -1028,6 +1101,31 @@ auto internal_m2n_default_inspector(const std::vector<std::string>& excluded) ->
     try
     {
         return draw->sink->default_inspector(excluded);
+    }
+    catch(const std::exception& e)
+    {
+        raise_in_script(e);
+        return false;
+    }
+}
+
+auto internal_m2n_draw_fields(const std::vector<std::string>& excluded) -> bool
+{
+    auto* draw = require_draw();
+    if(draw == nullptr)
+    {
+        return false;
+    }
+    if(draw->window == nullptr)
+    {
+        dotnet::raise_exception("System",
+                                "InvalidOperationException",
+                                "DrawFields draws an editor window's fields: call it from the window's OnGUI.");
+        return false;
+    }
+    try
+    {
+        return draw->sink->window_fields(excluded);
     }
     catch(const std::exception& e)
     {
@@ -1170,7 +1268,9 @@ auto internal_m2n_entity_field(const std::string& label, entt::entity value) -> 
     {
         return value;
     }
-    auto* registry = draw->request->owner.registry();
+    auto* registry = draw->request != nullptr       ? draw->request->owner.registry()
+                     : draw->target_scene != nullptr ? draw->target_scene->registry.get()
+                                                     : nullptr;
     entt::handle entity;
     if(registry != nullptr && value != entt::entity(0) && registry->valid(value))
     {
@@ -1293,7 +1393,7 @@ auto internal_m2n_button(const std::string& text) -> bool
 
 void internal_m2n_command_button(const std::string& method, const std::string& text)
 {
-    auto* draw = require_draw();
+    auto* draw = require_inspected_draw("CommandButton");
     if(draw == nullptr)
     {
         return;
@@ -1370,6 +1470,7 @@ void custom_editor_host::register_internal_calls()
     reg.add_internal_call("internal_m2n_property_field", script_internal_call(internal_m2n_property_field));
     reg.add_internal_call("internal_m2n_drawer_field", script_internal_call(internal_m2n_drawer_field));
     reg.add_internal_call("internal_m2n_default_inspector", script_internal_call(internal_m2n_default_inspector));
+    reg.add_internal_call("internal_m2n_draw_fields", script_internal_call(internal_m2n_draw_fields));
     reg.add_internal_call("internal_m2n_int_field", script_internal_call(internal_m2n_int_field));
     reg.add_internal_call("internal_m2n_long_field", script_internal_call(internal_m2n_long_field));
     reg.add_internal_call("internal_m2n_float_field", script_internal_call(internal_m2n_float_field));
@@ -1574,6 +1675,7 @@ auto custom_editor_host::draw(rtti::context& ctx, const custom_editor_request& r
     editor_draw draw;
     draw.ctx = &ctx;
     draw.request = &request;
+    draw.target_scene = scn;
     draw.sink = &sink;
     draw.type_name = type_name;
     draw.state_key = type_name;
@@ -1735,6 +1837,7 @@ auto custom_editor_host::draw_property(rtti::context& ctx, const std::string& pa
     editor_draw draw;
     draw.ctx = &ctx;
     draw.request = block;
+    draw.target_scene = scn;
     draw.sink = &sink;
     draw.parent = get_current_draw();
     draw.type_name = type_name;
@@ -1783,6 +1886,57 @@ auto custom_editor_host::draw_property(rtti::context& ctx, const std::string& pa
         return {};
     }
     return draw.result;
+}
+
+auto custom_editor_host::draw_window(rtti::context& ctx,
+                                     const editor_window_request& window,
+                                     const std::function<void()>& on_gui) -> hpp::optional<custom_editor_failure>
+{
+    // The calls that would read the block's script refuse a window before they reach the sink.
+    static const custom_editor_request no_block;
+    imgui_sink sink(ctx, *this, no_block, window.type_name, window.type_name, false, nullptr, &window);
+    editor_draw draw;
+    draw.ctx = &ctx;
+    draw.window = &window;
+    draw.target_scene = window.target_scene;
+    draw.sink = &sink;
+    draw.type_name = window.type_name;
+    draw.state_key = window.type_name;
+    draw.is_editable = true;
+
+    ImGuiErrorRecoveryState imgui_state;
+    ImGui::ErrorRecoveryStoreState(&imgui_state);
+    ImGuiTable* const outer_table = ImGui::GetCurrentContext()->CurrentTable;
+    hpp::optional<editor_failure> failure;
+    {
+        const current_draw_scope current(draw);
+        try
+        {
+            if(window.target_scene != nullptr)
+            {
+                ctx.get_cached<script_system>().run_in_script_scene(*window.target_scene, on_gui);
+            }
+            else
+            {
+                on_gui();
+            }
+        }
+        catch(const dotnet::thunk_exception& e)
+        {
+            failure = note_failure(window.type_name, e, describe_thrown(e));
+        }
+        catch(const dotnet::exception& e)
+        {
+            failure = note_failure(window.type_name, e, get_first_line(e.what()));
+        }
+        sink.close_scopes();
+    }
+    if(failure)
+    {
+        recover_imgui_state_quietly(imgui_state, outer_table);
+    }
+    finish_editor_change(draw);
+    return failure;
 }
 
 void custom_editor_host::end_frame()

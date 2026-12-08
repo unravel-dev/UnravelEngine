@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <functional>
 #include <type_traits>
+#include <utility>
 
 #include <core/string_utils/utils.h>
 
@@ -642,6 +643,13 @@ auto draw_script_member_with_drawer(rtti::context& ctx,
     return ctx.get_cached<editor_script_system>().get_custom_editors().draw_property(ctx, path, row);
 }
 
+/// The object whose members the Inspector draws whatever its type (script_member_owner_scope); null when none.
+auto get_script_member_owner() -> const void*&
+{
+    static const void* owner = nullptr;
+    return owner;
+}
+
 /// Draws the object about to be drawn with the C# drawer of its list's elements, when it is such an element: nothing
 /// when it is not one, or its default row must draw.
 auto draw_script_element_with_drawer(rtti::context& ctx) -> hpp::optional<inspect_result>
@@ -674,6 +682,16 @@ script_member_filter_scope::script_member_filter_scope(std::vector<std::string> 
 script_member_filter_scope::~script_member_filter_scope()
 {
     get_script_member_filters().pop_back();
+}
+
+script_member_owner_scope::script_member_owner_scope(const dotnet::object_pinned_ptr& object)
+    : previous_(std::exchange(get_script_member_owner(), object.get()))
+{
+}
+
+script_member_owner_scope::~script_member_owner_scope()
+{
+    get_script_member_owner() = previous_;
 }
 
 /**
@@ -2771,7 +2789,8 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
 
 
     auto& script_sys = ctx.get_cached<script_system>();
-    bool should_inspect = (type.is_serializable() || type.is_derived_from(script_sys.get_scriptable_component_base_type()));
+    bool should_inspect = pinned_ptr.get() == get_script_member_owner() || type.is_serializable() ||
+                          type.is_derived_from(script_sys.get_scriptable_component_base_type());
 
     auto object_inspector = get_object_inspector(type.get_name());
     if(object_inspector)

@@ -110,6 +110,12 @@ Builds and reloads:
 - A static in a surviving assembly that holds script instances, script `Type`s or delegates pins the
   unloaded app context: mark its class `[AutoStaticsCleanup]`. When an unload reports a leak, read the
   roots the report names before adding a cleanup. Details: [domain-unload.md](domain-unload.md).
+- C# editor windows hold objects of library types: `editor_window_host` drops every window (OnDisable,
+  then its fields are kept) before any script library unloads and makes the open ones again after an
+  editor library loads. A window whose type no library holds closes only once the libraries are
+  settled (`are_libraries_settled`); inside a build's own `on_script_recompile` that build still counts
+  as running, so the check repeats at frame end (`recheck_windows`). A close a window's own OnDisable
+  asks for is the drop under way (`window::is_dropping`).
 
 Async script code:
 
@@ -166,6 +172,15 @@ dotnetpp:
   value the drawer draws. `SerializedProperty` hands out and stores deep copies of lists and saved
   objects (`PropertyPath.DeepCopy`): a live reference would let an editor change the script outside the
   record.
+- Editor windows: `EditorWindow`, `Selection` and `WindowHost` (`inspector/`). `editor_window_host`
+  (`editor/editor/scripting/editor_windows.h`) keeps one window per type full name, with its title, its
+  open state and its fields as `save_members_to_string` writes them, in
+  `project_editor_settings::script_windows`. `WindowHost.internal_n2m_make` makes the object; its
+  fields load, then OnEnable runs, each in the scene editor scripts reach (`script_commands::get_scene`).
+  `imgui_panels` draws the windows after its panels (`editor_script_system::draw_windows`), each
+  `OnGUI` through `custom_editor_host::draw_window`: an `editor_draw` with `window` set and no
+  `request`, so the calls that read an inspected script refuse it (`require_inspected_draw`), and
+  `DrawFields` draws the window object through the Inspector under `script_member_owner_scope`.
 - Build: a `.cs` change calls `set_needs_recompile`; `check_for_recompile` schedules
   `create_compilation_job` on the pool; a successful build raises `events::on_script_recompile`, and the
   editor reloads the domains and the scenes (above).

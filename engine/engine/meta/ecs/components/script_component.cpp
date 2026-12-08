@@ -104,6 +104,16 @@ namespace
         const auto* path_ctx = serialization::get_path_context();
         return path_ctx == nullptr || path_ctx->should_serialize_property(path_ctx->get_current_path());
     }
+
+    /// Whether the next object saved or loaded is written by its members whatever its type: the object
+    /// save_members_to_string or load_members_from_string is given. The first save or load takes it, so the objects
+    /// inside keep the rule of script members (a serializable type, or a script component).
+    thread_local bool is_member_owner_pending{};
+
+    auto take_member_owner_pending() -> bool
+    {
+        return std::exchange(is_member_owner_pending, false);
+    }
 }
 
 REFLECT(script_component)
@@ -966,6 +976,7 @@ void save_mono_member(const dotnet::type& owner, const std::string& member, Save
 SAVE(dotnet::object)
 {
     using namespace unravel;
+    const bool is_member_owner = take_member_owner_pending();
     auto pinned_obj = dotnet::make_object_pinned(obj);
     // First, try object-level serializer (like inspector's get_object_inspector)
     using mono_object_serializer = std::function<bool(ser20::detail::OutputArchiveBase&, const dotnet::object&)>;
@@ -1031,7 +1042,8 @@ SAVE(dotnet::object)
 
     auto& ctx = engine::context();
     auto& script_sys = ctx.get_cached<script_system>();
-    bool should_serialize = (type.is_serializable() || type.is_derived_from(script_sys.get_scriptable_component_base_type()));
+    bool should_serialize = is_member_owner || type.is_serializable() ||
+                            type.is_derived_from(script_sys.get_scriptable_component_base_type());
 
     if(!should_serialize)
     {
@@ -1296,6 +1308,7 @@ SAVE(dotnet::object)
 LOAD(dotnet::object)
 {
     using namespace unravel;
+    const bool is_member_owner = take_member_owner_pending();
     
     auto pinned_obj = dotnet::make_object_pinned(obj);
     // First, try object-level serializer (like inspector's get_object_inspector)
@@ -1365,7 +1378,8 @@ LOAD(dotnet::object)
     
     auto& ctx = engine::context();
     auto& script_sys = ctx.get_cached<script_system>();
-    bool should_serialize = (type.is_serializable() || type.is_derived_from(script_sys.get_scriptable_component_base_type()));
+    bool should_serialize = is_member_owner || type.is_serializable() ||
+                            type.is_derived_from(script_sys.get_scriptable_component_base_type());
 
     if(!should_serialize)
     {
@@ -1837,6 +1851,53 @@ auto load_from_stream(std::istream& stream, entt::handle e, script_component::sc
     }
     pop_load_context(pushed);
     return was_successful;
+}
+
+auto save_members_to_string(const dotnet::object& object) -> std::string
+{
+    // The save names no registry, so Entity members are written as links to nothing.
+    const bool pushed = push_save_context();
+    std::ostringstream stream;
+    bool is_saved = false;
+    try
+    {
+        {
+            ser20::oarchive_associative_t ar(stream);
+            is_member_owner_pending = true;
+            ar(ser20::make_nvp("members", object));
+        }
+        is_saved = true;
+    }
+    catch(const std::exception& e)
+    {
+        APPLOG_WARNING("The members of {} were not saved: {}", object.get_type().get_fullname(), e.what());
+    }
+    is_member_owner_pending = false;
+    pop_save_context(pushed);
+    return is_saved ? stream.str() : std::string{};
+}
+
+auto load_members_from_string(const std::string& saved, dotnet::object& object) -> bool
+{
+    // The links of Entity members point at nothing, as they were saved: a registry of no scene reads them.
+    entt::registry no_scene;
+    const bool pushed = push_load_context(no_scene);
+    bool is_loaded = false;
+    try
+    {
+        std::istringstream stream(saved);
+        ser20::iarchive_associative_t ar(stream);
+        is_member_owner_pending = true;
+        ar(ser20::make_nvp("members", object));
+        is_loaded = true;
+    }
+    catch(const std::exception& e)
+    {
+        APPLOG_WARNING("The saved members of {} did not load: {}", object.get_type().get_fullname(), e.what());
+    }
+    is_member_owner_pending = false;
+    pop_load_context(pushed);
+    return is_loaded;
 }
 
 auto replace_script(entt::handle e,

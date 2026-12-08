@@ -497,8 +497,8 @@ namespace Unravel.EditorTools
     }
 
     /// <summary>
-    /// The editor's internal calls behind the editor API. Each raises InvalidOperationException when no editor is
-    /// drawing.
+    /// The editor's internal calls behind the editor API. Each raises InvalidOperationException when no editor, drawer
+    /// or window is drawing, and the calls that read inspected scripts raise it in a window.
     /// </summary>
     internal static class EditorInternal
     {
@@ -539,6 +539,9 @@ namespace Unravel.EditorTools
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         internal static extern bool internal_m2n_default_inspector(string[] excluded);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        internal static extern bool internal_m2n_draw_fields(string[] excluded);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         internal static extern int internal_m2n_int_field(string label, int value, int min, int max, bool isSlider);

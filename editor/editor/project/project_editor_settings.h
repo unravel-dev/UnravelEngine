@@ -5,9 +5,23 @@
 #include <engine/ecs/prefab.h>
 
 #include <string>
+#include <vector>
 
 namespace unravel
 {
+
+/// A C# editor window of the project's editor scripts (EditorWindow) as the project keeps it between sessions.
+struct script_window_state
+{
+    /// The window's type, by full name.
+    std::string type_name;
+    /// The title its tab shows.
+    std::string title;
+    /// Whether it is open.
+    bool is_open{};
+    /// Its public fields and properties, as the script member save writes them.
+    std::string fields;
+};
 
 /// Per-project editor state persisted in app:/editor/.
 /// Unlike deploy_settings (deployment config) or settings (runtime config),
@@ -37,6 +51,9 @@ struct project_editor_settings
         /// The view draws the shapes and labels scripts draw (Gizmos.Draw*).
         bool show_gizmos{true};
     } game_view;
+    /// The C# editor windows the project has opened: whether each is open, and its fields, which are kept while it
+    /// is closed and while its type is gone.
+    std::vector<script_window_state> script_windows;
 };
 
 } // namespace unravel

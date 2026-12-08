@@ -3,10 +3,10 @@
 The scripts of a game can also work for the people and agents who build it. A component can draw
 what it computes, lay out its rows in the Inspector, keep its own values in range, and offer the
 actions that set it up, all from the same C# file and without a line of editor code. This page shows
-the eight parts: drawing with `Gizmos`, the gizmo hooks, attributes that shape the Inspector's rows,
+the nine parts: drawing with `Gizmos`, the gizmo hooks, attributes that shape the Inspector's rows,
 `OnValidate` with field warnings, commands, editor scripts, which keep tools out of the game, custom
-editors, which draw a script's whole block in the Inspector, and property drawers, which draw one kind
-of value wherever it shows. It is written for people working in the editor and for agents driving
+editors, which draw a script's whole block in the Inspector, property drawers, which draw one kind
+of value wherever it shows, and editor windows, which are panels of their own. It is written for people working in the editor and for agents driving
 the editor over MCP; the last section maps the code for engine work.
 
 ## Quick start
@@ -73,6 +73,8 @@ and clear members while the game runs), in `engine:/data/scripts/samples/`.
   place of its default rows.
 - **Property drawer.** An editor script class that draws the rows of one type, or of the members
   that carry one attribute, in every script.
+- **Editor window.** An editor script class derived from `EditorWindow`: a panel of the editor that
+  the script draws, whose fields the project keeps.
 
 ## 1. Drawing with Gizmos
 
@@ -451,7 +453,74 @@ With these, every `FloatRange` in the project's scripts is a range slider, and e
   element of a list) marks the whole member overridden, as a custom editor's write does; the default
   rows mark the value alone.
 
-## 9. For agents: the same tools over MCP
+## 9. Editor windows
+
+An editor script can open a panel of its own: a class derived from `EditorWindow`, in an Editor
+folder. It docks, tabs and undocks as the editor's panels do, and draws with `EditorGUILayout`:
+
+```csharp
+// data/scripts/Editor/StackTool.cs
+using Unravel.Core;
+using Unravel.EditorTools;
+
+public class StackTool : EditorWindow
+{
+    [Range(0.1f, 10.0f)] public float step = 1.0f;
+    public string note = "Raise the selection one step at a time.";
+
+    [MenuItem("Windows/Level/Stack Tool")]
+    public static void Open()
+    {
+        GetWindow<StackTool>("Stack Tool");
+    }
+
+    public override void OnGUI()
+    {
+        DrawFields();
+        EditorGUILayout.LabelField("Selected", Selection.entities.Length.ToString());
+        if (EditorGUILayout.Button("Raise Selected"))
+        {
+            foreach (var entity in Selection.entities)
+            {
+                var position = entity.transform.position;
+                position.y += step;
+                entity.transform.position = position;
+            }
+        }
+    }
+}
+```
+
+Pick **Windows > Level > Stack Tool** in the menu bar: the window opens over the editor, and its tab
+docks wherever the editor's panels do.
+
+- `GetWindow<T>(title)` opens the window, or brings it to the front: the editor keeps one window of
+  each type. `Close()` closes it, `Focus()` brings it forward, `title` is its tab's title and
+  `hasFocus` says whether it had the keyboard focus when it was last drawn.
+- The window's public fields and properties, by the rules that save a script's, are kept per
+  project: through play, script reloads and editor restarts, and while it is closed. A project that
+  had the window open opens it again where it was docked. Its other members start over at each
+  reload, and an `Entity` field is empty after one.
+- `OnEnable` runs when the window is made (it opens, the project opens with it open, the scripts
+  reload), after its kept fields load. `OnDisable` runs when it is dropped (it closes, the scripts
+  reload, the project closes), before its fields are kept. `OnGUI` runs on every editor frame the
+  window is visible, in edit mode and in play; a window in a hidden tab is not drawn.
+- `DrawFields()` draws the window's own fields as the Inspector draws a script's, with their
+  attributes; names passed to it leave those members out. An edit changes the field at once and makes
+  no undo step: the fields are the window's settings, not part of the scene.
+- `Selection.activeEntity` and `Selection.entities` are the selected entities of the scene the window
+  works on: the scene being edited (the open prefab's in prefab mode), or the running game in play.
+- In edit mode a `Button` click records the scene changes made until `OnGUI` returns as one undo step
+  named after the button. In play, changes go to the running game and play end puts them back.
+- `PropertyField`, `DrawDefaultInspector` and `CommandButton` read an inspected script, and a window
+  inspects none: they throw `InvalidOperationException` there.
+- A window whose `OnGUI` throws shows a red note that names the exception, with a **Retry** button, in
+  place of its contents, and the log names it once. A window whose `OnEnable` throws stays closed, and
+  `GetWindow` throws `InvalidOperationException`.
+- A window whose type is gone, renamed or deleted, closes with a warning in the log. Its values are
+  kept for when the type returns.
+
+## 10. For agents: the same tools over MCP
 
 | Task | Tool |
 |---|---|
@@ -471,10 +540,11 @@ component's color gradient. A `[ContextMenuItem]` command is listed with the fie
 `scripts_set_sources_batch` builds the library each written file belongs to, and
 `scripts_get_compile_status` waits for the editor scripts' build too and lists its errors with the
 game's. A paused game keeps its shapes, so pausing and reading the draw list reads
-one frame of what the code believed. The editor's own guides, served by the MCP server, hold the
+one frame of what the code believed. An editor window is drawn for people: an agent opens one by
+running its `[MenuItem]` command and reads what its buttons change in the scene. The editor's own guides, served by the MCP server, hold the
 full rules (`scripting`, `scripting-api`, `verification`).
 
-## 10. When something looks wrong
+## 11. When something looks wrong
 
 - **Nothing is drawn.** Check the Game view's **Gizmos** toggle, or the Scene view's **Gizmos**
   menu (its master switch and the Scripts row). Code in `OnUpdate` draws only in play; edit mode
@@ -507,8 +577,14 @@ full rules (`scripting`, `scripting-api`, `verification`).
   a constructor without parameters and name a type or a `PropertyAttribute` other than a script
   component in `[CustomPropertyDrawer]`; the log names a drawer that breaks one of these. A red note
   under the row names the exception it threw.
+- **An editor window does not open.** Its class must be in an Editor folder, derive from
+  `EditorWindow`, not be abstract and have a constructor without parameters. When its `OnEnable`
+  throws, the log names the exception and the window stays closed.
+- **A window forgets a value after play or a reload.** Only its public fields and properties are
+  kept, by the rules that save a script's; its other members start over, and an `Entity` field is
+  empty after each reload.
 
-## 11. Where it lives (engine work)
+## 12. Where it lives (engine work)
 
 | Part | Files |
 |---|---|
@@ -520,4 +596,5 @@ full rules (`scripting`, `scripting-api`, `verification`).
 | Editor UI | `editor/editor/hub/panels/scene_panel/gizmos_menu.cpp` (Scripts row), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_script.cpp` (row warnings, buttons), the header panel's menus |
 | Editor scripts | `editor/editor/scripting/editor_script_system.h` (loads and unloads their libraries), `engine/engine/scripting/ecs/systems/script_system.h` (the library registry: `register_library`, `get_script_library`, `install_library`), `editor/core/asset_compiler/asset_compiler.h` (`register_editor_script_libraries`, `build_script_library`), `editor/core/deploy/files.h` (`is_shipped_compiled_file`) |
 | Custom editors and drawers | `editor_data/data/scripts/inspector/` (`Editor`, `PropertyDrawer`, `CustomPropertyDrawerAttribute`, `SerializedObject`, `SerializedProperty`, `EditorGUILayout`, `EditorGUI`, `EditorHost`: the editors and drawers the Inspector made, by script block and value), `editor/editor/scripting/custom_editors.h` (the host, its internal calls and the Inspector's widget sink), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_entity.cpp` (where a script block hands over to its editor), `inspector_script.cpp` (where a member's or an element's row hands over to its drawer) |
+| Editor windows | `editor_data/data/scripts/inspector/` (`EditorWindow`, `Selection`, `WindowHost`), `editor/editor/scripting/editor_windows.h` (the window host: it makes, draws, drops and keeps the windows), `editor/editor/project/project_editor_settings.h` (`script_windows`, the windows a project keeps), `editor/editor/scripting/custom_editors.h` (`draw_window`: the draw a window's calls act on) |
 | MCP | `editor/editor/system/mcp/mcp_tools_scripts.cpp`, `editor/editor/system/mcp/mcp_tools_viewport.cpp`, `editor/editor/system/mcp/mcp_tools_scene.cpp` |

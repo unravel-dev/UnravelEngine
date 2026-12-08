@@ -1,6 +1,7 @@
 #pragma once
 
 #include "custom_editors.h"
+#include "editor_windows.h"
 
 #include <asset_compiler/asset_compiler.h>
 #include <context/context.hpp>
@@ -42,6 +43,12 @@ public:
     /// The C# custom editors of the loaded editor libraries, which the Inspector draws scripts with.
     auto get_custom_editors() -> custom_editor_host&;
 
+    /// The C# editor windows of the loaded editor libraries.
+    auto get_editor_windows() -> editor_window_host&;
+
+    /// Draws the open editor windows; once a frame, after the editor's panels. Main thread.
+    void draw_windows(rtti::context& ctx);
+
     /// True while a build of an editor library is queued or running, or a finished one waits to load. Main thread.
     static auto is_build_pending(const script_system& scripts) -> bool;
 
@@ -63,6 +70,8 @@ private:
     void on_library_unloading(rtti::context& ctx, const std::string& library);
     void on_script_recompile(rtti::context& ctx, const std::string& library, uint64_t version);
     void on_frame_end(rtti::context& ctx, const frame_times& times);
+    void on_project_opened(rtti::context& ctx);
+    void on_close_project(rtti::context& ctx);
 
     /// Whether every library @p library is built against is loaded: the engine's, and for the project's editor
     /// scripts the game's and the editor's API when it has scripts.
@@ -73,13 +82,23 @@ private:
     void load_or_build(rtti::context& ctx, const std::string& library);
     void load(rtti::context& ctx, const std::string& library);
     void unload(rtti::context& ctx, const std::string& library);
-    /// Gives the custom editors the editor libraries loaded now, the editor's API first.
+    /// Gives the custom editors and the windows the editor libraries loaded now, the editor's API first.
     void update_custom_editor_libraries();
+    /// Whether every editor library that holds scripts is loaded and no build of one is pending: a window type none
+    /// of them holds then is gone.
+    auto are_libraries_settled(rtti::context& ctx) const -> bool;
+    /// Makes the open windows that are not made, once a library loaded or a load ended without one.
+    void make_windows(rtti::context& ctx);
+    /// Looks again at the windows waiting for a type once the libraries are settled; at the end of a frame.
+    void recheck_windows(rtti::context& ctx);
     /// Logs once for each script component type of the project's editor scripts that an entity cannot take there.
     void warn_about_component_types(script_system& scripts, const dotnet::assembly& assembly);
 
     std::map<std::string, loaded_library> loaded_;
     custom_editor_host custom_editors_;
+    editor_window_host windows_;
+    /// Whether windows were made while the libraries were not settled: the next frame looks at them again.
+    bool needs_window_recheck_{};
     std::set<std::string> warned_component_types_;
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
 };

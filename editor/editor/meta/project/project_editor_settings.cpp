@@ -4,6 +4,7 @@
 #include <serialization/associative_archive.h>
 #include <serialization/binary_archive.h>
 #include <serialization/types/string.hpp>
+#include <serialization/types/vector.hpp>
 #include <engine/meta/assets/asset_handle.hpp>
 #include <engine/meta/core/math/vector.hpp>
 
@@ -58,6 +59,22 @@ SAVE_INLINE(project_editor_settings::game_view_setup)
 LOAD_INLINE(project_editor_settings::game_view_setup)
 {
     try_load(ar, ser20::make_nvp("show_gizmos", obj.show_gizmos));
+}
+
+SAVE_INLINE(script_window_state)
+{
+    try_save(ar, ser20::make_nvp("type_name", obj.type_name));
+    try_save(ar, ser20::make_nvp("title", obj.title));
+    try_save(ar, ser20::make_nvp("is_open", obj.is_open));
+    try_save(ar, ser20::make_nvp("fields", obj.fields));
+}
+
+LOAD_INLINE(script_window_state)
+{
+    try_load(ar, ser20::make_nvp("type_name", obj.type_name));
+    try_load(ar, ser20::make_nvp("title", obj.title));
+    try_load(ar, ser20::make_nvp("is_open", obj.is_open));
+    try_load(ar, ser20::make_nvp("fields", obj.fields));
 }
 
 SERIALIZE_INLINE(billboard_gizmos)
@@ -126,6 +143,7 @@ SAVE(project_editor_settings)
     try_save(ar, ser20::make_nvp("profiles", obj.profiles));
     try_save(ar, ser20::make_nvp("gizmos", obj.gizmos));
     try_save(ar, ser20::make_nvp("game_view", obj.game_view));
+    try_save(ar, ser20::make_nvp("script_windows", obj.script_windows));
 }
 SAVE_INSTANTIATE(project_editor_settings, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(project_editor_settings, ser20::oarchive_binary_t);
@@ -136,6 +154,8 @@ LOAD(project_editor_settings)
     try_load(ar, ser20::make_nvp("profiles", obj.profiles));
     try_load(ar, ser20::make_nvp("gizmos", obj.gizmos));
     try_load(ar, ser20::make_nvp("game_view", obj.game_view));
+    // A file without the list keeps no windows.
+    try_load(ar, ser20::make_nvp("script_windows", obj.script_windows));
 }
 LOAD_INSTANTIATE(project_editor_settings, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(project_editor_settings, ser20::iarchive_binary_t);

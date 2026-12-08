@@ -7,6 +7,7 @@
 #include <imgui/imgui_internal.h>
 #include <editor/imgui/integration/imgui_notify.h>
 #include <editor/imgui/integration/imgui_messagebox.h>
+#include <editor/scripting/editor_script_system.h>
 
 #include <logging/logging.h>
 
@@ -208,6 +209,8 @@ void imgui_panels::on_frame_ui_render(rtti::context& ctx)
         project_settings_panel_->on_frame_ui_render(ctx, PROJECT_SETTINGS_VIEW);
 
         editor_settings_panel_->on_frame_ui_render(ctx, EDITOR_SETTINGS_VIEW);
+
+        ctx.get_cached<editor_script_system>().draw_windows(ctx);
     }
 
     footer_panel_->on_frame_ui_render(ctx,

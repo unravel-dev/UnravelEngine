@@ -81,6 +81,10 @@ each time it opens the project, so this project's own rules belong in `AGENTS.md
   `[CustomPropertyDrawer(typeof(T))]`, `T` a serializable type or a `PropertyAttribute`: its
   `OnGUI(property, label)` draws every such value's row, list elements included, and writes through
   `property` as a custom editor does.
+- A tool panel is an editor script class derived from `EditorWindow`, opened by a static
+  `[MenuItem("Windows/...")]` method that calls `GetWindow<T>("Title")`: its `OnGUI` draws with
+  `EditorGUILayout`, `DrawFields()` draws its own fields, `Selection.entities` lists the selected
+  entities, and the project keeps its public fields across play, reloads and restarts.
 
 ## RCSS / RmlUi
 

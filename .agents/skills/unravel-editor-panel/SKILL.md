@@ -214,7 +214,9 @@ window (`unravel-editor-mcp`), prefab editing and override paths (`unravel-prefa
 - `imgui_panels` (`editor/editor/hub/panels/panel.h`) constructs every panel, calls their
   `init` / `deinit`, forwards the frame events to the viewport panels and draws all of them
   from `on_frame_ui_render` (the editor's `ui_events`, `editor/editor/events.h`). `hub` shows
-  the start page while no project is open and the panels once one is.
+  the start page while no project is open and the panels once one is. After the panels it draws
+  the C# editor windows of the editor scripts (`editor_script_system::draw_windows`, skill
+  `unravel-scripting`), each named `<title>###<type>` so a new title keeps its dock place.
 - Most panels derive from `panel_base`: `render_panel` opens the window with
   `get_window_flags()` (a menu bar by default) and calls `draw_ui`; `set_visible_force` /
   `hold_visible_force` keep a hidden view rendering for captures. Default docking is in

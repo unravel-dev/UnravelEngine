@@ -1,6 +1,7 @@
 #include "editor_script_system.h"
 
 #include <asset_compiler/asset_compiler.h>
+#include <editor/events.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/events.h>
 #include <engine/scripting/ecs/systems/script_system.h>
@@ -8,6 +9,7 @@
 #include <logging/logging.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace unravel
 {
@@ -42,7 +44,10 @@ auto editor_script_system::init(rtti::context& ctx) -> bool
     ev.on_script_library_unloading.connect(sentinel_, this, &editor_script_system::on_library_unloading);
     ev.on_script_recompile.connect(sentinel_, this, &editor_script_system::on_script_recompile);
     ev.on_frame_end.connect(sentinel_, this, &editor_script_system::on_frame_end);
+    ev.on_project_opened.connect(sentinel_, this, &editor_script_system::on_project_opened);
+    ctx.get_cached<ui_events>().on_close_project.connect(sentinel_, this, &editor_script_system::on_close_project);
     custom_editor_host::register_internal_calls();
+    editor_window_host::register_internal_calls();
 
     // The engine's library loads while the engine's systems initialize, before this exists.
     auto& scripts = ctx.get_cached<script_system>();
@@ -59,6 +64,9 @@ auto editor_script_system::init(rtti::context& ctx) -> bool
 
 auto editor_script_system::deinit(rtti::context& ctx) -> bool
 {
+    // The project closes after this: its editor settings take the windows' values now, while their libraries are
+    // loaded, and the close saves them.
+    windows_.close_project(ctx);
     unload(ctx, asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY);
     unload(ctx, asset_compiler::EDITOR_SCRIPT_LIBRARY);
     sentinel_.reset();
@@ -74,6 +82,16 @@ auto editor_script_system::get_project_editor_assembly() const -> dotnet::assemb
 auto editor_script_system::get_custom_editors() -> custom_editor_host&
 {
     return custom_editors_;
+}
+
+auto editor_script_system::get_editor_windows() -> editor_window_host&
+{
+    return windows_;
+}
+
+void editor_script_system::draw_windows(rtti::context& ctx)
+{
+    windows_.draw(ctx, custom_editors_);
 }
 
 auto editor_script_system::is_build_pending(const script_system& scripts) -> bool
@@ -123,7 +141,8 @@ void editor_script_system::on_library_loaded(rtti::context& ctx, const std::stri
 
 void editor_script_system::on_library_unloading(rtti::context& ctx, const std::string& library)
 {
-    // Editors keep the scripts they draw: they go before any library does.
+    // Editors keep the scripts they draw, and windows the types of their libraries: they go before any library does.
+    windows_.drop_windows(ctx);
     custom_editors_.clear();
     // A library built against the one going would keep it loaded.
     if(library == "app" || library == "engine")
@@ -157,9 +176,22 @@ void editor_script_system::on_script_recompile(rtti::context& ctx, const std::st
 
 void editor_script_system::on_frame_end(rtti::context& ctx, const frame_times& times)
 {
-    (void)ctx;
     (void)times;
     custom_editors_.end_frame();
+    recheck_windows(ctx);
+}
+
+void editor_script_system::on_project_opened(rtti::context& ctx)
+{
+    // The project's editor libraries may have loaded during the open, before its editor settings did.
+    const bool settled = are_libraries_settled(ctx);
+    windows_.open_project(ctx, settled);
+    needs_window_recheck_ = !settled;
+}
+
+void editor_script_system::on_close_project(rtti::context& ctx)
+{
+    windows_.close_project(ctx);
 }
 
 auto editor_script_system::are_references_loaded(rtti::context& ctx, const std::string& library) const -> bool
@@ -185,6 +217,8 @@ void editor_script_system::load_or_build(rtti::context& ctx, const std::string& 
         // It loads once they have (on_library_loaded, on_script_recompile). A build that finished meanwhile goes into
         // place now, so nothing waits for its reload.
         scripts.install_library(library);
+        // Windows of the libraries still loaded open again; the others wait for theirs.
+        make_windows(ctx);
         return;
     }
     if(!has_scripts(ctx, library))
@@ -193,15 +227,19 @@ void editor_script_system::load_or_build(rtti::context& ctx, const std::string& 
         // otherwise.
         unload(ctx, library);
         script_system::remove_compiled_lib(scripts.install_library(library));
+        // The window types it held are gone.
+        make_windows(ctx);
         return;
     }
     if(!script_system::is_library_current(ctx, library, script_system::get_script_debug_mode()))
     {
         script_system::set_needs_recompile(library);
+        make_windows(ctx);
         return;
     }
     unload(ctx, library);
     load(ctx, library);
+    make_windows(ctx);
 }
 
 void editor_script_system::load(rtti::context& ctx, const std::string& library)
@@ -232,6 +270,7 @@ void editor_script_system::load(rtti::context& ctx, const std::string& library)
     if(library == asset_compiler::EDITOR_SCRIPT_LIBRARY)
     {
         custom_editors_.on_api_loaded(loaded.assembly);
+        windows_.on_api_loaded(loaded.assembly);
     }
     loaded_[library] = std::move(loaded);
     update_custom_editor_libraries();
@@ -249,10 +288,12 @@ void editor_script_system::unload(rtti::context& ctx, const std::string& library
     {
         ctx.get_cached<script_system>().set_command_library(library, {});
     }
-    // Editors and their registrations hold the library's types.
+    // Windows, editors and their registrations hold the library's types.
+    windows_.drop_windows(ctx);
     if(library == asset_compiler::EDITOR_SCRIPT_LIBRARY)
     {
         custom_editors_.on_api_unloading();
+        windows_.on_api_unloading();
     }
     else
     {
@@ -276,7 +317,42 @@ void editor_script_system::update_custom_editor_libraries()
             libraries.push_back(found->second.assembly);
         }
     }
+    windows_.set_libraries(libraries);
     custom_editors_.set_libraries(std::move(libraries));
+}
+
+auto editor_script_system::are_libraries_settled(rtti::context& ctx) const -> bool
+{
+    const auto& scripts = ctx.get_cached<script_system>();
+    if(is_build_pending(scripts))
+    {
+        return false;
+    }
+    for(const std::string library : {asset_compiler::EDITOR_SCRIPT_LIBRARY, asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY})
+    {
+        if(!loaded_.contains(library) && has_scripts(ctx, library))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+void editor_script_system::make_windows(rtti::context& ctx)
+{
+    const bool settled = are_libraries_settled(ctx);
+    windows_.make_windows(ctx, settled);
+    // A load inside a build's own event still counts that build as running.
+    needs_window_recheck_ = !settled;
+}
+
+void editor_script_system::recheck_windows(rtti::context& ctx)
+{
+    // Not settled for want of a build that failed or is queued: the load after that build makes them.
+    if(std::exchange(needs_window_recheck_, false) && are_libraries_settled(ctx))
+    {
+        windows_.make_windows(ctx, true);
+    }
 }
 
 void editor_script_system::warn_about_component_types(script_system& scripts, const dotnet::assembly& assembly)

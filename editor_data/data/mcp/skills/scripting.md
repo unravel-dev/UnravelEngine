@@ -1,7 +1,7 @@
 ---
 name: scripting
 title: C# scripting workflow
-description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus what scripts add to the editor - Inspector attributes (headers, ranges, conditions, help boxes, field menu items), gizmo hooks, OnValidate with its field warnings, [ContextMenu] and [MenuItem] commands that run as one undo step, editor scripts in Editor folders, which the game does not ship, custom editors that draw a script's Inspector block in C#, and property drawers that draw one type's or one attribute's rows.
+description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus what scripts add to the editor - Inspector attributes (headers, ranges, conditions, help boxes, field menu items), gizmo hooks, OnValidate with its field warnings, [ContextMenu] and [MenuItem] commands that run as one undo step, editor scripts in Editor folders, which the game does not ship, custom editors that draw a script's Inspector block in C#, property drawers that draw one type's or one attribute's rows, and editor windows, panels a script draws with fields the project keeps.
 order: 60
 ---
 # C# scripting workflow
@@ -243,6 +243,31 @@ menus, and agents with scripts_run_command, and each run is one undo step.
   Inspector cannot use is named in a warning in the log.
 - On a prefab instance, a drawer's write of a value inside a member marks
   the whole member overridden.
+
+## Editor windows: panels an editor script draws
+
+- An editor script class derived from `EditorWindow` (namespace
+  `Unravel.EditorTools`) is a panel of the editor that docks and tabs as the
+  editor's own do. A static `[MenuItem("Windows/...")]` method opens it with
+  `GetWindow<T>("Title")`, which also brings an open one to the front: the
+  editor keeps one window of each type. Run that command with
+  scripts_run_command to open it.
+- `OnGUI` draws it with `EditorGUILayout` on every editor frame it is
+  visible, in edit mode and in play. `DrawFields()` draws its own public
+  fields as the Inspector draws a script's; those edits make no undo step.
+  `Selection.activeEntity` and `Selection.entities` are the selected entities
+  of the edited scene, or of the running game in play. A `Button`'s branch
+  that changes the scene is one undo step named after the button, in edit
+  mode. `PropertyField`, `DrawDefaultInspector` and `CommandButton` throw in a
+  window: it inspects no script.
+- Its public fields and properties are kept per project, through play,
+  reloads, editor restarts and while it is closed; an `Entity` field is empty
+  after each reload. `OnEnable` runs after they load, `OnDisable` before they
+  are kept, and a window open when the project closed opens again with it.
+- A window is drawn for people: no tool reads its rows. Read what its buttons
+  change in the scene. An `OnGUI` that throws shows a note in the window and
+  is logged once; an `OnEnable` that throws keeps it closed and is logged; a
+  window whose type is gone closes with a warning that names it.
 
 ## Do
 

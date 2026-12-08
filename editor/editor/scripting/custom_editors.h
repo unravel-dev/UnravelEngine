@@ -21,6 +21,8 @@
 namespace unravel
 {
 
+struct scene;
+
 /**
  * @brief Where the widget calls of a C# custom editor go (EditorGUILayout): the Inspector's sink draws them with
  *        ImGui. Each call is one widget, in the order the editor makes them.
@@ -47,6 +49,9 @@ public:
     virtual auto drawer_field(const std::string& path, const std::string& label) -> int = 0;
     /// The default rows of every member but @p excluded. Returns whether one changed a value.
     virtual auto default_inspector(const std::vector<std::string>& excluded) -> bool = 0;
+    /// The rows of the public fields and properties of the editor window drawn, but @p excluded; their edits make no
+    /// undo step. Returns whether one changed a value.
+    virtual auto window_fields(const std::vector<std::string>& excluded) -> bool = 0;
     /**
      * @brief A row that edits @p value in place with the Inspector's widget for its type. @p attributes are what the
      *        Inspector's widgets read from meta attributes: a number's "min" and "max", "opaque" and "hdr" for a color,
@@ -108,6 +113,26 @@ struct custom_editor_request
     /// How many row segments (prefab_override_context::row_segments) name the script itself: its values' rows are
     /// named from there down, whatever row a drawer draws them from.
     size_t path_depth{};
+};
+
+/// An editor window a C# OnGUI draws (EditorWindow).
+struct editor_window_request
+{
+    /// The window type's full name: its foldouts and rows are kept by it.
+    std::string type_name;
+    /// The window: DrawFields draws its public fields and properties.
+    dotnet::object_pinned_ptr object;
+    /// The scene the window's code reaches and a Button's undo step records: the edited one, the game while playing.
+    scene* target_scene{};
+};
+
+/// What an editor's, a drawer's or a window's C# code threw, for the note that says so.
+struct custom_editor_failure
+{
+    /// The exception's type and the first line of its message.
+    std::string summary;
+    /// The exception's whole text, its stack included.
+    std::string details;
 };
 
 /**
@@ -202,19 +227,23 @@ public:
      */
     auto draw_property(rtti::context& ctx, const std::string& path, const custom_drawer_row& row)
         -> hpp::optional<inspect_result>;
+    /**
+     * @brief Draws an editor window into the ImGui window open now: @p on_gui calls its C# OnGUI, whose widgets draw as
+     *        the Inspector's rows. In edit mode a Button's click records the scene changes made until @p on_gui returns
+     *        as one undo step named after the button; while playing nothing is recorded. The members that read an
+     *        inspected script raise InvalidOperationException. Main thread.
+     * @return What @p on_gui threw, logged once per text: the scopes it left open are closed and ImGui's state is
+     *         restored. Nothing when it returned.
+     */
+    auto draw_window(rtti::context& ctx, const editor_window_request& window, const std::function<void()>& on_gui)
+        -> hpp::optional<custom_editor_failure>;
     /// Drops the editors and drawers no Inspector drew this frame; once a frame.
     void end_frame();
 
 private:
     struct invokers;
 
-    /// What a script type's editor threw: the exception's type and message for the note, its whole text for the
-    /// note's tooltip.
-    struct editor_failure
-    {
-        std::string summary;
-        std::string details;
-    };
+    using editor_failure = custom_editor_failure;
 
     void register_editors();
     /// The default rows under a note naming what the script type's editor threw.

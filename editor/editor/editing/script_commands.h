@@ -25,6 +25,10 @@ namespace script_commands
 
 using command = script_system::script_command;
 
+/// The scene commands and editor windows run in: the game while playing, else the scene being edited (the open
+/// prefab's in prefab mode).
+auto get_scene(rtti::context& ctx) -> scene*;
+
 /// The commands of the loaded script libraries; empty while scripting is not loaded. Main thread.
 auto get_commands(rtti::context& ctx) -> const std::vector<command>&;
 
