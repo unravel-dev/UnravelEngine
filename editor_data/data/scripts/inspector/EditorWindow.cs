@@ -62,7 +62,8 @@ namespace Unravel.EditorTools
 
         /// <summary>
         /// Opens the window of type <typeparamref name="T"/>, or brings it to the front when it is open already: the
-        /// editor keeps one window of each type.
+        /// editor keeps one window of each type. It first opens as a tab beside the Inspector, and later where it
+        /// was last.
         /// </summary>
         /// <typeparam name="T">The window's type: an editor script class derived from <see cref="EditorWindow"/>,
         /// with a constructor without parameters.</typeparam>

@@ -123,6 +123,10 @@ void imgui_panels::on_frame_before_render(rtti::context& ctx, const frame_times&
 
 void imgui_panels::on_frame_render(rtti::context& ctx, const frame_times& times)
 {
+    // A layout asked for goes in place here, between ImGui frames: the editor's ImGui frame starts after this, in the
+    // last handler of the render event.
+    layout_manager_.apply_requested_layout();
+
     scene_panel_->on_frame_render(ctx, times);
     game_panel_->on_frame_render(ctx, times);
     material_graph_panel_->on_frame_render(ctx, times);

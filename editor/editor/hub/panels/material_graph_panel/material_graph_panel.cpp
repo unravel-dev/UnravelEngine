@@ -241,12 +241,13 @@ void material_graph_panel::on_frame_ui_render(rtti::context& ctx, const char* na
     {
         show_request_ = false;
         show_ = true;
-        ImGui::SetNextWindowSize(ImGui::GetMainViewport()->Size * 0.7f, ImGuiCond_Once);
         ImGui::SetNextWindowFocus();
     }
     bool is_drawn = false;
     if(show_)
     {
+        // The size it first opens at, given again by a layout that has no place for it.
+        ImGui::SetNextWindowSize(ImGui::GetMainViewport()->Size * 0.7f, ImGuiCond_FirstUseEver);
         if(ImGui::Begin(name, &show_, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
         {
             focused_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);

@@ -43,6 +43,12 @@ void build_dockspace(ImGuiID dockspace_id /*, ImVec2 size*/)
 }
 } // namespace
 
+auto dockspace::get_script_window_dock_id() -> ImGuiID
+{
+    const ImGuiWindow* inspector = ImGui::FindWindowByName(INSPECTOR_VIEW);
+    return inspector != nullptr ? inspector->DockId : 0;
+}
+
 void dockspace::on_frame_ui_render(float headerSize, float footerSize)
 {
     const ImGuiDockNodeFlags dockspace_flags = ImGuiDockNodeFlags_None;
@@ -69,6 +75,7 @@ void dockspace::on_frame_ui_render(float headerSize, float footerSize)
     {
         build_dockspace(dockspace_id);
         refresh();
+        is_default_layout_new_ = true;
     }
     ImGui::DockSpace(dockspace_id, dockspaceSize, dockspace_flags);
     ImGui::End();
@@ -86,20 +93,36 @@ void dockspace::execute_dock_builder_order_and_focus_workaround()
     // only execute if we are in the second frame of our program
     int& i = reset_focus_counter_;
 
-    static const std::vector<const char*> focused_dock_tabs{SCENE_VIEW, CONTENT_VIEW, PROFILER_VIEW};
+    /// A tab the sequence shows, and whether only a default layout built now asks for it.
+    struct focused_dock_tab
+    {
+        const char* name;
+        bool is_for_new_layout;
+    };
+    // The Inspector's node holds the windows opened by scripts in a default layout built now, and shows the tab added
+    // last. In a layout read back, that node shows the tab it was left on.
+    static const std::vector<focused_dock_tab> focused_dock_tabs{{SCENE_VIEW, false},
+                                                                 {INSPECTOR_VIEW, true},
+                                                                 {CONTENT_VIEW, false},
+                                                                 {PROFILER_VIEW, false}};
 
     int tabs_count = int(focused_dock_tabs.size());
     if(i < tabs_count)
     {
         for(int tab_idx = 0; tab_idx < tabs_count; ++tab_idx)
         {
-            if(i == tab_idx)
+            const auto& tab = focused_dock_tabs[tab_idx];
+            if(i == tab_idx && (!tab.is_for_new_layout || is_default_layout_new_))
             {
-                ImGui::FocusWindow(ImGui::FindWindowByName(focused_dock_tabs[tab_idx]));
+                ImGui::FocusWindow(ImGui::FindWindowByName(tab.name));
             }
         }
 
         i++;
+    }
+    if(i >= tabs_count)
+    {
+        is_default_layout_new_ = false;
     }
 
     

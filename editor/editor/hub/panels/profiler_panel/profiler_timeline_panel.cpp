@@ -948,7 +948,6 @@ void profiler_timeline_panel::on_frame_ui_render(rtti::context& ctx, const char*
     {
         show_request_ = false;
         show_ = true;
-        ImGui::SetNextWindowSize(ImGui::GetMainViewport()->Size * 0.5f, ImGuiCond_Once);
     }
 
     if(!show_)
@@ -956,6 +955,8 @@ void profiler_timeline_panel::on_frame_ui_render(rtti::context& ctx, const char*
         return;
     }
 
+    // The size it first opens at, given again by a layout that has no place for it.
+    ImGui::SetNextWindowSize(ImGui::GetMainViewport()->Size * 0.5f, ImGuiCond_FirstUseEver);
     if(ImGui::Begin(name, &show_))
     {
         draw_ui(ctx);

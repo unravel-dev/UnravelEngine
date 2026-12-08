@@ -497,8 +497,9 @@ public class StackTool : EditorWindow
 }
 ```
 
-Pick **Windows > Level > Stack Tool** in the menu bar: the window opens over the editor, and its tab
-docks wherever the editor's panels do.
+Pick **Windows > Level > Stack Tool** in the menu bar: the window opens as a tab beside the
+Inspector, and docks, tabs and floats wherever the editor's panels do. **Reset** in the Layouts
+panel, or a saved layout that does not hold the window, puts it back beside the Inspector.
 
 - `GetWindow<T>(title)` opens the window, or brings it to the front: the editor keeps one window of
   each type. `Close()` closes it, `Focus()` brings it forward, `title` is its tab's title and
@@ -510,7 +511,8 @@ docks wherever the editor's panels do.
 - `OnEnable` runs when the window is made (it opens, the project opens with it open, the scripts
   reload), after its kept fields load. `OnDisable` runs when it is dropped (it closes, the scripts
   reload, the project closes), before its fields are kept. `OnGUI` runs on every editor frame the
-  window is visible, in edit mode and in play; a window in a hidden tab is not drawn.
+  window is visible, in edit mode and in play; a window in a hidden tab is not drawn. While the
+  editor scripts load, an open window keeps its tab and shows a note in place of its `OnGUI`.
 - `DrawFields()` draws the window's own fields as the Inspector draws a script's, with their
   attributes; names passed to it leave those members out. An edit changes the field at once and makes
   no undo step: the fields are the window's settings, not part of the scene.

@@ -3,6 +3,7 @@
 
 #include <editor/editing/editing_manager.h>
 #include <editor/editing/script_commands.h>
+#include <editor/hub/panels/dockspace.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspector.h>
 #include <editor/imgui/integration/imgui.h>
 #include <editor/imgui/integration/imgui_style.h>
@@ -13,6 +14,7 @@
 #include <engine/scripting/ecs/systems/bindings/script_glue_common.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 
+#include <imgui/imgui_internal.h>
 #include <logging/logging.h>
 
 namespace unravel
@@ -622,14 +624,14 @@ auto editor_window_host::write_fields(rtti::context& ctx,
 
 void editor_window_host::draw(rtti::context& ctx, custom_editor_host& custom_editors)
 {
-    if(!invokers_ || windows_.empty())
+    if(windows_.empty())
     {
         return;
     }
     is_drawing_ = true;
     for(auto& [name, entry] : windows_)
     {
-        if(entry.state.is_open && entry.object)
+        if(entry.state.is_open)
         {
             draw_window(ctx, custom_editors, entry);
         }
@@ -781,6 +783,13 @@ void editor_window_host::draw_window(rtti::context& ctx, custom_editor_host& cus
     const float font_size = ImGui::GetFontSize();
     ImGui::SetNextWindowSize(ImVec2(font_size * 28.0f, font_size * 24.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    const ImGuiID first_dock_id = dockspace::get_script_window_dock_id();
+    if(first_dock_id != 0)
+    {
+        ImGui::SetNextWindowDockID(first_dock_id, ImGuiCond_FirstUseEver);
+        // The position above is where the window floats once it leaves the dock; it does not undock the window.
+        ImGui::GetCurrentContext()->NextWindowData.PosUndock = false;
+    }
     if(entry.wants_focus)
     {
         ImGui::SetNextWindowFocus();
@@ -791,7 +800,11 @@ void editor_window_host::draw_window(rtti::context& ctx, custom_editor_host& cus
     entry.has_focus = is_visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if(is_visible)
     {
-        if(entry.failure)
+        if(!entry.object || !invokers_)
+        {
+            draw_waiting(ctx);
+        }
+        else if(entry.failure)
         {
             draw_failure(entry);
         }
@@ -814,6 +827,17 @@ void editor_window_host::draw_window(rtti::context& ctx, custom_editor_host& cus
     {
         entry.wants_close = true;
     }
+}
+
+void editor_window_host::draw_waiting(rtti::context& ctx)
+{
+    const char* note = editor_script_system::has_compilation_errors(ctx)
+                           ? "This window shows again once the editor scripts build without errors. The Console "
+                             "lists the errors."
+                           : "This window waits for the editor scripts to load.";
+    ImGui::PushStyleColor(ImGuiCol_Text, imgui_style::get_muted_text_color());
+    ImGui::TextWrapped("%s", note);
+    ImGui::PopStyleColor();
 }
 
 void editor_window_host::draw_failure(window& entry)

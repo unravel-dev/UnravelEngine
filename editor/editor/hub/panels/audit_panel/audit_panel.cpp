@@ -242,13 +242,14 @@ void audit_panel::on_frame_ui_render(rtti::context& ctx, const char* name)
     {
         show_request_ = false;
         show_ = true;
-        ImGui::SetNextWindowSize(ImGui::GetMainViewport()->Size * ImVec2(0.6f, 0.7f), ImGuiCond_Once);
         ImGui::SetWindowFocus(name);
     }
     if(!show_)
     {
         return;
     }
+    // The size it first opens at, given again by a layout that has no place for it.
+    ImGui::SetNextWindowSize(ImGui::GetMainViewport()->Size * ImVec2(0.6f, 0.7f), ImGuiCond_FirstUseEver);
     if(ImGui::Begin(name, &show_, ImGuiWindowFlags_NoScrollbar))
     {
         draw_ui(ctx);

@@ -26,7 +26,8 @@ namespace unravel
  * and its fields as the script member save writes them (project_editor_settings::script_windows). A window is made
  * when it opens and again after each load of the editor libraries: its kept fields load, then OnEnable runs. Before
  * any script library unloads, each window made gets OnDisable, its fields are kept, and it is dropped. OnGUI runs on
- * the frames its ImGui window is visible.
+ * the frames its ImGui window is visible. A window first opens as a tab beside the Inspector
+ * (dockspace::get_script_window_dock_id), and goes back there when a layout has no place for it.
  */
 class editor_window_host
 {
@@ -133,7 +134,13 @@ public:
                       const std::function<bool(dotnet::object&)>& write,
                       std::string& error) -> bool;
 
-    /// Draws every open window made; once a frame, after the editor's panels. Main thread.
+    /**
+     * @brief Draws every open window; once a frame, after the editor's panels. Main thread.
+     *
+     * An open window not made yet (the editor libraries load at project open and after each build) shows a note in
+     * place of its OnGUI. It stays drawn so it keeps its tab in its dock node: ImGui shows the tab of a window that
+     * comes back, which would hide the tab the user had chosen.
+     */
     void draw(rtti::context& ctx, custom_editor_host& custom_editors);
 
 private:
@@ -165,6 +172,9 @@ private:
     void drop(rtti::context& ctx, window& entry);
     void close_now(rtti::context& ctx, window& entry);
     void draw_window(rtti::context& ctx, custom_editor_host& custom_editors, window& entry);
+    /// The note in place of the OnGUI of an open window not made yet: the editor libraries load, or the last build of
+    /// one failed.
+    static void draw_waiting(rtti::context& ctx);
     /// The note in place of a window's OnGUI that threw, with a Retry button.
     static void draw_failure(window& entry);
     /// Runs @p run with the scene editor scripts reach as the scene script code reaches.

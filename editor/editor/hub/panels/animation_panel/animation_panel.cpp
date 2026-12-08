@@ -186,12 +186,13 @@ void animation_panel::on_frame_ui_render(rtti::context& ctx, const char* name)
     {
         show_request_ = false;
         show_ = true;
-        ImGui::SetNextWindowSize(ImGui::GetMainViewport()->Size * 0.6f, ImGuiCond_Once);
         ImGui::SetNextWindowFocus();
     }
     bool is_drawn = false;
     if(show_)
     {
+        // The size it first opens at, given again by a layout that has no place for it.
+        ImGui::SetNextWindowSize(ImGui::GetMainViewport()->Size * 0.6f, ImGuiCond_FirstUseEver);
         // Hidden (a docked tab behind another), the window draws nothing and its preview ends.
         if(ImGui::Begin(name, &show_, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
         {
