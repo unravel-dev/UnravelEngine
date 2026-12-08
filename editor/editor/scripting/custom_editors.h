@@ -25,7 +25,7 @@ struct scene;
 
 /**
  * @brief Where the widget calls of a C# custom editor go (EditorGUILayout): the Inspector's sink draws them with
- *        ImGui. Each call is one widget, in the order the editor makes them.
+ *        ImGui, a layout sink lists them for agents. Each call is one widget, in the order the editor makes them.
  */
 class custom_editor_sink
 {
@@ -72,8 +72,9 @@ public:
     virtual void label_field(const std::string& label, const std::string& text) = 0;
     /// A box of text; @p type is a MessageType (0 none, 1 info, 2 warning, 3 error).
     virtual void help_box(const std::string& message, int type) = 0;
-    /// A foldout drawn open or closed as @p is_open says; returns its state as left.
-    virtual auto foldout(const std::string& label, bool is_open) -> bool = 0;
+    /// A foldout drawn open or closed as @p is_open says; returns its state as left. @p is_kept_by_editor: the editor
+    /// keeps its state (Foldout(label)), not the code (Foldout(bool, label)).
+    virtual auto foldout(const std::string& label, bool is_open, bool is_kept_by_editor) -> bool = 0;
     /// A gap of @p pixels at a display scale of 100%.
     virtual void space(float pixels) = 0;
     virtual void separator() = 0;
@@ -94,6 +95,91 @@ public:
     virtual void progress_bar(float value, const std::string& text) = 0;
     /// Draws the next rows' labels as showing values that differ, until set back.
     virtual void set_mixed(bool is_mixed) = 0;
+    /// Whether the widgets are drawn for a person, who changes what the editor keeps of them (a foldout's state); a
+    /// layout read for an agent changes none of it.
+    virtual auto is_drawn() const -> bool
+    {
+        return true;
+    }
+};
+
+/// What an editor's, a drawer's or a window's C# code threw, for the note that says so.
+struct custom_editor_failure
+{
+    /// The exception's type and the first line of its message.
+    std::string summary;
+    /// The exception's whole text, its stack included.
+    std::string details;
+};
+
+/// One widget a custom editor's or an editor window's code made, as a layout lists it for agents.
+struct custom_editor_widget
+{
+    enum class kind
+    {
+        /// Default rows: PropertyField of a member, DrawDefaultInspector, or a window's DrawFields.
+        rows,
+        /// A field of a value the code passes: IntField, FloatField, TextField, Toggle, the vector and color fields,
+        /// ObjectField, EntityField.
+        value,
+        popup,
+        flags,
+        range,
+        label,
+        help_box,
+        foldout,
+        button,
+        command_button,
+        progress_bar,
+    };
+
+    kind type{};
+    /// The widget's label; a label field's label, a help box's or a progress bar's text.
+    std::string label;
+    /// Rows: the member's names from the script down, joined by '.', or empty for every member but @p excluded. A
+    /// command button: its [ContextMenu] method.
+    std::string path;
+    /// Rows: the members left out.
+    std::vector<std::string> excluded;
+    /// What the widget shows: a value field's value, a popup's index (int), the flags (int64_t), a range (math::vec2),
+    /// a progress bar's value (float), a label field's text (std::string).
+    entt::meta_any value;
+    /// A popup's options, or the flags' names with @p option_values their values.
+    std::vector<std::string> options;
+    std::vector<int64_t> option_values;
+    /// A slider's or a range's bounds.
+    hpp::optional<double> min;
+    hpp::optional<double> max;
+    /// A help box's MessageType: 0 none, 1 info, 2 warning, 3 error.
+    int message_type{};
+    /// Whether a foldout is open.
+    bool is_open{};
+    /// Whether it takes no edit or click now: it sits in a disabled scope, or a command cannot run now.
+    bool is_disabled{};
+    /// A button's or a command button's name for a press: its label, then "#2", "#3" for the next ones with it.
+    std::string press_name;
+    /// A command button's command, as scripts_run_command names it; empty when the script has no such command.
+    std::string command;
+};
+
+/// What a layout draw of a custom editor or an editor window records, and the button it clicks.
+struct custom_editor_layout
+{
+    /// The press name (custom_editor_widget::press_name) of the button the draw clicks; empty for a read.
+    std::string press;
+    /// Whether foldouts the editor keeps (Foldout(label)) draw open, so their contents are listed; their kept state
+    /// does not change. A foldout whose state the code keeps draws as the code says.
+    bool opens_foldouts{};
+
+    /// The widgets, in the order the code made them, up to where it returned or threw.
+    std::vector<custom_editor_widget> widgets;
+    /// The index in @p widgets of the button @p press clicked; nothing when none did. A command button is not run by
+    /// the draw: the caller runs its command.
+    hpp::optional<size_t> pressed;
+    /// Whether the click made an undo step.
+    bool made_undo_step{};
+    /// What the code threw, logged once per text.
+    hpp::optional<custom_editor_failure> failure;
 };
 
 /// The script block a custom editor draws in the Inspector.
@@ -124,15 +210,6 @@ struct editor_window_request
     dotnet::object_pinned_ptr object;
     /// The scene the window's code reaches and a Button's undo step records: the edited one, the game while playing.
     scene* target_scene{};
-};
-
-/// What an editor's, a drawer's or a window's C# code threw, for the note that says so.
-struct custom_editor_failure
-{
-    /// The exception's type and the first line of its message.
-    std::string summary;
-    /// The exception's whole text, its stack included.
-    std::string details;
 };
 
 /**
@@ -237,6 +314,29 @@ public:
      */
     auto draw_window(rtti::context& ctx, const editor_window_request& window, const std::function<void()>& on_gui)
         -> hpp::optional<custom_editor_failure>;
+
+    /**
+     * @brief Runs @p request's custom editor once into @p layout, as the Inspector would draw it, with nothing drawn: an
+     *        editor made for layouts, apart from the Inspector's, lists its widgets. A read (no press) writes nothing:
+     *        the writes the editor makes through SerializedProperty are dropped. A press clicks the button
+     *        layout.press names, as the Inspector's click does: in edit mode the changes made until the call returns
+     *        are one undo step named after the button. A script type without a custom editor lists its default rows.
+     *        Main thread.
+     */
+    void record_layout(rtti::context& ctx, const custom_editor_request& request, custom_editor_layout& layout);
+    /**
+     * @brief Runs an editor window's OnGUI once into @p layout: @p on_gui calls it, its widgets are listed, nothing is
+     *        drawn, and a press clicks the button layout.press names as draw_window's click does. Main thread.
+     */
+    void record_window_layout(rtti::context& ctx,
+                              const editor_window_request& window,
+                              const std::function<void()>& on_gui,
+                              custom_editor_layout& layout);
+    /// The full name of the custom editor that draws the scripts of @p type; empty when none does. Main thread.
+    auto get_editor_name(const dotnet::type& type) -> std::string;
+    /// The C# drawers of the members of @p type: member name and drawer type full name, by member. Main thread.
+    auto get_member_drawer_names(const dotnet::type& type) -> std::vector<std::pair<std::string, std::string>>;
+
     /// Drops the editors and drawers no Inspector drew this frame; once a frame.
     void end_frame();
 
@@ -246,6 +346,12 @@ private:
     using editor_failure = custom_editor_failure;
 
     void register_editors();
+    /// Runs @p call, a C# call that makes widgets, with @p scn as the scene script code reaches: what it threw, noted
+    /// under @p failure_key and logged once per text; nothing when it returned.
+    auto run_noting_failure(rtti::context& ctx,
+                            scene* scn,
+                            const std::string& failure_key,
+                            const std::function<void()>& call) -> hpp::optional<custom_editor_failure>;
     /// The default rows under a note naming what the script type's editor threw.
     auto draw_failed(rtti::context& ctx, const custom_editor_request& request, const std::string& type_name)
         -> inspect_result;

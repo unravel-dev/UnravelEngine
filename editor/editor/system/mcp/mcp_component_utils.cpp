@@ -688,6 +688,36 @@ auto find_script_object(rtti::context& ctx,
     return script_obj.pinned->get_object();
 }
 
+/// The exposed fields of @p obj that MCP reads, kept to the names @p filter holds when not null, with their JSON.
+auto read_script_fields(rtti::context& ctx, const dotnet::object& obj, const std::unordered_set<std::string>* filter)
+    -> std::vector<std::pair<std::string, std::string>>
+{
+    std::vector<std::pair<std::string, std::string>> fields;
+    const auto type = obj.get_type();
+    for(auto& field : type.get_fields(true))
+    {
+        auto name = field.get_name();
+        const auto* codec = is_exposed_field(field) ? find_script_field_codec(field.get_type()) : nullptr;
+        if(codec == nullptr || (filter != nullptr && filter->count(name) == 0))
+        {
+            continue;
+        }
+        // A field the managed side refuses to read is left out rather than failing the whole object.
+        try
+        {
+            if(auto value_json = codec->to_json(ctx, obj, field))
+            {
+                fields.emplace_back(std::move(name), std::move(*value_json));
+            }
+        }
+        catch(const std::exception& ex)
+        {
+            APPLOG_WARNING("MCP could not read script field {}.{}: {}", type.get_fullname(), name, ex.what());
+        }
+    }
+    return fields;
+}
+
 auto script_to_json(rtti::context& ctx,
                     script_component& comp,
                     const script_selector& script,
@@ -701,26 +731,9 @@ auto script_to_json(rtti::context& ctx,
         return {};
     }
     std::string json = R"({"type_name":)" + make_json_string(type.get_fullname());
-    for(auto& field : type.get_fields(true))
+    for(const auto& [name, value] : read_script_fields(ctx, obj, filter))
     {
-        const auto name = field.get_name();
-        const auto* codec = is_exposed_field(field) ? find_script_field_codec(field.get_type()) : nullptr;
-        if(codec == nullptr || (filter != nullptr && filter->count(name) == 0))
-        {
-            continue;
-        }
-        // A field the managed side refuses to read is left out rather than failing the whole script.
-        try
-        {
-            if(const auto value_json = codec->to_json(ctx, obj, field))
-            {
-                json += "," + make_json_string(name) + ":" + *value_json;
-            }
-        }
-        catch(const std::exception& ex)
-        {
-            APPLOG_WARNING("MCP could not read script field {}.{}: {}", type.get_fullname(), name, ex.what());
-        }
+        json += "," + make_json_string(name) + ":" + value;
     }
     return json + "}";
 }
@@ -754,22 +767,15 @@ auto apply_script_field(rtti::context& ctx,
     }
 }
 
-auto apply_script_properties(rtti::context& ctx,
-                             script_component& comp,
-                             const script_selector& script,
-                             const simdjson::dom::object& properties,
-                             component_apply_result& result) -> void
+/// Writes @p properties into the exposed fields of @p obj, listing in @p result what was applied, unknown or refused;
+/// @p read_tool names the tool that lists the fields.
+void write_script_fields(rtti::context& ctx,
+                         dotnet::object& obj,
+                         const simdjson::dom::object& properties,
+                         component_apply_result& result,
+                         const char* read_tool)
 {
-    std::string error;
-    dotnet::type type;
-    auto obj = find_script_object(ctx, comp, script, type, error);
-    if(!obj.valid())
-    {
-        result.ok = false;
-        result.errors.push_back(error);
-        return;
-    }
-    const auto fields = type.get_fields(true);
+    const auto fields = obj.get_type().get_fields(true);
     for(auto entry : properties)
     {
         const std::string key(entry.key);
@@ -801,9 +807,28 @@ auto apply_script_properties(rtti::context& ctx,
     if(!result.unknown.empty())
     {
         result.ok = false;
-        result.errors.push_back("unknown fields: " + fmt::format("{}", fmt::join(result.unknown, ", ")) +
-                                " (see scene_get_component_properties_batch for the script's fields)");
+        result.errors.push_back(fmt::format("unknown fields: {} (see {} for the fields)",
+                                            fmt::join(result.unknown, ", "),
+                                            read_tool));
     }
+}
+
+auto apply_script_properties(rtti::context& ctx,
+                             script_component& comp,
+                             const script_selector& script,
+                             const simdjson::dom::object& properties,
+                             component_apply_result& result) -> void
+{
+    std::string error;
+    dotnet::type type;
+    auto obj = find_script_object(ctx, comp, script, type, error);
+    if(!obj.valid())
+    {
+        result.ok = false;
+        result.errors.push_back(error);
+        return;
+    }
+    write_script_fields(ctx, obj, properties, result, "scene_get_component_properties_batch");
 }
 
 auto to_filter_set(const std::vector<std::string>* filter) -> std::unique_ptr<std::unordered_set<std::string>>
@@ -1179,6 +1204,26 @@ auto scripts_summary_json(entt::handle entity) -> std::string
         json += fmt::format(R"({{"type":{},"script_index":{}}})", make_json_string(type_name), type_counts[type_name]++);
     }
     return json + "]";
+}
+
+auto script_object_fields_json(rtti::context& ctx, const dotnet::object& object)
+    -> std::vector<std::pair<std::string, std::string>>
+{
+    return object.valid() ? read_script_fields(ctx, object, nullptr) : std::vector<std::pair<std::string, std::string>>{};
+}
+
+void apply_script_object_fields(rtti::context& ctx,
+                                dotnet::object& object,
+                                const simdjson::dom::object& properties,
+                                component_apply_result& result)
+{
+    if(!object.valid())
+    {
+        result.ok = false;
+        result.errors.emplace_back("The object is not loaded.");
+        return;
+    }
+    write_script_fields(ctx, object, properties, result, "window_get_layout");
 }
 
 } // namespace unravel::mcp

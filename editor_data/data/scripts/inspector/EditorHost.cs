@@ -255,6 +255,37 @@ namespace Unravel.EditorTools
             return FindEditorType(scriptType) != null ? 1 : 0;
         }
 
+        /// <summary>The full name of the editor that draws the scripts of @p scriptType; empty when none does.
+        /// </summary>
+        internal static string internal_n2m_get_editor_name(Type scriptType)
+        {
+            return FindEditorType(scriptType)?.FullName ?? string.Empty;
+        }
+
+        /// <summary>The drawers of the saved members of @p ownerType, as internal_n2m_find_member_drawer chooses them:
+        /// each member's name followed by its drawer's full name, for the members a drawer draws or whose elements it
+        /// draws.</summary>
+        internal static string[] internal_n2m_get_member_drawers(Type ownerType)
+        {
+            var names = new List<string>();
+            if (drawerRegistrations.Count == 0)
+            {
+                return names.ToArray();
+            }
+            foreach (MemberInfo member in PropertyPath.GetSavedMembers(ownerType))
+            {
+                Type memberType = PropertyPath.GetMemberType(member);
+                Type drawerType = FindAttributeDrawer(member, out _) ??
+                                  FindDrawerType(PropertyPath.GetElementType(memberType) ?? memberType);
+                if (drawerType != null)
+                {
+                    names.Add(member.Name);
+                    names.Add(drawerType.FullName);
+                }
+            }
+            return names.ToArray();
+        }
+
         /// <summary>Draws @p target's editor, made for the block @p key when it has none or its targets changed.
         /// Exceptions of the editor's code reach the caller; the writes still waiting when a call throws are dropped.
         /// </summary>

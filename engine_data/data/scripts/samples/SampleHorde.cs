@@ -131,6 +131,7 @@ public class SampleHorde : ScriptComponent
     public bool retargetClips = false;
 
     [Tooltip("Turn (degrees) added to the members' heading, for meshes that do not face +Z.")]
+    [SampleAngle]
     public float meshYawOffset = 0.0f;
 
     [Tooltip("Emissive color hurt members flash with, on a material instance of the material; needs a material.")]

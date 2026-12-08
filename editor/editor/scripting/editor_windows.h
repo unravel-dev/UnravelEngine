@@ -88,6 +88,51 @@ public:
     /// Whether the window of @p type_name had the keyboard focus when it was last drawn.
     auto has_focus(const std::string& type_name) const -> bool;
 
+    /// A window type of the loaded editor libraries, or a window the project keeps whose type is gone.
+    struct window_info
+    {
+        std::string type_name;
+        /// Its tab title: the one kept, else the type's name.
+        std::string title;
+        bool is_open{};
+        /// No loaded editor library defines the type now: the project keeps its fields for when it returns.
+        bool is_missing{};
+    };
+
+    /// The window types of the loaded editor libraries, then the windows the project keeps whose type is gone, each by
+    /// type name. Main thread.
+    auto list_windows() const -> std::vector<window_info>;
+    /// The window type named @p type_name in the loaded editor libraries, the project's first; invalid when none
+    /// defines it or it is no window type. Main thread.
+    auto find_type(const std::string& type_name) const -> dotnet::type;
+
+    /**
+     * @brief Runs the OnGUI of the window of @p type_name once into @p layout, with nothing drawn
+     *        (custom_editor_host::record_window_layout), then calls @p visit with the window. An open window uses its
+     *        own object. A closed one uses an object made for the call: its kept fields load, its OnEnable runs before
+     *        and its OnDisable after, and when the layout clicked a button the fields it holds then are kept. Main
+     *        thread.
+     * @return False with @p error set when no loaded editor library defines the window, or the object made for the
+     *         call threw in its OnEnable.
+     */
+    auto record_layout(rtti::context& ctx,
+                       custom_editor_host& custom_editors,
+                       const std::string& type_name,
+                       custom_editor_layout& layout,
+                       const std::function<void(const dotnet::object&)>& visit,
+                       std::string& error) -> bool;
+    /**
+     * @brief Writes fields of the window of @p type_name, as a DrawFields edit does: no undo step. @p write writes them
+     *        into an object made for the call that holds the window's fields (an open window's as it holds them now),
+     *        without its OnEnable, and returns whether every write took; only then are the fields it leaves kept, and
+     *        an open window takes them. Main thread.
+     * @return False with @p error set when no loaded editor library defines the window, or making the object threw.
+     */
+    auto write_fields(rtti::context& ctx,
+                      const std::string& type_name,
+                      const std::function<bool(dotnet::object&)>& write,
+                      std::string& error) -> bool;
+
     /// Draws every open window made; once a frame, after the editor's panels. Main thread.
     void draw(rtti::context& ctx, custom_editor_host& custom_editors);
 
@@ -109,12 +154,13 @@ private:
         hpp::optional<custom_editor_failure> failure;
     };
 
-    /// The window type named @p type_name in the loaded editor libraries, the project's first; invalid when none
-    /// holds it or it is no window type.
-    auto find_type(const std::string& type_name) const -> dotnet::type;
     auto is_window_type(const dotnet::type& type) const -> bool;
+    /// A new window of @p type holding the fields @p fields keeps, its OnEnable not run. Throws what making it threw.
+    auto make_object(rtti::context& ctx, const dotnet::type& type, const std::string& fields) -> dotnet::object;
     /// Makes @p entry's window of @p type: its kept fields load, then OnEnable. False when either threw.
     auto make(rtti::context& ctx, window& entry, const dotnet::type& type) -> bool;
+    /// The entry of the window of @p type, made with its title when the project has none.
+    auto get_entry(const dotnet::type& type) -> window&;
     /// OnDisable, then the fields are kept, and the window is dropped.
     void drop(rtti::context& ctx, window& entry);
     void close_now(rtti::context& ctx, window& entry);

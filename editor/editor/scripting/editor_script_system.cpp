@@ -265,8 +265,9 @@ void editor_script_system::load(rtti::context& ctx, const std::string& library)
     if(library == asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY)
     {
         warn_about_component_types(scripts, loaded.assembly);
-        scripts.set_command_library(library, loaded.assembly);
     }
+    // Both libraries declare menu items: the editor's own samples and the project's tools.
+    scripts.set_command_library(library, loaded.assembly);
     if(library == asset_compiler::EDITOR_SCRIPT_LIBRARY)
     {
         custom_editors_.on_api_loaded(loaded.assembly);
@@ -284,7 +285,7 @@ void editor_script_system::unload(rtti::context& ctx, const std::string& library
     {
         return;
     }
-    if(library == asset_compiler::PROJECT_EDITOR_SCRIPT_LIBRARY && ctx.has<script_system>())
+    if(ctx.has<script_system>())
     {
         ctx.get_cached<script_system>().set_command_library(library, {});
     }

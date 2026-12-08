@@ -324,20 +324,14 @@ auto editor_window_host::open(rtti::context& ctx, const dotnet::type& type, cons
     {
         return {};
     }
-    const auto name = type.get_fullname();
-    auto& entry = windows_[name];
+    auto& entry = get_entry(type);
     if(entry.is_dropping)
     {
         return {};
     }
-    entry.state.type_name = name;
     if(!title.empty())
     {
         entry.state.title = title;
-    }
-    if(entry.state.title.empty())
-    {
-        entry.state.title = type.get_name();
     }
     entry.wants_focus = true;
     entry.wants_close = false;
@@ -411,6 +405,221 @@ auto editor_window_host::has_focus(const std::string& type_name) const -> bool
     return found != windows_.end() && found->second.has_focus;
 }
 
+auto editor_window_host::list_windows() const -> std::vector<window_info>
+{
+    std::vector<window_info> listed;
+    std::set<std::string> seen;
+    for(auto library = libraries_.rbegin(); invokers_ && library != libraries_.rend(); ++library)
+    {
+        if(!library->valid())
+        {
+            continue;
+        }
+        try
+        {
+            for(const auto& type : library->get_types_derived_from(invokers_->window_type))
+            {
+                auto name = type.get_fullname();
+                if(type.is_abstract() || !seen.insert(name).second)
+                {
+                    continue;
+                }
+                window_info info;
+                const auto found = windows_.find(name);
+                const bool is_kept = found != windows_.end();
+                info.title = is_kept && !found->second.state.title.empty() ? found->second.state.title : type.get_name();
+                info.is_open = is_kept && found->second.state.is_open;
+                info.type_name = std::move(name);
+                listed.push_back(std::move(info));
+            }
+        }
+        catch(const dotnet::exception& e)
+        {
+            script_system::log_exception(e);
+        }
+    }
+    for(const auto& [name, entry] : windows_)
+    {
+        if(seen.count(name) == 0)
+        {
+            listed.push_back({name, entry.state.title, entry.state.is_open, true});
+        }
+    }
+    return listed;
+}
+
+auto editor_window_host::record_layout(rtti::context& ctx,
+                                       custom_editor_host& custom_editors,
+                                       const std::string& type_name,
+                                       custom_editor_layout& layout,
+                                       const std::function<void(const dotnet::object&)>& visit,
+                                       std::string& error) -> bool
+{
+    const auto type = find_type(type_name);
+    if(!type.valid())
+    {
+        error = fmt::format("No loaded editor script defines a window named {}: window_list lists the windows.",
+                            type_name);
+        return false;
+    }
+    const auto found = windows_.find(type_name);
+    if(found != windows_.end() && found->second.state.is_open && found->second.object)
+    {
+        auto& entry = found->second;
+        // Kept alive by this call should a click close the window.
+        const auto pinned = entry.object;
+        const auto object = pinned->get_object();
+        const editor_window_request request{type_name, pinned, script_commands::get_scene(ctx)};
+        // A Close() the click asks for waits until the code returns, as it does during a draw.
+        const bool was_drawing = std::exchange(is_drawing_, true);
+        custom_editors.record_window_layout(ctx,
+                                            request,
+                                            [&]()
+                                            {
+                                                invokers_->draw(object);
+                                            },
+                                            layout);
+        is_drawing_ = was_drawing;
+        visit(object);
+        if(!was_drawing && entry.wants_close)
+        {
+            close_now(ctx, entry);
+        }
+        else if(layout.pressed)
+        {
+            store(ctx, true);
+        }
+        return true;
+    }
+
+    dotnet::object_pinned_ptr pinned;
+    try
+    {
+        const std::string fields = found != windows_.end() ? found->second.state.fields : std::string{};
+        pinned = dotnet::make_object_pinned(make_object(ctx, type, fields));
+        const auto made = pinned->get_object();
+        run_in_window_scene(ctx,
+                            [&]()
+                            {
+                                invokers_->enable(made);
+                            });
+    }
+    catch(const dotnet::exception& e)
+    {
+        script_system::log_exception(e);
+        error = fmt::format("The window {} could not be read: making it or its OnEnable threw, as the log says.",
+                            type_name);
+        return false;
+    }
+    const auto object = pinned->get_object();
+    const editor_window_request request{type_name, pinned, script_commands::get_scene(ctx)};
+    custom_editors.record_window_layout(ctx,
+                                        request,
+                                        [&]()
+                                        {
+                                            invokers_->draw(object);
+                                        },
+                                        layout);
+    visit(object);
+    try
+    {
+        run_in_window_scene(ctx,
+                            [&]()
+                            {
+                                invokers_->disable(object);
+                            });
+    }
+    catch(const dotnet::exception& e)
+    {
+        script_system::log_exception(e);
+    }
+    if(layout.pressed)
+    {
+        std::string saved;
+        run_in_window_scene(ctx,
+                            [&]()
+                            {
+                                saved = save_members_to_string(object);
+                            });
+        if(!saved.empty())
+        {
+            get_entry(type).state.fields = std::move(saved);
+            store(ctx, true);
+        }
+    }
+    return true;
+}
+
+auto editor_window_host::write_fields(rtti::context& ctx,
+                                      const std::string& type_name,
+                                      const std::function<bool(dotnet::object&)>& write,
+                                      std::string& error) -> bool
+{
+    const auto type = find_type(type_name);
+    if(!type.valid())
+    {
+        error = fmt::format("No loaded editor script defines a window named {}: window_list lists the windows.",
+                            type_name);
+        return false;
+    }
+    const auto found = windows_.find(type_name);
+    const bool is_live = found != windows_.end() && found->second.state.is_open && found->second.object;
+    // The writes go to a copy first, so a refused one leaves the window as it was.
+    std::string fields = found != windows_.end() ? found->second.state.fields : std::string{};
+    if(is_live)
+    {
+        run_in_window_scene(ctx,
+                            [&]()
+                            {
+                                fields = save_members_to_string(found->second.object->get_object());
+                            });
+    }
+    dotnet::object_pinned_ptr pinned;
+    try
+    {
+        pinned = dotnet::make_object_pinned(make_object(ctx, type, fields));
+    }
+    catch(const dotnet::exception& e)
+    {
+        script_system::log_exception(e);
+        error = fmt::format("The window {} could not be made to hold its fields: making it threw, as the log says.",
+                            type_name);
+        return false;
+    }
+    auto object = pinned->get_object();
+    bool is_written = false;
+    std::string saved;
+    run_in_window_scene(ctx,
+                        [&]()
+                        {
+                            is_written = write(object);
+                            if(is_written)
+                            {
+                                saved = save_members_to_string(object);
+                            }
+                        });
+    if(saved.empty())
+    {
+        return true;
+    }
+    // A setter the write ran may have closed the window: then its kept fields take the values.
+    if(is_live && found->second.object)
+    {
+        auto live = found->second.object->get_object();
+        run_in_window_scene(ctx,
+                            [&]()
+                            {
+                                load_members_from_string(saved, live);
+                            });
+    }
+    else
+    {
+        get_entry(type).state.fields = std::move(saved);
+    }
+    store(ctx, true);
+    return true;
+}
+
 void editor_window_host::draw(rtti::context& ctx, custom_editor_host& custom_editors)
 {
     if(!invokers_ || windows_.empty())
@@ -464,20 +673,39 @@ auto editor_window_host::is_window_type(const dotnet::type& type) const -> bool
     return invokers_ && type.valid() && !type.is_abstract() && type.is_derived_from(invokers_->window_type);
 }
 
+auto editor_window_host::make_object(rtti::context& ctx, const dotnet::type& type, const std::string& fields)
+    -> dotnet::object
+{
+    dotnet::object made;
+    run_in_window_scene(ctx,
+                        [&]()
+                        {
+                            made = invokers_->make(type);
+                            if(!fields.empty())
+                            {
+                                load_members_from_string(fields, made);
+                            }
+                        });
+    return made;
+}
+
+auto editor_window_host::get_entry(const dotnet::type& type) -> window&
+{
+    auto name = type.get_fullname();
+    auto& entry = windows_[name];
+    if(entry.state.title.empty())
+    {
+        entry.state.title = type.get_name();
+    }
+    entry.state.type_name = std::move(name);
+    return entry;
+}
+
 auto editor_window_host::make(rtti::context& ctx, window& entry, const dotnet::type& type) -> bool
 {
     try
     {
-        dotnet::object made;
-        run_in_window_scene(ctx,
-                            [&]()
-                            {
-                                made = invokers_->make(type);
-                                if(!entry.state.fields.empty())
-                                {
-                                    load_members_from_string(entry.state.fields, made);
-                                }
-                            });
+        const auto made = make_object(ctx, type, entry.state.fields);
         entry.object = dotnet::make_object_pinned(made);
         entry.failure.reset();
         // The type is back: its next disappearance is logged again.

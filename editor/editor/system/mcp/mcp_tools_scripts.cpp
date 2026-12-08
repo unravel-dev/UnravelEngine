@@ -472,7 +472,8 @@ auto script_command_to_json(const script_commands::command& cmd,
     return json + R"(,"summary":)" + make_json_string(cmd.summary) + "}";
 }
 
-/// What scripts_run_command returns.
+} // namespace
+
 auto script_command_result_to_json(const script_commands::command& cmd, const script_commands::run_result& result)
     -> std::string
 {
@@ -501,8 +502,6 @@ auto script_command_result_to_json(const script_commands::command& cmd, const sc
     return json + temporary_field(result.is_temporary) + "}";
 }
 
-} // namespace
-
 void register_script_tools(mcp_tool_registry& registry)
 {
     registry.add(
@@ -516,7 +515,10 @@ void register_script_tools(mcp_tool_registry& registry)
              "[ContextMenuItem] items of its fields, which scripts_run_command runs; members maps each field or "
              "property whose attributes change its Inspector row to what they ask for (order, flags, label, "
              "tooltip, headers, space, min, max, step, read_only, delayed, foldable, text_area, color, help, "
-             "conditions); a [Hide] member has no row and is not listed.",
+             "conditions); a [Hide] member has no row and is not listed. editor names the C# custom editor that draws "
+             "the type's Inspector block (inspector_get_layout reads what it draws), and drawers maps each member a C# "
+             "property drawer draws, or whose elements it draws, to the drawer's type; both are left out when there "
+             "are none.",
          .input_schema_json = R"({"type":"object","properties":{"details":{"type":"boolean"}}})",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
@@ -560,11 +562,31 @@ void register_script_tools(mcp_tool_registry& registry)
                          command_names.push_back(cmd.id);
                      }
                  }
-                 entries.push_back(fmt::format(R"({{"type_name":{},"hooks":{},"commands":{},"members":{}}})",
+                 std::string editor_json;
+                 if(ctx.has<editor_script_system>())
+                 {
+                     auto& custom_editors = ctx.get_cached<editor_script_system>().get_custom_editors();
+                     const auto editor_name = custom_editors.get_editor_name(type);
+                     if(!editor_name.empty())
+                     {
+                         editor_json += R"(,"editor":)" + make_json_string(editor_name);
+                     }
+                     std::vector<std::string> drawers;
+                     for(const auto& [member, drawer] : custom_editors.get_member_drawer_names(type))
+                     {
+                         drawers.push_back(make_json_string(member) + ":" + make_json_string(drawer));
+                     }
+                     if(!drawers.empty())
+                     {
+                         editor_json += fmt::format(R"(,"drawers":{{{}}})", fmt::join(drawers, ","));
+                     }
+                 }
+                 entries.push_back(fmt::format(R"({{"type_name":{},"hooks":{},"commands":{},"members":{}{}}})",
                                                make_json_string(type.get_fullname()),
                                                strings_to_json_array(hook_names),
                                                strings_to_json_array(command_names),
-                                               script_members_to_json(get_script_type_presentation(ctx, type))));
+                                               script_members_to_json(get_script_type_presentation(ctx, type)),
+                                               editor_json));
              }
              if(!details)
              {
@@ -936,7 +958,8 @@ void register_script_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "scripts_get_source",
          .description =
-             "Read C# source for a script: key (app:/ or engine:/ .cs, or a path relative to "
+             "Read C# source for a script: key (an app:/, engine:/ or editor:/ .cs - the editor's samples of custom "
+             "editors, drawers and windows are under editor:/data/scripts/samples/ - or a path relative to "
              "app:/data), or entity_id + type_name (full or short C# name).",
          .input_schema_json =
              R"json({"type":"object","properties":{"path":{"type":"string"},"key":{"type":"string"},"entity_id":{"type":"string"},"type_name":{"type":"string"}}})json",

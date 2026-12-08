@@ -42,6 +42,9 @@ struct editor_draw
     rtti::context* ctx{};
     /// The script block an editor or a drawer draws; null for a window.
     const custom_editor_request* request{};
+    /// The drawn script's slot, read before the code runs: a click may destroy the entity or add and remove scripts on
+    /// it, which moves the script request points to.
+    hpp::uuid script_slot{};
     /// The window drawn; null for an editor or a drawer.
     const editor_window_request* window{};
     /// The scene the code reaches and a click's undo step records.
@@ -60,6 +63,8 @@ struct editor_draw
     bool merges{};
     /// Whether the scripts' values may have changed, so their OnValidate runs.
     bool needs_validation{};
+    /// Whether the record became an undo step.
+    bool made_undo_step{};
     inspect_result result{};
 };
 
@@ -323,7 +328,15 @@ void validate_edited_scripts(editor_draw& draw)
 {
     auto& scripts = draw.ctx->get_cached<script_system>();
     const auto& request = *draw.request;
-    scripts.validate_script(request.owner, *request.script);
+    if(const auto* comp = request.owner.valid() ? request.owner.try_get<script_component>() : nullptr;
+       comp != nullptr)
+    {
+        const auto drawn = comp->get_script_component_by_slot(draw.script_slot);
+        if(drawn.pinned)
+        {
+            scripts.validate_script(request.owner, drawn);
+        }
+    }
     for(const auto& target : request.targets)
     {
         if(target == request.owner || !target.valid())
@@ -375,6 +388,7 @@ void finish_editor_change(editor_draw& draw)
     auto& em = draw.ctx->get_cached<editing_manager>();
     const editing_manager::undo_scope scope(&em);
     em.do_action(name, record.action);
+    draw.made_undo_step = true;
 }
 
 /// The Inspector's sink: each widget is a row of the Inspector, drawn with its own widgets where it has one.
@@ -618,7 +632,7 @@ public:
         draw_inspector_help_box("##box", icon, color, message);
     }
 
-    auto foldout(const std::string& label, bool is_open) -> bool override
+    auto foldout(const std::string& label, bool is_open, bool /*is_kept_by_editor*/) -> bool override
     {
         next_cell();
         const widget_id widget(*this, label);
@@ -901,6 +915,231 @@ private:
     std::map<std::string, int> label_counts_;
     std::vector<open_scope> scopes_;
     inspect_result result_{};
+};
+
+/**
+ * @brief The sink of a layout read for agents: each widget is listed in a custom_editor_layout, nothing is drawn, and
+ *        every widget returns the value it was given, so the code changes nothing but through the one click a press
+ *        asks for.
+ */
+class layout_sink final : public custom_editor_sink
+{
+public:
+    layout_sink(rtti::context& ctx, custom_editor_layout& layout)
+        : ctx_(ctx)
+        , layout_(layout)
+    {
+    }
+
+    auto property_field(const std::vector<std::string>& path, const std::string& label) -> bool override
+    {
+        auto& rows = add(custom_editor_widget::kind::rows, label);
+        rows.path = fmt::format("{}", fmt::join(path, "."));
+        return false;
+    }
+
+    auto drawer_field(const std::string& path, const std::string& label) -> int override
+    {
+        // The element's row, as the rows of members are listed: its drawer's widgets are not.
+        add(custom_editor_widget::kind::rows, label).path = path;
+        return 0;
+    }
+
+    auto default_inspector(const std::vector<std::string>& excluded) -> bool override
+    {
+        add(custom_editor_widget::kind::rows, {}).excluded = excluded;
+        return false;
+    }
+
+    auto window_fields(const std::vector<std::string>& excluded) -> bool override
+    {
+        add(custom_editor_widget::kind::rows, {}).excluded = excluded;
+        return false;
+    }
+
+    auto value_field(const std::string& label, entt::meta_any& value, const entt::attributes& attributes) -> bool override
+    {
+        auto& field = add(custom_editor_widget::kind::value, label);
+        // A copy: the value lives in the caller's frame.
+        field.value = value;
+        field.min = read_bound(attributes, "min");
+        field.max = read_bound(attributes, "max");
+        return false;
+    }
+
+    auto popup(const std::string& label, int index, const std::vector<std::string>& options) -> int override
+    {
+        auto& field = add(custom_editor_widget::kind::popup, label);
+        field.value = index;
+        field.options = options;
+        return index;
+    }
+
+    auto flags(const std::string& label,
+               int64_t value,
+               const std::vector<std::string>& names,
+               const std::vector<int64_t>& values) -> int64_t override
+    {
+        auto& field = add(custom_editor_widget::kind::flags, label);
+        field.value = value;
+        field.options = names;
+        field.option_values = values;
+        return value;
+    }
+
+    auto min_max_slider(const std::string& label, math::vec2 value, float min, float max) -> math::vec2 override
+    {
+        auto& field = add(custom_editor_widget::kind::range, label);
+        field.value = value;
+        field.min = min;
+        field.max = max;
+        return value;
+    }
+
+    void label_field(const std::string& label, const std::string& text) override
+    {
+        add(custom_editor_widget::kind::label, label).value = text;
+    }
+
+    void help_box(const std::string& message, int type) override
+    {
+        add(custom_editor_widget::kind::help_box, message).message_type = type;
+    }
+
+    auto foldout(const std::string& label, bool is_open, bool is_kept_by_editor) -> bool override
+    {
+        auto& field = add(custom_editor_widget::kind::foldout, label);
+        field.is_open = is_open;
+        return is_open || (is_kept_by_editor && layout_.opens_foldouts);
+    }
+
+    void space(float /*pixels*/) override
+    {
+    }
+
+    void separator() override
+    {
+    }
+
+    void begin_scope(scope_kind kind, bool flag) override
+    {
+        scopes_.emplace_back(kind, kind == scope_kind::disabled && flag);
+    }
+
+    auto end_scope(scope_kind kind) -> bool override
+    {
+        if(scopes_.empty() || scopes_.back().first != kind)
+        {
+            return false;
+        }
+        scopes_.pop_back();
+        return true;
+    }
+
+    void close_scopes() override
+    {
+        scopes_.clear();
+    }
+
+    auto button(const std::string& text) -> bool override
+    {
+        auto& field = add(custom_editor_widget::kind::button, text);
+        field.press_name = make_press_name(text);
+        return take_press(field);
+    }
+
+    void command_button(const script_commands::command* command,
+                        const std::string& method,
+                        const std::string& text) override
+    {
+        const std::string shown = !text.empty() || command == nullptr ? text : command->label;
+        auto& field = add(custom_editor_widget::kind::command_button, shown.empty() ? method : shown);
+        field.path = method;
+        field.press_name = make_press_name(field.label);
+        if(command == nullptr)
+        {
+            field.is_disabled = true;
+            return;
+        }
+        field.command = command->id;
+        field.is_disabled = field.is_disabled || !script_commands::get_refusal(ctx_).empty();
+        take_press(field);
+    }
+
+    void progress_bar(float value, const std::string& text) override
+    {
+        add(custom_editor_widget::kind::progress_bar, text).value = value;
+    }
+
+    void set_mixed(bool /*is_mixed*/) override
+    {
+    }
+
+    auto is_drawn() const -> bool override
+    {
+        return false;
+    }
+
+private:
+    auto add(custom_editor_widget::kind type, const std::string& label) -> custom_editor_widget&
+    {
+        auto& widget = layout_.widgets.emplace_back();
+        widget.type = type;
+        widget.label = label;
+        widget.is_disabled = is_disabled();
+        return widget;
+    }
+
+    /// Whether a disabled scope that disables is open.
+    auto is_disabled() const -> bool
+    {
+        return std::any_of(scopes_.begin(),
+                           scopes_.end(),
+                           [](const auto& scope)
+                           {
+                               return scope.second;
+                           });
+    }
+
+    /// @p label, then "#2", "#3" for the next buttons labelled the same.
+    auto make_press_name(const std::string& label) -> std::string
+    {
+        const int seen = press_counts_[label]++;
+        return seen == 0 ? label : fmt::format("{}#{}", label, seen + 1);
+    }
+
+    /// Whether @p field is the button the press names and can be clicked: the draw then clicks it, once. A read names
+    /// no button, so even a button without a label is not clicked.
+    auto take_press(const custom_editor_widget& field) -> bool
+    {
+        if(layout_.press.empty() || layout_.pressed || field.is_disabled || field.press_name != layout_.press)
+        {
+            return false;
+        }
+        layout_.pressed = layout_.widgets.size() - 1;
+        return true;
+    }
+
+    static auto read_bound(const entt::attributes& attributes, const char* key) -> hpp::optional<double>
+    {
+        const auto found = attributes.find(key);
+        if(found == attributes.end())
+        {
+            return {};
+        }
+        entt::meta_any bound = found->second;
+        if(bound.allow_cast<double>())
+        {
+            return bound.cast<double>();
+        }
+        return {};
+    }
+
+    rtti::context& ctx_;
+    custom_editor_layout& layout_;
+    /// The scopes open, and whether each disables.
+    std::vector<std::pair<scope_kind, bool>> scopes_;
+    std::map<std::string, int> press_counts_;
 };
 
 template<typename T>
@@ -1318,9 +1557,15 @@ auto internal_m2n_foldout(const std::string& label, int open) -> bool
     // Without a state from the script, the editor keeps it.
     auto& states = get_expanded_states();
     const std::string key = draw->state_key + "/foldout/" + label;
-    const bool is_open = open < 0 ? states[key] : open != 0;
-    const bool now = draw->sink->foldout(label, is_open);
-    if(open < 0)
+    const bool is_kept = open < 0;
+    bool is_open = open != 0;
+    if(is_kept)
+    {
+        const auto found = states.find(key);
+        is_open = found != states.end() && found->second;
+    }
+    const bool now = draw->sink->foldout(label, is_open, is_kept);
+    if(is_kept && draw->sink->is_drawn())
     {
         states[key] = now;
     }
@@ -1436,6 +1681,8 @@ struct custom_editor_host::invokers
     dotnet::method_invoker<void(dotnet::object, int64_t)> draw;
     dotnet::method_invoker<void(dotnet::object, int64_t, std::string, std::string)> draw_property;
     dotnet::method_invoker<int32_t()> sweep;
+    dotnet::method_invoker<std::string(dotnet::type)> get_editor_name;
+    dotnet::method_invoker<std::vector<std::string>(dotnet::type)> get_member_drawers;
 };
 
 custom_editor_block_scope::custom_editor_block_scope(const custom_editor_request& request)
@@ -1531,6 +1778,10 @@ void custom_editor_host::on_api_loaded(const dotnet::assembly& api)
         loaded->draw_property = dotnet::make_method_invoker<void(dotnet::object, int64_t, std::string, std::string)>(
             host.get_method("internal_n2m_draw_property", 4));
         loaded->sweep = dotnet::make_method_invoker<int32_t()>(host.get_method("internal_n2m_sweep", 0));
+        loaded->get_editor_name =
+            dotnet::make_method_invoker<std::string(dotnet::type)>(host.get_method("internal_n2m_get_editor_name", 1));
+        loaded->get_member_drawers = dotnet::make_method_invoker<std::vector<std::string>(dotnet::type)>(
+            host.get_method("internal_n2m_get_member_drawers", 1));
         invokers_ = std::move(loaded);
     }
     catch(const dotnet::exception& e)
@@ -1675,6 +1926,7 @@ auto custom_editor_host::draw(rtti::context& ctx, const custom_editor_request& r
     editor_draw draw;
     draw.ctx = &ctx;
     draw.request = &request;
+    draw.script_slot = request.script->slot;
     draw.target_scene = scn;
     draw.sink = &sink;
     draw.type_name = type_name;
@@ -1689,22 +1941,13 @@ auto custom_editor_host::draw(rtti::context& ctx, const custom_editor_request& r
     hpp::optional<editor_failure> failure;
     {
         const current_draw_scope current(draw);
-        try
-        {
-            ctx.get_cached<script_system>().run_in_script_scene(*scn,
-                                                                [&]()
-                                                                {
-                                                                    invokers_->draw(object, make_editor_key(request));
-                                                                });
-        }
-        catch(const dotnet::thunk_exception& e)
-        {
-            failure = note_failure(type_name, e, describe_thrown(e));
-        }
-        catch(const dotnet::exception& e)
-        {
-            failure = note_failure(type_name, e, get_first_line(e.what()));
-        }
+        failure = run_noting_failure(ctx,
+                                     scn,
+                                     type_name,
+                                     [&]()
+                                     {
+                                         invokers_->draw(object, make_editor_key(request));
+                                     });
         sink.close_scopes();
     }
     if(failure)
@@ -1837,6 +2080,7 @@ auto custom_editor_host::draw_property(rtti::context& ctx, const std::string& pa
     editor_draw draw;
     draw.ctx = &ctx;
     draw.request = block;
+    draw.script_slot = block->script->slot;
     draw.target_scene = scn;
     draw.sink = &sink;
     draw.parent = get_current_draw();
@@ -1851,24 +2095,14 @@ auto custom_editor_host::draw_property(rtti::context& ctx, const std::string& pa
     {
         const current_draw_scope current(draw);
         const drawing_path_scope drawing(*block, path);
-        try
-        {
-            ctx.get_cached<script_system>().run_in_script_scene(
-                *scn,
-                [&]()
-                {
-                    invokers_->draw_property(object, make_drawer_key(*block, path), path, row.label);
-                });
-        }
         // A drawer that throws for each value it draws is logged once: each value's row shows its note.
-        catch(const dotnet::thunk_exception& e)
-        {
-            failure = note_failure(type_name, e, describe_thrown(e));
-        }
-        catch(const dotnet::exception& e)
-        {
-            failure = note_failure(type_name, e, get_first_line(e.what()));
-        }
+        failure = run_noting_failure(ctx,
+                                     scn,
+                                     type_name,
+                                     [&]()
+                                     {
+                                         invokers_->draw_property(object, make_drawer_key(*block, path), path, row.label);
+                                     });
         sink.close_scopes();
     }
     if(failure)
@@ -1910,25 +2144,7 @@ auto custom_editor_host::draw_window(rtti::context& ctx,
     hpp::optional<editor_failure> failure;
     {
         const current_draw_scope current(draw);
-        try
-        {
-            if(window.target_scene != nullptr)
-            {
-                ctx.get_cached<script_system>().run_in_script_scene(*window.target_scene, on_gui);
-            }
-            else
-            {
-                on_gui();
-            }
-        }
-        catch(const dotnet::thunk_exception& e)
-        {
-            failure = note_failure(window.type_name, e, describe_thrown(e));
-        }
-        catch(const dotnet::exception& e)
-        {
-            failure = note_failure(window.type_name, e, get_first_line(e.what()));
-        }
+        failure = run_noting_failure(ctx, window.target_scene, window.type_name, on_gui);
         sink.close_scopes();
     }
     if(failure)
@@ -1937,6 +2153,156 @@ auto custom_editor_host::draw_window(rtti::context& ctx,
     }
     finish_editor_change(draw);
     return failure;
+}
+
+auto custom_editor_host::run_noting_failure(rtti::context& ctx,
+                                            scene* scn,
+                                            const std::string& failure_key,
+                                            const std::function<void()>& call) -> hpp::optional<custom_editor_failure>
+{
+    try
+    {
+        if(scn != nullptr)
+        {
+            ctx.get_cached<script_system>().run_in_script_scene(*scn, call);
+        }
+        else
+        {
+            call();
+        }
+    }
+    catch(const dotnet::thunk_exception& e)
+    {
+        return note_failure(failure_key, e, describe_thrown(e));
+    }
+    catch(const dotnet::exception& e)
+    {
+        return note_failure(failure_key, e, get_first_line(e.what()));
+    }
+    return {};
+}
+
+void custom_editor_host::record_layout(rtti::context& ctx,
+                                       const custom_editor_request& request,
+                                       custom_editor_layout& layout)
+{
+    const auto object = request.script->pinned->get_object();
+    const auto type = object.get_type();
+    auto* scn = script_system::find_owner_scene(request.owner);
+    if(!invokers_ || scn == nullptr || !has_editor(type))
+    {
+        // The default block: the rows, then the commands the Inspector shows as buttons under them.
+        layout.widgets.emplace_back().type = custom_editor_widget::kind::rows;
+        layout_sink sink(ctx, layout);
+        for(const auto* command : script_commands::find_context_menus(ctx, type))
+        {
+            if(command->show_as_button)
+            {
+                sink.command_button(command, command->method, {});
+            }
+        }
+        return;
+    }
+    const auto type_name = type.get_fullname();
+    layout_sink sink(ctx, layout);
+    editor_draw draw;
+    draw.ctx = &ctx;
+    draw.request = &request;
+    draw.script_slot = request.script->slot;
+    draw.target_scene = scn;
+    draw.sink = &sink;
+    draw.type_name = type_name;
+    draw.state_key = type_name;
+    // A read drops the writes the editor makes: only a press changes the script.
+    draw.is_editable = !layout.press.empty();
+    {
+        const current_draw_scope current(draw);
+        // An editor of its own, so the Inspector's keeps its state and targets.
+        const auto key = static_cast<int64_t>(static_cast<size_t>(make_editor_key(request)) ^ 0x6c61796f7574ULL);
+        layout.failure = run_noting_failure(ctx,
+                                            scn,
+                                            type_name,
+                                            [&]()
+                                            {
+                                                invokers_->draw(object, key);
+                                            });
+        sink.close_scopes();
+    }
+    has_live_editors_ = true;
+    finish_editor_change(draw);
+    layout.made_undo_step = draw.made_undo_step;
+}
+
+void custom_editor_host::record_window_layout(rtti::context& ctx,
+                                              const editor_window_request& window,
+                                              const std::function<void()>& on_gui,
+                                              custom_editor_layout& layout)
+{
+    layout_sink sink(ctx, layout);
+    editor_draw draw;
+    draw.ctx = &ctx;
+    draw.window = &window;
+    draw.target_scene = window.target_scene;
+    draw.sink = &sink;
+    draw.type_name = window.type_name;
+    draw.state_key = window.type_name;
+    draw.is_editable = true;
+    {
+        const current_draw_scope current(draw);
+        layout.failure = run_noting_failure(ctx, window.target_scene, window.type_name, on_gui);
+        sink.close_scopes();
+    }
+    finish_editor_change(draw);
+    layout.made_undo_step = draw.made_undo_step;
+}
+
+auto custom_editor_host::get_editor_name(const dotnet::type& type) -> std::string
+{
+    if(!has_editor(type))
+    {
+        return {};
+    }
+    try
+    {
+        return invokers_->get_editor_name(type);
+    }
+    catch(const dotnet::exception& e)
+    {
+        script_system::log_exception(e);
+    }
+    return {};
+}
+
+auto custom_editor_host::get_member_drawer_names(const dotnet::type& type)
+    -> std::vector<std::pair<std::string, std::string>>
+{
+    std::vector<std::pair<std::string, std::string>> drawers;
+    if(!invokers_ || !type.valid())
+    {
+        return drawers;
+    }
+    if(needs_registration_)
+    {
+        register_editors();
+    }
+    if(!has_drawers_)
+    {
+        return drawers;
+    }
+    try
+    {
+        // Member and drawer names, in pairs.
+        const auto names = invokers_->get_member_drawers(type);
+        for(size_t i = 0; i + 1 < names.size(); i += 2)
+        {
+            drawers.emplace_back(names[i], names[i + 1]);
+        }
+    }
+    catch(const dotnet::exception& e)
+    {
+        script_system::log_exception(e);
+    }
+    return drawers;
 }
 
 void custom_editor_host::end_frame()

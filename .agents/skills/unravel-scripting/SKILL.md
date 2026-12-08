@@ -116,6 +116,13 @@ Builds and reloads:
   settled (`are_libraries_settled`); inside a build's own `on_script_recompile` that build still counts
   as running, so the check repeats at frame end (`recheck_windows`). A close a window's own OnDisable
   asks for is the drop under way (`window::is_dropping`).
+- A custom editor draws its rows one `PropertyField` at a time, each an `inspect_var` of the whole
+  script filtered to one member. The Inspector's member walk takes the type's members from
+  `get_script_member_listing` (`inspector_script.cpp`), listed once per libraries version and looked up
+  by name: a walk that calls `get_fields` / `get_properties` per draw made a 200-row editor 7 times
+  slower than the default rows. Every editor library load and unload bumps
+  `script_system::get_libraries_version` (`set_command_library`), which that cache and the member
+  presentation cache are keyed by.
 
 Async script code:
 
@@ -181,6 +188,17 @@ dotnetpp:
   `OnGUI` through `custom_editor_host::draw_window`: an `editor_draw` with `window` set and no
   `request`, so the calls that read an inspected script refuse it (`require_inspected_draw`), and
   `DrawFields` draws the window object through the Inspector under `script_member_owner_scope`.
+- Agent layouts: `custom_editor_host::record_layout` and `record_window_layout` run an editor or a
+  window's `OnGUI` into `layout_sink`, which lists each widget in a `custom_editor_layout`, draws
+  nothing and returns every value unchanged. A read is not editable, so `SerializedProperty` writes are
+  dropped; a press clicks only the button whose press name (label, then `#2`, `#3`) it names, through
+  the same `begin_editor_change` record as a click. An Inspector layout uses an editor slot of its own
+  (`make_editor_key` with a mark), so the Inspector's editor keeps its state. A closed window is read
+  in an object made for the call (`editor_window_host::record_layout`), and `write_fields` writes into
+  such an object first, so a refused value leaves the window as it was. The tools are in
+  `editor/editor/system/mcp/mcp_tools_script_editors.cpp`; the editor's own library holds sample
+  editors, drawers and windows (`editor_data/data/scripts/samples/`), whose `[MenuItem]`s are listed
+  with the project's.
 - Build: a `.cs` change calls `set_needs_recompile`; `check_for_recompile` schedules
   `create_compilation_job` on the pool; a successful build raises `events::on_script_recompile`, and the
   editor reloads the domains and the scenes (above).
@@ -206,6 +224,10 @@ dotnetpp:
   (`scripts_set_sources_batch`), wait for the build (`scripts_get_compile_status` with `wait`), attach
   it, set a member, save, reopen the scene in a fresh editor and read the member back, enter and leave
   play, then recompile and check the log for an unload leak report.
+- Custom editors, drawers and windows: read them with `inspector_get_layout` and `window_get_layout`,
+  click with `inspector_press_button` and `window_press_button`, and take a click back with
+  `edit_undo`. Their cost: the Inspector's `Inspector/Script Block` CPU scope
+  (`profiler_get_cpu_scopes`) with the entity selected and the Inspector tab in front.
 - dotnetpp changes: its own suite, [domain-unload.md](domain-unload.md) "Testing dotnetpp".
 
 ## Entry points

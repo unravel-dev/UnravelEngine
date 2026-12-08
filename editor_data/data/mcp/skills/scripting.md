@@ -1,7 +1,7 @@
 ---
 name: scripting
 title: C# scripting workflow
-description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus what scripts add to the editor - Inspector attributes (headers, ranges, conditions, help boxes, field menu items), gizmo hooks, OnValidate with its field warnings, [ContextMenu] and [MenuItem] commands that run as one undo step, editor scripts in Editor folders, which the game does not ship, custom editors that draw a script's Inspector block in C#, property drawers that draw one type's or one attribute's rows, and editor windows, panels a script draws with fields the project keeps.
+description: The script lifecycle - list types, create from template, edit sources, wait for the build, attach by type name as component Script, and configure public fields with their exact C# types - plus what scripts add to the editor - Inspector attributes (headers, ranges, conditions, help boxes, field menu items), gizmo hooks, OnValidate with its field warnings, [ContextMenu] and [MenuItem] commands that run as one undo step, editor scripts in Editor folders, which the game does not ship, custom editors that draw a script's Inspector block in C#, property drawers that draw one type's or one attribute's rows, and editor windows, panels a script draws with fields the project keeps - and the tools that read and click editors and windows without the panels.
 order: 60
 ---
 # C# scripting workflow
@@ -264,10 +264,58 @@ menus, and agents with scripts_run_command, and each run is one undo step.
   reloads, editor restarts and while it is closed; an `Entity` field is empty
   after each reload. `OnEnable` runs after they load, `OnDisable` before they
   are kept, and a window open when the project closed opens again with it.
-- A window is drawn for people: no tool reads its rows. Read what its buttons
-  change in the scene. An `OnGUI` that throws shows a note in the window and
-  is logged once; an `OnEnable` that throws keeps it closed and is logged; a
-  window whose type is gone closes with a warning that names it.
+- An `OnGUI` that throws shows a note in the window and is logged once; an
+  `OnEnable` that throws keeps it closed and is logged; a window whose type is
+  gone closes with a warning that names it.
+
+## Reading and clicking editors and windows
+
+The tools run a custom editor or a window's `OnGUI` once with nothing drawn
+and list what it would show: the Inspector need not show the entity, and the
+window need not be open.
+
+- inspector_get_layout {"entity_id":..., "type_name":"Turret"} lists a
+  script's Inspector block in order. Widgets: row (a member's or a list
+  element's row: path, value when the component tools read the member, min
+  and max, drawer when a property drawer draws it, hidden or read_only when
+  its attributes say so now), value, popup, flags, range, label, help,
+  foldout, button, command and progress; disabled marks what takes no click
+  now. A script without a custom editor lists its rows and the commands it
+  shows as buttons. open_foldouts lists what the editor's closed foldouts
+  hold.
+- inspector_press_button {"entity_id":..., "type_name":"Turret",
+  "press":"Reset"} clicks one button. press is the press name the layout
+  gives: the label, then "Reset#2" for a second button labelled the same. A
+  button's click is one undo step named after it, as a click in the
+  Inspector is; a command runs as scripts_run_command runs it.
+- window_list lists the window types with their titles, whether they are
+  open, and the [MenuItem] paths their classes declare. window_open and
+  window_close open and close one. window_get_layout {"type_name":"LevelTools"}
+  lists a window's widgets as inspector_get_layout does, with its fields and
+  their values. window_set_fields {"type_name":"LevelTools","values":{...}}
+  writes its fields, all or none, with no undo step. window_press_button
+  clicks one of its buttons. A closed window is read and clicked in a window
+  made for the call from its kept fields: its OnEnable runs before and its
+  OnDisable after, and a click keeps the fields it leaves.
+- scripts_list_types {"details":true} names a type's custom editor (editor)
+  and the drawers of its members (drawers).
+- Write editors and windows that agents can drive: put each action in a
+  [ContextMenu] or [MenuItem] method (CommandButton draws one in an editor),
+  which menus and scripts_run_command run by name; flag wrong values with
+  WarnField in OnValidate, which the component read returns; keep what a tool
+  edits in public fields, which the component and window tools write.
+- editor:/data/scripts/samples/ holds one of each, for the engine samples:
+  SampleOrbitComponentEditor draws SampleOrbitComponent's block,
+  SampleAngleDrawer draws members marked [SampleAngle]
+  (SampleHorde.meshYawOffset), and SampleHordeMonitor is a window
+  (Windows/Samples/Horde Monitor) that watches the selected horde.
+  scripts_get_source {"key":"editor:/data/scripts/samples/SampleHordeMonitor.cs"}
+  reads one. To start a tool from one, copy it into an Editor folder of the
+  project and rename the class, its [MenuItem] path and the type it draws:
+  an unchanged copy is a second editor of the same type and a second menu
+  item at the same path.
+- A property drawer draws inside its row, so its buttons are not in a layout
+  and take no press: give an action an agent needs a command instead.
 
 ## Do
 

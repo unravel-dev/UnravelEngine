@@ -52,7 +52,13 @@ public class Turret : ScriptComponent
 
 The engine's own samples show the same parts in context: `SampleOrbitComponent` (a range check, a
 warning, a gizmo and a command button) and `SampleHorde` (gizmos in play, and commands that spawn
-and clear members while the game runs), in `engine:/data/scripts/samples/`.
+and clear members while the game runs), in `engine:/data/scripts/samples/`. The editor's samples in
+`editor:/data/scripts/samples/` build on them: `SampleOrbitComponentEditor` (a custom editor of
+the orbit), `SampleAngleDrawer` (a drawer of the members marked `[SampleAngle]`, as
+`SampleHorde.meshYawOffset`) and `SampleHordeMonitor` (a window, **Windows > Samples > Horde
+Monitor**, that watches the selected horde). To start a project's own tool from one, copy it into an
+Editor folder of the project and rename the class, its menu path and the type it draws: an
+unchanged copy is a second editor of the same type and a second menu item at the same path.
 
 ## Concepts
 
@@ -527,7 +533,15 @@ docks wherever the editor's panels do.
 | List what the scripts and hooks drew, with the entity and script of each shape | `viewport_get_debug_draw` |
 | Switch the Game view's gizmos and the Scripts row for a capture | `viewport_set_overlays` (`game_gizmos`, `script_gizmos`, `script_gizmos_selected`) |
 | See which hooks and commands a script type has, and how its members' rows are shown (`members`: order, label, bounds, conditions) | `scripts_list_types` with `details` |
+| See which custom editor draws a script type (`editor`) and which drawers draw its members (`drawers`) | `scripts_list_types` with `details` |
 | Read a script's values with its warnings (`notes`) and which rows are hidden or read only now (`inspector`); custom editors and drawers change nothing here | `scene_get_component_properties_batch` |
+| Read what a script's Inspector block shows, in order, without the Inspector | `inspector_get_layout` |
+| Click a button of a script's block: a custom editor's, or a command it shows | `inspector_press_button` |
+| List the editor windows, open or closed, with their menu items | `window_list` |
+| Open or close a window | `window_open`, `window_close` |
+| Read what a window shows, with its fields | `window_get_layout` |
+| Write a window's fields, all or none | `window_set_fields` |
+| Click a window's button | `window_press_button` |
 | Write a script's values, a `[Flags]` enum and a `Gradient` included | `scene_set_component_properties_batch` |
 | List the commands with their descriptions and the entities they run on | `scripts_list_commands` |
 | Run a command on chosen entities or the selection | `scripts_run_command` |
@@ -540,9 +554,19 @@ component's color gradient. A `[ContextMenuItem]` command is listed with the fie
 `scripts_set_sources_batch` builds the library each written file belongs to, and
 `scripts_get_compile_status` waits for the editor scripts' build too and lists its errors with the
 game's. A paused game keeps its shapes, so pausing and reading the draw list reads
-one frame of what the code believed. An editor window is drawn for people: an agent opens one by
-running its `[MenuItem]` command and reads what its buttons change in the scene. The editor's own guides, served by the MCP server, hold the
-full rules (`scripting`, `scripting-api`, `verification`).
+one frame of what the code believed.
+
+The layout tools run a custom editor, or a window's `OnGUI`, once with nothing drawn and list what
+it would show: rows (a member's or a list element's, with its value, bounds, drawer and whether it
+is hidden or read only), the values a widget shows, labels, help boxes, foldouts and buttons. A read
+changes nothing. A press runs the code again with one button clicked, which a layout names by its
+label, then `#2`, `#3` for later buttons labelled the same. A button's click is one undo step named
+after it, as a click in the panel is, and a command runs as `scripts_run_command` runs it. A window
+need not be open: a closed one is read and clicked in a window made for the call from its kept
+fields, whose `OnEnable` runs before and `OnDisable` after. So an agent can drive a tool written for
+people, and a tool works best for both when its actions are commands, its warnings are field
+warnings and its settings are public fields. The editor's own guides, served by the MCP server, hold
+the full rules (`scripting`, `scripting-api`, `verification`).
 
 ## 11. When something looks wrong
 
@@ -595,6 +619,7 @@ full rules (`scripting`, `scripting-api`, `verification`).
 | Undo for commands | `engine/engine/scripting/scene_change_recorder.h`, `editor/editor/editing/actions/scene_changes_action.h`, `editor/editor/editing/script_commands.h` |
 | Editor UI | `editor/editor/hub/panels/scene_panel/gizmos_menu.cpp` (Scripts row), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_script.cpp` (row warnings, buttons), the header panel's menus |
 | Editor scripts | `editor/editor/scripting/editor_script_system.h` (loads and unloads their libraries), `engine/engine/scripting/ecs/systems/script_system.h` (the library registry: `register_library`, `get_script_library`, `install_library`), `editor/core/asset_compiler/asset_compiler.h` (`register_editor_script_libraries`, `build_script_library`), `editor/core/deploy/files.h` (`is_shipped_compiled_file`) |
-| Custom editors and drawers | `editor_data/data/scripts/inspector/` (`Editor`, `PropertyDrawer`, `CustomPropertyDrawerAttribute`, `SerializedObject`, `SerializedProperty`, `EditorGUILayout`, `EditorGUI`, `EditorHost`: the editors and drawers the Inspector made, by script block and value), `editor/editor/scripting/custom_editors.h` (the host, its internal calls and the Inspector's widget sink), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_entity.cpp` (where a script block hands over to its editor), `inspector_script.cpp` (where a member's or an element's row hands over to its drawer) |
+| Custom editors and drawers | `editor_data/data/scripts/inspector/` (`Editor`, `PropertyDrawer`, `CustomPropertyDrawerAttribute`, `SerializedObject`, `SerializedProperty`, `EditorGUILayout`, `EditorGUI`, `EditorHost`: the editors and drawers the Inspector made, by script block and value), `editor/editor/scripting/custom_editors.h` (the host, its internal calls, the Inspector's widget sink and the layout sink agents read), `editor/editor/hub/panels/inspector_panel/inspectors/inspector_entity.cpp` (where a script block hands over to its editor), `inspector_script.cpp` (where a member's or an element's row hands over to its drawer) |
 | Editor windows | `editor_data/data/scripts/inspector/` (`EditorWindow`, `Selection`, `WindowHost`), `editor/editor/scripting/editor_windows.h` (the window host: it makes, draws, drops and keeps the windows), `editor/editor/project/project_editor_settings.h` (`script_windows`, the windows a project keeps), `editor/editor/scripting/custom_editors.h` (`draw_window`: the draw a window's calls act on) |
-| MCP | `editor/editor/system/mcp/mcp_tools_scripts.cpp`, `editor/editor/system/mcp/mcp_tools_viewport.cpp`, `editor/editor/system/mcp/mcp_tools_scene.cpp` |
+| Samples | `engine_data/data/scripts/samples/` (the components, `SampleAngleAttribute`), `editor_data/data/scripts/samples/` (their editor, drawer and window) |
+| MCP | `editor/editor/system/mcp/mcp_tools_scripts.cpp`, `editor/editor/system/mcp/mcp_tools_script_editors.cpp` (the layout and window tools), `editor/editor/system/mcp/mcp_tools_viewport.cpp`, `editor/editor/system/mcp/mcp_tools_scene.cpp` |

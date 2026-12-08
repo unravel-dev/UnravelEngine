@@ -21,6 +21,8 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
+#include <unordered_map>
 #include <type_traits>
 #include <utility>
 
@@ -435,6 +437,86 @@ auto list_script_members(std::vector<dotnet::field>& fields,
                          return lhs.presentation->order < rhs.presentation->order;
                      });
     return members;
+}
+
+/// The members of one script type the Inspector draws, with the fields and properties they point into.
+struct script_member_listing
+{
+    std::vector<dotnet::field> fields;
+    std::vector<dotnet::property> properties;
+    std::vector<listed_script_member> members;
+    /// Where each member sits in members, by name.
+    std::unordered_map<std::string, size_t> index_by_name;
+};
+
+/// Listed members in a row, for a range-for.
+struct listed_member_range
+{
+    const listed_script_member* first{};
+    const listed_script_member* last{};
+
+    auto begin() const -> const listed_script_member*
+    {
+        return first;
+    }
+    auto end() const -> const listed_script_member*
+    {
+        return last;
+    }
+};
+
+/**
+ * @brief The members of @p type the Inspector draws (list_script_members), listed on the first call after the script
+ * libraries load and kept while they stay loaded: a custom editor draws its rows one PropertyField at a time, each a
+ * walk of the members. Main thread.
+ */
+auto get_script_member_listing(rtti::context& ctx, const dotnet::type& type, bool is_debug_view)
+    -> script_member_listing&
+{
+    struct listing_cache
+    {
+        uint64_t libraries_version{};
+        std::map<std::pair<const void*, bool>, script_member_listing> types;
+    };
+    static listing_cache cache;
+    const auto version = ctx.get_cached<script_system>().get_libraries_version();
+    if(cache.libraries_version != version)
+    {
+        cache = {};
+        cache.libraries_version = version;
+    }
+    const auto key = std::make_pair(static_cast<const void*>(type.get_internal_ptr()), is_debug_view);
+    const auto found = cache.types.find(key);
+    if(found != cache.types.end())
+    {
+        return found->second;
+    }
+    auto& listing = cache.types[key];
+    listing.fields = type.get_fields(true);
+    listing.properties = type.get_properties(true);
+    listing.members =
+        list_script_members(listing.fields, listing.properties, get_script_type_presentation(ctx, type), is_debug_view);
+    for(size_t i = 0; i < listing.members.size(); ++i)
+    {
+        listing.index_by_name.emplace(listing.members[i].name, i);
+    }
+    return listing;
+}
+
+/// The members of @p listing that @p filter lets draw: the one its path starts at, or all.
+auto get_members_to_draw(const script_member_listing& listing, const script_member_filter& filter) -> listed_member_range
+{
+    const auto* members = listing.members.data();
+    if(filter.path.empty())
+    {
+        return {members, members + listing.members.size()};
+    }
+    const auto found = listing.index_by_name.find(filter.path.front());
+    if(found == listing.index_by_name.end())
+    {
+        return {};
+    }
+    return {members + found->second, members + found->second + 1};
 }
 
 /// What a member's attributes draw above its row: its [Space] gap, then its [Header] titles.
@@ -3052,7 +3134,6 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
         };
 
         auto& override_ctx = ctx.get_cached<prefab_override_context>();
-        const auto& type_presentation = get_script_type_presentation(ctx, type);
         // Only a script component's members have menu items: its commands run on the entities that carry it.
         const bool has_commands = type.is_derived_from(script_sys.get_scriptable_component_base_type());
         // A script's values are named from it down.
@@ -3062,10 +3143,8 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
             script_root.emplace(override_ctx.row_segments.size());
         }
         auto& custom_editors = ctx.get_cached<editor_script_system>().get_custom_editors();
-        auto fields = type.get_fields(true);
-        auto properties = type.get_properties(true);
         bool has_rows_above = false;
-        for(const auto& member : list_script_members(fields, properties, type_presentation, is_debug_view()))
+        for(const auto& member : get_members_to_draw(get_script_member_listing(ctx, type, is_debug_view()), filter))
         {
             if(!filter.allows(member.name))
             {

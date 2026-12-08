@@ -140,6 +140,7 @@ void register_spatial_tools(mcp_tool_registry& registry);
 void register_foliage_tools(mcp_tool_registry& registry);
 void register_wait_tools(mcp_tool_registry& registry);
 void register_script_tools(mcp_tool_registry& registry);
+void register_script_editor_tools(mcp_tool_registry& registry);
 void register_editor_tools(mcp_tool_registry& registry);
 void register_skill_tools(mcp_tool_registry& registry);
 void register_animation_tools(mcp_tool_registry& registry);

@@ -2,9 +2,11 @@
 
 #include "mcp_protocol.h"
 
+#include <editor/editing/script_commands.h>
 #include <engine/ecs/scene.h>
 
 #include <context/context.hpp>
+#include <dotnetpp/dotnetpp.h>
 #include <ser20/external/simdjson/simdjson.h>
 
 #include <hpp/optional.hpp>
@@ -120,5 +122,26 @@ auto entity_supported_component_properties_json(rtti::context& ctx,
     -> std::string;
 
 auto component_apply_result_to_json(const component_apply_result& result) -> std::string;
+
+/// What a run of the script command @p cmd returns, as scripts_run_command reports it.
+auto script_command_result_to_json(const script_commands::command& cmd, const script_commands::run_result& result)
+    -> std::string;
+
+/**
+ * @brief The public fields of the script or editor window object @p object that MCP reads, in the order its type
+ *        declares them, by name with each one's JSON value. A field MCP cannot express (a nested object, a dictionary)
+ *        is left out.
+ */
+auto script_object_fields_json(rtti::context& ctx, const dotnet::object& object)
+    -> std::vector<std::pair<std::string, std::string>>;
+
+/**
+ * @brief Writes @p properties into the public fields of the script or editor window object @p object, as a Script
+ *        property write does, and lists in @p result what was applied, unknown or refused.
+ */
+void apply_script_object_fields(rtti::context& ctx,
+                                dotnet::object& object,
+                                const simdjson::dom::object& properties,
+                                component_apply_result& result);
 
 } // namespace unravel::mcp

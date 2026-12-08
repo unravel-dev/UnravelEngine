@@ -20,6 +20,7 @@
 #include <engine/engine.h>
 #include <engine/meta/ecs/components/all_components.h>
 #include <engine/meta/ecs/components/component_disables.h>
+#include <engine/profiler/profiler.h>
 #include <engine/rendering/font.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 
@@ -1910,6 +1911,7 @@ auto inspector_entity::inspect(rtti::context& ctx,
                         request.targets);
                     // The drawers of the script's values write to this block.
                     const custom_editor_block_scope block(request);
+                    APP_SCOPE_PERF("Inspector/Script Block");
                     auto& custom_editors = ctx.get_cached<editor_script_system>().get_custom_editors();
                     if(custom_editors.has_editor(type))
                     {
