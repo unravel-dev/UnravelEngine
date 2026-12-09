@@ -181,18 +181,6 @@ struct light
      */
     struct directional
     {
-        /**
-         * @brief Struct representing shadow map parameters for directional lights.
-         */
-        // struct shadowmap_params
-        // {
-        //     /// Split distribution for cascade shadow maps.
-        //     float split_distribution = 0.8f;
-        //     /// Number of splits for cascade shadow maps.
-        //     uint8_t num_splits = 4;
-        //     /// Whether to stabilize the shadow map.
-        //     bool stabilize = true;
-        // } shadow_params{};
     };
 
     /// Data specific to spot lights.
@@ -368,12 +356,23 @@ struct light
     } shadow_params;
 
     
+    /**
+     * @brief How a directional light's cascades split the view (shadow::place_cascades): cascade 0 is sized for the
+     * view up to split_1, cascade 1 for the view from there to split_2, cascade 2 to split_3, and the last one holds
+     * the view up to the Shadow Distance. Each keeps its size while the camera moves or turns.
+     */
     struct directional_shadowmap_params
     {
-        /// Split distribution for cascade shadow maps.
-        float split_distribution = 0.8f;
-        /// Number of splits for cascade shadow maps.
+        /// Number of cascades, 1 to 4.
         uint8_t num_splits = 4;
+        /// View distances, in metres, where cascades 0, 1 and 2 end, in order and below the Shadow Distance. A light
+        /// with fewer cascades uses the first of them. The defaults are where a practical split of 0.2 m to 200 m
+        /// puts them.
+        float split_1 = 10.9f;
+        float split_2 = 25.1f;
+        float split_3 = 58.5f;
+        /// Metres before the Shadow Distance over which the last cascade fades out.
+        float last_border = 20.0f;
         /// Whether to stabilize the shadow map.
         bool stabilize = true;
     } directional_shadow_params{};

@@ -649,15 +649,16 @@ auto submit_foliage_gpu_draws(const foliage_view_draw& draw,
     return submitted;
 }
 
-auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
+/// Calls @p visit(world box, offset margin) for each cell of @p input that holds plants: the box of its plants with
+/// their reach (not their swing), and how far a World Position Offset of its types moves a vertex in the world.
+template<typename Visit>
+void visit_foliage_cell_world_bounds(const foliage_select_input& input, const Visit& visit)
 {
-    math::bbox bounds;
     if(input.store == nullptr || input.cells == nullptr || input.cells->size() != input.store->get_cells().size())
     {
-        return bounds;
+        return;
     }
     const auto& cells = input.store->get_cells();
-    float offset = 0.0f;
     for(size_t c = 0; c < cells.size(); ++c)
     {
         const auto& cell = cells[c];
@@ -666,6 +667,7 @@ auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
             continue;
         }
         float reach = 0.0f;
+        float offset = 0.0f;
         for(const auto& entry : (*input.cells)[c].types)
         {
             if(entry.type < input.types.size())
@@ -677,12 +679,27 @@ auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
         }
         const math::vec3 low = cell.box_min - math::vec3(reach);
         const math::vec3 high = cell.box_min + cell.box_size + math::vec3(reach);
+        math::bbox box;
         for(int corner = 0; corner < 8; ++corner)
         {
             const math::vec3 local((corner & 1) ? high.x : low.x, (corner & 2) ? high.y : low.y, (corner & 4) ? high.z : low.z);
-            bounds.add_point(math::vec3(input.world * math::vec4(local, 1.0f)));
+            box.add_point(math::vec3(input.world * math::vec4(local, 1.0f)));
         }
+        visit(box, offset);
     }
+}
+
+auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
+{
+    math::bbox bounds;
+    float offset = 0.0f;
+    visit_foliage_cell_world_bounds(input,
+                                    [&](const math::bbox& box, float cell_offset)
+                                    {
+                                        bounds.add_point(box.min);
+                                        bounds.add_point(box.max);
+                                        offset = std::max(offset, cell_offset);
+                                    });
     // A World Position Offset moves the vertices in metres, in the world.
     if(bounds.is_populated())
     {
@@ -690,6 +707,22 @@ auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox
         bounds.max += math::vec3(offset);
     }
     return bounds;
+}
+
+void append_foliage_cell_world_bounds(const foliage_select_input& input,
+                                      const math::frustum* frustum,
+                                      std::vector<math::bbox>& boxes)
+{
+    visit_foliage_cell_world_bounds(input,
+                                    [&](math::bbox box, float offset)
+                                    {
+                                        box.min -= math::vec3(offset);
+                                        box.max += math::vec3(offset);
+                                        if(frustum == nullptr || frustum->test_aabb(box))
+                                        {
+                                            boxes.push_back(box);
+                                        }
+                                    });
 }
 
 } // namespace unravel

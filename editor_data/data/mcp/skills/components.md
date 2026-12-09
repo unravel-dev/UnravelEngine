@@ -45,8 +45,10 @@ indirect_intensity, type (directional | point | spot), casts_shadows,
 source_radius / source_length, point_data {range}, spot_data {range,
 inner_angle, outer_angle}, shadow_params {type, resolution, depth_bias_texels,
 normal_bias_texels, slope_bias_texels, near_plane, far_plane, pcf / pcss / vsm /
-esm settings}, directional_shadow_params {splits, distribution, stabilize} and
-contact_shadow {enabled, ray_length, occluder_thickness, max_distance, opacity}.
+esm settings}, directional_shadow_params {splits (the cascade count), split_1,
+split_2, split_3 (metres where cascades 0 to 2 end), last_border (metres of
+fade before far_plane), stabilize} and contact_shadow {enabled, ray_length,
+occluder_thickness, max_distance, opacity}.
 The three biases are in shadow-map texels. Example:
 {"light":{"type":"spot","intensity":15,"spot_data":{"range":10,"outer_angle":45,"inner_angle":22}}}.
 

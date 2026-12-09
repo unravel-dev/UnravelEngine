@@ -375,7 +375,8 @@ auto foliage_find_shadow_cells(const foliage_select_input& input,
                 continue;
             }
             mask |= uint8_t(1u << f);
-            if(faces.nested && query == math::volume_query::inside)
+            if(faces.nesting != nullptr && query == math::volume_query::inside &&
+               faces.nesting[f].classify_aabb(box) == math::volume_query::inside)
             {
                 break;
             }
@@ -736,7 +737,8 @@ void select_foliage_shadows(const foliage_select_input& input,
                                                                                  std::min<uint32_t>(uint32_t(lod), FOLIAGE_MAX_LODS - 1),
                                                                                  uint32_t(type_count));
                                        records.push_back({key, first + uint32_t(i), 0.0f, bend});
-                                       if(faces.nested && query == math::volume_query::inside)
+                                       if(faces.nesting != nullptr && query == math::volume_query::inside &&
+                                          faces.nesting[f].classify_sphere(sphere) == math::volume_query::inside)
                                        {
                                            break;
                                        }

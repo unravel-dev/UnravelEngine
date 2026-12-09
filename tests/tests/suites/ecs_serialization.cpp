@@ -38,6 +38,7 @@
 #include <engine/ecs/components/tag_component.h>
 #include <engine/ecs/components/test_component.h>
 #include <engine/ecs/components/transform_component.h>
+#include <engine/rendering/cascade_placement.h>
 #include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/ecs/components/line_component.h>
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
@@ -1715,6 +1716,76 @@ void test_light_source_shape_round_trip()
           "fields the old data lacks keep their values");
 }
 
+void test_light_cascade_splits_round_trip()
+{
+    begin_test("a directional light's cascade splits and last border round-trip in JSON and binary documents");
+
+    light saved;
+    saved.type = light_type::directional;
+    saved.directional_shadow_params.num_splits = 3;
+    saved.directional_shadow_params.split_1 = 4.5f;
+    saved.directional_shadow_params.split_2 = 17.25f;
+    saved.directional_shadow_params.split_3 = 90.0f;
+    saved.directional_shadow_params.last_border = 7.5f;
+    saved.directional_shadow_params.stabilize = false;
+    std::stringstream stream;
+    {
+        ser20::oarchive_associative_t ar(stream);
+        try_save(ar, ser20::make_nvp("light", saved));
+    }
+    const std::string json = stream.str();
+    check(json.find("distribution") == std::string::npos, "a save writes no split distribution");
+    for(const bool as_binary : {false, true})
+    {
+        const std::string format = as_binary ? "binary: " : "JSON: ";
+        std::vector<uint8_t> bytes(json.begin(), json.end());
+        if(as_binary)
+        {
+            std::string error;
+            bytes = serialization::json_to_binary_document(json, error);
+            check(!bytes.empty(), format + "the document converts: " + error);
+        }
+        light loaded;
+        const bool is_loaded = serialization::read_document(bytes.data(),
+                                                            bytes.size(),
+                                                            [&](auto& ar)
+                                                            {
+                                                                return try_load(ar, ser20::make_nvp("light", loaded));
+                                                            });
+        check(is_loaded, format + "the light loads");
+        const auto& cascades = loaded.directional_shadow_params;
+        check_eq(cascades.num_splits, 3, format + "the cascade count round-trips");
+        check(cascades.split_1 == 4.5f && cascades.split_2 == 17.25f && cascades.split_3 == 90.0f,
+              format + "the splits round-trip as saved, not converted");
+        check(cascades.last_border == 7.5f, format + "the last border round-trips");
+        check(!cascades.stabilize, format + "stabilize round-trips");
+    }
+
+    // An override of the split distribution, which the splits took over, is restated on each split; another row of
+    // the same object keeps its statement.
+    prefab_statements stated;
+    const auto entity_uid = generate_uuid();
+    const std::string params_path = "light_component/light/directional_shadow_params";
+    stated.add_override({}, entity_uid, params_path + "/distribution", "Light/Light/Directional Shadow Params/Distribution");
+    stated.add_override({}, entity_uid, params_path + "/stabilize", "Light/Light/Directional Shadow Params/Stabilize");
+    std::stringstream statements;
+    {
+        ser20::oarchive_associative_t ar(statements);
+        try_save(ar, ser20::make_nvp("statements", stated));
+    }
+    prefab_statements restated;
+    {
+        ser20::iarchive_associative_t ar(statements);
+        try_load(ar, ser20::make_nvp("statements", restated));
+    }
+    check(restated.has_override({}, entity_uid, params_path + "/split_1") &&
+              restated.has_override({}, entity_uid, params_path + "/split_2") &&
+              restated.has_override({}, entity_uid, params_path + "/split_3") &&
+              restated.has_override({}, entity_uid, params_path + "/stabilize") &&
+              !restated.has_override({}, entity_uid, params_path + "/distribution") && restated.overrides.size() == 4,
+          "an override of the split distribution is one of each split");
+}
+
 void test_auto_exposure_settings_start_fresh_without_version()
 {
     begin_test("auto exposure settings saved by an older settings version load as defaults");
@@ -2799,7 +2870,8 @@ void test_resync_honours_camera_and_light_row_overrides()
     authored.shadow_params.pcf.x_offset = 1.0f;
     authored.shadow_params.pcf.y_offset = 1.0f;
     authored.directional_shadow_params.num_splits = 4;
-    authored.directional_shadow_params.split_distribution = 0.8f;
+    authored.directional_shadow_params.split_1 = 8.0f;
+    authored.directional_shadow_params.split_2 = 20.0f;
     authored.contact_shadow.occluder_thickness = 0.1f;
     source_child.emplace<light_component>().set_light(authored);
     fix.asset = make_prefab_from(fix.source, "test:/tree.pfb");
@@ -2820,11 +2892,13 @@ void test_resync_honours_camera_and_light_row_overrides()
         local.shadow_params.bias = 5.0f;
         local.shadow_params.pcf.x_offset = 2.5f;
         local.directional_shadow_params.num_splits = 2;
+        local.directional_shadow_params.split_2 = 30.0f;
         local.contact_shadow.occluder_thickness = 0.7f;
         instance_child.get<light_component>().set_light(local);
         instance_prefab.add_override(uid, "light_component/light/shadow_params/depth_bias_texels");
         instance_prefab.add_override(uid, "light_component/light/shadow_params/pcf/x_offset");
         instance_prefab.add_override(uid, "light_component/light/directional_shadow_params/splits");
+        instance_prefab.add_override(uid, "light_component/light/directional_shadow_params/split_2");
         instance_prefab.add_override(uid, "light_component/light/contact_shadow/occluder_thickness");
 
         // Meanwhile the prefab's author changes the overridden values and their neighbours.
@@ -2837,7 +2911,9 @@ void test_resync_honours_camera_and_light_row_overrides()
         authored.shadow_params.pcf.x_offset = 1.5f;
         authored.shadow_params.pcf.y_offset = 3.0f;
         authored.directional_shadow_params.num_splits = 3;
-        authored.directional_shadow_params.split_distribution = 0.5f;
+        authored.directional_shadow_params.split_1 = 6.0f;
+        authored.directional_shadow_params.split_2 = 40.0f;
+        authored.directional_shadow_params.last_border = 12.0f;
         authored.contact_shadow.occluder_thickness = 0.2f;
         authored.contact_shadow.opacity = 0.4f;
         source_child.get<light_component>().set_light(authored);
@@ -2860,10 +2936,12 @@ void test_resync_honours_camera_and_light_row_overrides()
             test::check_near(shadows.pcf.x_offset, 2.5f, tolerance, "light: the overridden filter offset survives");
             test::check_near(shadows.pcf.y_offset, 3.0f, tolerance, "light: the other offset follows the prefab");
             check_eq(lit.directional_shadow_params.num_splits, 2, "light: the overridden cascade count survives");
-            test::check_near(lit.directional_shadow_params.split_distribution,
-                             0.5f,
+            test::check_near(lit.directional_shadow_params.split_2, 30.0f, tolerance, "light: the overridden split survives");
+            test::check_near(lit.directional_shadow_params.split_1, 6.0f, tolerance, "light: the other split follows the prefab");
+            test::check_near(lit.directional_shadow_params.last_border,
+                             12.0f,
                              tolerance,
-                             "light: the cascade distribution follows the prefab");
+                             "light: the last border follows the prefab");
             test::check_near(lit.contact_shadow.occluder_thickness, 0.7f, tolerance, "light: the overridden thickness survives");
             test::check_near(lit.contact_shadow.opacity, 0.4f, tolerance, "light: the contact opacity follows the prefab");
         }
@@ -2925,7 +3003,7 @@ constexpr const char* CAMERA_COMPONENT_WITH_FORMER_LAYER_KEYS =
     R"("render_include_layers":{"mask":2},"render_exclude_layers":{"mask":8}})";
 
 /// A directional light with the PCF filter as documents held it before: the filter's settings beside the filter
-/// type, the cascade settings as num_splits and split_distribution.
+/// type, the cascade settings as num_splits and split_distribution (a split distribution, not split ends).
 constexpr const char* LIGHT_WITH_FILTER_SETTINGS_BESIDE_THE_TYPE =
     R"({"type":2,"intensity":2.0,"casts_shadows":true,)"
     R"("shadow_params":{"type":1,"depth_bias_texels":2.0,"slope_bias_texels":4.0,"pcf_x_offset":1.5,"pcf_y_offset":3.0},)"
@@ -3027,11 +3105,27 @@ void test_camera_and_light_documents_in_earlier_layouts_load()
         test::check_near(lit.shadow_params.pcf.x_offset, 1.5f, tolerance, format + "light: it keeps its filter's x offset");
         test::check_near(lit.shadow_params.pcf.y_offset, 3.0f, tolerance, format + "light: it keeps its filter's y offset");
         check_eq(lit.directional_shadow_params.num_splits, 3, format + "light: it keeps its cascade count");
-        test::check_near(lit.directional_shadow_params.split_distribution,
-                         0.5f,
-                         tolerance,
-                         format + "light: it keeps its cascade distribution");
+        // The distribution turns into the split ends it put between the Near Plane and the Shadow Distance; the split
+        // a light of three cascades does not use goes halfway to the Shadow Distance.
+        {
+            const light::shadowmap_params range{};
+            const float first = shadow::get_practical_split_depth(range.near_plane, range.far_plane, 0.5f, 0, 3);
+            const float second = shadow::get_practical_split_depth(range.near_plane, range.far_plane, 0.5f, 1, 3);
+            const auto& cascades = lit.directional_shadow_params;
+            test::check_near(cascades.split_1, first, tolerance, format + "light: its distribution gives Split 1");
+            test::check_near(cascades.split_2, second, tolerance, format + "light: and Split 2");
+            test::check_near(cascades.split_3,
+                             second + (range.far_plane - second) * 0.5f,
+                             tolerance,
+                             format + "light: the unused split lies past them");
+            check(cascades.split_1 < cascades.split_2 && cascades.split_2 < cascades.split_3,
+                  format + "light: the converted splits are in order");
+        }
         check(!lit.directional_shadow_params.stabilize, format + "light: it keeps its stabilize setting");
+        test::check_near(lit.directional_shadow_params.last_border,
+                         light::directional_shadowmap_params{}.last_border,
+                         tolerance,
+                         format + "light: a document without a last border takes the default");
         test::check_near(lit.contact_shadow.occluder_thickness, 0.2f, tolerance, format + "light: it keeps its contact thickness");
 
         light kept;
@@ -3040,7 +3134,7 @@ void test_camera_and_light_documents_in_earlier_layouts_load()
         kept.shadow_params.pcf.x_offset = 2.5f;
         kept.shadow_params.pcf.y_offset = 2.5f;
         kept.directional_shadow_params.num_splits = 1;
-        kept.directional_shadow_params.split_distribution = 0.9f;
+        kept.directional_shadow_params.split_1 = 7.0f;
         by_row.emplace<light_component>().set_light(kept);
         load_component_document<light_component>(by_row,
                                                  light_document,
@@ -3053,10 +3147,31 @@ void test_camera_and_light_documents_in_earlier_layouts_load()
                          format + "light: a listed filter setting takes the document's value");
         test::check_near(partly_lit.shadow_params.pcf.x_offset, 2.5f, tolerance, format + "light: the other stays");
         check_eq(partly_lit.directional_shadow_params.num_splits, 3, format + "light: a listed cascade setting takes the document's value");
-        test::check_near(partly_lit.directional_shadow_params.split_distribution,
-                         0.9f,
+        test::check_near(partly_lit.directional_shadow_params.split_1,
+                         7.0f,
                          tolerance,
-                         format + "light: the other stays");
+                         format + "light: a split the load leaves out stays");
+
+        // A row override recorded on the split distribution, replayed as a row, turns into split ends too.
+        light by_distribution;
+        by_distribution.type = light_type::directional;
+        by_distribution.directional_shadow_params.num_splits = 3;
+        by_distribution.directional_shadow_params.split_1 = 7.0f;
+        auto distribution_row = scn.create_entity("distribution row");
+        distribution_row.emplace<light_component>().set_light(by_distribution);
+        load_component_document<light_component>(distribution_row,
+                                                 light_document,
+                                                 as_binary,
+                                                 {"light/directional_shadow_params/split_distribution"});
+        const auto& converted = distribution_row.get<light_component>().get_light().directional_shadow_params;
+        test::check_near(converted.split_1,
+                         shadow::get_practical_split_depth(by_distribution.shadow_params.near_plane,
+                                                           by_distribution.shadow_params.far_plane,
+                                                           0.5f,
+                                                           0,
+                                                           3),
+                         tolerance,
+                         format + "light: a distribution row read alone sets the splits it gives");
     }
 
     const auto camera_type = entt::resolve<camera>();
@@ -3219,10 +3334,13 @@ void test_resync_honours_row_overrides_against_a_prefab_in_an_earlier_layout()
             test::check_near(lit.shadow_params.pcf.x_offset, 2.5f, tolerance, "light: the overridden filter offset survives");
             test::check_near(lit.shadow_params.pcf.y_offset, 3.0f, tolerance, "light: the other offset is the document's");
             check_eq(lit.directional_shadow_params.num_splits, 2, "light: the overridden cascade count survives");
-            test::check_near(lit.directional_shadow_params.split_distribution,
-                             0.5f,
+            // The document's distribution over the light's own two cascades, as the replay keeps the overridden
+            // count while it reads the document: the split those two cascades had.
+            const light::shadowmap_params range{};
+            test::check_near(lit.directional_shadow_params.split_1,
+                             shadow::get_practical_split_depth(range.near_plane, range.far_plane, 0.5f, 0, 2),
                              tolerance,
-                             "light: the cascade distribution is the document's");
+                             "light: the first split comes from the document's distribution");
             test::check_near(lit.shadow_params.bias, 2.0f, tolerance, "light: the depth bias is the document's");
         }
         else
@@ -8988,6 +9106,7 @@ void run_ecs_serialization_cases()
         RUN_CASE(test_absent_components_do_not_throw());
         RUN_CASE(test_failed_load_leaves_siblings_readable());
         RUN_CASE(test_light_source_shape_round_trip());
+        RUN_CASE(test_light_cascade_splits_round_trip());
         RUN_CASE(test_auto_exposure_settings_start_fresh_without_version());
         RUN_CASE(test_prefab_asset_does_not_store_prefab_component());
 

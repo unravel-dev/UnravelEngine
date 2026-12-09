@@ -166,12 +166,16 @@ struct foliage_select_view
 };
 
 /// The light's faces a shadow selection draws into: their world frustums, nested as a directional light's cascades
-/// are (a plant wholly inside a nearer cascade is left out of the farther ones, as the receivers read the smallest).
+/// are (a plant wholly inside a nearer cascade less its edge band is left out of the farther ones, as the receivers
+/// read the smallest that holds them inside that band).
 struct foliage_shadow_faces
 {
     const math::frustum* frustums = nullptr;
     uint8_t count = 0;
-    bool nested = false;
+    /// Each face less the band at its edges, for faces that nest; null for faces that do not.
+    const math::frustum* nesting = nullptr;
+    /// How far that band reaches in from each side of each face, in metres, for the GPU cull; null for none.
+    const float* nesting_margins = nullptr;
     /// Levels coarser than the camera's view that a shadow draws, as models' shadows do (the shadow LOD bias).
     uint8_t lod_bias = 0;
     /// The faces to choose plants for, a bit a face: a cached map's faces need none. A cell wholly inside a nearer face

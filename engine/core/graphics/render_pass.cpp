@@ -61,6 +61,8 @@ render_pass::render_pass(bgfx::ViewId i, const char* name) : id(i)
     // set.
     const float world_origin[3] = {0.0f, 0.0f, 0.0f};
     set_view_origin(id, world_origin);
+    const float dither_origin[2] = {0.0f, 0.0f};
+    set_view_dither_origin(id, dither_origin);
 
     const auto& scopes = get_scopes();
     if(scopes.empty())

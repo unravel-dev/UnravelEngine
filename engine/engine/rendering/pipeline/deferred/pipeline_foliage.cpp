@@ -247,7 +247,12 @@ auto deferred::foliage_shadow_caster::submit_own_shadow(const shadow_own_draw& o
 
 void deferred::foliage_shadow_caster::select_faces(const shadow_own_draw& own, uint8_t drawn) const
 {
-    const foliage_shadow_faces faces{own.faces, own.face_count, own.nested, get_foliage_shadow_lod_bias(), drawn};
+    const foliage_shadow_faces faces{own.faces,
+                                     own.face_count,
+                                     own.nesting_faces,
+                                     own.nesting_margins,
+                                     get_foliage_shadow_lod_bias(),
+                                     drawn};
     auto& cull = draw->gpu_cull;
     cull.is_used = false;
     cull.buffers = nullptr;
@@ -422,7 +427,7 @@ auto has_second_pass(const foliage_view_draw& draw) -> bool
 auto make_foliage_camera_cull(const camera& camera, bool counts_drawn, const foliage_occlusion* occlusion)
     -> foliage_gpu_culler::cull_view
 {
-    const foliage_shadow_faces faces{&camera.get_frustum(), 1, false, 0};
+    const foliage_shadow_faces faces{&camera.get_frustum(), 1, nullptr, nullptr, 0};
     const foliage_select_view eye{camera.get_position(), get_foliage_focal(camera), nullptr};
     return {eye, faces, false, counts_drawn, occlusion};
 }

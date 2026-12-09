@@ -9,6 +9,7 @@
 #include <engine/events.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/camera.h>
+#include <engine/rendering/cascade_placement.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
@@ -31,6 +32,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <limits>
 
 namespace unravel
@@ -319,72 +321,6 @@ void screenSpaceQuad(float _width = 1.0f, float _height = 1.0f)
     }
 }
 
-void worldSpaceFrustumCorners(
-    float* _corners24f
-  , float _near
-  , float _far
-  , float _projWidth
-  , float _projHeight
-  , const float* _invViewMtx
-  )
-{
-  // Define frustum corners in view space.
-  const float nw = _near * _projWidth;
-  const float nh = _near * _projHeight;
-  const float fw = _far  * _projWidth;
-  const float fh = _far  * _projHeight;
-
-  const uint8_t numCorners = 8;
-  const bx::Vec3 corners[numCorners] =
-  {
-      { -nw,  nh, _near },
-      {  nw,  nh, _near },
-      {  nw, -nh, _near },
-      { -nw, -nh, _near },
-      { -fw,  fh, _far  },
-      {  fw,  fh, _far  },
-      {  fw, -fh, _far  },
-      { -fw, -fh, _far  },
-  };
-
-  // Convert them to world space.
-  float (*out)[3] = (float(*)[3])_corners24f;
-  for (uint8_t ii = 0; ii < numCorners; ++ii)
-  {
-      bx::store(&out[ii], bx::mul(corners[ii], _invViewMtx) );
-  }
-}
-
-/**
-* Calculate cascade split depths over the view camera's shadow range (parallel-split shadow maps).
-* Each split blends a logarithmic and a uniform split of the range by splitLambda.
-* 
-* @param cascadeSplits Output array of normalized split depths [0..1] for each cascade
-* @param numSplits Number of cascade splits (typically 4)
-* @param nearClip Near clip plane distance
-* @param farClip Far clip plane distance  
-* @param splitLambda Blend factor between logarithmic (1.0) and uniform (0.0) distribution
-*/
-void calculateCascadeSplits(float* cascadeSplits, uint8_t numSplits, float nearClip, float farClip, float splitLambda)
-{
-    // Practical split scheme: split i sits at the lambda blend of the logarithmic and the
-    // uniform distribution of the shadow range, and the last split is the far plane. (The
-    // previous odd-index variant topped out at 0.7 of the range, so the far plane meant
-    // nothing and the outer part of the shadow distance had no cascade at all.)
-    const float clipRange = farClip - nearClip;
-    const float ratio = farClip / nearClip;
-    for(uint32_t i = 0; i < numSplits; i++)
-    {
-        const float si = float(i + 1) / float(numSplits);
-        const float logSplit = nearClip * bx::pow(ratio, si);
-        const float uniformSplit = nearClip + clipRange * si;
-        const float d = splitLambda * (logSplit - uniformSplit) + uniformSplit;
-        cascadeSplits[i] = (d - nearClip) / clipRange;
-    }
-}
-
-/// A stabilized cascade's depth centre snaps to this fraction of the shadow distance (1/16 of its 2 * far range).
-constexpr float CASCADE_DEPTH_SNAP_FRACTION = 1.0f / 8.0f;
 /// The grid, in metres, the cascades' origin snaps the camera position to (shadowmap_generator::origin_).
 constexpr double CASCADE_ORIGIN_STEP = 64.0;
 /// Render frames a caster's shadow must hold still before it joins a light's static copy: one that changed recently
@@ -1221,7 +1157,11 @@ void shadowmap_generator::init(rtti::context& ctx)
     settings_.m_fovXAdjust = 0.0f;
     settings_.m_fovYAdjust = 0.0f;
     settings_.m_coverageSpotL = 90.0f;
-    settings_.m_splitDistribution = 0.6f;
+    const light::directional_shadowmap_params cascade_defaults{};
+    settings_.m_splitEnds[0] = cascade_defaults.split_1;
+    settings_.m_splitEnds[1] = cascade_defaults.split_2;
+    settings_.m_splitEnds[2] = cascade_defaults.split_3;
+    settings_.m_lastBorder = cascade_defaults.last_border;
     settings_.m_numSplits = 4;
     settings_.m_updateLights = true;
     settings_.m_updateScene = true;
@@ -1427,7 +1367,11 @@ void shadowmap_generator::request_programs(const feature_limits& limits)
     programs_.request(limits.soft_shadows, batch_collector::is_skinned_mesh_batching_enabled());
 }
 
-void shadowmap_generator::update(const camera& cam, const light& l, const math::transform& ltrans, bool is_active)
+void shadowmap_generator::update(const camera& cam,
+                                 const light& l,
+                                 const math::transform& ltrans,
+                                 bool is_active,
+                                 hpp::span<const math::bbox> receivers)
 {
     if(!l.casts_shadows)
     {
@@ -1479,7 +1423,10 @@ void shadowmap_generator::update(const camera& cam, const light& l, const math::
 
             break;
         default:
-            settings_.m_splitDistribution = l.directional_shadow_params.split_distribution;
+            settings_.m_splitEnds[0] = l.directional_shadow_params.split_1;
+            settings_.m_splitEnds[1] = l.directional_shadow_params.split_2;
+            settings_.m_splitEnds[2] = l.directional_shadow_params.split_3;
+            settings_.m_lastBorder = l.directional_shadow_params.last_border;
             settings_.m_numSplits = l.directional_shadow_params.num_splits;
             settings_.m_stabilize = l.directional_shadow_params.stabilize;
 
@@ -1691,13 +1638,18 @@ void shadowmap_generator::update(const camera& cam, const light& l, const math::
     uniforms_.m_numSplits = float(settings_.m_numSplits);
     uniforms_.m_lightPtr = (LightType::DirectionalLight == settings_.m_lightType) ? &directional_light_ : &point_light_;
 
-    ///
-    uniforms_.m_params2Unused = 0.0f;
+    uniforms_.m_cascadeFadeStart = get_cascade_fade_start(currentSmSettings->m_far, settings_.m_lastBorder);
 
     // Compute transform matrices.
     auto& lightView = light_view_;
     auto& lightProj = light_proj_;
     auto& lightFrustums = light_frustums_;
+    // A directional light's cascades less their edge band (nesting_frustums_).
+    float nesting_proj[max_cascade_count][16];
+    for(auto& projection : nesting_proj)
+    {
+        bx::mtxIdentity(projection);
+    }
 
     float mtxYpr[TetrahedronFaces::Count][16];
 
@@ -1773,21 +1725,7 @@ void shadowmap_generator::update(const camera& cam, const light& l, const math::
         // Cascaded Shadow Map calculation (parallel-split shadow maps)
         // ============================================================================
 
-        const uint8_t maxNumSplits = 4;
-        BX_ASSERT(maxNumSplits >= settings_.m_numSplits, "Error! Max num splits.");
-
-        // Get camera parameters
-        const float nearClip = currentSmSettings->m_near;
-        const float farClip = currentSmSettings->m_far;
-        const float clipRange = farClip - nearClip;
-
-        // Calculate cascade split depths as a logarithmic/uniform blend
-        float cascadeSplits[maxNumSplits];
-        calculateCascadeSplits(cascadeSplits, 
-                                 uint8_t(settings_.m_numSplits), 
-                                 nearClip, 
-                                 farClip, 
-                                 settings_.m_splitDistribution);
+        BX_ASSERT(max_cascade_count >= uint32_t(settings_.m_numSplits), "Error! Max num splits.");
 
         // Light direction (normalized) - this is the direction the light travels
         const bx::Vec3 lightDir = bx::normalize(bx::Vec3{
@@ -1834,127 +1772,60 @@ void shadowmap_generator::update(const camera& cam, const light& l, const math::
             double(origin_.x) * lightView[0][1] + double(origin_.y) * lightView[0][5] + double(origin_.z) * lightView[0][9],
             double(origin_.x) * lightView[0][2] + double(origin_.y) * lightView[0][6] + double(origin_.z) * lightView[0][10]};
 
-        // Process each cascade
-        const uint8_t numCorners = 8;
-        float frustumCorners[maxNumSplits][numCorners][3];
-        float lastSplitDist = 0.0f;
-
-        for(uint8_t ii = 0; ii < settings_.m_numSplits; ++ii)
+        // Fixed sizes placed over the view (place_cascades): edges hold still while the camera moves or turns.
+        cascade_placement_input placement_input;
+        placement_input.near_plane = currentSmSettings->m_near;
+        placement_input.far_plane = currentSmSettings->m_far;
+        std::copy(std::begin(settings_.m_splitEnds), std::end(settings_.m_splitEnds), std::begin(placement_input.split_ends));
+        placement_input.fade_start = uniforms_.m_cascadeFadeStart;
+        placement_input.cascade_count = uint32_t(settings_.m_numSplits);
+        placement_input.fov_y_degrees = cam.get_fov();
+        placement_input.aspect = cam.get_aspect_ratio();
+        placement_input.map_size = current_shadow_map_size_;
+        placement_input.stabilize = settings_.m_stabilize;
+        bx::mtxMul(placement_input.camera_to_light, mtxViewInv, lightView[0]);
+        std::copy(mtxViewInv, mtxViewInv + 16, std::begin(placement_input.camera_to_origin));
+        std::copy(std::begin(origin_light), std::end(origin_light), std::begin(placement_input.origin_light));
+        // What the camera sees, from the origin: the first cascades lie on it rather than on the air before it.
+        cascade_receivers_.clear();
+        for(const auto& box : receivers)
         {
-            const float splitDist = cascadeSplits[ii];
+            const math::vec3 low = box.min - origin_;
+            const math::vec3 high = box.max - origin_;
+            cascade_receivers_.push_back({{low.x, low.y, low.z}, {high.x, high.y, high.z}});
+        }
+        placement_input.receivers = hpp::span<const cascade_receiver>(cascade_receivers_.data(), cascade_receivers_.size());
+        const cascade_placement placement = place_cascades(placement_input);
 
-            const float cascadeNear = nearClip + lastSplitDist * clipRange;
-            const float cascadeFar = nearClip + splitDist * clipRange;
+        for(uint32_t ii = 0; ii < placement.count; ++ii)
+        {
+            const cascade_crop& crop = placement.crops[ii];
+            // The end of the cascade's slice: the shaders scale the filter by it and fade the last cascade toward it.
+            uniforms_.m_csmFarDistances[ii] = crop.split_far;
+            // One texel of this cascade in world units, the unit every bias is expressed in.
+            uniforms_.m_csmTexelWorld[ii] = crop.texel_world;
 
-            // Update cascade far distance uniform (use original split distance for shader blend)
-            uniforms_.m_csmFarDistances[ii] = cascadeFar;
-
-            // Compute frustum corners in view space then transform to world space
-            const float camFovy = cam.get_fov();
-            const float camAspect = cam.get_aspect_ratio();
-            const float projHeight = bx::tan(bx::toRad(camFovy) * 0.5f);
-            const float projWidth = projHeight * camAspect;
-
-            // Compute frustum corners for one split in world space.
-            worldSpaceFrustumCorners((float*)frustumCorners[ii], cascadeNear, cascadeFar, projWidth, projHeight, mtxViewInv);
-
-            constexpr float largest = std::numeric_limits<float>::max();
-            bx::Vec3 min = {largest, largest, largest};
-            bx::Vec3 max = {-largest, -largest, -largest};
-            float frustum_radius = 0.0f;
-            
-            // Calculate frustum center in world space
-            bx::Vec3 frustumCenter = {0.0f, 0.0f, 0.0f};
-            for(uint8_t jj = 0; jj < numCorners; ++jj)
-            {
-                // Transform from view space to world space
-                const bx::Vec3 worldCorner = bx::load<bx::Vec3>(&frustumCorners[ii][jj]);
-                frustumCenter = bx::add(frustumCenter, worldCorner);
-            }
-            frustumCenter = bx::mul(frustumCenter, 1.0f / float(numCorners));
-					
-            
-            // Transform center to light space for radius calculation
-            const bx::Vec3 lightSpaceCenter = bx::mul(frustumCenter, lightView[0]);
-            
-            // Transform corners to light space and compute bounds
-            for(uint8_t jj = 0; jj < numCorners; ++jj)
-            {
-                const bx::Vec3 xyz = bx::mul(bx::load<bx::Vec3>(frustumCorners[ii][jj]), lightView[0]);
-                
-                // Calculate distance from center for radius
-                const float dx = xyz.x - lightSpaceCenter.x;
-                const float dy = xyz.y - lightSpaceCenter.y;
-                const float dz = xyz.z - lightSpaceCenter.z;
-                const float distance = bx::sqrt(dx*dx + dy*dy + dz*dz);
-                frustum_radius = bx::max(frustum_radius, distance);
-                
-                // Update bounding box in light space
-                min = bx::min(min, xyz);
-                max = bx::max(max, xyz);
-            }
-            
-            // Round radius to reduce flickering
-            frustum_radius = bx::ceil(frustum_radius * 16.0f) / 16.0f;
-
-            // Project bounds to the base ortho projection space
-            const bx::Vec3 minproj = bx::mulH(min, mtxProj);
-            const bx::Vec3 maxproj = bx::mulH(max, mtxProj);
-
-            // Calculate scale using radius-based approach for stability
-            float scalex = 1.0f / frustum_radius;
-            float scaley = 1.0f / frustum_radius;
-
-            if(settings_.m_stabilize)
-            {
-                // Quantize scale for stability
-                const float quantizer = 64.0f;
-                scalex = quantizer / bx::ceil(quantizer / scalex);
-                scaley = quantizer / bx::ceil(quantizer / scaley);
-            }
-
-            // The crop maps 2 / scalex world units onto the full map width: one texel of
-            // this cascade in world units, the unit every bias is expressed in.
-            uniforms_.m_csmTexelWorld[ii] = 2.0f / (scalex * float(current_shadow_map_size_));
-
-            // Calculate offset to center the cascade in the projection
-            float offsetx = -scalex * (minproj.x + maxproj.x) * 0.5f;
-            float offsety = -scaley * (minproj.y + maxproj.y) * 0.5f;
-
-            // Apply texel snapping for stability: on the texel grid of absolute light space (the offset of the origin's
-            // own light-space position removed, then put back), so the grid stays fixed to the world.
-            if(settings_.m_stabilize)
-            {
-                const double halfSize = double(int16_t(current_shadow_map_size_)) * 0.5;
-                const double origin_offset_x = double(scalex) * origin_light[0];
-                const double origin_offset_y = double(scaley) * origin_light[1];
-                offsetx = float(std::round((double(offsetx) - origin_offset_x) * halfSize) / halfSize + origin_offset_x);
-                offsety = float(std::round((double(offsety) - origin_offset_y) * halfSize) / halfSize + origin_offset_y);
-            }
-
-            // Build crop matrix to adjust the base projection for this cascade
+            // The crop of the base projection: scale and offset across the map, depth range centred on the crop.
             float mtxCrop[16];
             bx::mtxIdentity(mtxCrop);
-            mtxCrop[0] = scalex;   // x-scale
-            mtxCrop[5] = scaley;   // y-scale
-            mtxCrop[12] = offsetx; // x-offset
-            mtxCrop[13] = offsety; // y-offset
-            // z-offset: center depth range on cascade frustum. Stabilized cascades snap it too, so a cascade holds still
-            // (and its cached map stays valid) until the camera moves a step along the light; the 2 * far deep range
-            // gives up at most half a step of its margin for it.
-            float depthCenter = lightSpaceCenter.z;
-            if(settings_.m_stabilize)
-            {
-                const double depthStep = double(currentSmSettings->m_far * CASCADE_DEPTH_SNAP_FRACTION);
-                const double absolute_center = double(depthCenter) + origin_light[2];
-                depthCenter = float(std::round(absolute_center / depthStep) * depthStep - origin_light[2]);
-            }
-            mtxCrop[14] = -depthCenter;
-
-            // Final projection = crop * base projection
+            mtxCrop[0] = crop.scale;
+            mtxCrop[5] = crop.scale;
+            mtxCrop[12] = crop.offset[0];
+            mtxCrop[13] = crop.offset[1];
+            mtxCrop[14] = -crop.depth_center;
             bx::mtxMul(lightProj[ii], mtxCrop, mtxProj);
 
-            lastSplitDist = splitDist;
+            // The crop less the band at its edges where the lighting leaves receivers to the next cascade: a caster
+            // held whole by it shadows no receiver of a farther cascade.
+            const float nesting_share = 1.0f - 2.0f * cascade_edge_band;
+            mtxCrop[0] = crop.scale / nesting_share;
+            mtxCrop[5] = crop.scale / nesting_share;
+            mtxCrop[12] = crop.offset[0] / nesting_share;
+            mtxCrop[13] = crop.offset[1] / nesting_share;
+            bx::mtxMul(nesting_proj[ii], mtxCrop, mtxProj);
+            nesting_margins_[ii] = 2.0f * cascade_edge_band * crop.half_size;
+            // Where the world's texel grid starts in the map: the casters' dither keeps to the world's texels with it.
+            cascade_dither_origins_[ii] = get_cascade_dither_origin(crop, origin_light, current_shadow_map_size_);
         }
     }
 
@@ -1984,10 +1855,11 @@ void shadowmap_generator::update(const camera& cam, const light& l, const math::
     else // LightType::DirectionalLight == settings.m_lightType
     {
         const math::mat4 cascade_view = math::make_mat4(lightView[0]) * from_absolute;
-        lightFrustums[0].update(cascade_view, math::make_mat4(lightProj[0]));
-        lightFrustums[1].update(cascade_view, math::make_mat4(lightProj[1]));
-        lightFrustums[2].update(cascade_view, math::make_mat4(lightProj[2]));
-        lightFrustums[3].update(cascade_view, math::make_mat4(lightProj[3]));
+        for(uint8_t ii = 0; ii < max_cascade_count; ++ii)
+        {
+            lightFrustums[ii].update(cascade_view, math::make_mat4(lightProj[ii]));
+            nesting_frustums_[ii].update(cascade_view, math::make_mat4(nesting_proj[ii]));
+        }
     }
 
     update_bias_uniforms();
@@ -2362,6 +2234,14 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
         gfx::set_view_origin(RENDERVIEW_SHADOWMAP_2_ID, math::value_ptr(origin_));
         gfx::set_view_origin(RENDERVIEW_SHADOWMAP_3_ID, math::value_ptr(origin_));
         gfx::set_view_origin(RENDERVIEW_SHADOWMAP_4_ID, math::value_ptr(origin_));
+        // Their casters' dither counts from where the world's texel grid starts in each map.
+        const bgfx::ViewId cascade_views[] = {
+            RENDERVIEW_SHADOWMAP_1_ID, RENDERVIEW_SHADOWMAP_2_ID, RENDERVIEW_SHADOWMAP_3_ID, RENDERVIEW_SHADOWMAP_4_ID};
+        for(uint8_t ii = 0; ii < std::size(cascade_views); ++ii)
+        {
+            const float dither_origin[2] = {cascade_dither_origins_[ii].x, cascade_dither_origins_[ii].y};
+            gfx::set_view_dither_origin(cascade_views[ii], dither_origin);
+        }
 
         bgfx::setViewTransform(RENDERVIEW_VBLUR_0_ID, screenView, screenProj);
         bgfx::setViewTransform(RENDERVIEW_HBLUR_0_ID, screenView, screenProj);
@@ -2527,6 +2407,11 @@ void shadowmap_generator::generate_shadowmaps(const shadow_map_models_t& models,
     }
 }
 
+auto shadowmap_generator::get_nesting_frustums() const -> const math::frustum*
+{
+    return LightType::DirectionalLight == settings_.m_lightType ? nesting_frustums_ : nullptr;
+}
+
 auto shadowmap_generator::get_view_count() const -> uint8_t
 {
     if(LightType::SpotLight == settings_.m_lightType)
@@ -2616,7 +2501,7 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
                                                shadow_collection& collection)
 {
     const uint8_t drawNum = get_view_count();
-    const bool nested_cascades = (LightType::DirectionalLight == settings_.m_lightType);
+    const math::frustum* nesting_frustums = get_nesting_frustums();
     const uint64_t frame = gfx::get_render_frame();
     uint64_t key = mix_key(batching_bits, models.size());
     uint64_t static_key = 0;
@@ -2662,7 +2547,7 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         // (model_component::get_submit_extras); the world bounds are always valid. It also carries the nested-cascade
         // rule: the mask ENDS at the first cascade that fully contains the model, so the loops that walk its bits
         // need no break of their own.
-        facts.view_mask = compute_shadow_view_mask(lightFrustums, drawNum, element.world_bounds, nested_cascades, reach);
+        facts.view_mask = compute_shadow_view_mask(lightFrustums, drawNum, element.world_bounds, nesting_frustums, reach);
         // A model too small in the camera's view to be drawn casts no shadow either.
         if(facts.view_mask != 0u && cam != nullptr && element.instances == nullptr && element.geometry == nullptr &&
            element.entity.get<model_component>().get_model().is_too_small_on_screen(element.world_bounds, *cam))
@@ -2768,15 +2653,15 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     // Mesh particles are instanced whatever the project's batching setting: they have no other path.
     bool has_instanced_casters = false;
 
-    // For CSM (directional lights) a caster fully inside a nearer cascade's light frustum
+    // For CSM (directional lights) a caster fully inside a nearer cascade's crop less its edge band
     // is not drawn into the farther (larger) cascades. This is exact ONLY because the
-    // lighting shader samples the smallest cascade whose crop contains the receiver
+    // lighting shader samples the smallest cascade whose crop holds the receiver inside that band
     // (fs_pbr_lighting.sh, CalculateSurfaceShadow): a caster that shadows a receiver
     // shares its light-space xy, so whatever shadows a receiver of crop j lies in column
     // j and is drawn into map j. Selecting cascades by view distance instead would need
     // every caster in every cascade it touches. For point/spot lights, faces cover
     // different directions, so an object must be rendered to ALL faces where it is visible.
-    const bool nested_cascades = (LightType::DirectionalLight == settings_.m_lightType);
+    const math::frustum* nesting_frustums = get_nesting_frustums();
     const shadow_reach reach = make_shadow_reach(currentSmSettings, cam);
     const uint64_t frame = gfx::get_render_frame();
 
@@ -2866,7 +2751,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
                                                                                      rows.current,
                                                                                      lod_index,
                                                                                      lightFrustums,
-                                                                                     nested_cascades,
+                                                                                     nesting_frustums,
                                                                                      extras);
             if(collected)
             {
@@ -2898,7 +2783,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
                                                                       lod_index,
                                                                       0.0f,
                                                                       lightFrustums,
-                                                                      nested_cascades,
+                                                                      nesting_frustums,
                                                                       extras);
             if(collected)
             {
@@ -2924,7 +2809,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
     collection.has_static_batches = static_batching_enabled || has_instanced_casters;
     // The reach test keeps submeshes by the camera, which the casters' facts do not see: a cascade's content is also
     // what was collected into it.
-    if(nested_cascades)
+    if(nesting_frustums != nullptr)
     {
         for(uint8_t ii = 0; ii < drawNum; ++ii)
         {
@@ -3288,7 +3173,8 @@ auto shadowmap_generator::submit_geometry_caster(const geometry_caster& caster,
         draw.face = face;
         draw.face_count = get_view_count();
         draw.faces = lightFrustums;
-        draw.nested = LightType::DirectionalLight == settings_.m_lightType;
+        draw.nesting_faces = get_nesting_frustums();
+        draw.nesting_margins = nesting_margins_;
         draw.light = this;
         draw.drawn_faces = drawn_faces;
         draw.begin_program = [this](const material& mat, const std::string& vertex_variant)

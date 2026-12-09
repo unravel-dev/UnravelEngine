@@ -233,6 +233,7 @@ private:
         gfx::program::uniform_ptr u_foliage_cull_view;
         gfx::program::uniform_ptr u_foliage_cull_params;
         gfx::program::uniform_ptr u_foliage_cull_store;
+        gfx::program::uniform_ptr u_foliage_cull_nesting;
         gfx::program::uniform_ptr u_foliage_cull_world;
         gfx::program::uniform_ptr u_foliage_cull_planes;
         gfx::program::uniform_ptr u_foliage_cull_interaction;

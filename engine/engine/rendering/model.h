@@ -354,16 +354,17 @@ struct shadow_reach
  * (spot: 1 view, point: the 4 tetrahedron faces, directional: the cascades, nearest first).
  *
  * A view gets its bit when the bounds are not outside its light frustum. With
- * @p nested_cascades the walk STOPS after the first view whose frustum fully contains the
- * bounds: no farther cascade samples that caster, because the lighting shader reads the
- * smallest cascade whose crop contains the receiver (fs_pbr_lighting.sh,
+ * @p nesting_frustums the walk STOPS after the first view whose nesting frustum fully contains
+ * the bounds: no farther cascade samples that caster, because the lighting shader reads the
+ * smallest cascade whose crop holds the receiver inside its edge band (fs_pbr_lighting.sh,
  * CalculateShadowTerms). This is the single owner of that rule - the model level and the
  * submesh level of the shadow submit both go through here.
  *
  * @param frustums The light frustums, @p view_count of them, nearest cascade first.
  * @param world_bounds World AABB of the caster (a whole model, or one submesh instance).
- * @param nested_cascades True for directional lights (see above), false for point / spot
- *                        lights, whose views face different directions.
+ * @param nesting_frustums For a directional light, each cascade's crop less the lighting's
+ *                         edge band, nearest first (see above); null for point / spot lights,
+ *                         whose views face different directions.
  * @param reach Rejects the caster outright when its shadow cannot reach the view. Applied
  *              first, because it can clear the whole mask.
  * @param candidate_mask Views to consider at all; the others stay cleared. For a submesh pass
@@ -375,7 +376,7 @@ struct shadow_reach
 auto compute_shadow_view_mask(const math::frustum* frustums,
                               uint8_t view_count,
                               const math::bbox& world_bounds,
-                              bool nested_cascades,
+                              const math::frustum* nesting_frustums,
                               const shadow_reach& reach = {},
                               uint8_t candidate_mask = ALL_SHADOW_VIEWS) -> uint8_t;
 
@@ -888,7 +889,7 @@ public:
                                              uint32_t model_lod,
                                              float lod_param,
                                              const math::frustum* frustums,
-                                             bool nested_cascades,
+                                             const math::frustum* nesting_frustums,
                                              const model_submit_extras& extras = {}) const -> bool;
 
     /**
@@ -926,7 +927,7 @@ public:
                                                      hpp::span<const uint32_t> palette_rows,
                                                      uint32_t model_lod,
                                                      const math::frustum* frustums,
-                                                     bool nested_cascades,
+                                                     const math::frustum* nesting_frustums,
                                                      const model_submit_extras& extras) const -> bool;
 
     /// An empty palette list: submit() draws only a model's non-skinned submeshes with it (the skinned ones are batched).

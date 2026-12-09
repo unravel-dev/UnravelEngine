@@ -51,6 +51,7 @@ struct context_data
     bgfx::UniformHandle u_world{bgfx::kInvalidHandle};
     bgfx::UniformHandle u_prev_world{bgfx::kInvalidHandle};
     bgfx::UniformHandle u_view_origin{bgfx::kInvalidHandle};
+    bgfx::UniformHandle u_view_dither_origin{bgfx::kInvalidHandle};
     bgfx::TextureHandle fallback_texture{bgfx::kInvalidHandle};
     allocation_failure_policy allocation_policy = allocation_failure_policy::skip_with_fallback;
 
@@ -368,6 +369,7 @@ void shutdown()
         bgfx::destroy(s_context.u_world);
         bgfx::destroy(s_context.u_prev_world);
         bgfx::destroy(s_context.u_view_origin);
+        bgfx::destroy(s_context.u_view_dither_origin);
         bgfx::shutdown();
     }
     s_context = {};
@@ -501,6 +503,8 @@ bool init(bgfx::Init init_data)
     s_context.u_world = bgfx::createUniform("u_world", bgfx::UniformType::Mat4);
     s_context.u_prev_world = bgfx::createUniform("u_prev_world", bgfx::UniformType::Mat4);
     s_context.u_view_origin = create_uniform("u_view_origin", bgfx::UniformFreq::View, bgfx::UniformType::Vec4);
+    s_context.u_view_dither_origin =
+        create_uniform("u_view_dither_origin", bgfx::UniformFreq::View, bgfx::UniformType::Vec4);
 
     bgfx::frame();
     // Initialize after the first frame so the backend has reported its GPU memory budget.
@@ -929,6 +933,16 @@ void set_view_origin(bgfx::ViewId _id, const float* _origin)
     }
     const float origin[4] = {_origin[0], _origin[1], _origin[2], 0.0f};
     bgfx::setViewUniform(_id, s_context.u_view_origin, origin);
+}
+
+void set_view_dither_origin(bgfx::ViewId _id, const float* _pixel)
+{
+    if(!bgfx::isValid(s_context.u_view_dither_origin))
+    {
+        return;
+    }
+    const float pixel[4] = {_pixel[0], _pixel[1], 0.0f, 0.0f};
+    bgfx::setViewUniform(_id, s_context.u_view_dither_origin, pixel);
 }
 
 void set_prev_world_transform(const void* _mtx)

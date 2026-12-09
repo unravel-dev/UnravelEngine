@@ -420,4 +420,10 @@ ENGINE_EXPORT auto alloc_foliage_instances(const foliage_selection& selection, b
 /// does not follow the wind); an empty box for none.
 ENGINE_EXPORT auto get_foliage_world_bounds(const foliage_select_input& input) -> math::bbox;
 
+/// Appends to @p boxes the world box of each cell of @p input that holds plants and is not outside @p frustum (none:
+/// every such cell), as get_foliage_world_bounds takes them.
+ENGINE_EXPORT void append_foliage_cell_world_bounds(const foliage_select_input& input,
+                                                    const math::frustum* frustum,
+                                                    std::vector<math::bbox>& boxes);
+
 } // namespace unravel

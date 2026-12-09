@@ -1535,7 +1535,7 @@ auto shadow_reach::can_reach_view(const math::bbox& world_bounds) const -> bool
 auto compute_shadow_view_mask(const math::frustum* frustums,
                               uint8_t view_count,
                               const math::bbox& world_bounds,
-                              bool nested_cascades,
+                              const math::frustum* nesting_frustums,
                               const shadow_reach& reach,
                               uint8_t candidate_mask) -> uint8_t
 {
@@ -1558,8 +1558,10 @@ auto compute_shadow_view_mask(const math::frustum* frustums,
             continue;
         }
         view_mask |= view_bit;
-        // Fully inside this cascade: the farther (larger) ones never sample this caster.
-        if(nested_cascades && query == math::volume_query::inside)
+        // Fully inside this cascade's crop less its edge band: the farther (larger) ones never sample this caster. A
+        // caster in the band shadows receivers there, which read a farther cascade.
+        if(nesting_frustums != nullptr && query == math::volume_query::inside &&
+           nesting_frustums[ii].classify_aabb(world_bounds) == math::volume_query::inside)
         {
             break;
         }
@@ -1576,7 +1578,7 @@ auto model::submit_for_shadow_batching_cascaded(std::vector<shadow_batch_collect
                                                 uint32_t model_lod,
                                                 float lod_param,
                                                 const math::frustum* frustums,
-                                                bool nested_cascades,
+                                                const math::frustum* nesting_frustums,
                                                 const model_submit_extras& extras) const -> bool
 {
     const resolved_lod resolved = resolve_lod(model_lod);
@@ -1601,7 +1603,7 @@ auto model::submit_for_shadow_batching_cascaded(std::vector<shadow_batch_collect
         const auto* bounds = get_cached_submesh_bounds(extras, submesh_index, instance_idx, false);
         const uint8_t submesh_mask =
             bounds != nullptr
-                ? compute_shadow_view_mask(frustums, cascade_count, *bounds, nested_cascades, reach, cascade_mask)
+                ? compute_shadow_view_mask(frustums, cascade_count, *bounds, nesting_frustums, reach, cascade_mask)
                 : cascade_mask;
         for(uint8_t ii = 0; ii < cascade_count; ++ii)
         {
@@ -1857,7 +1859,7 @@ auto model::submit_for_skinned_shadow_batching_cascaded(std::vector<shadow_batch
                                                         hpp::span<const uint32_t> palette_rows,
                                                         uint32_t model_lod,
                                                         const math::frustum* frustums,
-                                                        bool nested_cascades,
+                                                        const math::frustum* nesting_frustums,
                                                         const model_submit_extras& extras) const -> bool
 {
     const resolved_lod resolved = resolve_lod(model_lod);
@@ -1898,7 +1900,7 @@ auto model::submit_for_skinned_shadow_batching_cascaded(std::vector<shadow_batch
             const auto* bounds = get_cached_submesh_bounds(extras, submesh_index, 0, true);
             const uint8_t submesh_mask =
                 bounds != nullptr
-                    ? compute_shadow_view_mask(frustums, cascade_count, *bounds, nested_cascades, reach, cascade_mask)
+                    ? compute_shadow_view_mask(frustums, cascade_count, *bounds, nesting_frustums, reach, cascade_mask)
                     : cascade_mask;
             batch_instance instance(&world_transform);
             instance.palette_row = palette_rows[submesh_index];

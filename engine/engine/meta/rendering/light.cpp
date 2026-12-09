@@ -1,5 +1,9 @@
 #include "light.hpp"
 #include <engine/meta/core/math/vector.hpp>
+#include <engine/rendering/cascade_placement.h>
+
+#include <algorithm>
+#include <iterator>
 
 #include <serialization/associative_archive.h>
 #include <serialization/binary_archive.h>
@@ -178,6 +182,17 @@ REFLECT(light)
             entt::attribute{"tooltip", "Light's range from its origin."},
         });
 
+    // Split i shows while there is a cascade after the one it ends.
+    const auto make_split_predicate = [](std::uint32_t index)
+    {
+        return entt::property_predicate<bool>(
+            [index](const entt::meta_any& obj)
+            {
+                auto data = obj.try_cast<light::directional_shadowmap_params>();
+                return data != nullptr && std::uint32_t(data->num_splits) > index + 1;
+            });
+    };
+
     entt::meta_factory<light::directional_shadowmap_params>{}
         .type("light::directional_shadowmap_params"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -187,19 +202,53 @@ REFLECT(light)
         .data<&light::directional_shadowmap_params::num_splits>("splits"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "splits"},
-            entt::attribute{"pretty_name", "Splits"},
+            entt::attribute{"pretty_name", "Cascade Count"},
             entt::attribute{"min", 1},
             entt::attribute{"max", 4},
-            entt::attribute{"tooltip", "Number of cascades."},
+            entt::attribute{"tooltip",
+                            "Number of cascades the view is split into. More cascades keep shadows sharp farther "
+                            "from the camera and draw the casters more times."},
         })
-        .data<&light::directional_shadowmap_params::split_distribution>("distribution"_hs)
+        .data<&light::directional_shadowmap_params::split_1>("split_1"_hs)
         .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "distribution"},
-            entt::attribute{"pretty_name", "Distribution"},
+            entt::attribute{"name", "split_1"},
+            entt::attribute{"pretty_name", "Split 1"},
             entt::attribute{"min", 0.0f},
-            entt::attribute{"max", 1.0f},
-            entt::attribute{"step", 0.001f},
-            entt::attribute{"tooltip", "?"},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip",
+                            "View distance in metres where the first cascade ends and the second begins. A nearer "
+                            "split gives sharper shadows close to the camera."},
+            entt::attribute{"predicate", make_split_predicate(0)},
+            entt::attribute{"replaces", std::vector<std::string>{"distribution"}},
+        })
+        .data<&light::directional_shadowmap_params::split_2>("split_2"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "split_2"},
+            entt::attribute{"pretty_name", "Split 2"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip", "View distance in metres where the second cascade ends and the third begins."},
+            entt::attribute{"predicate", make_split_predicate(1)},
+            entt::attribute{"replaces", std::vector<std::string>{"distribution"}},
+        })
+        .data<&light::directional_shadowmap_params::split_3>("split_3"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "split_3"},
+            entt::attribute{"pretty_name", "Split 3"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip", "View distance in metres where the third cascade ends and the last begins."},
+            entt::attribute{"predicate", make_split_predicate(2)},
+            entt::attribute{"replaces", std::vector<std::string>{"distribution"}},
+        })
+        .data<&light::directional_shadowmap_params::last_border>("last_border"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "last_border"},
+            entt::attribute{"pretty_name", "Last Border"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip",
+                            "Distance in metres before the Far Plane over which the last cascade fades out."},
         })
         .data<&light::directional_shadowmap_params::stabilize>("stabilize"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -867,7 +916,10 @@ SAVE_INSTANTIATE(light::point, ser20::oarchive_binary_t);
 SAVE(light::directional_shadowmap_params)
 {
     try_save(ar, ser20::make_nvp("splits", obj.num_splits));
-    try_save(ar, ser20::make_nvp("distribution", obj.split_distribution));
+    try_save(ar, ser20::make_nvp("split_1", obj.split_1));
+    try_save(ar, ser20::make_nvp("split_2", obj.split_2));
+    try_save(ar, ser20::make_nvp("split_3", obj.split_3));
+    try_save(ar, ser20::make_nvp("last_border", obj.last_border));
     try_save(ar, ser20::make_nvp("stabilize", obj.stabilize));
 }
 SAVE_INSTANTIATE(light::directional_shadowmap_params, ser20::oarchive_associative_t);
@@ -1031,11 +1083,14 @@ LOAD_INSTANTIATE(light::point, ser20::oarchive_binary_t);
 
 LOAD(light::directional_shadowmap_params)
 {
-    // Documents that hold the cascade settings under the keys they had before.
+    // Documents that hold the cascade count under the key it had before. A document with a split distribution
+    // instead of split ends is converted by the light's load, which knows the Near Plane and the Shadow Distance.
     try_load_former(ar, "splits", ser20::make_nvp("num_splits", obj.num_splits));
-    try_load_former(ar, "distribution", ser20::make_nvp("split_distribution", obj.split_distribution));
     try_load(ar, ser20::make_nvp("splits", obj.num_splits));
-    try_load(ar, ser20::make_nvp("distribution", obj.split_distribution));
+    try_load(ar, ser20::make_nvp("split_1", obj.split_1));
+    try_load(ar, ser20::make_nvp("split_2", obj.split_2));
+    try_load(ar, ser20::make_nvp("split_3", obj.split_3));
+    try_load(ar, ser20::make_nvp("last_border", obj.last_border));
     try_load(ar, ser20::make_nvp("stabilize", obj.stabilize));
 }
 LOAD_INSTANTIATE(light::directional_shadowmap_params, ser20::oarchive_associative_t);
@@ -1076,6 +1131,45 @@ void load_vsm_beside_type(Archive& ar, light::shadowmap_params::vsm_impl_params&
     try_load_former(ar, "do_blur", ser20::make_nvp("vsm_do_blur", vsm.do_blur));
     try_load_former(ar, "blur_x_offset", ser20::make_nvp("vsm_blur_x_offset", vsm.blur_x_offset));
     try_load_former(ar, "blur_y_offset", ser20::make_nvp("vsm_blur_y_offset", vsm.blur_y_offset));
+}
+
+/// What a directional light saved with a split distribution holds of its cascade layout: the distribution, and whether
+/// the document has split ends too.
+struct light_former_cascade_split
+{
+    float distribution = 0.0f;
+    bool has_distribution = false;
+    bool has_split_ends = false;
+};
+
+template<typename Archive>
+void LOAD_FUNCTION_NAME(Archive& ar, light_former_cascade_split& obj)
+{
+    obj.has_distribution = try_load(ar, ser20::make_nvp("distribution", obj.distribution)) ||
+                           try_load(ar, ser20::make_nvp("split_distribution", obj.distribution));
+    float split = 0.0f;
+    obj.has_split_ends = try_load(ar, ser20::make_nvp("split_1", split));
+}
+
+/// Gives @p cascades the split ends a practical split with @p former's distribution put between the light's Near Plane
+/// @p near_plane and Shadow Distance @p far_plane, so a light saved with a distribution keeps its cascades. Ends a light
+/// with fewer cascades does not use go halfway to the Shadow Distance from the one before.
+void convert_light_former_cascade_split(const light_former_cascade_split& former,
+                                        float near_plane,
+                                        float far_plane,
+                                        light::directional_shadowmap_params& cascades)
+{
+    const std::uint32_t count = std::clamp(std::uint32_t(cascades.num_splits), std::uint32_t(1), shadow::max_cascade_count);
+    float* ends[] = {&cascades.split_1, &cascades.split_2, &cascades.split_3};
+    float previous = near_plane;
+    for(std::uint32_t index = 0; index < std::size(ends); ++index)
+    {
+        const float end = index + 1 < count
+                              ? shadow::get_practical_split_depth(near_plane, far_plane, former.distribution, index, count)
+                              : previous + (far_plane - previous) * 0.5f;
+        *ends[index] = end;
+        previous = end;
+    }
 }
 
 template<typename Archive>
@@ -1182,6 +1276,16 @@ LOAD(light)
     {
         try_load(ar, ser20::make_nvp("directional_data", obj.directional_data));
         try_load(ar, ser20::make_nvp("directional_shadow_params", obj.directional_shadow_params));
+        // A light saved with a split distribution: its cascades end where that distribution put them.
+        light_former_cascade_split former;
+        if(try_load(ar, ser20::make_nvp("directional_shadow_params", former)) && former.has_distribution &&
+           !former.has_split_ends)
+        {
+            convert_light_former_cascade_split(former,
+                                               obj.shadow_params.near_plane,
+                                               obj.shadow_params.far_plane,
+                                               obj.directional_shadow_params);
+        }
     }
 }
 LOAD_INSTANTIATE(light, ser20::iarchive_associative_t);

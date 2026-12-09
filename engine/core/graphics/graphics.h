@@ -194,6 +194,12 @@ void set_prev_world_transform(const void* _mtx);
 /// origin (0).
 void set_view_origin(bgfx::ViewId _id, const float* _origin);
 
+/// Sets the pixel view @p _id counts its dither patterns from (@p _pixel, two floats, whole pixels in [0, 16); the
+/// per-view uniform @c u_view_dither_origin, read by @c viewIgn16x16 in shaderlib.sh). A shadow cascade that moves
+/// over a fixed texel grid by whole texels sets where that grid starts in its map, so its casters' dither stays on the
+/// world. Every render_pass starts at 0.
+void set_view_dither_origin(bgfx::ViewId _id, const float* _pixel);
+
 /// Estimate of GPU memory a texture occupies for eviction accounting. Matches bgfx's internal
 /// @c textureMemoryUsed baseline (@ref texture_info::storageSize), with row-pitch uplift for
 /// uncompressed formats (256-byte alignment) and a 4 KiB minimum for committed image allocations.

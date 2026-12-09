@@ -159,8 +159,35 @@ Pipeline, targets and draws:
   its source lies along +y. Every reader (lighting, shadows, fog, the GPU light list, the sun, culling, the editor's
   gizmo) goes through it. Never `reset_scale()` a light's transform: the decomposition keeps a mirror as negative
   scale, and resetting it turns the light around.
-- Shadow biases are in texels (`light.h`). The cascade a receiver reads (the smallest crop containing it,
-  `fs_pbr_lighting.sh`) and the nested-cascade caster culling (`shadow.cpp`) are one contract: change both.
+- Shadow biases are in texels (`light.h`). The cascade a receiver reads (the smallest crop holding it inside the
+  edge band, `fs_pbr_lighting.sh`) and the nested-cascade caster culling are one contract: change both. A caster is
+  left out of the farther cascades only when it lies inside a nearer crop less that band (the generator's nesting
+  frustums, `compute_shadow_view_mask`; the foliage culls take the same frustums, and the GPU cull a margin per face,
+  `u_foliage_cull_nesting`).
+- Sun shadow edges never move while the camera moves or turns: a cascade keeps its texel size during play and its
+  crop moves only in steps of `cascade_snap_texels` (2) whole texels of absolute light space
+  (`shadow::place_cascades`, `cascade_placement.h`). A crop sized per frame (fitted to what the view sees) makes
+  every edge in it swim at each size change. The sizes come from the settings and the lens alone (Split 1 to 3, in
+  metres, end the inner cascades' slices). The inner crops are placed over what the camera sees: the pipeline
+  collects the camera's models, terrain patches, plant cells, lines and instanced meshes before it builds the shadows
+  (`render_shadows`, `gather_shadow_receivers`). Each inner cascade holds their area inside a strip down the middle
+  of the view from the nearest on, a share of each depth section that falls evenly as the spread of what it holds
+  comes to fill the crop, so a raised camera's first cascade lies on the ground and a move or turn glides a crop,
+  never across the view: receivers as near as each other left and right of the view (two forests seen from the air)
+  pull a crop between them when the whole view counts. Every weight in the placement changes evenly with the camera:
+  a cut plane that runs straight up or across the view lies along the faces of world-aligned boxes (terrain patches)
+  when the camera faces along a world axis, so a whole face enters at once and the crop jumps; the strip's sides
+  lean. The last crop holds the whole view. The placement leaves the shaders' edge
+  band (`cascade_edge_band`, the 0.01 / 0.99 tests in `fs_pbr_lighting.sh`, `mg_forward.sh`, `particle_lighting.sh`)
+  to the next cascade: widen one, widen both. Suite "cascade placement".
+- A pattern a shadow caster's pixel shader keys on its pixel (a dither of coverage or of a LOD fade) moves with the
+  cascade: stabilized crops step over the world, and the same leaves get cut differently at every step, which reads
+  as the whole shadow's edges boiling while the camera turns. Caster dithers read `viewIgn16x16` (`shaderlib.sh`),
+  which counts from the cascade's grid origin (`get_cascade_dither_origin`, set per view with
+  `gfx::set_view_dither_origin`; every other view counts from 0). The 2-texel step keeps the GPU's 2x2 pixel quads,
+  whose differences pick texture mips, on the same texels of the world. To check a change, hold the placement where
+  it was (a temporary hook after `place_cascades` in `shadow.cpp`), turn the camera a few degrees and compare a
+  capture with a live one at the same camera: they match within capture noise.
 - Terrain levels of detail are chosen by error (`terrain_renderer::select`): each node bakes how far its ground drawn
   at each coarser level lies from level 0 (`terrain_tile::node_errors`), and a view's allowance (the project's Pixel
   Error through its field of view, `get_view_error_allowance`) turns them into per-level reach fields, bilinear on the
@@ -172,7 +199,12 @@ Pipeline, targets and draws:
   cascades, in the deferred light and the volumetric fog: inside the shadow distance only ground past what the
   answering cascade holds toward the sun (`GetTerrainSunShadowCascadeReach`: its depth of the receiver, 0.5 at its
   light-side plane, 1 twice the shadow distance away, `shadowmap_generator`'s bias matrix), past it ground at any
-  distance, combined with `min`. A change to the cascades' depth range, bias matrix or caster culling (casters kept up
+  distance, combined with `min`. In the deferred light the nearer ground blends in across the last cascade, from its
+  split (half the shadow distance at the nearest) to the shadow distance (`fs_pbr_lighting.sh`,
+  `PBR_TERRAIN_NEAR_GROUND_START`): that cascade's texels lose a forest's shadows on itself and the
+  ground around it, which the map's canopy holds, and a receiver must reach the shadow distance shadowed as past it,
+  or the Last Border fade shows as a line that moves with the camera. A change to the cascades' depth range, bias
+  matrix or caster culling (casters kept up
   to the shadow distance along the light) changes that reach; a probe capture's cascades hold no terrain, so its sun
   counts the map at any distance. The GI cards' sunlight multiplies in ground past the distance field's stretch of its
   shadow ray (200 m, less where the ray leaves the field's outermost level; the field holds every terrain), finding

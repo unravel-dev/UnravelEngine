@@ -163,8 +163,13 @@ void main()
 	vec4 color = color0 * weights.x + color1 * weights.y + color2 * weights.z;
 #endif
 
-	// Clipped at the coverage the atlas keeps, dithered about it, and dithered by the LOD transition.
+	// Clipped at the coverage the atlas keeps, dithered about it, and dithered by the LOD transition. A shadow cascade's
+	// dither keeps to the world's texels while the cascade moves over them (viewIgn16x16).
+#if IMPOSTOR_SHADOW
+	float dither = viewIgn16x16(gl_FragCoord.xy);
+#else
 	float dither = ign16x16(gl_FragCoord.xy);
+#endif
 	float lod_param = v_lod_params.x;
 	float threshold = mix(1.0 - abs(lod_param), abs(lod_param), step(0.0, lod_param));
 	bool lod_discard = (dither - threshold) * sign(lod_param) > 0.0;

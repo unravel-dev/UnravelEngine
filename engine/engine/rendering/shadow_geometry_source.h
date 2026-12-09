@@ -28,9 +28,12 @@ struct shadow_own_draw
     uint8_t face = 0;
     uint8_t face_count = 0;
     const math::frustum* faces = nullptr;
-    /// The faces are a directional light's cascades: a caster wholly inside a nearer one is left out of the farther
-    /// ones, as the receivers read the smallest cascade that holds them.
-    bool nested = false;
+    /// For a directional light's cascades, each face's world frustum less the lighting's edge band: a caster wholly
+    /// inside a nearer one's is left out of the farther ones, as the receivers read the smallest cascade that holds them
+    /// inside that band. Null for faces that do not nest.
+    const math::frustum* nesting_faces = nullptr;
+    /// How far that band reaches in from each side of each face, in metres; null with nesting_faces.
+    const float* nesting_margins = nullptr;
     /// The light whose faces these are, the same for each of its faces in a frame.
     const void* light = nullptr;
     /// The faces the caster draws into this frame, a bit a face: a face whose cached map is kept draws nothing.

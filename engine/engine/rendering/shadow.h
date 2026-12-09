@@ -5,6 +5,7 @@
 #include <engine/ecs/ecs.h>
 #include <engine/foliage/foliage_renderer.h>
 #include <engine/rendering/camera.h>
+#include <engine/rendering/cascade_placement.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/batch_collector.h>
 #include <engine/rendering/instanced_mesh_source.h>
@@ -21,6 +22,7 @@
 #include <engine/rendering/gpu_program.h>
 #include <graphics/graphics.h>
 #include <hpp/small_vector.hpp>
+#include <hpp/span.hpp>
 
 #include <cstdint>
 #include <limits>
@@ -407,8 +409,9 @@ struct Uniforms
             float m_depthValuePow;
             float m_showSmCoverage;
             float m_shadowMapTexelSize;
-            /// Not read by the shaders.
-            float m_params2Unused;
+            /// Share of the Shadow Distance where a directional light's last cascade starts to fade out
+            /// (get_cascade_fade_start, the light's Last Border).
+            float m_cascadeFadeStart;
         };
 
         float m_params2[4];
@@ -660,7 +663,10 @@ struct SceneSettings
     float m_fovXAdjust;
     float m_fovYAdjust;
     float m_coverageSpotL;
-    float m_splitDistribution;
+    /// View depths where cascades 0, 1 and 2 end (the light's Split 1 to 3).
+    float m_splitEnds[3];
+    /// Metres before the Shadow Distance over which the last cascade fades out (Last Border).
+    float m_lastBorder;
     int m_numSplits;
     bool m_updateLights;
     bool m_updateScene;
@@ -788,7 +794,15 @@ public:
     void deinit_textures();
     void deinit_uniforms();
 
-    void update(const camera& cam, const light& l, const math::transform& ltrans, bool is_active);
+    /**
+     * @brief Sizes and places the light's maps for @p cam. A directional light places its cascades before the last over
+     * @p receivers, the world boxes of what the camera sees (shadow::place_cascades); without them over the view.
+     */
+    void update(const camera& cam,
+                const light& l,
+                const math::transform& ltrans,
+                bool is_active,
+                hpp::span<const math::bbox> receivers = {});
     /// A run's wish for the programs its limits and skinned batching use (Programs::request).
     void request_programs(const feature_limits& limits);
 
@@ -968,6 +982,10 @@ private:
 
     /// The views this light renders into: 1 for a spot light, 4 tetrahedron faces, or the cascades.
     auto get_view_count() const -> uint8_t;
+
+    /// A directional light's cascades less the lighting's edge band, nearest first (compute_shadow_view_mask); null
+    /// for the lights whose views do not nest.
+    auto get_nesting_frustums() const -> const math::frustum*;
 
     /// Directional lights: the camera's reach test (shadow_reach); an empty one for the others.
     auto make_shadow_reach(const ShadowMapSettings* currentSmSettings, const camera* cam) const -> shadow_reach;
@@ -1159,6 +1177,15 @@ private:
     float light_proj_[ShadowMapRenderTargets::Count][16];
 
     math::frustum light_frustums_[ShadowMapRenderTargets::Count];
+    /// A directional light's cascades less the lighting's edge band, in which a caster held whole is left out of the
+    /// farther cascades, and how far that band reaches in from each side of a cascade, in metres.
+    math::frustum nesting_frustums_[ShadowMapRenderTargets::Count];
+    float nesting_margins_[ShadowMapRenderTargets::Count]{};
+    /// The pixel each cascade's casters count their dither from (get_cascade_dither_origin), so it stays on the world
+    /// while the cascade moves.
+    cascade_dither_origin cascade_dither_origins_[ShadowMapRenderTargets::Count]{};
+    /// update's receivers from the cascades' origin, kept between frames for their storage.
+    std::vector<cascade_receiver> cascade_receivers_;
 
     bgfx::UniformHandle tex_color_{bgfx::kInvalidHandle};
     bgfx::UniformHandle shadow_map_[ShadowMapRenderTargets::Count];

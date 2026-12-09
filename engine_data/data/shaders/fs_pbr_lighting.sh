@@ -49,6 +49,10 @@ SAMPLER2D(s_terrain_sun_shadow, 5);
 /// 1 when the light's cascades hold the terrains (a camera's), 0 when they hold none (a probe capture's): the map then
 /// counts their ground at any distance.
 #define u_sun_cascades_hold_terrains u_light_data.x
+/// The least share of the shadow distance from which the map's shadow of the nearer ground comes in
+/// (CalculateShadowTerms): with fewer cascades the last one starts close to the camera, where its texels still hold a
+/// tree's shadow.
+#define PBR_TERRAIN_NEAR_GROUND_START 0.5
 #else
 #define PBR_TERRAIN_SUN_SHADOW 0
 #endif
@@ -173,7 +177,7 @@ uniform vec4 u_probe_layer_params;
 #define PBR_SUBSURFACE_SCREEN_AO_STRENGTH 0.7
 uniform vec4 u_params0;
 uniform vec4 u_params1;
-// u_params2 (texel size, coverage) is declared by shadowmaps/common_shadow.sh.
+// u_params2 (coverage, texel size, the last cascade's fade start) is declared by shadowmaps/common_shadow.sh.
 
 uniform vec4 u_smSamplingParams;
 uniform vec4 u_csmFarDistances;
@@ -213,6 +217,8 @@ uniform mat4 u_shadowMapMtx3;
 #define u_shadowMapParam1 u_params1.w
 
 #define u_shadowMapShowCoverage u_params2.y
+// Share of the shadow distance where the last cascade starts to fade to unshadowed (the light's Last Border).
+#define u_shadowCascadeFadeStart u_params2.w
 
 
 
@@ -251,8 +257,6 @@ float calculateNormalOffsetScale(float _NdotL)
 // normal instead. The constant and slope terms only have to cover the sub-texel rasterization
 // error; the plane term makes the kernel exact on planar receivers at any radius.
 #define SHADOW_MAX_SLOPE 8.0
-// The last cascade fades to unshadowed over the outer part of the shadow distance.
-#define SHADOW_CASCADE_FADE_START 0.9
 // Receiver position precision: relative probe step for the depth-buffer finite difference,
 // the float32 relative ulp, and the ulps of margin granted.
 #define SHADOW_DEPTH_PROBE_STEP 1.0e-6
@@ -591,19 +595,28 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
     // Shadow distance: the last cascade fades out over its outer part instead of ending on the
     // edge of its crop.
     float farLast = u_csmFarDistances.x;
-    if (u_numSplits > 1) farLast = u_csmFarDistances.y;
-    if (u_numSplits > 2) farLast = u_csmFarDistances.z;
-    if (u_numSplits > 3) farLast = u_csmFarDistances.w;
-    float distanceFade = smoothstep(farLast * SHADOW_CASCADE_FADE_START, farLast, viewDepth);
+    float lastStart = 0.0;
+    if (u_numSplits > 1) { lastStart = farLast; farLast = u_csmFarDistances.y; }
+    if (u_numSplits > 2) { lastStart = farLast; farLast = u_csmFarDistances.z; }
+    if (u_numSplits > 3) { lastStart = farLast; farLast = u_csmFarDistances.w; }
+    float distanceFade = smoothstep(farLast * u_shadowCascadeFadeStart, farLast, viewDepth);
 #if PBR_TERRAIN_SUN_SHADOW
     // The terrains shadow the receiver from their sun shadow map: past the shadow distance from ground at any
-    // distance, inside it only from ground past what the cascade holds toward the sun. Without a cascade, or with
-    // cascades that hold no terrain, nothing is held.
+    // distance, inside it from ground past what the cascade holds toward the sun, and toward the shadow distance from
+    // the nearer ground too. Without a cascade, or with cascades that hold no terrain, nothing is held.
     float cascadeReach = GetTerrainSunShadowCascadeReach(cascadeDepth, u_shadowBiasParams.y, farLast, light_dir) *
                          u_sun_cascades_hold_terrains;
     vec2 terrain = TerrainSunShadowSplit(viewOffsetToWorld(world_position), cascadeReach);
-    terms.surface = mix(min(terms.surface, terrain.y), terrain.x, distanceFade);
-    terms.transmission = mix(min(terms.transmission, terrain.y), terrain.x, distanceFade);
+    // The map's shadow of the nearer ground comes in across the last cascade, from where that cascade starts (at
+    // least PBR_TERRAIN_NEAR_GROUND_START of the shadow distance) to the shadow distance: the last cascade's texels
+    // are too coarse for the shadows a forest's crowns cast on each other and on the ground around them, which the
+    // map holds, and the receiver reaches the shadow distance already shadowed as past it, so no line is left where
+    // the cascade fades out.
+    float nearGroundStart = max(lastStart, farLast * PBR_TERRAIN_NEAR_GROUND_START);
+    float nearGroundShare = saturate((viewDepth - nearGroundStart) / max(farLast - nearGroundStart, 0.001));
+    float terrainInside = mix(terrain.y, terrain.x, nearGroundShare * nearGroundShare * (3.0 - 2.0 * nearGroundShare));
+    terms.surface = mix(min(terms.surface, terrainInside), terrain.x, distanceFade);
+    terms.transmission = mix(min(terms.transmission, terrainInside), terrain.x, distanceFade);
 #else
     terms.surface = mix(terms.surface, 1.0, distanceFade);
     terms.transmission = mix(terms.transmission, 1.0, distanceFade);

@@ -182,6 +182,7 @@ void foliage_gpu_culler::programs::cache_uniforms()
     cache_uniform(nullptr, u_foliage_cull_view, "u_foliage_cull_view", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_foliage_cull_params, "u_foliage_cull_params", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_foliage_cull_store, "u_foliage_cull_store", bgfx::UniformType::Vec4);
+    cache_uniform(nullptr, u_foliage_cull_nesting, "u_foliage_cull_nesting", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_foliage_cull_world, "u_foliage_cull_world", bgfx::UniformType::Mat4);
     cache_uniform(nullptr,
                   u_foliage_cull_planes,
@@ -342,7 +343,20 @@ void foliage_gpu_culler::bind_cull(const buffers& set,
     gfx::set_uniform(programs_.u_foliage_cull_params,
                      math::vec4(draw.input.density, draw.input.distance_scale, float(plan.types.size()), float(plan.chunks.size())));
     gfx::set_uniform(programs_.u_foliage_cull_store,
-                     math::vec4(float(draw.gpu->get_instance_base()), float(view.faces.count), view.faces.nested ? 1.0f : 0.0f, float(view.faces.lod_bias)));
+                     math::vec4(float(draw.gpu->get_instance_base()),
+                                float(view.faces.count),
+                                view.faces.nesting != nullptr ? 1.0f : 0.0f,
+                                float(view.faces.lod_bias)));
+    // A nested face's margins: how far in from its sides a plant must sit for the farther faces to leave it out.
+    math::vec4 nesting_margins(0.0f);
+    if(view.faces.nesting_margins != nullptr)
+    {
+        for(uint32_t f = 0; f < std::min<uint32_t>(view.faces.count, 4u); ++f)
+        {
+            nesting_margins[int(f)] = view.faces.nesting_margins[f];
+        }
+    }
+    gfx::set_uniform(programs_.u_foliage_cull_nesting, nesting_margins);
     gfx::set_uniform(programs_.u_foliage_cull_world, draw.input.world);
     const auto planes = make_cull_planes(view);
     gfx::set_uniform(programs_.u_foliage_cull_planes, planes.data(), uint16_t(planes.size()));

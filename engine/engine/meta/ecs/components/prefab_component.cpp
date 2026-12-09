@@ -148,31 +148,53 @@ SAVE_INSTANTIATE(prefab_statements, ser20::oarchive_binary_t);
 
 namespace
 {
-/// The overrides @p stated stands for when the component has no property of the name it states and others hold what
-/// that name stands for (their "replaces" attribute): one on each of them, as a whole. Empty when the component has
-/// the property, or none holds it.
+/// The overrides @p stated stands for when the object it names a property of (the component, or an object the
+/// component's properties hold) has no property of that name and others hold what that name stands for (their
+/// "replaces" attribute): one on each of them, as a whole. Empty when the property exists, or none holds it. The walk
+/// down stops at a list element.
 auto get_replacing_overrides(const prefab_property_override_data& stated) -> std::vector<prefab_property_override_data>
 {
     std::vector<prefab_property_override_data> replacing;
-    const auto component_end = stated.component_path.find('/');
+    const auto& path = stated.component_path;
+    const auto component_end = path.find('/');
     if(component_end == std::string::npos)
     {
         return replacing;
     }
-    const auto property_end = stated.component_path.find_first_of("/[", component_end + 1);
-    const std::string component = stated.component_path.substr(0, component_end);
-    const std::string property = stated.component_path.substr(component_end + 1, property_end - component_end - 1);
-    const auto type = entt::resolve(entt::hashed_string::value(component.data(), component.size()));
-    if(!type || find_statement_property(type, property))
+    const std::string component = path.substr(0, component_end);
+    auto type = entt::resolve(entt::hashed_string::value(component.data(), component.size()));
+    if(!type)
     {
         return replacing;
     }
-    for(const auto& prop : entt::find_replacing_properties(type, property))
+    // The path of the object walked to so far, as stated and as shown.
+    std::string object_path = component;
+    std::string object_pretty_path = entt::get_pretty_name(type);
+    auto property_start = component_end + 1;
+    while(property_start < path.size())
     {
-        replacing.emplace_back(stated.instance_path,
-                               stated.entity_uuid,
-                               component + "/" + entt::get_name(prop),
-                               entt::get_pretty_name(type) + "/" + entt::get_pretty_name(prop));
+        const auto property_end = path.find_first_of("/[", property_start);
+        const std::string property = path.substr(property_start, property_end - property_start);
+        const auto prop = find_statement_property(type, property);
+        if(!prop)
+        {
+            for(const auto& replacement : entt::find_replacing_properties(type, property))
+            {
+                replacing.emplace_back(stated.instance_path,
+                                       stated.entity_uuid,
+                                       object_path + "/" + entt::get_name(replacement),
+                                       object_pretty_path + "/" + entt::get_pretty_name(replacement));
+            }
+            return replacing;
+        }
+        if(property_end == std::string::npos || path[property_end] == '[')
+        {
+            return replacing;
+        }
+        object_path += "/" + property;
+        object_pretty_path += "/" + entt::get_pretty_name(prop);
+        type = prop.type();
+        property_start = property_end + 1;
     }
     return replacing;
 }

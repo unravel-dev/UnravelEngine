@@ -1414,7 +1414,7 @@ void test_shadow_selection()
     camera.eye = math::vec3(0.0f, 20.0f, 0.0f);
     camera.focal = 1.0f;
     foliage_selection selection;
-    select_foliage_shadows(input, camera, {faces, 2, true}, selection, false);
+    select_foliage_shadows(input, camera, {faces, 2, faces}, selection, false);
     const auto all = flatten(store);
     bool near_in_face0_only = false;
     bool far_in_face1 = false;
@@ -1439,7 +1439,7 @@ void test_shadow_selection()
     check(far_in_face1, "a plant outside the near cascade casts into the far one");
     // A type that casts no shadow is left out.
     input.types[0].casts_shadows = false;
-    select_foliage_shadows(input, camera, {faces, 2, true}, selection, false);
+    select_foliage_shadows(input, camera, {faces, 2, faces}, selection, false);
     check(selection.records.empty(), "a type without shadows casts none");
 }
 
@@ -1674,7 +1674,7 @@ void test_gpu_cull_plan_bounds()
             far_box.min = eye - math::vec3(400.0f);
             far_box.max = eye + math::vec3(400.0f);
             const math::frustum faces[2] = {math::frustum(near_box), math::frustum(far_box)};
-            const foliage_shadow_faces light{faces, 2, true, uint8_t(camera % 2)};
+            const foliage_shadow_faces light{faces, 2, faces, nullptr, uint8_t(camera % 2)};
             foliage_selection cast;
             select_foliage_shadows(input, view, light, cast, false);
             plan_foliage_gpu_shadow_cull(input, view, light, plan);
@@ -1727,7 +1727,7 @@ void test_gpu_shadow_cull_plan()
     camera.focal = 1.0f;
     for(uint8_t bias = 0; bias < 2; ++bias)
     {
-        const foliage_shadow_faces light{faces, 2, true, bias};
+        const foliage_shadow_faces light{faces, 2, faces, nullptr, bias};
         foliage_selection selection;
         select_foliage_shadows(input, camera, light, selection, false);
         foliage_gpu_cull_plan plan;

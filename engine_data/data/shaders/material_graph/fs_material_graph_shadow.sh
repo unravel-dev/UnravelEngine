@@ -67,7 +67,8 @@ void main()
 	MaterialSurface s = mg_default_surface();
 	evaluate_material(i, s);
 #if MATERIAL_FORWARD_SHADOW
-	if(saturate(s.opacity_mask) <= ign16x16(gl_FragCoord.xy))
+	// Counted from the view's dither origin: the texels left out stay on the world while a cascade moves.
+	if(saturate(s.opacity_mask) <= viewIgn16x16(gl_FragCoord.xy))
 	{
 		discard;
 	}

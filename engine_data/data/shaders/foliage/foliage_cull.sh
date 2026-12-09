@@ -41,6 +41,9 @@ uniform vec4 u_foliage_cull_view;
 uniform vec4 u_foliage_cull_params;
 /// x = the element the store's plants start at, y = faces, z = 1 for nested faces, w = the shadow level bias.
 uniform vec4 u_foliage_cull_store;
+/// Nested faces 0 to 3: how far in from a face's sides, in metres, the lighting's edge band reaches. A plant leaves the
+/// farther faces only when it lies that far inside a nearer one.
+uniform vec4 u_foliage_cull_nesting;
 /// The component's space to world.
 uniform mat4 u_foliage_cull_world;
 /// FOLIAGE_CULL_FACE_PLANES planes a face (xyz the outward normal, w the offset), FOLIAGE_CULL_MAX_FACES faces.
@@ -236,6 +239,13 @@ int foliage_classify_sphere(uint _face, vec3 _centre, float _radius)
 	return result;
 }
 
+/// How far in from face @p _face's sides the lighting's edge band reaches (u_foliage_cull_nesting).
+float foliage_nesting_margin(uint _face)
+{
+	vec4 margins = u_foliage_cull_nesting;
+	return _face == 0u ? margins.x : (_face == 1u ? margins.y : (_face == 2u ? margins.z : margins.w));
+}
+
 #if FOLIAGE_CULL_OCCLUSION
 /// Whether the sphere at world point @p _centre of @p _radius lies behind the pyramid wherever it shows: the nearest
 /// depth of its box's eight corners, seen through u_foliage_cull_occlusion_view_proj (the matrix the pyramid's depth
@@ -392,7 +402,7 @@ void foliage_cull_plant(uint _index, uint _faces)
 			continue;
 		}
 		foliage_emit(foliage_run_key(f, type, lod, types), _index, 0.0, bend);
-		if(nested && query > 0)
+		if(nested && query > 0 && foliage_classify_sphere(f, centre, radius + foliage_nesting_margin(f)) > 0)
 		{
 			break;
 		}

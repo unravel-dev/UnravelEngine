@@ -438,6 +438,19 @@ float ign16x16(vec2 fragCoord)
 	return float(rounded) / 256.0;
 }
 
+/// The pixel a view's dither patterns count from (xy, whole pixels in [0, 16); zw unused; gfx::set_view_dither_origin,
+/// a per-view uniform). A shadow cascade sets where absolute light space's texel grid starts in its map, so a caster's
+/// dither stays on the same texels of the world while the cascade moves over them by whole texels; every other view
+/// counts from 0.
+uniform vec4 u_view_dither_origin;
+
+/// ign16x16 at @p fragCoord counted from the view's dither origin (u_view_dither_origin).
+float viewIgn16x16(vec2 fragCoord)
+{
+	// One period added keeps the pixel positive for the integer wrap.
+	return ign16x16(fragCoord - u_view_dither_origin.xy + 16.0);
+}
+
 
 // Every backend renders with clip depth 0..1, so a depth buffer holds clip-space depth, and render
 // targets keep their origin at the top left, so uv.y runs opposite to clip y (OpenGL gets both from
