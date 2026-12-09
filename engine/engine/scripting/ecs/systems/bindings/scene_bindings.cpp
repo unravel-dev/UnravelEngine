@@ -561,6 +561,7 @@ int register_componetns = []()
     native_comp_lut::register_native_component<particle_emitter_component>("Unravel.Core.ParticleEmitterComponent");
     native_comp_lut::register_native_component<ui_document_component>("Unravel.Core.UIDocumentComponent");
     native_comp_lut::register_native_component<character_controller_component>("Unravel.Core.CharacterControllerComponent");
+    native_comp_lut::register_native_component<nav_agent_component>("Unravel.Core.NavAgentComponent");
     native_comp_lut::register_native_component<volume_component>("Unravel.Core.VolumeComponent");
     native_comp_lut::register_native_component<decal_component>("Unravel.Core.DecalComponent");
     native_comp_lut::register_native_component<line_component>("Unravel.Core.LineComponent");

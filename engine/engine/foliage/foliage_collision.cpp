@@ -482,38 +482,12 @@ auto get_colliding_plant_ids(const std::vector<foliage_colliding_plant>& plants)
     return ids;
 }
 
-/// The collision shapes of @p component's palette into @p shapes, by index, of the types and meshes loaded (the
-/// foliage system starts their loads); whether any of them collides. None does while the component's Plants Collide is
-/// off.
-auto resolve_collision_shapes(const foliage_component& component, std::vector<foliage_collision_shape>& shapes) -> bool
-{
-    shapes.clear();
-    if(!component.plants_collide)
-    {
-        return false;
-    }
-    bool collides = false;
-    for(const auto& handle : component.get_types())
-    {
-        const auto type = handle.try_get();
-        if(!type || type->collision == foliage_collision::none)
-        {
-            shapes.emplace_back();
-            continue;
-        }
-        const auto mesh_ptr = type->mesh_asset.try_get();
-        shapes.push_back(make_foliage_collision_shape(*type, mesh_ptr.get()));
-        collides = collides || shapes.back().kind != foliage_collision::none;
-    }
-    return collides;
-}
-
 /// The store of @p component when its entity is active, a type of it collides (resolved into @p shapes) and the store
 /// is loaded; null otherwise.
 auto find_colliding_store(entt::handle owner, const foliage_component& component, std::vector<foliage_collision_shape>& shapes)
     -> std::shared_ptr<foliage_store>
 {
-    if(!owner.all_of<active_component>() || !resolve_collision_shapes(component, shapes))
+    if(!owner.all_of<active_component>() || !resolve_foliage_collision_shapes(component, shapes))
     {
         return nullptr;
     }
@@ -563,6 +537,29 @@ auto has_collision_body_moved(const foliage_collision_body& a, const foliage_col
     return !(math::dot(offset, offset) <= tolerance * tolerance) || !(std::abs(a.reach - b.reach) <= tolerance);
 }
 } // namespace
+
+auto resolve_foliage_collision_shapes(const foliage_component& component, std::vector<foliage_collision_shape>& shapes) -> bool
+{
+    shapes.clear();
+    if(!component.plants_collide)
+    {
+        return false;
+    }
+    bool collides = false;
+    for(const auto& handle : component.get_types())
+    {
+        const auto type = handle.try_get();
+        if(!type || type->collision == foliage_collision::none)
+        {
+            shapes.emplace_back();
+            continue;
+        }
+        const auto mesh_ptr = type->mesh_asset.try_get();
+        shapes.push_back(make_foliage_collision_shape(*type, mesh_ptr.get()));
+        collides = collides || shapes.back().kind != foliage_collision::none;
+    }
+    return collides;
+}
 
 void gather_foliage_interaction_bodies(entt::registry& registry, std::vector<foliage_interaction_body>& bodies)
 {

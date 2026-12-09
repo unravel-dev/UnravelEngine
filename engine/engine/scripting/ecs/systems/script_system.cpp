@@ -19,6 +19,7 @@
 
 #include "script_value_encoding.h"
 #include "bindings/material_script_helpers.h"
+#include "bindings/script_bindings.h"
 #include "bindings/script_glue_common.h"
 
 
@@ -1037,6 +1038,7 @@ void script_system::unload_app_domain()
     commands_ = {};
     app_cache_ = {};
     forget_library_sources("app");
+    forget_navigation_script_requests();
 
     if(app_domain_)
     {

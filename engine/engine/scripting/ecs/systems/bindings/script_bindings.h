@@ -44,6 +44,10 @@ void register_ui_data_model_script_bindings();
 void register_assets_script_bindings();
 void register_input_script_bindings();
 void register_physics_script_bindings();
+void register_navigation_script_bindings();
+void register_nav_agent_script_bindings();
+/// Cancels the path requests scripts still wait for: their tasks end with the domain that awaited them.
+void forget_navigation_script_requests();
 void register_ik_script_bindings();
 void register_ik_component_script_bindings();
 void register_gizmos_script_bindings();

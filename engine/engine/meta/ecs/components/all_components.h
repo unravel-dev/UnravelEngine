@@ -42,6 +42,7 @@
 #include "terrain_component.hpp"
 #include "foliage_component.hpp"
 #include "wind_component.hpp"
+#include "nav_components.hpp"
 #include "../../ui/ecs/components/ui_document_component.hpp"
 #include <tuple>
 
@@ -102,6 +103,9 @@ using all_serializeable_components = std::tuple<
     terrain_hole_component,
     foliage_component,
     wind_component,
+    nav_mesh_volume_component,
+    nav_area_component,
+    nav_agent_component,
     ui_document_component,
     script_component
     >;
@@ -160,6 +164,9 @@ using all_inspectable_components = std::tuple<
     terrain_hole_component,
     foliage_component,
     wind_component,
+    nav_mesh_volume_component,
+    nav_area_component,
+    nav_agent_component,
     ui_document_component
     >;
 
@@ -209,6 +216,9 @@ using all_addable_components = std::tuple<
     terrain_hole_component,
     foliage_component,
     wind_component,
+    nav_mesh_volume_component,
+    nav_area_component,
+    nav_agent_component,
     ui_document_component
     >;
 

@@ -84,6 +84,28 @@ struct ray
 	vector3 direction{};
 };
 
+/// Managed NavHit: a point of a navigation mesh a query found.
+struct nav_hit
+{
+	vector3 position{};
+	vector3 normal{};
+	float distance{};
+	int32_t area{};
+	uint32_t island{};
+	uint64_t polygon{};
+};
+
+/// Managed NavPath's fields apart from its corners and reason, which are read after it.
+struct nav_path_info
+{
+	int32_t status{};
+	int32_t corner_count{};
+	float length{};
+	float cost{};
+	int32_t polygons_explored{};
+	int32_t has_reason{};
+};
+
 struct manifold_point
 {
 	vector3 point{};

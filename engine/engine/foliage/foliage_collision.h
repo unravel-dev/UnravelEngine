@@ -87,6 +87,12 @@ struct foliage_colliding_plant
 /// hull points for a hull.
 ENGINE_EXPORT auto make_foliage_collision_shape(const foliage_type& type, const mesh* mesh_ptr) -> foliage_collision_shape;
 
+/// The collision shapes of @p component's palette into @p shapes, by index, of the types and meshes loaded (the
+/// foliage system starts their loads); whether any of them collides. None does while the component's Plants Collide is
+/// off.
+ENGINE_EXPORT auto resolve_foliage_collision_shapes(const foliage_component& component,
+                                                    std::vector<foliage_collision_shape>& shapes) -> bool;
+
 /// The bodies of @p registry that bend plants, where they are drawn, into @p bodies: dynamic and kinematic bodies that
 /// are not sensors (a sleeping one counts) and the simulating bodies of ragdolls, one sphere as that ball and any other
 /// shapes as the flat-sided capsule along the footprint of the box that holds them, and characters as their upright

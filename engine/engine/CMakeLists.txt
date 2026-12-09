@@ -48,6 +48,7 @@ target_link_libraries (${target_name}
     EnTT::EnTT
     Bullet3::Bullet3
     box3d
+    recastnavigation
     RmlUi::RmlUi
     service
     context

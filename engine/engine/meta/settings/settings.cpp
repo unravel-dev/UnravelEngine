@@ -12,6 +12,7 @@
 #include <engine/meta/input/input.hpp>
 #include <engine/meta/assets/asset_importer_meta.hpp>
 #include <engine/physics/physics_types.h>
+#include <engine/meta/navigation/nav_settings.hpp>
 #include <engine/rendering/render_feature_support.h>
 #include <engine/settings/boot_config.h>
 
@@ -1615,6 +1616,128 @@ LOAD_INLINE(settings::physics_settings)
     try_load(ar, ser20::make_nvp("sub_steps", obj.sub_steps));
 }
 
+REFLECT_INLINE(settings::navigation_settings)
+{
+    entt::meta_factory<settings::navigation_settings>{}
+        .type("navigation_settings"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "navigation_settings"},
+            entt::attribute{"pretty_name", "Navigation Settings"},
+        })
+        .data<&settings::navigation_settings::agent_types>("agent_types"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "agent_types"},
+            entt::attribute{"pretty_name", "Agent Types"},
+            entt::attribute{"element_label", "Agent Type"},
+            entt::attribute{"tooltip", "The sizes of walker, each with a navigation mesh of its own. The first is the "
+                                       "default. Volumes build for the types they name, and a type's name finds its "
+                                       "tiles in a baked file."},
+        })
+        .data<&settings::navigation_settings::areas>("areas"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "areas"},
+            entt::attribute{"pretty_name", "Areas"},
+            entt::attribute{"element_label", "Area"},
+            entt::attribute{"readonly_count", 3},
+            entt::attribute{"tooltip", "The kinds of ground, each with a cost. Walkable, Not Walkable and Jump are built "
+                                       "in; the project's own follow them, up to 32 in all."},
+        })
+        .data<&settings::navigation_settings::tile_size>("tile_size"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "tile_size"},
+            entt::attribute{"pretty_name", "Tile Size"},
+            entt::attribute{"min", 4.0f},
+            entt::attribute{"max", 128.0f},
+            entt::attribute{"step", 1.0f},
+            entt::attribute{"tooltip", "The side of every navigation tile, in metres. Smaller tiles rebuild faster when "
+                                       "something changes; larger ones make fewer tiles. Changing it builds every volume "
+                                       "again."},
+        })
+        .data<&settings::navigation_settings::single_thread_budget_ms>("single_thread_budget_ms"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "single_thread_budget_ms"},
+            entt::attribute{"pretty_name", "Single-Thread Budget"},
+            entt::attribute{"min", 0.1f},
+            entt::attribute{"max", 16.0f},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip", "Milliseconds a frame spends building navigation tiles where the game has no "
+                                       "worker threads, as in the browser. Elsewhere tiles build on worker threads."},
+        })
+        .data<&settings::navigation_settings::path_search_budget>("path_search_budget"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "path_search_budget"},
+            entt::attribute{"pretty_name", "Path Search Budget"},
+            entt::attribute{"min", 256},
+            entt::attribute{"max", 65535},
+            entt::attribute{"tooltip", "The most polygons one path search looks at. A search that reaches it ends with "
+                                       "a partial path toward the target, which says so. Each thread that searches keeps "
+                                       "memory for this many."},
+        })
+        .data<&settings::navigation_settings::crowd_detail_distance>("crowd_detail_distance"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "crowd_detail_distance"},
+            entt::attribute{"pretty_name", "Crowd Detail Distance"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 1.0f},
+            entt::attribute{"tooltip", "Agents farther than this many metres from every camera move every fourth frame, "
+                                       "by four frames' time, and cost a quarter. 0 moves every agent every frame."},
+        })
+        .data<&settings::navigation_settings::crowd_path_searches>("crowd_path_searches"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "crowd_path_searches"},
+            entt::attribute{"pretty_name", "Crowd Path Searches"},
+            entt::attribute{"min", 1},
+            entt::attribute{"max", 1024},
+            entt::attribute{"tooltip", "The most path searches agents run a frame. Others wait a frame or more for theirs. "
+                                       "Agents of the highest priority, such as a hero, search at once outside this budget, "
+                                       "and a pack that follows one target shares one search."},
+        });
+}
+
+SAVE_INLINE(settings::navigation_settings)
+{
+    try_save(ar, ser20::make_nvp("agent_types", obj.agent_types));
+    try_save(ar, ser20::make_nvp("areas", obj.areas));
+    try_save(ar, ser20::make_nvp("tile_size", obj.tile_size));
+    try_save(ar, ser20::make_nvp("single_thread_budget_ms", obj.single_thread_budget_ms));
+    try_save(ar, ser20::make_nvp("path_search_budget", obj.path_search_budget));
+    try_save(ar, ser20::make_nvp("crowd_detail_distance", obj.crowd_detail_distance));
+    try_save(ar, ser20::make_nvp("crowd_path_searches", obj.crowd_path_searches));
+}
+
+LOAD_INLINE(settings::navigation_settings)
+{
+    try_load(ar, ser20::make_nvp("agent_types", obj.agent_types));
+    try_load(ar, ser20::make_nvp("areas", obj.areas));
+    try_load(ar, ser20::make_nvp("tile_size", obj.tile_size));
+    try_load(ar, ser20::make_nvp("single_thread_budget_ms", obj.single_thread_budget_ms));
+    try_load(ar, ser20::make_nvp("path_search_budget", obj.path_search_budget));
+    try_load(ar, ser20::make_nvp("crowd_detail_distance", obj.crowd_detail_distance));
+    try_load(ar, ser20::make_nvp("crowd_path_searches", obj.crowd_path_searches));
+    // The built-in areas keep their places and names whatever the file holds.
+    const auto builtins = get_builtin_nav_areas();
+    if(obj.areas.size() < builtins.size())
+    {
+        obj.areas.resize(builtins.size());
+    }
+    for(size_t i = 0; i < builtins.size(); ++i)
+    {
+        obj.areas[i] = builtins[i];
+    }
+    if(obj.areas.size() > NAV_MAX_AREAS)
+    {
+        obj.areas.resize(NAV_MAX_AREAS);
+    }
+    if(obj.agent_types.empty())
+    {
+        obj.agent_types.emplace_back();
+    }
+    if(obj.agent_types.size() > 32)
+    {
+        obj.agent_types.resize(32);
+    }
+}
+
 REFLECT_INLINE(settings::layer_settings)
 {
     entt::meta_factory<settings::layer_settings>{}
@@ -2003,6 +2126,12 @@ REFLECT(settings)
             entt::attribute{"pretty_name", "Physics"},
             entt::attribute{"tooltip", "Physics backend and fixed-step simulation settings."},
         })
+        .data<&settings::navigation>("navigation"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "navigation"},
+            entt::attribute{"pretty_name", "Navigation"},
+            entt::attribute{"tooltip", "The agent types and areas of the navigation meshes, and how tiles are built."},
+        })
         .data<&settings::resolution>("resolution"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "resolution"},
@@ -2028,6 +2157,7 @@ SAVE(settings)
     try_save(ar, ser20::make_nvp("layer", obj.layer));
     try_save(ar, ser20::make_nvp("input", obj.input));
     try_save(ar, ser20::make_nvp("physics", obj.physics));
+    try_save(ar, ser20::make_nvp("navigation", obj.navigation));
     try_save(ar, ser20::make_nvp("resolution", obj.resolution));
     // Only a deploy names a build; the project's own settings carry no build section.
     if(!obj.build.profile.empty())
@@ -2053,6 +2183,7 @@ LOAD(settings)
     {
         try_load(ar, ser20::make_nvp("time", obj.physics));
     }
+    try_load(ar, ser20::make_nvp("navigation", obj.navigation));
     // Prefer "resolution", the property's name; fall back to legacy "resolutions".
     if(!try_load(ar, ser20::make_nvp("resolution", obj.resolution)))
     {

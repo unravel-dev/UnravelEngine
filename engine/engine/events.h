@@ -31,6 +31,12 @@ struct frame_update_priority
     /// Editor selection / gizmo bookkeeping.
     static constexpr int64_t editing = 1000;
 
+    /// The navigation commit point (nav_world::sync): finished tiles are swapped into the meshes here and nowhere
+    /// else, because Detour links neighbouring tiles as one goes in and the mesh must not be read while it changes.
+    /// After the editor band, whose bake service queues builds; before every system and script that queries or walks
+    /// the mesh this frame.
+    static constexpr int64_t navigation_sync = 500;
+
     /// Default band: scene systems (transforms, cameras, models, animation,
     /// probes) and audio. Ordering within the band is registration
     /// order and is deliberately not contractual.
@@ -48,6 +54,11 @@ struct frame_update_priority
     /// land before model_system's skinning pass, which runs in
     /// on_frame_before_render.
     static constexpr int64_t scripts = -1000;
+
+    /// The navigation crowd steps (nav_agent_system): Nav Agents and the members of script groups move this frame.
+    /// After scripts, so the destinations they set this frame are walked toward at once; before LateUpdate, so a follow
+    /// camera sees where the agents went.
+    static constexpr int64_t navigation_crowd = -2000;
 
     /// Script LateUpdate - after every other frame-update consumer but physics_late, which has to see its moves.
     static constexpr int64_t scripts_late = -100000;

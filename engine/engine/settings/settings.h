@@ -5,6 +5,7 @@
 #include <engine/assets/asset_handle.h>
 #include <engine/ecs/scene.h>
 #include <engine/layers/layer_mask.h>
+#include <engine/navigation/nav_settings.h>
 #include <engine/input/input.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/physics/physics_types.h>
@@ -378,6 +379,27 @@ struct settings
 
         friend auto operator==(const physics_settings& lhs, const physics_settings& rhs) -> bool = default;
     } physics;
+
+    /// The walkers and the kinds of ground of the project's navigation meshes, and how they are built.
+    struct navigation_settings
+    {
+        /// The sizes of walker, each with a mesh of its own; the first is the default. At most 32.
+        std::vector<nav_agent_type> agent_types{nav_agent_type{}};
+        /// The kinds of ground: the built-in ones (nav_area) first, then the project's own. At most NAV_MAX_AREAS.
+        std::vector<nav_area_type> areas{get_builtin_nav_areas()};
+        /// The side of every tile, in metres.
+        float tile_size{NAV_DEFAULT_TILE_SIZE};
+        /// Milliseconds a frame spends building tiles where the game has no worker threads (the browser).
+        float single_thread_budget_ms{2.0f};
+        /// The most polygons one path search looks at before it gives up with a partial path.
+        uint32_t path_search_budget{4096};
+        /// Agents farther than this from every camera, in metres, step every fourth frame; 0 steps them all every frame.
+        float crowd_detail_distance{40.0f};
+        /// The most path searches the crowd runs a frame, besides those of agents of the highest priority.
+        uint32_t crowd_path_searches{32};
+
+        friend auto operator==(const navigation_settings& lhs, const navigation_settings& rhs) -> bool = default;
+    } navigation;
 
     /// What a deployed game was built as. The deploy writes it into the settings it ships; in the
     /// editor it names the profile being previewed. Empty in the project's own settings.

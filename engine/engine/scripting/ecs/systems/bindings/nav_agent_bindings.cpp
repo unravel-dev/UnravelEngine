@@ -1,0 +1,679 @@
+#include "script_glue_common.h"
+#include "script_bindings.h"
+
+#include "../script_interop.h"
+
+#include <engine/ecs/components/transform_component.h>
+#include <engine/navigation/ecs/components/nav_agent_component.h>
+#include <engine/navigation/ecs/systems/nav_agent_system.h>
+#include <engine/navigation/nav_query.h>
+#include <engine/navigation/nav_world.h>
+#include <engine/physics/ecs/components/character_controller_component.h>
+
+#include <algorithm>
+
+namespace unravel
+{
+namespace
+{
+
+using managed_vector3 = dotnetpp_backend::managed_interface::vector3;
+
+/// The crowd scripts drive; null before the engine made it.
+auto find_script_agent_system() -> nav_agent_system*
+{
+    auto& ctx = engine::context();
+    return ctx.has<nav_agent_system>() ? &ctx.get_cached<nav_agent_system>() : nullptr;
+}
+
+/// The crowd member of the Nav Agent of @p id, made now when it has none; invalid without one.
+auto find_script_agent(entt::entity id) -> nav_agent_id
+{
+    auto* system = find_script_agent_system();
+    if(system == nullptr || safe_get_component<nav_agent_component>(id) == nullptr)
+    {
+        return {};
+    }
+    return system->ensure_agent(resolve_script_entity(id));
+}
+
+/// The crowd state of the Nav Agent of @p id; null outside play.
+auto find_script_agent_state(entt::entity id) -> const nav_agent_state*
+{
+    auto* system = find_script_agent_system();
+    auto* agent = safe_get_component<nav_agent_component>(id);
+    if(system == nullptr || agent == nullptr)
+    {
+        return nullptr;
+    }
+    return system->get_crowd().get_state(agent->get_crowd_id());
+}
+
+/// Whether a point of @p filter's mesh lies within NAV_REACH_DISTANCE of @p point.
+auto has_script_ground_near(const math::vec3& point, const nav_query_filter& filter) -> bool
+{
+    auto& ctx = engine::context();
+    if(!ctx.has<nav_world>())
+    {
+        return false;
+    }
+    return sample_nav_position(ctx.get_cached<nav_world>(), point, NAV_REACH_DISTANCE, filter).has_value();
+}
+
+/// Gives @p filter the excluded areas and the NAV_MAX_AREAS costs of a script's NavFilter; its agent type stays.
+void fill_script_filter(nav_query_filter& filter, uint32_t excluded_areas, const float* costs)
+{
+    filter.excluded_areas = excluded_areas;
+    if(costs != nullptr)
+    {
+        std::copy_n(costs, NAV_MAX_AREAS, filter.costs.begin());
+    }
+}
+
+//------------------------------
+// Nav Agent Component: settings
+//------------------------------
+
+auto internal_m2n_nav_agent_get_agent_type(entt::entity id) -> int
+{
+    auto* agent = safe_get_component<nav_agent_component>(id);
+    return agent != nullptr ? int(agent->agent_type.index) : 0;
+}
+
+void internal_m2n_nav_agent_set_agent_type(entt::entity id, int value)
+{
+    if(auto* agent = safe_get_component<nav_agent_component>(id))
+    {
+        agent->agent_type.index = uint32_t(std::max(value, 0));
+    }
+}
+
+#define NAV_AGENT_FLOAT_PROPERTY(field)                                                                                \
+    auto internal_m2n_nav_agent_get_##field(entt::entity id) -> float                                                  \
+    {                                                                                                                  \
+        auto* agent = safe_get_component<nav_agent_component>(id);                                                     \
+        return agent != nullptr ? agent->field : 0.0f;                                                                 \
+    }                                                                                                                  \
+    void internal_m2n_nav_agent_set_##field(entt::entity id, float value)                                              \
+    {                                                                                                                  \
+        if(auto* agent = safe_get_component<nav_agent_component>(id))                                                  \
+        {                                                                                                              \
+            agent->field = std::max(value, 0.0f);                                                                      \
+        }                                                                                                              \
+    }
+
+NAV_AGENT_FLOAT_PROPERTY(radius)
+NAV_AGENT_FLOAT_PROPERTY(speed)
+NAV_AGENT_FLOAT_PROPERTY(acceleration)
+NAV_AGENT_FLOAT_PROPERTY(turn_speed)
+NAV_AGENT_FLOAT_PROPERTY(stop_distance)
+
+#undef NAV_AGENT_FLOAT_PROPERTY
+
+auto internal_m2n_nav_agent_get_moved_by(entt::entity id) -> int
+{
+    auto* agent = safe_get_component<nav_agent_component>(id);
+    return agent != nullptr ? int(agent->moved_by) : 0;
+}
+
+void internal_m2n_nav_agent_set_moved_by(entt::entity id, int value)
+{
+    if(auto* agent = safe_get_component<nav_agent_component>(id))
+    {
+        agent->moved_by = nav_moved_by(std::clamp(value, 0, int(nav_moved_by::script)));
+    }
+}
+
+auto internal_m2n_nav_agent_get_avoidance(entt::entity id) -> bool
+{
+    auto* agent = safe_get_component<nav_agent_component>(id);
+    return agent != nullptr && agent->avoidance;
+}
+
+void internal_m2n_nav_agent_set_avoidance(entt::entity id, bool value)
+{
+    if(auto* agent = safe_get_component<nav_agent_component>(id))
+    {
+        agent->avoidance = value;
+    }
+}
+
+auto internal_m2n_nav_agent_get_priority(entt::entity id) -> int
+{
+    auto* agent = safe_get_component<nav_agent_component>(id);
+    return agent != nullptr ? int(agent->priority) : 0;
+}
+
+void internal_m2n_nav_agent_set_priority(entt::entity id, int value)
+{
+    if(auto* agent = safe_get_component<nav_agent_component>(id))
+    {
+        agent->priority = nav_agent_priority(std::clamp(value, 0, int(nav_agent_priority::highest)));
+    }
+}
+
+auto internal_m2n_nav_agent_get_can_be_pushed(entt::entity id) -> bool
+{
+    auto* agent = safe_get_component<nav_agent_component>(id);
+    return agent != nullptr && agent->can_be_pushed;
+}
+
+void internal_m2n_nav_agent_set_can_be_pushed(entt::entity id, bool value)
+{
+    if(auto* agent = safe_get_component<nav_agent_component>(id))
+    {
+        agent->can_be_pushed = value;
+    }
+}
+
+//------------------------------
+// Nav Agent Component: the walk
+//------------------------------
+
+auto internal_m2n_nav_agent_set_destination(entt::entity id, const math::vec3& point) -> bool
+{
+    const nav_agent_id agent = find_script_agent(id);
+    auto* system = find_script_agent_system();
+    if(!agent.is_valid() || system == nullptr)
+    {
+        return false;
+    }
+    const auto* params = system->get_crowd().get_params(agent);
+    if(params == nullptr || !has_script_ground_near(point, params->filter))
+    {
+        return false;
+    }
+    system->get_crowd().set_destination(agent, point);
+    return true;
+}
+
+void internal_m2n_nav_agent_follow(entt::entity id, entt::entity target, float stop_distance)
+{
+    const nav_agent_id agent = find_script_agent(id);
+    auto* system = find_script_agent_system();
+    if(!agent.is_valid() || system == nullptr)
+    {
+        return;
+    }
+    if(!resolve_script_entity(target))
+    {
+        raise_invalid_entity_exception();
+        return;
+    }
+    system->get_crowd().follow(agent, nav_agent_system::get_follow_key(target), stop_distance);
+}
+
+void internal_m2n_nav_agent_stop(entt::entity id)
+{
+    const nav_agent_id agent = find_script_agent(id);
+    if(auto* system = find_script_agent_system(); system != nullptr && agent.is_valid())
+    {
+        system->get_crowd().stop(agent);
+    }
+}
+
+auto internal_m2n_nav_agent_warp(entt::entity id, const math::vec3& point) -> bool
+{
+    const nav_agent_id agent = find_script_agent(id);
+    auto* system = find_script_agent_system();
+    if(!agent.is_valid() || system == nullptr)
+    {
+        return false;
+    }
+    const auto* params = system->get_crowd().get_params(agent);
+    if(params == nullptr || !has_script_ground_near(point, params->filter))
+    {
+        return false;
+    }
+    system->get_crowd().warp(agent, point);
+    // The entity goes there now, so scripts after this one see it moved; a character controller is teleported too, or
+    // the agent would follow it back.
+    if(auto e = resolve_script_entity(id))
+    {
+        if(auto* controller = e.try_get<character_controller_component>())
+        {
+            controller->warp(point);
+        }
+        if(auto* transform = e.try_get<transform_component>())
+        {
+            transform->set_position_global(point);
+        }
+    }
+    return true;
+}
+
+void internal_m2n_nav_agent_push(entt::entity id, const math::vec3& displacement)
+{
+    const nav_agent_id agent = find_script_agent(id);
+    if(auto* system = find_script_agent_system(); system != nullptr && agent.is_valid())
+    {
+        system->get_crowd().push(agent, displacement);
+    }
+}
+
+void internal_m2n_nav_agent_set_filter(entt::entity id, uint32_t excluded_areas, const float* costs)
+{
+    const nav_agent_id agent = find_script_agent(id);
+    auto* system = find_script_agent_system();
+    if(!agent.is_valid() || system == nullptr)
+    {
+        return;
+    }
+    if(const auto* current = system->get_crowd().get_params(agent))
+    {
+        nav_agent_params params = *current;
+        fill_script_filter(params.filter, excluded_areas, costs);
+        system->get_crowd().set_params(agent, params);
+    }
+}
+
+//------------------------------
+// Nav Agent Component: state
+//------------------------------
+
+auto internal_m2n_nav_agent_get_status(entt::entity id) -> int
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr ? int(state->status) : int(nav_agent_status::idle);
+}
+
+auto internal_m2n_nav_agent_get_path_status(entt::entity id) -> int
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr ? int(state->path_status) : int(nav_path_status::complete);
+}
+
+auto internal_m2n_nav_agent_get_reason(entt::entity id) -> std::string
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr ? state->reason : std::string();
+}
+
+auto internal_m2n_nav_agent_get_walk(entt::entity id) -> uint32_t
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr ? state->walk : 0;
+}
+
+auto internal_m2n_nav_agent_get_has_destination(entt::entity id) -> bool
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr && state->has_destination;
+}
+
+auto internal_m2n_nav_agent_get_remaining_distance(entt::entity id) -> float
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr ? state->remaining_distance : 0.0f;
+}
+
+auto internal_m2n_nav_agent_get_stuck_seconds(entt::entity id) -> float
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr ? state->stuck_seconds : 0.0f;
+}
+
+auto internal_m2n_nav_agent_get_velocity(entt::entity id) -> math::vec3
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr ? state->velocity : math::vec3(0.0f);
+}
+
+auto internal_m2n_nav_agent_get_desired_velocity(entt::entity id) -> math::vec3
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr ? state->desired_velocity : math::vec3(0.0f);
+}
+
+auto internal_m2n_nav_agent_get_next_corner(entt::entity id) -> math::vec3
+{
+    if(const auto* state = find_script_agent_state(id))
+    {
+        return state->next_corner;
+    }
+    auto e = resolve_script_entity(id);
+    const auto* transform = e ? e.try_get<transform_component>() : nullptr;
+    return transform != nullptr ? transform->get_position_global() : math::vec3(0.0f);
+}
+
+auto internal_m2n_nav_agent_get_destination(entt::entity id) -> math::vec3
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr ? state->destination : math::vec3(0.0f);
+}
+
+auto internal_m2n_nav_agent_copy_corners(entt::entity id, managed_vector3* corners, int capacity) -> int
+{
+    auto* system = find_script_agent_system();
+    auto* agent = safe_get_component<nav_agent_component>(id);
+    if(system == nullptr || agent == nullptr || corners == nullptr || capacity <= 0)
+    {
+        return 0;
+    }
+    std::vector<math::vec3> found;
+    system->get_crowd().get_corners(agent->get_crowd_id(), found);
+    const int count = std::min(capacity, int(found.size()));
+    for(int i = 0; i < count; ++i)
+    {
+        corners[i] = {found[size_t(i)].x, found[size_t(i)].y, found[size_t(i)].z};
+    }
+    return count;
+}
+
+//------------------------------
+// Nav Group
+//------------------------------
+
+auto internal_m2n_nav_group_create(int agent_type, int capacity) -> uint32_t
+{
+    auto* system = find_script_agent_system();
+    if(system == nullptr)
+    {
+        return 0;
+    }
+    nav_agent_params params;
+    params.filter.agent_type = uint32_t(std::max(agent_type, 0));
+    return system->create_group(params, uint32_t(std::clamp(capacity, 0, 1 << 20)));
+}
+
+void internal_m2n_nav_group_destroy(uint32_t group)
+{
+    if(auto* system = find_script_agent_system())
+    {
+        system->destroy_group(group);
+    }
+}
+
+auto internal_m2n_nav_group_add(uint32_t group, const math::vec3& position) -> int
+{
+    auto* system = find_script_agent_system();
+    return system != nullptr ? system->add_group_member(group, position) : -1;
+}
+
+void internal_m2n_nav_group_remove(uint32_t group, int member)
+{
+    if(auto* system = find_script_agent_system())
+    {
+        system->remove_group_member(group, member);
+    }
+}
+
+auto internal_m2n_nav_group_get_count(uint32_t group) -> int
+{
+    auto* system = find_script_agent_system();
+    const nav_group* item = system != nullptr ? system->find_group(group) : nullptr;
+    return item != nullptr ? int(item->count) : 0;
+}
+
+auto internal_m2n_nav_group_is_alive(uint32_t group, int member) -> bool
+{
+    auto* system = find_script_agent_system();
+    return system != nullptr && system->get_group_member(group, member).is_valid();
+}
+
+/// The group's walk settings, read and written as a whole.
+void internal_m2n_nav_group_set_params(uint32_t group,
+                                       float radius,
+                                       float speed,
+                                       float acceleration,
+                                       float stop_distance,
+                                       bool avoidance,
+                                       int priority,
+                                       bool can_be_pushed)
+{
+    auto* system = find_script_agent_system();
+    const nav_group* item = system != nullptr ? system->find_group(group) : nullptr;
+    if(item == nullptr)
+    {
+        return;
+    }
+    nav_agent_params params = item->params;
+    params.radius = std::max(radius, 0.01f);
+    params.speed = std::max(speed, 0.0f);
+    params.acceleration = std::max(acceleration, 0.0f);
+    params.stop_distance = std::max(stop_distance, 0.0f);
+    params.avoidance = avoidance;
+    params.priority = nav_agent_priority(std::clamp(priority, 0, int(nav_agent_priority::highest)));
+    params.can_be_pushed = can_be_pushed;
+    system->set_group_params(group, params);
+}
+
+void internal_m2n_nav_group_set_filter(uint32_t group, uint32_t excluded_areas, const float* costs)
+{
+    auto* system = find_script_agent_system();
+    const nav_group* item = system != nullptr ? system->find_group(group) : nullptr;
+    if(item == nullptr)
+    {
+        return;
+    }
+    nav_agent_params params = item->params;
+    fill_script_filter(params.filter, excluded_areas, costs);
+    system->set_group_params(group, params);
+}
+
+/// Runs @p fn on the crowd member of @p member of @p group, or on every member for a member of -1.
+template<typename Fn>
+void for_script_group_members(uint32_t group, int member, Fn&& fn)
+{
+    auto* system = find_script_agent_system();
+    const nav_group* item = system != nullptr ? system->find_group(group) : nullptr;
+    if(item == nullptr)
+    {
+        return;
+    }
+    if(member >= 0)
+    {
+        const nav_agent_id id = system->get_group_member(group, member);
+        if(id.is_valid())
+        {
+            fn(system->get_crowd(), id);
+        }
+        return;
+    }
+    for(const nav_agent_id id : item->members)
+    {
+        if(id.is_valid())
+        {
+            fn(system->get_crowd(), id);
+        }
+    }
+}
+
+auto internal_m2n_nav_group_set_destination(uint32_t group, int member, const math::vec3& point) -> bool
+{
+    auto* system = find_script_agent_system();
+    const nav_group* item = system != nullptr ? system->find_group(group) : nullptr;
+    if(item == nullptr || !has_script_ground_near(point, item->params.filter))
+    {
+        return false;
+    }
+    for_script_group_members(group,
+                             member,
+                             [&](nav_crowd& crowd, nav_agent_id id)
+                             {
+                                 crowd.set_destination(id, point);
+                             });
+    return true;
+}
+
+void internal_m2n_nav_group_follow(uint32_t group, int member, entt::entity target, float stop_distance)
+{
+    if(!resolve_script_entity(target))
+    {
+        raise_invalid_entity_exception();
+        return;
+    }
+    const uint64_t key = nav_agent_system::get_follow_key(target);
+    for_script_group_members(group,
+                             member,
+                             [&](nav_crowd& crowd, nav_agent_id id)
+                             {
+                                 crowd.follow(id, key, stop_distance);
+                             });
+}
+
+void internal_m2n_nav_group_stop(uint32_t group, int member)
+{
+    for_script_group_members(group,
+                             member,
+                             [](nav_crowd& crowd, nav_agent_id id)
+                             {
+                                 crowd.stop(id);
+                             });
+}
+
+auto internal_m2n_nav_group_warp(uint32_t group, int member, const math::vec3& point) -> bool
+{
+    auto* system = find_script_agent_system();
+    const nav_group* item = system != nullptr ? system->find_group(group) : nullptr;
+    if(item == nullptr || !has_script_ground_near(point, item->params.filter))
+    {
+        return false;
+    }
+    for_script_group_members(group,
+                             member,
+                             [&](nav_crowd& crowd, nav_agent_id id)
+                             {
+                                 crowd.warp(id, point);
+                             });
+    return true;
+}
+
+void internal_m2n_nav_group_push(uint32_t group, int member, const math::vec3& displacement)
+{
+    for_script_group_members(group,
+                             member,
+                             [&](nav_crowd& crowd, nav_agent_id id)
+                             {
+                                 crowd.push(id, displacement);
+                             });
+}
+
+auto internal_m2n_nav_group_get_status(uint32_t group, int member) -> int
+{
+    auto* system = find_script_agent_system();
+    if(system == nullptr)
+    {
+        return int(nav_agent_status::idle);
+    }
+    const auto* state = system->get_crowd().get_state(system->get_group_member(group, member));
+    return state != nullptr ? int(state->status) : int(nav_agent_status::idle);
+}
+
+auto internal_m2n_nav_group_get_position(uint32_t group, int member) -> math::vec3
+{
+    auto* system = find_script_agent_system();
+    if(system == nullptr)
+    {
+        return math::vec3(0.0f);
+    }
+    const auto* state = system->get_crowd().get_state(system->get_group_member(group, member));
+    return state != nullptr ? state->position : math::vec3(0.0f);
+}
+
+/// Copies each member's position, or velocity, to @p out at its member number, below @p capacity; numbers not in use
+/// are left as they are. Returns the highest member number in use plus one, up to @p capacity.
+auto copy_script_group_values(uint32_t group, managed_vector3* out, int capacity, bool velocities) -> int
+{
+    auto* system = find_script_agent_system();
+    const nav_group* item = system != nullptr ? system->find_group(group) : nullptr;
+    if(item == nullptr || out == nullptr || capacity <= 0)
+    {
+        return 0;
+    }
+    const int count = std::min(capacity, int(item->members.size()));
+    int used = 0;
+    for(int member = 0; member < count; ++member)
+    {
+        const auto* state = system->get_crowd().get_state(item->members[size_t(member)]);
+        if(state == nullptr)
+        {
+            continue;
+        }
+        const math::vec3& value = velocities ? state->velocity : state->position;
+        out[member] = {value.x, value.y, value.z};
+        used = member + 1;
+    }
+    return used;
+}
+
+auto internal_m2n_nav_group_copy_positions(uint32_t group, managed_vector3* out, int capacity) -> int
+{
+    return copy_script_group_values(group, out, capacity, false);
+}
+
+auto internal_m2n_nav_group_copy_velocities(uint32_t group, managed_vector3* out, int capacity) -> int
+{
+    return copy_script_group_values(group, out, capacity, true);
+}
+
+} // namespace
+
+void register_nav_agent_script_bindings()
+{
+    APPLOG_TRACE("{}", __func__);
+
+    {
+        auto reg = dotnet::internal_call_registry("Unravel.Core.NavAgentComponent");
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_agent_type);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_agent_type);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_radius);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_radius);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_speed);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_speed);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_acceleration);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_acceleration);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_turn_speed);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_turn_speed);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_stop_distance);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_stop_distance);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_moved_by);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_moved_by);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_avoidance);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_avoidance);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_priority);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_priority);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_can_be_pushed);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_can_be_pushed);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_destination);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_follow);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_stop);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_warp);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_push);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_set_filter);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_status);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_path_status);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_reason);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_walk);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_has_destination);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_remaining_distance);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_stuck_seconds);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_velocity);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_desired_velocity);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_next_corner);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_destination);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_copy_corners);
+    }
+    {
+        auto reg = dotnet::internal_call_registry("Unravel.Core.NavGroup");
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_create);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_destroy);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_add);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_remove);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_get_count);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_is_alive);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_set_params);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_set_filter);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_set_destination);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_follow);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_stop);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_warp);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_push);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_get_status);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_get_position);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_copy_positions);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_copy_velocities);
+    }
+}
+
+} // namespace unravel
