@@ -747,6 +747,10 @@ void header_panel::draw_menubar_child(rtti::context& ctx)
             {
                 parent_->get_mcp_panel().show(true);
             }
+            if(ImGui::MenuItem("Navigation"))
+            {
+                parent_->get_navigation_panel().show(true);
+            }
             if(ImGui::MenuItem("Packages"))
             {
                 parent_->get_packages_panel().show(true);

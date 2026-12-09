@@ -8,6 +8,7 @@
 #include "../visualization_menu.h"
 #include "imgui_widgets/utils.h"
 #include <editor/editing/actions/entity_actions.h>
+#include <editor/navigation/nav_status_chip.h>
 #include <editor/editing/editing_manager.h>
 #include <editor/editing/editor_actions.h>
 #include <editor/editing/picking_manager.h>
@@ -2590,6 +2591,8 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
     terrain_tool_has_mouse_ = terrain_tool_.update(ctx, em, camera, view_image_);
     terrain_tool_has_mouse_ = foliage_tool_.update(ctx, em, camera_comp, view_image_, terrain_tool_has_mouse_) ||
                               terrain_tool_has_mouse_;
+    terrain_tool_has_mouse_ = path_probe_tool_.update(ctx, camera, view_image_, terrain_tool_has_mouse_) ||
+                              terrain_tool_has_mouse_;
     handle_viewport_interaction(ctx, camera, em);
     handle_keyboard_shortcuts(em);
 
@@ -2598,17 +2601,25 @@ void scene_panel::draw_scene_viewport(rtti::context& ctx,
     handle_camera_movement(camera_entity);
     draw_camera_fly_speed_hint(size, pos);
     draw_selected_camera(ctx, camera_entity, ImRect(pos, pos + size));
-    // The brush tools' cards stand under the toolbar, a Foliage card beside a Terrain card of the same entity, or under
-    // it in a view too narrow for both.
+    // The tools' cards stand under the toolbar, each beside the one before it, or under it in a view too narrow for
+    // both: Terrain, Foliage, then the Path Probe.
     const ImRect tools_area(ImVec2(pos.x, ImMax(pos.y, overlay_top)), pos + size);
-    ImRect foliage_area = tools_area;
-    if(const auto terrain_card = terrain_tool_.draw_panel(ctx, em, tools_area))
+    const auto next_card_area = [&](const hpp::optional<ImRect>& card, const ImRect& area)
     {
-        const bool fits_beside = terrain_card->Max.x + brush_view::get_panel_room() <= tools_area.Max.x;
-        foliage_area.Min = fits_beside ? ImVec2(terrain_card->Max.x, tools_area.Min.y)
-                                       : ImVec2(tools_area.Min.x, terrain_card->Max.y);
-    }
-    foliage_tool_.draw_panel(ctx, em, foliage_area);
+        if(!card)
+        {
+            return area;
+        }
+        ImRect next = area;
+        const bool fits_beside = card->Max.x + brush_view::get_panel_room() <= tools_area.Max.x;
+        next.Min = fits_beside ? ImVec2(card->Max.x, area.Min.y) : ImVec2(tools_area.Min.x, card->Max.y);
+        return next;
+    };
+    const auto terrain_card = terrain_tool_.draw_panel(ctx, em, tools_area);
+    const ImRect foliage_area = next_card_area(terrain_card, tools_area);
+    const auto foliage_card = foliage_tool_.draw_panel(ctx, em, foliage_area);
+    path_probe_tool_.draw_panel(ctx, em, next_card_area(foliage_card ? foliage_card : terrain_card,
+                                                        foliage_card ? foliage_area : tools_area));
     // One brush works at a time: the one just turned on takes over, and the other goes back to Select.
     auto& terrain_brushes = ctx.get_cached<terrain_brush_service>();
     auto& foliage_brushes = ctx.get_cached<foliage_brush_service>();
@@ -2777,6 +2788,10 @@ void scene_panel::draw_ui(rtti::context& ctx)
                                          view_pos + view_size);
     const auto& pstats = pipeline->get_stats();
     viewport_stats_overlay::draw(ctx, pstats, stats_overlay_state_, "scene", toolbar_extent_);
+    if(draw_nav_status_chip(ctx, ImRect(view_pos, view_pos + view_size)))
+    {
+        parent_->get_navigation_panel().show(true);
+    }
     visualization_menu::draw_legend_overlay(visualize_passes_, visualization_menu_state_, "scene");
 
     if(stats_overlay_state_.open_profiler_requested)

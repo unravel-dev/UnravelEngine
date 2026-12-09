@@ -188,6 +188,54 @@ auto make_settings() -> std::vector<performance_setting>
          {
              to.graphics.particles.max_collision_casts = from.graphics.particles.max_collision_casts;
          }},
+        {"navigation/path_search_budget",
+         "Navigation > Path Search Budget",
+         "A path search that cannot reach its target looks at every polygon up to the budget, and a phone's core is "
+         "several times slower than a desktop's. Browsers on phones run web builds too.",
+         [](const settings& value)
+         {
+             return static_cast<std::int64_t>(value.navigation.path_search_budget);
+         },
+         [](const settings& value)
+         {
+             return std::to_string(value.navigation.path_search_budget);
+         },
+         [](settings& to, const settings& from)
+         {
+             to.navigation.path_search_budget = from.navigation.path_search_budget;
+         }},
+        {"navigation/crowd_path_searches",
+         "Navigation > Crowd Path Searches",
+         "Each path search costs a frame its time on a core, and a phone's core is several times slower than a "
+         "desktop's. Browsers on phones run web builds too.",
+         [](const settings& value)
+         {
+             return static_cast<std::int64_t>(value.navigation.crowd_path_searches);
+         },
+         [](const settings& value)
+         {
+             return std::to_string(value.navigation.crowd_path_searches);
+         },
+         [](settings& to, const settings& from)
+         {
+             to.navigation.crowd_path_searches = from.navigation.crowd_path_searches;
+         }},
+        {"navigation/crowd_detail_distance",
+         "Navigation > Crowd Detail Distance",
+         "Agents within it move every frame, and a phone's or a browser's frame has less time for a crowd than a "
+         "desktop's.",
+         [](const settings& value)
+         {
+             return static_cast<std::int64_t>(value.navigation.crowd_detail_distance);
+         },
+         [](const settings& value)
+         {
+             return fmt::format("{:.0f} m", value.navigation.crowd_detail_distance);
+         },
+         [](settings& to, const settings& from)
+         {
+             to.navigation.crowd_detail_distance = from.navigation.crowd_detail_distance;
+         }},
         {"graphics/material_quality",
          "Graphics > Material Quality",
          "The Quality Switch nodes of graph materials take their cheaper input at Low, and browsers on phones run web "

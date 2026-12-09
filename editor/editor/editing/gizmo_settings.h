@@ -129,6 +129,16 @@ struct gizmos_data
     bool show_script_gizmos {true};
     /// The gizmos scripts draw in OnDrawGizmosSelected, for the selected entities.
     bool show_script_gizmos_selected {true};
+    /// A Nav Mesh Volume's box and the tiles it covers, and a Nav Area's box in its area's colour.
+    bool show_nav_volume {true};
+    /// The navigation mesh of every volume, in its areas' colours: not only for the selected objects (the Navigation
+    /// row's "all objects" cell).
+    bool show_navigation {true};
+    /// A Nav Agent's size and, while the game plays, its next corners, velocities and the agents it steers around.
+    bool show_nav_agent {true};
+    /// While the game plays, every agent of the crowd, Nav Agents and group members alike, in its status's colour: not
+    /// only for the selected objects (the Nav Agents row's "all objects" cell).
+    bool show_nav_agents {true};
 
     auto operator==(const gizmos_data&) const -> bool = default;
 };
@@ -190,6 +200,10 @@ inline auto merge_gizmo_change(gizmo_setup saved, const gizmo_setup& before, con
     carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_particle_emitter_forces);
     carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_script_gizmos);
     carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_script_gizmos_selected);
+    carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_nav_volume);
+    carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_navigation);
+    carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_nav_agent);
+    carry_change(saved.selection, before.selection, after.selection, &gizmos_data::show_nav_agents);
     return saved;
 }
 

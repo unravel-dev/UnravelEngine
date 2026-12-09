@@ -945,6 +945,21 @@ void draw_physics_settings(rtti::context& ctx, settings_edit_target& target)
     }
 }
 
+void draw_navigation_settings(rtti::context& ctx, settings_edit_target& target)
+{
+    if(draw_shared_category_note(target, "the agent types, areas and tiles of navigation"))
+    {
+        ImGui::PushReadonly(true);
+        inspect(ctx, ctx.get_cached<project_manager>().get_settings().navigation);
+        ImGui::PopReadonly();
+        return;
+    }
+    draw_muted_text("Each agent type has a navigation mesh of its own, built for its size. Changing an agent type, the "
+                    "tile size or the areas builds every volume again.");
+    ImGui::Spacing();
+    inspect_and_save(ctx, target, "navigation", [](settings& s) -> auto& { return s.navigation; });
+}
+
 auto make_project_settings_categories(rtti::context& ctx, settings_edit_target& target) -> std::vector<settings_category>
 {
     const auto draws = [&target](void (*draw)(rtti::context&, settings_edit_target&))
@@ -1029,6 +1044,12 @@ auto make_project_settings_categories(rtti::context& ctx, settings_edit_target& 
          "backend timestep fixed step solver iterations box3d bullet",
          draws(&draw_physics_settings),
          counts("physics")},
+        {"Navigation",
+         ICON_MDI_SIGN_DIRECTION,
+         "The agent types navigation meshes are built for, the areas and their costs, and the tile size.",
+         "navigation navmesh agent type radius height step slope area cost tile path walk",
+         draws(&draw_navigation_settings),
+         {}},
     };
 }
 

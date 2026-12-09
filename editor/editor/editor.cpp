@@ -30,6 +30,9 @@
 #include "system/project_thumbnail.h"
 #include "system/sample_catalog_manager.h"
 #include "system/version_manager.h"
+#include "navigation/nav_bake_service.h"
+#include "navigation/nav_overlay.h"
+#include "navigation/nav_probe.h"
 #include "terrain/terrain_bake_service.h"
 #include "foliage/foliage_impostor_baker.h"
 #include "terrain/terrain_brush.h"
@@ -101,6 +104,9 @@ auto editor::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     ctx.add<editor_script_system>();
     ctx.add<picking_manager>();
     ctx.add<terrain_bake_service>();
+    ctx.add<nav_bake_service>();
+    ctx.add<nav_overlay>();
+    ctx.add<nav_probe>();
     ctx.add<foliage_impostor_baker>();
     ctx.add<terrain_brush_service>();
     ctx.add<foliage_brush_service>();
@@ -230,6 +236,19 @@ auto editor::init(const cmd_line::parser& parser) -> bool
 
     ls.begin_module("Terrain");
     if(!ls.check(ctx.get_cached<terrain_bake_service>().init(ctx)))
+    {
+        return false;
+    }
+    ls.begin_module("Navigation");
+    if(!ls.check(ctx.get_cached<nav_bake_service>().init(ctx)))
+    {
+        return false;
+    }
+    if(!ls.check(ctx.get_cached<nav_overlay>().init(ctx)))
+    {
+        return false;
+    }
+    if(!ls.check(ctx.get_cached<nav_probe>().init(ctx)))
     {
         return false;
     }
@@ -374,6 +393,18 @@ auto editor::deinit() -> bool
     {
         return false;
     }
+    if(!ctx.get_cached<nav_probe>().deinit(ctx))
+    {
+        return false;
+    }
+    if(!ctx.get_cached<nav_overlay>().deinit(ctx))
+    {
+        return false;
+    }
+    if(!ctx.get_cached<nav_bake_service>().deinit(ctx))
+    {
+        return false;
+    }
     if(!ctx.get_cached<terrain_bake_service>().deinit(ctx))
     {
         return false;
@@ -450,6 +481,9 @@ auto editor::destroy() -> bool
     ctx.remove<foliage_brush_service>();
     ctx.remove<terrain_brush_service>();
     ctx.remove<foliage_impostor_baker>();
+    ctx.remove<nav_probe>();
+    ctx.remove<nav_overlay>();
+    ctx.remove<nav_bake_service>();
     ctx.remove<terrain_bake_service>();
     ctx.remove<picking_manager>();
     ctx.remove<editor_script_system>();

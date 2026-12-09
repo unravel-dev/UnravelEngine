@@ -112,6 +112,10 @@ SERIALIZE_INLINE(gizmos_data)
     try_serialize(ar, ser20::make_nvp("show_particle_emitter_forces", obj.show_particle_emitter_forces));
     try_serialize(ar, ser20::make_nvp("show_script_gizmos", obj.show_script_gizmos));
     try_serialize(ar, ser20::make_nvp("show_script_gizmos_selected", obj.show_script_gizmos_selected));
+    try_serialize(ar, ser20::make_nvp("show_nav_volume", obj.show_nav_volume));
+    try_serialize(ar, ser20::make_nvp("show_navigation", obj.show_navigation));
+    try_serialize(ar, ser20::make_nvp("show_nav_agent", obj.show_nav_agent));
+    try_serialize(ar, ser20::make_nvp("show_nav_agents", obj.show_nav_agents));
 }
 
 SERIALIZE_INLINE(gizmo_setup)

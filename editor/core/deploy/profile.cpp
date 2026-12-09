@@ -109,6 +109,13 @@ constexpr int ANDROID_TRANSLUCENT_LIGHTS = 2;
 /// The casts a frame a new Android profile spends on particles that collide with physics colliders: a quarter of a
 /// desktop's, as a phone's core is about that much slower.
 constexpr uint32_t ANDROID_MAX_COLLISION_CASTS = 512;
+/// The polygons one path search of a phone or browser profile looks at: half a desktop's, so a search that cannot
+/// reach its target gives up in half the time on a slower core.
+constexpr uint32_t PHONE_PATH_SEARCH_BUDGET = 2048;
+/// The path searches agents of a phone or browser profile run a frame: half a desktop's.
+constexpr uint32_t PHONE_CROWD_PATH_SEARCHES = 16;
+/// How far from the cameras agents of a phone or browser profile move every frame, in metres.
+constexpr float PHONE_CROWD_DETAIL_DISTANCE = 25.0f;
 
 /// profile.cfg: what a profile is, apart from its overrides.
 struct profile_header
@@ -272,6 +279,10 @@ void apply_phone_runtime_values(settings& resolved)
     particles.force_half_resolution = true;
     particles.max_lighting = std::min(particles.max_lighting, ps_soa::particle_lighting::volumetric);
     particles.max_collision_casts = std::min(particles.max_collision_casts, ANDROID_MAX_COLLISION_CASTS);
+    resolved.navigation.path_search_budget = std::min(resolved.navigation.path_search_budget, PHONE_PATH_SEARCH_BUDGET);
+    resolved.navigation.crowd_path_searches = std::min(resolved.navigation.crowd_path_searches, PHONE_CROWD_PATH_SEARCHES);
+    resolved.navigation.crowd_detail_distance =
+        std::min(resolved.navigation.crowd_detail_distance, PHONE_CROWD_DETAIL_DISTANCE);
     // The effects a phone's GPU cannot afford at frame rate: global illumination and screen space indirect
     // lighting cost hundreds of milliseconds there, the other screen space effects and temporal AA's extra
     // passes several, contact shadows and subsurface keep code that holds registers in every light program,
@@ -333,6 +344,10 @@ void set_web_starting_values(settings& resolved)
     // A browser runs the game on one thread, on a phone's core too.
     resolved.graphics.particles.max_collision_casts =
         std::min(resolved.graphics.particles.max_collision_casts, ANDROID_MAX_COLLISION_CASTS);
+    resolved.navigation.path_search_budget = std::min(resolved.navigation.path_search_budget, PHONE_PATH_SEARCH_BUDGET);
+    resolved.navigation.crowd_path_searches = std::min(resolved.navigation.crowd_path_searches, PHONE_CROWD_PATH_SEARCHES);
+    resolved.navigation.crowd_detail_distance =
+        std::min(resolved.navigation.crowd_detail_distance, PHONE_CROWD_DETAIL_DISTANCE);
     // A browser culls foliage on its one thread, without indirect draws on WebGL 2.
     auto& foliage = resolved.graphics.foliage;
     foliage.density_scale = std::min(foliage.density_scale, WEB_FOLIAGE_DENSITY_SCALE);

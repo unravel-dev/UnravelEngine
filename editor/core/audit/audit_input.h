@@ -336,6 +336,18 @@ struct foliage_camera_rules_use
     double plants{};
 };
 
+/// A Nav Mesh Volume with a saved build, and what that build holds.
+struct nav_volume_use
+{
+    std::string document;
+    /// The entity's uid in the document.
+    std::string entity_id;
+    /// The entity's path, as names from its root.
+    std::string entity;
+    std::size_t mesh_bytes{};
+    std::size_t cache_bytes{};
+};
+
 /// A masked material and a texture whose alpha it clips by (graph_material::get_coverage_textures).
 struct coverage_texture_use
 {
@@ -372,6 +384,15 @@ struct document_scan
     std::vector<foliage_camera_rules_use> foliage_camera_rules;
     /// The scenes with more than one active Wind component: each but the first, with why.
     std::vector<entity_problem> winds;
+    /// The Nav Mesh Volumes whose saved build is not what their scene builds now, or that were never built.
+    std::vector<entity_problem> nav_stale;
+    /// The Nav Mesh Volumes that cover tiles another volume of their scene covers, for an agent type both build for.
+    std::vector<entity_problem> nav_overlaps;
+    /// Per scene and agent type, the first Nav Agent that walks an agent type no volume of its scene builds, with how
+    /// many do.
+    std::vector<entity_problem> nav_agents_without_mesh;
+    /// The Nav Mesh Volumes whose saved build is in the compiled cache, and its size.
+    std::vector<nav_volume_use> nav_volumes;
     /// Each masked material's textures that decide which of its texels are solid.
     std::vector<coverage_texture_use> coverage_textures;
 /// The keys of the materials whose surface reads the lit scene behind it (Refraction, or Scene Texture's Scene

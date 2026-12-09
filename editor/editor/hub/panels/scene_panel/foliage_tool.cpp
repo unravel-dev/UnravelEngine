@@ -687,12 +687,12 @@ auto foliage_tool::get_stats(rtti::context& ctx, entt::handle foliage) -> const 
     return stats_;
 }
 
-void foliage_tool::draw_panel(rtti::context& ctx, editing_manager& em, const ImRect& area)
+auto foliage_tool::draw_panel(rtti::context& ctx, editing_manager& em, const ImRect& area) -> hpp::optional<ImRect>
 {
     const auto foliage = find_foliage(em);
     if(!foliage)
     {
-        return;
+        return {};
     }
     auto& brushes = ctx.get_cached<foliage_brush_service>();
     // Before the footer was drawn once, room for its hint on two lines and its counts.
@@ -728,7 +728,7 @@ void foliage_tool::draw_panel(rtti::context& ctx, editing_manager& em, const ImR
             draw_footer(ctx, foliage, brushes);
         }
     }
-    brush_view::end_panel();
+    return brush_view::end_panel();
 }
 
 } // namespace unravel

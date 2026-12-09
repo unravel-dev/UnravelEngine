@@ -12,6 +12,10 @@
 
 #include <engine/physics/ecs/systems/physics_system.h>
 
+#include <editor/navigation/nav_agent_overlay.h>
+#include <editor/navigation/nav_overlay.h>
+#include <editor/navigation/nav_probe.h>
+
 #include "gizmos/gizmos.h"
 
 #include <engine/audio/ecs/components/audio_source_component.h>
@@ -118,6 +122,16 @@ void gizmos_renderer::on_frame_render(rtti::context& ctx, scene& scn, entt::hand
         {
             ctx.get_cached<physics_system>().draw_system_gizmos(ctx, camera, dd);
         }
+
+        if(em.gizmos.show_navigation)
+        {
+            ctx.get_cached<nav_overlay>().draw(ctx, camera, dd);
+        }
+        if(em.gizmos.show_nav_agents)
+        {
+            draw_nav_agents(ctx, camera, dd);
+        }
+        ctx.get_cached<nav_probe>().draw(ctx, camera, dd);
 
         draw_selection_gizmos(ctx, camera, dd, dd_2d);
     

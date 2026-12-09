@@ -1,0 +1,188 @@
+---
+name: navigation
+title: Navigation - volumes, areas, the mesh and the agents that walk it
+description: How walkable ground is made - Nav Mesh Volumes, Nav Areas, the project's agent types and areas - how the editor keeps it built, how to wait for it and read its state, how to query paths, points, reachability, islands and tiles, how Nav Agents and script groups walk it in play and how to read them, how to show it in a capture, what scripts call, and what a deploy ships. Read before placing volumes, adding agents or checking that agents can walk somewhere.
+order: 78
+---
+# Navigation
+
+Agents walk on a navigation mesh. A **Nav Mesh Volume** marks where the mesh is
+built; a **Nav Area** marks ground as an area (water, road) or leaves it out.
+The editor keeps every volume of the main scene built as the scene changes, a
+few tiles at a time on worker threads.
+
+## Project settings
+
+- settings_get {"group":"navigation"} lists agent_types, areas, tile_size,
+  single_thread_budget_ms, path_search_budget, crowd_detail_distance and
+  crowd_path_searches.
+- agent_types: one entry per size of walker (name, radius, height,
+  step_height, max_slope). Each builds a mesh of its own; the first is the
+  default. A type's name finds its tiles in a built file, so renaming one
+  builds it again.
+- areas: Walkable, Not Walkable and Jump are built in and keep their places;
+  the project's own follow them (name, cost, color). Cost multiplies the
+  length of a path across the area.
+- tile_size (metres, default 16): changing it builds every volume again.
+- path_search_budget (polygons, default 4096; 2048 on phone and web): the
+  most polygons one path search looks at. A search that runs out returns a
+  partial path and says so.
+- crowd_detail_distance (metres, default 40; 25 on phone and web): agents
+  farther than this from every camera step every fourth frame. 0 steps
+  every agent every frame.
+- crowd_path_searches (default 32; 16 on phone and web): the most path
+  searches the crowd starts in one frame; the rest wait (status waiting).
+
+## Make a volume
+
+1. scene_create_batch {"items":[{"kind":"nav_mesh_volume"}]} makes a volume
+   fitted to the scene's geometry in whole tiles, and selects it.
+2. nav_fit_volume {"entity_id":...} fits an existing one again after the
+   level grows (one undo step).
+3. Component fields (scene_set_component_properties_batch, component Nav Mesh
+   Volume): size, agent_types (bits), geometry (colliders, render_meshes,
+   both), include_layers, bake (in_editor, in_game), runtime_updates (off,
+   obstacles, geometry) and detail (coarse, standard, fine).
+   - colliders is the default and the cheapest: the ground agents stand on
+     is what the physics stands on.
+   - runtime_updates keeps a voxel cache per tile so tiles rebuild in play;
+     off saves the memory when nothing changes the ground in play.
+   - bake in_game ships no file: the game builds the volume when its scene
+     loads.
+4. Two volumes of one scene must not cover the same tiles for the same agent
+   type: each tile has one owner. nav_get_status names the conflict.
+
+## Areas
+
+Nav Area component: mode mark_geometry (the entity's own colliders or meshes
+become the area), mark_volume (a box or cylinder of size marks the ground
+inside it) or leave_out (its geometry is not walkable at all); area picks the
+area; agent_types limits which meshes it changes. A mark_volume that appears
+or moves in play rebuilds nothing: a polygon takes its area whole when the
+shape covers half of it or it holds a fifth of the shape, until play ends or
+the shape moves back.
+
+## Wait, then read
+
+- After an edit: editor_wait_for {"navigation_ready":true}. It is met once a
+  check of the volumes that began after the call finds nothing building or
+  waiting for assets.
+- nav_get_status: per volume its state (Ready, Building, Out of Date, Failed,
+  Waiting, Cleared, Built in Game, Empty), tiles, polygons, memory, the agent
+  types it builds for and its problems.
+- nav_build builds a volume that was cleared or failed, or every volume when
+  the Navigation window's Rebuild Automatically is off. With it on (the
+  default) the volumes already follow every edit.
+- The volume keeps its build's key: save the scene (scene_save) so the game
+  finds the build. A deploy builds a volume whose key is out of date and says
+  so in the log; project_audit reports it as navigation.stale.
+
+## Ask the mesh
+
+These work in edit mode and in play, and answer what a script's Navigation
+calls answer. Each takes agent_type by name (the overlay's when left out),
+exclude_areas (area names never walked) and area_costs ({"Water":5}).
+
+- nav_find_path {"from":[x,y,z],"to":[x,y,z]}: status complete, partial or
+  failed; a partial or failed path says why in reason (target on another
+  island, an area kept off, the search budget, a point off the mesh). Its
+  corners, length, cost, polygons walked and looked at, and milliseconds.
+  "show":true draws it in the Scene view through the Path Probe.
+- nav_sample_points {"points":[[x,y,z],...]}: per point whether a mesh lies
+  within max_distance (2 m), the point on it, its area, island, tile,
+  polygon and the volume that built it.
+- nav_check_reachable {"from":...,"to":...}: reachable, and reason when not.
+  Points on different islands answer without a search.
+- nav_get_islands: the parts nothing walkable connects, the largest first,
+  with a point on each. More than one island is often a roof, a ledge or a
+  gap too narrow for the agent type. "show":true colours them in the view.
+- nav_get_tile {"point":[x,y,z]} or {"tile":[x,z]}: the tile's polygons and
+  bytes, the volume planning it, a build of it with each stage's count and
+  milliseconds, and its sources by triangles. Use it for a slow, empty or
+  holed tile. "show_stage":"voxels" (regions, contours, polygons, detail)
+  draws that stage over the tile in the Scene view.
+
+The Navigation window's Path Probe does the same by hand: Path (click the
+start, then the end), Reach (what a point can walk to; the rest dims) and
+Inspect (hover a polygon, click to open its tile's stages).
+
+## Agents
+
+A **Nav Agent** component walks its entity on the mesh while the game plays;
+in edit mode it does nothing. Fields (component Nav Agent): agent_type,
+radius, speed, acceleration, turn_speed, stop_distance, moved_by, avoidance,
+priority (low, normal, high, highest) and can_be_pushed.
+
+- moved_by agent (default): the agent places the entity on the mesh and
+  turns it. character_controller: the agent hands its velocity to the
+  entity's Character Controller, which moves it with collisions and gravity,
+  and follows where it went. script: nothing moves the entity; a script
+  reads desiredVelocity and nextCorner and moves it.
+- radius keeps other agents away and keeps walls at the agent type's radius
+  plus whatever radius it has beyond the type's: an agent wider than its type
+  fits only through gaps the type's mesh leaves wide enough.
+- Agents steer around each other (avoidance); one with a higher priority
+  keeps its line and one standing still steps aside. Agents meeting head on
+  pass on the right.
+- Many agents that follow one target share one search, and a follower that
+  walks into the pack around the target stops there: the pack settles round
+  the target, the late ones walking around its edge to the far side.
+- An agent that makes almost no progress for 3 seconds is stuck and says
+  why in its reason; one more than its radius off the mesh is off_mesh. When
+  play ends every agent and group is dropped.
+- A disabled entity's agent leaves the crowd and joins again when enabled.
+
+Read them in play: nav_get_agents lists the crowd's counts by status, its
+groups and its last step (agents stepped, searches, milliseconds), then each
+Nav Agent with its status, position, velocity, destination, distance left,
+path status and reason. {"status":"stuck"} lists the stuck ones;
+{"entity_id":...} reads one agent with its next corners, desired velocity
+and the agents it steered around. Use play_skip_frame between reads to watch
+an agent walk.
+
+## See it
+
+- viewport_set_overlays {"navigation":true} draws the mesh of every volume in
+  its areas' colours in the Scene panel, and {"nav_volumes":true} the boxes
+  and tile grids of the selected volumes and the boxes of the selected Nav
+  Areas (selection_set picks them).
+  {"navigation_agent_type":"<name>"} picks whose mesh is drawn, and
+  {"navigation_colors":"islands"} colours it by island.
+- While the game plays, {"nav_agents":true} draws every agent and group
+  member as a ring in its status's colour, and {"nav_agent_details":true}
+  the selected Nav Agents' next corners, velocities and the agents they
+  steer around. viewport_capture_game includes them.
+- viewport_capture_scene then shows it. Look for gaps at doorways (an agent
+  type wider than the gap), steps the mesh does not climb (step_height) and
+  slopes left out (max_slope).
+
+## Scripts
+
+C# reaches the same queries through the static Navigation class:
+SamplePosition, FindPath (into a reused NavPath, or FindPathAsync answered
+at the next frame), Raycast, IsReachable, RandomPoint and FindNearestEdge.
+A NavFilter picks the agent type by name, keeps areas off and sets costs.
+Queries run on the main thread: from a worker thread the call throws, as
+every engine call does. FindPathAsync is the way to keep a long search off
+the script's frame.
+
+A Nav Agent's component (NavAgentComponent) answers SetDestination(point)
+(false when no mesh is near it), Follow(entity, stopDistance), Stop(),
+Warp(point), Push(displacement) and await MoveToAsync(point, token), which
+ends Arrived, ReachedNearest (no path leads all the way), Failed, Stuck or
+Stopped (another command took the walk); cancelling the token stops the
+agent and throws OperationCanceledException. It reads status, pathStatus, reason, remainingDistance, velocity,
+desiredVelocity and nextCorner. A NavGroup holds agents without entities
+for a pack or a horde: new NavGroup("Small", capacity: 2000), Add(position)
+returns a member number, then Follow, SetDestination, Push, Remove and
+GetPositions(span) to draw them; Dispose drops the group.
+
+## Deploy and audit
+
+- A deploy ships the built file of every In Editor volume of the scenes it
+  ships, and only those. A volume never built ships no navigation, and the
+  deploy log says which.
+- project_audit rules: navigation.stale (saved build out of date),
+  navigation.volume_overlap (two volumes on one tile) and navigation.memory
+  (mesh and voxel cache over the platform's limit: 256 MiB desktop, 32 MiB
+  phone, 48 MiB browser).

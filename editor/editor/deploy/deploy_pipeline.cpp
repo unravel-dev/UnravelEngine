@@ -26,6 +26,7 @@
 #include <deploy/web.h>
 #include <deploy/windows_resources.h>
 #include <editor/editing/prefab_bake.h>
+#include <editor/navigation/nav_cook.h>
 #include <editor/terrain/terrain_cook.h>
 #include <engine/physics/physics_types.h>
 #include <engine/settings/settings.h>
@@ -477,7 +478,8 @@ auto make_plan(rtti::context& ctx,
                const deploy_settings& params,
                const fs::path& staging,
                left_out_assets left_out,
-               std::set<std::string> terrain_files) -> deploy_plan
+               std::set<std::string> terrain_files,
+               std::set<std::string> nav_files) -> deploy_plan
 {
     auto& am = ctx.get_cached<asset_manager>();
     deploy_plan plan;
@@ -542,6 +544,7 @@ auto make_plan(rtti::context& ctx,
                                     {staging / ENGINE_PROTOCOL, plan.engine_textures.front().variants, engine_shaders},
                                     std::move(left_out));
     plan.app.terrain_files = std::move(terrain_files);
+    plan.app.nav_files = std::move(nav_files);
     add_texture_sets(plan);
     plan.app.shader_sets = get_web_shader_sets(params);
     plan.engine.shader_sets = plan.app.shader_sets;
@@ -1106,6 +1109,25 @@ auto deploy_project(rtti::context& ctx, const deploy_settings& params) -> deploy
     {
         APPLOG_WARNING("Deploy: {}", stale);
     }
+    auto nav_cook = cook_project_navigation(ctx, staging, left_out);
+    if(!nav_cook.failed.empty())
+    {
+        fs::error_code ec;
+        fs::remove_all(staging, ec);
+        std::string text;
+        for(const auto& line : nav_cook.failed)
+        {
+            text += text.empty() ? line : "\n" + line;
+        }
+        return make_failed_step(th, STEP_COOK, text);
+    }
+    for(const auto& lines : {nav_cook.rebuilt, nav_cook.unbuilt})
+    {
+        for(const auto& line : lines)
+        {
+            APPLOG_WARNING("Deploy: {}", line);
+        }
+    }
     if(terrain_cook.files.empty())
     {
         // A game without a terrain ships none of its shaders.
@@ -1122,7 +1144,12 @@ auto deploy_project(rtti::context& ctx, const deploy_settings& params) -> deploy
     }
     fs::create_directories(get_data_root(params), ec);
     const auto plan =
-        std::make_shared<const deploy_plan>(make_plan(ctx, params, staging, std::move(left_out), std::move(terrain_cook.files)));
+        std::make_shared<const deploy_plan>(make_plan(ctx,
+                                                      params,
+                                                      staging,
+                                                      std::move(left_out),
+                                                      std::move(terrain_cook.files),
+                                                      std::move(nav_cook.files)));
     if(const auto removal_error = remove_earlier_extra_files(*plan); !removal_error.empty())
     {
         fs::remove_all(staging, ec);

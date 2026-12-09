@@ -93,6 +93,12 @@ auto is_terrain_bake_file(const fs::path& relative) -> bool
     return relative.extension() == ".tdata" && !relative.empty() && relative.begin()->generic_string() == ".terrain";
 }
 
+/// Whether @p relative (to the compiled cache) is a navigation file: .navmesh/<key>.nav.
+auto is_nav_bake_file(const fs::path& relative) -> bool
+{
+    return relative.extension() == ".nav" && !relative.empty() && relative.begin()->generic_string() == ".navmesh";
+}
+
 auto make_shipped_filter(const protocol_job& job) -> compiled_file_filter
 {
     return [&job](const fs::path& file, const fs::path& relative)
@@ -100,6 +106,10 @@ auto make_shipped_filter(const protocol_job& job) -> compiled_file_filter
         if(is_terrain_bake_file(relative))
         {
             return job.terrain_files.count(relative.generic_string()) != 0;
+        }
+        if(is_nav_bake_file(relative))
+        {
+            return job.nav_files.count(relative.generic_string()) != 0;
         }
         return is_shipped_compiled_file(file, job.with_debug_symbols) && !is_other_shader_variant(file, job.shader_variants) &&
                !job.left_out.contains(get_source_key(job.protocol, relative));

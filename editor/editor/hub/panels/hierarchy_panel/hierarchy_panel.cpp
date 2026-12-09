@@ -8,6 +8,7 @@
 #include <imgui/imgui_internal.h>
 
 #include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
+#include <editor/navigation/nav_editing.h>
 #include <editor/imgui/integration/imgui_context_menu_style.h>
 #include <editor/imgui/integration/imgui_style.h>
 #include <editor/editing/editing_manager.h>
@@ -705,6 +706,13 @@ void draw_common_menu_items(rtti::context& ctx, entt::handle parent_entity)
     {
         create_volume_entity(ctx, parent_entity);
     }
+
+    if(ImGui::MenuItemIcon(ICON_MDI_SIGN_DIRECTION, "Nav Mesh Volume"))
+    {
+        queue_create_fitted_nav_volume(ctx);
+    }
+    ImGui::SetItemTooltipEx("A box where navigation meshes are built, fitted to the scene's geometry in whole tiles. Agents "
+                            "walk only where a volume built a mesh.");
 
     if(ImGui::MenuItemIcon(ICON_MDI_STICKER_OUTLINE, "Decal"))
     {

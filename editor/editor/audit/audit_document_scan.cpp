@@ -3,6 +3,8 @@
 #include <deploy/files.h>
 #include <editor/editing/prefab_bake.h>
 #include <editor/foliage/foliage_brush.h>
+#include <editor/navigation/nav_cook.h>
+#include <editor/navigation/nav_editing.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/missing_asset_recorder.h>
@@ -19,6 +21,9 @@
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/rendering/material.hpp>
+#include <engine/navigation/ecs/components/nav_agent_component.h>
+#include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/physics/ecs/components/joint_component.h>
 #include <engine/rendering/ecs/components/assao_component.h>
 #include <engine/rendering/ecs/components/bloom_component.h>
@@ -45,6 +50,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -421,6 +427,139 @@ void add_foliage_generated_problems(entt::registry& registry, const std::string&
                                              "Its generated plants are out of date: Generate places them as its rules "
                                              "grow now."});
         }
+    }
+}
+
+/// The names of the agent types in @p bits, joined for a sentence.
+auto get_audit_agent_type_names(const std::vector<nav_agent_type>& agent_types, uint32_t bits) -> std::string
+{
+    std::string text;
+    for(size_t i = 0; i < agent_types.size() && i < 32; ++i)
+    {
+        if((bits & (1u << i)) != 0)
+        {
+            text += (text.empty() ? "\"" : ", \"") + agent_types[i].name + "\"";
+        }
+    }
+    return text;
+}
+
+/// The Nav Mesh Volumes of @p registry (a scene's entities) whose saved build is not what the scene builds now, that
+/// cover tiles another volume covers, and the size of each saved build.
+void add_nav_problems(rtti::context& ctx, entt::registry& registry, const std::string& document, audit::document_scan& out)
+{
+    if(registry.storage<nav_mesh_volume_component>().empty())
+    {
+        return;
+    }
+    const auto planned = plan_document_nav_volumes(ctx, registry);
+    auto& system = ctx.get_cached<nav_system>();
+    std::vector<nav_volume_info> volumes;
+    for(const auto& [volume, plan, pending] : planned.volumes)
+    {
+        volumes.push_back(volume);
+        if(volume.bake != nav_bake::in_editor)
+        {
+            continue;
+        }
+        const entt::handle handle(registry, volume.entity);
+        if(volume.bake_key == 0)
+        {
+            out.nav_stale.push_back({document,
+                                     audit_entity_uid(handle),
+                                     make_audit_entity_path(handle),
+                                     "The volume was never built, so the game has no navigation where it stands."});
+            continue;
+        }
+        // A plan that misses sources which did not load says nothing of the saved build.
+        if(pending == 0 && plan.key != volume.bake_key)
+        {
+            out.nav_stale.push_back({document,
+                                     audit_entity_uid(handle),
+                                     make_audit_entity_path(handle),
+                                     "The volume's saved build is not what the scene builds now: a deploy builds it again."});
+        }
+        if(const auto data = system.find(volume.bake_key))
+        {
+            audit::nav_volume_use use{document, audit_entity_uid(handle), make_audit_entity_path(handle)};
+            for(const auto& agent_type : data->agent_types)
+            {
+                for(const auto& tile : agent_type.tiles)
+                {
+                    use.mesh_bytes += tile.data.size();
+                    use.cache_bytes += tile.voxel_cache.size();
+                }
+            }
+            out.nav_volumes.push_back(std::move(use));
+        }
+    }
+    for(const auto& overlap : find_nav_volume_overlaps(volumes, planned.tile_size, planned.agent_types.size()))
+    {
+        const auto& first = volumes[overlap.first];
+        const entt::handle handle(registry, volumes[overlap.second].entity);
+        out.nav_overlaps.push_back({document,
+                                    audit_entity_uid(handle),
+                                    make_audit_entity_path(handle),
+                                    fmt::format("The volume covers {} {} that the volume {} covers too, for {}.",
+                                                overlap.tiles,
+                                                overlap.tiles == 1 ? "tile" : "tiles",
+                                                get_nav_volume_message_name(first),
+                                                get_audit_agent_type_names(planned.agent_types, overlap.agent_types))});
+    }
+}
+
+/// The Nav Agents of @p registry (a scene's entities) that walk an agent type no Nav Mesh Volume of the scene builds:
+/// the first of each agent type, with how many there are.
+void add_nav_agents_without_mesh(rtti::context& ctx,
+                                 entt::registry& registry,
+                                 const std::string& document,
+                                 audit::document_scan& out)
+{
+    if(registry.storage<nav_agent_component>().empty())
+    {
+        return;
+    }
+    // Only an active volume builds.
+    uint32_t built = 0;
+    auto volumes = registry.view<nav_mesh_volume_component, active_component>();
+    for(const auto entity : volumes)
+    {
+        built |= volumes.get<nav_mesh_volume_component>(entity).agent_types.bits;
+    }
+    const auto agent_types = get_nav_project_settings(ctx).agent_types;
+    struct unbuilt
+    {
+        entt::entity first = entt::null;
+        size_t count = 0;
+    };
+    std::map<uint32_t, unbuilt> by_type;
+    for(const auto& [entity, agent] : registry.view<nav_agent_component>().each())
+    {
+        const uint32_t type = agent.agent_type.index;
+        const bool is_built = type < 32 && (built & (1u << type)) != 0;
+        if(is_built)
+        {
+            continue;
+        }
+        auto& entry = by_type[type];
+        entry.first = entry.count == 0 ? entity : entry.first;
+        ++entry.count;
+    }
+    for(const auto& [type, entry] : by_type)
+    {
+        const entt::handle handle(registry, entry.first);
+        const std::string name = type < agent_types.size() ? "\"" + agent_types[type].name + "\""
+                                                           : fmt::format("number {}", type);
+        const std::string walkers =
+            entry.count > 1 ? fmt::format("The agent and {} other Nav {} of the scene walk",
+                                          entry.count - 1,
+                                          entry.count == 2 ? "Agent" : "Agents")
+                            : std::string("The agent walks");
+        out.nav_agents_without_mesh.push_back(
+            {document,
+             audit_entity_uid(handle),
+             make_audit_entity_path(handle),
+             fmt::format("{} the agent type {}, which no Nav Mesh Volume of the scene builds.", walkers, name)});
     }
 }
 
@@ -845,6 +984,11 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     add_foliage_generated_problems(registry, document.key, out);
     add_foliage_camera_rules(registry, document.key, out);
     add_wind_problems(registry, document.key, out);
+    if(!is_prefab)
+    {
+        add_nav_problems(ctx, registry, document.key, out);
+        add_nav_agents_without_mesh(ctx, registry, document.key, out);
+    }
     add_strip_material_problems(registry, document.key, shown_vertex_colors_, out);
     add_feature_uses(registry, document.key, out);
     add_audio_sources(registry, document.key, out);

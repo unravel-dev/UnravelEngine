@@ -480,6 +480,56 @@ auto make_rules() -> std::vector<rule>
                     "Select the entity and press Generate on its Foliage component, then save the scene.",
                     {},
                     false});
+    list.push_back({rules::NAV_STALE,
+                    "Navigation Out Of Date",
+                    severity::info,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "A Nav Mesh Volume's saved build is not what its scene builds now: the scene changed since it was "
+                    "saved, or the volume was never built. A deploy builds it as the scene stands, which makes the "
+                    "deploy slower; a volume never built ships no navigation at all.",
+                    "Open the scene in the editor, let the volume build, and save the scene.",
+                    {},
+                    false});
+    list.push_back({rules::NAV_AGENT_WITHOUT_MESH,
+                    "Nav Agent Without A Mesh",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "A Nav Agent walks an agent type that no Nav Mesh Volume of its scene builds. Unless a scene loaded "
+                    "beside it builds that agent type, the agent finds no mesh when the game plays: it stays where it "
+                    "is, off the mesh, and every destination it is given fails.",
+                    "Add the agent type to a Nav Mesh Volume of the scene, or give the agent an agent type a volume "
+                    "builds.",
+                    {},
+                    false});
+    list.push_back({rules::NAV_VOLUME_OVERLAP,
+                    "Nav Mesh Volumes Overlap",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "Two Nav Mesh Volumes of a scene cover the same tiles for the same agent type. Each tile of the "
+                    "world has one owner: the volume that put it in first keeps it, and which one that is can change "
+                    "from one run to the next.",
+                    "Move or resize the volumes so that they meet at a tile border, or make one volume that covers both.",
+                    {},
+                    false});
+    list.push_back({rules::NAV_MEMORY,
+                    "Navigation Takes Much Memory",
+                    severity::warning,
+                    to_mask(area::memory),
+                    rule_source::scenes,
+                    "A Nav Mesh Volume's mesh and voxel cache take more memory than the platform's limit. The voxel "
+                    "cache, which Runtime Updates keeps to change tiles in play, is often most of it, and Fine detail "
+                    "makes both larger.",
+                    "Set Runtime Updates to Off when nothing changes the volume's ground in play, or set Detail to "
+                    "Standard or Coarse, or split the level into scenes whose volumes load one at a time.",
+                    {{thresholds::MAX_NAV_MEMORY,
+                      "Most navigation memory",
+                      "MiB",
+                      "Volumes whose mesh and voxel cache take more than this are reported; 0 reports none.",
+                      {256, 32, 48}}},
+                    true});
     list.push_back({rules::WIND_MORE_THAN_ONE,
                     "More Than One Wind",
                     severity::warning,

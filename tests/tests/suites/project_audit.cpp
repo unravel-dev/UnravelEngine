@@ -1519,6 +1519,62 @@ void test_foliage_cost_rules()
     check(count_rule(scaled_down, audit::rules::FOLIAGE_CAMERA_RULES_COST) == 0, "a phone profile's lower foliage scales bring the plants under its limit");
 }
 
+void test_navigation_rules()
+{
+    audit::input in;
+    in.scan.ran = true;
+    const std::string arena = "app:/data/Arena.spfb";
+    in.profiles.push_back(make_profile("Desktop", target_platform::desktop, {arena}));
+    in.profiles.push_back(make_profile("Android", target_platform::android, {arena}));
+    in.profiles.push_back(make_profile("Web", target_platform::web, {arena}));
+
+    // A volume whose saved build is out of date, and one that covers another's tile.
+    in.scan.nav_stale.push_back({arena, "3", "Navigation", "The volume's saved build is not what the scene builds now."});
+    in.scan.nav_overlaps.push_back(
+        {arena, "4", "East", "The volume covers 1 tile that the volume \"West\" covers too, for \"Humanoid\"."});
+    const auto found = check_with(in, &audit::detail::check_scenes);
+    const auto* stale = find_rule_issue(found, audit::rules::NAV_STALE);
+    require(stale != nullptr, "a volume whose saved build is out of date is reported");
+    check(stale->level == audit::severity::info && count_rule(found, audit::rules::NAV_STALE) == 1,
+          "once, as information: a deploy builds it");
+    const auto* overlap = find_rule_issue(found, audit::rules::NAV_VOLUME_OVERLAP);
+    require(overlap != nullptr, "volumes that share a tile are reported");
+    check(overlap->level == audit::severity::warning && contains(overlap->message, "West"),
+          "as a warning that names the other volume: " + overlap->message);
+
+    // 40 MiB of navigation is past the phone's and the browser's limits, not the desktop's.
+    in.scan.nav_volumes.push_back({arena, "3", "Navigation", size_t(8) * 1024 * 1024, size_t(32) * 1024 * 1024});
+    const auto heavy = check_with(in, &audit::detail::check_scenes);
+    const auto* memory = find_rule_issue(heavy, audit::rules::NAV_MEMORY);
+    require(memory != nullptr, "a volume past a platform's navigation memory is reported");
+    check(memory->profiles == std::vector<std::string>{"Android"} && contains(memory->message, "40.0 MiB"),
+          "only for the phone (the browser allows 48 MiB), with the size: " + memory->message);
+
+    // Nav Agents of an agent type no volume of the scene builds.
+    in.scan.nav_agents_without_mesh.push_back(
+        {arena,
+         "7",
+         "Goblin",
+         "The agent and 11 other Nav Agents of the scene walk the agent type \"Large\", which no Nav Mesh Volume of the "
+         "scene builds."});
+    const auto stranded = check_with(in, &audit::detail::check_scenes);
+    const auto* without_mesh = find_rule_issue(stranded, audit::rules::NAV_AGENT_WITHOUT_MESH);
+    require(without_mesh != nullptr, "agents whose agent type no volume builds are reported");
+    check(without_mesh->level == audit::severity::warning && contains(without_mesh->message, "\"Large\"") &&
+              count_rule(stranded, audit::rules::NAV_AGENT_WITHOUT_MESH) == 1,
+          "once, as a warning that names the agent type: " + without_mesh->message);
+
+    in.scan.nav_volumes.front().cache_bytes = 0;
+    in.scan.nav_stale.clear();
+    in.scan.nav_overlaps.clear();
+    in.scan.nav_agents_without_mesh.clear();
+    const auto clean = check_with(in, &audit::detail::check_scenes);
+    check(count_rule(clean, audit::rules::NAV_STALE) == 0 && count_rule(clean, audit::rules::NAV_VOLUME_OVERLAP) == 0 &&
+              count_rule(clean, audit::rules::NAV_MEMORY) == 0 &&
+              count_rule(clean, audit::rules::NAV_AGENT_WITHOUT_MESH) == 0,
+          "a current volume of its own tiles, under every limit, with agents of the types it builds, is not reported");
+}
+
 void test_code_grouping()
 {
     audit::input in;
@@ -2081,6 +2137,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_scene_rules());
         RUN_CASE(test_foliage_mesh_rule());
         RUN_CASE(test_foliage_cost_rules());
+        RUN_CASE(test_navigation_rules());
         RUN_CASE(test_foliage_thinning_edge());
         RUN_CASE(test_alpha_coverage_rule());
         RUN_CASE(test_foliage_impostor_rule(ctx));

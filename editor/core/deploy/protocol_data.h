@@ -59,6 +59,9 @@ struct protocol_job
     /// The terrain bakes the shipped scenes use (".terrain/<key>.tdata", relative to the compiled cache): other bake
     /// files in the cache (earlier edits, other scenes) do not ship.
     std::set<std::string> terrain_files;
+    /// The navigation files the shipped scenes use (".navmesh/<key>.nav", relative to the compiled cache): other
+    /// navigation files in the cache do not ship.
+    std::set<std::string> nav_files;
     /// A packed web build's texture sets when it ships several: the protocol's pack then holds no texture, each set
     /// goes into a pack of its own and the page downloads one. Empty: the textures ship in the protocol's pack.
     std::vector<texture_set_job> texture_sets;

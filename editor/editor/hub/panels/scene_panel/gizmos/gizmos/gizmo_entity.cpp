@@ -12,6 +12,9 @@
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
+#include <engine/navigation/nav_volume_build.h>
+#include <editor/navigation/nav_agent_overlay.h>
+#include <engine/settings/settings.h>
 
 #include <editor/editing/thumbnail_manager.h>
 #include <editor/editing/editing_manager.h>
@@ -160,6 +163,98 @@ void draw_emitter_forces(gfx::dd_raii& dd, const particle_emitter_component& emi
 
 /// The world bounds of a model, and of its submeshes when asked for, colored by LOD. An early return leaves only
 /// this part, so that the gizmos of the entity's other components still draw.
+/// The colour of area @p area as the project gives it, opaque, as debug draw takes it.
+auto get_nav_area_abgr(rtti::context& ctx, uint8_t area, uint8_t alpha) -> uint32_t
+{
+    std::vector<nav_area_type> areas = get_builtin_nav_areas();
+    if(ctx.has<settings>() && !ctx.get<settings>().navigation.areas.empty())
+    {
+        areas = ctx.get<settings>().navigation.areas;
+    }
+    const math::color color = area < areas.size() ? areas[area].color : math::color(0.6f, 0.6f, 0.6f, 1.0f);
+    const auto channel = [](float value) -> uint32_t
+    {
+        return uint32_t(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
+    };
+    return (uint32_t(alpha) << 24u) | (channel(color.value.b) << 16u) | (channel(color.value.g) << 8u) | channel(color.value.r);
+}
+
+/// A Nav Mesh Volume's box and, on its floor, the borders of the tiles it covers.
+void draw_nav_volume(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
+{
+    float tile_size = NAV_DEFAULT_TILE_SIZE;
+    if(ctx.has<settings>() && ctx.get<settings>().navigation.tile_size > 0.0f)
+    {
+        tile_size = ctx.get<settings>().navigation.tile_size;
+    }
+    const auto info = get_nav_volume_info(e);
+    const math::bbox& bounds = info.bounds;
+    DebugDrawEncoderScopePush scope(dd.encoder);
+    dd.encoder.setWireframe(true);
+    dd.encoder.setColor(0xff7fe05a);
+    bx::Aabb box;
+    box.min = vec3_to_bx(bounds.min);
+    box.max = vec3_to_bx(bounds.max);
+    dd.encoder.draw(box);
+    const auto tiles = get_nav_volume_tiles(info, tile_size);
+    if(tiles.empty() || tiles.size() > 64 * 64)
+    {
+        return;
+    }
+    int32_t x0 = tiles.front().x;
+    int32_t z0 = tiles.front().z;
+    int32_t x1 = x0;
+    int32_t z1 = z0;
+    for(const auto& coord : tiles)
+    {
+        x0 = std::min(x0, coord.x);
+        z0 = std::min(z0, coord.z);
+        x1 = std::max(x1, coord.x);
+        z1 = std::max(z1, coord.z);
+    }
+    const float y = bounds.min.y;
+    dd.encoder.setColor(0x997fe05a);
+    for(int32_t x = x0; x <= x1 + 1; ++x)
+    {
+        dd.encoder.moveTo(float(x) * tile_size, y, float(z0) * tile_size);
+        dd.encoder.lineTo(float(x) * tile_size, y, float(z1 + 1) * tile_size);
+    }
+    for(int32_t z = z0; z <= z1 + 1; ++z)
+    {
+        dd.encoder.moveTo(float(x0) * tile_size, y, float(z) * tile_size);
+        dd.encoder.lineTo(float(x1 + 1) * tile_size, y, float(z) * tile_size);
+    }
+}
+
+/// A Nav Area's box or cylinder in its area's colour: the ground it marks in Mark Volume mode.
+void draw_nav_area(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
+{
+    const auto& component = e.get<nav_area_component>();
+    const auto area = get_nav_area_volume(e);
+    DebugDrawEncoderScopePush scope(dd.encoder);
+    dd.encoder.setWireframe(true);
+    dd.encoder.setColor(get_nav_area_abgr(ctx, component.area.index, 0xff));
+    if(area.mark.shape == nav_area_mark::shape_kind::cylinder)
+    {
+        const math::vec3 top = area.mark.base + math::vec3(0.0f, area.mark.height, 0.0f);
+        dd.encoder.drawCylinder(vec3_to_bx(area.mark.base), vec3_to_bx(top), area.mark.radius);
+        return;
+    }
+    const auto& footprint = area.mark.footprint;
+    for(size_t i = 0; i < footprint.size(); ++i)
+    {
+        const auto& from = footprint[i];
+        const auto& to = footprint[(i + 1) % footprint.size()];
+        for(const float y : {area.mark.min_y, area.mark.max_y})
+        {
+            dd.encoder.moveTo(from.x, y, from.y);
+            dd.encoder.lineTo(to.x, y, to.y);
+        }
+        dd.encoder.moveTo(from.x, area.mark.min_y, from.y);
+        dd.encoder.lineTo(from.x, area.mark.max_y, from.y);
+    }
+}
+
 void draw_model_bounds(model_component& model_comp,
                        const gizmos_data& settings,
                        const camera& cam,
@@ -552,6 +647,21 @@ void gizmo_entity::draw(rtti::context& ctx, entt::meta_any& var, const camera& c
             dd.encoder.draw(aabb);
         }
         dd.encoder.popTransform();
+    }
+
+    if(e.all_of<nav_mesh_volume_component>() && em.gizmos.show_nav_volume)
+    {
+        draw_nav_volume(ctx, e, dd);
+    }
+
+    if(e.all_of<nav_area_component>() && em.gizmos.show_nav_volume)
+    {
+        draw_nav_area(ctx, e, dd);
+    }
+
+    if(e.all_of<nav_agent_component>() && em.gizmos.show_nav_agent)
+    {
+        draw_nav_agent(ctx, e, dd);
     }
 
     if(e.all_of<model_component>() && em.gizmos.show_model_bounds)

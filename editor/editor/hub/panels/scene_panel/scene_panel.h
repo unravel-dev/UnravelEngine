@@ -11,6 +11,7 @@
 #include "../panel_toolbar.h"
 #include "terrain_tool.h"
 #include "foliage_tool.h"
+#include "path_probe_tool.h"
 #include "../view_render_scale.h"
 #include "../viewport_device_frame.h"
 #include "../viewport_image.h"
@@ -214,6 +215,8 @@ private:
     /// The terrain brushes, while a terrain is selected.
     terrain_tool terrain_tool_{};
     foliage_tool foliage_tool_{};
+    /// The Path Probe's card and its clicks on the navigation mesh, while the probe shows.
+    path_probe_tool path_probe_tool_{};
     /// The terrain tool took the mouse this frame: clicks neither select nor drag a selection.
     bool terrain_tool_has_mouse_ = false;
     /// Whether the terrain's brush was on after the last frame: of two brushes on, the one turned on last stays on.

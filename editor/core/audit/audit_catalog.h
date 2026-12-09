@@ -59,6 +59,10 @@ constexpr const char* FOLIAGE_GENERATED_STALE = "foliage.generated_out_of_date";
 constexpr const char* FOLIAGE_CAMERA_RULES_COST = "foliage.camera_rules_cost";
 constexpr const char* FOLIAGE_THINNING_EDGE = "foliage.thinning_edge";
 constexpr const char* WIND_MORE_THAN_ONE = "wind.more_than_one";
+constexpr const char* NAV_STALE = "navigation.stale";
+constexpr const char* NAV_VOLUME_OVERLAP = "navigation.volume_overlap";
+constexpr const char* NAV_MEMORY = "navigation.memory";
+constexpr const char* NAV_AGENT_WITHOUT_MESH = "navigation.agent_without_mesh";
 constexpr const char* TEXTURE_ALPHA_COVERAGE = "texture.alpha_coverage";
 constexpr const char* DUPLICATE_FILES = "asset.duplicate_files";
 constexpr const char* COSTLIER_THAN_START = "settings.costlier_than_start";
@@ -104,6 +108,7 @@ constexpr const char* MAX_COORDINATE = "max_coordinate";
 constexpr const char* MAX_DISTANCE_SCALE = "max_distance_scale";
 constexpr const char* MIN_CULL_SIZE = "min_cull_size";
 constexpr const char* MAX_CAMERA_PLANTS = "max_camera_plants";
+constexpr const char* MAX_NAV_MEMORY = "max_navigation_memory";
 } // namespace thresholds
 
 /// Fix ids: what the editor can change to resolve an issue.

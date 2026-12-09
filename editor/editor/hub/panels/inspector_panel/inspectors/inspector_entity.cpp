@@ -140,6 +140,15 @@ auto get_component_icon() -> std::string
     {
         return ICON_MDI_WEATHER_WINDY;
     }
+    // Navigation
+    else if constexpr(std::is_same<T, nav_mesh_volume_component>::value)
+    {
+        return ICON_MDI_SIGN_DIRECTION;
+    }
+    else if constexpr(std::is_same<T, nav_area_component>::value)
+    {
+        return ICON_MDI_VECTOR_SQUARE;
+    }
     // Terrain
     else if constexpr(std::is_same<T, terrain_component>::value)
     {

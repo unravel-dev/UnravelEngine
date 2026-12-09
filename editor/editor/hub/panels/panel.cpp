@@ -66,6 +66,7 @@ imgui_panels::imgui_panels()
     mcp_panel_ = std::make_unique<mcp_panel>(this);
     packages_panel_ = std::make_unique<packages_panel>(this);
     audit_panel_ = std::make_unique<audit_panel>(this);
+    navigation_panel_ = std::make_unique<navigation_panel>(this);
 
     deploy_panel_ = std::make_unique<deploy_panel>(this);
     project_settings_panel_ = std::make_unique<project_settings_panel>(this);
@@ -208,6 +209,8 @@ void imgui_panels::on_frame_ui_render(rtti::context& ctx)
 
         audit_panel_->on_frame_ui_render(ctx, AUDIT_VIEW);
 
+        navigation_panel_->on_frame_ui_render(ctx, NAVIGATION_VIEW);
+
         deploy_panel_->on_frame_ui_render(ctx, DEPLOY_VIEW);
 
         project_settings_panel_->on_frame_ui_render(ctx, PROJECT_SETTINGS_VIEW);
@@ -303,6 +306,11 @@ auto imgui_panels::get_packages_panel() -> packages_panel&
 auto imgui_panels::get_audit_panel() -> audit_panel&
 {
     return *audit_panel_;
+}
+
+auto imgui_panels::get_navigation_panel() -> navigation_panel&
+{
+    return *navigation_panel_;
 }
 
 auto imgui_panels::get_profiler_timeline_panel() -> profiler_timeline_panel&

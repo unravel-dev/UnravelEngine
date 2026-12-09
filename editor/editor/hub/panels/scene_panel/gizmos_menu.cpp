@@ -225,6 +225,22 @@ constexpr auto ROWS = std::to_array<row_desc>({
      .gizmo_flag = &gizmos_data::show_script_gizmos_selected,
      .all_objects_flag = &gizmos_data::show_script_gizmos,
      .all_objects_tooltip = "What the scripts of every object draw in OnDrawGizmos."},
+    {.icon = ICON_MDI_SIGN_DIRECTION,
+     .name = "Navigation",
+     .objects = OBJECTS<nav_mesh_volume_component, nav_area_component>,
+     .gizmo_tooltip = "A Nav Mesh Volume's box and the tiles it covers, and a Nav Area's box in its area's colour.",
+     .gizmo_flag = &gizmos_data::show_nav_volume,
+     .all_objects_flag = &gizmos_data::show_navigation,
+     .all_objects_tooltip = "The navigation mesh every volume built, in its areas' colours."},
+    {.icon = ICON_MDI_WALK,
+     .name = "Nav Agents",
+     .objects = OBJECTS<nav_agent_component>,
+     .gizmo_tooltip = "A Nav Agent's size and, while the game plays, its next corners, its velocity (white), the "
+                      "velocity it wants (cyan) and the agents it steers around.",
+     .gizmo_flag = &gizmos_data::show_nav_agent,
+     .all_objects_flag = &gizmos_data::show_nav_agents,
+     .all_objects_tooltip = "While the game plays, every agent and group member in its status's colour: green moving, "
+                            "blue arrived, yellow waiting, orange stuck, red failed, purple off the mesh."},
 });
 
 static_assert(std::all_of(ROWS.begin(),

@@ -529,6 +529,77 @@ void check_foliage_rules(rule_context& context, const document_scan& scan)
     }
 }
 
+/// The Nav Mesh Volumes whose saved build is not what their scene builds now.
+void check_nav_stale(rule_context& context, const document_scan& scan)
+{
+    for(const auto& problem : scan.nav_stale)
+    {
+        auto item = context.make(rules::NAV_STALE,
+                                 make_document_subject(problem.document, problem.entity_id, problem.entity),
+                                 make_sentence(problem.message));
+        item.discriminator = problem.entity_id;
+        context.add(std::move(item));
+    }
+}
+
+/// The Nav Mesh Volumes that cover tiles another volume of their scene covers.
+void check_nav_overlaps(rule_context& context, const document_scan& scan)
+{
+    for(const auto& problem : scan.nav_overlaps)
+    {
+        auto item = context.make(rules::NAV_VOLUME_OVERLAP,
+                                 make_document_subject(problem.document, problem.entity_id, problem.entity),
+                                 make_sentence(problem.message));
+        item.discriminator = problem.entity_id + problem.message;
+        context.add(std::move(item));
+    }
+}
+
+/// The Nav Agents that walk an agent type no Nav Mesh Volume of their scene builds.
+void check_nav_agents_without_mesh(rule_context& context, const document_scan& scan)
+{
+    for(const auto& problem : scan.nav_agents_without_mesh)
+    {
+        auto item = context.make(rules::NAV_AGENT_WITHOUT_MESH,
+                                 make_document_subject(problem.document, problem.entity_id, problem.entity),
+                                 make_sentence(problem.message));
+        item.discriminator = problem.entity_id;
+        context.add(std::move(item));
+    }
+}
+
+/// The Nav Mesh Volumes whose build takes more memory than a platform's limit.
+void check_nav_memory(rule_context& context, const document_scan& scan)
+{
+    for(const auto& use : scan.nav_volumes)
+    {
+        const std::size_t total = use.mesh_bytes + use.cache_bytes;
+        auto item = context.make(rules::NAV_MEMORY, make_document_subject(use.document, use.entity_id, use.entity), {});
+        item.discriminator = use.entity_id;
+        for(const auto& profile : context.get_input().profiles)
+        {
+            const auto limit = context.get_threshold(rules::NAV_MEMORY, thresholds::MAX_NAV_MEMORY, profile.platform);
+            if(limit > 0 && total > std::size_t(limit) * 1024u * 1024u && is_shipped_by(profile, use.document))
+            {
+                item.profiles.push_back(profile.name);
+            }
+        }
+        if(!item.profiles.empty())
+        {
+            const auto to_mib = [](std::size_t bytes)
+            {
+                return double(bytes) / (1024.0 * 1024.0);
+            };
+            item.message = fmt::format("The volume's navigation takes {:.1f} MiB: {:.1f} MiB of mesh and {:.1f} MiB of "
+                                       "voxel cache.",
+                                       to_mib(total),
+                                       to_mib(use.mesh_bytes),
+                                       to_mib(use.cache_bytes));
+            context.add(std::move(item));
+        }
+    }
+}
+
 /// The Foliage components whose generated plants are not what their rules grow now.
 void check_foliage_generated(rule_context& context, const document_scan& scan)
 {
@@ -948,6 +1019,10 @@ void check_scenes(rule_context& context)
     check_foliage_rules(context, scan);
     check_foliage_generated(context, scan);
     check_foliage_camera_rules(context, scan);
+    check_nav_stale(context, scan);
+    check_nav_overlaps(context, scan);
+    check_nav_agents_without_mesh(context, scan);
+    check_nav_memory(context, scan);
     check_winds(context, scan);
     check_joints(context, scan);
 check_features(context, scan);

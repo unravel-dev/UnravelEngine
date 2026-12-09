@@ -36,8 +36,8 @@ public:
     auto update(rtti::context& ctx, editing_manager& em, const camera_component& view, const viewport_image& image, bool is_mouse_taken) -> bool;
 
     /// Draws the tool's card in the top left corner of @p area, the part of the view under its toolbar, while one
-    /// Foliage entity is selected.
-    void draw_panel(rtti::context& ctx, editing_manager& em, const ImRect& area);
+    /// Foliage entity is selected; its rectangle.
+    auto draw_panel(rtti::context& ctx, editing_manager& em, const ImRect& area) -> hpp::optional<ImRect>;
 
     /**
      * @brief The gizmo of the selected plant, with the view's operation (translate, rotate, a uniform scale) and mode;

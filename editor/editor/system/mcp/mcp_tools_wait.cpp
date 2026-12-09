@@ -3,6 +3,7 @@
 
 #include <editor/editing/editor_actions.h>
 #include <editor/editing/entity_inspect.h>
+#include <editor/navigation/nav_bake_service.h>
 #include <editor/system/mcp_manager.h>
 #include <threadpp/thread.h>
 
@@ -28,7 +29,7 @@ constexpr int64_t k_wait_max_ms = 120000;
 constexpr auto k_poll_interval = std::chrono::milliseconds(16);
 /// Matching entities a result names; the count is always complete.
 constexpr size_t k_reported_entities = 10;
-constexpr std::array<const char*, 4> k_condition_keys{"log", "entity", "property", "play_phase"};
+constexpr std::array<const char*, 5> k_condition_keys{"log", "entity", "property", "play_phase", "navigation_ready"};
 
 /**
  * @brief One check of a wait's condition, on the main thread: true once it holds. Describes
@@ -323,6 +324,45 @@ auto make_play_condition(const std::string& phase, condition_check& out) -> bool
     return true;
 }
 
+/// Met once a check of the Nav Mesh Volumes that began after the call finds nothing building or waiting: a change made
+/// before the call is in its plans.
+auto make_navigation_condition(rtti::context& ctx, condition_check& out, std::string& error) -> bool
+{
+    if(!ctx.has<nav_bake_service>())
+    {
+        error = "The editor has no navigation bake service.";
+        return false;
+    }
+    auto first_check = std::make_shared<hpp::optional<uint64_t>>();
+    out = [first_check](rtti::context& ctx, std::string& observed, std::string& check_error) -> bool
+    {
+        auto& service = ctx.get_cached<nav_bake_service>();
+        if(ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active())
+        {
+            check_error = "Navigation is built in edit mode only: stop play first.";
+            return false;
+        }
+        if(!first_check->has_value())
+        {
+            *first_check = service.get_check_count();
+            service.request_check();
+        }
+        size_t building = 0;
+        size_t waiting = 0;
+        for(const auto& status : service.get_statuses())
+        {
+            building += status.tiles_building;
+            waiting += status.state == nav_volume_state::waiting ? 1 : 0;
+        }
+        observed = fmt::format(R"({{"volumes":{},"tiles_building":{},"volumes_waiting":{}}})",
+                               service.get_statuses().size(),
+                               building,
+                               waiting);
+        return service.get_check_count() > **first_check && service.is_settled();
+    };
+    return true;
+}
+
 /// The one condition a call names, as a check.
 auto make_condition(rtti::context& ctx, const simdjson::dom::object& args, condition_check& out, std::string& error) -> bool
 {
@@ -334,7 +374,7 @@ auto make_condition(rtti::context& ctx, const simdjson::dom::object& args, condi
                                      });
     if(given != 1)
     {
-        error = "Provide exactly one of log, entity, property, play_phase";
+        error = "Provide exactly one of log, entity, property, play_phase, navigation_ready";
         return false;
     }
     simdjson::dom::object spec;
@@ -351,6 +391,16 @@ auto make_condition(rtti::context& ctx, const simdjson::dom::object& args, condi
     {
         return make_property_condition(spec, out, error);
     }
+    bool navigation_ready = false;
+    if(read_bool(args, "navigation_ready", navigation_ready))
+    {
+        if(!navigation_ready)
+        {
+            error = "navigation_ready takes true";
+            return false;
+        }
+        return make_navigation_condition(ctx, out, error);
+    }
     read_string(args, "play_phase", phase);
     return make_play_condition(phase, out);
 }
@@ -365,12 +415,14 @@ void register_wait_tools(mcp_tool_registry& registry)
              "Wait until one condition holds, instead of polling: a log entry containing text (logged after the "
              "call, or after log.after_id), entities matching a filter existing or gone, a property reaching a "
              "value (component Transform is the pose: position.1 is world y; any component or Script field "
-             "works; an entity that does not exist yet is waited for), or a play_phase. == and != compare numbers "
+             "works; an entity that does not exist yet is waited for), a play_phase, or navigation_ready (true: a check of the Nav Mesh Volumes that began after the call "
+             "finds every volume ready, failed, cleared or built in game, so the edits made before it are in the "
+             "mesh; nav_get_status says which). == and != compare numbers "
              "within 6 significant digits and arrays element by element; log.min_level defaults to info. Returns "
              "met, elapsed_ms and the last value seen; a timeout is met false, not an error. Mostly for play mode: "
              "start play, then wait for what the game should do.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"log":{"type":"object","properties":{"contains":{"type":"string"},"min_level":{"type":"string","enum":["trace","debug","info","warn","warning","error","critical"]},"after_id":{"type":"integer","minimum":0,"description":"Count entries after this id (next_after_id of logs_get_recent)"}},"required":["contains"]},"entity":{"type":"object","properties":{"name_contains":{"type":"string"},"name_exact":{"type":"string"},"tag":{"type":"string"},"component":{"type":"string"},"type_name":{"type":"string"},"layer":{"type":"string"},"active":{"type":"boolean"},"exists":{"type":"boolean","description":"Wait for a match (true, default) or for none"}}},"property":{"type":"object","properties":{"entity_id":{"type":"string"},"component":{"type":"string","description":"Transform, a name from scene_list_components, or Script"},"type_name":{"type":"string","description":"Script type, for component Script"},"script_index":{"type":"integer","minimum":0},"name":{"type":"string","description":"Dotted path: light.intensity, position.1, speed"},"op":{"type":"string","enum":["==","!=","<","<=",">",">=","changed"]},"value":{"anyOf":[{"type":"number"},{"type":"boolean"},{"type":"string"},{"type":"array","items":{"type":"number"}}],"description":"What to compare with; not for changed"}},"required":["entity_id","component","name","op"]},"play_phase":{"type":"string","enum":["inactive","splash","active","running"]},"wait_ms":{"type":"integer","minimum":0,"maximum":120000,"description":"Default 10000"}}})json",
+             R"json({"type":"object","properties":{"log":{"type":"object","properties":{"contains":{"type":"string"},"min_level":{"type":"string","enum":["trace","debug","info","warn","warning","error","critical"]},"after_id":{"type":"integer","minimum":0,"description":"Count entries after this id (next_after_id of logs_get_recent)"}},"required":["contains"]},"entity":{"type":"object","properties":{"name_contains":{"type":"string"},"name_exact":{"type":"string"},"tag":{"type":"string"},"component":{"type":"string"},"type_name":{"type":"string"},"layer":{"type":"string"},"active":{"type":"boolean"},"exists":{"type":"boolean","description":"Wait for a match (true, default) or for none"}}},"property":{"type":"object","properties":{"entity_id":{"type":"string"},"component":{"type":"string","description":"Transform, a name from scene_list_components, or Script"},"type_name":{"type":"string","description":"Script type, for component Script"},"script_index":{"type":"integer","minimum":0},"name":{"type":"string","description":"Dotted path: light.intensity, position.1, speed"},"op":{"type":"string","enum":["==","!=","<","<=",">",">=","changed"]},"value":{"anyOf":[{"type":"number"},{"type":"boolean"},{"type":"string"},{"type":"array","items":{"type":"number"}}],"description":"What to compare with; not for changed"}},"required":["entity_id","component","name","op"]},"play_phase":{"type":"string","enum":["inactive","splash","active","running"]},"navigation_ready":{"type":"boolean","const":true},"wait_ms":{"type":"integer","minimum":0,"maximum":120000,"description":"Default 10000"}}})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {

@@ -9,6 +9,7 @@
 #include <editor/system/project_manager.h>
 
 #include <editor/editing/editing_manager.h>
+#include <editor/navigation/nav_overlay.h>
 #include <engine/defaults/defaults.h>
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/components/transform_component.h>
@@ -20,6 +21,7 @@
 #include <engine/rendering/gi/surface_cache_system.h>
 #include <engine/rendering/pipeline/pipeline.h>
 #include <engine/rendering/render_feature_support.h>
+#include <engine/settings/settings.h>
 #include <seq/seq.h>
 
 #include <chrono>
@@ -35,6 +37,13 @@ namespace unravel::mcp
 {
 namespace
 {
+/// The name of the agent type whose mesh the navigation overlay draws, as the project's Navigation settings list it.
+auto get_overlay_agent_type_name(rtti::context& ctx, uint32_t index) -> std::string
+{
+    const auto& agent_types = ctx.get<settings>().navigation.agent_types;
+    return index < agent_types.size() ? agent_types[index].name : nav_agent_type{}.name;
+}
+
 
 auto debug_view_name_for_value(int value) -> const char*
 {
@@ -1622,11 +1631,18 @@ void register_viewport_tools(mcp_tool_registry& registry)
              "Gizmos (the Scene panel draws them with its gizmos). script_gizmos switches the calls of the scripts' "
              "OnDrawGizmos on every object and script_gizmos_selected those of OnDrawGizmosSelected on the selected "
              "objects (the Gizmos menu's Scripts row); they run while the Scene panel's gizmos or the Game panel's "
-             "game_gizmos are on. None of this is saved: the project keeps what the user set on the panels' "
+             "game_gizmos are on. navigation shows the navigation mesh of every Nav Mesh Volume in its areas' colours "
+             "(navigation_agent_type names whose mesh, by its name in the project's Navigation settings; "
+             "navigation_colors islands draws each island in a colour of its own instead, as the Navigation window's "
+             "Color by Island), and "
+             "nav_volumes the boxes and tile grids of the selected Nav Mesh Volumes and the boxes of the selected Nav "
+             "Areas, in the Scene panel. While the game plays, nav_agents draws every agent and group member as a ring "
+             "in its status's colour, and nav_agent_details the selected Nav Agents' next corners, velocities and the "
+             "agents they steer around. None of this is saved: the project keeps what the user set on the panels' "
              "toolbars. viewport_capture_scene and viewport_capture_game include them. Returns what is drawn now, "
              "so icons and selection_outline read false while gizmos is off.",
          .input_schema_json =
-             R"({"type":"object","properties":{"gizmos":{"type":"boolean"},"icons":{"type":"boolean"},"grid":{"type":"boolean"},"selection_outline":{"type":"boolean"},"selection_wireframe":{"type":"boolean"},"game_gizmos":{"type":"boolean"},"script_gizmos":{"type":"boolean"},"script_gizmos_selected":{"type":"boolean"}}})",
+             R"({"type":"object","properties":{"gizmos":{"type":"boolean"},"icons":{"type":"boolean"},"grid":{"type":"boolean"},"selection_outline":{"type":"boolean"},"selection_wireframe":{"type":"boolean"},"game_gizmos":{"type":"boolean"},"script_gizmos":{"type":"boolean"},"script_gizmos_selected":{"type":"boolean"},"navigation":{"type":"boolean"},"nav_volumes":{"type":"boolean"},"nav_agents":{"type":"boolean"},"nav_agent_details":{"type":"boolean"},"navigation_agent_type":{"type":"string"},"navigation_colors":{"type":"string","enum":["areas","islands"]}}})",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -1647,10 +1663,62 @@ void register_viewport_tools(mcp_tool_registry& registry)
              bool script_gizmos_selected = false;
              const bool set_script_gizmos_selected =
                  args["script_gizmos_selected"].get(script_gizmos_selected) == simdjson::SUCCESS;
+             bool navigation = false;
+             const bool set_navigation = args["navigation"].get(navigation) == simdjson::SUCCESS;
+             bool nav_volumes = false;
+             const bool set_nav_volumes = args["nav_volumes"].get(nav_volumes) == simdjson::SUCCESS;
+             bool nav_agents = false;
+             const bool set_nav_agents = args["nav_agents"].get(nav_agents) == simdjson::SUCCESS;
+             bool nav_agent_details = false;
+             const bool set_nav_agent_details = args["nav_agent_details"].get(nav_agent_details) == simdjson::SUCCESS;
+             std::string agent_type_name;
+             const bool set_agent_type = read_string(args, "navigation_agent_type", agent_type_name);
+             auto& overlay = ctx.get_cached<nav_overlay>();
+             std::string colors;
+             if(read_string(args, "navigation_colors", colors))
+             {
+                 if(colors != "areas" && colors != "islands")
+                 {
+                     return {.text = "navigation_colors is areas or islands.", .is_error = true};
+                 }
+                 overlay.set_colors(colors == "islands" ? nav_overlay_colors::islands : nav_overlay_colors::areas);
+             }
+             if(set_agent_type)
+             {
+                 const auto& agent_types = ctx.get<settings>().navigation.agent_types;
+                 const auto found = std::find_if(agent_types.begin(),
+                                                 agent_types.end(),
+                                                 [&](const nav_agent_type& type)
+                                                 {
+                                                     return type.name == agent_type_name;
+                                                 });
+                 if(found == agent_types.end())
+                 {
+                     return {.text = fmt::format("The project has no agent type \"{}\": nav_get_status lists them.", agent_type_name),
+                             .is_error = true};
+                 }
+                 overlay.set_agent_type(uint32_t(found - agent_types.begin()));
+             }
              const auto run =
                  [&]() -> std::string
                  {
                      auto& em = ctx.get_cached<editing_manager>();
+                     if(set_navigation)
+                     {
+                         em.gizmos.show_navigation = navigation;
+                     }
+                     if(set_nav_volumes)
+                     {
+                         em.gizmos.show_nav_volume = nav_volumes;
+                     }
+                     if(set_nav_agents)
+                     {
+                         em.gizmos.show_nav_agents = nav_agents;
+                     }
+                     if(set_nav_agent_details)
+                     {
+                         em.gizmos.show_nav_agent = nav_agent_details;
+                     }
                      if(set_gizmos)
                      {
                          em.show_gizmos = gizmos;
@@ -1690,7 +1758,9 @@ void register_viewport_tools(mcp_tool_registry& registry)
                      const bool is_any_view_showing_gizmos = em.show_gizmos || em.show_game_view_gizmos;
                      return fmt::format(
                          R"({{"gizmos":{},"icons":{},"grid":{},"selection_outline":{},"selection_wireframe":{},)"
-                         R"("game_gizmos":{},"script_gizmos":{},"script_gizmos_selected":{}}})",
+                         R"("game_gizmos":{},"script_gizmos":{},"script_gizmos_selected":{},"navigation":{},"nav_volumes":{},)"
+                         R"("nav_agents":{},"nav_agent_details":{},)"
+                         R"("navigation_agent_type":{},"navigation_colors":{}}})",
                          em.show_gizmos,
                          em.show_gizmos && em.billboard_data.is_any_shown(),
                          em.show_grid,
@@ -1698,7 +1768,13 @@ void register_viewport_tools(mcp_tool_registry& registry)
                          em.show_gizmos && em.gizmos.show_selection_wireframe,
                          em.show_game_view_gizmos,
                          is_any_view_showing_gizmos && em.gizmos.show_script_gizmos,
-                         is_any_view_showing_gizmos && em.gizmos.show_script_gizmos_selected);
+                         is_any_view_showing_gizmos && em.gizmos.show_script_gizmos_selected,
+                         em.show_gizmos && em.gizmos.show_navigation,
+                         em.show_gizmos && em.gizmos.show_nav_volume,
+                         em.show_gizmos && em.gizmos.show_nav_agents,
+                         em.show_gizmos && em.gizmos.show_nav_agent,
+                         make_json_string(get_overlay_agent_type_name(ctx, overlay.get_agent_type())),
+                         overlay.get_colors() == nav_overlay_colors::islands ? "\"islands\"" : "\"areas\"");
                  };
              return {.text = run(), .is_error = false};
          },

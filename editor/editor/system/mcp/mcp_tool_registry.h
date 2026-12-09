@@ -145,6 +145,7 @@ void register_editor_tools(mcp_tool_registry& registry);
 void register_skill_tools(mcp_tool_registry& registry);
 void register_animation_tools(mcp_tool_registry& registry);
 void register_physics_tools(mcp_tool_registry& registry);
+void register_navigation_tools(mcp_tool_registry& registry);
 void register_audit_tools(mcp_tool_registry& registry);
 
 /**
