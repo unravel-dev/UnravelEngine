@@ -18,6 +18,7 @@ add_subdirectory(entt)
 add_subdirectory(yaml-cpp)
 add_subdirectory(bullet3)
 add_subdirectory(box3d)
+add_subdirectory(recastnavigation)
 add_subdirectory(ser20)
 add_subdirectory(poolSTL)
 # On Emscripten poolSTL asks everything that links it to compile and link with -pthread. The browser player has

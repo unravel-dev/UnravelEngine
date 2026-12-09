@@ -65,3 +65,6 @@
 [submodule "deps/3rdparty/vorbis/vorbis"]
 	path = deps/3rdparty/vorbis/vorbis
 	url = https://github.com/xiph/vorbis.git
+[submodule "deps/3rdparty/recastnavigation/recastnavigation"]
+	path = deps/3rdparty/recastnavigation/recastnavigation
+	url = https://github.com/recastnavigation/recastnavigation.git
