@@ -58,6 +58,7 @@ table is where the ownership of directories is written down.
 | Physics | `unravel-physics` | `engine/engine/physics/**` |
 | Animation | `unravel-animation` | `engine/engine/animation/**`, `editor/editor/hub/panels/animation_panel/**` |
 | Audio, audiopp | `unravel-audio` | `engine/engine/audio/**`, `deps/audiopp/**` |
+| Navigation | `unravel-navigation` | `engine/engine/navigation/**`, `editor/editor/navigation/**`, `editor/editor/hub/panels/navigation_panel/**`, `engine_data/data/scripts/scene/navigation/**` |
 | In-game UI (RmlUi) | `unravel-ui-rmlui` | `engine/engine/ui/**`, `engine_data/data/ui/**` |
 | Build, tests, CI | `unravel-build-verify` | `CMakeLists.txt`, `CMakePresets.json`, `cmake/**`, `.github/**`, `tests/**` |
 | Bugs, crashes, profiling, measuring | `unravel-debugging` | `engine/engine/profiler/**`, `editor/editor/hub/panels/profiler_panel/**` |

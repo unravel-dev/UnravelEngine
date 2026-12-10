@@ -2,6 +2,8 @@
   href: introduction.md
 - name: Getting Started
   href: getting-started.md
+- name: Navigation
+  href: navigation.md
 - name: Animation Retargeting
   href: animation-retargeting.md
 - name: Editor Tools in C#

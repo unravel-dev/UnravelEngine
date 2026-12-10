@@ -166,6 +166,11 @@ auto nav_bake_service::init(rtti::context& ctx) -> bool
 auto nav_bake_service::deinit(rtti::context& ctx) -> bool
 {
     (void)ctx;
+    // A scene saved a moment before the editor closes names a file still waiting out its delay.
+    for(auto& [owner, bake] : bakes_)
+    {
+        write_file(bake);
+    }
     bakes_.clear();
     statuses_.clear();
     return true;
@@ -384,6 +389,8 @@ void nav_bake_service::check(rtti::context& ctx)
             world.get_scheduler().cancel_owner(it->first);
             world.remove_owner(it->first);
         }
+        // The scene may have been saved naming the file the bake was waiting to write.
+        write_file(it->second);
         it = bakes_.erase(it);
     }
     // With nothing left to save, the keys the volumes hold are the saved scene's: their files stay.
@@ -604,6 +611,7 @@ void nav_bake_service::assemble(rtti::context& ctx, volume_bake& bake)
         system.publish(data);
         bake.unwritten = data;
         bake.made = std::chrono::steady_clock::now();
+        bake.unwritten_path = fs::resolve_protocol(get_nav_bake_path(data->key));
         if(bake.build_started != std::chrono::steady_clock::time_point{})
         {
             bake.last_build_ms =
@@ -622,33 +630,41 @@ void nav_bake_service::write_settled(std::chrono::steady_clock::time_point now)
 {
     for(auto& [owner, bake] : bakes_)
     {
-        if(!bake.unwritten || !bake.pending.empty() || now - bake.made < NAV_WRITE_DELAY)
+        if(bake.unwritten && bake.pending.empty() && now - bake.made >= NAV_WRITE_DELAY)
         {
-            continue;
+            write_file(bake);
         }
-        const uint64_t key = bake.unwritten->key;
-        const fs::path path = fs::resolve_protocol(get_nav_bake_path(key));
-        if(save_nav_data(path, *bake.unwritten))
-        {
-            APPLOG_TRACE("Navigation: file {:016x} written to {}.", key, path.generic_string());
-            bake.written.push_back(key);
-            while(bake.written.size() > NAV_KEPT_FILES)
-            {
-                // The file the saved scene names stays, so the scene opened again finds its mesh.
-                if(bake.written.front() != bake.saved_key)
-                {
-                    fs::error_code ec;
-                    fs::remove(fs::resolve_protocol(get_nav_bake_path(bake.written.front())), ec);
-                }
-                bake.written.pop_front();
-            }
-        }
-        else
-        {
-            APPLOG_WARNING("The navigation file of volume {} could not be written to {}.", bake.info.name, path.generic_string());
-        }
-        bake.unwritten.reset();
     }
+}
+
+void nav_bake_service::write_file(volume_bake& bake)
+{
+    if(!bake.unwritten)
+    {
+        return;
+    }
+    const uint64_t key = bake.unwritten->key;
+    const fs::path& path = bake.unwritten_path;
+    if(save_nav_data(path, *bake.unwritten))
+    {
+        APPLOG_TRACE("Navigation: file {:016x} written to {}.", key, path.generic_string());
+        bake.written.push_back(key);
+        while(bake.written.size() > NAV_KEPT_FILES)
+        {
+            // The file the saved scene names stays, so the scene opened again finds its mesh.
+            if(bake.written.front() != bake.saved_key)
+            {
+                fs::error_code ec;
+                fs::remove(path.parent_path() / get_nav_bake_path(bake.written.front()).filename(), ec);
+            }
+            bake.written.pop_front();
+        }
+    }
+    else
+    {
+        APPLOG_WARNING("The navigation file of volume {} could not be written to {}.", bake.info.name, path.generic_string());
+    }
+    bake.unwritten.reset();
 }
 
 void nav_bake_service::set_volume_key(rtti::context& ctx, const volume_bake& bake, uint64_t key)

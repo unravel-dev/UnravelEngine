@@ -92,6 +92,17 @@ shape covers half of it or it holds a fifth of the shape, until play ends or
 the shape moves back. A Not Walkable mark_volume also rebuilds the tiles
 under it without its ground when the volume's runtime_updates is not off.
 
+- The baked tiles hold the areas as play found them, and a scene loaded
+  additively in play with volumes of its own brings its areas as they were
+  baked: neither changes anything until it moves.
+- An area saved switched off (scene_set_active_batch) is left out of the
+  bake; switching it on in play makes it take its polygons. For ground that
+  catches fire in turn, save the fire's areas switched off and switch them
+  on from a script.
+- Over a large polygon such a shape marks far more ground than itself. Give
+  the place its own polygons: bake a mark_volume of an area that costs 1
+  (other than Walkable) under it, and the shape takes only those.
+
 ## Obstacles
 
 Nav Obstacle component, for what moves in play and blocks agents (a door, a
@@ -149,8 +160,10 @@ waits at the start until its script calls CompleteLink.
   the Navigation window's Rebuild Automatically is off. With it on (the
   default) the volumes already follow every edit.
 - The volume keeps its build's key: save the scene (scene_save) so the game
-  finds the build. A deploy builds a volume whose key is out of date and says
-  so in the log; project_audit reports it as navigation.stale.
+  finds the build. The file is written a moment after the build, or at once
+  when the scene closes; it lies in the compiled cache at
+  .navmesh/<key>.nav. A deploy builds a volume whose key is out of date and says
+  so in the log; audit_run reports it as navigation.stale.
 
 ## Ask the mesh
 
@@ -254,16 +267,21 @@ crossing and calls CompleteLink(). NavLinkComponent sets start, end, width,
 twoWay, traversal, area and enabled from C#. NavBuildAroundComponent sets
 buildRadius and dropRadius. A NavGroup holds agents without entities
 for a pack or a horde: new NavGroup("Small", capacity: 2000), Add(position)
-returns a member number, then Follow, SetDestination, Push, Remove and
-GetPositions(span) to draw them; Dispose drops the group.
+returns a member number (the lowest free), then Follow, SetDestination,
+Push, Remove and GetPositions(span) / GetVelocities(span), which write at
+each member's number. Draw them with Graphics.DrawMeshInstanced each frame:
+no entities means none of their models' costs (GI cards, shadow casters,
+transforms). Dispose drops the group.
 
 ## Deploy and audit
 
 - A deploy ships the built file of every In Editor volume of the scenes it
   ships, and only those. A volume never built ships no navigation, and the
   deploy log says which.
-- project_audit rules: navigation.stale (saved build out of date),
+- Project audit rules (audit_run): navigation.stale (saved build out of date),
   navigation.volume_overlap (two volumes on one tile), navigation.memory
   (mesh and voxel cache over the platform's limit: 256 MiB desktop, 32 MiB
   phone, 48 MiB browser) and navigation.runtime_geometry (runtime_updates
-  geometry over more tiles than 1024 desktop, 256 phone and browser).
+  geometry over more tiles than 1024 desktop, 256 phone and browser) and
+  navigation.agent_without_mesh (a Nav Agent whose agent type no volume of
+  its scene builds).

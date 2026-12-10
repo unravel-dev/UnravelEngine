@@ -97,6 +97,7 @@ description: >-
 | `unravel-physics` | bodies, shapes, joints, character controllers |
 | `unravel-animation` | skeletal animation, clips, blend spaces, IK |
 | `unravel-audio` | audio sources, listeners, audiopp |
+| `unravel-navigation` | navigation meshes, bakes, areas, obstacles, links, the crowd, path queries |
 | `unravel-ui-rmlui` | in-game RmlUi documents |
 | `unravel-build-verify` | building, tests, CI, data targets |
 | `unravel-debugging` | bugs, crashes, profiling, A/B measurements |

@@ -191,9 +191,10 @@ private:
         uint64_t assembled_key = 0;
         std::chrono::steady_clock::time_point build_started{};
         double last_build_ms = 0.0;
-        /// A file not written yet, and when it was made.
+        /// A file not written yet, when it was made, and where it goes: resolved then, in the project it belongs to.
         std::shared_ptr<const nav_data> unwritten;
         std::chrono::steady_clock::time_point made{};
+        fs::path unwritten_path;
         /// The files written for the volume this session, oldest first: older ones than the last two are removed,
         /// except the saved scene's.
         std::deque<uint64_t> written;
@@ -211,6 +212,8 @@ private:
     void assemble(rtti::context& ctx, volume_bake& bake);
     /// Writes the files of volumes that held still long enough.
     void write_settled(std::chrono::steady_clock::time_point now);
+    /// Writes @p bake's file now when it has one not written yet, and removes its older files but the saved scene's.
+    static void write_file(volume_bake& bake);
     /// The statuses of every volume, from the bakes and the world.
     void update_statuses(rtti::context& ctx, const std::vector<nav_volume_info>& volumes);
     /// Sets the bake key of the volume's component, with no undo step.
