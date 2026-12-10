@@ -216,6 +216,7 @@ struct nav_tile_job::state
         detail,
         links,
         create,
+        graph,
         done,
     };
 
@@ -762,6 +763,16 @@ struct nav_tile_job::state
         dtFree(data);
         output.stats.data_bytes = uint32_t(data_size);
         output.stats.create_ms = elapsed_ms(start);
+        output.stages = stages;
+        release();
+        current = stage::graph;
+    }
+
+    void run_graph()
+    {
+        const auto start = clock_type::now();
+        output.graph = make_nav_tile_graph(output.data, input.area_costs);
+        output.stats.graph_ms = elapsed_ms(start);
         finish({});
     }
 };
@@ -810,6 +821,9 @@ auto nav_tile_job::step() -> bool
             break;
         case state::stage::create:
             s.run_create();
+            break;
+        case state::stage::graph:
+            s.run_graph();
             break;
         case state::stage::done:
             return false;

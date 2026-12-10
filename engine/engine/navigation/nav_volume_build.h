@@ -173,6 +173,9 @@ public:
     /// of its box.
     auto get_pending(const nav_volume_info& volume) const -> uint32_t;
 
+    /// The entities with sources left out that @p volume may read and that stand within a tile of @p region.
+    auto get_pending(const nav_volume_info& volume, const math::bbox& region) const -> uint32_t;
+
     /// A hash of everything gathered: alike, every volume plans alike.
     auto get_hash() const -> uint64_t;
 
@@ -231,11 +234,17 @@ struct nav_volume_plan
     uint64_t key = 0;
 };
 
-/// What a volume builds now from @p sources, for the project's @p agent_types on tiles of @p tile_size metres.
+/**
+ * @brief What a volume builds now from @p sources, for the project's @p agent_types on tiles of @p tile_size metres,
+ * with the tiles' graphs costed by the project's @p area_costs. With @p only, just those of its tiles: a plan for part
+ * of a volume, whose key names no file.
+ */
 ENGINE_EXPORT auto plan_nav_volume(const nav_volume_info& volume,
                                    const nav_scene_sources& sources,
                                    const std::vector<nav_agent_type>& agent_types,
-                                   float tile_size) -> nav_volume_plan;
+                                   float tile_size,
+                                   const std::vector<float>& area_costs,
+                                   const std::vector<nav_tile_coord>* only = nullptr) -> nav_volume_plan;
 
 /// A finished tile of a volume, as its file keeps it.
 struct nav_built_tile
@@ -245,6 +254,7 @@ struct nav_built_tile
     /// The Detour tile as the build made it; empty when nothing in the tile is walkable.
     std::vector<uint8_t> data;
     std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
+    std::shared_ptr<const nav_tile_graph> graph;
 };
 
 /// The finished tiles of a volume by agent type index and place.

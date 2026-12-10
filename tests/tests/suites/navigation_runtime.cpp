@@ -18,7 +18,12 @@
  *   - the game's build of a 200 m Bake In Game volume builds all 169 tiles, a path crosses it, and its tiles go when
  *     play ends;
  *   - a Nav Link added in play builds the tile it starts in again and a path crosses it into the next tile; turned off
- *     through its component no path crosses, and play's end puts the baked tiles back.
+ *     through its component no path crosses, and play's end puts the baked tiles back;
+ *   - two scenes that stream in have their files read on the background pool and their tiles put in within the
+ *     frame's budget, nearest the camera first; their tiles stitch, and an unloaded scene's tiles go at once, waiting
+ *     ones included;
+ *   - a Nav Build Around keeps the tiles of a Bake In Game volume built within its Build Radius as it moves, drops
+ *     those past its Drop Radius and keeps those between, and BuildAsync then builds only round it.
  */
 
 #include "../tests.h"
@@ -26,6 +31,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
 #include <engine/meta/ecs/components/nav_components.hpp>
+#include <engine/navigation/ecs/components/nav_build_around_component.h>
 #include <engine/navigation/ecs/components/nav_link_component.h>
 #include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
 #include <engine/navigation/ecs/components/nav_obstacle_component.h>
@@ -46,6 +52,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -105,7 +112,7 @@ auto plan_runtime_volume(entt::registry& registry, entt::handle volume) -> nav_v
     const auto info = get_nav_volume_info(volume);
     nav_scene_sources sources;
     sources.gather(registry, {info}, NAV_DEFAULT_TILE_SIZE);
-    return plan_nav_volume(info, sources, {nav_agent_type{}}, NAV_DEFAULT_TILE_SIZE);
+    return plan_nav_volume(info, sources, {nav_agent_type{}}, NAV_DEFAULT_TILE_SIZE, {});
 }
 
 /// The baked bytes of each tile of @p data's first agent type, by coordinate.
@@ -530,6 +537,228 @@ void test_game_builds_a_large_level()
     check(play.system.get_runtime().is_game_build_done(build), "a build of an ended play counts as done");
 }
 
+/// A scene that streams in: its ground, and its volume with the bake key of the file its bake was saved to.
+struct streamed_part
+{
+    math::vec3 center{0.0f};
+    uint64_t key = 0;
+    size_t tiles = 0;
+    entt::handle ground;
+    entt::handle volume;
+
+    void load(entt::registry& registry, const std::string& name)
+    {
+        // Baked alone, a scene sees none of its neighbour: its ground runs 2 m past its border, so its tiles reach the
+        // border and meet the neighbour's.
+        ground = add_runtime_box(registry, name + " ground", center - math::vec3(0.0f, 0.5f, 0.0f), math::vec3(36.0f, 1.0f, 32.0f));
+        volume = add_runtime_volume(registry, name, center + math::vec3(0.0f, 2.0f, 0.0f), math::vec3(31.9f, 8.0f, 31.9f), nav_runtime_updates::obstacles);
+    }
+
+    void unload()
+    {
+        ground.destroy();
+        volume.destroy();
+    }
+};
+
+void test_streamed_scenes_stitch_and_unload()
+{
+    scene scn("streamed");
+    auto& registry = *scn.registry;
+    // Two scenes side by side, 2 x 2 tiles each, baked and saved to their files as the editor leaves them.
+    streamed_part west;
+    west.center = math::vec3(16.0f, 0.0f, 16.0f);
+    streamed_part east;
+    east.center = math::vec3(48.0f, 0.0f, 16.0f);
+    for(auto* part : {&west, &east})
+    {
+        part->load(registry, part == &west ? "west" : "east");
+        const auto data = build_nav_volume(plan_runtime_volume(registry, part->volume));
+        require(data != nullptr, "each scene's volume bakes");
+        require(save_nav_data(fs::resolve_protocol(get_nav_bake_path(data->key)), *data), "and its file is saved");
+        part->key = data->key;
+        part->tiles = data->agent_types.at(0).tiles.size();
+        part->unload();
+    }
+    check_eq(west.tiles, 4, "each scene's volume covers 2 x 2 tiles");
+
+    nav_world world;
+    nav_system::configure_world(world, {nav_agent_type{}}, NAV_DEFAULT_TILE_SIZE);
+    nav_system system;
+    nav_volume_sync_options options;
+    options.max_tiles = 2;
+    options.load_in_background = true;
+    // The camera stands at the far east corner: the tiles nearest it go in first.
+    options.views = {math::vec3(64.0f, 0.0f, 32.0f)};
+    const auto run_frames = [&](size_t& most_per_frame, std::vector<nav_tile_coord>& order)
+    {
+        for(int frame = 0; frame < 2000; ++frame)
+        {
+            std::set<nav_tile_coord> before;
+            for(const auto& [coord, tile] : world.get_tiles(0))
+            {
+                before.insert(coord);
+            }
+            system.sync_volumes(registry, world, true, options);
+            size_t added = 0;
+            for(const auto& [coord, tile] : world.get_tiles(0))
+            {
+                if(before.count(coord) == 0)
+                {
+                    order.push_back(coord);
+                    ++added;
+                }
+            }
+            most_per_frame = std::max(most_per_frame, added);
+            if(system.get_pending_tile_count() == 0 && system.get_loading_count() == 0 && frame > 0)
+            {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            note_progress();
+        }
+        return false;
+    };
+
+    west.load(registry, "west");
+    west.volume.get<nav_mesh_volume_component>().set_bake_key(west.key);
+    system.sync_volumes(registry, world, true, options);
+    check(world.get_tiles(0).empty() && system.get_loading_count() == 1,
+          "a scene's file is read on the background pool: its tiles are not in on the frame it loads");
+    size_t most = 0;
+    std::vector<nav_tile_coord> order;
+    require(run_frames(most, order), "the west scene's tiles go in");
+    check_eq(world.get_tiles(0).size(), west.tiles, "every tile of the west scene goes in");
+    check(most <= 2, "no more tiles go in on one frame than the budget allows");
+
+    east.load(registry, "east");
+    east.volume.get<nav_mesh_volume_component>().set_bake_key(east.key);
+    most = 0;
+    order.clear();
+    require(run_frames(most, order), "the east scene's tiles go in");
+    check_eq(world.get_tiles(0).size(), west.tiles + east.tiles, "both scenes' tiles are in");
+    check(most <= 2, "the east scene too goes in within the budget");
+    check(!order.empty() && order.front() == nav_tile_coord{3, 1}, "the tile nearest the camera goes in first");
+    nav_path across;
+    find_nav_path(world, math::vec3(4.0f, 0.0f, 16.0f), math::vec3(60.0f, 0.0f, 16.0f), nav_query_filter{}, across);
+    check(across.status == nav_path_status::complete, "a path crosses from one scene into the other: their tiles stitch");
+    const auto index = world.get_poly_index(0);
+    check(index != nullptr && index->get_islands().size() == 1, "the two scenes make one island");
+
+    // The east scene unloads: its tiles go on that frame, all of them, and the west scene's stay.
+    east.unload();
+    system.sync_volumes(registry, world, true, options);
+    check_eq(world.get_tiles(0).size(), west.tiles, "an unloaded scene's tiles go at once");
+    for(const auto& [coord, tile] : world.get_tiles(0))
+    {
+        check(coord.x < 2, "only the west scene's tiles are left");
+    }
+    nav_path cut;
+    find_nav_path(world, math::vec3(4.0f, 0.0f, 16.0f), math::vec3(60.0f, 0.0f, 16.0f), nav_query_filter{}, cut);
+    check(cut.status != nav_path_status::complete, "no path reaches where the east scene was");
+    check(world.get_conflicts().empty(), "no tile was claimed twice");
+    const auto after = world.get_poly_index(0);
+    check(after != nullptr && after->get_islands().size() == 1, "the west scene is one island again");
+
+    // A scene that unloads before its tiles are in leaves nothing behind.
+    east.load(registry, "east");
+    east.volume.get<nav_mesh_volume_component>().set_bake_key(east.key);
+    nav_volume_sync_options one_tile = options;
+    one_tile.max_tiles = 1;
+    for(int frame = 0; frame < 2000 && system.get_pending_tile_count() == 0; ++frame)
+    {
+        system.sync_volumes(registry, world, true, one_tile);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check(system.get_pending_tile_count() > 0, "a scene loaded again waits for its tiles");
+    east.unload();
+    system.sync_volumes(registry, world, true, one_tile);
+    check(system.get_pending_tile_count() == 0, "the tiles of a scene that went are no longer waited for");
+    check_eq(world.get_tiles(0).size(), west.tiles, "and none of them stayed in");
+}
+
+/// The x of each tile column @p world holds, once per column.
+auto get_tile_columns(const nav_world& world) -> std::set<int32_t>
+{
+    std::set<int32_t> columns;
+    for(const auto& [coord, tile] : world.get_tiles(0))
+    {
+        columns.insert(coord.x);
+    }
+    return columns;
+}
+
+void test_builds_around_an_entity()
+{
+    scene scn("strip");
+    auto& registry = *scn.registry;
+    // A strip 320 m long and two tiles wide, built in game: too long to build whole.
+    add_runtime_box(registry, "ground", math::vec3(160.0f, -0.5f, 16.0f), math::vec3(330.0f, 1.0f, 34.0f));
+    auto volume = add_runtime_volume(registry,
+                                     "volume",
+                                     math::vec3(160.0f, 2.0f, 16.0f),
+                                     math::vec3(319.9f, 8.0f, 31.9f),
+                                     nav_runtime_updates::obstacles);
+    volume.get<nav_mesh_volume_component>().bake = nav_bake::in_game;
+    auto hero = scene::create_entity(registry, "hero");
+    (void)hero.get_or_emplace<active_component>();
+    hero.get<transform_component>().set_position_global(math::vec3(40.0f, 0.0f, 16.0f));
+    auto& around = hero.emplace<nav_build_around_component>();
+    around.build_radius = 24.0f;
+    around.drop_radius = 40.0f;
+
+    runtime_play play;
+    const auto columns_are = [&](std::set<int32_t> wanted)
+    {
+        return [&play, wanted]
+        {
+            return get_tile_columns(play.world) == wanted && play.world.get_tiles(0).size() == wanted.size() * 2;
+        };
+    };
+    // Within 24 m of x = 40: the columns from 16 m to 80 m.
+    require(play.run_until(registry, runtime_frame_dt, columns_are({1, 2, 3, 4}), 30.0f),
+            "the tiles within the Build Radius are built without BuildAsync");
+    const auto& stats = play.system.get_runtime().get_stats();
+    check(stats.around_entities == 1 && stats.around_tiles == 8, "the stats count the entity and the tiles kept round it");
+    check(play.reaches(math::vec3(20.0f, 0.0f, 16.0f), math::vec3(75.0f, 0.0f, 16.0f)), "a path crosses the tiles built");
+    check(!play.reaches(math::vec3(20.0f, 0.0f, 16.0f), math::vec3(200.0f, 0.0f, 16.0f)),
+          "no path reaches where nothing is built");
+
+    // It walks far east: tiles come ahead of it, and those past the Drop Radius behind it go.
+    hero.get<transform_component>().set_position_global(math::vec3(200.0f, 0.0f, 16.0f));
+    require(play.run_until(registry, runtime_frame_dt, columns_are({11, 12, 13, 14}), 30.0f),
+            "the tiles round its new place are built and those it left go");
+
+    // A step on: the column it left lies between the radii and stays, so nothing is built and dropped at the edge.
+    hero.get<transform_component>().set_position_global(math::vec3(230.0f, 0.0f, 16.0f));
+    require(play.run_until(registry, runtime_frame_dt, columns_are({11, 12, 13, 14, 15}), 30.0f),
+            "a column within the Drop Radius stays while a new one comes");
+
+    // BuildAsync builds only the tiles wanted now.
+    const auto build = play.system.get_runtime().request_game_build();
+    require(play.run_until(registry,
+                           runtime_frame_dt,
+                           [&]
+                           {
+                               return play.system.get_runtime().is_game_build_done(build);
+                           },
+                           30.0f),
+            "BuildAsync ends");
+    check(get_tile_columns(play.world) == std::set<int32_t>{11, 12, 13, 14, 15},
+          "BuildAsync with a Nav Build Around builds round it, not the whole volume");
+
+    // Without it, nothing more is built or dropped.
+    hero.remove<nav_build_around_component>();
+    hero.get<transform_component>().set_position_global(math::vec3(40.0f, 0.0f, 16.0f));
+    for(int i = 0; i < 10; ++i)
+    {
+        play.frame(registry, runtime_frame_dt);
+    }
+    check(get_tile_columns(play.world) == std::set<int32_t>{11, 12, 13, 14, 15}, "with no Nav Build Around, the tiles stay");
+    play.end(registry);
+    check(play.world.get_tiles(0).empty(), "the tiles built round it go when play ends");
+}
+
 template<typename T>
 auto round_trip_runtime(const T& value) -> T
 {
@@ -585,6 +814,8 @@ void run_navigation_runtime_suite(rtti::context& ctx)
     RUN_CASE(test_collider_added_in_play());
     RUN_CASE(test_link_added_in_play());
     RUN_CASE(test_game_builds_a_large_level());
+    RUN_CASE(test_streamed_scenes_stitch_and_unload());
+    RUN_CASE(test_builds_around_an_entity());
     RUN_CASE(test_obstacle_round_trip());
     RUN_CASE(test_link_round_trip());
 }

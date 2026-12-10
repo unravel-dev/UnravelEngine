@@ -1669,9 +1669,10 @@ REFLECT_INLINE(settings::navigation_settings)
             entt::attribute{"pretty_name", "Path Search Budget"},
             entt::attribute{"min", 256},
             entt::attribute{"max", 65535},
-            entt::attribute{"tooltip", "The most polygons one path search looks at. A search that reaches it ends with "
-                                       "a partial path toward the target, which says so. Each thread that searches keeps "
-                                       "memory for this many."},
+            entt::attribute{"tooltip", "The most polygons one path search looks at. A search that reaches it goes on "
+                                       "over the tiles' graphs, a few tiles at a time, each with this budget; when that "
+                                       "fails too, it ends with a partial path toward the target, which says so. Each "
+                                       "thread that searches keeps memory for this many."},
         })
         .data<&settings::navigation_settings::crowd_detail_distance>("crowd_detail_distance"_hs)
         .custom<entt::attributes>(entt::attributes{

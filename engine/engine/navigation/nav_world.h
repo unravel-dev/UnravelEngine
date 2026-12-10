@@ -6,6 +6,7 @@
 #include <engine/navigation/nav_build_scheduler.h>
 #include <engine/navigation/nav_query.h>
 #include <engine/navigation/nav_settings.h>
+#include <engine/navigation/nav_tile_graph.h>
 
 #include <hpp/event.hpp>
 
@@ -32,6 +33,8 @@ struct nav_world_tile
     std::vector<uint8_t> data;
     /// The tile's voxel cache, for rebuilds in play; null without one.
     std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
+    /// The tile's graph, for searches between tiles far apart; null without one.
+    std::shared_ptr<const nav_tile_graph> graph;
 };
 
 /// What setting a tile did.
@@ -113,15 +116,17 @@ public:
     auto get_tile_size() const -> float;
 
     /**
-     * @brief Sets the tile at @p coord of @p agent_type's mesh to @p data for @p owner, replacing the owner's tile there.
-     * Empty data removes it. Main thread, outside any query.
+     * @brief Sets the tile at @p coord of @p agent_type's mesh to @p data for @p owner, replacing the owner's tile there,
+     * with its @p graph (made from the same data) for long searches. Empty data removes it. Main thread, outside any
+     * query.
      */
     auto set_tile(uint32_t agent_type,
                   const nav_tile_coord& coord,
                   uint64_t owner,
                   std::vector<uint8_t> data,
                   uint64_t source_hash,
-                  std::shared_ptr<const std::vector<uint8_t>> voxel_cache) -> nav_tile_commit;
+                  std::shared_ptr<const std::vector<uint8_t>> voxel_cache,
+                  std::shared_ptr<const nav_tile_graph> graph = nullptr) -> nav_tile_commit;
 
     /// Removes @p owner's tile at @p coord; whether there was one.
     auto remove_tile(uint32_t agent_type, const nav_tile_coord& coord, uint64_t owner) -> bool;

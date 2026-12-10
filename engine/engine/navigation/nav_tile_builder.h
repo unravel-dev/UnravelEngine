@@ -3,6 +3,7 @@
 
 #include <engine/navigation/nav_settings.h>
 #include <engine/navigation/nav_sources.h>
+#include <engine/navigation/nav_tile_graph.h>
 
 #include <math/math.h>
 
@@ -94,6 +95,8 @@ struct nav_tile_input
     std::vector<nav_area_mark> marks;
     /// The Nav Links whose start lies in the tile, across x and z.
     std::vector<nav_link_source> links;
+    /// What a metre of each of the project's areas costs, by area, for the tile's graph; an area past the list costs 1.
+    std::vector<float> area_costs;
     /// Whether a build from geometry keeps a voxel cache in its output, for later rebuilds.
     bool keep_voxel_cache = false;
     /// Whether the output keeps what each stage made (nav_tile_stages), for the editor's Tile Stage View.
@@ -129,6 +132,7 @@ struct nav_tile_stats
     float detail_ms = 0.0f;
     float links_ms = 0.0f;
     float create_ms = 0.0f;
+    float graph_ms = 0.0f;
     float total_ms = 0.0f;
     /// Whether it started from the voxel cache.
     bool from_voxel_cache = false;
@@ -190,6 +194,8 @@ struct nav_tile_output
     std::vector<uint8_t> data;
     /// The cache the build started from, or the one it made (keep_voxel_cache); null without one.
     std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
+    /// The tile's graph, for searches between tiles far apart; null when the tile is empty.
+    std::shared_ptr<const nav_tile_graph> graph;
     nav_tile_stats stats;
     /// What each stage made, when the input asked for it; null otherwise.
     std::shared_ptr<const nav_tile_stages> stages;
@@ -200,7 +206,7 @@ struct nav_tile_output
 /**
  * @class nav_tile_job
  * @brief One tile build, run a stage at a time: gather triangles, rasterize, compact (and cache), mark, regions,
- * contours, polygons, detail, Detour data.
+ * contours, polygons, detail, Detour data, and the tile's graph.
  *
  * Every kind of build runs it: the editor's bake, a rebuild in play, a procedural level and a deploy's cook. A worker
  * runs it to the end; a single-threaded player runs stages until its frame budget is spent. The stages read only the

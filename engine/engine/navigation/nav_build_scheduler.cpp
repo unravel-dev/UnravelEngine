@@ -201,6 +201,30 @@ void nav_build_scheduler::cancel_owner(uint64_t owner)
     }
 }
 
+void nav_build_scheduler::cancel_tile(uint32_t agent_type, uint64_t owner, const nav_tile_coord& coord)
+{
+    const tile_key key{agent_type, owner, coord};
+    const auto found = slots_.find(key);
+    if(found == slots_.end())
+    {
+        return;
+    }
+    found->second.generation = ++next_generation_;
+    found->second.waiting.reset();
+    if(settings_.mode != nav_schedule_mode::main_thread)
+    {
+        return;
+    }
+    main_queue_.erase(std::remove_if(main_queue_.begin(),
+                                     main_queue_.end(),
+                                     [&](const std::unique_ptr<job_item>& item)
+                                     {
+                                         return item->key == key;
+                                     }),
+                      main_queue_.end());
+    slots_.erase(found);
+}
+
 void nav_build_scheduler::cancel_all()
 {
     for(auto& [key, slot] : slots_)

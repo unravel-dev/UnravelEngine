@@ -30,11 +30,15 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
 #include <engine/navigation/ecs/components/nav_agent_component.h>
+#include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
 #include <engine/navigation/ecs/systems/nav_agent_system.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/navigation/nav_avoidance.h>
 #include <engine/navigation/nav_crowd.h>
 #include <engine/navigation/nav_query.h>
+#include <engine/navigation/nav_data.h>
 #include <engine/navigation/nav_tile_builder.h>
+#include <engine/navigation/nav_volume_build.h>
 #include <engine/navigation/nav_world.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <logging/logging.h>
@@ -1140,6 +1144,220 @@ void bench_crowd(const nav_world& world, size_t count, bool one_group, const cha
     print_bench(what, get_median(times), "ms", target);
 }
 
+/// Every tile of the dungeon of @p size metres for the default agent type, as a volume over it plans them.
+auto make_dungeon_plan(const std::vector<nav_source>& dungeon, float size) -> nav_volume_plan
+{
+    nav_volume_plan plan;
+    plan.owner = 1;
+    plan.tile_size = NAV_DEFAULT_TILE_SIZE;
+    const nav_agent_type type;
+    const auto config = make_nav_build_config(type, nav_detail::standard, NAV_DEFAULT_TILE_SIZE);
+    plan.agents.push_back({0, type.name, hash_nav_build_config(config)});
+    const int32_t tiles = int32_t(size / NAV_DEFAULT_TILE_SIZE);
+    for(int32_t z = 0; z < tiles; ++z)
+    {
+        for(int32_t x = 0; x < tiles; ++x)
+        {
+            nav_tile_plan tile;
+            tile.agent_type = 0;
+            tile.coord = {x, z};
+            tile.input.config = config;
+            tile.input.coord = tile.coord;
+            tile.input.min_y = -10.0f;
+            tile.input.max_y = 20.0f;
+            tile.input.keep_voxel_cache = true;
+            const math::bbox reach = config.get_tile_bounds(tile.coord, tile.input.min_y, tile.input.max_y);
+            for(const auto& source : dungeon)
+            {
+                if(source.bounds.intersect(reach))
+                {
+                    tile.input.sources.push_back(source);
+                }
+            }
+            tile.hash = hash_nav_tile_input(tile.input);
+            plan.tiles.push_back(std::move(tile));
+        }
+    }
+    plan.key = 0x5eedu + uint64_t(tiles);
+    return plan;
+}
+
+/// Corner-to-corner paths across the dungeon in @p data of @p size metres: over the tiles' graphs at the project's
+/// search budget, and by the plain search with all the budget it needs and with the project's.
+void bench_long_paths(const nav_data& data, float size)
+{
+    const auto make_world = [&](bool graphs, uint32_t budget)
+    {
+        auto world = make_crowd_world();
+        world->set_path_search_budget(budget);
+        for(const auto& tile : data.agent_types.at(0).tiles)
+        {
+            (void)world->set_tile(0, {tile.x, tile.z}, 1, tile.data, tile.source_hash, nullptr, graphs ? tile.graph : nullptr);
+        }
+        return world;
+    };
+    const auto routed_world = make_world(true, 4096);
+    const auto plain_world = make_world(false, 65535);
+    const auto budget_world = make_world(false, 4096);
+    const math::vec3 from(5.0f, 0.0f, 5.0f);
+    const math::vec3 to(size - 5.0f, 0.0f, size - 5.0f);
+    const auto run = [&](const nav_world& world, nav_path& path)
+    {
+        std::vector<double> times;
+        for(int i = 0; i < 9; ++i)
+        {
+            path = {};
+            times.push_back(time_bench_ms(
+                [&]
+                {
+                    (void)find_nav_path(world, from, to, {}, path);
+                }));
+        }
+        return get_median(times);
+    };
+    nav_path routed;
+    nav_path plain;
+    nav_path budgeted;
+    const double routed_ms = run(*routed_world, routed);
+    const double plain_ms = run(*plain_world, plain);
+    (void)run(*budget_world, budgeted);
+    require(routed.status == nav_path_status::complete && plain.status == nav_path_status::complete,
+            "the bench's long paths are whole");
+    // What the graphs add to the mesh, in memory and in the file.
+    size_t mesh_bytes = 0;
+    size_t graph_bytes = 0;
+    for(const auto& tile : data.agent_types.at(0).tiles)
+    {
+        mesh_bytes += tile.data.size();
+        graph_bytes += tile.graph ? tile.graph->get_bytes() : 0;
+    }
+    print_bench("Tile graphs' bytes over the mesh's", double(graph_bytes) / double(std::max<size_t>(mesh_bytes, 1)), "x", "-");
+    print_bench(fmt::format("Path of {:.0f} m over the tiles' graphs ({} polygons looked at)", routed.length, routed.polygons_explored)
+                    .c_str(),
+                routed_ms,
+                "ms",
+                "-");
+    print_bench(fmt::format("  plain search, unlimited budget ({} polygons looked at)", plain.polygons_explored).c_str(),
+                plain_ms,
+                "ms",
+                "-");
+    print_bench("  length over the graphs / plain", double(routed.length / plain.length), "", "<= 1.05");
+    print_bench(fmt::format("  plain search at the 4096 budget: {}",
+                            budgeted.status == nav_path_status::complete ? "whole" : "stops partway")
+                    .c_str(),
+                double(budgeted.length),
+                "m",
+                "-");
+    // Shorter paths, where the plain search is cheap: the graphs take over from route_min_tiles tiles apart.
+    for(const float across : {64.0f, 96.0f, 160.0f})
+    {
+        const math::vec3 near_to = from + math::vec3(across, 0.0f, across);
+        const auto time_to = [&](const nav_world& world, nav_path& path)
+        {
+            std::vector<double> times;
+            for(int i = 0; i < 21; ++i)
+            {
+                path = {};
+                times.push_back(time_bench_ms(
+                    [&]
+                    {
+                        (void)find_nav_path(world, from, near_to, {}, path);
+                    }));
+            }
+            return get_median(times);
+        };
+        nav_path near_routed;
+        nav_path near_plain;
+        const double near_routed_ms = time_to(*routed_world, near_routed);
+        const double near_plain_ms = time_to(*plain_world, near_plain);
+        print_bench(fmt::format("  {:.0f} m apart: over the graphs, length x{:.3f}", across, near_routed.length / near_plain.length).c_str(),
+                    near_routed_ms,
+                    "ms",
+                    "-");
+        print_bench(fmt::format("  {:.0f} m apart: plain", across).c_str(), near_plain_ms, "ms", "-");
+    }
+}
+
+/// A level of @p size metres built on every core, then its tiles put in at once and through the nav system's budget,
+/// as a scene that streams in puts them.
+void bench_streaming(float size, const char* build_target)
+{
+    const auto dungeon = make_dungeon(size);
+    const auto plan = make_dungeon_plan(dungeon, size);
+    const size_t count = plan.tiles.size();
+    std::shared_ptr<const nav_data> data;
+    const double build_ms = time_bench_ms(
+        [&]
+        {
+            data = build_nav_volume(plan);
+        });
+    require(data != nullptr, "the bench's level builds");
+    print_bench(fmt::format("Full build, {:.0f} m dungeon ({} tiles), all cores", size, count).c_str(),
+                build_ms,
+                "ms",
+                build_target);
+    if(count < 400)
+    {
+        return;
+    }
+    bench_long_paths(*data, size);
+    {
+        auto world = make_crowd_world();
+        const auto& tiles = data->agent_types.at(0).tiles;
+        const double add_ms = time_bench_ms(
+            [&]
+            {
+                for(const auto& tile : tiles)
+                {
+                    (void)world->set_tile(0, {tile.x, tile.z}, 1, tile.data, tile.source_hash, nullptr);
+                }
+            });
+        print_bench(fmt::format("Adding {} baked tiles in one frame", count).c_str(), add_ms, "ms", "spread by the budget");
+        const double index_ms = time_bench_ms(
+            [&]
+            {
+                (void)world->get_poly_index(0);
+            });
+        print_bench(fmt::format("Island tables over {} tiles", count).c_str(), index_ms, "ms", "-");
+        const double remove_ms = time_bench_ms(
+            [&]
+            {
+                (void)world->remove_owner(1);
+            });
+        print_bench(fmt::format("Removing {} tiles (a scene unloads)", count).c_str(), remove_ms, "ms", "-");
+    }
+    scene scn("bench");
+    auto volume = scene::create_entity(*scn.registry, "volume");
+    (void)volume.get_or_emplace<active_component>();
+    volume.get<transform_component>().set_position_global(math::vec3(size * 0.5f, 5.0f, size * 0.5f));
+    auto& component = volume.emplace<nav_mesh_volume_component>();
+    component.size = math::vec3(size - 0.1f, 30.0f, size - 0.1f);
+    component.set_bake_key(data->key);
+    auto world = make_crowd_world();
+    nav_system system;
+    system.publish(data);
+    nav_volume_sync_options options;
+    options.max_tiles = 64;
+    options.max_time = std::chrono::microseconds(500);
+    options.views = {math::vec3(0.0f)};
+    std::vector<double> frames;
+    while(frames.empty() || system.get_pending_tile_count() > 0)
+    {
+        frames.push_back(time_bench_ms(
+            [&]
+            {
+                system.sync_volumes(*scn.registry, *world, true, options);
+                // A query that frame: the island tables are made again over every tile in.
+                (void)world->get_poly_index(0);
+            }));
+        note_progress();
+    }
+    std::sort(frames.begin(), frames.end());
+    print_bench(fmt::format("Streaming {} tiles at 0.5 ms a frame: frames", count).c_str(), double(frames.size()), "", "-");
+    print_bench("  the slowest of those frames, island tables included", frames.back(), "ms", "-");
+    print_bench("  the median frame", get_median(frames), "ms", "-");
+}
+
 void run_navigation_bench(rtti::context& ctx)
 {
     (void)ctx;
@@ -1272,6 +1490,9 @@ void run_navigation_bench(rtti::context& ctx)
     build_crowd_tiles(*open, ground, tiles, tiles);
     bench_crowd(*open, 500, false, "Crowd step, 500 agents with avoidance (median)", "<= 1.0 ms");
     bench_crowd(*open, 2000, true, "Crowd step, 2000 agents in one group, one shared field (median)", "<= 2.0 ms");
+
+    bench_streaming(208.0f, "<= 300 ms on all cores");
+    bench_streaming(368.0f, "-");
 }
 
 void run_navigation_crowd_suite(rtti::context& ctx)

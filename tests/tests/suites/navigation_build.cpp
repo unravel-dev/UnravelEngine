@@ -873,7 +873,7 @@ auto plan_volume(entt::registry& registry, entt::handle volume) -> nav_volume_pl
     const auto info = get_nav_volume_info(volume);
     nav_scene_sources sources;
     sources.gather(registry, {info}, NAV_DEFAULT_TILE_SIZE);
-    return plan_nav_volume(info, sources, {nav_agent_type{}}, NAV_DEFAULT_TILE_SIZE);
+    return plan_nav_volume(info, sources, {nav_agent_type{}}, NAV_DEFAULT_TILE_SIZE, {});
 }
 
 auto find_plan_tile(const nav_volume_plan& plan, const nav_tile_coord& coord) -> const nav_tile_plan*
@@ -1035,7 +1035,7 @@ void test_volume_file_applies()
     nav_built_tiles built;
     for(const auto& [coord, result] : results)
     {
-        built[{result.agent_type, coord}] = {result.source_hash, result.output.data, result.output.voxel_cache};
+        built[{result.agent_type, coord}] = {result.source_hash, result.output.data, result.output.voxel_cache, result.output.graph};
     }
     const auto assembled = assemble_nav_data(plan, built);
     require(assembled != nullptr, "the scheduler's tiles assemble into the file");

@@ -14,6 +14,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace unravel::nav_internal
 {
@@ -42,10 +43,12 @@ class nav_engine_filter final : public dtQueryFilter
 public:
     void setup(const nav_world& world, const nav_query_filter& filter, const nav_poly_index* index)
     {
+        has_own_costs_ = false;
         for(uint32_t area = 0; area < NAV_MAX_AREAS; ++area)
         {
             const float cost = filter.costs[area];
             costs_[area] = cost >= 0.0f && std::isfinite(cost) ? cost : world.get_area_cost(uint8_t(area));
+            has_own_costs_ = has_own_costs_ || costs_[area] != world.get_area_cost(uint8_t(area));
         }
         excluded_ = filter.excluded_areas | (1u << nav_area::not_walkable);
         index_ = index;
@@ -89,6 +92,18 @@ public:
     auto get_cost(uint8_t area) const -> float
     {
         return area < NAV_MAX_AREAS ? costs_[area] : 1.0f;
+    }
+
+    /// The least a metre of any area this filter walks costs, never below nav_min_search_cost.
+    auto get_cheapest_cost() const -> float
+    {
+        return 1.0f / search_scale_;
+    }
+
+    /// Whether an area costs this filter other than the project's cost: the tiles' graphs hold the project's.
+    auto has_own_costs() const -> bool
+    {
+        return has_own_costs_;
     }
 
     /// Whether the filter keeps off any area besides Not Walkable, or an overlay may keep it off polygons.
@@ -156,6 +171,7 @@ private:
     uint32_t island_ = 0;
     /// What the search multiplies every cost by, so no metre costs it less than 1.
     float search_scale_ = 1.0f;
+    bool has_own_costs_ = false;
 };
 
 /// What one query works with: this thread's Detour query, the tables and the filter.
@@ -205,5 +221,30 @@ void search_nav_path_from(nav_query_context& context,
                           const math::vec3& from,
                           const math::vec3& to,
                           nav_path& out);
+
+/// What a search over the tiles' graphs came to.
+enum class nav_route_outcome
+{
+    /// It did not run: the graphs do not suit these ends or this filter.
+    skipped,
+    /// It found the corridor.
+    found,
+    /// It ran and found no way: running it again finds none either.
+    failed,
+};
+
+/**
+ * @brief The corridor from @p start to @p target found over the tiles' graphs: a search over the rows of the tiles
+ * between them chooses the tiles to cross, then Detour finds the way inside those tiles and the ones beside them, a few
+ * at a time. Skipped, with @p corridor left to the plain search, when both lie in one tile, when a tile at either end
+ * has no graph, or with @p only_far when they are fewer tiles apart than the graphs pay off at or the filter costs the
+ * areas its own way. Adds the polygons looked at to @p explored.
+ */
+auto search_nav_tile_route(nav_query_context& context,
+                           const nav_snap& start,
+                           const nav_snap& target,
+                           std::vector<dtPolyRef>& corridor,
+                           uint32_t& explored,
+                           bool only_far) -> nav_route_outcome;
 
 } // namespace unravel::nav_internal

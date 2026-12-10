@@ -118,6 +118,8 @@ namespace Unravel.Core
         /// <remarks>
         /// A volume set to Bake In Game has no mesh until this is called, and builds again only when it is called
         /// again. Obstacles and areas change its tiles afterwards as they do any volume's, by its Runtime Updates.
+        /// While a <see cref="NavBuildAroundComponent"/> is active, the volumes keep only the tiles around those
+        /// entities built, without this call, and this call builds and waits for the tiles wanted now.
         /// </remarks>
         /// <param name="cancellationToken">Stops waiting; the tiles still build. Without one, waiting stops when play
         /// stops.</param>

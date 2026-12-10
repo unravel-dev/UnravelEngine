@@ -6,6 +6,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/navigation/ecs/components/nav_agent_component.h>
 #include <engine/navigation/ecs/components/nav_link_component.h>
+#include <engine/navigation/ecs/components/nav_build_around_component.h>
 #include <engine/navigation/ecs/components/nav_obstacle_component.h>
 #include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/navigation/nav_obstacles.h>
@@ -824,6 +825,36 @@ auto internal_m2n_nav_obstacle_is_carved(entt::entity id) -> bool
     return ctx.get_cached<nav_system>().get_runtime().is_obstacle_carved(get_nav_obstacle_marks(e).id);
 }
 
+// --- build around ----------------------------------------------------------------------------------------------------
+
+auto internal_m2n_nav_build_around_get_build_radius(entt::entity id) -> float
+{
+    const auto* around = safe_get_component<nav_build_around_component>(id);
+    return around != nullptr ? around->build_radius : 0.0f;
+}
+
+void internal_m2n_nav_build_around_set_build_radius(entt::entity id, float value)
+{
+    if(auto* around = safe_get_component<nav_build_around_component>(id))
+    {
+        around->build_radius = std::max(value, 0.0f);
+    }
+}
+
+auto internal_m2n_nav_build_around_get_drop_radius(entt::entity id) -> float
+{
+    const auto* around = safe_get_component<nav_build_around_component>(id);
+    return around != nullptr ? around->drop_radius : 0.0f;
+}
+
+void internal_m2n_nav_build_around_set_drop_radius(entt::entity id, float value)
+{
+    if(auto* around = safe_get_component<nav_build_around_component>(id))
+    {
+        around->drop_radius = std::max(value, 0.0f);
+    }
+}
+
 } // namespace
 
 void register_nav_agent_script_bindings()
@@ -843,6 +874,14 @@ void register_nav_agent_script_bindings()
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_get_still_time);
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_set_still_time);
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_is_carved);
+    }
+
+    {
+        auto reg = dotnet::internal_call_registry("Unravel.Core.NavBuildAroundComponent");
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_build_around_get_build_radius);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_build_around_set_build_radius);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_build_around_get_drop_radius);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_build_around_set_drop_radius);
     }
 
     {

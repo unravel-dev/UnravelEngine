@@ -156,7 +156,8 @@ auto add_nav_data_to_world(const nav_data& data,
             {
                 cache = std::make_shared<const std::vector<uint8_t>>(tile.voxel_cache);
             }
-            const auto commit = world.set_tile(index, {tile.x, tile.z}, owner, tile.data, tile.source_hash, std::move(cache));
+            const auto commit =
+                world.set_tile(index, {tile.x, tile.z}, owner, tile.data, tile.source_hash, std::move(cache), tile.graph);
             added += commit == nav_tile_commit::added ? 1 : 0;
         }
     }

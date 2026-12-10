@@ -12,6 +12,9 @@
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/settings/settings.h>
 
+#include <concurrency/concurrentqueue.h>
+#include <concurrency/parallel.h>
+#include <concurrency/threading_mode.h>
 #include <filesystem/filesystem.h>
 #include <logging/logging.h>
 
@@ -29,9 +32,21 @@ namespace
 constexpr size_t RECENT_NAV_PUBLISHES = 4;
 /// The most cameras and agents builds are ordered by.
 constexpr size_t NAV_MAX_BUILD_VIEWS = 64;
+/// The longest one frame's commit point spends putting baked tiles in: a scene that streams in spreads its tiles.
+constexpr std::chrono::microseconds NAV_BAKED_TILES_TIME{500};
 } // namespace
 
-nav_system::nav_system() = default;
+/// The files the background pool read, handed back to the main thread. Kept alive by every read in flight.
+struct nav_system::load_queue
+{
+    moodycamel::ConcurrentQueue<std::pair<uint64_t, std::shared_ptr<const nav_data>>> done;
+};
+
+nav_system::nav_system()
+    : loads_(std::make_shared<load_queue>())
+{
+}
+
 nav_system::~nav_system() = default;
 
 auto nav_system::init(rtti::context& ctx) -> bool
@@ -46,6 +61,8 @@ auto nav_system::deinit(rtti::context& ctx) -> bool
     (void)ctx;
     states_.clear();
     volumes_.clear();
+    pending_.clear();
+    loaded_.clear();
     std::lock_guard<std::mutex> lock(mutex_);
     known_.clear();
     recent_.clear();
@@ -137,6 +154,82 @@ auto nav_system::configure_world(nav_world& world, const std::vector<nav_agent_t
 void nav_system::reset_volumes()
 {
     states_.clear();
+    pending_.clear();
+}
+
+auto nav_system::get_pending_tile_count() const -> size_t
+{
+    return pending_.size();
+}
+
+auto nav_system::get_loading_count() const -> size_t
+{
+    return loading_.size();
+}
+
+auto nav_system::take_data(uint64_t key, bool in_background) -> std::shared_ptr<const nav_data>
+{
+    const auto loaded = loaded_.find(key);
+    if(loaded != loaded_.end())
+    {
+        auto data = std::move(loaded->second);
+        loaded_.erase(loaded);
+        return data;
+    }
+    if(!in_background || is_single_threaded())
+    {
+        return find(key);
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = known_.find(key);
+        if(found != known_.end())
+        {
+            if(auto data = found->second.lock())
+            {
+                return data;
+            }
+            known_.erase(found);
+        }
+        if(unreadable_.count(key) != 0)
+        {
+            return nullptr;
+        }
+    }
+    if(loading_.insert(key).second)
+    {
+        // The path is resolved here: the protocols are the main thread's.
+        poolstl::get_background_pool().submit_detach(
+            [queue = loads_, key, path = fs::resolve_protocol(get_nav_bake_path(key))]()
+            {
+                std::shared_ptr<const nav_data> data = load_nav_data(path);
+                queue->done.enqueue({key, std::move(data)});
+            });
+    }
+    return nullptr;
+}
+
+void nav_system::take_loaded()
+{
+    std::pair<uint64_t, std::shared_ptr<const nav_data>> item;
+    while(loads_->done.try_dequeue(item))
+    {
+        auto& [key, data] = item;
+        loading_.erase(key);
+        if(data && data->key != key)
+        {
+            APPLOG_WARNING("The navigation file of bake {:016x} holds another bake and was ignored.", key);
+            data.reset();
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(!data)
+        {
+            unreadable_.insert(key);
+            continue;
+        }
+        known_[key] = data;
+        loaded_[key] = std::move(data);
+    }
 }
 
 void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
@@ -192,7 +285,12 @@ void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
         {
             sync_runtime(*scn.registry, world, false, {}, world.get_tile_size(), 0.0f, {});
         }
-        sync_volumes(*scn.registry, world, is_playing);
+        nav_volume_sync_options options;
+        options.max_tiles = budget.max_tiles;
+        options.max_time = NAV_BAKED_TILES_TIME;
+        options.load_in_background = true;
+        options.views = get_build_views(*scn.registry);
+        sync_volumes(*scn.registry, world, is_playing, options);
         sync_area_overlays(*scn.registry, world, is_game_running);
         sync_links(*scn.registry, world);
         if(is_game_running)
@@ -204,7 +302,7 @@ void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
                          agent_types,
                          world.get_tile_size(),
                          times.scaled.count(),
-                         get_build_views(*scn.registry));
+                         std::move(options.views));
         }
     }
     world.sync(budget);
@@ -275,6 +373,7 @@ void nav_system::sync_runtime(entt::registry& registry,
     frame.volumes = &volumes_;
     frame.agent_types = &agent_types;
     frame.tile_size = tile_size;
+    frame.area_costs = &area_costs_;
     frame.dt = dt;
     frame.views = std::move(views);
     APP_SCOPE_PERF("Navigation/Runtime Updates");
@@ -354,10 +453,15 @@ void nav_system::sync_area_overlays(entt::registry& registry, nav_world& world, 
     }
 }
 
-void nav_system::sync_volumes(entt::registry& registry, nav_world& world, bool is_playing)
+void nav_system::sync_volumes(entt::registry& registry,
+                              nav_world& world,
+                              bool is_playing,
+                              const nav_volume_sync_options& options)
 {
+    take_loaded();
     volumes_ = get_nav_volumes(registry);
     std::unordered_set<uint64_t> present;
+    std::unordered_set<uint64_t> wanted_keys;
     for(const auto& volume : volumes_)
     {
         present.insert(volume.owner);
@@ -368,6 +472,7 @@ void nav_system::sync_volumes(entt::registry& registry, nav_world& world, bool i
             if(!state.cleared_for_play)
             {
                 world.remove_owner(volume.owner);
+                drop_pending(volume.owner);
                 state = {};
                 state.cleared_for_play = true;
             }
@@ -379,6 +484,7 @@ void nav_system::sync_volumes(entt::registry& registry, nav_world& world, bool i
         {
             // The volume let go of its file (cleared, or set to bake in game): its tiles go with it.
             world.remove_owner(volume.owner);
+            drop_pending(volume.owner);
             state = {};
             continue;
         }
@@ -386,12 +492,13 @@ void nav_system::sync_volumes(entt::registry& registry, nav_world& world, bool i
         {
             continue;
         }
-        auto data = find(wanted);
+        wanted_keys.insert(wanted);
+        auto data = take_data(wanted, options.load_in_background);
         if(!data)
         {
             continue;
         }
-        apply(world, volume, *data);
+        apply(world, volume, data);
         state.key = wanted;
         state.data = std::move(data);
     }
@@ -403,20 +510,96 @@ void nav_system::sync_volumes(entt::registry& registry, nav_world& world, bool i
             continue;
         }
         world.remove_owner(it->first);
+        drop_pending(it->first);
         it = states_.erase(it);
+    }
+    // A file read for a volume that went before it was taken.
+    for(auto it = loaded_.begin(); it != loaded_.end();)
+    {
+        it = wanted_keys.count(it->first) != 0 ? std::next(it) : loaded_.erase(it);
+    }
+    put_pending(world, options);
+}
+
+void nav_system::drop_pending(uint64_t owner)
+{
+    pending_.erase(std::remove_if(pending_.begin(),
+                                  pending_.end(),
+                                  [&](const pending_tile& tile)
+                                  {
+                                      return tile.owner == owner;
+                                  }),
+                   pending_.end());
+}
+
+void nav_system::put_pending(nav_world& world, const nav_volume_sync_options& options)
+{
+    if(pending_.empty())
+    {
+        return;
+    }
+    const float tile_size = world.get_tile_size();
+    for(auto& tile : pending_)
+    {
+        const auto& source = tile.data->agent_types[tile.data_agent].tiles[tile.data_tile];
+        const math::vec2 middle((float(source.x) + 0.5f) * tile_size, (float(source.z) + 0.5f) * tile_size);
+        tile.distance = options.views.empty() ? 0.0f : std::numeric_limits<float>::max();
+        for(const auto& view : options.views)
+        {
+            tile.distance = std::min(tile.distance, math::distance(middle, math::vec2(view.x, view.z)));
+        }
+    }
+    // The nearest last, so they come off the back.
+    std::stable_sort(pending_.begin(),
+                     pending_.end(),
+                     [](const pending_tile& lhs, const pending_tile& rhs)
+                     {
+                         return lhs.distance > rhs.distance;
+                     });
+    const auto started = std::chrono::steady_clock::now();
+    size_t put = 0;
+    while(!pending_.empty() && put < options.max_tiles)
+    {
+        // In the budget's own unit: an unlimited budget in the clock's finer one would overflow.
+        const auto spent = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started);
+        if(put > 0 && spent >= options.max_time)
+        {
+            break;
+        }
+        const pending_tile tile = std::move(pending_.back());
+        pending_.pop_back();
+        const auto& source = tile.data->agent_types[tile.data_agent].tiles[tile.data_tile];
+        std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
+        if(!source.voxel_cache.empty())
+        {
+            voxel_cache = std::make_shared<const std::vector<uint8_t>>(source.voxel_cache);
+        }
+        const nav_tile_coord coord{source.x, source.z};
+        world.set_tile(tile.agent_type,
+                       coord,
+                       tile.owner,
+                       source.data,
+                       source.source_hash,
+                       std::move(voxel_cache),
+                       source.graph);
+        // While the game plays, the marks over the tile go in again: an obstacle that stood there before it came.
+        runtime_.on_baked_tile_placed(tile.owner, tile.agent_type, coord);
+        ++put;
     }
 }
 
-void nav_system::apply(nav_world& world, const nav_volume_info& volume, const nav_data& data)
+void nav_system::apply(nav_world& world, const nav_volume_info& volume, const std::shared_ptr<const nav_data>& data)
 {
-    if(data.tile_size != world.get_tile_size() || !data.is_current())
+    drop_pending(volume.owner);
+    if(data->tile_size != world.get_tile_size() || !data->is_current())
     {
         return;
     }
     const auto& world_types = world.get_agent_types();
     std::set<std::pair<uint32_t, nav_tile_coord>> kept;
-    for(const auto& agent : data.agent_types)
+    for(size_t agent_slot = 0; agent_slot < data->agent_types.size(); ++agent_slot)
     {
+        const auto& agent = data->agent_types[agent_slot];
         const auto found = std::find_if(world_types.begin(),
                                         world_types.end(),
                                         [&](const nav_agent_type& type)
@@ -433,8 +616,9 @@ void nav_system::apply(nav_world& world, const nav_volume_info& volume, const na
         {
             continue;
         }
-        for(const auto& tile : agent.tiles)
+        for(size_t tile_slot = 0; tile_slot < agent.tiles.size(); ++tile_slot)
         {
+            const auto& tile = agent.tiles[tile_slot];
             const nav_tile_coord coord{tile.x, tile.z};
             kept.insert({index, coord});
             const auto* existing = world.find_tile(index, coord);
@@ -442,12 +626,13 @@ void nav_system::apply(nav_world& world, const nav_volume_info& volume, const na
             {
                 continue;
             }
-            std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
-            if(!tile.voxel_cache.empty())
-            {
-                voxel_cache = std::make_shared<const std::vector<uint8_t>>(tile.voxel_cache);
-            }
-            world.set_tile(index, coord, volume.owner, tile.data, tile.source_hash, std::move(voxel_cache));
+            pending_tile pending;
+            pending.owner = volume.owner;
+            pending.agent_type = index;
+            pending.data_agent = agent_slot;
+            pending.data_tile = tile_slot;
+            pending.data = data;
+            pending_.push_back(std::move(pending));
         }
     }
     for(uint32_t index = 0; index < uint32_t(world_types.size()); ++index)

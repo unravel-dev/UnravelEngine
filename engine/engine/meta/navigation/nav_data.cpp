@@ -16,6 +16,12 @@ SAVE(nav_data_tile)
     try_save(ar, ser20::make_nvp("source_hash", obj.source_hash));
     try_save(ar, ser20::make_nvp("data", serialization::packed(obj.data)));
     try_save(ar, ser20::make_nvp("voxel_cache", serialization::packed(obj.voxel_cache)));
+    static const nav_tile_graph no_graph;
+    const auto& graph = obj.graph ? *obj.graph : no_graph;
+    try_save(ar, ser20::make_nvp("graph_polygon_count", graph.polygon_count));
+    try_save(ar, ser20::make_nvp("graph_rows", serialization::packed(graph.rows)));
+    try_save(ar, ser20::make_nvp("graph_costs", serialization::packed(graph.costs)));
+    try_save(ar, ser20::make_nvp("graph_unit", graph.unit));
 }
 SAVE_INSTANTIATE(nav_data_tile, ser20::oarchive_binary_t);
 
@@ -27,6 +33,12 @@ LOAD(nav_data_tile)
     try_load(ar, ser20::make_nvp("source_hash", obj.source_hash));
     try_load(ar, ser20::make_nvp("data", serialization::packed(obj.data)));
     try_load(ar, ser20::make_nvp("voxel_cache", serialization::packed(obj.voxel_cache)));
+    auto graph = std::make_shared<nav_tile_graph>();
+    try_load(ar, ser20::make_nvp("graph_polygon_count", graph->polygon_count));
+    try_load(ar, ser20::make_nvp("graph_rows", serialization::packed(graph->rows)));
+    try_load(ar, ser20::make_nvp("graph_costs", serialization::packed(graph->costs)));
+    try_load(ar, ser20::make_nvp("graph_unit", graph->unit));
+    obj.graph = graph->polygon_count > 0 && graph->is_whole() ? std::move(graph) : nullptr;
 }
 LOAD_INSTANTIATE(nav_data_tile, ser20::iarchive_binary_t);
 

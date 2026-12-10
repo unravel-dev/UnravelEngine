@@ -327,26 +327,45 @@ auto measure_nav_cost(const nav_query_context& context,
 void search_nav_corridor(nav_query_context& context, const nav_snap& start, const nav_snap& target, nav_path& out)
 {
     const int budget = int(context.world->get_path_search_budget());
-    std::vector<dtPolyRef> corridor(static_cast<size_t>(budget));
-    int count = 0;
+    std::vector<dtPolyRef> corridor;
     const float start_position[3] = {start.position.x, start.position.y, start.position.z};
     const float target_position[3] = {target.position.x, target.position.y, target.position.z};
-    const dtStatus status = context.query->findPath(start.ref,
-                                                    target.ref,
-                                                    start_position,
-                                                    target_position,
-                                                    &context.filter,
-                                                    corridor.data(),
-                                                    &count,
-                                                    budget);
-    out.polygons_explored = uint32_t(context.query->getNodePool()->getNodeCount());
-    if(dtStatusFailed(status) || count == 0)
+    dtStatus status = DT_SUCCESS;
+    uint32_t explored = 0;
+    // Far apart, the tiles' graphs choose the tiles to cross; the plain search runs when they find no way. Nearer, or
+    // for a filter with its own costs, the plain search runs first, and the graphs take over when it runs out of budget.
+    const auto routed_first = search_nav_tile_route(context, start, target, corridor, explored, true);
+    if(routed_first != nav_route_outcome::found)
+    {
+        corridor.resize(static_cast<size_t>(budget));
+        int found = 0;
+        status = context.query->findPath(start.ref,
+                                         target.ref,
+                                         start_position,
+                                         target_position,
+                                         &context.filter,
+                                         corridor.data(),
+                                         &found,
+                                         budget);
+        explored += uint32_t(context.query->getNodePool()->getNodeCount());
+        corridor.resize(dtStatusFailed(status) ? 0 : size_t(found));
+        std::vector<dtPolyRef> routed;
+        const bool ran_out = dtStatusDetail(status, DT_OUT_OF_NODES) && (corridor.empty() || corridor.back() != target.ref);
+        if(ran_out && routed_first == nav_route_outcome::skipped &&
+           search_nav_tile_route(context, start, target, routed, explored, false) == nav_route_outcome::found)
+        {
+            corridor = std::move(routed);
+            status = DT_SUCCESS;
+        }
+    }
+    out.polygons_explored = explored;
+    const int count = int(corridor.size());
+    if(count == 0)
     {
         out.status = nav_path_status::failed;
         out.reason = "The search could not start from the start's polygon.";
         return;
     }
-    corridor.resize(size_t(count));
     if(corridor.back() != target.ref && out.reason.empty())
     {
         out.reason = dtStatusDetail(status, DT_OUT_OF_NODES)

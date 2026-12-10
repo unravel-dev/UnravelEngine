@@ -2,6 +2,7 @@
 
 #include <engine/navigation/ecs/components/nav_agent_component.h>
 #include <engine/navigation/ecs/components/nav_area_component.h>
+#include <engine/navigation/ecs/components/nav_build_around_component.h>
 #include <engine/navigation/ecs/components/nav_link_component.h>
 #include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
 #include <engine/navigation/ecs/components/nav_obstacle_component.h>
@@ -36,6 +37,10 @@ REFLECT_EXTERN(nav_obstacle_component);
 SAVE_EXTERN(nav_link_component);
 LOAD_EXTERN(nav_link_component);
 REFLECT_EXTERN(nav_link_component);
+
+SAVE_EXTERN(nav_build_around_component);
+LOAD_EXTERN(nav_build_around_component);
+REFLECT_EXTERN(nav_build_around_component);
 
 SAVE_EXTERN(nav_agent_component);
 LOAD_EXTERN(nav_agent_component);

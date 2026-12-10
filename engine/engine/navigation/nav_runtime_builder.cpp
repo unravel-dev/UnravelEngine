@@ -1,6 +1,7 @@
 #include "nav_runtime_builder.h"
 
 #include <engine/ecs/components/transform_component.h>
+#include <engine/navigation/ecs/components/nav_build_around_component.h>
 #include <engine/navigation/ecs/components/nav_obstacle_component.h>
 #include <engine/navigation/nav_world.h>
 
@@ -21,6 +22,25 @@ constexpr float runtime_geometry_interval = 0.5f;
 constexpr float runtime_still_tolerance = 0.01f;
 /// The longest a game build waits for colliders whose meshes still load, in seconds of the clock.
 constexpr float runtime_load_wait = 10.0f;
+/// Game seconds between reads of the colliders for the tiles Nav Build Around entities want.
+constexpr float runtime_around_interval = 0.25f;
+/// The widest a Nav Build Around reaches, in metres: a larger radius builds the volume whole.
+constexpr float runtime_around_max_radius = 4096.0f;
+
+/// The area costs of @p frame: none when it gives none.
+auto get_area_costs(const nav_runtime_frame& frame) -> const std::vector<float>&
+{
+    static const std::vector<float> none;
+    return frame.area_costs != nullptr ? *frame.area_costs : none;
+}
+
+/// How far @p point is from the tile square at @p coord, across x and z: 0 inside it.
+auto get_tile_square_distance(const math::vec2& point, const nav_tile_coord& coord, float tile_size) -> float
+{
+    const math::vec2 min(float(coord.x) * tile_size, float(coord.z) * tile_size);
+    const math::vec2 max = min + math::vec2(tile_size);
+    return math::distance(point, math::clamp(point, min, max));
+}
 
 /// Whether @p volume rebuilds in play: Runtime Updates on, and tiles to rebuild (a Bake In Game volume once built).
 auto does_volume_rebuild(const nav_volume_info& volume, const std::set<uint64_t>& built_owners) -> bool
@@ -122,6 +142,7 @@ void nav_runtime_builder::update(entt::registry& registry, nav_world& world, con
     update_volumes(registry, frame);
     update_blocking_areas(registry);
     update_links(registry);
+    update_build_around(registry, world, frame);
     if(requested_game_build_ > started_game_build_)
     {
         start_game_build(registry, world, frame);
@@ -165,6 +186,7 @@ void nav_runtime_builder::start(entt::registry& registry, const nav_runtime_fram
     }
     border_ = std::max(border_, 0.5f);
     geometry_seconds_ = runtime_geometry_interval;
+    around_seconds_ = runtime_around_interval;
     stats_ = {};
 }
 
@@ -257,6 +279,23 @@ void nav_runtime_builder::update_volumes(entt::registry& registry, const nav_run
         return;
     }
     volume_owners_ = std::move(owners);
+    // A volume that went (its scene unloaded) took its tiles with it: what was kept of them goes too.
+    const std::set<uint64_t> present(volume_owners_.begin(), volume_owners_.end());
+    for(auto it = tiles_.begin(); it != tiles_.end();)
+    {
+        const uint64_t owner = std::get<0>(it->first);
+        if(present.count(owner) != 0)
+        {
+            ++it;
+            continue;
+        }
+        if(game_pending_.erase(it->first) != 0 && game_pending_.empty() && done_game_build_ < started_game_build_)
+        {
+            done_game_build_ = started_game_build_;
+            stats_.game_build_ms = get_milliseconds_since(game_build_started_);
+        }
+        it = tiles_.erase(it);
+    }
     // A scene's areas and links are as it was baked with when it loads.
     for(auto& area : get_nav_area_volumes(registry))
     {
@@ -509,11 +548,12 @@ void nav_runtime_builder::rebuild_dirty_tiles(nav_world& world, const nav_runtim
                 request.input.max_y = volume.bounds.max.y;
                 request.input.voxel_cache = record->voxel_cache;
                 request.input.keep_voxel_cache = true;
+                request.input.area_costs = get_area_costs(frame);
                 request.source_hash = hash_nav_tile_input(request.input);
                 record->marks_hash = marks_hash;
                 record->requested_hash = request.source_hash;
                 record->is_pending = true;
-                record->is_from_sources = false;
+                record->is_from_sources = false;
                 requests.push_back(std::move(request));
             }
         }
@@ -558,52 +598,40 @@ void nav_runtime_builder::start_game_build(entt::registry& registry, nav_world& 
     {
         built_owners_.insert(volume.owner);
         changed_owners_.insert(volume.owner);
-        const auto plan = plan_nav_volume(volume, sources, *frame.agent_types, tile_size_);
+        // Around Nav Build Around entities, the tiles they want; otherwise the whole volume.
+        std::vector<nav_tile_coord> around;
+        if(!around_.empty())
+        {
+            around = get_around_tiles(volume);
+        }
+        const auto plan = plan_nav_volume(volume,
+                                          sources,
+                                          *frame.agent_types,
+                                          tile_size_,
+                                          get_area_costs(frame),
+                                          around_.empty() ? nullptr : &around);
         std::set<tile_key> planned;
         for(const auto& tile : plan.tiles)
         {
-            const tile_key key{volume.owner, tile.agent_type, tile.coord};
-            planned.insert(key);
-            tile_record record;
-            record.sources_hash = hash_nav_sources(tile.input.sources);
-            tile_request request;
-            request.key = key;
-            request.input = tile.input;
-            const math::bbox reach = tile.input.config.get_tile_bounds(tile.coord, tile.input.min_y, tile.input.max_y);
-            add_nav_area_marks(carved_, tile.agent_type, reach, request.input.marks);
-            record.marks_hash = get_extras_hash(request.input);
-            if(request.input.sources.empty())
-            {
-                // Nothing to build: the tile is empty, and so is its place in the world.
-                world.remove_tile(tile.agent_type, tile.coord, volume.owner);
-                tiles_[key] = std::move(record);
-                continue;
-            }
-            request.source_hash = hash_nav_tile_input(request.input);
-            record.requested_hash = request.source_hash;
-            record.requested_sources_hash = record.sources_hash;
-            record.is_pending = true;
-            record.is_from_sources = true;
-            record.game_build = started_game_build_;
-            tiles_[key] = std::move(record);
-            game_pending_.insert(key);
-            requests.push_back(std::move(request));
+            planned.insert({volume.owner, tile.agent_type, tile.coord});
+            add_tile_build(world, volume, tile, started_game_build_, requests);
         }
-        // Tiles of an earlier build that this one no longer has go.
+        // Tiles of an earlier build that this one no longer has go; around Nav Build Around entities, those still
+        // within a Drop Radius stay.
         for(uint32_t type = 0; type < uint32_t(world.get_agent_types().size()); ++type)
         {
             std::vector<nav_tile_coord> gone;
             for(const auto& [coord, tile] : world.get_tiles(type))
             {
-                if(tile.owner == volume.owner && planned.count({volume.owner, type, coord}) == 0)
+                const bool is_kept = !around_.empty() && !is_beyond_drop(coord);
+                if(tile.owner == volume.owner && planned.count({volume.owner, type, coord}) == 0 && !is_kept)
                 {
                     gone.push_back(coord);
                 }
             }
             for(const auto& coord : gone)
             {
-                world.remove_tile(type, coord, volume.owner);
-                tiles_.erase({volume.owner, type, coord});
+                drop_tile(world, {volume.owner, type, coord});
             }
         }
     }
@@ -621,6 +649,219 @@ void nav_runtime_builder::start_game_build(entt::registry& registry, nav_world& 
         done_game_build_ = started_game_build_;
         stats_.game_build_ms = get_milliseconds_since(game_build_started_);
     }
+    send_requests(world, requests, frame);
+}
+
+void nav_runtime_builder::add_tile_build(nav_world& world,
+                                         const nav_volume_info& volume,
+                                         const nav_tile_plan& tile,
+                                         uint32_t game_build,
+                                         std::vector<tile_request>& requests)
+{
+    const tile_key key{volume.owner, tile.agent_type, tile.coord};
+    tile_record record;
+    record.sources_hash = hash_nav_sources(tile.input.sources);
+    tile_request request;
+    request.key = key;
+    request.input = tile.input;
+    const math::bbox reach = tile.input.config.get_tile_bounds(tile.coord, tile.input.min_y, tile.input.max_y);
+    add_nav_area_marks(carved_, tile.agent_type, reach, request.input.marks);
+    record.marks_hash = get_extras_hash(request.input);
+    if(request.input.sources.empty())
+    {
+        // Nothing to build: the tile is empty, and so is its place in the world.
+        world.get_scheduler().cancel_tile(tile.agent_type, volume.owner, tile.coord);
+        world.remove_tile(tile.agent_type, tile.coord, volume.owner);
+        tiles_[key] = std::move(record);
+        return;
+    }
+    request.source_hash = hash_nav_tile_input(request.input);
+    record.requested_hash = request.source_hash;
+    record.requested_sources_hash = record.sources_hash;
+    record.is_pending = true;
+    record.is_from_sources = true;
+    record.game_build = game_build;
+    tiles_[key] = std::move(record);
+    if(game_build != 0)
+    {
+        game_pending_.insert(key);
+    }
+    requests.push_back(std::move(request));
+}
+
+void nav_runtime_builder::drop_tile(nav_world& world, const tile_key& key)
+{
+    const auto& [owner, agent_type, coord] = key;
+    world.get_scheduler().cancel_tile(agent_type, owner, coord);
+    world.remove_tile(agent_type, coord, owner);
+    tiles_.erase(key);
+    if(game_pending_.erase(key) != 0 && game_pending_.empty() && done_game_build_ < started_game_build_)
+    {
+        done_game_build_ = started_game_build_;
+        stats_.game_build_ms = get_milliseconds_since(game_build_started_);
+    }
+}
+
+auto nav_runtime_builder::get_around_tiles(const nav_volume_info& volume) const -> std::vector<nav_tile_coord>
+{
+    std::set<nav_tile_coord> coords;
+    for(const auto& point : around_)
+    {
+        const float radius = point.build_radius;
+        const auto x0 = int32_t(std::floor((point.position.x - radius) / tile_size_));
+        const auto x1 = int32_t(std::floor((point.position.x + radius) / tile_size_));
+        const auto z0 = int32_t(std::floor((point.position.y - radius) / tile_size_));
+        const auto z1 = int32_t(std::floor((point.position.y + radius) / tile_size_));
+        for(int32_t z = z0; z <= z1; ++z)
+        {
+            for(int32_t x = x0; x <= x1; ++x)
+            {
+                const nav_tile_coord coord{x, z};
+                if(does_volume_cover(volume, coord, tile_size_) &&
+                   get_tile_square_distance(point.position, coord, tile_size_) <= radius)
+                {
+                    coords.insert(coord);
+                }
+            }
+        }
+    }
+    return {coords.begin(), coords.end()};
+}
+
+auto nav_runtime_builder::is_beyond_drop(const nav_tile_coord& coord) const -> bool
+{
+    return std::all_of(around_.begin(),
+                       around_.end(),
+                       [&](const around_point& point)
+                       {
+                           return get_tile_square_distance(point.position, coord, tile_size_) > point.drop_radius;
+                       });
+}
+
+void nav_runtime_builder::update_build_around(entt::registry& registry, nav_world& world, const nav_runtime_frame& frame)
+{
+    around_.clear();
+    auto view = registry.view<nav_build_around_component, transform_component, active_component>();
+    for(const auto entity : view)
+    {
+        const auto& component = view.get<nav_build_around_component>(entity);
+        const math::vec3 position(view.get<transform_component>(entity).get_position_global());
+        around_point point;
+        point.position = math::vec2(position.x, position.z);
+        point.build_radius = std::clamp(component.build_radius, 0.0f, runtime_around_max_radius);
+        point.drop_radius = std::clamp(component.drop_radius, point.build_radius, runtime_around_max_radius);
+        around_.push_back(point);
+    }
+    stats_.around_entities = uint32_t(around_.size());
+    stats_.around_tiles = 0;
+    if(around_.empty())
+    {
+        return;
+    }
+    std::vector<nav_volume_info> volumes;
+    for(const auto& volume : *frame.volumes)
+    {
+        if(volume.bake == nav_bake::in_game)
+        {
+            volumes.push_back(volume);
+        }
+    }
+    std::set<uint64_t> owners;
+    for(const auto& volume : volumes)
+    {
+        owners.insert(volume.owner);
+    }
+    // Tiles past every Drop Radius go, every frame: dropping reads no colliders.
+    std::vector<tile_key> dropped;
+    for(const auto& [key, record] : tiles_)
+    {
+        if(owners.count(std::get<0>(key)) != 0 && is_beyond_drop(std::get<2>(key)))
+        {
+            dropped.push_back(key);
+        }
+    }
+    for(const auto& key : dropped)
+    {
+        drop_tile(world, key);
+        changed_owners_.insert(std::get<0>(key));
+    }
+    for(const auto& [key, record] : tiles_)
+    {
+        stats_.around_tiles += owners.count(std::get<0>(key)) != 0 ? 1u : 0u;
+    }
+
+    around_seconds_ += frame.dt;
+    if(around_seconds_ < runtime_around_interval)
+    {
+        return;
+    }
+    // The tiles wanted that are not built, by volume.
+    std::vector<std::pair<const nav_volume_info*, std::vector<nav_tile_coord>>> missing;
+    for(const auto& volume : volumes)
+    {
+        std::vector<nav_tile_coord> coords;
+        for(const auto& coord : get_around_tiles(volume))
+        {
+            for(uint32_t type = 0; type < uint32_t(frame.agent_types->size()) && type < 32; ++type)
+            {
+                if(volume.agent_types.has(type) && tiles_.count({volume.owner, type, coord}) == 0)
+                {
+                    coords.push_back(coord);
+                    break;
+                }
+            }
+        }
+        if(!coords.empty())
+        {
+            missing.emplace_back(&volume, std::move(coords));
+        }
+    }
+    if(missing.empty())
+    {
+        return;
+    }
+    around_seconds_ = 0.0f;
+    const auto started = std::chrono::steady_clock::now();
+    nav_scene_sources sources;
+    sources.gather(registry, volumes, tile_size_);
+    std::vector<tile_request> requests;
+    for(auto& [volume, coords] : missing)
+    {
+        // A tile with a collider whose mesh still loads waits for it: built now, it would miss it for good.
+        std::vector<nav_tile_coord> ready;
+        for(const auto& coord : coords)
+        {
+            const math::bbox square(math::vec3(float(coord.x) * tile_size_, volume->bounds.min.y, float(coord.z) * tile_size_),
+                                    math::vec3(float(coord.x + 1) * tile_size_, volume->bounds.max.y, float(coord.z + 1) * tile_size_));
+            if(sources.get_pending(*volume, square) == 0)
+            {
+                ready.push_back(coord);
+            }
+        }
+        if(ready.empty())
+        {
+            continue;
+        }
+        built_owners_.insert(volume->owner);
+        changed_owners_.insert(volume->owner);
+        const auto plan = plan_nav_volume(*volume, sources, *frame.agent_types, tile_size_, get_area_costs(frame), &ready);
+        for(const auto& tile : plan.tiles)
+        {
+            if(tiles_.count({volume->owner, tile.agent_type, tile.coord}) == 0)
+            {
+                add_tile_build(world, *volume, tile, 0, requests);
+            }
+        }
+    }
+    // Obstacles cut out over the new tiles are in their marks already; they learn which tiles hold them.
+    for(auto& [id, state] : obstacles_)
+    {
+        if(state.is_carving)
+        {
+            find_carved_tiles(state, frame);
+        }
+    }
+    stats_.around_check_ms = get_milliseconds_since(started);
     send_requests(world, requests, frame);
 }
 
@@ -649,7 +890,7 @@ void nav_runtime_builder::check_geometry(entt::registry& registry, nav_world& wo
             // A collider's mesh still loads: the volume is read again at the next check.
             continue;
         }
-        const auto plan = plan_nav_volume(volume, sources, *frame.agent_types, tile_size_);
+        const auto plan = plan_nav_volume(volume, sources, *frame.agent_types, tile_size_, get_area_costs(frame));
         for(const auto& tile : plan.tiles)
         {
             const tile_key key{volume.owner, tile.agent_type, tile.coord};
@@ -699,7 +940,7 @@ void nav_runtime_builder::check_geometry(entt::registry& registry, nav_world& wo
             record.requested_hash = request.source_hash;
             record.requested_sources_hash = sources_hash;
             record.is_pending = true;
-            record.is_from_sources = true;
+            record.is_from_sources = true;
             requests.push_back(std::move(request));
         }
     }
@@ -777,6 +1018,16 @@ void nav_runtime_builder::on_tile_built(const nav_build_result& result)
     }
 }
 
+void nav_runtime_builder::on_baked_tile_placed(uint64_t owner, uint32_t agent_type, const nav_tile_coord& coord)
+{
+    if(!is_active_)
+    {
+        return;
+    }
+    tiles_.erase({owner, agent_type, coord});
+    dirty_.insert(coord);
+}
+
 void nav_runtime_builder::update_avoided_obstacles()
 {
     avoided_.clear();
@@ -847,6 +1098,8 @@ auto nav_runtime_builder::end(nav_world& world) -> std::set<uint64_t>
     built_owners_.clear();
     avoided_.clear();
     game_pending_.clear();
+    around_.clear();
+    around_seconds_ = 0.0f;
     // A build asked for and not finished counts as done: its play is over.
     done_game_build_ = requested_game_build_;
     started_game_build_ = requested_game_build_;

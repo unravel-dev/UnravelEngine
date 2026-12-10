@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -22,6 +23,19 @@
 namespace unravel
 {
 class nav_world;
+
+/// How one commit point puts the volumes' baked tiles in.
+struct nav_volume_sync_options
+{
+    /// The most baked tiles put in, and the longest spent putting them in: a scene that streams in spreads its tiles
+    /// over frames. The tiles nearest the views go first.
+    size_t max_tiles = std::numeric_limits<size_t>::max();
+    std::chrono::microseconds max_time = std::chrono::microseconds::max();
+    std::vector<math::vec3> views;
+    /// Whether a volume's file not read yet is read on the background pool, the volume waiting for it, rather than at
+    /// once on the calling thread.
+    bool load_in_background = false;
+};
 
 /**
  * @class nav_system
@@ -64,14 +78,20 @@ public:
     static auto configure_world(nav_world& world, const std::vector<nav_agent_type>& agent_types, float tile_size) -> bool;
 
     /**
-     * @brief Puts the baked tiles of @p registry's volumes in @p world, as their bake keys name them, and removes the tiles
-     * of volumes no longer there. While @p is_playing, Bake In Game volumes start with no tiles. Main thread, at the
-     * commit point.
+     * @brief Puts the baked tiles of @p registry's volumes in @p world, as their bake keys name them, within the budget
+     * of @p options, and removes the tiles of volumes no longer there at once. While @p is_playing, Bake In Game volumes
+     * start with no tiles. Main thread, at the commit point.
      */
-    void sync_volumes(entt::registry& registry, nav_world& world, bool is_playing);
+    void sync_volumes(entt::registry& registry, nav_world& world, bool is_playing, const nav_volume_sync_options& options = {});
 
     /// Forgets which data each volume has in the world: the next sync puts it in again.
     void reset_volumes();
+
+    /// The baked tiles waiting for a commit point's budget to go in.
+    auto get_pending_tile_count() const -> size_t;
+
+    /// The volume files being read on the background pool.
+    auto get_loading_count() const -> size_t;
 
     /**
      * @brief While @p is_game_running, gives the Nav Areas in Mark Volume mode that appeared, moved or changed since
@@ -108,13 +128,42 @@ private:
         bool cleared_for_play = false;
     };
 
+    /// A baked tile waiting to go in.
+    struct pending_tile
+    {
+        uint64_t owner = 0;
+        /// The world's agent type, and the tile's place in the data's lists.
+        uint32_t agent_type = 0;
+        size_t data_agent = 0;
+        size_t data_tile = 0;
+        std::shared_ptr<const nav_data> data;
+        float distance = 0.0f;
+    };
+    struct load_queue;
+
     void on_frame_update(rtti::context& ctx, const frame_times& times);
     /// The cameras and the first agents of @p registry: where builds matter first.
     static auto get_build_views(entt::registry& registry) -> std::vector<math::vec3>;
-    /// Sets @p data's tiles in @p world for @p volume and removes the volume's tiles @p data does not have.
-    static void apply(nav_world& world, const nav_volume_info& volume, const nav_data& data);
+    /**
+     * @brief Removes the volume's tiles @p data does not have from @p world at once, and queues those it has that the
+     * world does not hold as built.
+     */
+    void apply(nav_world& world, const nav_volume_info& volume, const std::shared_ptr<const nav_data>& data);
+    /// Puts queued tiles in, nearest the views first, within the budget of @p options.
+    void put_pending(nav_world& world, const nav_volume_sync_options& options);
+    /// Drops the queued tiles of @p owner.
+    void drop_pending(uint64_t owner);
+    /// The data of @p key when it is at hand; otherwise reads it, at once or on the background pool.
+    auto take_data(uint64_t key, bool in_background) -> std::shared_ptr<const nav_data>;
+    /// Takes the files the background pool finished reading.
+    void take_loaded();
 
     std::unordered_map<uint64_t, volume_state> states_;
+    std::vector<pending_tile> pending_;
+    std::shared_ptr<load_queue> loads_;
+    /// The keys being read, and the files read and not yet taken by a volume.
+    std::unordered_set<uint64_t> loading_;
+    std::unordered_map<uint64_t, std::shared_ptr<const nav_data>> loaded_;
     std::vector<nav_volume_info> volumes_;
     /// Each Mark Volume area's hash when play started, by owner, and the hash of each overlay set since.
     std::unordered_map<uint64_t, uint64_t> play_start_areas_;

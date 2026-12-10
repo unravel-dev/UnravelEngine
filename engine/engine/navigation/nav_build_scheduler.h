@@ -77,6 +77,9 @@ public:
     /// Makes every queued and running build of @p owner's tiles stale: none of them is handed back.
     void cancel_owner(uint64_t owner);
 
+    /// Makes the queued and running builds of @p owner's tile at @p coord of @p agent_type stale.
+    void cancel_tile(uint32_t agent_type, uint64_t owner, const nav_tile_coord& coord);
+
     /// Makes every queued and running build stale.
     void cancel_all();
 

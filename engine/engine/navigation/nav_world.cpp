@@ -295,7 +295,8 @@ auto nav_world::set_tile(uint32_t agent_type,
                          uint64_t owner,
                          std::vector<uint8_t> data,
                          uint64_t source_hash,
-                         std::shared_ptr<const std::vector<uint8_t>> voxel_cache) -> nav_tile_commit
+                         std::shared_ptr<const std::vector<uint8_t>> voxel_cache,
+                         std::shared_ptr<const nav_tile_graph> graph) -> nav_tile_commit
 {
     if(agent_type >= meshes_.size())
     {
@@ -346,6 +347,7 @@ auto nav_world::set_tile(uint32_t agent_type,
     tile.source_hash = source_hash;
     tile.data = std::move(data);
     tile.voxel_cache = std::move(voxel_cache);
+    tile.graph = std::move(graph);
     auto& placed = slot.tiles[coord];
     placed = std::move(tile);
     ++revision_;
@@ -668,7 +670,8 @@ auto nav_world::sync(const nav_sync_budget& budget) -> size_t
                                      result.owner,
                                      std::move(output.data),
                                      result.source_hash,
-                                     std::move(output.voxel_cache));
+                                     std::move(output.voxel_cache),
+                                     std::move(output.graph));
         swapped += commit == nav_tile_commit::added || commit == nav_tile_commit::removed ? 1 : 0;
     }
     answer_requests(budget.max_requests);

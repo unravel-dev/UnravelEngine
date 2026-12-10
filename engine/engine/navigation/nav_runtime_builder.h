@@ -40,6 +40,11 @@ struct nav_runtime_stats
     bool is_game_build_running = false;
     /// How long the last read of the colliders for Runtime Updates Geometry took, in milliseconds.
     float geometry_check_ms = 0.0f;
+    /// The active Nav Build Around entities, the tiles of Bake In Game volumes kept built around them, and how long the
+    /// last read of the colliders for them took, in milliseconds.
+    uint32_t around_entities = 0;
+    uint32_t around_tiles = 0;
+    float around_check_ms = 0.0f;
 };
 
 /// What one frame of play hands the runtime builder.
@@ -50,6 +55,8 @@ struct nav_runtime_frame
     /// The project's agent types and tile size.
     const std::vector<nav_agent_type>* agent_types = nullptr;
     float tile_size = NAV_DEFAULT_TILE_SIZE;
+    /// What a metre of each of the project's areas costs, by area, for the tiles' graphs; null for 1 everywhere.
+    const std::vector<float>* area_costs = nullptr;
     /// The game's time since the last frame, in seconds: 0 while paused.
     float dt = 0.0f;
     /// Where builds matter first: the cameras and the agents. Tiles nearer them are asked for first.
@@ -65,7 +72,9 @@ struct nav_runtime_frame
  *   and new place again;
  * - a volume with Runtime Updates Geometry reads its colliders twice a second, and builds a tile whose colliders
  *   changed again from them;
- * - BuildAsync builds every Bake In Game volume.
+ * - BuildAsync builds every Bake In Game volume;
+ * - while a Nav Build Around is active, every Bake In Game volume keeps built its tiles within Build Radius of one, and
+ *   drops those farther than Drop Radius from all of them; BuildAsync then builds only the tiles wanted now.
  * Only volumes with Runtime Updates Obstacles or Geometry rebuild; under the others an obstacle is only steered round.
  * Tiles are asked for nearest the views first, on the world's scheduler, and swap in at the commit point. When play
  * ends, end() says which volumes it changed, so their baked tiles go back in.
@@ -105,6 +114,12 @@ public:
 
     /// Hands a finished build to the builder: the world raises this at the commit point (nav_world::on_tile_built).
     void on_tile_built(const nav_build_result& result);
+
+    /**
+     * @brief Tells the builder a baked tile of @p owner went in while the game plays, after its volume came (a scene that
+     * streamed in): the tile is taken as it now stands and the marks over it are cut in again.
+     */
+    void on_baked_tile_placed(uint64_t owner, uint32_t agent_type, const nav_tile_coord& coord);
 
 private:
     /// A tile of a volume for one agent type.
@@ -156,6 +171,14 @@ private:
         float distance = 0.0f;
     };
 
+    /// A Nav Build Around as this frame found it, across x and z.
+    struct around_point
+    {
+        math::vec2 position{0.0f};
+        float build_radius = 0.0f;
+        float drop_radius = 0.0f;
+    };
+
     void start(entt::registry& registry, const nav_runtime_frame& frame);
     void update_obstacles(entt::registry& registry, const nav_runtime_frame& frame);
     /**
@@ -172,6 +195,26 @@ private:
     using link_place_map = std::map<uint32_t, std::pair<uint64_t, math::bbox>>;
     static auto get_link_places(const std::vector<nav_link_source>& links) -> link_place_map;
     void start_game_build(entt::registry& registry, nav_world& world, const nav_runtime_frame& frame);
+    /**
+     * @brief Finds the Nav Build Around entities; drops the Bake In Game tiles past every Drop Radius and, at most every
+     * quarter second of game time, asks for those within a Build Radius that are not built.
+     */
+    void update_build_around(entt::registry& registry, nav_world& world, const nav_runtime_frame& frame);
+    /// The tiles of @p volume within Build Radius of a Nav Build Around.
+    auto get_around_tiles(const nav_volume_info& volume) const -> std::vector<nav_tile_coord>;
+    /// Whether the tile at @p coord lies farther than Drop Radius from every Nav Build Around.
+    auto is_beyond_drop(const nav_tile_coord& coord) const -> bool;
+    /// Forgets the tile of @p key and takes it out of the world, its build cancelled.
+    void drop_tile(nav_world& world, const tile_key& key);
+    /**
+     * @brief Records @p tile of @p volume as built from its colliders and adds its request to @p requests, as part of
+     * game build @p game_build (0 for none). A tile with nothing to build is taken out of the world instead.
+     */
+    void add_tile_build(nav_world& world,
+                        const nav_volume_info& volume,
+                        const nav_tile_plan& tile,
+                        uint32_t game_build,
+                        std::vector<tile_request>& requests);
     void check_geometry(entt::registry& registry, nav_world& world, const nav_runtime_frame& frame);
     void rebuild_dirty_tiles(nav_world& world, const nav_runtime_frame& frame);
     void send_requests(nav_world& world, std::vector<tile_request>& requests, const nav_runtime_frame& frame);
@@ -227,6 +270,9 @@ private:
     std::chrono::steady_clock::time_point game_build_started_;
     /// Game seconds since colliders were last read for Runtime Updates Geometry.
     float geometry_seconds_ = 0.0f;
+    /// The Nav Build Around entities this frame, and game seconds since colliders were last read for them.
+    std::vector<around_point> around_;
+    float around_seconds_ = 0.0f;
     nav_runtime_stats stats_;
 };
 

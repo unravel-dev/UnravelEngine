@@ -457,6 +457,24 @@ auto nav_scene_sources::get_pending(const nav_volume_info& volume) const -> uint
     return count;
 }
 
+auto nav_scene_sources::get_pending(const nav_volume_info& volume, const math::bbox& region) const -> uint32_t
+{
+    const math::vec3 margin(tile_size_);
+    uint32_t count = 0;
+    for(const auto& item : indexes_)
+    {
+        if(!is_same_gather(item.settings, volume.gather))
+        {
+            continue;
+        }
+        for(const auto& position : item.pending_at)
+        {
+            count += region.contains_point(position, margin) ? 1 : 0;
+        }
+    }
+    return count;
+}
+
 auto nav_scene_sources::get_hash() const -> uint64_t
 {
     return hash_;
@@ -480,18 +498,25 @@ auto hash_nav_tile_input(const nav_tile_input& input) -> uint64_t
     {
         hash = mix_volume_value(hash, hash_nav_links(input.links));
     }
+    hash = mix_volume_value(hash, uint64_t(input.area_costs.size()));
+    for(const float cost : input.area_costs)
+    {
+        hash = mix_volume_value(hash, cost);
+    }
     return hash;
 }
 
 auto plan_nav_volume(const nav_volume_info& volume,
                      const nav_scene_sources& sources,
                      const std::vector<nav_agent_type>& agent_types,
-                     float tile_size) -> nav_volume_plan
+                     float tile_size,
+                     const std::vector<float>& area_costs,
+                     const std::vector<nav_tile_coord>* only) -> nav_volume_plan
 {
     nav_volume_plan plan;
     plan.owner = volume.owner;
     plan.tile_size = tile_size;
-    const auto coords = get_nav_volume_tiles(volume, tile_size);
+    const auto coords = only != nullptr ? *only : get_nav_volume_tiles(volume, tile_size);
     const auto* index = sources.find_index(volume.gather);
     // The file is the volume's own: two volumes alike in all else never share one.
     uint64_t key = mix_volume_value(0, volume.owner);
@@ -522,6 +547,7 @@ auto plan_nav_volume(const nav_volume_info& volume,
             tile.input.min_y = volume.bounds.min.y;
             tile.input.max_y = volume.bounds.max.y;
             tile.input.keep_voxel_cache = volume.runtime_updates != nav_runtime_updates::off;
+            tile.input.area_costs = area_costs;
             const math::bbox reach = config.get_tile_bounds(coord, volume.bounds.min.y, volume.bounds.max.y);
             if(index != nullptr)
             {
@@ -574,6 +600,7 @@ auto assemble_nav_data(const nav_volume_plan& plan, const nav_built_tiles& built
             {
                 saved.voxel_cache = *found->second.voxel_cache;
             }
+            saved.graph = found->second.graph;
             type.tiles.push_back(std::move(saved));
         }
         data->agent_types.push_back(std::move(type));
@@ -626,7 +653,10 @@ auto build_nav_volume(const nav_volume_plan& plan, std::vector<std::string>* err
             }
             continue;
         }
-        built[{tile.agent_type, tile.coord}] = nav_built_tile{tile.hash, std::move(output.data), std::move(output.voxel_cache)};
+        built[{tile.agent_type, tile.coord}] = nav_built_tile{tile.hash,
+                                                                std::move(output.data),
+                                                                std::move(output.voxel_cache),
+                                                                std::move(output.graph)};
     }
     if(failed)
     {

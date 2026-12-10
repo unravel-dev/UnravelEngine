@@ -624,6 +624,61 @@ LOAD(nav_link_component)
 LOAD_INSTANTIATE(nav_link_component, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(nav_link_component, ser20::iarchive_binary_t);
 
+REFLECT(nav_build_around_component)
+{
+    entt::meta_factory<nav_build_around_component>{}
+        .type("nav_build_around_component"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "nav_build_around_component"},
+            entt::attribute{"category", "Navigation"},
+            entt::attribute{"pretty_name", "Nav Build Around"},
+        })
+        .func<&component_meta<nav_build_around_component>::exists>("component_exists"_hs)
+        .func<&component_meta<nav_build_around_component>::add>("component_add"_hs)
+        .func<&component_meta<nav_build_around_component>::remove>("component_remove"_hs)
+        .func<&component_meta<nav_build_around_component>::save>("component_save"_hs)
+        .func<&component_meta<nav_build_around_component>::load>("component_load"_hs)
+        .data<&nav_build_around_component::build_radius>("build_radius"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "build_radius"},
+            entt::attribute{"pretty_name", "Build Radius"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 4096.0f},
+            entt::attribute{"step", 1.0f},
+            entt::attribute{"format", "%.0f m"},
+            entt::attribute{"tooltip", "While the game plays, the tiles of Bake In Game volumes that come within this "
+                                       "distance of the entity are built, the nearest first."},
+        })
+        .data<&nav_build_around_component::drop_radius>("drop_radius"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "drop_radius"},
+            entt::attribute{"pretty_name", "Drop Radius"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 4096.0f},
+            entt::attribute{"step", 1.0f},
+            entt::attribute{"format", "%.0f m"},
+            entt::attribute{"tooltip", "Tiles built that lie farther than this from every Nav Build Around are dropped. "
+                                       "Kept wider than the Build Radius, it stops a tile at the edge from being built "
+                                       "and dropped over and over."},
+        });
+}
+
+SAVE(nav_build_around_component)
+{
+    try_save(ar, ser20::make_nvp("build_radius", obj.build_radius));
+    try_save(ar, ser20::make_nvp("drop_radius", obj.drop_radius));
+}
+SAVE_INSTANTIATE(nav_build_around_component, ser20::oarchive_associative_t);
+SAVE_INSTANTIATE(nav_build_around_component, ser20::oarchive_binary_t);
+
+LOAD(nav_build_around_component)
+{
+    try_load(ar, ser20::make_nvp("build_radius", obj.build_radius));
+    try_load(ar, ser20::make_nvp("drop_radius", obj.drop_radius));
+}
+LOAD_INSTANTIATE(nav_build_around_component, ser20::iarchive_associative_t);
+LOAD_INSTANTIATE(nav_build_around_component, ser20::iarchive_binary_t);
+
 REFLECT(nav_moved_by)
 {
     entt::meta_factory<nav_moved_by>{}

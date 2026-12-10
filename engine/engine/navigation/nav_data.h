@@ -2,6 +2,7 @@
 #include <engine/engine_export.h>
 
 #include <engine/navigation/nav_settings.h>
+#include <engine/navigation/nav_tile_graph.h>
 
 #include <filesystem/filesystem.h>
 
@@ -26,6 +27,8 @@ struct nav_data_tile
     std::vector<uint8_t> data;
     /// The compressed voxel cache (make_nav_voxel_cache), for volumes whose tiles rebuild in play; empty otherwise.
     std::vector<uint8_t> voxel_cache;
+    /// The tile's graph (make_nav_tile_graph), for searches between tiles far apart; null for an empty tile.
+    std::shared_ptr<const nav_tile_graph> graph;
 };
 
 /// The tiles of one agent type, with what they were built for.
@@ -45,7 +48,7 @@ struct nav_data_agent_type
 struct nav_data
 {
     /// The version of the file's layout and of what a build writes: a file of another version is built again.
-    static constexpr uint32_t FORMAT_VERSION = 1;
+    static constexpr uint32_t FORMAT_VERSION = 2;
 
     /// The content hash of what the tiles were built from (nav_volume_plan::key), which names the file.
     uint64_t key = 0;

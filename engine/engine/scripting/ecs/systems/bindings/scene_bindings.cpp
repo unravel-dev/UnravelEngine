@@ -564,6 +564,7 @@ int register_componetns = []()
     native_comp_lut::register_native_component<nav_agent_component>("Unravel.Core.NavAgentComponent");
     native_comp_lut::register_native_component<nav_obstacle_component>("Unravel.Core.NavObstacleComponent");
     native_comp_lut::register_native_component<nav_link_component>("Unravel.Core.NavLinkComponent");
+    native_comp_lut::register_native_component<nav_build_around_component>("Unravel.Core.NavBuildAroundComponent");
     native_comp_lut::register_native_component<volume_component>("Unravel.Core.VolumeComponent");
     native_comp_lut::register_native_component<decal_component>("Unravel.Core.DecalComponent");
     native_comp_lut::register_native_component<line_component>("Unravel.Core.LineComponent");
