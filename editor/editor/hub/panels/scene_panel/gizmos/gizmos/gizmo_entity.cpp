@@ -12,6 +12,7 @@
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
+#include <engine/navigation/ecs/components/nav_build_around_component.h>
 #include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/navigation/nav_obstacles.h>
 #include <engine/navigation/nav_volume_build.h>
@@ -275,6 +276,21 @@ void draw_nav_obstacle(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
     {
         draw_nav_mark(mark, dd);
     }
+}
+
+/// A Nav Build Around's two circles round its entity: the tiles within the inner one are built, those past the outer
+/// one dropped.
+void draw_nav_build_around(entt::handle e, gfx::dd_raii& dd)
+{
+    const auto& around = e.get<nav_build_around_component>();
+    const math::vec3 position(e.get<transform_component>().get_position_global());
+    const float build = std::max(around.build_radius, 0.0f);
+    DebugDrawEncoderScopePush scope(dd.encoder);
+    dd.encoder.setWireframe(true);
+    dd.encoder.setColor(0xff40c0ff);
+    dd.encoder.drawCircle(Axis::Y, position.x, position.y, position.z, build);
+    dd.encoder.setColor(0xff306080);
+    dd.encoder.drawCircle(Axis::Y, position.x, position.y, position.z, std::max(around.drop_radius, build));
 }
 
 /// The point at @p t along a link's way from @p from to @p to, the way the crowd moves an agent on it: an arc for a
@@ -752,6 +768,11 @@ void gizmo_entity::draw(rtti::context& ctx, entt::meta_any& var, const camera& c
     if(e.all_of<nav_area_component>() && em.gizmos.show_nav_volume)
     {
         draw_nav_area(ctx, e, dd);
+    }
+
+    if(e.all_of<nav_build_around_component, transform_component>() && em.gizmos.show_nav_volume)
+    {
+        draw_nav_build_around(e, dd);
     }
 
     if(e.all_of<nav_agent_component>() && em.gizmos.show_nav_agent)

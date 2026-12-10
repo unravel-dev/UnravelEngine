@@ -59,6 +59,14 @@ void draw_nav_runtime_row(rtti::context& ctx)
     {
         line += fmt::format(" Reading the colliders took {:.2f} ms.", stats.geometry_check_ms);
     }
+    if(stats.around_entities != 0)
+    {
+        line += fmt::format(" {} tiles are kept built round {} Nav Build Around {}; reading their colliders took {:.2f} ms.",
+                            stats.around_tiles,
+                            stats.around_entities,
+                            stats.around_entities == 1 ? "entity" : "entities",
+                            stats.around_check_ms);
+    }
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("%s", line.c_str());
     ImGui::PopTextWrapPos();
@@ -284,9 +292,10 @@ void navigation_panel::draw_volume(rtti::context& ctx, const nav_volume_status& 
     ImGui::TableNextColumn();
     ImGui::Text("%zu", status.polygons);
     ImGui::TableNextColumn();
-    ImGui::TextUnformatted(format_nav_bytes(status.mesh_bytes + status.cache_bytes).c_str());
-    ImGui::SetItemTooltip("Mesh %s, voxel cache %s.",
+    ImGui::TextUnformatted(format_nav_bytes(status.mesh_bytes + status.graph_bytes + status.cache_bytes).c_str());
+    ImGui::SetItemTooltip("Mesh %s, graphs for long paths %s, voxel cache %s.",
                           format_nav_bytes(status.mesh_bytes).c_str(),
+                          format_nav_bytes(status.graph_bytes).c_str(),
                           format_nav_bytes(status.cache_bytes).c_str());
     ImGui::TableNextColumn();
     if(status.last_build_ms > 0.0)

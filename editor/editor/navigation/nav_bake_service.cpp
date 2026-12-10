@@ -57,9 +57,14 @@ auto get_volume_signature(const nav_volume_info& volume, uint64_t sources_hash, 
     return hash;
 }
 
-auto get_settings_hash(const std::vector<nav_agent_type>& agent_types, float tile_size) -> uint64_t
+auto get_settings_hash(const nav_project_settings& project) -> uint64_t
 {
-    uint64_t hash = mix_bake_value(0, tile_size);
+    const auto& agent_types = project.agent_types;
+    uint64_t hash = mix_bake_value(0, project.tile_size);
+    for(const float cost : project.area_costs)
+    {
+        hash = mix_bake_value(hash, cost);
+    }
     for(const auto& type : agent_types)
     {
         hash = XXH3_64bits_withSeed(type.name.data(), type.name.size(), hash);
@@ -118,7 +123,7 @@ auto describe_nav_volume_status(const nav_volume_status& status) -> std::string
             return fmt::format("Ready: {} tiles, {} polygons, {}.",
                                status.tiles,
                                status.polygons,
-                               format_nav_bytes(status.mesh_bytes + status.cache_bytes));
+                               format_nav_bytes(status.mesh_bytes + status.graph_bytes + status.cache_bytes));
     }
 }
 
@@ -181,8 +186,14 @@ auto nav_bake_service::is_busy() const -> bool
                        });
 }
 
-auto nav_bake_service::is_settled() const -> bool
+auto nav_bake_service::is_settled(rtti::context& ctx) const -> bool
 {
+    // A file read in the background, and its tiles put in a few a frame, come after the volume's state says ready.
+    const auto& system = ctx.get_cached<nav_system>();
+    if(system.get_loading_count() != 0 || system.get_pending_tile_count() != 0)
+    {
+        return false;
+    }
     return std::none_of(statuses_.begin(),
                         statuses_.end(),
                         [](const nav_volume_status& status)
@@ -329,7 +340,8 @@ void nav_bake_service::on_tile_built(const nav_build_result& result)
         return;
     }
     bake.errors.erase(key);
-    bake.built[key] = nav_built_tile{result.source_hash, result.output.data, result.output.voxel_cache};
+    bake.built[key] =
+        nav_built_tile{result.source_hash, result.output.data, result.output.voxel_cache, result.output.graph};
 }
 
 void nav_bake_service::check(rtti::context& ctx)
@@ -388,7 +400,7 @@ void nav_bake_service::check(rtti::context& ctx)
     {
         nav_scene_sources sources;
         sources.gather(*scn.registry, built_here, project.tile_size);
-        const uint64_t settings_hash = get_settings_hash(project.agent_types, project.tile_size);
+        const uint64_t settings_hash = get_settings_hash(project);
         // Builds lost to a scheduler that went idle are requested again.
         const bool is_scheduler_idle = world.get_scheduler().is_idle();
         for(const auto& volume : built_here)
@@ -422,7 +434,7 @@ void nav_bake_service::check(rtti::context& ctx)
             {
                 bake.signature = signature;
                 auto plan = std::make_shared<nav_volume_plan>(
-                    plan_nav_volume(volume, sources, project.agent_types, project.tile_size));
+                    plan_nav_volume(volume, sources, project.agent_types, project.tile_size, project.area_costs));
                 take_plan(ctx, bake, std::move(plan));
             }
             const bool may_build = bake.waiting == 0 && !bake.held && (auto_rebuild_ || bake.wanted);
@@ -480,7 +492,7 @@ void nav_bake_service::take_plan(rtti::context& ctx, volume_bake& bake, std::sha
                 {
                     voxel_cache = std::make_shared<const std::vector<uint8_t>>(tile.voxel_cache);
                 }
-                bake.built[key] = nav_built_tile{tile.source_hash, tile.data, std::move(voxel_cache)};
+                bake.built[key] = nav_built_tile{tile.source_hash, tile.data, std::move(voxel_cache), tile.graph};
             }
         }
     }
@@ -663,6 +675,7 @@ void nav_bake_service::update_statuses(rtti::context& ctx, const std::vector<nav
     {
         size_t polygons = 0;
         size_t mesh_bytes = 0;
+        size_t graph_bytes = 0;
         size_t cache_bytes = 0;
     };
     std::unordered_map<uint64_t, world_usage> usage;
@@ -673,6 +686,7 @@ void nav_bake_service::update_statuses(rtti::context& ctx, const std::vector<nav
             auto& used = usage[tile.owner];
             used.polygons += get_nav_tile_polygon_count(tile.data);
             used.mesh_bytes += tile.data.size();
+            used.graph_bytes += tile.graph ? tile.graph->get_bytes() : 0;
             used.cache_bytes += tile.voxel_cache ? tile.voxel_cache->size() : 0;
         }
     }
@@ -706,6 +720,7 @@ void nav_bake_service::update_statuses(rtti::context& ctx, const std::vector<nav
         {
             status.polygons = used->second.polygons;
             status.mesh_bytes = used->second.mesh_bytes;
+            status.graph_bytes = used->second.graph_bytes;
             status.cache_bytes = used->second.cache_bytes;
         }
         status.entity = volume.entity;

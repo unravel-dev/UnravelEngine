@@ -4,6 +4,7 @@
 #include <editor/editing/editor_actions.h>
 #include <editor/editing/entity_inspect.h>
 #include <editor/navigation/nav_bake_service.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
 #include <editor/system/mcp_manager.h>
 #include <threadpp/thread.h>
 
@@ -354,11 +355,15 @@ auto make_navigation_condition(rtti::context& ctx, condition_check& out, std::st
             building += status.tiles_building;
             waiting += status.state == nav_volume_state::waiting ? 1 : 0;
         }
-        observed = fmt::format(R"({{"volumes":{},"tiles_building":{},"volumes_waiting":{}}})",
+        const auto& system = ctx.get_cached<nav_system>();
+        observed = fmt::format(R"({{"volumes":{},"tiles_building":{},"volumes_waiting":{},"files_loading":{},)"
+                               R"("baked_tiles_waiting":{}}})",
                                service.get_statuses().size(),
                                building,
-                               waiting);
-        return service.get_check_count() > **first_check && service.is_settled();
+                               waiting,
+                               system.get_loading_count(),
+                               system.get_pending_tile_count());
+        return service.get_check_count() > **first_check && service.is_settled(ctx);
     };
     return true;
 }

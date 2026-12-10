@@ -157,6 +157,10 @@ auto get_component_icon() -> std::string
     {
         return ICON_MDI_TRANSIT_CONNECTION_VARIANT;
     }
+    else if constexpr(std::is_same<T, nav_build_around_component>::value)
+    {
+        return ICON_MDI_RADAR;
+    }
     // Terrain
     else if constexpr(std::is_same<T, terrain_component>::value)
     {

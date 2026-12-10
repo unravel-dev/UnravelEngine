@@ -75,6 +75,8 @@ struct nav_volume_status
     /// What its tiles in the world hold.
     size_t polygons = 0;
     size_t mesh_bytes = 0;
+    /// The tiles' graphs, for paths between tiles far apart.
+    size_t graph_bytes = 0;
     size_t cache_bytes = 0;
     /// The agent types it builds for.
     std::vector<std::string> agent_types;
@@ -119,8 +121,11 @@ public:
     /// Whether a tile of any volume is building or a volume waits for assets.
     auto is_busy() const -> bool;
 
-    /// Whether every volume is ready, failed, cleared or built in game: nothing will change until the scene does.
-    auto is_settled() const -> bool;
+    /**
+     * @brief Whether every volume is ready, failed, cleared or built in game, and every tile of their files is in the
+     * world: nothing will change until the scene does.
+     */
+    auto is_settled(rtti::context& ctx) const -> bool;
 
     /// How many checks ran to the end in edit mode: a change made before a count is in the plans of the next one.
     auto get_check_count() const -> uint64_t

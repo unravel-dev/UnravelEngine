@@ -643,4 +643,50 @@ auto inspector_nav_obstacle_component::inspect(rtti::context& ctx,
     return inspect_var_properties(ctx, var, var_proxy, info, custom);
 }
 
+auto inspector_nav_build_around_component::inspect(rtti::context& ctx,
+                                                   entt::meta_any& var,
+                                                   const meta_any_proxy& var_proxy,
+                                                   const var_info& info,
+                                                   const entt::meta_custom& custom) -> inspect_result
+{
+    auto& around = var.cast<nav_build_around_component&>();
+    const entt::handle owner = around.get_owner();
+    if(ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active() && ctx.has<nav_system>())
+    {
+        const auto& stats = ctx.get_cached<nav_system>().get_runtime().get_stats();
+        if(stats.around_entities > 0)
+        {
+            ImGui::TextWrapped("%s %u tiles kept built round %u Nav Build Around %s.",
+                               ICON_MDI_RADAR,
+                               stats.around_tiles,
+                               stats.around_entities,
+                               stats.around_entities == 1 ? "entity" : "entities");
+        }
+    }
+    row_notes notes(var.base().data());
+    if(owner)
+    {
+        bool has_game_volume = false;
+        auto& registry = *owner.registry();
+        for(const auto entity : registry.view<nav_mesh_volume_component>())
+        {
+            has_game_volume = has_game_volume || registry.get<nav_mesh_volume_component>(entity).bake == nav_bake::in_game;
+        }
+        if(!has_game_volume)
+        {
+            notes.add("build_radius",
+                      {false, "No Nav Mesh Volume in the scene is set to Bake In Game: there is nothing to build round "
+                              "it. Volumes baked in the editor keep all their tiles."});
+        }
+    }
+    if(around.drop_radius < around.build_radius)
+    {
+        notes.add("drop_radius",
+                  {false, "It is less than the Build Radius, so it counts as the Build Radius: a tile at the edge is "
+                          "built and dropped each time the entity steps back and forth."});
+    }
+    notes.draw_summary(var.type());
+    return inspect_var_properties(ctx, var, var_proxy, info, custom);
+}
+
 } // namespace unravel

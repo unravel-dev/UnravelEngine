@@ -40,7 +40,7 @@ auto nav_status_to_json(scene& scn, const nav_volume_status& status) -> std::str
 {
     const auto handle = scn.create_handle(status.entity);
     return fmt::format(R"({{"entity_id":{},"name":{},"state":{},"summary":{},"key":{},"tiles":{},"tiles_built":{},)"
-                       R"("tiles_building":{},"polygons":{},"mesh_bytes":{},"cache_bytes":{},"agent_types":{},)"
+                       R"("tiles_building":{},"polygons":{},"mesh_bytes":{},"graph_bytes":{},"cache_bytes":{},"agent_types":{},)"
                        R"("last_build_ms":{:.1f},"problems":{}}})",
                        make_json_string(handle ? entity_id_string(handle) : std::string()),
                        make_json_string(status.name),
@@ -52,6 +52,7 @@ auto nav_status_to_json(scene& scn, const nav_volume_status& status) -> std::str
                        status.tiles_building,
                        status.polygons,
                        status.mesh_bytes,
+                       status.graph_bytes,
                        status.cache_bytes,
                        strings_to_json_array(status.agent_types),
                        status.last_build_ms,
@@ -87,7 +88,8 @@ auto nav_runtime_to_json(rtti::context& ctx) -> std::string
     const auto& stats = ctx.get_cached<nav_system>().get_runtime().get_stats();
     return fmt::format(R"({{"obstacles":{},"carved_obstacles":{},"avoided_obstacles":{},"pending_tiles":{},)"
                        R"("rebuilt_tiles":{},"last_rebuild_ms":{:.3f},"game_build_tiles":{},"game_build_ms":{:.1f},)"
-                       R"("game_build_running":{},"geometry_check_ms":{:.3f}}})",
+                       R"("game_build_running":{},"geometry_check_ms":{:.3f},"around_entities":{},"around_tiles":{},)"
+                       R"("around_check_ms":{:.3f}}})",
                        stats.obstacles,
                        stats.carved_obstacles,
                        stats.avoided_obstacles,
@@ -97,7 +99,10 @@ auto nav_runtime_to_json(rtti::context& ctx) -> std::string
                        stats.game_build_tiles,
                        stats.game_build_ms,
                        bool_to_json(stats.is_game_build_running),
-                       stats.geometry_check_ms);
+                       stats.geometry_check_ms,
+                       stats.around_entities,
+                       stats.around_tiles,
+                       stats.around_check_ms);
 }
 
 auto handle_nav_status(rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
@@ -140,7 +145,7 @@ auto handle_nav_status(rtti::context& ctx, const simdjson::dom::object& args) ->
                                 bool_to_json(is_playing),
                                 bool_to_json(service.get_auto_rebuild()),
                                 bool_to_json(service.is_busy()),
-                                bool_to_json(service.is_settled()),
+                                bool_to_json(service.is_settled(ctx)),
                                 service.get_check_count(),
                                 project.tile_size,
                                 strings_to_json_array(agent_types),

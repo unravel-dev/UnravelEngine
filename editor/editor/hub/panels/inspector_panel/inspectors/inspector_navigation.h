@@ -3,6 +3,7 @@
 
 #include <engine/navigation/ecs/components/nav_agent_component.h>
 #include <engine/navigation/ecs/components/nav_area_component.h>
+#include <engine/navigation/ecs/components/nav_build_around_component.h>
 #include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
 #include <engine/navigation/ecs/components/nav_link_component.h>
 #include <engine/navigation/ecs/components/nav_obstacle_component.h>
@@ -93,6 +94,21 @@ struct inspector_nav_obstacle_component : public crtp_meta_type<inspector_nav_ob
 };
 
 REFLECT_INSPECTOR_INLINE(inspector_nav_obstacle_component, nav_obstacle_component)
+
+/**
+ * @brief The Nav Build Around's inspector: while the game plays, how many tiles are kept built round the Nav Build
+ * Around entities; then its rows, with a note on a row whose value does not do what it says.
+ */
+struct inspector_nav_build_around_component : public crtp_meta_type<inspector_nav_build_around_component, inspector>
+{
+    auto inspect(rtti::context& ctx,
+                 entt::meta_any& var,
+                 const meta_any_proxy& var_proxy,
+                 const var_info& info,
+                 const entt::meta_custom& custom) -> inspect_result override;
+};
+
+REFLECT_INSPECTOR_INLINE(inspector_nav_build_around_component, nav_build_around_component)
 
 /// The Nav Link inspector: notes on the ends that do not reach the mesh.
 struct inspector_nav_link_component : public crtp_meta_type<inspector_nav_link_component, inspector>

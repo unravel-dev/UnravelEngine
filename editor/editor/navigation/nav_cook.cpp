@@ -144,6 +144,7 @@ auto plan_document_nav_volumes(rtti::context& ctx, entt::registry& registry) -> 
     auto project = get_nav_project_settings(ctx);
     result.agent_types = std::move(project.agent_types);
     result.tile_size = project.tile_size;
+    const auto area_costs = std::move(project.area_costs);
     std::vector<nav_volume_info> built;
     for(const auto& volume : volumes)
     {
@@ -159,7 +160,7 @@ auto plan_document_nav_volumes(rtti::context& ctx, entt::registry& registry) -> 
         nav_document_volume entry;
         if(volume.bake == nav_bake::in_editor)
         {
-            entry.plan = plan_nav_volume(volume, sources, result.agent_types, result.tile_size);
+            entry.plan = plan_nav_volume(volume, sources, result.agent_types, result.tile_size, area_costs);
             // After the wait, a source left out could not load at all (a terrain without its bake): the whole
             // scene's count, since where such a source reaches is not known.
             entry.pending = sources.get_pending();

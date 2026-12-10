@@ -227,10 +227,15 @@ constexpr auto ROWS = std::to_array<row_desc>({
      .all_objects_tooltip = "What the scripts of every object draw in OnDrawGizmos."},
     {.icon = ICON_MDI_SIGN_DIRECTION,
      .name = "Navigation",
-     .objects = OBJECTS<nav_mesh_volume_component, nav_area_component, nav_obstacle_component, nav_link_component>,
+     .objects = OBJECTS<nav_mesh_volume_component,
+                        nav_area_component,
+                        nav_obstacle_component,
+                        nav_link_component,
+                        nav_build_around_component>,
      .gizmo_tooltip = "A Nav Mesh Volume's box and the tiles it covers, a Nav Area's box in its area's colour, a Nav "
                       "Obstacle's shapes (orange while agents steer round it, in the Not Walkable colour once it is cut "
-                      "out of the mesh), and a Nav Link's way in its area's colour, grey while it is turned off.",
+                      "out of the mesh), a Nav Link's way in its area's colour, grey while it is turned off, and a Nav "
+                      "Build Around's Build Radius and, darker, its Drop Radius.",
      .gizmo_flag = &gizmos_data::show_nav_volume,
      .all_objects_flag = &gizmos_data::show_navigation,
      .all_objects_tooltip = "The navigation mesh every volume built, in its areas' colours."},

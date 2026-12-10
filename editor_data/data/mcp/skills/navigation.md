@@ -25,11 +25,18 @@ few tiles at a time on worker threads.
   tiles build.
 - areas: Walkable, Not Walkable and Jump are built in and keep their places;
   the project's own follow them (name, cost, color). Cost multiplies the
-  length of a path across the area.
+  length of a path across the area. Each tile's graph (below) is costed by
+  them, so changing a cost builds every volume again.
 - tile_size (metres, default 16): changing it builds every volume again.
 - path_search_budget (polygons, default 4096; 2048 on phone and web): the
-  most polygons one path search looks at. A search that runs out returns a
-  partial path and says so.
+  most polygons one path search looks at. A search that runs out goes on
+  over the tiles' graphs; only when that fails too it returns a partial
+  path and says so.
+- Long paths: every tile keeps a graph of the ways across it, made as it
+  builds. From 8 tiles apart, a path search first finds the tiles to cross
+  over the graphs, then the way inside them a few tiles at a time, each
+  leg within the budget; nearer, the plain search runs first. nav_find_path
+  reports the polygons looked at either way.
 - crowd_detail_distance (metres, default 40; 25 on phone and web): agents
   farther than this from every camera step every fourth frame. 0 steps
   every agent every frame.
@@ -57,7 +64,19 @@ few tiles at a time on worker threads.
    - bake in_game ships no file: the volume has no mesh until a script
      calls await Navigation.BuildAsync(token), which builds every in_game
      volume from what the scene holds then, nearest the cameras first.
-4. Two volumes of one scene must not cover the same tiles for the same agent
+   - For a world too large to build whole, add a Nav Build Around component
+     (build_radius and drop_radius, in metres) to the player or the
+     camera. While the game plays, in_game volumes keep the
+     tiles within build_radius of one built, without BuildAsync, and drop
+     those farther than drop_radius from all of them; BuildAsync then builds
+     only those tiles. Keep drop_radius wider than build_radius, or a tile
+     at the edge builds and drops as the entity steps back and forth.
+4. Scenes loaded additively bring their volumes with them: their baked tiles
+   go in a few a frame, nearest the cameras first, and go at once when the
+   scene unloads. Tiles of two scenes stitch at their shared border when
+   each scene's ground runs past that border by more than the agent's
+   radius.
+5. Two volumes of one scene must not cover the same tiles for the same agent
    type: each tile has one owner. nav_get_status names the conflict.
 
 ## Areas
@@ -117,10 +136,12 @@ waits at the start until its script calls CompleteLink.
   waiting for assets.
 - While the game plays, nav_get_status's runtime field counts obstacles
   cut out and steered round, tiles building and rebuilt (with the last
-  rebuild's time), the last game build's tiles and time, and the last read
-  of the colliders for geometry volumes.
+  rebuild's time), the last game build's tiles and time, the last read
+  of the colliders for geometry volumes, and around_entities, around_tiles
+  and around_check_ms for Nav Build Around.
 - nav_get_status: per volume its state (Ready, Building, Out of Date, Failed,
-  Waiting, Cleared, Built in Game, Empty), tiles, polygons, memory, the agent
+  Waiting, Cleared, Built in Game, Empty), tiles, polygons, memory
+  (mesh_bytes, graph_bytes for long paths, cache_bytes), the agent
   types it builds for and its problems.
 - nav_build builds a volume that was cleared or failed, or every volume when
   the Navigation window's Rebuild Automatically is off. With it on (the
@@ -228,7 +249,8 @@ desiredVelocity and nextCorner. On a link (status OnLink) it reads
 linkTraversal, linkStart, linkEnd and link (the NavLinkComponent's entity);
 at a Custom link isWaitingAtLink is true until the script plays the
 crossing and calls CompleteLink(). NavLinkComponent sets start, end, width,
-twoWay, traversal, area and enabled from C#. A NavGroup holds agents without entities
+twoWay, traversal, area and enabled from C#. NavBuildAroundComponent sets
+buildRadius and dropRadius. A NavGroup holds agents without entities
 for a pack or a horde: new NavGroup("Small", capacity: 2000), Add(position)
 returns a member number, then Follow, SetDestination, Push, Remove and
 GetPositions(span) to draw them; Dispose drops the group.

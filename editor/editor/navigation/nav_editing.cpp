@@ -26,6 +26,10 @@ auto get_nav_project_settings(rtti::context& ctx) -> nav_project_settings
         const auto& navigation = ctx.get<settings>().navigation;
         result.agent_types = navigation.agent_types;
         result.tile_size = navigation.tile_size > 0.0f ? navigation.tile_size : NAV_DEFAULT_TILE_SIZE;
+        for(const auto& area : navigation.areas)
+        {
+            result.area_costs.push_back(area.cost);
+        }
     }
     if(result.agent_types.empty())
     {
