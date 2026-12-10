@@ -1,11 +1,13 @@
 #include "physics_mesh_geometry.h"
 
+#include <engine/physics/backend/box3d/box3d_hull.h>
 #include <engine/rendering/mesh.h>
 
 #include <graphics/graphics.h>
 #include <math/transform.hpp>
 
 #include <algorithm>
+#include <memory>
 
 namespace unravel
 {
@@ -173,6 +175,70 @@ void for_each_physics_mesh_geometry(mesh& mesh_ref,
                                                            mirrored);
         visitor(geometry);
     }
+}
+
+auto make_physics_hull(const std::vector<math::vec3>& points) -> physics_hull
+{
+    physics_hull hull;
+    if(points.size() < 4)
+    {
+        return hull;
+    }
+    std::vector<b3Vec3> corners;
+    corners.reserve(points.size());
+    for(const auto& point : points)
+    {
+        corners.push_back(b3Vec3{point.x, point.y, point.z});
+    }
+    const std::unique_ptr<b3HullData, void (*)(b3HullData*)> made(
+        box3d::create_hull_within_limits(corners.data(), int(corners.size())),
+        &b3DestroyHull);
+    if(!made)
+    {
+        return hull;
+    }
+    const b3Vec3* made_points = b3GetHullPoints(made.get());
+    const b3HullHalfEdge* edges = b3GetHullEdges(made.get());
+    const b3HullFace* faces = b3GetHullFaces(made.get());
+    if(made_points == nullptr || edges == nullptr || faces == nullptr)
+    {
+        return hull;
+    }
+    for(int32_t i = 0; i < made->vertexCount; ++i)
+    {
+        hull.points.emplace_back(made_points[i].x, made_points[i].y, made_points[i].z);
+    }
+    for(int32_t f = 0; f < made->faceCount; ++f)
+    {
+        // A face is the loop of half-edges that starts at its own and follows each edge's next.
+        const uint8_t first = faces[f].edge;
+        uint8_t edge = first;
+        uint8_t size = 0;
+        do
+        {
+            hull.face_corners.push_back(edges[edge].origin);
+            ++size;
+            edge = edges[edge].next;
+        } while(edge != first && size < made->edgeCount);
+        hull.face_sizes.push_back(size);
+    }
+    return hull;
+}
+
+void for_each_physics_mesh_hull(mesh& mesh_ref,
+                                const math::vec3& center,
+                                const std::function<void(const physics_hull&)>& visitor)
+{
+    for_each_physics_mesh_geometry(mesh_ref,
+                                   center,
+                                   [&](physics_mesh_geometry& geometry)
+                                   {
+                                       const auto hull = make_physics_hull(geometry.points);
+                                       if(!hull.empty())
+                                       {
+                                           visitor(hull);
+                                       }
+                                   });
 }
 
 } // namespace unravel

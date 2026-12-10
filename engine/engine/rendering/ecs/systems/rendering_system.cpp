@@ -369,6 +369,10 @@ auto rendering_system::render_camera(const gfx::frame_buffer::ptr& output,
         result = pipeline->run_pipeline(scn, camera, rview, times.scaled, params, camera_comp.get_render_mask());
     }
     render_debug(camera_ent, scn, view);
+    if(view.draw_overlays)
+    {
+        view.draw_overlays(camera, rview);
+    }
     if(view.render_screen_space)
     {
         ui.render_screen_space(ctx, result, camera_ent, scn, times.scaled);

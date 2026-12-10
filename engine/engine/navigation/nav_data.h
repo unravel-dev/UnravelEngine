@@ -48,7 +48,7 @@ struct nav_data_agent_type
 struct nav_data
 {
     /// The version of the file's layout and of what a build writes: a file of another version is built again.
-    static constexpr uint32_t FORMAT_VERSION = 2;
+    static constexpr uint32_t FORMAT_VERSION = 3;
 
     /// The content hash of what the tiles were built from (nav_volume_plan::key), which names the file.
     uint64_t key = 0;
@@ -76,9 +76,18 @@ ENGINE_EXPORT auto load_nav_data(const fs::path& path) -> std::shared_ptr<nav_da
 /// The bytes save_nav_data writes for @p data, and the data those bytes hold: for checks of the format.
 ENGINE_EXPORT auto write_nav_data_bytes(const nav_data& data) -> std::vector<uint8_t>;
 
+/// The data @p bytes hold, as load_nav_data reads a file: null when they are damaged or of another version.
+ENGINE_EXPORT auto read_nav_data_bytes(const std::vector<uint8_t>& bytes) -> std::shared_ptr<nav_data>;
+
 /// How many polygons the Detour tile @p data holds; 0 for empty or damaged data.
 ENGINE_EXPORT auto get_nav_tile_polygon_count(const std::vector<uint8_t>& data) -> uint32_t;
-ENGINE_EXPORT auto read_nav_data_bytes(const std::vector<uint8_t>& bytes) -> std::shared_ptr<nav_data>;
+
+/**
+ * @brief Whether the Detour tile @p data is whole: a header of this build's Detour version whose parts, laid out as
+ * Detour's addTile reads them, fill the data exactly. Detour reads a tile's parts in place without checking its size,
+ * so a tile that is not whole never reaches it: a .nav file holding one reads as damaged.
+ */
+ENGINE_EXPORT auto is_nav_tile_whole(const std::vector<uint8_t>& data) -> bool;
 
 /**
  * @brief Sets every tile of @p data in @p world for @p owner: each agent type's tiles go to the world's agent type of

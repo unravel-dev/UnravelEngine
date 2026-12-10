@@ -1,4 +1,5 @@
 #include "box3d_backend.h"
+#include "box3d_hull.h"
 
 #include <engine/ecs/components/layer_component.h>
 #include <engine/ecs/components/transform_component.h>
@@ -44,13 +45,6 @@ constexpr int sub_step_count = 4;
 constexpr int max_sub_step_count = 16;
 /// Tessellation of the cylinder hull. Box3D hulls are capped at 128 vertices.
 constexpr int cylinder_hull_sides = 16;
-/// The most vertices a hull may keep and still fit Box3D's limits whatever its shape: a hull of V vertices made of
-/// triangles has 3V - 6 edges and 2V - 4 faces, and Box3D takes at most B3_MAX_HULL_EDGES edges and
-/// B3_MAX_HULL_FACES faces.
-constexpr int hull_vertices_within_limits = (B3_MAX_HULL_EDGES + 6) / 3;
-static_assert(2 * hull_vertices_within_limits - 4 <= B3_MAX_HULL_FACES, "a hull within the edge limit fits the faces");
-/// Fewer vertices than Box3D's most, tried before hull_vertices_within_limits: most detailed meshes fit with these.
-constexpr int hull_vertices_reduced = 64;
 /// Box3D asserts on degenerate half widths; a collapsed axis is clamped to this.
 constexpr float min_half_extent = 0.005f;
 /// A box has eight corners.
@@ -317,13 +311,9 @@ auto combined_restitution_callback(float restitution_a, uint64_t material_a, flo
 
 // --- box3d diagnostics --------------------------------------------------------------
 
-/// Set while a hull is tried with more vertices than Box3D's limits may allow (create_hull_within_limits): Box3D logs
-/// the refusal, which is expected there, and a smaller hull follows.
-thread_local int quiet_hull_attempts = 0;
-
 void log_callback(const char* message)
 {
-    if(quiet_hull_attempts > 0)
+    if(is_trying_hull_within_limits())
     {
         return;
     }
@@ -1652,29 +1642,6 @@ void add_shape(shape_build_context& ctx, b3ShapeId shape)
 auto get_box_corner(const math::vec3& half, int index) -> math::vec3
 {
     return {(index & 1) ? half.x : -half.x, (index & 2) ? half.y : -half.y, (index & 4) ? half.z : -half.z};
-}
-
-/**
- * @brief The Box3D hull of @p points, within Box3D's limits of faces and edges.
- *
- * It keeps as many vertices as Box3D takes. A hull that would be too large for that (a detailed mesh: the built-in
- * sphere's has hundreds of faces) is made again with fewer, down to hull_vertices_within_limits, which always fits.
- * Box3D adds the farthest point left at each step, so a smaller hull keeps the points that reach farthest and the
- * shape keeps its size. Null for points that enclose no volume.
- */
-auto create_hull_within_limits(const b3Vec3* points, int count) -> b3HullData*
-{
-    for(const int max_vertices : {int(B3_MAX_HULL_VERTICES), hull_vertices_reduced})
-    {
-        ++quiet_hull_attempts;
-        b3HullData* hull = b3CreateHull(points, count, max_vertices);
-        --quiet_hull_attempts;
-        if(hull != nullptr)
-        {
-            return hull;
-        }
-    }
-    return b3CreateHull(points, count, hull_vertices_within_limits);
 }
 
 /**

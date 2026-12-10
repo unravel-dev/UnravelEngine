@@ -29,12 +29,14 @@ enum class nav_source_kind : uint8_t
     sphere,
     capsule,
     cylinder,
-    /// A mesh collider, or a model's mesh.
+    /// A concave mesh collider, or a model's mesh: its triangles.
     mesh,
     /// A terrain's heights, its holes left out.
     terrain,
     /// The plants of a Foliage component that collide.
     foliage,
+    /// A convex mesh collider: the hull the physics makes of each submesh, a closed solid.
+    convex_mesh,
 };
 
 /// The plants of a Foliage component as a navigation source reads them: the shapes and hull meshes by palette index,
@@ -183,7 +185,8 @@ ENGINE_EXPORT auto hash_nav_sources(const std::vector<nav_source>& sources) -> u
 /// The sources of @p sources in agent type @p agent_type's mesh, each with the area it makes for that type.
 ENGINE_EXPORT auto select_nav_sources_for(std::vector<nav_source> sources, uint32_t agent_type) -> std::vector<nav_source>;
 
-/// A closed convex solid of a tile's sources (a primitive collider or a trunk): the voxels inside it are filled, so
+/// A closed convex solid of a tile's sources (a primitive collider, a convex mesh collider's hull, a plant's trunk or
+/// hull): the voxels inside it are filled, so
 /// the space within it is never ground.
 struct nav_solid
 {

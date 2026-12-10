@@ -13,6 +13,8 @@
  *     the ground under it, and the tile rebuilt without the mark is the baked tile again; a damaged cache fails with a
  *     sentence and no tile;
  *   - ground no steeper than the agent's slope is walked, steeper ground is not; colliders block the ground under them;
+ *   - a convex mesh collider is the hull the physics makes of it, filled: no ground inside a closed box or inside a
+ *     ring's hole, and its top walked; the same meshes as concave colliders keep the ground inside them;
  *   - a terrain's holes stay open in its tiles; the trunks of plants that collide block the ground, hidden plants not;
  *   - the scheduler hands back only the latest build of a tile, none of an owner it cancelled (even one finished and
  *     not yet taken), and is idle after;
@@ -54,9 +56,11 @@
 #include <engine/navigation/nav_tile_builder.h>
 #include <engine/navigation/nav_world.h>
 #include <engine/physics/ecs/components/physics_component.h>
+#include <engine/rendering/mesh.h>
 #include <engine/terrain/terrain_bake.h>
 #include <engine/terrain/terrain_data.h>
 
+#include <graphics/vertex_decl.h>
 #include <serialization/associative_archive.h>
 #include <serialization/types/vector.hpp>
 
@@ -409,6 +413,88 @@ void test_slopes_and_colliders()
           "a ramp steeper than the agent's slope is not");
     check(query.has_path(math::vec3(4.0f, 0.0f, 4.0f), math::vec3(44.0f, 0.0f, 28.0f)),
           "a path crosses the scene's tiles from end to end");
+}
+
+/// A mesh collider source of @p made placed by @p world: the hull of each submesh when @p convex, its triangles when
+/// not.
+auto make_mesh_collider(uint8_t id, const std::shared_ptr<mesh>& made, const math::mat4& world, bool convex) -> nav_source
+{
+    nav_source source;
+    source.entity = make_test_uuid(id);
+    source.kind = convex ? nav_source_kind::convex_mesh : nav_source_kind::mesh;
+    source.world = world;
+    source.mesh_data = made;
+    const auto& local = made->get_bounds();
+    for(int corner = 0; corner < 8; ++corner)
+    {
+        const math::vec3 point((corner & 1) ? local.max.x : local.min.x,
+                               (corner & 2) ? local.max.y : local.min.y,
+                               (corner & 4) ? local.max.z : local.min.z);
+        source.bounds.add_point(math::vec3(world * math::vec4(point, 1.0f)));
+    }
+    return source;
+}
+
+/// Turns @p made so its thinnest axis is y: a ring lies flat.
+auto lay_flat(const mesh& made) -> math::mat4
+{
+    const math::vec3 size = made.get_bounds().get_dimensions();
+    if(size.z < size.y && size.z <= size.x)
+    {
+        return math::rotate(math::mat4(1.0f), 0.5f * math::pi<float>(), math::vec3(1.0f, 0.0f, 0.0f));
+    }
+    if(size.x < size.y && size.x < size.z)
+    {
+        return math::rotate(math::mat4(1.0f), 0.5f * math::pi<float>(), math::vec3(0.0f, 0.0f, 1.0f));
+    }
+    return math::mat4(1.0f);
+}
+
+void test_convex_mesh_colliders_are_solid()
+{
+    const auto& layout = gfx::mesh_vertex::get_layout();
+    auto cube = std::make_shared<mesh>();
+    require(cube->create_cube(layout, 4.0f, 4.0f, 4.0f, 1, 1, 1, false), "the cube mesh is made");
+    auto ring = std::make_shared<mesh>();
+    require(ring->create_torus(layout, 4.0f, 0.5f, 32, 12, false), "the ring mesh is made");
+    const math::mat4 ring_flat = lay_flat(*ring);
+    const math::vec3 ring_size = ring->get_bounds().get_dimensions();
+    const float ring_half = 0.5f * std::min(ring_size.x, std::min(ring_size.y, ring_size.z));
+    // The ring's middle is clear of the tube when the hole is wider than the agent needs.
+    const math::vec3 box_middle(8.0f, 0.0f, 8.0f);
+    const math::vec3 ring_middle(24.0f, 0.0f, 8.0f);
+
+    const auto config = make_standard_config();
+    for(const bool convex : {false, true})
+    {
+        std::vector<nav_source> sources;
+        sources.push_back(make_ground(1, math::vec2(-8.0f), math::vec2(40.0f, 24.0f)));
+        sources.push_back(make_mesh_collider(2, cube, math::translate(math::mat4(1.0f), box_middle + math::vec3(0.0f, 2.0f, 0.0f)), convex));
+        sources.push_back(make_mesh_collider(
+            3, ring, math::translate(math::mat4(1.0f), ring_middle + math::vec3(0.0f, ring_half, 0.0f)) * ring_flat, convex));
+        nav_world world;
+        world.configure({nav_agent_type{}}, config.tile_size);
+        for(const auto& coord : {nav_tile_coord{0, 0}, nav_tile_coord{1, 0}})
+        {
+            auto output = build_nav_tile(make_input(config, coord, sources));
+            require(output.error.empty(), "the tile builds: " + output.error);
+            world.set_tile(0, coord, 1, std::move(output.data), 0, nullptr);
+        }
+        mesh_query query(*world.get_navmesh(0));
+        const std::string kind = convex ? "a convex collider" : "a concave collider";
+        check(query.is_walkable(math::vec3(1.0f, 0.0f, 1.0f)), "open ground beside " + kind + " is walkable");
+        check(query.is_walkable(box_middle + math::vec3(0.0f, 4.0f, 0.0f)), "the top of a box as " + kind + " is walkable");
+        check(query.is_walkable(box_middle, 0.3f) == !convex,
+              convex ? "the inside of a box as a convex collider is filled" : "the inside of a box as a concave collider is open");
+        check(query.is_walkable(ring_middle, 0.3f) == !convex,
+              convex ? "the hole of a ring as a convex collider is filled by its hull"
+                     : "the hole of a ring as a concave collider is open ground");
+        if(convex)
+        {
+            check(query.is_walkable(ring_middle + math::vec3(0.0f, 2.0f * ring_half, 0.0f), 0.3f),
+                  "the top of the ring's hull is walkable");
+        }
+    }
 }
 
 void test_terrain_holes_stay_open()
@@ -1137,6 +1223,7 @@ void run_navigation_build_suite(rtti::context& ctx)
     RUN_CASE(test_tiles_build_alike_on_every_thread());
     RUN_CASE(test_voxel_cache_marks_and_restores());
     RUN_CASE(test_slopes_and_colliders());
+    RUN_CASE(test_convex_mesh_colliders_are_solid());
     RUN_CASE(test_terrain_holes_stay_open());
     RUN_CASE(test_foliage_trunks_block());
     RUN_CASE(test_scheduler_keeps_the_latest());

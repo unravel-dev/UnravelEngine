@@ -17,6 +17,16 @@
 #include <fstream>
 #include <sstream>
 
+// A .nav file holds Detour tiles as dtCreateNavMeshData writes them, and every player reads them in place: the
+// browser's 32-bit build, Android arm64 and the 64-bit desktops. The parts are made of fixed-width fields only, so they
+// have these sizes everywhere; a Detour or build option that changes one breaks the files of every other player.
+static_assert(sizeof(dtMeshHeader) == 100, "A Detour tile header has the size every player reads it with.");
+static_assert(sizeof(dtPoly) == 32, "A Detour polygon has the size every player reads it with.");
+static_assert(sizeof(dtLink) == 16, "A Detour link (64-bit polygon references) has the size every player reads it with.");
+static_assert(sizeof(dtPolyDetail) == 12, "A Detour detail mesh has the size every player reads it with.");
+static_assert(sizeof(dtBVNode) == 16, "A Detour tree node has the size every player reads it with.");
+static_assert(sizeof(dtOffMeshConnection) == 36, "A Detour link between points has the size every player reads it with.");
+
 namespace unravel
 {
 
@@ -39,6 +49,60 @@ auto get_nav_bake_path(uint64_t key) -> fs::path
 
 namespace
 {
+/// @p bytes rounded up to Detour's four-byte steps.
+auto align_nav_tile_part(int64_t bytes) -> int64_t
+{
+    return (bytes + 3) & ~int64_t(3);
+}
+
+/// The bytes a tile of @p header takes, its parts laid out as Detour's addTile reads them; -1 for a header with a
+/// count below zero.
+auto get_nav_tile_bytes(const dtMeshHeader& header) -> int64_t
+{
+    const int64_t counts[] = {header.vertCount,
+                              header.polyCount,
+                              header.maxLinkCount,
+                              header.detailMeshCount,
+                              header.detailVertCount,
+                              header.detailTriCount,
+                              header.bvNodeCount,
+                              header.offMeshConCount};
+    if(std::any_of(std::begin(counts),
+                   std::end(counts),
+                   [](int64_t count)
+                   {
+                       return count < 0;
+                   }))
+    {
+        return -1;
+    }
+    return align_nav_tile_part(int64_t(sizeof(dtMeshHeader))) +
+           align_nav_tile_part(int64_t(sizeof(float)) * 3 * header.vertCount) +
+           align_nav_tile_part(int64_t(sizeof(dtPoly)) * header.polyCount) +
+           align_nav_tile_part(int64_t(sizeof(dtLink)) * header.maxLinkCount) +
+           align_nav_tile_part(int64_t(sizeof(dtPolyDetail)) * header.detailMeshCount) +
+           align_nav_tile_part(int64_t(sizeof(float)) * 3 * header.detailVertCount) +
+           align_nav_tile_part(int64_t(4) * header.detailTriCount) +
+           align_nav_tile_part(int64_t(sizeof(dtBVNode)) * header.bvNodeCount) +
+           align_nav_tile_part(int64_t(sizeof(dtOffMeshConnection)) * header.offMeshConCount);
+}
+
+/// Whether every tile of @p data is whole (is_nav_tile_whole); an empty tile counts as whole.
+auto are_nav_tiles_whole(const nav_data& data) -> bool
+{
+    for(const auto& agent : data.agent_types)
+    {
+        for(const auto& tile : agent.tiles)
+        {
+            if(!tile.data.empty() && !is_nav_tile_whole(tile.data))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 template<typename Stream>
 auto write_nav_data_stream(Stream& stream, const nav_data& data) -> bool
 {
@@ -66,7 +130,7 @@ auto read_nav_data_buffer(const void* bytes, size_t size) -> std::shared_ptr<nav
                                                        }
                                                        return try_load(ar, ser20::make_nvp("navigation", *data));
                                                    });
-    if(!loaded || !data->is_current())
+    if(!loaded || !data->is_current() || !are_nav_tiles_whole(*data))
     {
         return nullptr;
     }
@@ -102,7 +166,13 @@ auto load_nav_data(const fs::path& path) -> std::shared_ptr<nav_data>
     {
         return nullptr;
     }
-    return read_nav_data_buffer(file.data, file.size);
+    auto data = read_nav_data_buffer(file.data, file.size);
+    if(!data)
+    {
+        APPLOG_WARNING("The navigation file {0} is damaged or of another version, so its volume has no mesh from it.",
+                       path.generic_string());
+    }
+    return data;
 }
 
 auto write_nav_data_bytes(const nav_data& data) -> std::vector<uint8_t>
@@ -177,6 +247,19 @@ auto get_nav_tile_polygon_count(const std::vector<uint8_t>& data) -> uint32_t
         return 0;
     }
     return uint32_t(header.polyCount);
+}
+
+auto is_nav_tile_whole(const std::vector<uint8_t>& data) -> bool
+{
+    if(data.size() < sizeof(dtMeshHeader))
+    {
+        return false;
+    }
+    dtMeshHeader header{};
+    std::memcpy(&header, data.data(), sizeof(header));
+    // Detour's addTile writes the last link of the tile's free list, so a whole tile has at least one.
+    return header.magic == DT_NAVMESH_MAGIC && header.version == DT_NAVMESH_VERSION && header.polyCount > 0 &&
+           header.maxLinkCount > 0 && get_nav_tile_bytes(header) == int64_t(data.size());
 }
 
 } // namespace unravel

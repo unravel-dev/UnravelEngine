@@ -23,6 +23,7 @@
 namespace unravel
 {
 class nav_world;
+struct nav_sync_budget;
 
 /// How one commit point puts the volumes' baked tiles in.
 struct nav_volume_sync_options
@@ -44,7 +45,9 @@ struct nav_volume_sync_options
  * from its file in the compiled cache by its bake key, the tiles of volumes that went removed. Then it runs the world's
  * commit, which swaps in the tiles that finished building.
  *
- * It runs in edit mode and in play alike. While the game plays, a volume set to Bake In Game has no tiles until the game
+ * It runs in edit mode and in play alike. Play starts with the baked tiles of the scenes it starts with in place, read at
+ * once when play begins, so their scripts find the mesh when they start, as they do in the editor; a scene loaded later
+ * streams its tiles in over frames. While the game plays, a volume set to Bake In Game has no tiles until the game
  * builds them, and the runtime builder (nav_runtime_builder) rebuilds tiles for obstacles, areas and colliders that
  * change; when play ends, the baked tiles go back in.
  */
@@ -142,6 +145,9 @@ private:
     struct load_queue;
 
     void on_frame_update(rtti::context& ctx, const frame_times& times);
+    void on_play_begin(rtti::context& ctx);
+    /// Gives @p world the project's agent types, tile size, search budget and area costs; returns the commit's budget.
+    auto apply_settings(rtti::context& ctx, nav_world& world) -> nav_sync_budget;
     /// The cameras and the first agents of @p registry: where builds matter first.
     static auto get_build_views(entt::registry& registry) -> std::vector<math::vec3>;
     /**

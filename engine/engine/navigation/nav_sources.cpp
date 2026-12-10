@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 
@@ -318,7 +319,8 @@ auto gather_physics_sources(entt::handle entity, bool wait, std::vector<nav_sour
                         return;
                     }
                     nav_source source;
-                    source.kind = nav_source_kind::mesh;
+                    source.kind = shape.collision_type == mesh_collision_type::convex ? nav_source_kind::convex_mesh
+                                                                                        : nav_source_kind::mesh;
                     // The physics adds the centre after the submesh's node transform, in the body's space.
                     source.world = body_matrix * math::translate(math::mat4(1.0f), shape.center);
                     source.bounds = transform_bounds(source.world, mesh_ptr->get_bounds());
@@ -754,6 +756,45 @@ void extract_mesh_triangles(mesh& mesh_ref, const math::mat4& world, uint8_t are
                                    });
 }
 
+/// Adds @p hull placed by @p world as a closed solid: each face fanned into triangles that face away from its middle.
+void extract_hull(const physics_hull& hull, const math::mat4& world, uint8_t area, triangle_sink& sink)
+{
+    math::vec3 middle(0.0f);
+    for(const auto& point : hull.points)
+    {
+        middle += point;
+    }
+    middle /= float(hull.points.size());
+    const math::mat4 placed = world * math::translate(math::mat4(1.0f), middle);
+    const bool mirrors = is_mirroring(world);
+    const auto corner = [&](size_t index)
+    {
+        return hull.points[hull.face_corners[index]] - middle;
+    };
+    sink.begin_solid();
+    size_t first = 0;
+    for(const uint8_t size : hull.face_sizes)
+    {
+        for(size_t k = 1; k + 1 < size; ++k)
+        {
+            add_convex_triangle(sink, placed, mirrors, corner(first), corner(first + k), corner(first + k + 1), area);
+        }
+        first += size;
+    }
+    sink.end_solid();
+}
+
+/// Adds the hull of each submesh of @p mesh_ref placed by @p world, as a convex mesh collider makes them.
+void extract_mesh_hulls(mesh& mesh_ref, const math::mat4& world, uint8_t area, triangle_sink& sink)
+{
+    for_each_physics_mesh_hull(mesh_ref,
+                               math::vec3(0.0f),
+                               [&](const physics_hull& hull)
+                               {
+                                   extract_hull(hull, world, area, sink);
+                               });
+}
+
 void extract_terrain(const nav_source& source, const math::bbox& box, triangle_sink& sink)
 {
     const terrain_data& data = *source.terrain;
@@ -807,6 +848,7 @@ void extract_foliage(const nav_source& source, const math::bbox& box, triangle_s
                              get_foliage_world_min_scale(source.world) +
                          reach;
     const std::unordered_set<uint32_t>* hidden = plants.hidden.empty() ? nullptr : &plants.hidden;
+    std::vector<std::unique_ptr<physics_hull>> hulls(plants.shapes.size());
     const auto& cells = store.get_cells();
     for(const size_t cell_index : foliage_cells_near(store, local_centre, radius))
     {
@@ -836,11 +878,20 @@ void extract_foliage(const nav_source& source, const math::bbox& box, triangle_s
                     extract_box(trunk, sink);
                 }
             }
-            else if(const auto& hull = plants.hull_meshes[instance.type])
+            else if(const auto& hull_mesh = plants.hull_meshes[instance.type])
             {
-                if(transform_bounds(matrix, hull->get_bounds()).intersect(box))
+                if(transform_bounds(matrix, hull_mesh->get_bounds()).intersect(box))
                 {
-                    extract_mesh_triangles(*hull, matrix, source.area, sink);
+                    // The hull the physics makes of the mesh's hull points, once per plant type in this extraction.
+                    auto& hull = hulls[instance.type];
+                    if(!hull)
+                    {
+                        hull = std::make_unique<physics_hull>(make_physics_hull(hull_mesh->get_hull_points()));
+                    }
+                    if(!hull->empty())
+                    {
+                        extract_hull(*hull, matrix, source.area, sink);
+                    }
                 }
             }
         }
@@ -1203,6 +1254,12 @@ void extract_nav_triangles(const std::vector<nav_source>& sources, const math::b
                 if(source.foliage && source.foliage->store)
                 {
                     extract_foliage(source, box, sink);
+                }
+                break;
+            case nav_source_kind::convex_mesh:
+                if(source.mesh_data)
+                {
+                    extract_mesh_hulls(*source.mesh_data, source.world, source.area, sink);
                 }
                 break;
         }

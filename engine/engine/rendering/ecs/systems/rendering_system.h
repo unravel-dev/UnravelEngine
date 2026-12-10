@@ -17,6 +17,7 @@
 #include <hpp/optional.hpp>
 #include <hpp/span.hpp>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <unordered_map>
@@ -57,6 +58,9 @@ struct view_render_params
     /// The view draws the debug shapes of its scene (get_debug_draws) over its image: the editor's Scene view with
     /// its gizmos on and its Game view with its Gizmos toggle on; thumbnails and previews do not.
     bool draws_debug_shapes = false;
+    /// Draws the view's own overlays over its image, after the debug shapes and before the screen-space UI, so the
+    /// game's UI stays on top: the editor's Game view draws the navigation overlay there. Empty: none.
+    std::function<void(const camera& cam, const gfx::render_view& rview)> draw_overlays;
 };
 
 /**

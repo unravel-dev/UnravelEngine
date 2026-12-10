@@ -34,6 +34,8 @@ constexpr size_t RECENT_NAV_PUBLISHES = 4;
 constexpr size_t NAV_MAX_BUILD_VIEWS = 64;
 /// The longest one frame's commit point spends putting baked tiles in: a scene that streams in spreads its tiles.
 constexpr std::chrono::microseconds NAV_BAKED_TILES_TIME{500};
+/// Last of the steps when play begins: after the player has loaded the scene play starts with.
+constexpr int NAV_PLAY_BEGIN_PRIORITY = -1000000;
 } // namespace
 
 /// The files the background pool read, handed back to the main thread. Kept alive by every read in flight.
@@ -53,6 +55,7 @@ auto nav_system::init(rtti::context& ctx) -> bool
 {
     auto& ev = ctx.get_cached<events>();
     ev.on_frame_update.connect(sentinel_, frame_update_priority::navigation_sync, this, &nav_system::on_frame_update);
+    ev.on_play_begin.connect(sentinel_, NAV_PLAY_BEGIN_PRIORITY, this, &nav_system::on_play_begin);
     return true;
 }
 
@@ -232,14 +235,8 @@ void nav_system::take_loaded()
     }
 }
 
-void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
+auto nav_system::apply_settings(rtti::context& ctx, nav_world& world) -> nav_sync_budget
 {
-    if(!ctx.has<nav_world>() || !ctx.has<ecs>())
-    {
-        return;
-    }
-    APP_SCOPE_PERF("Navigation/Sync");
-    auto& world = ctx.get_cached<nav_world>();
     nav_sync_budget budget;
     if(ctx.has<settings>())
     {
@@ -273,6 +270,37 @@ void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
     {
         configure_world(world, {}, NAV_DEFAULT_TILE_SIZE);
     }
+    return budget;
+}
+
+void nav_system::on_play_begin(rtti::context& ctx)
+{
+    if(!ctx.has<nav_world>() || !ctx.has<ecs>())
+    {
+        return;
+    }
+    APP_SCOPE_PERF("Navigation/Play Begin");
+    auto& scn = ctx.get_cached<ecs>().get_scene();
+    if(!scn.registry)
+    {
+        return;
+    }
+    // The scenes play starts with get their baked tiles whole, read at once: the first frame's scripts start on the
+    // mesh, as in the editor, where it was there before play. The player begins play before its first frame.
+    auto& world = ctx.get_cached<nav_world>();
+    apply_settings(ctx, world);
+    sync_volumes(*scn.registry, world, true);
+}
+
+void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
+{
+    if(!ctx.has<nav_world>() || !ctx.has<ecs>())
+    {
+        return;
+    }
+    APP_SCOPE_PERF("Navigation/Sync");
+    auto& world = ctx.get_cached<nav_world>();
+    const nav_sync_budget budget = apply_settings(ctx, world);
     auto& scn = ctx.get_cached<ecs>().get_scene();
     if(scn.registry)
     {
