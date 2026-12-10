@@ -4,6 +4,8 @@
 #include <engine/navigation/ecs/components/nav_agent_component.h>
 #include <engine/navigation/ecs/components/nav_area_component.h>
 #include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
+#include <engine/navigation/ecs/components/nav_link_component.h>
+#include <engine/navigation/ecs/components/nav_obstacle_component.h>
 #include <engine/navigation/nav_settings.h>
 
 #include <string>
@@ -76,6 +78,33 @@ struct inspector_nav_agent_component : public crtp_meta_type<inspector_nav_agent
 };
 
 REFLECT_INSPECTOR_INLINE(inspector_nav_agent_component, nav_agent_component)
+
+/**
+ * @brief The Nav Obstacle's inspector: while the game plays, whether it is cut out of the mesh or steered round; then
+ * its rows, with a note on a row whose value keeps it from being cut out.
+ */
+struct inspector_nav_obstacle_component : public crtp_meta_type<inspector_nav_obstacle_component, inspector>
+{
+    auto inspect(rtti::context& ctx,
+                 entt::meta_any& var,
+                 const meta_any_proxy& var_proxy,
+                 const var_info& info,
+                 const entt::meta_custom& custom) -> inspect_result override;
+};
+
+REFLECT_INSPECTOR_INLINE(inspector_nav_obstacle_component, nav_obstacle_component)
+
+/// The Nav Link inspector: notes on the ends that do not reach the mesh.
+struct inspector_nav_link_component : public crtp_meta_type<inspector_nav_link_component, inspector>
+{
+    auto inspect(rtti::context& ctx,
+                 entt::meta_any& var,
+                 const meta_any_proxy& var_proxy,
+                 const var_info& info,
+                 const entt::meta_custom& custom) -> inspect_result override;
+};
+
+REFLECT_INSPECTOR_INLINE(inspector_nav_link_component, nav_link_component)
 
 /// The agent types of @p mask by the project's names, or All / None.
 auto get_nav_agent_type_mask_text(rtti::context& ctx, const nav_agent_type_mask& mask) -> std::string;

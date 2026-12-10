@@ -4,6 +4,7 @@
 #include <editor/editing/editing_manager.h>
 #include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
 #include <editor/navigation/nav_bake_service.h>
+#include <editor/navigation/nav_editing.h>
 #include <editor/navigation/nav_overlay.h>
 #include <editor/navigation/nav_probe.h>
 #include <editor/shortcuts.h>
@@ -55,6 +56,26 @@ auto get_probe_status_text(nav_path_status status) -> const char*
             return "Failed";
     }
     return "Failed";
+}
+/// The name the card gives @p traversal.
+auto get_probe_traversal_name(nav_link_traversal traversal) -> const char*
+{
+    switch(traversal)
+    {
+        case nav_link_traversal::walk:
+            return "Walk";
+        case nav_link_traversal::jump:
+            return "Jump";
+        case nav_link_traversal::drop:
+            return "Drop";
+        case nav_link_traversal::climb:
+            return "Climb";
+        case nav_link_traversal::teleport:
+            return "Teleport";
+        case nav_link_traversal::custom:
+            return "Custom";
+    }
+    return "Walk";
 }
 } // namespace
 
@@ -120,6 +141,21 @@ auto path_probe_tool::update(rtti::context& ctx, const camera& camera, const vie
                 probe.open_tile(ctx, nav_probe::get_tile_at(ctx, hit->position));
             }
             break;
+        case nav_probe_mode::links:
+            probe.set_link_hover(hit ? hpp::optional<math::vec3>(hit->position) : hpp::nullopt);
+            if(is_click && hit)
+            {
+                if(ImGui::GetIO().KeyShift || !probe.get_link_start())
+                {
+                    probe.set_link_start(ctx, hit->position);
+                }
+                else
+                {
+                    queue_create_nav_link(ctx, *probe.get_link_start(), hit->position);
+                    probe.set_link_start(ctx, hpp::nullopt);
+                }
+            }
+            break;
     }
     // Clicks on the view drive the probe while it shows: they select nothing.
     return is_hovered && !is_orbiting;
@@ -160,6 +196,9 @@ auto path_probe_tool::draw_panel(rtti::context& ctx, editing_manager& em, const 
                 case nav_probe_mode::inspect:
                     draw_inspect(ctx, em, probe);
                     break;
+                case nav_probe_mode::links:
+                    draw_links(ctx, probe);
+                    break;
             }
             ImGui::Separator();
             if(ImGui::Button(ICON_MDI_CLOSE " Close"))
@@ -175,13 +214,16 @@ auto path_probe_tool::draw_panel(rtti::context& ctx, editing_manager& em, const 
 void path_probe_tool::draw_modes(rtti::context& ctx, nav_probe& probe)
 {
     const auto mode = probe.get_mode();
-    const std::array<brush_view::segment, 3> modes = {{
+    const std::array<brush_view::segment, 4> modes = {{
         {"Path", "Click the mesh to set the start, then the end: the card measures the path between them.",
          mode == nav_probe_mode::path},
         {"Reach", "Click the mesh: what can be walked to from the point stays lit, and the rest dims.",
          mode == nav_probe_mode::reach},
-        {"Inspect", "Hover the mesh to read its polygons; click to open the tile's build stages.",
+        {"Inspect", "Hover the mesh to read its polygons, and click to open the tile's build stages.",
          mode == nav_probe_mode::inspect},
+        {"Links", "Click where a link starts, then where it ends: a Nav Link is added as one undo step. The links "
+                  "Generate Links tried at the start show, with why each was rejected.",
+         mode == nav_probe_mode::links},
     }};
     if(const auto pressed = brush_view::draw_segments("##probe_modes", modes.data(), modes.size(), brush_view::get_mode_height()))
     {
@@ -323,6 +365,71 @@ void path_probe_tool::draw_inspect(rtti::context& ctx, editing_manager& em, nav_
         ImGui::TextWrapped("%s", "Hover the mesh to read it; click to open its tile's build stages.");
     }
     draw_tile_stages(ctx, em, probe);
+}
+
+void path_probe_tool::draw_links(rtti::context& ctx, nav_probe& probe)
+{
+    if(const auto& start = probe.get_link_start())
+    {
+        draw_probe_value("Start", format_probe_point(*start));
+        ImGui::TextWrapped("%s", "Click where the link ends: a Nav Link is added there. Shift-click sets the start again.");
+        if(ImGui::Button(ICON_MDI_CLOSE " Clear Start"))
+        {
+            probe.set_link_start(ctx, hpp::nullopt);
+        }
+    }
+    else
+    {
+        ImGui::TextWrapped("%s", "Click the mesh where a link starts.");
+    }
+    ImGui::Separator();
+    const auto& types = ctx.get_cached<nav_world>().get_agent_types();
+    const uint32_t type = probe.get_filter().agent_type;
+    if(type < types.size() && !types[type].generate_links)
+    {
+        ImGui::TextWrapped("%s", "Generate Links is off for this agent type, so its mesh has only the links placed.");
+        return;
+    }
+    const auto* report = probe.get_tile_report();
+    if(report == nullptr)
+    {
+        ImGui::TextWrapped("%s", "Click the mesh to see the links Generate Links tried in that tile.");
+        return;
+    }
+    if(probe.is_tile_building())
+    {
+        ImGui::TextDisabled("Building tile %d, %d.", report->coord.x, report->coord.z);
+        return;
+    }
+    if(!report->stages)
+    {
+        ImGui::TextWrapped("%s", report->error.empty() ? "The tile has no build to show." : report->error.c_str());
+        return;
+    }
+    size_t made = 0;
+    for(const auto& candidate : report->stages->links)
+    {
+        made += candidate.is_made ? 1 : 0;
+    }
+    draw_probe_value("Tile", fmt::format("{}, {}", report->coord.x, report->coord.z));
+    draw_probe_value("Generated",
+                     fmt::format("{} made, {} rejected", made, report->stages->links.size() - made));
+    if(const auto* candidate = probe.get_hovered_candidate())
+    {
+        draw_probe_value("Under the mouse", get_probe_traversal_name(candidate->traversal));
+        if(candidate->is_made)
+        {
+            ImGui::TextWrapped("Made: %.1f m to its landing.", math::distance(candidate->start, candidate->end));
+        }
+        else
+        {
+            ImGui::TextWrapped("Rejected. %s", candidate->reason.c_str());
+        }
+    }
+    else
+    {
+        ImGui::TextWrapped("%s", "Hover a red line to read why it was rejected.");
+    }
 }
 
 void path_probe_tool::draw_tile_stages(rtti::context& ctx, editing_manager& em, nav_probe& probe)
@@ -468,6 +575,8 @@ auto path_probe_tool::get_summary(const nav_probe& probe) -> std::string
             return probe.get_reach() ? fmt::format("Reach: island {}", probe.get_reach()->island) : std::string("Reach");
         case nav_probe_mode::inspect:
             return "Inspect";
+        case nav_probe_mode::links:
+            return probe.get_link_start() ? std::string("Links: click the end") : std::string("Links");
     }
     return {};
 }

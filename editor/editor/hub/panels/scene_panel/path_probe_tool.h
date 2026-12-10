@@ -43,6 +43,7 @@ private:
     static void draw_path(nav_probe& probe);
     static void draw_reach(rtti::context& ctx, nav_probe& probe);
     static void draw_inspect(rtti::context& ctx, editing_manager& em, nav_probe& probe);
+    static void draw_links(rtti::context& ctx, nav_probe& probe);
     /// The Tile Stage View: the tile's build, stage by stage, and its sources.
     static void draw_tile_stages(rtti::context& ctx, editing_manager& em, nav_probe& probe);
     /// What the folded card's title row says.

@@ -149,6 +149,14 @@ auto get_component_icon() -> std::string
     {
         return ICON_MDI_VECTOR_SQUARE;
     }
+    else if constexpr(std::is_same<T, nav_obstacle_component>::value)
+    {
+        return ICON_MDI_TRAFFIC_CONE;
+    }
+    else if constexpr(std::is_same<T, nav_link_component>::value)
+    {
+        return ICON_MDI_TRANSIT_CONNECTION_VARIANT;
+    }
     // Terrain
     else if constexpr(std::is_same<T, terrain_component>::value)
     {

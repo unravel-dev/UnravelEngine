@@ -10,6 +10,7 @@
 #include <engine/navigation/ecs/components/nav_agent_component.h>
 #include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
 #include <engine/navigation/ecs/systems/nav_agent_system.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/navigation/nav_query.h>
 #include <engine/navigation/nav_world.h>
 
@@ -76,6 +77,29 @@ auto resolve_nav_volume(rtti::context& ctx, const std::string& id, std::string& 
     return entity;
 }
 
+/// What the runtime builder does while the game plays, as the Navigation window shows it; null outside play.
+auto nav_runtime_to_json(rtti::context& ctx) -> std::string
+{
+    if(!ctx.has<nav_system>() || !ctx.get_cached<nav_system>().get_runtime().is_active())
+    {
+        return "null";
+    }
+    const auto& stats = ctx.get_cached<nav_system>().get_runtime().get_stats();
+    return fmt::format(R"({{"obstacles":{},"carved_obstacles":{},"avoided_obstacles":{},"pending_tiles":{},)"
+                       R"("rebuilt_tiles":{},"last_rebuild_ms":{:.3f},"game_build_tiles":{},"game_build_ms":{:.1f},)"
+                       R"("game_build_running":{},"geometry_check_ms":{:.3f}}})",
+                       stats.obstacles,
+                       stats.carved_obstacles,
+                       stats.avoided_obstacles,
+                       stats.pending_tiles,
+                       stats.rebuilt_tiles,
+                       stats.last_rebuild_ms,
+                       stats.game_build_tiles,
+                       stats.game_build_ms,
+                       bool_to_json(stats.is_game_build_running),
+                       stats.geometry_check_ms);
+}
+
 auto handle_nav_status(rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
 {
     auto& service = ctx.get_cached<nav_bake_service>();
@@ -112,7 +136,7 @@ auto handle_nav_status(rtti::context& ctx, const simdjson::dom::object& args) ->
     const uint32_t overlay_type = ctx.get_cached<nav_overlay>().get_agent_type();
     const bool is_playing = ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active();
     return {.text = fmt::format(R"({{"playing":{},"auto_rebuild":{},"busy":{},"settled":{},"check_count":{},)"
-                                R"("tile_size":{:g},"agent_types":{},"overlay_agent_type":{},"volumes":{}}})",
+                                R"("tile_size":{:g},"agent_types":{},"overlay_agent_type":{},"volumes":{},"runtime":{}}})",
                                 bool_to_json(is_playing),
                                 bool_to_json(service.get_auto_rebuild()),
                                 bool_to_json(service.is_busy()),
@@ -121,7 +145,8 @@ auto handle_nav_status(rtti::context& ctx, const simdjson::dom::object& args) ->
                                 project.tile_size,
                                 strings_to_json_array(agent_types),
                                 make_json_string(overlay_type < agent_types.size() ? agent_types[overlay_type] : std::string()),
-                                volumes)};
+                                volumes,
+                                nav_runtime_to_json(ctx))};
 }
 
 auto handle_nav_build(rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
@@ -447,6 +472,57 @@ auto handle_nav_get_islands(rtti::context& ctx, const simdjson::dom::object& arg
                                 out)};
 }
 
+/// The name the tools give @p traversal.
+auto get_nav_link_traversal_name(nav_link_traversal traversal) -> const char*
+{
+    switch(traversal)
+    {
+        case nav_link_traversal::walk:
+            return "walk";
+        case nav_link_traversal::jump:
+            return "jump";
+        case nav_link_traversal::drop:
+            return "drop";
+        case nav_link_traversal::climb:
+            return "climb";
+        case nav_link_traversal::teleport:
+            return "teleport";
+        case nav_link_traversal::custom:
+            return "custom";
+    }
+    return "walk";
+}
+
+/// The links Generate Links tried in a tile build, the rejected ones first, as a JSON list of at most 64.
+auto make_nav_link_candidates_json(const nav_tile_stages& stages) -> std::string
+{
+    std::vector<const nav_link_candidate*> ordered;
+    ordered.reserve(stages.links.size());
+    for(const auto& candidate : stages.links)
+    {
+        ordered.push_back(&candidate);
+    }
+    std::stable_sort(ordered.begin(),
+                     ordered.end(),
+                     [](const nav_link_candidate* a, const nav_link_candidate* b)
+                     {
+                         return !a->is_made && b->is_made;
+                     });
+    std::string json = "[";
+    for(size_t i = 0; i < ordered.size() && i < 64; ++i)
+    {
+        const auto& candidate = *ordered[i];
+        json += fmt::format(R"({}{{"traversal":"{}","start":{},"end":{},"made":{},"reason":{}}})",
+                            i > 0 ? "," : "",
+                            get_nav_link_traversal_name(candidate.traversal),
+                            vec3_to_json(candidate.start),
+                            vec3_to_json(candidate.end),
+                            bool_to_json(candidate.is_made),
+                            make_json_string(candidate.reason));
+    }
+    return json + "]";
+}
+
 auto handle_nav_get_tile(rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
 {
     std::string error;
@@ -542,8 +618,8 @@ auto handle_nav_get_tile(rtti::context& ctx, const simdjson::dom::object& args) 
         build = fmt::format(R"({{"sources":{},"triangles":{},"spans":{},"regions":{},"contours":{},"polygons":{},)"
                             R"("vertices":{},"detail_triangles":{},"bytes":{},"height_clipped":{},)"
                             R"("ms":{{"extract":{:.2f},"rasterize":{:.2f},"compact":{:.2f},"mark":{:.2f},)"
-                            R"("regions":{:.2f},"contours":{:.2f},"polygons":{:.2f},"detail":{:.2f},"create":{:.2f},)"
-                            R"("total":{:.2f}}}}})",
+                            R"("regions":{:.2f},"contours":{:.2f},"polygons":{:.2f},"detail":{:.2f},"links":{:.2f},)"
+                            R"("create":{:.2f},"total":{:.2f}}},"links":{},"generated_links":{},"link_candidates":{}}})",
                             stats.source_count,
                             stats.triangle_count,
                             stats.span_count,
@@ -562,8 +638,12 @@ auto handle_nav_get_tile(rtti::context& ctx, const simdjson::dom::object& args) 
                             stats.contours_ms,
                             stats.polygons_ms,
                             stats.detail_ms,
+                            stats.links_ms,
                             stats.create_ms,
-                            stats.total_ms);
+                            stats.total_ms,
+                            stats.link_count,
+                            stats.generated_link_count,
+                            report.stages ? make_nav_link_candidates_json(*report.stages) : std::string("[]"));
     }
     return {.text = fmt::format(R"({{"tile":[{},{}],"in_world":{},"polygons":{},"bytes":{},"volume_id":{},"volume":{},)"
                                 R"("error":{},"build":{},"sources":{}}})",
@@ -597,6 +677,8 @@ auto get_nav_agent_status_name(nav_agent_status status) -> const char*
             return "stuck";
         case nav_agent_status::off_mesh:
             return "off_mesh";
+        case nav_agent_status::on_link:
+            return "on_link";
     }
     return "idle";
 }
@@ -740,7 +822,7 @@ auto handle_nav_get_agents(rtti::context& ctx, const simdjson::dom::object& args
     std::string agents;
     size_t listed = 0;
     size_t matched = 0;
-    std::array<size_t, 7> counts{};
+    std::array<size_t, size_t(nav_agent_status::on_link) + 1> counts{};
     std::map<uint32_t, size_t> group_sizes;
     crowd.for_each(
         [&](nav_agent_id agent_id, const nav_agent_state& state, const nav_agent_params& params)
@@ -808,7 +890,10 @@ void register_navigation_tools(mcp_tool_registry& registry)
              "summary sentence, its bake key, tiles (built, building), polygons, mesh and voxel cache bytes, the "
              "agent types it builds for, its last build's time and its problems; then whether volumes rebuild by "
              "themselves, whether a build runs (busy), whether nothing will change until the scene does (settled), "
-             "the project's agent types and tile size, and which agent type's mesh the overlay draws. entity_id "
+             "the project's agent types and tile size, and which agent type's mesh the overlay draws. While the game "
+             "plays, runtime says what the game rebuilds: obstacles cut out of the mesh or steered round, tiles "
+             "building and rebuilt, the last game build (Navigation.BuildAsync) and the last read of the colliders; "
+             "null outside play. entity_id "
              "lists one volume. After an edit, editor_wait_for {\"navigation_ready\":true} waits for the volumes to "
              "follow it.",
          .input_schema_json = R"json({"type":"object","properties":{"entity_id":{"type":"string"}}})json",
@@ -908,7 +993,10 @@ void register_navigation_tools(mcp_tool_registry& registry)
              "whether the world has the tile, its polygons and bytes, the Nav Mesh Volume that plans it, and a build "
              "of it from the volume's geometry with what each stage made and its milliseconds (sources and "
              "triangles, voxel spans, regions, contours, polygons, detail triangles) and the sources it read, the "
-             "most triangles first. Use it to find why a tile is slow, empty or missing ground. show_stage "
+             "most triangles first. links counts the links the tile holds and generated_links those Generate Links "
+             "made; link_candidates lists what it tried, the rejected first, each with its reason (the landing too "
+             "far down, the gap too wide). Use it to find why a tile is slow, empty or missing ground, or why no "
+             "link was made at a ledge. show_stage "
              "(voxels, regions, contours, polygons, detail, none) opens the view in the Scene view with that stage "
              "drawn over the tile." +
              std::string(" agent_type names the mesh by the agent type's name (the overlay's when left out)."),
@@ -920,7 +1008,7 @@ void register_navigation_tools(mcp_tool_registry& registry)
         {.name = "nav_get_agents",
          .description =
              "The navigation crowd while the game plays: how many agents it has by status (idle, waiting, moving, "
-             "arrived, failed, stuck, off_mesh), its script groups and their members, and its last step (agents "
+             "arrived, failed, stuck, off_mesh, on_link), its script groups and their members, and its last step (agents "
              "stepped, path searches, shared searches of followed targets, agents waiting for a search, "
              "milliseconds); then the Nav Agents, each with its entity_id, name, status, position, velocity, "
              "destination, distance left, path status, the entity it follows, its stuck seconds, whether it is far "
@@ -929,7 +1017,7 @@ void register_navigation_tools(mcp_tool_registry& registry)
              "agents of one status; include_group_members lists group members too; limit caps the list (100). "
              "entity_id reads one Nav Agent with its next corners, desired velocity and the agents it steered around. "
              "Play mode only.",
-         .input_schema_json = R"json({"type":"object","properties":{"entity_id":{"type":"string"},"status":{"type":"string","enum":["idle","waiting","moving","arrived","failed","stuck","off_mesh"]},"include_group_members":{"type":"boolean"},"limit":{"type":"integer"}}})json",
+         .input_schema_json = R"json({"type":"object","properties":{"entity_id":{"type":"string"},"status":{"type":"string","enum":["idle","waiting","moving","arrived","failed","stuck","off_mesh","on_link"]},"include_group_members":{"type":"boolean"},"limit":{"type":"integer"}}})json",
          .handler = handle_nav_get_agents,
          .effect = tool_effect::read_only});
 }

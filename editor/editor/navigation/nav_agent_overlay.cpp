@@ -64,6 +64,8 @@ auto get_nav_agent_status_abgr(nav_agent_status status) -> uint32_t
             return 0xff2090ff;
         case nav_agent_status::off_mesh:
             return 0xfff040f0;
+        case nav_agent_status::on_link:
+            return 0xff40c0ff;
     }
     return 0xffb0b0b0;
 }

@@ -11,6 +11,7 @@
 
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/scene.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/navigation/nav_world.h>
 #include <engine/play_mode.h>
 
@@ -21,6 +22,48 @@ namespace unravel
 
 namespace
 {
+/// While the game plays, what the runtime builder does: obstacles cut out or steered round, tiles building, the last
+/// game build.
+void draw_nav_runtime_row(rtti::context& ctx)
+{
+    if(!ctx.has<nav_system>())
+    {
+        return;
+    }
+    const auto& runtime = ctx.get_cached<nav_system>().get_runtime();
+    if(!runtime.is_active())
+    {
+        return;
+    }
+    const auto& stats = runtime.get_stats();
+    std::string line = fmt::format("{} obstacles: {} cut out of the mesh, {} steered round. {} tiles building.",
+                                   stats.obstacles,
+                                   stats.carved_obstacles,
+                                   stats.avoided_obstacles,
+                                   stats.pending_tiles);
+    if(stats.rebuilt_tiles != 0)
+    {
+        line += fmt::format(" {} tiles rebuilt, the last in {:.1f} ms.", stats.rebuilt_tiles, stats.last_rebuild_ms);
+    }
+    if(stats.is_game_build_running)
+    {
+        line += fmt::format(" The game build of {} tiles is running: {:.0f} ms so far.",
+                            stats.game_build_tiles,
+                            stats.game_build_ms);
+    }
+    else if(stats.game_build_tiles != 0)
+    {
+        line += fmt::format(" The last game build made {} tiles in {:.0f} ms.", stats.game_build_tiles, stats.game_build_ms);
+    }
+    if(stats.geometry_check_ms > 0.0f)
+    {
+        line += fmt::format(" Reading the colliders took {:.2f} ms.", stats.geometry_check_ms);
+    }
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("%s", line.c_str());
+    ImGui::PopTextWrapPos();
+}
+
 /// Which agent type's mesh the Scene view draws, and whether by area or by island.
 void draw_nav_overlay_row(rtti::context& ctx)
 {
@@ -273,6 +316,7 @@ void navigation_panel::draw_ui(rtti::context& ctx)
 {
     draw_toolbar(ctx);
     draw_nav_overlay_row(ctx);
+    draw_nav_runtime_row(ctx);
     ImGui::Separator();
     const auto& statuses = ctx.get_cached<nav_bake_service>().get_statuses();
     if(statuses.empty())

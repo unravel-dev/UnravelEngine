@@ -44,6 +44,19 @@ auto create_fitted_nav_volume(rtti::context& ctx, scene& scn) -> entt::handle;
 /// Adds a fitted Nav Mesh Volume to the active scene as one undo step, and selects it.
 void queue_create_fitted_nav_volume(rtti::context& ctx);
 
+/// The traversal a link from @p start to @p end most likely is: Drop down more than a meter, Climb up more than a meter,
+/// Jump across more than a meter, and Walk otherwise.
+auto guess_nav_link_traversal(const math::vec3& start, const math::vec3& end) -> nav_link_traversal;
+
+/**
+ * @brief Makes an entity with a Nav Link from @p start to @p end, in world space, in @p scn: the entity stands at the
+ * start, and a Drop goes one way. Run it inside an undo step that records created entities.
+ */
+auto create_nav_link(scene& scn, const math::vec3& start, const math::vec3& end) -> entt::handle;
+
+/// Adds a Nav Link from @p start to @p end to the active scene as one undo step, and selects it.
+void queue_create_nav_link(rtti::context& ctx, const math::vec3& start, const math::vec3& end);
+
 /// The height the tallest agent type needs above the highest ground.
 auto get_nav_fit_headroom(rtti::context& ctx) -> float;
 

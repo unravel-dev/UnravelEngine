@@ -458,17 +458,30 @@ void add_nav_problems(rtti::context& ctx, entt::registry& registry, const std::s
     for(const auto& [volume, plan, pending] : planned.volumes)
     {
         volumes.push_back(volume);
+        const entt::handle handle(registry, volume.entity);
+        audit::nav_volume_use use{document, audit_entity_uid(handle), make_audit_entity_path(handle)};
+        if(volume.runtime_updates == nav_runtime_updates::geometry)
+        {
+            use.geometry_tiles = plan.tiles.size();
+        }
         if(volume.bake != nav_bake::in_editor)
         {
+            if(use.geometry_tiles != 0)
+            {
+                out.nav_volumes.push_back(std::move(use));
+            }
             continue;
         }
-        const entt::handle handle(registry, volume.entity);
         if(volume.bake_key == 0)
         {
             out.nav_stale.push_back({document,
                                      audit_entity_uid(handle),
                                      make_audit_entity_path(handle),
                                      "The volume was never built, so the game has no navigation where it stands."});
+            if(use.geometry_tiles != 0)
+            {
+                out.nav_volumes.push_back(std::move(use));
+            }
             continue;
         }
         // A plan that misses sources which did not load says nothing of the saved build.
@@ -481,7 +494,6 @@ void add_nav_problems(rtti::context& ctx, entt::registry& registry, const std::s
         }
         if(const auto data = system.find(volume.bake_key))
         {
-            audit::nav_volume_use use{document, audit_entity_uid(handle), make_audit_entity_path(handle)};
             for(const auto& agent_type : data->agent_types)
             {
                 for(const auto& tile : agent_type.tiles)
@@ -490,6 +502,9 @@ void add_nav_problems(rtti::context& ctx, entt::registry& registry, const std::s
                     use.cache_bytes += tile.voxel_cache.size();
                 }
             }
+        }
+        if(use.mesh_bytes + use.cache_bytes != 0 || use.geometry_tiles != 0)
+        {
             out.nav_volumes.push_back(std::move(use));
         }
     }

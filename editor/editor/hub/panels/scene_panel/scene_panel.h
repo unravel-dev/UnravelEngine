@@ -23,11 +23,11 @@
 
 namespace unravel
 {
-/// The Scene view's editing of the points of the one selected Line: a handle on each point, and the gizmo on the one
+/// The Scene view's editing of the points of the one selected Line or Nav Link: a handle on each point, and the gizmo on the one
 /// that was picked by its handle.
 struct line_point_edit
 {
-    /// The Line whose points have handles; none while the selection is anything but one entity with a Line.
+    /// The Line or Nav Link whose points have handles; none while the selection is anything but one entity with one.
     entt::handle entity;
     /// The point that holds the gizmo, or -1 while the entity's own gizmo shows.
     int picked = -1;

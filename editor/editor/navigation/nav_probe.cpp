@@ -450,6 +450,37 @@ void nav_probe::set_reach_point(const hpp::optional<math::vec3>& point)
     is_stale_ = true;
 }
 
+void nav_probe::set_link_start(rtti::context& ctx, const hpp::optional<math::vec3>& point)
+{
+    link_start_ = point;
+    // The tile the link starts in is built with its stages: its candidates say why no link was made there.
+    if(point)
+    {
+        open_tile(ctx, get_tile_at(ctx, *point));
+    }
+}
+
+auto nav_probe::get_hovered_candidate() const -> const nav_link_candidate*
+{
+    const auto* report = get_tile_report();
+    if(report == nullptr || !report->stages || !link_hover_)
+    {
+        return nullptr;
+    }
+    const nav_link_candidate* nearest = nullptr;
+    float nearest_distance = 1.5f;
+    for(const auto& candidate : report->stages->links)
+    {
+        const float distance = math::distance(candidate.start, *link_hover_);
+        if(distance <= nearest_distance)
+        {
+            nearest = &candidate;
+            nearest_distance = distance;
+        }
+    }
+    return nearest;
+}
+
 void nav_probe::set_hover(rtti::context& ctx, const hpp::optional<math::vec3>& point)
 {
     hover_ = point ? inspect_point(ctx, filter_.agent_type, *point, 0.5f) : hpp::nullopt;
@@ -570,6 +601,72 @@ void nav_probe::draw(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)
             }
             draw_tile(ctx, dd);
             break;
+        case nav_probe_mode::links:
+            draw_links(ctx, dd);
+            break;
+    }
+}
+
+void nav_probe::draw_links(rtti::context& ctx, gfx::dd_raii& dd)
+{
+    const math::vec3 lift(0.0f, NAV_PROBE_LIFT, 0.0f);
+    const auto draw_way = [&](const math::vec3& from, const math::vec3& to, uint32_t color)
+    {
+        dd.encoder.setColor(color);
+        dd.encoder.moveTo(to_probe_vec(from + lift));
+        dd.encoder.lineTo(to_probe_vec(to + lift));
+        dd.encoder.drawCircle(Axis::Y, from.x, from.y + NAV_PROBE_LIFT, from.z, 0.12f);
+        dd.encoder.drawCircle(Axis::Y, to.x, to.y + NAV_PROBE_LIFT, to.z, 0.2f);
+    };
+    // The links the mesh holds: placed ones green, generated ones cyan, turned off ones grey.
+    if(const auto* mesh = ctx.get_cached<nav_world>().get_navmesh(filter_.agent_type))
+    {
+        for(int i = 0; i < mesh->getMaxTiles(); ++i)
+        {
+            const dtMeshTile* tile = mesh->getTile(i);
+            if(tile == nullptr || tile->header == nullptr)
+            {
+                continue;
+            }
+            for(int c = 0; c < tile->header->offMeshConCount; ++c)
+            {
+                const dtOffMeshConnection& connection = tile->offMeshCons[c];
+                const dtPoly& poly = tile->polys[connection.poly];
+                const bool is_off = (poly.flags & NAV_POLY_FLAG_WALK) == 0;
+                const uint32_t color = is_off ? 0xff808080u : (connection.userId == 0 ? 0xffffff00u : 0xff40ff40u);
+                draw_way(math::vec3(connection.pos[0], connection.pos[1], connection.pos[2]),
+                         math::vec3(connection.pos[3], connection.pos[4], connection.pos[5]),
+                         color);
+            }
+        }
+    }
+    // The candidates of the tile clicked: made ones cyan, rejected ones red, the one the card explains yellow.
+    if(const auto* report = get_tile_report(); report != nullptr && report->stages)
+    {
+        const auto* hovered = get_hovered_candidate();
+        for(const auto& candidate : report->stages->links)
+        {
+            if(candidate.is_made && &candidate != hovered)
+            {
+                continue;
+            }
+            dd.encoder.setStipple(!candidate.is_made, 1.0f);
+            draw_way(candidate.start, candidate.end, &candidate == hovered ? 0xff00ffffu : 0xff4040ffu);
+        }
+        dd.encoder.setStipple(false);
+        draw_tile_square(ctx, dd);
+    }
+    if(link_start_)
+    {
+        dd.encoder.setColor(0xff40ff40u);
+        dd.encoder.drawCircle(Axis::Y, link_start_->x, link_start_->y + NAV_PROBE_LIFT, link_start_->z, 0.3f);
+        if(link_hover_)
+        {
+            dd.encoder.setStipple(true, 1.0f);
+            dd.encoder.moveTo(to_probe_vec(*link_start_ + lift));
+            dd.encoder.lineTo(to_probe_vec(*link_hover_ + lift));
+            dd.encoder.setStipple(false);
+        }
     }
 }
 
@@ -659,10 +756,20 @@ void nav_probe::draw_tile(rtti::context& ctx, gfx::dd_raii& dd)
     {
         return;
     }
+    draw_tile_square(ctx, dd);
+    draw_stage(ctx, dd);
+}
+
+void nav_probe::draw_tile_square(rtti::context& ctx, gfx::dd_raii& dd)
+{
+    if(!tile_)
+    {
+        return;
+    }
     const float side = ctx.get_cached<nav_world>().get_tile_size();
     const float x0 = float(tile_->coord.x) * side;
     const float z0 = float(tile_->coord.z) * side;
-    float y = hover_ ? hover_->position.y : 0.0f;
+    float y = hover_ ? hover_->position.y : (link_start_ ? link_start_->y : 0.0f);
     if(const auto* report = get_tile_report(); report != nullptr && report->stages && !report->stages->detail.empty())
     {
         y = report->stages->detail.front().y;
@@ -674,7 +781,6 @@ void nav_probe::draw_tile(rtti::context& ctx, gfx::dd_raii& dd)
     dd.encoder.lineTo(x0 + side, y + NAV_PROBE_LIFT, z0 + side);
     dd.encoder.lineTo(x0, y + NAV_PROBE_LIFT, z0 + side);
     dd.encoder.close();
-    draw_stage(ctx, dd);
 }
 
 void nav_probe::draw_stage(rtti::context& ctx, gfx::dd_raii& dd)

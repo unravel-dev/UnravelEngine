@@ -29,6 +29,9 @@ enum class nav_probe_mode : uint8_t
     reach,
     /// Hovering reads the polygon under the mouse; a click opens the Tile Stage View of its tile.
     inspect,
+    /// Clicks place a Nav Link from one point to the next; the mesh's links show, and the links Generate Links tried
+    /// in the tile clicked, with why each was rejected.
+    links,
 };
 
 /// The stage of a tile build the Tile Stage View draws.
@@ -180,6 +183,20 @@ public:
         return hover_;
     }
 
+    /// Links: where the link being placed starts; none until the first click.
+    void set_link_start(rtti::context& ctx, const hpp::optional<math::vec3>& point);
+    auto get_link_start() const -> const hpp::optional<math::vec3>&
+    {
+        return link_start_;
+    }
+    /// Links: the point of the mesh under the mouse, which picks the candidate the card explains.
+    void set_link_hover(const hpp::optional<math::vec3>& point)
+    {
+        link_hover_ = point;
+    }
+    /// Links: the candidate of the tile shown whose start is nearest the mouse, within 1.5 m; null for none.
+    auto get_hovered_candidate() const -> const nav_link_candidate*;
+
     /// Opens the Tile Stage View of the tile at @p coord: its build runs on a worker and shows when it is done.
     void open_tile(rtti::context& ctx, const nav_tile_coord& coord);
     /// Opens the Tile Stage View of a tile already built into @p report, as make_tile_report gives it.
@@ -210,7 +227,9 @@ private:
     void draw_path(rtti::context& ctx, gfx::dd_raii& dd);
     void draw_polygon(rtti::context& ctx, uint64_t polygon, uint32_t color, gfx::dd_raii& dd);
     void draw_tile(rtti::context& ctx, gfx::dd_raii& dd);
+    void draw_tile_square(rtti::context& ctx, gfx::dd_raii& dd);
     void draw_stage(rtti::context& ctx, gfx::dd_raii& dd);
+    void draw_links(rtti::context& ctx, gfx::dd_raii& dd);
 
     bool is_active_ = false;
     nav_probe_mode mode_ = nav_probe_mode::path;
@@ -221,6 +240,8 @@ private:
     hpp::optional<math::vec3> reach_point_;
     hpp::optional<nav_point_report> reach_;
     hpp::optional<nav_point_report> hover_;
+    hpp::optional<math::vec3> link_start_;
+    hpp::optional<math::vec3> link_hover_;
     /// What the path and the reach were found over: when any of it changes they are found again.
     uint64_t seen_revision_ = ~0ull;
     uint64_t seen_epoch_ = ~0ull;

@@ -1564,13 +1564,23 @@ void test_navigation_rules()
               count_rule(stranded, audit::rules::NAV_AGENT_WITHOUT_MESH) == 1,
           "once, as a warning that names the agent type: " + without_mesh->message);
 
+    // A volume set to Geometry over 400 tiles is past the phone's and the browser's limits, not the desktop's.
+    in.scan.nav_volumes.push_back({arena, "5", "Arena", 0, 0, 400});
+    const auto reading = check_with(in, &audit::detail::check_scenes);
+    const auto* geometry = find_rule_issue(reading, audit::rules::NAV_RUNTIME_GEOMETRY);
+    require(geometry != nullptr, "a volume that reads colliders over many tiles is reported");
+    check(geometry->profiles == std::vector<std::string>{"Android", "Web"} && contains(geometry->message, "400 tiles") &&
+              geometry->level == audit::severity::warning,
+          "as a warning for the phone and the browser, with the count: " + geometry->message);
+    in.scan.nav_volumes.back().geometry_tiles = 0;
+
     in.scan.nav_volumes.front().cache_bytes = 0;
     in.scan.nav_stale.clear();
     in.scan.nav_overlaps.clear();
     in.scan.nav_agents_without_mesh.clear();
     const auto clean = check_with(in, &audit::detail::check_scenes);
     check(count_rule(clean, audit::rules::NAV_STALE) == 0 && count_rule(clean, audit::rules::NAV_VOLUME_OVERLAP) == 0 &&
-              count_rule(clean, audit::rules::NAV_MEMORY) == 0 &&
+              count_rule(clean, audit::rules::NAV_MEMORY) == 0 && count_rule(clean, audit::rules::NAV_RUNTIME_GEOMETRY) == 0 &&
               count_rule(clean, audit::rules::NAV_AGENT_WITHOUT_MESH) == 0,
           "a current volume of its own tiles, under every limit, with agents of the types it builds, is not reported");
 }

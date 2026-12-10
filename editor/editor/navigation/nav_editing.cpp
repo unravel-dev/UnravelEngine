@@ -6,6 +6,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/scene.h>
+#include <engine/navigation/ecs/components/nav_link_component.h>
 #include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
 #include <engine/play_mode.h>
 #include <engine/settings/settings.h>
@@ -153,6 +154,53 @@ void queue_create_fitted_nav_volume(rtti::context& ctx)
                                                       return {};
                                                   }
                                                   auto entity = create_fitted_nav_volume(ctx, *active);
+                                                  manager.select(entity);
+                                                  return entity;
+                                              });
+    em.pop_undo_stack_enabled();
+}
+
+auto guess_nav_link_traversal(const math::vec3& start, const math::vec3& end) -> nav_link_traversal
+{
+    const float rise = end.y - start.y;
+    if(rise < -1.0f)
+    {
+        return nav_link_traversal::drop;
+    }
+    if(rise > 1.0f)
+    {
+        return nav_link_traversal::climb;
+    }
+    const float across = math::length(math::vec2(end.x - start.x, end.z - start.z));
+    return across > 1.0f ? nav_link_traversal::jump : nav_link_traversal::walk;
+}
+
+auto create_nav_link(scene& scn, const math::vec3& start, const math::vec3& end) -> entt::handle
+{
+    auto entity = scn.create_entity("Nav Link");
+    entity.get<transform_component>().set_position_global(start);
+    auto& link = entity.emplace<nav_link_component>();
+    link.start = math::vec3(0.0f);
+    link.end = end - start;
+    link.traversal = guess_nav_link_traversal(start, end);
+    link.two_way = link.traversal != nav_link_traversal::drop;
+    return entity;
+}
+
+void queue_create_nav_link(rtti::context& ctx, const math::vec3& start, const math::vec3& end)
+{
+    auto& em = ctx.get_cached<editing_manager>();
+    em.push_undo_stack_enabled(true);
+    em.queue_action<create_entities_action_t>("Create Nav Link",
+                                              [&ctx, start, end]() -> entt::handle
+                                              {
+                                                  auto& manager = ctx.get_cached<editing_manager>();
+                                                  auto* active = manager.get_active_scene(ctx);
+                                                  if(active == nullptr)
+                                                  {
+                                                      return {};
+                                                  }
+                                                  auto entity = create_nav_link(*active, start, end);
                                                   manager.select(entity);
                                                   return entity;
                                               });

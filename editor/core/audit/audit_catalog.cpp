@@ -530,6 +530,23 @@ auto make_rules() -> std::vector<rule>
                       "Volumes whose mesh and voxel cache take more than this are reported; 0 reports none.",
                       {256, 32, 48}}},
                     true});
+    list.push_back({rules::NAV_RUNTIME_GEOMETRY,
+                    "Navigation Reads Colliders Over A Large Area",
+                    severity::warning,
+                    to_mask(area::cpu),
+                    rule_source::scenes,
+                    "A Nav Mesh Volume with Runtime Updates set to Geometry reads the colliders under every one of its "
+                    "tiles twice a second while the game plays, to rebuild the tiles whose colliders changed. Over "
+                    "many tiles that read takes a share of the frame it runs in, whether anything changed or not.",
+                    "Set Runtime Updates to Obstacles and give what moves in play a Nav Obstacle, or cover only the "
+                    "part of the level whose static colliders change with a smaller volume set to Geometry.",
+                    {{thresholds::MAX_NAV_GEOMETRY_TILES,
+                      "Most tiles read for Geometry updates",
+                      "tiles",
+                      "Volumes set to Geometry with more tiles than this, counted per agent type, are reported; 0 "
+                      "reports none.",
+                      {1024, 256, 256}}},
+                    true});
     list.push_back({rules::WIND_MORE_THAN_ONE,
                     "More Than One Wind",
                     severity::warning,

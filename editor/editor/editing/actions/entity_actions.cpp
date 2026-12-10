@@ -10,6 +10,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/components/tag_component.h>
 #include <engine/ecs/components/layer_component.h>
+#include <engine/navigation/ecs/components/nav_link_component.h>
 #include <engine/rendering/ecs/components/line_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/ecs/components/text_component.h>
@@ -1087,6 +1088,64 @@ auto entity_set_line_points_action_t::is_valid() const -> bool
 {
     auto ent = entity.resolve();
     return ent.valid() && ent.all_of<line_component>();
+}
+
+entity_set_nav_link_end_action_t::entity_set_nav_link_end_action_t(entt::handle ent,
+                                                                   bool is_end,
+                                                                   const math::vec3& old_point,
+                                                                   const math::vec3& new_point)
+    : entity(entt::make_uhandle(ent))
+    , is_end(is_end)
+    , old_point(old_point)
+    , new_point(new_point)
+{
+    name = is_end ? "Move Nav Link End" : "Move Nav Link Start";
+}
+
+void entity_set_nav_link_end_action_t::do_action()
+{
+    auto ent = entity.resolve();
+    auto* link = ent ? ent.try_get<nav_link_component>() : nullptr;
+    if(link == nullptr)
+    {
+        return;
+    }
+    (is_end ? link->end : link->start) = new_point;
+    prefab_record =
+        prefab_override_context::mark_path_changed(ent, entt::resolve<nav_link_component>(), is_end ? "end" : "start", {});
+}
+
+void entity_set_nav_link_end_action_t::undo_action()
+{
+    auto ent = entity.resolve();
+    auto* link = ent ? ent.try_get<nav_link_component>() : nullptr;
+    if(link == nullptr)
+    {
+        return;
+    }
+    (is_end ? link->end : link->start) = old_point;
+    prefab_override_context::restore_overrides(prefab_record);
+    prefab_record = {};
+}
+
+auto entity_set_nav_link_end_action_t::is_mergeable(const editing_action_t& previous) const -> bool
+{
+    // The frames of one drag move the same end of the same link.
+    const auto& prior = static_cast<const entity_set_nav_link_end_action_t&>(previous);
+    return entity == prior.entity && is_end == prior.is_end;
+}
+
+void entity_set_nav_link_end_action_t::merge_with(const editing_action_t& previous)
+{
+    const auto& prior = static_cast<const entity_set_nav_link_end_action_t&>(previous);
+    old_point = prior.old_point;
+    prefab_record = prior.prefab_record;
+}
+
+auto entity_set_nav_link_end_action_t::is_valid() const -> bool
+{
+    auto ent = entity.resolve();
+    return ent.valid() && ent.all_of<nav_link_component>();
 }
 
 entity_set_ui_document_component_bounds_action_t::entity_set_ui_document_component_bounds_action_t(entt::handle ent, const usize32_t& old_size, const usize32_t& new_size)

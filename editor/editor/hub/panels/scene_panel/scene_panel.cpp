@@ -29,6 +29,7 @@
 #include <engine/rendering/ecs/components/assao_component.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/components/fxaa_component.h>
+#include <engine/navigation/ecs/components/nav_link_component.h>
 #include <engine/rendering/ecs/components/line_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/ecs/components/trail_component.h>
@@ -919,23 +920,40 @@ constexpr ImU32 LINE_POINT_HOVERED_COLOR = IM_COL32(255, 200, 60, 255);
 constexpr ImU32 LINE_POINT_PICKED_COLOR = IM_COL32(255, 140, 0, 255);
 constexpr ImU32 LINE_POINT_OUTLINE_COLOR = IM_COL32(20, 20, 20, 255);
 
-/// The Line whose points the Scene view edits: the one entity selected, when it has a Line.
+/// The entity whose points the Scene view edits: the one entity selected, when it has a Line or a Nav Link.
 auto find_edited_line(editing_manager& em) -> entt::handle
 {
     const auto selections = em.try_get_selections_as<entt::handle>();
     const bool is_one_entity = selections.size() == 1 && selections.front() != nullptr && selections.front()->valid();
-    if(!is_one_entity || !selections.front()->all_of<transform_component, line_component>())
+    if(!is_one_entity || !selections.front()->all_of<transform_component>() ||
+       !selections.front()->any_of<line_component, nav_link_component>())
     {
         return {};
     }
     return *selections.front();
 }
 
-/// Where point @p index of @p line is in the world, on an entity at @p world.
-auto get_line_point_world(const line_component& line, const math::transform& world, size_t index) -> math::vec3
+/// Where the edited points of @p entity are in the world: a Line's points, or a Nav Link's start and end.
+auto get_edited_points_world(entt::handle entity) -> std::vector<math::vec3>
 {
-    const math::transform::position_t point(line.points[index]);
-    return math::vec3(line.world_space ? point : world.transform_coord(point));
+    std::vector<math::vec3> points;
+    const auto& world = entity.get<transform_component>().get_transform_global();
+    if(const auto* line = entity.try_get<line_component>())
+    {
+        const size_t count = std::min(line->points.size(), line_component::MAX_POINTS);
+        points.reserve(count);
+        for(size_t i = 0; i < count; ++i)
+        {
+            const math::transform::position_t point(line->points[i]);
+            points.emplace_back(line->world_space ? point : world.transform_coord(point));
+        }
+    }
+    else if(const auto* link = entity.try_get<nav_link_component>())
+    {
+        points.emplace_back(world.transform_coord(math::transform::position_t(link->start)));
+        points.emplace_back(world.transform_coord(math::transform::position_t(link->end)));
+    }
+    return points;
 }
 
 /// Where a point at @p position shows in the view's image; false behind the camera and outside the image.
@@ -950,18 +968,17 @@ auto find_line_point_on_screen(const line_point_edit& edit, const math::vec3& po
     return true;
 }
 
-/// The point of @p line whose handle is nearest the mouse and under it, but the picked one, whose place the gizmo
+/// The point of @p points whose handle is nearest the mouse and under it, but the picked one, whose place the gizmo
 /// holds; -1 for none.
-auto find_hovered_line_point(const line_point_edit& edit, const line_component& line, const math::transform& world, const camera& camera) -> int
+auto find_hovered_line_point(const line_point_edit& edit, const std::vector<math::vec3>& points, const camera& camera) -> int
 {
     const ImVec2 mouse = ImGui::GetMousePos();
-    const size_t count = std::min(line.points.size(), line_component::MAX_POINTS);
     int nearest = -1;
     float nearest_distance = LINE_POINT_HOVER_RADIUS * LINE_POINT_HOVER_RADIUS;
-    for(size_t i = 0; i < count; ++i)
+    for(size_t i = 0; i < points.size(); ++i)
     {
         ImVec2 screen;
-        if(int(i) == edit.picked || !find_line_point_on_screen(edit, get_line_point_world(line, world, i), camera, screen))
+        if(int(i) == edit.picked || !find_line_point_on_screen(edit, points[i], camera, screen))
         {
             continue;
         }
@@ -984,8 +1001,8 @@ auto can_hover_line_points() -> bool
     return ImGui::IsItemHovered() && !ImGuizmo::IsUsing() && !holds_other_button && !drags_left;
 }
 
-/// Once a frame, right after the view's image is drawn and before its clicks are read: which Line is edited, and
-/// which of its points is under the mouse. Escape in the view hands the gizmo back to the entity.
+/// Once a frame, right after the view's image is drawn and before its clicks are read: which entity's points are
+/// edited, and which of them is under the mouse. Escape in the view hands the gizmo back to the entity.
 void update_line_point_edit(line_point_edit& edit, editing_manager& em, const camera& camera, const viewport_image& image)
 {
     const bool held_gizmo = edit.picked >= 0;
@@ -1000,16 +1017,16 @@ void update_line_point_edit(line_point_edit& edit, editing_manager& em, const ca
     if(edit.entity)
     {
         edit.image = image;
-        const auto& line = edit.entity.get<line_component>();
+        const auto points = get_edited_points_world(edit.entity);
         const bool cancels = ImGui::IsWindowFocused() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() &&
                              ImGui::IsKeyPressed(shortcuts::item_cancel, false);
-        if(cancels || edit.picked >= int(line.points.size()))
+        if(cancels || edit.picked >= int(points.size()))
         {
             edit.picked = -1;
         }
         if(can_hover_line_points())
         {
-            edit.hovered = find_hovered_line_point(edit, line, edit.entity.get<transform_component>().get_transform_global(), camera);
+            edit.hovered = find_hovered_line_point(edit, points, camera);
         }
     }
     // A point that held the gizmo and is gone (another selection, a shorter list) takes the gizmo's drag with it.
@@ -1040,12 +1057,21 @@ auto pick_hovered_line_point(line_point_edit& edit) -> bool
     return true;
 }
 
-/// Takes the picked point out of its Line, as one undo step, and hands the gizmo back to the entity. False when no
-/// point is picked.
+/// Takes the picked point out of its Line, as one undo step, and hands the gizmo back to the entity. A Nav Link keeps
+/// both its ends: Delete only hands the gizmo back. False when no point is picked.
 auto remove_picked_line_point(line_point_edit& edit, editing_manager& em) -> bool
 {
-    auto* line = edit.entity && edit.picked >= 0 ? edit.entity.try_get<line_component>() : nullptr;
-    if(line == nullptr || edit.picked >= int(line->points.size()))
+    if(!edit.entity || edit.picked < 0)
+    {
+        return false;
+    }
+    auto* line = edit.entity.try_get<line_component>();
+    if(line == nullptr)
+    {
+        edit.picked = -1;
+        return edit.entity.all_of<nav_link_component>();
+    }
+    if(edit.picked >= int(line->points.size()))
     {
         return false;
     }
@@ -1060,18 +1086,17 @@ auto remove_picked_line_point(line_point_edit& edit, editing_manager& em) -> boo
     return true;
 }
 
-/// Draws a handle on each point of @p line the view shows. Handles that would lie over the one before them are left
-/// out, so a line of many points stays readable; the picked and the hovered one always show.
-void draw_line_point_handles(const line_point_edit& edit, const line_component& line, const math::transform& world, const camera& camera)
+/// Draws a handle on each of @p points the view shows. Handles that would lie over the one before them are left out,
+/// so a line of many points stays readable; the picked and the hovered one always show.
+void draw_line_point_handles(const line_point_edit& edit, const std::vector<math::vec3>& points, const camera& camera)
 {
     auto* draw_list = ImGui::GetWindowDrawList();
-    const size_t count = std::min(line.points.size(), line_component::MAX_POINTS);
     const float min_gap = LINE_POINT_HANDLE_RADIUS * LINE_POINT_HANDLE_RADIUS;
     ImVec2 last_drawn(-FLT_MAX, -FLT_MAX);
-    for(size_t i = 0; i < count; ++i)
+    for(size_t i = 0; i < points.size(); ++i)
     {
         ImVec2 center;
-        if(!find_line_point_on_screen(edit, get_line_point_world(line, world, i), camera, center))
+        if(!find_line_point_on_screen(edit, points[i], camera, center))
         {
             continue;
         }
@@ -1086,25 +1111,60 @@ void draw_line_point_handles(const line_point_edit& edit, const line_component& 
         draw_list->AddCircleFilled(center, LINE_POINT_HANDLE_RADIUS, color);
         draw_list->AddCircle(center, LINE_POINT_HANDLE_RADIUS, LINE_POINT_OUTLINE_COLOR);
     }
-    if(edit.hovered >= 0)
+    if(edit.hovered < 0)
     {
-        ImGui::SetTooltip("Point %d. Click it to move it with the gizmo. Delete removes the picked point, and Escape hands the gizmo back "
-                          "to the entity.",
-                          edit.hovered);
+        return;
     }
+    if(edit.entity.all_of<nav_link_component>())
+    {
+        ImGui::SetTooltip("The link's %s. Click it to move it with the gizmo, and Escape hands the gizmo back to the "
+                          "entity.",
+                          edit.hovered == 0 ? "start" : "end");
+        return;
+    }
+    ImGui::SetTooltip("Point %d. Click it to move it with the gizmo. Delete removes the picked point, and Escape hands the gizmo back "
+                      "to the entity.",
+                      edit.hovered);
 }
 
-/// Moves the picked point of @p line with a translate gizmo, as one undo step per drag.
-void move_picked_line_point(const line_point_edit& edit,
-                            const line_component& line,
-                            const math::transform& world,
-                            const camera& camera,
-                            editing_manager& em)
+/// Moves the picked point to @p moved in the world, as one undo step per drag.
+void set_picked_point_world(const line_point_edit& edit, const math::transform& world, const math::transform::position_t& moved, editing_manager& em)
 {
     const auto index = size_t(edit.picked);
+    em.push_undo_stack_enabled(true);
+    if(const auto* line = edit.entity.try_get<line_component>())
+    {
+        auto points = line->points;
+        points[index] = math::vec3(line->world_space ? moved : world.inverse_transform_coord(moved));
+        // A press on the gizmo that moved nothing is no edit.
+        if(points[index] != line->points[index])
+        {
+            em.do_action("Move Line Point",
+                         std::make_shared<entity_set_line_points_action_t>(edit.entity, line_points_edit::move_point, index, line->points, std::move(points)));
+        }
+    }
+    else if(const auto* link = edit.entity.try_get<nav_link_component>())
+    {
+        const bool is_end = index == 1;
+        const math::vec3 old_point = is_end ? link->end : link->start;
+        const math::vec3 new_point(world.inverse_transform_coord(moved));
+        if(new_point != old_point)
+        {
+            em.do_action(is_end ? "Move Nav Link End" : "Move Nav Link Start",
+                         std::make_shared<entity_set_nav_link_end_action_t>(edit.entity, is_end, old_point, new_point));
+        }
+    }
+    em.pop_undo_stack_enabled();
+}
+
+/// Moves the picked point with a translate gizmo, as one undo step per drag.
+void move_picked_line_point(const line_point_edit& edit, const math::vec3& point, const camera& camera, editing_manager& em)
+{
+    const auto& world = edit.entity.get<transform_component>().get_transform_global();
+    const auto* line = edit.entity.try_get<line_component>();
     math::transform placed;
-    placed.set_position(math::transform::position_t(get_line_point_world(line, world, index)));
-    if(em.mode == ImGuizmo::MODE::LOCAL && !line.world_space)
+    placed.set_position(math::transform::position_t(point));
+    if(em.mode == ImGuizmo::MODE::LOCAL && (line == nullptr || !line->world_space))
     {
         placed.set_rotation(world.get_rotation());
     }
@@ -1125,39 +1185,28 @@ void move_picked_line_point(const line_point_edit& edit,
     {
         return;
     }
-    const math::transform::position_t moved = math::transform(output).get_position();
-    auto points = line.points;
-    points[index] = math::vec3(line.world_space ? moved : world.inverse_transform_coord(moved));
-    // A press on the gizmo that moved nothing is no edit.
-    if(points[index] == line.points[index])
-    {
-        return;
-    }
-    em.push_undo_stack_enabled(true);
-    em.do_action("Move Line Point",
-                 std::make_shared<entity_set_line_points_action_t>(edit.entity, line_points_edit::move_point, index, line.points, std::move(points)));
-    em.pop_undo_stack_enabled();
+    set_picked_point_world(edit, world, math::transform(output).get_position(), em);
 }
 
-/// The Scene view's editing of the selected Line's points: draws their handles and runs the gizmo of the one picked.
+/// The Scene view's editing of the selected entity's points: draws their handles and runs the gizmo of the one picked.
 /// True while a point holds the gizmo, so the entity's own stays away.
 auto handle_line_point_editing(const line_point_edit& edit, const camera_component& camera_comp, editing_manager& em) -> bool
 {
-    if(!edit.entity || !edit.entity.all_of<transform_component, line_component>())
+    if(!edit.entity || !edit.entity.all_of<transform_component>() ||
+       !edit.entity.any_of<line_component, nav_link_component>())
     {
         return false;
     }
-    const auto& line = edit.entity.get<line_component>();
     const auto& camera = camera_comp.get_camera();
-    const auto& world = edit.entity.get<transform_component>().get_transform_global();
-    draw_line_point_handles(edit, line, world, camera);
-    if(edit.picked < 0 || edit.picked >= int(line.points.size()))
+    const auto points = get_edited_points_world(edit.entity);
+    draw_line_point_handles(edit, points, camera);
+    if(edit.picked < 0 || edit.picked >= int(points.size()))
     {
         return false;
     }
     // The press that picked the point is the pick's alone: the gizmo takes the next one.
     ImGuizmo::Enable(!edit.holds_press);
-    move_picked_line_point(edit, line, world, camera, em);
+    move_picked_line_point(edit, points[size_t(edit.picked)], camera, em);
     ImGuizmo::Enable(true);
     return true;
 }

@@ -10,11 +10,15 @@
 #include <editor/navigation/nav_editing.h>
 
 #include <engine/ecs/components/transform_component.h>
+#include <engine/navigation/ecs/components/nav_link_component.h>
 #include <engine/navigation/ecs/systems/nav_agent_system.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
+#include <engine/navigation/nav_obstacles.h>
 #include <engine/navigation/nav_query.h>
 #include <engine/navigation/nav_volume_build.h>
 #include <engine/navigation/nav_world.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
+#include <engine/physics/ecs/components/physics_component.h>
 #include <engine/play_mode.h>
 #include <engine/settings/settings.h>
 
@@ -349,6 +353,8 @@ auto get_nav_agent_status_text(nav_agent_status status) -> const char*
             return "Stuck";
         case nav_agent_status::off_mesh:
             return "Off the mesh";
+        case nav_agent_status::on_link:
+            return "Crossing a link";
     }
     return "Idle";
 }
@@ -468,6 +474,171 @@ auto inspector_nav_agent_component::inspect(rtti::context& ctx,
     draw_nav_agent_state(ctx, agent);
     row_notes notes(var.base().data());
     add_nav_agent_notes(ctx, agent, notes);
+    notes.draw_summary(var.type());
+    return inspect_var_properties(ctx, var, var_proxy, info, custom);
+}
+
+namespace
+{
+/// While the game plays, whether @p obstacle is cut out of the mesh or steered round, and why.
+void draw_nav_obstacle_state(rtti::context& ctx, const nav_obstacle_component& obstacle, entt::handle owner)
+{
+    if(!ctx.has<play_mode>() || !ctx.get_cached<play_mode>().is_active() || !ctx.has<nav_system>() || !owner ||
+       !owner.all_of<transform_component>())
+    {
+        return;
+    }
+    const auto& runtime = ctx.get_cached<nav_system>().get_runtime();
+    if(!runtime.is_active())
+    {
+        return;
+    }
+    if(runtime.is_obstacle_carved(get_nav_obstacle_marks(owner).id))
+    {
+        ImGui::TextWrapped("%s Cut out of the mesh: paths go round it.", ICON_MDI_CHECK_CIRCLE);
+        return;
+    }
+    const char* why = obstacle.carve_when_still
+                          ? "it moves, has stood still for less than its Still Time, or its tiles are still building."
+                          : "Carve When Still is off.";
+    ImGui::TextWrapped("%s Steered round: %s", ICON_MDI_WALK, why);
+}
+
+/// The notes on the rows of @p obstacle whose values keep it from being cut out of the mesh.
+void add_nav_obstacle_notes(const nav_obstacle_component& obstacle, entt::handle owner, row_notes& notes)
+{
+    if(!owner || !owner.all_of<transform_component>())
+    {
+        return;
+    }
+    const auto marks = get_nav_obstacle_marks(owner);
+    std::vector<nav_source> colliders;
+    if(obstacle.shape == nav_obstacle_shape::from_collider)
+    {
+        gather_nav_obstacle_colliders(owner, colliders);
+    }
+    if(obstacle.shape == nav_obstacle_shape::from_collider && colliders.empty())
+    {
+        notes.add("shape",
+                  {false, "Neither the entity nor its children have a collider: a box of the obstacle's Center and "
+                          "Size stands in."});
+    }
+    if(!obstacle.carve_when_still || !marks.bounds.is_populated())
+    {
+        return;
+    }
+    bool is_over_volume = false;
+    bool is_over_updates = false;
+    auto& registry = *owner.registry();
+    for(const auto entity : registry.view<nav_mesh_volume_component, transform_component>())
+    {
+        const auto volume = get_nav_volume_info(entt::const_handle(registry, entity));
+        const bool meets = volume.bounds.is_populated() && volume.bounds.min.x <= marks.bounds.max.x &&
+                           volume.bounds.max.x >= marks.bounds.min.x && volume.bounds.min.z <= marks.bounds.max.z &&
+                           volume.bounds.max.z >= marks.bounds.min.z;
+        if(meets)
+        {
+            is_over_volume = true;
+            is_over_updates = is_over_updates || volume.runtime_updates != nav_runtime_updates::off;
+        }
+    }
+    if(!is_over_volume)
+    {
+        notes.add("carve_when_still",
+                  {false, "It stands outside every Nav Mesh Volume: there is no mesh under it to cut, and agents only "
+                          "steer round it."});
+    }
+    else if(!is_over_updates)
+    {
+        notes.add("carve_when_still",
+                  {true,
+                   "The Nav Mesh Volume under it has Runtime Updates set to Off, so it is never cut out: agents only "
+                   "steer round it. Set the volume's Runtime Updates to Obstacles."});
+    }
+}
+/// The note on @p field when the link's end at @p point does not join the mesh of an agent type that has tiles.
+void add_nav_link_end_note(const nav_world& world, const math::vec3& point, const char* field, const char* name, row_notes& notes)
+{
+    const auto& types = world.get_agent_types();
+    for(uint32_t type = 0; type < uint32_t(types.size()); ++type)
+    {
+        if(world.get_tiles(type).empty())
+        {
+            continue;
+        }
+        nav_query_filter filter;
+        filter.agent_type = type;
+        const auto hit = sample_nav_position(world, point, NAV_REACH_DISTANCE, filter);
+        if(!hit)
+        {
+            notes.add(field,
+                      {true,
+                       fmt::format("{} is more than {:.0f} m from the {} mesh: agents of that type cannot use the link.",
+                                   name,
+                                   NAV_REACH_DISTANCE,
+                                   types[type].name)});
+            return;
+        }
+        const float across = math::length(math::vec2(hit->position.x - point.x, hit->position.z - point.z));
+        const float up = std::abs(hit->position.y - point.y);
+        if(across > types[type].radius || up > types[type].step_height)
+        {
+            notes.add(field,
+                      {true,
+                       fmt::format("{} is {:.1f} m from the {} mesh. A link joins the mesh within the agent type's "
+                                   "radius of {:.2g} m across and its step of {:.2g} m up or down.",
+                                   name,
+                                   math::distance(hit->position, point),
+                                   types[type].name,
+                                   types[type].radius,
+                                   types[type].step_height)});
+            return;
+        }
+    }
+}
+
+/// The notes on the ends of @p link that do not reach the mesh.
+void add_nav_link_notes(rtti::context& ctx, const nav_link_component& link, entt::handle owner, row_notes& notes)
+{
+    if(!owner || !owner.all_of<transform_component>() || !ctx.has<nav_world>())
+    {
+        return;
+    }
+    const auto& world = ctx.get_cached<nav_world>();
+    if(!can_query_nav(world))
+    {
+        return;
+    }
+    const math::mat4 placed = owner.get<transform_component>().get_transform_global().get_matrix();
+    add_nav_link_end_note(world, math::vec3(placed * math::vec4(link.start, 1.0f)), "start", "Start", notes);
+    add_nav_link_end_note(world, math::vec3(placed * math::vec4(link.end, 1.0f)), "end", "End", notes);
+}
+} // namespace
+
+auto inspector_nav_link_component::inspect(rtti::context& ctx,
+                                           entt::meta_any& var,
+                                           const meta_any_proxy& var_proxy,
+                                           const var_info& info,
+                                           const entt::meta_custom& custom) -> inspect_result
+{
+    auto& link = var.cast<nav_link_component&>();
+    row_notes notes(var.base().data());
+    add_nav_link_notes(ctx, link, link.get_owner(), notes);
+    notes.draw_summary(var.type());
+    return inspect_var_properties(ctx, var, var_proxy, info, custom);
+}
+
+auto inspector_nav_obstacle_component::inspect(rtti::context& ctx,
+                                               entt::meta_any& var,
+                                               const meta_any_proxy& var_proxy,
+                                               const var_info& info,
+                                               const entt::meta_custom& custom) -> inspect_result
+{
+    auto& obstacle = var.cast<nav_obstacle_component&>();
+    const entt::handle owner = obstacle.get_owner();
+    draw_nav_obstacle_state(ctx, obstacle, owner);
+    row_notes notes(var.base().data());
+    add_nav_obstacle_notes(obstacle, owner, notes);
     notes.draw_summary(var.type());
     return inspect_var_properties(ctx, var, var_proxy, info, custom);
 }

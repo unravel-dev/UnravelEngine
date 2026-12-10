@@ -568,6 +568,37 @@ void check_nav_agents_without_mesh(rule_context& context, const document_scan& s
     }
 }
 
+/// The Nav Mesh Volumes set to Geometry whose colliders the game reads over more tiles than a platform's limit.
+void check_nav_runtime_geometry(rule_context& context, const document_scan& scan)
+{
+    for(const auto& use : scan.nav_volumes)
+    {
+        if(use.geometry_tiles == 0)
+        {
+            continue;
+        }
+        auto item = context.make(rules::NAV_RUNTIME_GEOMETRY,
+                                 make_document_subject(use.document, use.entity_id, use.entity),
+                                 fmt::format("The volume reads the colliders of {} tiles twice a second while the game "
+                                             "plays.",
+                                             use.geometry_tiles));
+        item.discriminator = use.entity_id;
+        for(const auto& profile : context.get_input().profiles)
+        {
+            const auto limit =
+                context.get_threshold(rules::NAV_RUNTIME_GEOMETRY, thresholds::MAX_NAV_GEOMETRY_TILES, profile.platform);
+            if(limit > 0 && use.geometry_tiles > std::size_t(limit) && is_shipped_by(profile, use.document))
+            {
+                item.profiles.push_back(profile.name);
+            }
+        }
+        if(!item.profiles.empty())
+        {
+            context.add(std::move(item));
+        }
+    }
+}
+
 /// The Nav Mesh Volumes whose build takes more memory than a platform's limit.
 void check_nav_memory(rule_context& context, const document_scan& scan)
 {
@@ -1023,6 +1054,7 @@ void check_scenes(rule_context& context)
     check_nav_overlaps(context, scan);
     check_nav_agents_without_mesh(context, scan);
     check_nav_memory(context, scan);
+    check_nav_runtime_geometry(context, scan);
     check_winds(context, scan);
     check_joints(context, scan);
 check_features(context, scan);

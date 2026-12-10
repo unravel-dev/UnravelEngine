@@ -12,6 +12,8 @@
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
+#include <engine/navigation/nav_obstacles.h>
 #include <engine/navigation/nav_volume_build.h>
 #include <editor/navigation/nav_agent_overlay.h>
 #include <engine/settings/settings.h>
@@ -226,6 +228,30 @@ void draw_nav_volume(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
     }
 }
 
+/// @p mark as wire lines in the colour set: an upright cylinder, or its footprint between its two heights.
+void draw_nav_mark(const nav_area_mark& mark, gfx::dd_raii& dd)
+{
+    if(mark.shape == nav_area_mark::shape_kind::cylinder)
+    {
+        const math::vec3 top = mark.base + math::vec3(0.0f, mark.height, 0.0f);
+        dd.encoder.drawCylinder(vec3_to_bx(mark.base), vec3_to_bx(top), mark.radius);
+        return;
+    }
+    const auto& footprint = mark.footprint;
+    for(size_t i = 0; i < footprint.size(); ++i)
+    {
+        const auto& from = footprint[i];
+        const auto& to = footprint[(i + 1) % footprint.size()];
+        for(const float y : {mark.min_y, mark.max_y})
+        {
+            dd.encoder.moveTo(from.x, y, from.y);
+            dd.encoder.lineTo(to.x, y, to.y);
+        }
+        dd.encoder.moveTo(from.x, mark.min_y, from.y);
+        dd.encoder.lineTo(from.x, mark.max_y, from.y);
+    }
+}
+
 /// A Nav Area's box or cylinder in its area's colour: the ground it marks in Mark Volume mode.
 void draw_nav_area(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
 {
@@ -234,24 +260,83 @@ void draw_nav_area(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
     DebugDrawEncoderScopePush scope(dd.encoder);
     dd.encoder.setWireframe(true);
     dd.encoder.setColor(get_nav_area_abgr(ctx, component.area.index, 0xff));
-    if(area.mark.shape == nav_area_mark::shape_kind::cylinder)
+    draw_nav_mark(area.mark, dd);
+}
+
+/// A Nav Obstacle's shapes: in the Not Walkable colour while cut out of the mesh, orange while agents steer round it.
+void draw_nav_obstacle(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
+{
+    const auto marks = get_nav_obstacle_marks(e);
+    const bool is_carved = ctx.has<nav_system>() && ctx.get_cached<nav_system>().get_runtime().is_obstacle_carved(marks.id);
+    DebugDrawEncoderScopePush scope(dd.encoder);
+    dd.encoder.setWireframe(true);
+    dd.encoder.setColor(is_carved ? get_nav_area_abgr(ctx, uint8_t(nav_area::not_walkable), 0xff) : 0xff0080ff);
+    for(const auto& mark : marks.marks)
     {
-        const math::vec3 top = area.mark.base + math::vec3(0.0f, area.mark.height, 0.0f);
-        dd.encoder.drawCylinder(vec3_to_bx(area.mark.base), vec3_to_bx(top), area.mark.radius);
-        return;
+        draw_nav_mark(mark, dd);
     }
-    const auto& footprint = area.mark.footprint;
-    for(size_t i = 0; i < footprint.size(); ++i)
+}
+
+/// The point at @p t along a link's way from @p from to @p to, the way the crowd moves an agent on it: an arc for a
+/// jump, off the edge then a fall for a drop, a straight line for the rest.
+auto get_nav_link_way_point(const math::vec3& from, const math::vec3& to, nav_link_traversal traversal, float t) -> math::vec3
+{
+    const math::vec3 straight = math::mix(from, to, t);
+    if(traversal == nav_link_traversal::jump)
     {
-        const auto& from = footprint[i];
-        const auto& to = footprint[(i + 1) % footprint.size()];
-        for(const float y : {area.mark.min_y, area.mark.max_y})
+        const float apex = std::max(0.4f, math::length(math::vec2(to.x - from.x, to.z - from.z)) * 0.25f);
+        return straight + math::vec3(0.0f, 4.0f * apex * t * (1.0f - t), 0.0f);
+    }
+    if(traversal == nav_link_traversal::drop)
+    {
+        const math::vec3 across = math::mix(from, to, std::min(t * 2.0f, 1.0f));
+        return math::vec3(across.x, from.y + (to.y - from.y) * t * t, across.z);
+    }
+    return straight;
+}
+
+/// A Nav Link: its way from start to end in the shape of its traversal, a bar of its width at each end, and an arrow
+/// at each end it can be crossed toward. Grey while it is turned off.
+void draw_nav_link(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
+{
+    const auto& link = e.get<nav_link_component>();
+    const auto& world = e.get<transform_component>().get_transform_global();
+    const math::vec3 start(world.transform_coord(math::transform::position_t(link.start)));
+    const math::vec3 end(world.transform_coord(math::transform::position_t(link.end)));
+    math::vec3 way = end - start;
+    way.y = 0.0f;
+    const float across = math::length(way);
+    const math::vec3 forward = across > 1e-4f ? way / across : math::vec3(0.0f, 0.0f, 1.0f);
+    const math::vec3 side(-forward.z, 0.0f, forward.x);
+    DebugDrawEncoderScopePush scope(dd.encoder);
+    dd.encoder.setWireframe(true);
+    dd.encoder.setColor(link.enabled ? get_nav_area_abgr(ctx, link.area.index, 0xff) : 0xff808080);
+    constexpr int segments = 16;
+    dd.encoder.moveTo(vec3_to_bx(start));
+    for(int i = 1; i <= segments; ++i)
+    {
+        dd.encoder.lineTo(vec3_to_bx(get_nav_link_way_point(start, end, link.traversal, float(i) / float(segments))));
+    }
+    const float half_width = link.width * 0.5f;
+    for(const auto& point : {start, end})
+    {
+        dd.encoder.drawCircle(Axis::Y, point.x, point.y, point.z, 0.15f);
+        if(half_width > 0.0f)
         {
-            dd.encoder.moveTo(from.x, y, from.y);
-            dd.encoder.lineTo(to.x, y, to.y);
+            dd.encoder.moveTo(vec3_to_bx(point - side * half_width));
+            dd.encoder.lineTo(vec3_to_bx(point + side * half_width));
         }
-        dd.encoder.moveTo(from.x, area.mark.min_y, from.y);
-        dd.encoder.lineTo(from.x, area.mark.max_y, from.y);
+    }
+    const auto draw_arrow = [&](const math::vec3& tip, const math::vec3& toward)
+    {
+        dd.encoder.moveTo(vec3_to_bx(tip - toward * 0.3f + side * 0.15f + math::vec3(0.0f, 0.05f, 0.0f)));
+        dd.encoder.lineTo(vec3_to_bx(tip + math::vec3(0.0f, 0.05f, 0.0f)));
+        dd.encoder.lineTo(vec3_to_bx(tip - toward * 0.3f - side * 0.15f + math::vec3(0.0f, 0.05f, 0.0f)));
+    };
+    draw_arrow(end, forward);
+    if(link.two_way)
+    {
+        draw_arrow(start, -forward);
     }
 }
 
@@ -652,6 +737,16 @@ void gizmo_entity::draw(rtti::context& ctx, entt::meta_any& var, const camera& c
     if(e.all_of<nav_mesh_volume_component>() && em.gizmos.show_nav_volume)
     {
         draw_nav_volume(ctx, e, dd);
+    }
+
+    if(e.all_of<nav_obstacle_component>() && em.gizmos.show_nav_volume)
+    {
+        draw_nav_obstacle(ctx, e, dd);
+    }
+
+    if(e.all_of<nav_link_component, transform_component>() && em.gizmos.show_nav_volume)
+    {
+        draw_nav_link(ctx, e, dd);
     }
 
     if(e.all_of<nav_area_component>() && em.gizmos.show_nav_volume)

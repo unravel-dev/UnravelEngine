@@ -67,6 +67,9 @@ auto get_settings_hash(const std::vector<nav_agent_type>& agent_types, float til
         hash = mix_bake_value(hash, type.height);
         hash = mix_bake_value(hash, type.step_height);
         hash = mix_bake_value(hash, type.max_slope);
+        hash = mix_bake_value(hash, type.generate_links);
+        hash = mix_bake_value(hash, type.max_drop);
+        hash = mix_bake_value(hash, type.max_jump);
     }
     return hash;
 }

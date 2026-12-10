@@ -346,6 +346,8 @@ struct nav_volume_use
     std::string entity;
     std::size_t mesh_bytes{};
     std::size_t cache_bytes{};
+    /// With Runtime Updates set to Geometry, the tiles whose colliders the game reads twice a second; 0 otherwise.
+    std::size_t geometry_tiles{};
 };
 
 /// A masked material and a texture whose alpha it clips by (graph_material::get_coverage_textures).

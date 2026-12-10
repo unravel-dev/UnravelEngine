@@ -274,6 +274,27 @@ struct entity_set_line_points_action_t : crtp_meta_type<entity_set_line_points_a
     auto is_valid() const -> bool override;
 };
 
+/// An end of the entity's Nav Link: the Scene view moved it by its handle. Undo takes back the prefab override the edit
+/// recorded.
+struct entity_set_nav_link_end_action_t : crtp_meta_type<entity_set_nav_link_end_action_t, editing_action_t>
+{
+    entt::uhandle entity{};
+    /// Whether the end moved; false for the start.
+    bool is_end{};
+    math::vec3 old_point{};
+    math::vec3 new_point{};
+    /// What do_action changed in the entity's prefab instance's override list.
+    prefab_override_record prefab_record{};
+
+    entity_set_nav_link_end_action_t(entt::handle ent, bool is_end, const math::vec3& old_point, const math::vec3& new_point);
+
+    void do_action() override;
+    void undo_action() override;
+    auto is_mergeable(const editing_action_t& previous) const -> bool override;
+    void merge_with(const editing_action_t& previous) override;
+    auto is_valid() const -> bool override;
+};
+
 struct entity_set_ui_document_component_bounds_action_t : crtp_meta_type<entity_set_ui_document_component_bounds_action_t, editing_action_t>
 {
     entt::uhandle entity{};

@@ -19,7 +19,10 @@ few tiles at a time on worker threads.
 - agent_types: one entry per size of walker (name, radius, height,
   step_height, max_slope). Each builds a mesh of its own; the first is the
   default. A type's name finds its tiles in a built file, so renaming one
-  builds it again.
+  builds it again. generate_links (off by default) makes one-way drops off
+  ledges no higher than max_drop (metres, default 2) and jumps over gaps no
+  wider than max_jump (metres, default 1.5), at the same height, as the
+  tiles build.
 - areas: Walkable, Not Walkable and Jump are built in and keep their places;
   the project's own follow them (name, cost, color). Cost multiplies the
   length of a path across the area.
@@ -47,8 +50,13 @@ few tiles at a time on worker threads.
      is what the physics stands on.
    - runtime_updates keeps a voxel cache per tile so tiles rebuild in play;
      off saves the memory when nothing changes the ground in play.
-   - bake in_game ships no file: the game builds the volume when its scene
-     loads.
+     obstacles rebuilds the tiles under Nav Obstacles that stand still and
+     Not Walkable Mark Volume areas that appear or move; geometry also reads
+     the volume's colliders twice a second and rebuilds the tiles whose
+     static colliders changed.
+   - bake in_game ships no file: the volume has no mesh until a script
+     calls await Navigation.BuildAsync(token), which builds every in_game
+     volume from what the scene holds then, nearest the cameras first.
 4. Two volumes of one scene must not cover the same tiles for the same agent
    type: each tile has one owner. nav_get_status names the conflict.
 
@@ -60,13 +68,57 @@ inside it) or leave_out (its geometry is not walkable at all); area picks the
 area; agent_types limits which meshes it changes. A mark_volume that appears
 or moves in play rebuilds nothing: a polygon takes its area whole when the
 shape covers half of it or it holds a fifth of the shape, until play ends or
-the shape moves back.
+the shape moves back. A Not Walkable mark_volume also rebuilds the tiles
+under it without its ground when the volume's runtime_updates is not off.
+
+## Obstacles
+
+Nav Obstacle component, for what moves in play and blocks agents (a door, a
+cart): shape from_collider (the colliders of the entity and its children,
+any body type),
+box or cylinder (center and size, scaled by the entity), carve_when_still
+and still_time (seconds). While it moves, agents steer round it. Once it
+has stood still for still_time, the tiles under it rebuild without it on
+the worker threads (about a millisecond each) and paths go round it; when
+it moves again they rebuild back. Its entity and children are left out of
+every bake. The Inspector says, while the game plays, whether it is cut
+out or steered round; NavObstacleComponent.isCarved says the same to C#.
+
+## Links
+
+Nav Link component, for what walking does not join: a gap, a ledge, a
+ladder, a door, a teleporter. start and end are in the entity's space;
+width (metres, 0 joins two points) spreads it along an edge; two_way;
+traversal walk, jump (an arc), drop (off the edge, then a fall), climb (at
+half speed), teleport (at once) or custom; area (the cost of crossing it,
+Jump by default); enabled. The tile its start lies in adds it when it
+builds, and its end lands in that tile or a neighbour. An end joins the
+mesh within the agent type's radius across and its step up or down; the
+Inspector says when an end is farther. enabled off and on changes the mesh
+in place, with no build. Moving a link or adding one in play rebuilds its
+start tile when the volume's runtime_updates is on. A one-way link joins
+two islands one way: nav_check_reachable and paths follow it, back is not
+reachable.
+
+Generated links: nav_get_tile reports links and generated_links, and
+link_candidates lists each drop and jump the build tried, the rejected
+first, with its reason ("The landing is 2.4 m below. Max Drop is 2.0 m.").
+The Path Probe's Links mode does the same in the Scene view: a click opens
+the tile's candidates (red ones rejected, the hovered one explained), and a
+second click adds a Nav Link as one undo step.
+
+While an agent crosses a link its status is on_link. At a custom link it
+waits at the start until its script calls CompleteLink.
 
 ## Wait, then read
 
 - After an edit: editor_wait_for {"navigation_ready":true}. It is met once a
   check of the volumes that began after the call finds nothing building or
   waiting for assets.
+- While the game plays, nav_get_status's runtime field counts obstacles
+  cut out and steered round, tiles building and rebuilt (with the last
+  rebuild's time), the last game build's tiles and time, and the last read
+  of the colliders for geometry volumes.
 - nav_get_status: per volume its state (Ready, Building, Out of Date, Failed,
   Waiting, Cleared, Built in Game, Empty), tiles, polygons, memory, the agent
   types it builds for and its problems.
@@ -172,7 +224,11 @@ Warp(point), Push(displacement) and await MoveToAsync(point, token), which
 ends Arrived, ReachedNearest (no path leads all the way), Failed, Stuck or
 Stopped (another command took the walk); cancelling the token stops the
 agent and throws OperationCanceledException. It reads status, pathStatus, reason, remainingDistance, velocity,
-desiredVelocity and nextCorner. A NavGroup holds agents without entities
+desiredVelocity and nextCorner. On a link (status OnLink) it reads
+linkTraversal, linkStart, linkEnd and link (the NavLinkComponent's entity);
+at a Custom link isWaitingAtLink is true until the script plays the
+crossing and calls CompleteLink(). NavLinkComponent sets start, end, width,
+twoWay, traversal, area and enabled from C#. A NavGroup holds agents without entities
 for a pack or a horde: new NavGroup("Small", capacity: 2000), Add(position)
 returns a member number, then Follow, SetDestination, Push, Remove and
 GetPositions(span) to draw them; Dispose drops the group.
@@ -183,6 +239,7 @@ GetPositions(span) to draw them; Dispose drops the group.
   ships, and only those. A volume never built ships no navigation, and the
   deploy log says which.
 - project_audit rules: navigation.stale (saved build out of date),
-  navigation.volume_overlap (two volumes on one tile) and navigation.memory
+  navigation.volume_overlap (two volumes on one tile), navigation.memory
   (mesh and voxel cache over the platform's limit: 256 MiB desktop, 32 MiB
-  phone, 48 MiB browser).
+  phone, 48 MiB browser) and navigation.runtime_geometry (runtime_updates
+  geometry over more tiles than 1024 desktop, 256 phone and browser).
