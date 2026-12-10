@@ -75,6 +75,8 @@ auto get_probe_source_kind(nav_source_kind kind) -> const char*
             return "Terrain";
         case nav_source_kind::foliage:
             return "Foliage";
+        case nav_source_kind::convex_mesh:
+            return "Convex Mesh";
     }
     return "Source";
 }

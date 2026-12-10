@@ -12,11 +12,14 @@
 #include <algorithm>
 #include <string>
 #include <editor/editing/editing_manager.h>
+#include <editor/navigation/nav_agent_overlay.h>
+#include <editor/navigation/nav_overlay.h>
 #include <editor/system/project_manager.h>
 #include <engine/ecs/ecs.h>
 #include <engine/events.h>
 #include <engine/play_mode.h>
 #include <engine/input/input.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/systems/rendering_system.h>
 #include <engine/settings/settings.h>
@@ -121,6 +124,38 @@ auto make_game_view_device(rtti::context& ctx, const usize32_t& view_size) -> hp
         }
     }
     return device;
+}
+
+/// Draws the navigation overlays the Gizmos menu shows over the game's image, as the Scene view draws them: against
+/// the scene's depth when the view has it at its output's size.
+void draw_game_view_navigation(rtti::context& ctx, const camera& cam, const gfx::render_view& rview)
+{
+    const auto& with_depth = rview.fbo_find("OBUFFER_DEPTH");
+    const auto& target = with_depth ? with_depth : rview.fbo_find("OBUFFER");
+    if(!target)
+    {
+        return;
+    }
+    const auto& gizmos = ctx.get_cached<editing_manager>().gizmos;
+    gfx::render_pass pass("Navigation Overlay Pass");
+    pass.bind(target.get());
+    // Unjittered, as the Scene view's gizmos: the overlay is not resolved by TAA.
+    pass.set_view_proj(cam.get_view(), cam.get_projection_unjittered());
+    gfx::dd_raii dd(pass.id);
+    if(gizmos.show_navigation)
+    {
+        ctx.get_cached<nav_overlay>().draw(ctx, cam, dd);
+    }
+    if(gizmos.show_nav_agents)
+    {
+        draw_nav_agents(ctx, cam, dd);
+    }
+}
+
+/// Whether the scene has a Nav Mesh Volume for the navigation overlays to draw.
+auto has_nav_volumes(rtti::context& ctx) -> bool
+{
+    return ctx.has<nav_system>() && !ctx.get_cached<nav_system>().get_volumes().empty();
 }
 
 /// Whether the camera rendered an output image the panel can show.
@@ -266,16 +301,26 @@ void game_panel::on_frame_render(rtti::context& ctx, const frame_times& times)
         return;
     }
 
-    // The scripts' debug shapes hide behind the game's geometry: a scaled view then also needs the scene's depth at
-    // its output's size.
-    const bool draws_debug_shapes = ctx.get_cached<editing_manager>().show_game_view_gizmos;
-    const bool needs_output_depth = draws_debug_shapes && path.get_debug_draws().has_shapes_of(&scene);
-    path.render_scene(scene,
-                      times,
-                      {.render_scale = view_render_scale::get_render_scale(render_scale_),
-                       .needs_output_depth = needs_output_depth,
-                       .post_process_materials = visualization_menu_state_.show_post_process_materials,
-                       .draws_debug_shapes = draws_debug_shapes});
+    // The scripts' debug shapes and the navigation overlays hide behind the game's geometry: a scaled view then also
+    // needs the scene's depth at its output's size.
+    const auto& em = ctx.get_cached<editing_manager>();
+    const bool draws_debug_shapes = em.show_game_view_gizmos;
+    const bool draws_navigation =
+        draws_debug_shapes && (em.gizmos.show_navigation || em.gizmos.show_nav_agents) && has_nav_volumes(ctx);
+    const bool needs_output_depth =
+        draws_debug_shapes && (draws_navigation || path.get_debug_draws().has_shapes_of(&scene));
+    view_render_params params{.render_scale = view_render_scale::get_render_scale(render_scale_),
+                              .needs_output_depth = needs_output_depth,
+                              .post_process_materials = visualization_menu_state_.show_post_process_materials,
+                              .draws_debug_shapes = draws_debug_shapes};
+    if(draws_navigation)
+    {
+        params.draw_overlays = [&ctx](const camera& cam, const gfx::render_view& rview)
+        {
+            draw_game_view_navigation(ctx, cam, rview);
+        };
+    }
+    path.render_scene(scene, times, params);
 
     end_forced_frame();
 }
@@ -531,8 +576,10 @@ void game_panel::draw_gizmos_toggle(rtti::context& ctx)
     auto& em = ctx.get_cached<editing_manager>();
     const bool is_enabled = em.show_game_view_gizmos;
     const std::string text = panel_toolbar::make_text(ICON_MDI_SELECTION_MARKER, "Gizmos", toolbar_layout_.is_compact);
-    const char* tooltip = is_enabled ? "Hide the shapes and labels scripts draw with Gizmos."
-                                     : "Show the shapes and labels scripts draw with Gizmos.";
+    const char* tooltip = is_enabled
+                              ? "Hide the shapes and labels scripts draw with Gizmos, and the navigation overlays."
+                              : "Show the shapes and labels scripts draw with Gizmos, and the navigation overlays the "
+                                "Gizmos menu turns on.";
     if(panel_toolbar::toggle("##game_gizmos", text.c_str(), is_enabled, tooltip))
     {
         // A change made here is the user's and stays with the project; what a tool changes ends with the session.

@@ -71,9 +71,11 @@ few tiles at a time on worker threads.
      those farther than drop_radius from all of them; BuildAsync then builds
      only those tiles. Keep drop_radius wider than build_radius, or a tile
      at the edge builds and drops as the entity steps back and forth.
-4. Scenes loaded additively bring their volumes with them: their baked tiles
-   go in a few a frame, nearest the cameras first, and go at once when the
-   scene unloads. Tiles of two scenes stitch at their shared border when
+4. The scenes play starts with have all their baked tiles when play begins,
+   in the editor and in a deployed game alike: scripts can query the mesh in
+   OnStart. Scenes loaded additively later bring their volumes with them:
+   their baked tiles go in a few a frame, nearest the cameras first, and go
+   at once when the scene unloads. Tiles of two scenes stitch at their shared border when
    each scene's ground runs past that border by more than the agent's
    radius.
 5. Two volumes of one scene must not cover the same tiles for the same agent
