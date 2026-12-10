@@ -2,6 +2,7 @@
 #include <engine/engine_export.h>
 
 #include <context/context.hpp>
+#include <engine/ecs/scene_group.h>
 #include <engine/frame_times.h>
 #include <engine/navigation/nav_data.h>
 #include <engine/navigation/nav_runtime_builder.h>
@@ -99,7 +100,8 @@ public:
     /**
      * @brief While @p is_game_running, gives the Nav Areas in Mark Volume mode that appeared, moved or changed since
      * the game started cost overlays in @p world: the baked tiles hold the areas as the game's first frame found them,
-     * after any splash. The end of play takes the overlays away. Main thread, at the commit point.
+     * after any splash, and a scene loaded in play with volumes of its own brings its areas as those were baked with
+     * them. The end of play takes the overlays away. Main thread, at the commit point, after sync_volumes.
      */
     void sync_area_overlays(entt::registry& registry, nav_world& world, bool is_game_running);
 
@@ -146,6 +148,8 @@ private:
 
     void on_frame_update(rtti::context& ctx, const frame_times& times);
     void on_play_begin(rtti::context& ctx);
+    /// The scenes whose volumes came since the last call in this play: none when @p is_play_start.
+    auto take_loaded_volume_groups(entt::registry& registry, bool is_play_start) -> std::unordered_set<scene_group_id>;
     /// Gives @p world the project's agent types, tile size, search budget and area costs; returns the commit's budget.
     auto apply_settings(rtti::context& ctx, nav_world& world) -> nav_sync_budget;
     /// The cameras and the first agents of @p registry: where builds matter first.
@@ -171,9 +175,12 @@ private:
     std::unordered_set<uint64_t> loading_;
     std::unordered_map<uint64_t, std::shared_ptr<const nav_data>> loaded_;
     std::vector<nav_volume_info> volumes_;
-    /// Each Mark Volume area's hash when play started, by owner, and the hash of each overlay set since.
+    /// Each Mark Volume area's hash as the baked tiles hold it (when play started, or when its scene loaded), by
+    /// owner, and the hash of each overlay set since.
     std::unordered_map<uint64_t, uint64_t> play_start_areas_;
     std::unordered_map<uint64_t, uint64_t> overlaid_areas_;
+    /// The scenes whose volumes the overlays last saw.
+    std::unordered_set<scene_group_id> overlay_volume_groups_;
     bool was_playing_ = false;
     /// The area costs last given to the world.
     std::vector<float> area_costs_;

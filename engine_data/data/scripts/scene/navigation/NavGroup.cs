@@ -17,7 +17,7 @@ namespace Unravel.Core
     /// <example>
     /// <code>
     /// var pack = new NavGroup("Small", capacity: 2000) { speed = 4.0f };
-    /// for (int i = 0; i &lt; 500; ++i) pack.Add(spawn + Random.InsideUnitSphere * 5.0f);
+    /// for (int i = 0; i &lt; 500; ++i) pack.Add(spawn + Random.insideUnitSphere * 5.0f);
     /// pack.Follow(hero.owner);
     /// int count = pack.GetPositions(positions);
     /// </code>

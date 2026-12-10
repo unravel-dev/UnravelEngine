@@ -22,6 +22,9 @@
  *     loops run each frame while tiles are swapped in at the commit point; path requests from another thread are
  *     answered there;
  *   - Nav Areas moved during play become cost overlays, are dropped when they move back, and all go at play end;
+ *     the areas a scene loaded in play brings with volumes of its own are in its baked tiles and become overlays when
+ *     they move; one that appears after it loaded, one of another scene that appears as it loads and one a scene
+ *     brings with no volume of its own become overlays at once;
  *   - a tile's graph has rows on its sides, costs from each row to every polygon by the area costs, and a .nav file
  *     keeps it; a long path over the tiles' graphs is within 5% of the shortest the plain search finds with an
  *     unlimited budget and looks at fewer polygons, crosses a link both ways, and keeps off an area a filter excludes;
@@ -34,6 +37,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
 #include <engine/navigation/ecs/components/nav_area_component.h>
+#include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
 #include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/navigation/nav_data.h>
 #include <engine/navigation/nav_query.h>
@@ -592,6 +596,43 @@ void test_play_areas_become_overlays()
     swamp.get<transform_component>().set_position_global(math::vec3(14.0f, 0.0f, 8.0f));
     system.sync_area_overlays(registry, *world, true);
     check_eq(world->get_cost_overlay_count(), 1, "moved again, it is an overlay");
+
+    // A scene loads: its volume and the area it was baked with come in one frame, and an area of the scene already
+    // there appears in the same frame.
+    const auto make_area = [&registry](const char* name, const math::vec3& at, uint8_t index, scene_group_id group)
+    {
+        auto entity = scene::create_entity(registry, name);
+        (void)entity.get_or_emplace<active_component>();
+        entity.get_or_emplace<root_component>().group = group;
+        entity.get<transform_component>().set_position_global(at);
+        auto& marked = entity.emplace<nav_area_component>();
+        marked.mode = nav_area_mode::mark_volume;
+        marked.area.index = index;
+        return entity;
+    };
+    auto loaded = scene::create_entity(registry, "loaded volume");
+    (void)loaded.get_or_emplace<active_component>();
+    loaded.get_or_emplace<root_component>().group = FIRST_ADDITIVE_SCENE_GROUP;
+    (void)loaded.emplace<nav_mesh_volume_component>();
+    auto plate = make_area("plate", math::vec3(4.0f, 0.0f, 4.0f), 3, FIRST_ADDITIVE_SCENE_GROUP);
+    auto flare = make_area("flare", math::vec3(20.0f, 0.0f, 4.0f), 4, MAIN_SCENE_GROUP);
+    system.sync_volumes(registry, *world, true);
+    system.sync_area_overlays(registry, *world, true);
+    check_eq(world->get_cost_overlay_count(), 2, "of the areas new in the frame a scene loads, one becomes an overlay");
+    flare.destroy();
+    system.sync_area_overlays(registry, *world, true);
+    check_eq(world->get_cost_overlay_count(), 1, "it was the other scene's: the loaded scene's area is in its baked tiles");
+    (void)make_area("fire", math::vec3(4.0f, 0.0f, 4.0f), 4, FIRST_ADDITIVE_SCENE_GROUP);
+    system.sync_volumes(registry, *world, true);
+    system.sync_area_overlays(registry, *world, true);
+    check_eq(world->get_cost_overlay_count(), 2, "an area that appears after its scene loaded becomes an overlay");
+    plate.get<transform_component>().set_position_global(math::vec3(6.0f, 0.0f, 4.0f));
+    system.sync_area_overlays(registry, *world, true);
+    check_eq(world->get_cost_overlay_count(), 3, "and one the scene brought becomes an overlay when it moves");
+    (void)make_area("mud", math::vec3(4.0f, 0.0f, 12.0f), 3, FIRST_ADDITIVE_SCENE_GROUP + 1);
+    system.sync_volumes(registry, *world, true);
+    system.sync_area_overlays(registry, *world, true);
+    check_eq(world->get_cost_overlay_count(), 4, "a scene with no volume of its own brings its areas as overlays");
     system.sync_area_overlays(registry, *world, false);
     check_eq(world->get_cost_overlay_count(), 0, "play end drops every overlay");
 }

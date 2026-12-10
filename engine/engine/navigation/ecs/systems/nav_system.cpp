@@ -430,12 +430,14 @@ void nav_system::sync_area_overlays(entt::registry& registry, nav_world& world, 
             }
             overlaid_areas_.clear();
             play_start_areas_.clear();
+            overlay_volume_groups_.clear();
             was_playing_ = false;
         }
         return;
     }
     const bool is_play_start = !was_playing_;
     was_playing_ = true;
+    const auto loaded_groups = take_loaded_volume_groups(registry, is_play_start);
     std::unordered_set<uint64_t> present;
     for(const auto entity : registry.view<nav_area_component, transform_component>())
     {
@@ -447,7 +449,11 @@ void nav_system::sync_area_overlays(entt::registry& registry, nav_world& world, 
         const auto area = get_nav_area_volume(handle);
         const uint64_t owner = get_nav_volume_owner(area.id);
         present.insert(owner);
-        if(is_play_start)
+        const bool is_new = play_start_areas_.count(owner) == 0 && overlaid_areas_.count(owner) == 0;
+        // A scene that loads in play brings its areas as its volumes were baked with them.
+        const bool came_with_scene =
+            is_new && !loaded_groups.empty() && loaded_groups.count(find_scene_group(entt::handle(registry, entity))) != 0;
+        if(is_play_start || came_with_scene)
         {
             play_start_areas_[owner] = area.hash;
             continue;
@@ -479,6 +485,29 @@ void nav_system::sync_area_overlays(entt::registry& registry, nav_world& world, 
         world.remove_cost_overlay(it->first);
         it = overlaid_areas_.erase(it);
     }
+}
+
+auto nav_system::take_loaded_volume_groups(entt::registry& registry, bool is_play_start)
+    -> std::unordered_set<scene_group_id>
+{
+    std::unordered_set<scene_group_id> groups;
+    for(const auto& volume : volumes_)
+    {
+        groups.insert(find_scene_group(entt::handle(registry, volume.entity)));
+    }
+    std::unordered_set<scene_group_id> loaded;
+    if(!is_play_start)
+    {
+        for(const auto group : groups)
+        {
+            if(overlay_volume_groups_.count(group) == 0)
+            {
+                loaded.insert(group);
+            }
+        }
+    }
+    overlay_volume_groups_ = std::move(groups);
+    return loaded;
 }
 
 void nav_system::sync_volumes(entt::registry& registry,
