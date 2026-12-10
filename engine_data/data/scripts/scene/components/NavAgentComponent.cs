@@ -145,6 +145,42 @@ namespace Unravel.Core
         /// <summary>The next corner of its path it walks straight toward; its own place without one.</summary>
         public Vector3 nextCorner => internal_m2n_nav_agent_get_next_corner(owner);
 
+        /// <summary>Whether it crosses a link now (<see cref="NavAgentStatus.OnLink"/>).</summary>
+        public bool isOnLink => status == NavAgentStatus.OnLink;
+
+        /// <summary>What it does on the link it crosses; <see cref="NavLinkTraversal.Walk"/> when it is on none.</summary>
+        public NavLinkTraversal linkTraversal => (NavLinkTraversal)internal_m2n_nav_agent_get_link_traversal(owner);
+
+        /// <summary>Where the link it crosses starts, in world space.</summary>
+        public Vector3 linkStart => internal_m2n_nav_agent_get_link_start(owner);
+
+        /// <summary>Where the link it crosses ends, in world space.</summary>
+        public Vector3 linkEnd => internal_m2n_nav_agent_get_link_end(owner);
+
+        /// <summary>
+        /// The entity of the <see cref="NavLinkComponent"/> it crosses; not valid for a link the agent type's Generate
+        /// Links made.
+        /// </summary>
+        public Entity link => internal_m2n_nav_agent_get_link_entity(owner);
+
+        /// <summary>
+        /// Whether it stands at the start of a <see cref="NavLinkTraversal.Custom"/> link, waiting for its script to
+        /// play the crossing and call <see cref="CompleteLink"/>.
+        /// </summary>
+        public bool isWaitingAtLink => internal_m2n_nav_agent_is_waiting_at_link(owner);
+
+        /// <summary>
+        /// Ends the Custom link it waits at: it goes on from <see cref="linkEnd"/> at the next step. Call it once the
+        /// crossing's animation is done.
+        /// </summary>
+        /// <example>
+        /// <code>
+        /// if (agent.isWaitingAtLink &amp;&amp; !opening) { opening = true; door.Open(() =&gt; agent.CompleteLink()); }
+        /// </code>
+        /// </example>
+        /// <returns>False when it waits at no Custom link.</returns>
+        public bool CompleteLink() => internal_m2n_nav_agent_complete_link(owner);
+
         /// <summary>The next few corners of its path into <paramref name="corners"/>; returns how many.</summary>
         public int GetCorners(Span<Vector3> corners)
         {
@@ -319,5 +355,17 @@ namespace Unravel.Core
         private static extern Vector3 internal_m2n_nav_agent_get_destination(Entity eid);
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern int internal_m2n_nav_agent_copy_corners(Entity eid, ref Vector3 corners, int capacity);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern int internal_m2n_nav_agent_get_link_traversal(Entity eid);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Vector3 internal_m2n_nav_agent_get_link_start(Entity eid);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Vector3 internal_m2n_nav_agent_get_link_end(Entity eid);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern bool internal_m2n_nav_agent_is_waiting_at_link(Entity eid);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Entity internal_m2n_nav_agent_get_link_entity(Entity eid);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern bool internal_m2n_nav_agent_complete_link(Entity eid);
     }
 }

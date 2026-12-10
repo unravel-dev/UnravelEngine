@@ -47,6 +47,37 @@ struct nav_area_mark
                          uint8_t area = nav_area::not_walkable) -> nav_area_mark;
 };
 
+/**
+ * @struct nav_link_source
+ * @brief A Nav Link as the tile builds read it, in world space. The tile its start lies in adds it; its end lands in
+ * that tile or a neighbouring one.
+ */
+struct nav_link_source
+{
+    math::vec3 start{0.0f};
+    math::vec3 end{0.0f};
+    /// Across, in metres: 0 joins two points, wider joins two edges, with a link every agent's width along them.
+    float width = 0.0f;
+    /// Whether agents cross it from the end back to the start too.
+    bool two_way = true;
+    /// The project's area it costs as (nav_area).
+    uint8_t area = nav_area::jump;
+    nav_link_traversal traversal = nav_link_traversal::walk;
+    /// The number the mesh's links carry for it (get_nav_link_id); never 0.
+    uint32_t id = 0;
+};
+
+/// A drop or a jump a tile build looked at for Generate Links: made, or not and why.
+struct nav_link_candidate
+{
+    math::vec3 start{0.0f};
+    math::vec3 end{0.0f};
+    nav_link_traversal traversal = nav_link_traversal::drop;
+    bool is_made = false;
+    /// Why it was not made, as a sentence; empty when it was.
+    std::string reason;
+};
+
 /// Everything one tile build reads: it holds no reference into the scene.
 struct nav_tile_input
 {
@@ -61,6 +92,8 @@ struct nav_tile_input
     std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
     /// Areas and obstacles, marked before erosion.
     std::vector<nav_area_mark> marks;
+    /// The Nav Links whose start lies in the tile, across x and z.
+    std::vector<nav_link_source> links;
     /// Whether a build from geometry keeps a voxel cache in its output, for later rebuilds.
     bool keep_voxel_cache = false;
     /// Whether the output keeps what each stage made (nav_tile_stages), for the editor's Tile Stage View.
@@ -78,6 +111,10 @@ struct nav_tile_stats
     uint32_t polygon_count = 0;
     uint32_t vertex_count = 0;
     uint32_t detail_triangle_count = 0;
+    /// Links the tile holds (the Nav Links that start in it and those Generate Links made), and those Generate Links
+    /// made.
+    uint32_t link_count = 0;
+    uint32_t generated_link_count = 0;
     /// Bytes of the Detour tile and of the compressed voxel cache.
     uint32_t data_bytes = 0;
     uint32_t voxel_cache_bytes = 0;
@@ -90,6 +127,7 @@ struct nav_tile_stats
     float contours_ms = 0.0f;
     float polygons_ms = 0.0f;
     float detail_ms = 0.0f;
+    float links_ms = 0.0f;
     float create_ms = 0.0f;
     float total_ms = 0.0f;
     /// Whether it started from the voxel cache.
@@ -140,6 +178,8 @@ struct nav_tile_stages
     std::vector<outline> polygons;
     /// Three points to a triangle.
     std::vector<math::vec3> detail;
+    /// The drops and jumps Generate Links looked at, made or not.
+    std::vector<nav_link_candidate> links;
 };
 
 /// A finished tile build.

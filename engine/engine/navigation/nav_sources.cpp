@@ -8,6 +8,7 @@
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
 #include <engine/navigation/ecs/components/nav_area_component.h>
+#include <engine/navigation/ecs/components/nav_obstacle_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/physics/physics_mesh_geometry.h>
 #include <engine/rendering/ecs/components/model_component.h>
@@ -250,12 +251,14 @@ auto make_round_source(const math::mat4& rigid,
                                  math::vec3(scaled_radius, scaled_length, 0.0f));
 }
 
-/// Appends the colliders of a static or kinematic body. Returns how many shapes wait for a mesh to load.
-auto gather_physics_sources(entt::handle entity, bool wait, std::vector<nav_source>& out) -> uint32_t
+/// Appends the colliders of a body that is not a sensor: a static or kinematic one, or with @p any_body a dynamic one
+/// too. Returns how many shapes wait for a mesh to load.
+auto gather_physics_sources(entt::handle entity, bool wait, std::vector<nav_source>& out, bool any_body = false) -> uint32_t
 {
     const auto* body = entity.try_get<physics_component>();
     const auto* transform = entity.try_get<transform_component>();
-    if(body == nullptr || transform == nullptr || body->is_sensor() || body->get_body_type() == rigidbody_type::dynamic)
+    if(body == nullptr || transform == nullptr || body->is_sensor() ||
+       (body->get_body_type() == rigidbody_type::dynamic && !any_body))
     {
         return 0;
     }
@@ -861,13 +864,33 @@ auto find_geometry_area(entt::handle entity) -> const nav_area_component*
     }
     return nullptr;
 }
+
+/// Whether @p entity or one of its parents is a Nav Obstacle: it moves, and its obstacle stands in for its geometry.
+auto is_under_nav_obstacle(entt::handle entity) -> bool
+{
+    for(int depth = 0; entity && depth < 256; ++depth)
+    {
+        if(entity.all_of<nav_obstacle_component>())
+        {
+            return true;
+        }
+        const auto* transform = entity.try_get<transform_component>();
+        if(transform == nullptr)
+        {
+            break;
+        }
+        entity = transform->get_parent();
+    }
+    return false;
+}
 } // namespace
 
 auto gather_nav_sources(entt::handle entity, const nav_gather_settings& settings, std::vector<nav_source>& out)
     -> nav_gather_result
 {
     nav_gather_result result;
-    if(!entity || !entity.all_of<active_component>() || !is_on_layers(entity, settings.include_layers))
+    if(!entity || !entity.all_of<active_component>() || !is_on_layers(entity, settings.include_layers) ||
+       is_under_nav_obstacle(entity))
     {
         return result;
     }
@@ -1069,6 +1092,11 @@ void nav_source_index::unlink(const hpp::uuid& entity, const entry& item)
             }
         }
     }
+}
+
+void gather_nav_collider_shapes(entt::handle entity, std::vector<nav_source>& out)
+{
+    gather_physics_sources(entity, false, out, true);
 }
 
 auto gather_registry_nav_sources(entt::registry& registry,

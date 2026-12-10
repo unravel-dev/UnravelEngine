@@ -37,6 +37,20 @@ enum class nav_agent_status : uint8_t
     stuck,
     /// It is more than its radius from the navigation mesh: it was pushed off, or placed where there is none.
     off_mesh,
+    /// It crosses a link: it walks, jumps, drops or climbs across, or waits at a Custom link for its script.
+    on_link,
+};
+
+/// A link an agent crosses.
+struct nav_agent_link
+{
+    math::vec3 start{0.0f};
+    math::vec3 end{0.0f};
+    nav_link_traversal traversal = nav_link_traversal::walk;
+    /// The Nav Link's id (get_nav_link_id); 0 for a link Generate Links made.
+    uint32_t id = 0;
+    /// Whether it stands at the start of a Custom link, waiting for complete_link.
+    bool is_waiting = false;
 };
 
 /// How much an agent gives way to others: an agent gives way less to those of lower priority.
@@ -115,6 +129,27 @@ struct nav_agent_state
     bool has_destination = false;
     /// Whether it is beyond the crowd's detail distance from every view: it then steps every fourth frame.
     bool is_far = false;
+    /// The link it crosses while its status is on_link.
+    nav_agent_link link;
+};
+
+/**
+ * @struct nav_crowd_obstacle
+ * @brief Something agents steer round that the mesh does not leave out: a Nav Obstacle while it moves, or one that is
+ * not cut out of the mesh.
+ */
+struct nav_crowd_obstacle
+{
+    /// Its outline across x and z, counter-clockwise; a circle when it has fewer than three points.
+    std::vector<math::vec2> outline;
+    /// A circle's middle and radius; for an outline, those of the circle round it.
+    math::vec2 middle{0.0f};
+    float radius = 0.0f;
+    /// The heights it stands between: an agent wholly above or below it passes.
+    float min_y = 0.0f;
+    float max_y = 0.0f;
+    /// How fast it moves across x and z, in metres per second.
+    math::vec2 velocity{0.0f};
 };
 
 /// What a crowd step reads besides its agents.
@@ -126,6 +161,8 @@ struct nav_crowd_settings
     uint32_t path_searches = 32;
     /// The points agents are seen from: the cameras.
     std::vector<math::vec3> views;
+    /// What agents steer round besides each other and the mesh's walls.
+    std::vector<nav_crowd_obstacle> obstacles;
 };
 
 /// What the last step did.
@@ -192,6 +229,8 @@ public:
     void warp(nav_agent_id id, const math::vec3& position);
     /// Moves it by @p displacement at the next step, sliding along the edges of the mesh.
     void push(nav_agent_id id, const math::vec3& displacement);
+    /// Ends the Custom link it waits at: it goes on from the link's end at the next step. False when it waits at none.
+    auto complete_link(nav_agent_id id) -> bool;
     /// Tells it where its mover (a character controller, a script) left it: the next step starts there, on the mesh.
     void sync_position(nav_agent_id id, const math::vec3& position);
 
@@ -228,7 +267,13 @@ private:
     void place(const nav_world& world, bool tiles_changed);
     void build_fields(const nav_world& world);
     void search_paths(const nav_world& world, const nav_crowd_settings& settings);
+    /// Moves the agents on links along them, and lands those at the end.
+    void cross_links();
     void steer(const nav_world& world, float dt);
+    /// Starts @p item across the link its corridor reaches, when it is near the link's start.
+    static auto starts_link(agent& item, dtNavMeshQuery& query) -> bool;
+    /// Where @p item is on its link at @p t, from 0 at the start to 1 at the end.
+    static auto get_link_point(const agent& item, float t) -> math::vec3;
     /// What an agent walks toward this step: how far it has left, how near it stops, and whether its corridor ends
     /// there.
     struct walk_goal
@@ -261,7 +306,7 @@ private:
     /// The velocity of @p item toward its next corner, braking to stop at the end of its walk.
     static auto get_corner_velocity(const agent& item, const walk_goal& goal) -> math::vec3;
     void find_neighbours(const nav_world& world);
-    void avoid();
+    void avoid(const nav_crowd_settings& settings);
     /**
      * @brief @p preferred turned aside from an agent that comes straight at @p item: away from the side it is on, and
      * to the right when it is dead ahead. Two agents that meet head on in a doorway both keep

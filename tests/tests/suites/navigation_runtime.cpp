@@ -1,0 +1,594 @@
+/*
+ * Validation suite for navigation that changes while the game plays: Nav Obstacles cut out of the mesh and steered
+ * round, colliders read again for Runtime Updates Geometry, and the game's own build of Bake In Game volumes.
+ *
+ * Runs inside the unravel-tests runner:
+ *   cmake --build <build-dir> --target tests
+ *   <build-dir>/bin/unravel-tests --suite "navigation runtime"
+ *
+ * What it pins:
+ *   - a door that stands still for its Still Time is cut out of the tiles under it and a path through its doorway
+ *     no longer reaches; once it moves it is steered round, and once it goes the tiles are the baked bytes again;
+ *     play's end puts the baked tiles back;
+ *   - the tiles rebuild alike on the worker threads and a stage at a time on the main thread within its budget;
+ *   - a Nav Obstacle's entity is left out of every bake, and it and a Nav Link keep their values through a save and a
+ *     load;
+ *   - with Runtime Updates Geometry, a collider added in play opens a path and its removal closes it again, and the
+ *     baked tiles are not rebuilt when nothing changed;
+ *   - the game's build of a 200 m Bake In Game volume builds all 169 tiles, a path crosses it, and its tiles go when
+ *     play ends;
+ *   - a Nav Link added in play builds the tile it starts in again and a path crosses it into the next tile; turned off
+ *     through its component no path crosses, and play's end puts the baked tiles back.
+ */
+
+#include "../tests.h"
+
+#include <engine/ecs/components/transform_component.h>
+#include <engine/ecs/scene.h>
+#include <engine/meta/ecs/components/nav_components.hpp>
+#include <engine/navigation/ecs/components/nav_link_component.h>
+#include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
+#include <engine/navigation/ecs/components/nav_obstacle_component.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
+#include <engine/navigation/nav_data.h>
+#include <engine/navigation/nav_obstacles.h>
+#include <engine/navigation/nav_query.h>
+#include <engine/navigation/nav_sources.h>
+#include <engine/navigation/nav_tile_builder.h>
+#include <engine/navigation/nav_volume_build.h>
+#include <engine/navigation/nav_world.h>
+#include <engine/physics/ecs/components/physics_component.h>
+
+#include <serialization/associative_archive.h>
+
+#include <chrono>
+#include <cstdio>
+#include <functional>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace unravel;
+using namespace unravel::test;
+
+namespace
+{
+
+constexpr float runtime_frame_dt = 0.1f;
+
+/// A static box collider on a new entity of @p registry: its centre and full size in world space.
+auto add_runtime_box(entt::registry& registry, const std::string& name, const math::vec3& center, const math::vec3& size)
+    -> entt::handle
+{
+    auto entity = scene::create_entity(registry, name);
+    (void)entity.get_or_emplace<active_component>();
+    entity.get<transform_component>().set_position_global(center);
+    auto& body = entity.emplace<physics_component>();
+    body.set_body_type(rigidbody_type::static_body);
+    physics_box_shape box;
+    box.extends = size;
+    body.set_shapes({physics_compound_shape{box}});
+    return entity;
+}
+
+/// A Nav Mesh Volume on a new entity of @p registry.
+auto add_runtime_volume(entt::registry& registry,
+                        const std::string& name,
+                        const math::vec3& center,
+                        const math::vec3& size,
+                        nav_runtime_updates updates) -> entt::handle
+{
+    auto entity = scene::create_entity(registry, name);
+    (void)entity.get_or_emplace<active_component>();
+    entity.get<transform_component>().set_position_global(center);
+    auto& volume = entity.emplace<nav_mesh_volume_component>();
+    volume.size = size;
+    volume.runtime_updates = updates;
+    return entity;
+}
+
+/// A door: a Nav Obstacle of the box its static collider makes, standing in a doorway at @p center.
+auto add_runtime_door(entt::registry& registry, const math::vec3& center) -> entt::handle
+{
+    auto door = add_runtime_box(registry, "door", center, math::vec3(0.5f, 2.5f, 2.2f));
+    auto& obstacle = door.emplace<nav_obstacle_component>();
+    obstacle.shape = nav_obstacle_shape::from_collider;
+    obstacle.still_time = 0.5f;
+    return door;
+}
+
+auto plan_runtime_volume(entt::registry& registry, entt::handle volume) -> nav_volume_plan
+{
+    const auto info = get_nav_volume_info(volume);
+    nav_scene_sources sources;
+    sources.gather(registry, {info}, NAV_DEFAULT_TILE_SIZE);
+    return plan_nav_volume(info, sources, {nav_agent_type{}}, NAV_DEFAULT_TILE_SIZE);
+}
+
+/// The baked bytes of each tile of @p data's first agent type, by coordinate.
+auto get_baked_tiles(const nav_data& data) -> std::map<nav_tile_coord, std::vector<uint8_t>>
+{
+    std::map<nav_tile_coord, std::vector<uint8_t>> tiles;
+    for(const auto& tile : data.agent_types.at(0).tiles)
+    {
+        tiles[{tile.x, tile.z}] = tile.data;
+    }
+    return tiles;
+}
+
+/**
+ * A scene played by hand: the nav system and the world step a frame at a time as the engine steps them, and every
+ * tile the world builds is kept by coordinate as it was built.
+ */
+struct runtime_play
+{
+    nav_world world;
+    nav_system system;
+    nav_sync_budget budget;
+    std::shared_ptr<int> sentinel = std::make_shared<int>(0);
+    std::map<nav_tile_coord, std::vector<uint8_t>> built;
+
+    runtime_play()
+    {
+        nav_system::configure_world(world, {nav_agent_type{}}, NAV_DEFAULT_TILE_SIZE);
+        world.on_tile_built.connect(sentinel,
+                                    [this](const nav_build_result& result)
+                                    {
+                                        built[result.output.coord] = result.output.data;
+                                    });
+    }
+
+    /// Bakes @p volume as the editor does and puts its tiles in the world; null when it does not build.
+    auto bake(entt::registry& registry, entt::handle volume) -> std::shared_ptr<const nav_data>
+    {
+        const auto plan = plan_runtime_volume(registry, volume);
+        std::vector<std::string> errors;
+        std::shared_ptr<const nav_data> data = build_nav_volume(plan, &errors);
+        if(data == nullptr || !errors.empty())
+        {
+            return nullptr;
+        }
+        system.publish(data);
+        volume.get<nav_mesh_volume_component>().set_bake_key(data->key);
+        system.sync_volumes(registry, world, false);
+        return data;
+    }
+
+    /// One frame of play @p dt seconds long, as the engine runs it at the commit point.
+    void frame(entt::registry& registry, float dt)
+    {
+        system.sync_volumes(registry, world, true);
+        system.sync_area_overlays(registry, world, true);
+        nav_system::sync_links(registry, world);
+        system.sync_runtime(registry, world, true, world.get_agent_types(), world.get_tile_size(), dt, {});
+        world.sync(budget);
+        note_progress();
+    }
+
+    /// Frames of @p dt seconds until @p done holds and nothing builds, for at most @p seconds of the clock.
+    auto run_until(entt::registry& registry, float dt, const std::function<bool()>& done, float seconds = 60.0f) -> bool
+    {
+        const auto start = std::chrono::steady_clock::now();
+        while(std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count() < seconds)
+        {
+            frame(registry, dt);
+            if(done() && world.get_scheduler().is_idle() && system.get_runtime().get_stats().pending_tiles == 0)
+            {
+                return true;
+            }
+            if(dt == 0.0f)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        return false;
+    }
+
+    /// Frames until every build asked for is in.
+    auto settle(entt::registry& registry) -> bool
+    {
+        return run_until(registry,
+                         0.0f,
+                         []
+                         {
+                             return true;
+                         });
+    }
+
+    /// The end of play, as the engine runs it.
+    void end(entt::registry& registry)
+    {
+        system.sync_runtime(registry, world, false, {}, world.get_tile_size(), 0.0f, {});
+        system.sync_volumes(registry, world, false);
+        system.sync_area_overlays(registry, world, false);
+    }
+
+    auto reaches(const math::vec3& from, const math::vec3& to) -> bool
+    {
+        nav_path path;
+        find_nav_path(world, from, to, nav_query_filter{}, path);
+        return path.status == nav_path_status::complete;
+    }
+};
+
+/// Ground of 48 x 16 m with a wall across x = 24 and a doorway of 2 m at z 7 to 9, in a volume of three tiles.
+struct doorway_scene
+{
+    scene scn{"doorway"};
+    entt::handle volume;
+
+    explicit doorway_scene(nav_runtime_updates updates = nav_runtime_updates::obstacles)
+    {
+        auto& registry = *scn.registry;
+        add_runtime_box(registry, "ground", math::vec3(24.0f, -0.5f, 8.0f), math::vec3(48.0f, 1.0f, 16.0f));
+        add_runtime_box(registry, "wall south", math::vec3(24.0f, 1.5f, 3.5f), math::vec3(1.0f, 3.0f, 7.0f));
+        add_runtime_box(registry, "wall north", math::vec3(24.0f, 1.5f, 12.5f), math::vec3(1.0f, 3.0f, 7.0f));
+        volume = add_runtime_volume(registry, "volume", math::vec3(24.0f, 2.0f, 8.0f), math::vec3(46.0f, 8.0f, 14.0f), updates);
+    }
+};
+
+const math::vec3 west_of_door(12.0f, 0.0f, 8.0f);
+const math::vec3 east_of_door(36.0f, 0.0f, 8.0f);
+
+void test_obstacles_left_out_of_the_bake()
+{
+    doorway_scene level;
+    auto& registry = *level.scn.registry;
+    const auto without = plan_runtime_volume(registry, level.volume);
+    auto door = add_runtime_door(registry, math::vec3(24.0f, 1.25f, 8.0f));
+    std::vector<nav_source> sources;
+    gather_nav_sources(door, {}, sources);
+    check(sources.empty(), "a Nav Obstacle's own collider is no source of the bake");
+    auto post = add_runtime_box(registry, "post", math::vec3(24.0f, 1.25f, 8.0f), math::vec3(1.0f));
+    post.get<transform_component>().set_parent(door, true);
+    std::vector<nav_source> child_sources;
+    gather_nav_sources(post, {}, child_sources);
+    check(child_sources.empty(), "nor is a collider of one of its children");
+    const auto with = plan_runtime_volume(registry, level.volume);
+    check(with.key == without.key, "the door and the collider under it leave the volume's plan as it was");
+
+    const auto marks = get_nav_obstacle_marks(door);
+    require(marks.marks.size() == 2, "the door marks its own collider and its child's");
+    check(marks.bounds.min.x < 23.8f && marks.bounds.max.x > 24.2f && marks.bounds.min.z < 7.0f && marks.bounds.max.z > 9.0f,
+          "the mark stands where the door stands");
+}
+
+void test_door_carves_and_uncarves()
+{
+    doorway_scene level;
+    auto& registry = *level.scn.registry;
+    runtime_play play;
+    const auto data = play.bake(registry, level.volume);
+    require(data != nullptr, "the doorway bakes");
+    const auto baked = get_baked_tiles(*data);
+    require(baked.size() == 3, "the doorway is three tiles");
+    require(play.reaches(west_of_door, east_of_door), "a path goes through the open doorway");
+
+    auto door = add_runtime_door(registry, math::vec3(24.0f, 1.25f, 8.0f));
+    const auto id = get_nav_obstacle_marks(door).id;
+    play.frame(registry, runtime_frame_dt);
+    check(!play.system.get_runtime().is_obstacle_carved(id), "a door that just came is not cut out yet");
+    check_eq(play.system.get_runtime().get_avoided_obstacles().size(), 1, "it is steered round meanwhile");
+
+    const bool carved = play.run_until(registry,
+                                       runtime_frame_dt,
+                                       [&]
+                                       {
+                                           return play.system.get_runtime().is_obstacle_carved(id);
+                                       });
+    require(carved, "a door that stands still for its Still Time is cut out of the mesh");
+    check(play.system.get_runtime().get_avoided_obstacles().empty(), "a door cut out is not steered round");
+    check(!play.reaches(west_of_door, east_of_door), "no path goes through the shut doorway");
+    check(play.built.count({1, 0}) == 1 && play.built[{1, 0}] != baked.at({1, 0}), "the door's tile was built anew");
+    const auto& stats = play.system.get_runtime().get_stats();
+    check(stats.obstacles == 1 && stats.carved_obstacles == 1 && stats.rebuilt_tiles >= 1, "the stats count it");
+
+    // It slides open: steered round while it moves, its tile built back without it.
+    for(int i = 0; i < 3; ++i)
+    {
+        auto& transform = door.get<transform_component>();
+        transform.set_position_global(transform.get_position_global() + math::vec3(0.0f, 0.0f, 0.6f));
+        play.frame(registry, runtime_frame_dt);
+        check(!play.system.get_runtime().is_obstacle_carved(id), "a moving door is not cut out");
+    }
+    const auto& avoided = play.system.get_runtime().get_avoided_obstacles();
+    require(avoided.size() == 1, "a moving door is steered round");
+    check_near(avoided[0].velocity.y, 6.0f, 0.01f, "at the speed it moves along z");
+
+    registry.destroy(door.entity());
+    play.built.clear();
+    require(play.settle(registry), "the tiles under the door build again once it goes");
+    require(play.built.count({1, 0}) == 1, "the door's tile was built again");
+    check(play.built[{1, 0}] == baked.at({1, 0}), "without the door its bytes are the baked tile's");
+    check(play.reaches(west_of_door, east_of_door), "a path goes through the doorway again");
+    check(play.system.get_runtime().get_avoided_obstacles().empty(), "nothing is steered round once the door goes");
+
+    // A door shut at the end of play: the baked tiles go back in.
+    add_runtime_door(registry, math::vec3(24.0f, 1.25f, 8.0f));
+    require(play.run_until(registry,
+                           runtime_frame_dt,
+                           [&]
+                           {
+                               return !play.reaches(west_of_door, east_of_door);
+                           }),
+            "a second door shuts the doorway");
+    play.end(registry);
+    check(!play.system.get_runtime().is_active(), "the runtime builder stops with play");
+    check(play.reaches(west_of_door, east_of_door), "after play the baked, open doorway is back");
+    const auto* tile = play.world.find_tile(0, {1, 0});
+    check(tile != nullptr && tile->owner == get_nav_volume_info(level.volume).owner, "the baked tile is the volume's again");
+}
+
+void test_carve_on_the_main_thread()
+{
+    doorway_scene level;
+    auto& registry = *level.scn.registry;
+    runtime_play play;
+    require(play.bake(registry, level.volume) != nullptr, "the doorway bakes");
+    play.world.set_scheduler_settings({nav_schedule_mode::main_thread, 0});
+    play.budget.build_time = std::chrono::microseconds(500);
+    auto door = add_runtime_door(registry, math::vec3(24.0f, 1.25f, 8.0f));
+    const auto id = get_nav_obstacle_marks(door).id;
+    int frames = 0;
+    const bool carved = play.run_until(registry,
+                                       runtime_frame_dt,
+                                       [&]
+                                       {
+                                           ++frames;
+                                           return play.system.get_runtime().is_obstacle_carved(id);
+                                       });
+    require(carved, "on the main thread the door is cut out too, a stage at a time");
+    check(!play.reaches(west_of_door, east_of_door), "and the doorway is shut");
+
+    // The same tile, built on the workers.
+    doorway_scene other;
+    auto& other_registry = *other.scn.registry;
+    runtime_play workers;
+    require(workers.bake(other_registry, other.volume) != nullptr, "the second doorway bakes");
+    auto other_door = add_runtime_door(other_registry, math::vec3(24.0f, 1.25f, 8.0f));
+    const auto other_id = get_nav_obstacle_marks(other_door).id;
+    require(workers.run_until(other_registry,
+                              runtime_frame_dt,
+                              [&]
+                              {
+                                  return workers.system.get_runtime().is_obstacle_carved(other_id);
+                              }),
+            "on the workers the door is cut out");
+    check(play.built.count({1, 0}) == 1 && play.built[{1, 0}] == workers.built[{1, 0}],
+          "a stage at a time on the main thread builds the bytes the workers build");
+}
+
+void test_collider_added_in_play()
+{
+    scene scn("gap");
+    auto& registry = *scn.registry;
+    add_runtime_box(registry, "west", math::vec3(7.5f, -0.5f, 8.0f), math::vec3(15.0f, 1.0f, 16.0f));
+    add_runtime_box(registry, "east", math::vec3(24.5f, -0.5f, 8.0f), math::vec3(15.0f, 1.0f, 16.0f));
+    auto volume =
+        add_runtime_volume(registry, "volume", math::vec3(16.0f, 2.0f, 8.0f), math::vec3(30.0f, 8.0f, 14.0f), nav_runtime_updates::geometry);
+    runtime_play play;
+    const auto data = play.bake(registry, volume);
+    require(data != nullptr, "the gap bakes");
+    const math::vec3 west(6.0f, 0.0f, 8.0f);
+    const math::vec3 east(26.0f, 0.0f, 8.0f);
+    check(!play.reaches(west, east), "no path crosses the gap");
+
+    play.run_until(registry,
+                   runtime_frame_dt,
+                   []
+                   {
+                       return false;
+                   },
+                   0.2f);
+    for(int i = 0; i < 12; ++i)
+    {
+        play.frame(registry, runtime_frame_dt);
+    }
+    check_eq(play.system.get_runtime().get_stats().rebuilt_tiles, 0, "colliders as baked rebuild nothing");
+    check(play.system.get_runtime().get_stats().geometry_check_ms > 0.0f, "the colliders were read");
+
+    auto bridge = add_runtime_box(registry, "bridge", math::vec3(16.0f, -0.5f, 8.0f), math::vec3(4.0f, 1.0f, 4.0f));
+    const bool crossed = play.run_until(registry,
+                                        runtime_frame_dt,
+                                        [&]
+                                        {
+                                            return play.reaches(west, east);
+                                        });
+    check(crossed, "a bridge added in play opens a path across the gap");
+
+    registry.destroy(bridge.entity());
+    const bool closed = play.run_until(registry,
+                                       runtime_frame_dt,
+                                       [&]
+                                       {
+                                           return !play.reaches(west, east);
+                                       });
+    check(closed, "taking the bridge away closes the path again");
+    play.end(registry);
+    check(!play.reaches(west, east), "after play the baked gap is back");
+}
+
+void test_link_added_in_play()
+{
+    scene scn("gap");
+    auto& registry = *scn.registry;
+    add_runtime_box(registry, "west", math::vec3(7.5f, -0.5f, 8.0f), math::vec3(15.0f, 1.0f, 16.0f));
+    add_runtime_box(registry, "east", math::vec3(24.5f, -0.5f, 8.0f), math::vec3(15.0f, 1.0f, 16.0f));
+    auto volume =
+        add_runtime_volume(registry, "volume", math::vec3(16.0f, 2.0f, 8.0f), math::vec3(30.0f, 8.0f, 14.0f), nav_runtime_updates::obstacles);
+    runtime_play play;
+    const auto data = play.bake(registry, volume);
+    require(data != nullptr, "the gap bakes");
+    const auto baked = get_baked_tiles(*data);
+    const math::vec3 west(6.0f, 0.0f, 8.0f);
+    const math::vec3 east(26.0f, 0.0f, 8.0f);
+    check(!play.reaches(west, east), "no path crosses the gap");
+    play.frame(registry, runtime_frame_dt);
+
+    // From the west edge in tile 0, 0 to the east edge in tile 1, 0, added once play runs.
+    auto bridge = scene::create_entity(registry, "jump");
+    (void)bridge.get_or_emplace<active_component>();
+    bridge.get<transform_component>().set_position_global(math::vec3(14.5f, 0.0f, 8.0f));
+    auto& link = bridge.emplace<nav_link_component>();
+    link.start = math::vec3(0.0f);
+    link.end = math::vec3(3.0f, 0.0f, 0.0f);
+    link.traversal = nav_link_traversal::jump;
+    const bool crossed = play.run_until(registry,
+                                        runtime_frame_dt,
+                                        [&]
+                                        {
+                                            return play.reaches(west, east);
+                                        });
+    check(crossed, "a link added in play opens a path across the gap");
+    check(play.built.count({0, 0}) == 1, "the tile the link starts in was built again");
+
+    play.built.clear();
+    bridge.get<nav_link_component>().enabled = false;
+    play.frame(registry, runtime_frame_dt);
+    check(!play.reaches(west, east), "turned off, the link carries no path");
+    check(play.built.empty(), "turning it off built no tile");
+    bridge.get<nav_link_component>().enabled = true;
+    play.frame(registry, runtime_frame_dt);
+    check(play.reaches(west, east), "turned on again, it does");
+
+    registry.destroy(bridge.entity());
+    const bool closed = play.run_until(registry,
+                                       runtime_frame_dt,
+                                       [&]
+                                       {
+                                           return !play.reaches(west, east);
+                                       });
+    check(closed, "taking the link away closes the path again");
+    check(play.built.count({0, 0}) == 1 && play.built[{0, 0}] == baked.at({0, 0}),
+          "without the link its tile's bytes are the baked tile's");
+    play.end(registry);
+    check(!play.reaches(west, east), "after play the baked gap is back");
+}
+
+void test_game_builds_a_large_level()
+{
+    scene scn("level");
+    auto& registry = *scn.registry;
+    add_runtime_box(registry, "ground", math::vec3(100.0f, -0.5f, 100.0f), math::vec3(208.0f, 1.0f, 208.0f));
+    for(int i = 0; i < 40; ++i)
+    {
+        const float x = 12.0f + float(i % 8) * 24.0f;
+        const float z = 12.0f + float(i / 8) * 40.0f;
+        add_runtime_box(registry, "pillar", math::vec3(x, 1.5f, z), math::vec3(2.0f, 3.0f, 2.0f));
+    }
+    auto volume = add_runtime_volume(registry,
+                                     "volume",
+                                     math::vec3(100.0f, 2.0f, 100.0f),
+                                     math::vec3(200.0f, 8.0f, 200.0f),
+                                     nav_runtime_updates::obstacles);
+    volume.get<nav_mesh_volume_component>().bake = nav_bake::in_game;
+    auto cart = scene::create_entity(registry, "cart");
+    (void)cart.get_or_emplace<active_component>();
+    cart.get<transform_component>().set_position_global(math::vec3(50.0f, 1.25f, 50.0f));
+    auto& cart_obstacle = cart.emplace<nav_obstacle_component>();
+    cart_obstacle.shape = nav_obstacle_shape::box;
+    cart_obstacle.size = math::vec3(2.0f, 2.5f, 2.0f);
+    const auto cart_id = get_nav_obstacle_marks(cart).id;
+    runtime_play play;
+    for(int i = 0; i < 8; ++i)
+    {
+        play.frame(registry, runtime_frame_dt);
+    }
+    check(play.world.get_tiles(0).empty(), "a Bake In Game volume has no tiles until the game builds it");
+    check(!play.system.get_runtime().is_obstacle_carved(cart_id) &&
+              play.system.get_runtime().get_avoided_obstacles().size() == 1,
+          "with no tiles under it, a cart that stands still is steered round");
+
+    const auto build = play.system.get_runtime().request_game_build();
+    check(!play.system.get_runtime().is_game_build_done(build), "a build asked for is not done yet");
+    const auto start = std::chrono::steady_clock::now();
+    const bool done = play.run_until(registry,
+                                     0.0f,
+                                     [&]
+                                     {
+                                         return play.system.get_runtime().is_game_build_done(build);
+                                     },
+                                     300.0f);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    require(done, "the game's build finishes");
+    std::printf("    the game built 169 tiles of a 200 m level in %.0f ms (target <= 300 ms on all cores)\n", ms);
+    check_eq(play.world.get_tiles(0).size(), 169, "it builds every tile of the 200 m volume");
+    const auto& stats = play.system.get_runtime().get_stats();
+    check(stats.game_build_tiles == 169 && !stats.is_game_build_running && stats.game_build_ms > 0.0f,
+          "the stats count the build and its time");
+    check(play.reaches(math::vec3(4.0f, 0.0f, 4.0f), math::vec3(196.0f, 0.0f, 196.0f)), "a path crosses the level");
+    check(play.system.get_runtime().is_obstacle_carved(cart_id) && play.system.get_runtime().get_avoided_obstacles().empty(),
+          "the game's build cuts out the cart that stood there");
+    check(!sample_nav_position(play.world, math::vec3(50.0f, 0.0f, 50.0f), 0.3f).has_value(),
+          "no mesh is left under the cart");
+
+    play.end(registry);
+    check(play.world.get_tiles(0).empty(), "the tiles the game built go when play ends");
+    check(play.system.get_runtime().is_game_build_done(build), "a build of an ended play counts as done");
+}
+
+template<typename T>
+auto round_trip_runtime(const T& value) -> T
+{
+    std::stringstream stream;
+    {
+        auto ar = ser20::create_oarchive_associative(stream);
+        try_save(ar, ser20::make_nvp("value", value));
+    }
+    T loaded{};
+    auto ar = ser20::create_iarchive_associative(stream);
+    try_load(ar, ser20::make_nvp("value", loaded));
+    return loaded;
+}
+
+void test_obstacle_round_trip()
+{
+    nav_obstacle_component obstacle;
+    obstacle.shape = nav_obstacle_shape::cylinder;
+    obstacle.center = math::vec3(1.0f, 2.0f, 3.0f);
+    obstacle.size = math::vec3(4.0f, 5.0f, 6.0f);
+    obstacle.carve_when_still = false;
+    obstacle.still_time = 1.5f;
+    const auto loaded = round_trip_runtime(obstacle);
+    check(loaded.shape == nav_obstacle_shape::cylinder, "the shape survives");
+    check(loaded.center == obstacle.center && loaded.size == obstacle.size, "the centre and size survive");
+    check(!loaded.carve_when_still && loaded.still_time == 1.5f, "Carve When Still and Still Time survive");
+}
+
+void test_link_round_trip()
+{
+    nav_link_component link;
+    link.start = math::vec3(1.0f, 2.0f, 3.0f);
+    link.end = math::vec3(4.0f, 5.0f, 6.0f);
+    link.width = 2.5f;
+    link.two_way = false;
+    link.traversal = nav_link_traversal::custom;
+    link.area.index = 3;
+    link.enabled = false;
+    const auto loaded = round_trip_runtime(link);
+    check(loaded.start == link.start && loaded.end == link.end, "the ends survive");
+    check(loaded.width == 2.5f && !loaded.two_way, "Width and Two Way survive");
+    check(loaded.traversal == nav_link_traversal::custom && loaded.area.index == 3, "Traversal and Area survive");
+    check(!loaded.enabled, "Enabled survives");
+}
+
+void run_navigation_runtime_suite(rtti::context& ctx)
+{
+    (void)ctx;
+    install_nav_library_hooks();
+    RUN_CASE(test_obstacles_left_out_of_the_bake());
+    RUN_CASE(test_door_carves_and_uncarves());
+    RUN_CASE(test_carve_on_the_main_thread());
+    RUN_CASE(test_collider_added_in_play());
+    RUN_CASE(test_link_added_in_play());
+    RUN_CASE(test_game_builds_a_large_level());
+    RUN_CASE(test_obstacle_round_trip());
+    RUN_CASE(test_link_round_trip());
+}
+
+} // namespace
+
+REGISTER_TEST_SUITE("navigation runtime", run_navigation_runtime_suite)

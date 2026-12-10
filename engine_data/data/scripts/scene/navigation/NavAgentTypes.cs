@@ -22,6 +22,31 @@ namespace Unravel.Core
         /// It is more than its radius from the navigation mesh: it was pushed off, or placed where there is none.
         /// </summary>
         OffMesh,
+        /// <summary>
+        /// It crosses a link: it walks, jumps, drops or climbs across, or waits at a Custom link for its script
+        /// (<see cref="NavAgentComponent.isWaitingAtLink"/>).
+        /// </summary>
+        OnLink,
+    }
+
+    /// <summary>What an agent does on a <see cref="NavLinkComponent"/>, between its ends.</summary>
+    public enum NavLinkTraversal
+    {
+        /// <summary>Walks across, in a straight line.</summary>
+        Walk,
+        /// <summary>Jumps across, in an arc.</summary>
+        Jump,
+        /// <summary>Steps off and falls.</summary>
+        Drop,
+        /// <summary>Climbs at half its speed: a ladder or a wall.</summary>
+        Climb,
+        /// <summary>Is at the other end at once.</summary>
+        Teleport,
+        /// <summary>
+        /// Stops at the start until its script calls <see cref="NavAgentComponent.CompleteLink"/>: a door that opens,
+        /// a lever, a vault animation.
+        /// </summary>
+        Custom,
     }
 
     /// <summary>What moves a Nav Agent's entity.</summary>

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <utility>
 
 namespace unravel
 {
@@ -179,6 +181,111 @@ void solve_nav_lines_relaxed(const std::vector<nav_velocity_line>& lines,
         distance = nav_det(lines[i].direction, lines[i].point - result);
     }
 }
+/// The edge, through @p corner, of the directions that pass within @p radius of it: the left one as seen from the
+/// agent, or the right one. @p corner is relative to the agent and farther than @p radius.
+auto get_nav_wall_leg(const math::vec2& corner, float radius, bool is_left) -> math::vec2
+{
+    const float distance_sq = math::dot(corner, corner);
+    const float leg = std::sqrt(std::max(distance_sq - radius * radius, 0.0f));
+    if(is_left)
+    {
+        return math::vec2(corner.x * leg - corner.y * radius, corner.x * radius + corner.y * leg) / distance_sq;
+    }
+    return math::vec2(corner.x * leg + corner.y * radius, -corner.x * radius + corner.y * leg) / distance_sq;
+}
+
+/// The line along the round end of a wall's cut-off at @p center, the side of it nearest @p velocity.
+auto get_nav_cutoff_circle_line(const math::vec2& velocity, const math::vec2& center, float radius) -> nav_velocity_line
+{
+    math::vec2 out = velocity - center;
+    const float length = math::length(out);
+    // A velocity on the centre points straight back toward the agent.
+    out = length > 1e-6f ? out / length : -center / std::max(math::length(center), 1e-6f);
+    nav_velocity_line line;
+    line.direction = math::vec2(out.y, -out.x);
+    line.point = center + radius * out;
+    return line;
+}
+
+/**
+ * @brief The line nearest @p velocity along the edge of the velocities that come within @p radius of the wall from
+ * @p first to @p second (relative to the agent, @p first on the left as the agent sees it, both farther than
+ * @p radius) within the horizon: a cone that passes the wall's ends, cut off where the wall is reached later.
+ *
+ * Every velocity the line allows misses the wall. A velocity that only grazes one of its ends is allowed, so an agent
+ * walks past a corner at its own speed.
+ */
+auto get_nav_wall_cone_line(math::vec2 first,
+                            math::vec2 second,
+                            float radius,
+                            float inverse_horizon,
+                            const math::vec2& velocity) -> nav_velocity_line
+{
+    const math::vec2 edge = second - first;
+    const float edge_sq = math::dot(edge, edge);
+    const float radius_sq = radius * radius;
+    const float along_edge = edge_sq > 1e-8f ? math::dot(-first, edge) / edge_sq : 0.0f;
+    const math::vec2 to_line = -first - along_edge * edge;
+    const float line_distance_sq = math::dot(to_line, to_line);
+    // Seen end on, both edges of the cone pass the same corner.
+    const bool is_end_on = edge_sq <= 1e-8f || ((along_edge < 0.0f || along_edge > 1.0f) && line_distance_sq <= radius_sq);
+    if(is_end_on && along_edge > 1.0f)
+    {
+        first = second;
+    }
+    else if(is_end_on)
+    {
+        second = first;
+    }
+    const math::vec2 left_leg = get_nav_wall_leg(first, radius, true);
+    const math::vec2 right_leg = get_nav_wall_leg(second, radius, false);
+    const math::vec2 left_cutoff = first * inverse_horizon;
+    const math::vec2 right_cutoff = second * inverse_horizon;
+    const math::vec2 cutoff = right_cutoff - left_cutoff;
+    const float cutoff_sq = math::dot(cutoff, cutoff);
+    const float scaled_radius = radius * inverse_horizon;
+    const float along_cutoff =
+        is_end_on || cutoff_sq <= 1e-12f ? 0.5f : math::dot(velocity - left_cutoff, cutoff) / cutoff_sq;
+    const float along_left = math::dot(velocity - left_cutoff, left_leg);
+    const float along_right = math::dot(velocity - right_cutoff, right_leg);
+    if((along_cutoff < 0.0f && along_left < 0.0f) || (is_end_on && along_left < 0.0f && along_right < 0.0f))
+    {
+        return get_nav_cutoff_circle_line(velocity, left_cutoff, scaled_radius);
+    }
+    if(along_cutoff > 1.0f && along_right < 0.0f)
+    {
+        return get_nav_cutoff_circle_line(velocity, right_cutoff, scaled_radius);
+    }
+    // Nearest the cut-off, the left edge or the right edge, whichever is closest to the velocity.
+    constexpr float none = std::numeric_limits<float>::max();
+    const auto distance_sq_to = [&](const math::vec2& point)
+    {
+        const math::vec2 offset = velocity - point;
+        return math::dot(offset, offset);
+    };
+    const bool is_on_cutoff = !is_end_on && along_cutoff >= 0.0f && along_cutoff <= 1.0f;
+    const float cutoff_distance = is_on_cutoff ? distance_sq_to(left_cutoff + along_cutoff * cutoff) : none;
+    const float left_distance = along_left >= 0.0f ? distance_sq_to(left_cutoff + along_left * left_leg) : none;
+    const float right_distance = along_right >= 0.0f ? distance_sq_to(right_cutoff + along_right * right_leg) : none;
+    nav_velocity_line line;
+    if(cutoff_distance <= left_distance && cutoff_distance <= right_distance)
+    {
+        line.direction = -cutoff / std::sqrt(cutoff_sq);
+        line.point = left_cutoff + scaled_radius * math::vec2(-line.direction.y, line.direction.x);
+    }
+    else if(left_distance <= right_distance)
+    {
+        line.direction = left_leg;
+        line.point = left_cutoff + scaled_radius * math::vec2(-line.direction.y, line.direction.x);
+    }
+    else
+    {
+        line.direction = -right_leg;
+        line.point = right_cutoff + scaled_radius * math::vec2(-line.direction.y, line.direction.x);
+    }
+    return line;
+}
+
 } // namespace
 
 auto make_nav_neighbour_line(const math::vec2& relative_position,
@@ -239,27 +346,53 @@ auto make_nav_neighbour_line(const math::vec2& relative_position,
     return line;
 }
 
+auto is_in_front_of_nav_wall(const math::vec2& position, const math::vec2& a, const math::vec2& b) -> bool
+{
+    constexpr float on_line = 1e-3f;
+    const math::vec2 edge = b - a;
+    const float length = math::length(edge);
+    return length > 1e-6f && nav_det(position - a, edge) > on_line * length;
+}
+
 auto make_nav_wall_line(const math::vec2& position,
                         const math::vec2& a,
                         const math::vec2& b,
                         float radius,
-                        float time_horizon) -> hpp::optional<nav_velocity_line>
+                        float time_horizon,
+                        const math::vec2& velocity) -> hpp::optional<nav_velocity_line>
 {
     const math::vec2 edge = b - a;
     const float edge_sq = math::dot(edge, edge);
     const float t = edge_sq > 0.0f ? std::clamp(math::dot(position - a, edge) / edge_sq, 0.0f, 1.0f) : 0.0f;
     const math::vec2 away = position - (a + t * edge);
     const float distance = math::length(away);
-    if(distance <= 1e-4f)
+    if(edge_sq <= 1e-8f && distance <= 1e-4f)
     {
         return hpp::nullopt;
     }
-    const math::vec2 normal = away / distance;
-    // Toward the wall no faster than keeps the radius clear within the horizon; away from it when already closer.
-    nav_velocity_line line;
-    line.point = normal * (-(distance - radius) / std::max(time_horizon, 1e-3f));
-    line.direction = math::vec2(normal.y, -normal.x);
-    return line;
+    const float inverse_horizon = 1.0f / std::max(time_horizon, 1e-3f);
+    if(distance <= radius)
+    {
+        // Already closer than the radius: away from the wall, fast enough to clear it within the horizon. On the wall
+        // itself, back to the side the wanted velocity comes from.
+        math::vec2 normal = distance > 1e-4f ? away / distance : math::vec2(-edge.y, edge.x) / std::sqrt(edge_sq);
+        if(distance <= 1e-4f && math::dot(normal, velocity) > 0.0f)
+        {
+            normal = -normal;
+        }
+        nav_velocity_line line;
+        line.point = normal * ((radius - distance) * inverse_horizon);
+        line.direction = math::vec2(normal.y, -normal.x);
+        return line;
+    }
+    // The wall seen from the agent, its first corner on the left.
+    math::vec2 first = a - position;
+    math::vec2 second = b - position;
+    if(nav_det(first, second - first) > 0.0f)
+    {
+        std::swap(first, second);
+    }
+    return get_nav_wall_cone_line(first, second, radius, inverse_horizon, velocity);
 }
 
 auto solve_nav_velocity(const std::vector<nav_velocity_line>& lines,

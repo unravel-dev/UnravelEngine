@@ -105,6 +105,8 @@ using all_serializeable_components = std::tuple<
     wind_component,
     nav_mesh_volume_component,
     nav_area_component,
+    nav_obstacle_component,
+    nav_link_component,
     nav_agent_component,
     ui_document_component,
     script_component
@@ -166,6 +168,8 @@ using all_inspectable_components = std::tuple<
     wind_component,
     nav_mesh_volume_component,
     nav_area_component,
+    nav_obstacle_component,
+    nav_link_component,
     nav_agent_component,
     ui_document_component
     >;
@@ -218,6 +222,8 @@ using all_addable_components = std::tuple<
     wind_component,
     nav_mesh_volume_component,
     nav_area_component,
+    nav_obstacle_component,
+    nav_link_component,
     nav_agent_component,
     ui_document_component
     >;

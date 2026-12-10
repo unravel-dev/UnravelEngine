@@ -5,6 +5,10 @@
 
 #include <engine/ecs/components/transform_component.h>
 #include <engine/navigation/ecs/components/nav_agent_component.h>
+#include <engine/navigation/ecs/components/nav_link_component.h>
+#include <engine/navigation/ecs/components/nav_obstacle_component.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
+#include <engine/navigation/nav_obstacles.h>
 #include <engine/navigation/ecs/systems/nav_agent_system.h>
 #include <engine/navigation/nav_query.h>
 #include <engine/navigation/nav_world.h>
@@ -607,11 +611,257 @@ auto internal_m2n_nav_group_copy_velocities(uint32_t group, managed_vector3* out
     return copy_script_group_values(group, out, capacity, true);
 }
 
+// --- links on the agent's way ----------------------------------------------------------------------------------------
+
+auto internal_m2n_nav_agent_get_link_traversal(entt::entity id) -> int
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr && state->status == nav_agent_status::on_link ? int(state->link.traversal) : 0;
+}
+
+auto internal_m2n_nav_agent_get_link_start(entt::entity id) -> math::vec3
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr && state->status == nav_agent_status::on_link ? state->link.start : math::vec3(0.0f);
+}
+
+auto internal_m2n_nav_agent_get_link_end(entt::entity id) -> math::vec3
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr && state->status == nav_agent_status::on_link ? state->link.end : math::vec3(0.0f);
+}
+
+auto internal_m2n_nav_agent_is_waiting_at_link(entt::entity id) -> bool
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr && state->status == nav_agent_status::on_link && state->link.is_waiting;
+}
+
+auto internal_m2n_nav_agent_get_link_entity(entt::entity id) -> entt::entity
+{
+    const auto* state = find_script_agent_state(id);
+    auto e = resolve_script_entity(id);
+    if(state == nullptr || state->status != nav_agent_status::on_link || state->link.id == 0 || !e)
+    {
+        return entt::entity(0);
+    }
+    auto& registry = *e.registry();
+    for(const auto entity : registry.view<nav_link_component>())
+    {
+        if(get_nav_link_id(entt::const_handle(registry, entity)) == state->link.id)
+        {
+            return entity;
+        }
+    }
+    return entt::entity(0);
+}
+
+auto internal_m2n_nav_agent_complete_link(entt::entity id) -> bool
+{
+    const nav_agent_id agent = find_script_agent(id);
+    auto* system = find_script_agent_system();
+    return system != nullptr && agent.is_valid() && system->get_crowd().complete_link(agent);
+}
+
+// --- links -----------------------------------------------------------------------------------------------------------
+
+#define NAV_LINK_PROPERTY(field, type, fallback, store)                                                                \
+    auto internal_m2n_nav_link_get_##field(entt::entity id) -> type                                                    \
+    {                                                                                                                  \
+        const auto* link = safe_get_component<nav_link_component>(id);                                                 \
+        return link != nullptr ? type(link->field) : fallback;                                                         \
+    }                                                                                                                  \
+    void internal_m2n_nav_link_set_##field(entt::entity id, type value)                                                \
+    {                                                                                                                  \
+        if(auto* link = safe_get_component<nav_link_component>(id))                                                    \
+        {                                                                                                              \
+            link->field = store;                                                                                       \
+        }                                                                                                              \
+    }
+
+NAV_LINK_PROPERTY(width, float, 0.0f, std::max(value, 0.0f))
+NAV_LINK_PROPERTY(two_way, bool, false, value)
+NAV_LINK_PROPERTY(enabled, bool, false, value)
+
+#undef NAV_LINK_PROPERTY
+
+auto internal_m2n_nav_link_get_start(entt::entity id) -> math::vec3
+{
+    const auto* link = safe_get_component<nav_link_component>(id);
+    return link != nullptr ? link->start : math::vec3(0.0f);
+}
+
+void internal_m2n_nav_link_set_start(entt::entity id, const math::vec3& value)
+{
+    if(auto* link = safe_get_component<nav_link_component>(id))
+    {
+        link->start = value;
+    }
+}
+
+auto internal_m2n_nav_link_get_end(entt::entity id) -> math::vec3
+{
+    const auto* link = safe_get_component<nav_link_component>(id);
+    return link != nullptr ? link->end : math::vec3(0.0f);
+}
+
+void internal_m2n_nav_link_set_end(entt::entity id, const math::vec3& value)
+{
+    if(auto* link = safe_get_component<nav_link_component>(id))
+    {
+        link->end = value;
+    }
+}
+
+auto internal_m2n_nav_link_get_traversal(entt::entity id) -> int
+{
+    const auto* link = safe_get_component<nav_link_component>(id);
+    return link != nullptr ? int(link->traversal) : 0;
+}
+
+void internal_m2n_nav_link_set_traversal(entt::entity id, int value)
+{
+    if(auto* link = safe_get_component<nav_link_component>(id))
+    {
+        link->traversal = nav_link_traversal(std::clamp(value, 0, int(nav_link_traversal::custom)));
+    }
+}
+
+auto internal_m2n_nav_link_get_area(entt::entity id) -> int
+{
+    const auto* link = safe_get_component<nav_link_component>(id);
+    return link != nullptr ? int(link->area.index) : 0;
+}
+
+void internal_m2n_nav_link_set_area(entt::entity id, int value)
+{
+    if(auto* link = safe_get_component<nav_link_component>(id))
+    {
+        link->area.index = uint8_t(std::clamp(value, 0, int(NAV_MAX_AREAS) - 1));
+    }
+}
+
+// --- obstacles -------------------------------------------------------------------------------------------------------
+
+auto internal_m2n_nav_obstacle_get_shape(entt::entity id) -> int
+{
+    const auto* obstacle = safe_get_component<nav_obstacle_component>(id);
+    return obstacle != nullptr ? int(obstacle->shape) : 0;
+}
+
+void internal_m2n_nav_obstacle_set_shape(entt::entity id, int value)
+{
+    if(auto* obstacle = safe_get_component<nav_obstacle_component>(id))
+    {
+        obstacle->shape = nav_obstacle_shape(std::clamp(value, 0, int(nav_obstacle_shape::cylinder)));
+    }
+}
+
+auto internal_m2n_nav_obstacle_get_center(entt::entity id) -> math::vec3
+{
+    const auto* obstacle = safe_get_component<nav_obstacle_component>(id);
+    return obstacle != nullptr ? obstacle->center : math::vec3(0.0f);
+}
+
+void internal_m2n_nav_obstacle_set_center(entt::entity id, const math::vec3& value)
+{
+    if(auto* obstacle = safe_get_component<nav_obstacle_component>(id))
+    {
+        obstacle->center = value;
+    }
+}
+
+auto internal_m2n_nav_obstacle_get_size(entt::entity id) -> math::vec3
+{
+    const auto* obstacle = safe_get_component<nav_obstacle_component>(id);
+    return obstacle != nullptr ? obstacle->size : math::vec3(0.0f);
+}
+
+void internal_m2n_nav_obstacle_set_size(entt::entity id, const math::vec3& value)
+{
+    if(auto* obstacle = safe_get_component<nav_obstacle_component>(id))
+    {
+        obstacle->size = math::max(value, math::vec3(0.01f));
+    }
+}
+
+auto internal_m2n_nav_obstacle_get_carve_when_still(entt::entity id) -> bool
+{
+    const auto* obstacle = safe_get_component<nav_obstacle_component>(id);
+    return obstacle != nullptr && obstacle->carve_when_still;
+}
+
+void internal_m2n_nav_obstacle_set_carve_when_still(entt::entity id, bool value)
+{
+    if(auto* obstacle = safe_get_component<nav_obstacle_component>(id))
+    {
+        obstacle->carve_when_still = value;
+    }
+}
+
+auto internal_m2n_nav_obstacle_get_still_time(entt::entity id) -> float
+{
+    const auto* obstacle = safe_get_component<nav_obstacle_component>(id);
+    return obstacle != nullptr ? obstacle->still_time : 0.0f;
+}
+
+void internal_m2n_nav_obstacle_set_still_time(entt::entity id, float value)
+{
+    if(auto* obstacle = safe_get_component<nav_obstacle_component>(id))
+    {
+        obstacle->still_time = std::max(value, 0.0f);
+    }
+}
+
+auto internal_m2n_nav_obstacle_is_carved(entt::entity id) -> bool
+{
+    auto& ctx = engine::context();
+    auto e = resolve_script_entity(id);
+    if(!ctx.has<nav_system>() || !e || !e.all_of<nav_obstacle_component, transform_component>())
+    {
+        return false;
+    }
+    return ctx.get_cached<nav_system>().get_runtime().is_obstacle_carved(get_nav_obstacle_marks(e).id);
+}
+
 } // namespace
 
 void register_nav_agent_script_bindings()
 {
     APPLOG_TRACE("{}", __func__);
+
+    {
+        auto reg = dotnet::internal_call_registry("Unravel.Core.NavObstacleComponent");
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_get_shape);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_set_shape);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_get_center);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_set_center);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_get_size);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_set_size);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_get_carve_when_still);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_set_carve_when_still);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_get_still_time);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_set_still_time);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_obstacle_is_carved);
+    }
+
+    {
+        auto reg = dotnet::internal_call_registry("Unravel.Core.NavLinkComponent");
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_get_start);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_set_start);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_get_end);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_set_end);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_get_width);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_set_width);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_get_two_way);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_set_two_way);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_get_enabled);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_set_enabled);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_get_traversal);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_set_traversal);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_get_area);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_link_set_area);
+    }
 
     {
         auto reg = dotnet::internal_call_registry("Unravel.Core.NavAgentComponent");
@@ -653,6 +903,12 @@ void register_nav_agent_script_bindings()
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_next_corner);
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_destination);
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_copy_corners);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_traversal);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_start);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_end);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_is_waiting_at_link);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_entity);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_complete_link);
     }
     {
         auto reg = dotnet::internal_call_registry("Unravel.Core.NavGroup");

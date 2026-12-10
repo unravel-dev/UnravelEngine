@@ -4,6 +4,7 @@
 #include <engine/ecs/ecs.h>
 #include <engine/events.h>
 #include <engine/navigation/ecs/components/nav_agent_component.h>
+#include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/navigation/nav_world.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/play_mode.h>
@@ -274,7 +275,15 @@ void nav_agent_system::move_entities(entt::registry& registry, float dt)
         }
         else if(auto* controller = registry.try_get<character_controller_component>(item.entity))
         {
-            controller->move(velocity * dt);
+            if(state->status == nav_agent_status::on_link)
+            {
+                // A jump or a drop the controller would stop at: the link carries it.
+                controller->warp(state->position);
+            }
+            else
+            {
+                controller->move(velocity * dt);
+            }
         }
     }
 }
@@ -312,6 +321,11 @@ void nav_agent_system::on_frame_update(rtti::context& ctx, const frame_times& ti
     for(const auto entity : cameras)
     {
         crowd_settings.views.push_back(cameras.get<transform_component>(entity).get_position_global());
+    }
+    // The obstacles that move or are not cut out of the mesh, as the commit point found them this frame.
+    if(ctx.has<nav_system>())
+    {
+        crowd_settings.obstacles = ctx.get_cached<nav_system>().get_runtime().get_avoided_obstacles();
     }
     update(*scn.registry, ctx.get_cached<nav_world>(), dt, crowd_settings);
 }

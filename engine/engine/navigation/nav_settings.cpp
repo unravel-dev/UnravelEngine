@@ -93,6 +93,15 @@ auto make_nav_build_config(const nav_agent_type& agent, nav_detail detail, float
     config.walkable_radius = int(std::ceil(radius / config.cell_size));
     config.walkable_slope = std::clamp(agent.max_slope, 0.0f, 89.0f);
     config.border_cells = config.walkable_radius + border_margin_cells;
+    config.generate_links = agent.generate_links;
+    if(config.generate_links)
+    {
+        config.max_drop = std::max(agent.max_drop, 0.0f);
+        config.max_jump = std::max(agent.max_jump, 0.0f);
+        // A tile reads far enough past its edge to see across the widest gap it jumps, with a landing beyond.
+        const float reach = config.max_jump * 2.0f + radius * 4.0f;
+        config.border_cells = std::max(config.border_cells, int(std::ceil(reach / config.cell_size)) + border_margin_cells);
+    }
 
     config.agent_height = height;
     config.agent_radius = radius;
@@ -131,8 +140,13 @@ auto hash_nav_build_config(const nav_build_config& config) -> uint64_t
                             config.min_region_area,
                             config.merge_region_area,
                             config.max_vertices_per_polygon};
-    const uint64_t hash = XXH3_64bits(floats, sizeof(floats));
-    return XXH3_64bits_withSeed(ints, sizeof(ints), hash);
+    const uint64_t hash = XXH3_64bits_withSeed(ints, sizeof(ints), XXH3_64bits(floats, sizeof(floats)));
+    if(!config.generate_links)
+    {
+        return hash;
+    }
+    const float links[] = {config.max_drop, config.max_jump};
+    return XXH3_64bits_withSeed(links, sizeof(links), hash);
 }
 
 auto get_nav_tiles_in(const math::bbox& bounds, float tile_size) -> std::vector<nav_tile_coord>

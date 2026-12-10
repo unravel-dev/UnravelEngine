@@ -44,6 +44,28 @@ struct nav_area_type
 /// The built-in areas, in their places (nav_area): Walkable, Not Walkable and Jump.
 ENGINE_EXPORT auto get_builtin_nav_areas() -> std::vector<nav_area_type>;
 
+/// What an agent does on a link, between its ends.
+enum class nav_link_traversal : uint8_t
+{
+    /// Walks across, in a straight line.
+    walk,
+    /// Jumps across, in an arc.
+    jump,
+    /// Steps off and falls.
+    drop,
+    /// Climbs at half its speed: a ladder or a wall.
+    climb,
+    /// Is at the other end at once.
+    teleport,
+    /// Stops at the start until its script says it crossed: a door that opens, a lever, a vault animation.
+    custom,
+};
+
+/// The polygon flags of the meshes: the walkable bit, and a link's traversal in the bits from NAV_POLY_TRAVERSAL_SHIFT.
+constexpr uint16_t NAV_POLY_FLAG_WALK = 0x01;
+constexpr uint16_t NAV_POLY_TRAVERSAL_SHIFT = 8;
+constexpr uint16_t NAV_POLY_TRAVERSAL_MASK = 0x0f00;
+
 /// The agent types a volume or an area is for: bit i is the project's agent type i.
 struct nav_agent_type_mask
 {
@@ -142,6 +164,12 @@ struct nav_agent_type
     float step_height = 0.4f;
     /// The steepest ground walked, in degrees.
     float max_slope = 45.0f;
+    /// Whether the tile builds add links where the walker can drop off a ledge or jump a gap.
+    bool generate_links = false;
+    /// The deepest drop a generated link makes, in metres.
+    float max_drop = 2.0f;
+    /// The widest gap a generated link jumps, in metres; 0 for none.
+    float max_jump = 1.5f;
 
     friend auto operator==(const nav_agent_type& lhs, const nav_agent_type& rhs) -> bool = default;
 };
@@ -187,6 +215,10 @@ struct nav_build_config
     float detail_sample_max_error = 0.0f;
     /// The most vertices of a polygon.
     int max_vertices_per_polygon = 6;
+    /// Generated links: whether the build adds them, the deepest drop and the widest gap, in metres.
+    bool generate_links = false;
+    float max_drop = 0.0f;
+    float max_jump = 0.0f;
 
     friend auto operator==(const nav_build_config& lhs, const nav_build_config& rhs) -> bool = default;
 

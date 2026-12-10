@@ -44,14 +44,30 @@ ENGINE_EXPORT auto make_nav_neighbour_line(const math::vec2& relative_position,
                                            float share) -> nav_velocity_line;
 
 /**
- * @brief The velocities that keep an agent at @p position at least @p radius from the wall from @p a to @p b for
- * @p time_horizon seconds; none when the agent is on the wall's line, where it gives no direction.
+ * @brief Whether @p position stands in front of the mesh wall from @p a to @p b, on the side its polygon lies, as the
+ * mesh winds the edges of its polygons, by more than a millimetre.
+ *
+ * An agent on the wall's line or behind it takes no line from that wall: so close to the line, rounding decides the
+ * side its cone opens to, and a cone that opens the wrong way holds every velocity back. The corridor keeps the agent
+ * on the mesh.
+ */
+ENGINE_EXPORT auto is_in_front_of_nav_wall(const math::vec2& position, const math::vec2& a, const math::vec2& b) -> bool;
+
+/**
+ * @brief Velocities that keep an agent at @p position at least @p radius from the wall from @p a to @p b for
+ * @p time_horizon seconds; none for a wall of no length.
+ *
+ * The velocities that would come that close make a cone through the wall's ends; the line runs along the edge of that
+ * cone nearest @p velocity, the velocity the agent wants. A velocity that only grazes an end of the wall is allowed, so
+ * an agent walks past a corner without slowing. One already closer than @p radius is sent away from the wall, back
+ * to the side @p velocity comes from when it stands on the wall itself.
  */
 ENGINE_EXPORT auto make_nav_wall_line(const math::vec2& position,
                                       const math::vec2& a,
                                       const math::vec2& b,
                                       float radius,
-                                      float time_horizon) -> hpp::optional<nav_velocity_line>;
+                                      float time_horizon,
+                                      const math::vec2& velocity) -> hpp::optional<nav_velocity_line>;
 
 /**
  * @brief The velocity nearest @p preferred, no faster than @p max_speed, that every line allows.

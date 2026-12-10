@@ -106,10 +106,17 @@ struct nav_gather_result
  * a static or kinematic body that is not a sensor, a baked terrain, the plants of a Foliage component that collide, and
  * with Render Meshes or Both, a static model's mesh. An inactive entity, or one on none of the included layers, has
  * none. The nearest Nav Area on the entity or its parents in Mark Geometry or Leave Out mode sets their area or leaves
- * them out. Main thread: it reads the components.
+ * them out. An entity under a Nav Obstacle (on it or a parent) has none: the obstacle stands in for it. Main thread: it
+ * reads the components.
  */
 ENGINE_EXPORT auto gather_nav_sources(entt::handle entity, const nav_gather_settings& settings, std::vector<nav_source>& out)
     -> nav_gather_result;
+
+/**
+ * @brief Appends the colliders of @p entity's body, whatever its type, that is not a sensor: the shapes a Nav Obstacle
+ * of the From Collider shape blocks. A mesh collider still loading is left out. Main thread: it reads the components.
+ */
+ENGINE_EXPORT void gather_nav_collider_shapes(entt::handle entity, std::vector<nav_source>& out);
 
 /**
  * @class nav_source_index

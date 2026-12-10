@@ -4,6 +4,7 @@
 #include <context/context.hpp>
 #include <engine/frame_times.h>
 #include <engine/navigation/nav_data.h>
+#include <engine/navigation/nav_runtime_builder.h>
 #include <engine/navigation/nav_settings.h>
 #include <engine/navigation/nav_volume_build.h>
 
@@ -30,7 +31,8 @@ class nav_world;
  * commit, which swaps in the tiles that finished building.
  *
  * It runs in edit mode and in play alike. While the game plays, a volume set to Bake In Game has no tiles until the game
- * builds them.
+ * builds them, and the runtime builder (nav_runtime_builder) rebuilds tiles for obstacles, areas and colliders that
+ * change; when play ends, the baked tiles go back in.
  */
 class ENGINE_EXPORT nav_system
 {
@@ -78,6 +80,26 @@ public:
      */
     void sync_area_overlays(entt::registry& registry, nav_world& world, bool is_game_running);
 
+    /// Turns the links of @p registry's Nav Links on or off in @p world as their Enabled says, in edit and in play.
+    static void sync_links(entt::registry& registry, nav_world& world);
+
+    /**
+     * @brief While @p is_game_running, runs one frame of the runtime builder over @p registry's volumes; when the game
+     * stops, ends it and puts the baked tiles of the volumes it changed back in at the next sync_volumes. @p views are
+     * where builds matter first. Main thread, at the commit point, after sync_volumes.
+     */
+    void sync_runtime(entt::registry& registry,
+                      nav_world& world,
+                      bool is_game_running,
+                      const std::vector<nav_agent_type>& agent_types,
+                      float tile_size,
+                      float dt,
+                      std::vector<math::vec3> views);
+
+    /// The builder of tiles while the game plays.
+    auto get_runtime() -> nav_runtime_builder&;
+    auto get_runtime() const -> const nav_runtime_builder&;
+
 private:
     struct volume_state
     {
@@ -87,6 +109,8 @@ private:
     };
 
     void on_frame_update(rtti::context& ctx, const frame_times& times);
+    /// The cameras and the first agents of @p registry: where builds matter first.
+    static auto get_build_views(entt::registry& registry) -> std::vector<math::vec3>;
     /// Sets @p data's tiles in @p world for @p volume and removes the volume's tiles @p data does not have.
     static void apply(nav_world& world, const nav_volume_info& volume, const nav_data& data);
 
@@ -98,6 +122,9 @@ private:
     bool was_playing_ = false;
     /// The area costs last given to the world.
     std::vector<float> area_costs_;
+    nav_runtime_builder runtime_;
+    /// The world whose finished builds the runtime builder hears of.
+    nav_world* runtime_world_ = nullptr;
 
     mutable std::mutex mutex_;
     std::unordered_map<uint64_t, std::weak_ptr<const nav_data>> known_;

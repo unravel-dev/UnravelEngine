@@ -112,6 +112,40 @@ struct nav_area_volume
 /// Area and a transform.
 ENGINE_EXPORT auto get_nav_area_volume(entt::const_handle entity) -> nav_area_volume;
 
+/// The Nav Areas in Mark Volume mode of the active entities of @p registry, by id.
+ENGINE_EXPORT auto get_nav_area_volumes(const entt::registry& registry) -> std::vector<nav_area_volume>;
+
+/// The number the mesh's links carry for @p entity's Nav Link.
+ENGINE_EXPORT auto get_nav_link_id(entt::const_handle entity) -> uint32_t;
+
+/// @p entity's Nav Link as the tile builds read it, in world space; @p entity has a Nav Link and a transform.
+ENGINE_EXPORT auto get_nav_link_source(entt::const_handle entity) -> nav_link_source;
+
+/// The Nav Links of the active entities of @p registry, by id.
+ENGINE_EXPORT auto get_nav_link_sources(const entt::registry& registry) -> std::vector<nav_link_source>;
+
+/// A content hash of @p links, in order: where they are and how they are crossed, not whether they are on.
+ENGINE_EXPORT auto hash_nav_links(const std::vector<nav_link_source>& links) -> uint64_t;
+
+/// Appends the links of @p links that start in the tile square @p square, across x and z, in their order: what a tile
+/// build adds.
+ENGINE_EXPORT void add_nav_links(const std::vector<nav_link_source>& links,
+                                 const math::bbox& square,
+                                 std::vector<nav_link_source>& out);
+
+/// A content hash of @p mark: its shape, where it is and its area.
+ENGINE_EXPORT auto hash_nav_area_mark(const nav_area_mark& mark) -> uint64_t;
+
+/// A content hash of @p marks, in order.
+ENGINE_EXPORT auto hash_nav_area_marks(const std::vector<nav_area_mark>& marks) -> uint64_t;
+
+/// Appends the marks of @p areas that are for agent type @p agent_type and meet @p reach, a tile with its border, in
+/// the order of @p areas: what a tile build marks.
+ENGINE_EXPORT void add_nav_area_marks(const std::vector<nav_area_volume>& areas,
+                                      uint32_t agent_type,
+                                      const math::bbox& reach,
+                                      std::vector<nav_area_mark>& out);
+
 /**
  * @class nav_scene_sources
  * @brief What the volumes of a scene build from, gathered on the main thread: the sources of every entity, for each
@@ -128,6 +162,9 @@ public:
 
     /// The Nav Areas in Mark Volume mode, by id.
     auto get_area_volumes() const -> const std::vector<nav_area_volume>&;
+
+    /// The Nav Links, by id.
+    auto get_links() const -> const std::vector<nav_link_source>&;
 
     /// The sources left out because an asset they need is still loading.
     auto get_pending() const -> uint32_t;
@@ -149,6 +186,7 @@ private:
     };
     std::vector<gathered> indexes_;
     std::vector<nav_area_volume> area_volumes_;
+    std::vector<nav_link_source> links_;
     uint32_t pending_ = 0;
     uint64_t hash_ = 0;
     float tile_size_ = NAV_DEFAULT_TILE_SIZE;

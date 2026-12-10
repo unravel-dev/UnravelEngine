@@ -9,6 +9,8 @@
  *   - one agent walks around a wall to its destination, stops within its stop distance and stands on the mesh; a
  *     destination off the mesh ends at the nearest point with a partial path that says why;
  *   - two agents swap places through a doorway one agent wide, both arriving, never overlapping;
+ *   - an agent steps aside from a crate sliding head-on toward it, never touching it, and still arrives; one a crate
+ *     lands on leaves it;
  *   - 500 followers of one target share one search, settle in a pack round it, the pack's edge walking around to its
  *     far side, without overlapping and on the mesh;
  *   - the crowd ends in the same positions, bit for bit, on one thread and on many;
@@ -29,6 +31,7 @@
 #include <engine/ecs/scene.h>
 #include <engine/navigation/ecs/components/nav_agent_component.h>
 #include <engine/navigation/ecs/systems/nav_agent_system.h>
+#include <engine/navigation/nav_avoidance.h>
 #include <engine/navigation/nav_crowd.h>
 #include <engine/navigation/nav_query.h>
 #include <engine/navigation/nav_tile_builder.h>
@@ -94,9 +97,13 @@ auto make_crowd_floor(uint8_t id, const math::vec2& min_xz, const math::vec2& ma
 }
 
 /// Builds the tiles x 0..tiles_x-1, z 0..tiles_z-1 over @p sources into @p world for owner 1, on this thread.
-void build_crowd_tiles(nav_world& world, const std::vector<nav_source>& sources, int32_t tiles_x, int32_t tiles_z)
+void build_crowd_tiles(nav_world& world,
+                       const std::vector<nav_source>& sources,
+                       int32_t tiles_x,
+                       int32_t tiles_z,
+                       const nav_agent_type& type = {})
 {
-    const auto config = make_nav_build_config(nav_agent_type{}, nav_detail::standard, NAV_DEFAULT_TILE_SIZE);
+    const auto config = make_nav_build_config(type, nav_detail::standard, NAV_DEFAULT_TILE_SIZE);
     for(int32_t z = 0; z < tiles_z; ++z)
     {
         for(int32_t x = 0; x < tiles_x; ++x)
@@ -203,6 +210,371 @@ void test_one_agent_arrives()
     check(state->path_status == nav_path_status::partial, "with a partial path");
     check(!state->reason.empty(), "that says why");
     check(state->position.z > 14.5f, "at the edge nearest the destination");
+}
+
+/// An agent beside a free-standing wall walks round its end to a point behind it at its own speed: the wall's corner
+/// does not slow it while it passes.
+/// A square crate 2 m across at @p middle, moving at @p velocity: an obstacle the crowd steers round.
+auto make_crowd_crate(const math::vec2& middle, const math::vec2& velocity) -> nav_crowd_obstacle
+{
+    nav_crowd_obstacle crate;
+    crate.outline = {middle + math::vec2(-1.0f, -1.0f),
+                     middle + math::vec2(1.0f, -1.0f),
+                     middle + math::vec2(1.0f, 1.0f),
+                     middle + math::vec2(-1.0f, 1.0f)};
+    crate.middle = middle;
+    crate.radius = std::sqrt(2.0f);
+    crate.min_y = 0.0f;
+    crate.max_y = 1.5f;
+    crate.velocity = velocity;
+    return crate;
+}
+
+void test_steps_aside_from_a_moving_crate()
+{
+    auto world = make_crowd_world();
+    build_crowd_tiles(*world, make_open_ground(), 2, 1);
+    nav_crowd crowd;
+    nav_agent_params params;
+    params.stop_distance = 0.2f;
+    const auto id = crowd.add(math::vec3(3.0f, 0.0f, 8.0f), params);
+    const math::vec3 goal(29.0f, 0.0f, 8.0f);
+    crowd.set_destination(id, goal);
+
+    // The crate slides along the agent's line toward it at 1.5 m/s.
+    const math::vec2 crate_velocity(-1.5f, 0.0f);
+    math::vec2 crate_middle(26.0f, 8.0f);
+    float closest = std::numeric_limits<float>::max();
+    nav_crowd_settings settings;
+    const float elapsed = step_crowd_until(
+        crowd,
+        *world,
+        30.0f,
+        [&]
+        {
+            const auto* state = crowd.get_state(id);
+            const math::vec2 offset = math::abs(math::vec2(state->position.x, state->position.z) - crate_middle);
+            const float gap = math::length(math::max(offset - math::vec2(1.0f), math::vec2(0.0f)));
+            closest = std::min(closest, gap);
+            crate_middle += crate_velocity * crowd_dt;
+            settings.obstacles = {make_crowd_crate(crate_middle, crate_velocity)};
+            return state->status == nav_agent_status::arrived;
+        },
+        settings);
+    const auto* state = crowd.get_state(id);
+    check(state->status == nav_agent_status::arrived, "the agent arrives past the crate: " + describe_agent(*state));
+    check(closest >= params.radius * 0.75f,
+          fmt::format("it never touches the crate: the nearest it came was {:.2f} m from its side", closest));
+    check(elapsed < 15.0f, fmt::format("stepping aside costs it little: {:.1f} s for 26 m", elapsed));
+
+    // A crate that lands on a walking agent: the agent leaves it through its nearest side.
+    const auto caught = crowd.add(math::vec3(4.0f, 0.0f, 7.6f), params);
+    crowd.set_destination(caught, math::vec3(28.0f, 0.0f, 7.6f));
+    step_crowd_until(crowd,
+                     *world,
+                     1.0f,
+                     []
+                     {
+                         return false;
+                     });
+    const auto* walking = crowd.get_state(caught);
+    const math::vec2 landed(walking->position.x + 0.3f, 8.0f);
+    nav_crowd_settings on_top;
+    on_top.obstacles = {make_crowd_crate(landed, math::vec2(0.0f))};
+    step_crowd_until(crowd,
+                     *world,
+                     1.0f,
+                     []
+                     {
+                         return false;
+                     },
+                     on_top);
+    walking = crowd.get_state(caught);
+    const math::vec2 offset = math::abs(math::vec2(walking->position.x, walking->position.z) - landed);
+    check(offset.x >= 1.0f || offset.y >= 1.0f,
+          fmt::format("a second later it stands outside the crate: {:.2f} m and {:.2f} m from its middle", offset.x, offset.y));
+}
+
+void test_walks_round_a_wall_end_at_speed()
+{
+    auto world = make_crowd_world();
+    build_crowd_tiles(*world,
+                      {make_crowd_floor(1, math::vec2(0.0f, 0.0f), math::vec2(32.0f, 16.0f)),
+                       make_crowd_block(2, math::vec3(15.5f, 0.0f, 4.0f), math::vec3(16.5f, 3.0f, 10.0f))},
+                      2,
+                      1);
+    struct walk
+    {
+        math::vec3 from;
+        math::vec3 to;
+    };
+    const walk walks[] = {
+        {math::vec3(14.6f, 0.0f, 7.0f), math::vec3(17.4f, 0.0f, 7.0f)},
+        {math::vec3(17.4f, 0.0f, 8.5f), math::vec3(14.6f, 0.0f, 9.0f)},
+        {math::vec3(13.0f, 0.0f, 9.5f), math::vec3(17.2f, 0.0f, 9.0f)},
+        {math::vec3(14.8f, 0.0f, 5.0f), math::vec3(17.0f, 0.0f, 4.5f)},
+    };
+    for(const auto& item : walks)
+    {
+        nav_crowd crowd;
+        nav_agent_params params;
+        params.stop_distance = 0.2f;
+        const auto id = crowd.add(item.from, params);
+        crowd.set_destination(id, item.to);
+        nav_path path;
+        find_nav_path(*world, item.from, item.to, nav_query_filter{}, path);
+        require(path.status == nav_path_status::complete, "a path leads round the wall");
+        float slowest = params.speed;
+        const float seconds = step_crowd_until(crowd,
+                                               *world,
+                                               20.0f,
+                                               [&]
+                                               {
+                                                   const auto* state = crowd.get_state(id);
+                                                   const float moved = get_flat_distance(state->position, item.from);
+                                                   // Past the start and short of the end, where it speeds up and brakes.
+                                                   if(moved > 1.0f && state->remaining_distance > 1.0f)
+                                                   {
+                                                       const math::vec3 velocity = state->velocity;
+                                                       slowest = std::min(slowest,
+                                                                          math::length(math::vec2(velocity.x, velocity.z)));
+                                                   }
+                                                   return state->status == nav_agent_status::arrived;
+                                               });
+        const float expected = path.length / params.speed + params.speed / params.acceleration * 2.0f;
+        const std::string walked = fmt::format("from ({:.1f}, {:.1f}): {:.2f} s for {:.2f} m, slowest {:.2f} m/s",
+                                               item.from.x,
+                                               item.from.z,
+                                               seconds,
+                                               path.length,
+                                               slowest);
+        check(crowd.get_state(id)->status == nav_agent_status::arrived, "the agent arrives " + walked);
+        check(seconds <= expected * 1.25f + 0.25f, "it walks round the wall's end at its speed " + walked);
+        check(slowest >= params.speed * 0.5f, "the corner does not slow it to a crawl " + walked);
+    }
+}
+
+/// Agents walk out of a 2 m gap between two high blocks, from anywhere in it, round either block's corner; with the
+/// drops Generate Links makes down into the gap too, and far from every view, where agents step every fourth frame.
+void test_walks_out_of_a_narrow_gap(bool generate_links, bool is_far)
+{
+    nav_crowd_settings settings;
+    if(is_far)
+    {
+        settings.detail_distance = 6.0f;
+        settings.views.push_back(math::vec3(30.0f, 0.0f, 15.0f));
+    }
+    nav_agent_type type;
+    type.generate_links = generate_links;
+    auto world = make_crowd_world();
+    build_crowd_tiles(*world,
+                      {make_crowd_floor(1, math::vec2(0.0f, 0.0f), math::vec2(32.0f, 16.0f)),
+                       make_crowd_block(2, math::vec3(6.0f, 0.0f, 6.0f), math::vec3(16.0f, 1.6f, 14.0f)),
+                       make_crowd_block(3, math::vec3(18.0f, 0.0f, 6.0f), math::vec3(26.0f, 1.6f, 14.0f))},
+                      2,
+                      1,
+                      type);
+    const math::vec3 starts[] = {math::vec3(17.45f, 0.0f, 6.81f), math::vec3(16.55f, 0.0f, 6.81f),
+                                 math::vec3(17.0f, 0.0f, 10.0f), math::vec3(17.5f, 0.0f, 12.0f),
+                                 math::vec3(22.5f, 1.6f, 10.0f), math::vec3(12.0f, 1.6f, 10.0f)};
+    const math::vec3 ends[] = {math::vec3(9.0f, 0.0f, 1.0f), math::vec3(24.0f, 0.0f, 1.0f)};
+    for(const auto& from : starts)
+    {
+        for(const auto& to : ends)
+        {
+            nav_crowd crowd;
+            nav_agent_params params;
+            params.radius = 0.35f;
+            params.stop_distance = 0.2f;
+            const auto id = crowd.add(from, params);
+            crowd.set_destination(id, to);
+            const float seconds = step_crowd_until(crowd,
+                                                   *world,
+                                                   15.0f,
+                                                   [&] { return crowd.get_state(id)->status == nav_agent_status::arrived; },
+                                                   settings);
+            const auto* state = crowd.get_state(id);
+            check(state->status == nav_agent_status::arrived,
+                  fmt::format("{}{}from ({:.2f}, {:.2f}) to ({:.0f}, {:.0f}) it walks out of the gap and arrives: {}, "
+                              "{:.1f} s",
+                              generate_links ? "with links, " : "",
+                              is_far ? "far, " : "",
+                              from.x,
+                              from.z,
+                              to.x,
+                              to.z,
+                              describe_agent(*state),
+                              seconds));
+        }
+    }
+}
+
+/// A station of two terraces 1.6 m high with a 2 m gap, turned on the grid, with a ladder, a jump across the gap, a
+/// teleporter and the drops Generate Links makes: two agents walk between the ground and the tops for a minute and
+/// never stand still on the way.
+void test_walks_a_turned_terrace_station(bool is_far)
+{
+    const math::vec3 origin(24.0f, 0.0f, 24.0f);
+    const float yaw = math::radians(308.57143f);
+    const math::mat4 turn = math::rotate(math::mat4(1.0f), yaw, math::vec3(0.0f, 1.0f, 0.0f));
+    const auto place = [&](const math::vec3& local) { return origin + math::vec3(turn * math::vec4(local, 0.0f)); };
+    const auto block = [&](uint8_t id, const math::vec3& center, const math::vec3& size)
+    {
+        nav_source source;
+        source.entity = make_crowd_uuid(id);
+        source.kind = nav_source_kind::box;
+        source.world = math::translate(math::mat4(1.0f), place(center)) * turn;
+        source.size = size;
+        math::bbox bounds;
+        for(int corner = 0; corner < 8; ++corner)
+        {
+            const math::vec3 offset((corner & 1) ? 0.5f : -0.5f, (corner & 2) ? 0.5f : -0.5f, (corner & 4) ? 0.5f : -0.5f);
+            bounds.add_point(place(center + offset * size));
+        }
+        source.bounds = bounds;
+        return source;
+    };
+    const auto link = [&](uint32_t id, const math::vec3& start, const math::vec3& end, nav_link_traversal traversal,
+                          bool two_way)
+    {
+        nav_link_source source;
+        source.start = place(start);
+        source.end = place(end);
+        source.traversal = traversal;
+        source.two_way = two_way;
+        source.id = id;
+        return source;
+    };
+    nav_agent_type type;
+    type.generate_links = true;
+    const std::vector<nav_source> sources = {make_crowd_floor(1, math::vec2(0.0f, 0.0f), math::vec2(48.0f, 48.0f)),
+                                             block(2, math::vec3(-5.0f, 0.8f, 5.0f), math::vec3(10.0f, 1.6f, 8.0f)),
+                                             block(3, math::vec3(6.0f, 0.8f, 5.0f), math::vec3(8.0f, 1.6f, 8.0f))};
+    const std::vector<nav_link_source> links = {
+        link(1, math::vec3(-6.0f, 0.0f, 0.3f), math::vec3(-6.0f, 1.6f, 1.7f), nav_link_traversal::climb, true),
+        link(2, math::vec3(-0.7f, 1.6f, 6.5f), math::vec3(2.7f, 1.6f, 6.5f), nav_link_traversal::jump, true),
+        link(3, math::vec3(9.0f, 0.0f, -2.0f), math::vec3(8.5f, 1.6f, 8.0f), nav_link_traversal::teleport, false)};
+    auto world = make_crowd_world();
+    const auto config = make_nav_build_config(type, nav_detail::standard, NAV_DEFAULT_TILE_SIZE);
+    for(int32_t z = 0; z < 3; ++z)
+    {
+        for(int32_t x = 0; x < 3; ++x)
+        {
+            nav_tile_input input;
+            input.config = config;
+            input.coord = {x, z};
+            input.min_y = -10.0f;
+            input.max_y = 20.0f;
+            input.sources = sources;
+            input.links = links;
+            auto output = build_nav_tile(std::move(input));
+            require(output.error.empty(), "a test tile builds: " + output.error);
+            require(world->set_tile(0, {x, z}, 1, std::move(output.data), 0, nullptr) == nav_tile_commit::added,
+                    "a test tile goes in");
+        }
+    }
+    nav_crowd_settings settings;
+    if(is_far)
+    {
+        settings.detail_distance = 6.0f;
+        settings.views.push_back(math::vec3(2.0f, 0.0f, 2.0f));
+    }
+    struct porter
+    {
+        math::vec3 a;
+        math::vec3 b;
+        nav_agent_id id{};
+        bool to_b = true;
+        int trips = 0;
+        float still = 0.0f;
+        float longest_still = 0.0f;
+        std::string where;
+    };
+    porter porters[] = {{place(math::vec3(6.5f, 1.6f, 5.0f)), place(math::vec3(-7.0f, 0.0f, -7.0f))},
+                        {place(math::vec3(-4.0f, 1.6f, 5.0f)), place(math::vec3(6.0f, 0.0f, -7.0f))}};
+    nav_crowd crowd;
+    for(auto& item : porters)
+    {
+        nav_agent_params params;
+        params.radius = 0.35f;
+        params.speed = 3.0f;
+        params.stop_distance = 0.2f;
+        item.id = crowd.add(item.a, params);
+        crowd.set_destination(item.id, item.b);
+    }
+    for(float elapsed = 0.0f; elapsed < 60.0f; elapsed += crowd_dt)
+    {
+        std::vector<math::vec3> before;
+        for(const auto& item : porters)
+        {
+            before.push_back(crowd.get_state(item.id)->position);
+        }
+        crowd.step(*world, crowd_dt, settings);
+        for(size_t i = 0; i < std::size(porters); ++i)
+        {
+            auto& item = porters[i];
+            const auto* state = crowd.get_state(item.id);
+            if(state->status == nav_agent_status::arrived)
+            {
+                ++item.trips;
+                item.to_b = !item.to_b;
+                crowd.set_destination(item.id, item.to_b ? item.b : item.a);
+                item.still = 0.0f;
+                continue;
+            }
+            const bool is_still = math::distance(before[i], state->position) < 1e-4f && !is_far;
+            item.still = is_still ? item.still + crowd_dt : 0.0f;
+            if(item.still > item.longest_still)
+            {
+                item.longest_still = item.still;
+                const math::vec3 local = math::vec3(math::transpose(turn) * math::vec4(state->position - origin, 0.0f));
+                item.where = fmt::format("at ({:.2f}, {:.2f}, {:.2f}) in the station: {}", local.x, local.y, local.z,
+                                         describe_agent(*state));
+            }
+        }
+    }
+    for(size_t i = 0; i < std::size(porters); ++i)
+    {
+        const auto& item = porters[i];
+        const std::string what = fmt::format("{}porter {}: {} trips, stood still {:.1f} s {}", is_far ? "far, " : "", i,
+                                             item.trips, item.longest_still, item.where);
+        check(item.trips >= 4, "it keeps making trips " + what);
+        check(item.longest_still < 1.0f, "it never stands still on the way " + what);
+    }
+}
+
+/// An agent the corridor holds on a wall's line, at the mouth of a gap, walks on into the gap: the walls it stands on
+/// hold nothing back, and those in front of it leave it the way it wants. The walls are a mesh's, as an agent took
+/// them at a stop.
+void test_walks_off_a_wall_it_stands_on()
+{
+    const auto v = [](float x, float z) { return math::vec2(x, z); };
+    const float t = 1.0f / 15.0f;
+    const math::vec2 walls[][2] = {
+        {v(-32.0f, 410 * t), v(-29.6f, 382 * t)}, {v(-30.0f, 368 * t), v(-32.0f, 392 * t)},
+        {v(-29.6f, 382 * t), v(-434 * t, 382 * t)}, {v(-32.0f, 392 * t), v(-546 * t, 446 * t)},
+        {v(-36.0f, 460 * t), v(-32.0f, 410 * t)}, {v(-30.0f, 24.0f), v(-30.0f, 368 * t)},
+        {v(-434 * t, 382 * t), v(-428 * t, 26.0f)}, {v(-428 * t, 26.0f), v(-356 * t, 32.0f)}};
+    const math::vec2 position(-30.167858f, 25.908337f);
+    const math::vec2 preferred(0.386688f, -2.97497f);
+    check(!is_in_front_of_nav_wall(position, walls[0][0], walls[0][1]), "the agent stands on the first wall's line");
+    check(is_in_front_of_nav_wall(position, walls[1][0], walls[1][1]), "and in front of the gap's other side");
+    std::vector<nav_velocity_line> lines;
+    for(const auto& wall : walls)
+    {
+        if(!is_in_front_of_nav_wall(position, wall[0], wall[1]))
+        {
+            continue;
+        }
+        if(auto line = make_nav_wall_line(position, wall[0], wall[1], 0.0f, 0.5f, preferred))
+        {
+            lines.push_back(*line);
+        }
+    }
+    const math::vec2 chosen = solve_nav_velocity(lines, lines.size(), 3.0f, preferred);
+    check(math::distance(chosen, preferred) < 0.05f,
+          fmt::format("it walks on as it wants: ({:.2f}, {:.2f}) for ({:.2f}, {:.2f})", chosen.x, chosen.y, preferred.x,
+                      preferred.y));
 }
 
 void test_two_agents_swap_through_a_doorway()
@@ -808,6 +1180,38 @@ void run_navigation_bench(rtti::context& ctx)
             }
         });
     print_bench("Tile build, 16 m dungeon tile, one core (median)", get_median(tile_times), "ms", "<= 5 ms");
+    {
+        // A door shut in a built tile: the tile rebuilt from its voxel cache with the door's mark.
+        nav_tile_input input;
+        input.config = config;
+        input.coord = {1, 1};
+        input.min_y = -10.0f;
+        input.max_y = 20.0f;
+        input.sources = dungeon;
+        input.keep_voxel_cache = true;
+        const auto cached = build_nav_tile(std::move(input));
+        std::vector<double> rebuild_times;
+        for(int i = 0; i < 50; ++i)
+        {
+            nav_tile_input from_cache;
+            from_cache.config = config;
+            from_cache.coord = {1, 1};
+            from_cache.min_y = -10.0f;
+            from_cache.max_y = 20.0f;
+            from_cache.voxel_cache = cached.voxel_cache;
+            from_cache.keep_voxel_cache = true;
+            from_cache.marks = {nav_area_mark::make_box(math::vec3(20.0f, 1.25f, 25.0f + 0.01f * float(i)),
+                                                        math::vec3(0.25f, 1.25f, 1.1f),
+                                                        0.0f)};
+            rebuild_times.push_back(time_bench_ms(
+                [&]
+                {
+                    (void)build_nav_tile(std::move(from_cache));
+                }));
+            note_progress();
+        }
+        print_bench("Tile rebuild from its voxel cache, one door (median)", get_median(rebuild_times), "ms", "<= 1 ms");
+    }
     print_bench(fmt::format("Full build, {:.0f} m dungeon ({} tiles), one core", size, tiles * tiles).c_str(),
                 full_ms,
                 "ms",
@@ -875,7 +1279,15 @@ void run_navigation_crowd_suite(rtti::context& ctx)
     (void)ctx;
     install_nav_library_hooks();
     RUN_CASE(test_one_agent_arrives());
+    RUN_CASE(test_walks_round_a_wall_end_at_speed());
+    RUN_CASE(test_walks_out_of_a_narrow_gap(false, false));
+    RUN_CASE(test_walks_out_of_a_narrow_gap(true, false));
+    RUN_CASE(test_walks_out_of_a_narrow_gap(true, true));
+    RUN_CASE(test_walks_a_turned_terrace_station(false));
+    RUN_CASE(test_walks_a_turned_terrace_station(true));
+    RUN_CASE(test_walks_off_a_wall_it_stands_on());
     RUN_CASE(test_two_agents_swap_through_a_doorway());
+    RUN_CASE(test_steps_aside_from_a_moving_crate());
     RUN_CASE(test_followers_reach_a_target());
     RUN_CASE(test_small_pack_stands_round_its_target());
     RUN_CASE(test_same_positions_on_any_thread_count());

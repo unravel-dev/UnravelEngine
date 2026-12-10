@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <random>
 
@@ -221,6 +222,26 @@ auto does_nav_mark_cover_polygon(const nav_area_mark& mark, const dtMeshTile& ti
 }
 
 /// Union-find over polygon slots.
+/// Whether polygon @p from has a way to @p to, and @p from is not a link turned off.
+auto does_nav_link_back(const dtNavMesh& mesh, dtPolyRef from, dtPolyRef to) -> bool
+{
+    const dtMeshTile* tile = nullptr;
+    const dtPoly* poly = nullptr;
+    mesh.getTileAndPolyByRefUnsafe(from, &tile, &poly);
+    if(poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION && (poly->flags & nav_query_walk_flag) == 0)
+    {
+        return false;
+    }
+    for(unsigned int k = poly->firstLink; k != DT_NULL_LINK; k = tile->links[k].next)
+    {
+        if(tile->links[k].ref == to)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 auto find_nav_root(std::vector<uint32_t>& parent, uint32_t slot) -> uint32_t
 {
     while(parent[slot] != slot)
@@ -516,7 +537,7 @@ void search_nav_path_from(nav_query_context& context,
     }
     const uint32_t start_island = context.index ? context.index->find_island(start.ref) : 0;
     const uint32_t target_island = context.index ? context.index->find_island(target.ref) : 0;
-    if(start_island != 0 && target_island != 0 && start_island != target_island)
+    if(start_island != 0 && target_island != 0 && !context.index->can_reach(start_island, target_island))
     {
         // An unreachable target would make the search look at every polygon it can reach: the nearest point the start
         // connects to is found instead.
@@ -579,12 +600,14 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
         total += uint32_t(tile->header->polyCount);
     }
 
-    // Polygons that a link joins are on one island.
+    // Polygons joined both ways are on one island. A link joins its start both ways; its end only when it is two way,
+    // so a drop leads from one island to another. A link turned off joins nothing.
     std::vector<uint32_t> parent(total);
     for(uint32_t slot = 0; slot < total; ++slot)
     {
         parent[slot] = slot;
     }
+    std::vector<std::pair<uint32_t, uint32_t>> one_way;
     for(int i = 0; i < max_tiles; ++i)
     {
         const dtMeshTile* tile = mesh.getTile(i);
@@ -593,16 +616,37 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
             continue;
         }
         const uint32_t base = index->tile_offsets_[size_t(i)];
+        const dtPolyRef tile_base = mesh.getPolyRefBase(tile);
         for(int p = 0; p < tile->header->polyCount; ++p)
         {
+            const bool is_link = tile->polys[p].getType() == DT_POLYTYPE_OFFMESH_CONNECTION;
+            if(is_link && (tile->polys[p].flags & nav_query_walk_flag) == 0)
+            {
+                continue;
+            }
             for(unsigned int k = tile->polys[p].firstLink; k != DT_NULL_LINK; k = tile->links[k].next)
             {
-                const int64_t neighbour = index->find_slot(tile->links[k].ref);
+                const dtPolyRef other_ref = tile->links[k].ref;
+                const int64_t neighbour = index->find_slot(other_ref);
                 if(neighbour < 0)
                 {
                     continue;
                 }
-                const uint32_t a = find_nav_root(parent, base + uint32_t(p));
+                const uint32_t from = base + uint32_t(p);
+                if(!does_nav_link_back(mesh, other_ref, tile_base | dtPolyRef(p)))
+                {
+                    const dtMeshTile* other_tile = nullptr;
+                    const dtPoly* other = nullptr;
+                    mesh.getTileAndPolyByRefUnsafe(other_ref, &other_tile, &other);
+                    const bool is_off = other->getType() == DT_POLYTYPE_OFFMESH_CONNECTION &&
+                                        (other->flags & nav_query_walk_flag) == 0;
+                    if(!is_off)
+                    {
+                        one_way.emplace_back(from, uint32_t(neighbour));
+                    }
+                    continue;
+                }
+                const uint32_t a = find_nav_root(parent, from);
                 const uint32_t b = find_nav_root(parent, uint32_t(neighbour));
                 if(a != b)
                 {
@@ -630,6 +674,11 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
         for(int p = 0; p < tile->header->polyCount; ++p)
         {
             const dtPoly& poly = tile->polys[p];
+            if(poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+            {
+                // A link is on the island of its start, and makes none of its own.
+                continue;
+            }
             auto& item = by_root[find_nav_root(parent, base + uint32_t(p))];
             ++item.island.polygons;
             const float size = get_nav_polygon_area_size(*tile, poly);
@@ -676,7 +725,40 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
     index->island_of_.resize(total);
     for(uint32_t slot = 0; slot < total; ++slot)
     {
-        index->island_of_[slot] = island_of_root[find_nav_root(parent, slot)];
+        const auto found = island_of_root.find(find_nav_root(parent, slot));
+        index->island_of_[slot] = found != island_of_root.end() ? found->second : 0;
+    }
+
+    // Where the links that go one way lead, island to island, and everything each island gets to through them.
+    std::unordered_map<uint32_t, std::set<uint32_t>> leads_to;
+    for(const auto& [from, to] : one_way)
+    {
+        const uint32_t a = index->island_of_[from];
+        const uint32_t b = index->island_of_[to];
+        if(a != 0 && b != 0 && a != b)
+        {
+            leads_to[a].insert(b);
+        }
+    }
+    for(const auto& [island, next] : leads_to)
+    {
+        std::set<uint32_t> reached;
+        std::vector<uint32_t> open(next.begin(), next.end());
+        while(!open.empty())
+        {
+            const uint32_t current = open.back();
+            open.pop_back();
+            if(current == island || !reached.insert(current).second)
+            {
+                continue;
+            }
+            const auto further = leads_to.find(current);
+            if(further != leads_to.end())
+            {
+                open.insert(open.end(), further->second.begin(), further->second.end());
+            }
+        }
+        index->reach_[island] = std::vector<uint32_t>(reached.begin(), reached.end());
     }
 
     // The overlays, later ones over earlier ones.
@@ -726,6 +808,20 @@ auto nav_poly_index::find_island(uint64_t polygon) const -> uint32_t
 {
     const int64_t slot = find_slot(polygon);
     return slot >= 0 ? island_of_[size_t(slot)] : 0;
+}
+
+auto nav_poly_index::can_reach(uint32_t from, uint32_t to) const -> bool
+{
+    if(from == 0 || to == 0)
+    {
+        return false;
+    }
+    if(from == to)
+    {
+        return true;
+    }
+    const auto found = reach_.find(from);
+    return found != reach_.end() && std::binary_search(found->second.begin(), found->second.end(), to);
 }
 
 auto nav_poly_index::find_overlay_area(uint64_t polygon) const -> uint8_t
@@ -909,7 +1005,7 @@ auto check_nav_reachable(const nav_world& world, const math::vec3& from, const m
     const uint32_t target_island = context.index ? context.index->find_island(target.ref) : 0;
     if(start_island != 0 && target_island != 0)
     {
-        if(start_island != target_island)
+        if(!context.index->can_reach(start_island, target_island))
         {
             result.reason = "The target is on another island: nothing walkable connects it to the start.";
             return result;

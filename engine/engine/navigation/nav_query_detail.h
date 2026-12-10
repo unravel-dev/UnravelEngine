@@ -63,7 +63,7 @@ public:
         search_scale_ = 1.0f / cheapest;
     }
 
-    /// Keeps the search on island @p island; 0 lets it go anywhere.
+    /// Keeps the search on island @p island and the islands it gets to by links that go one way; 0 lets it go anywhere.
     void restrict_to_island(uint32_t island)
     {
         island_ = index_ != nullptr ? island : 0;
@@ -122,7 +122,7 @@ public:
         {
             return false;
         }
-        return island_ == 0 || index_->find_island(ref) == island_;
+        return island_ == 0 || index_->can_reach(island_, index_->find_island(ref));
     }
 
     float getCost(const float* pa,

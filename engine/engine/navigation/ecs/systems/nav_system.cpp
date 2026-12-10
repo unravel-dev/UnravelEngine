@@ -3,10 +3,13 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/ecs.h>
 #include <engine/events.h>
+#include <engine/navigation/ecs/components/nav_agent_component.h>
 #include <engine/navigation/ecs/components/nav_area_component.h>
+#include <engine/navigation/ecs/components/nav_link_component.h>
 #include <engine/navigation/nav_world.h>
 #include <engine/play_mode.h>
 #include <engine/profiler/profiler.h>
+#include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/settings/settings.h>
 
 #include <filesystem/filesystem.h>
@@ -24,6 +27,8 @@ namespace
 {
 /// The data published last that stay found while nothing else holds them: an undo a moment later finds its bake.
 constexpr size_t RECENT_NAV_PUBLISHES = 4;
+/// The most cameras and agents builds are ordered by.
+constexpr size_t NAV_MAX_BUILD_VIEWS = 64;
 } // namespace
 
 nav_system::nav_system() = default;
@@ -136,7 +141,6 @@ void nav_system::reset_volumes()
 
 void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
 {
-    (void)times;
     if(!ctx.has<nav_world>() || !ctx.has<ecs>())
     {
         return;
@@ -183,10 +187,108 @@ void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
         // While the splash shows, the scene holds the splash and not the game: the areas play starts with are read
         // once the game runs.
         const bool is_game_running = is_playing && !ctx.get_cached<play_mode>().is_splash();
+        // The end of play hands the volumes the game changed back to sync_volumes before it runs.
+        if(!is_game_running && runtime_.is_active())
+        {
+            sync_runtime(*scn.registry, world, false, {}, world.get_tile_size(), 0.0f, {});
+        }
         sync_volumes(*scn.registry, world, is_playing);
         sync_area_overlays(*scn.registry, world, is_game_running);
+        sync_links(*scn.registry, world);
+        if(is_game_running)
+        {
+            const auto& agent_types = world.get_agent_types();
+            sync_runtime(*scn.registry,
+                         world,
+                         true,
+                         agent_types,
+                         world.get_tile_size(),
+                         times.scaled.count(),
+                         get_build_views(*scn.registry));
+        }
     }
     world.sync(budget);
+}
+
+void nav_system::sync_links(entt::registry& registry, nav_world& world)
+{
+    for(const auto entity : registry.view<nav_link_component>())
+    {
+        const auto& link = registry.get<nav_link_component>(entity);
+        world.set_link_enabled(get_nav_link_id(entt::const_handle(registry, entity)), link.enabled);
+    }
+}
+
+auto nav_system::get_build_views(entt::registry& registry) -> std::vector<math::vec3>
+{
+    std::vector<math::vec3> views;
+    auto cameras = registry.view<camera_component, transform_component, active_component>();
+    for(const auto entity : cameras)
+    {
+        views.push_back(cameras.get<transform_component>(entity).get_position_global());
+    }
+    // The agents too, a few of them: the tiles under the action land first.
+    auto agents = registry.view<nav_agent_component, transform_component, active_component>();
+    for(const auto entity : agents)
+    {
+        if(views.size() >= NAV_MAX_BUILD_VIEWS)
+        {
+            break;
+        }
+        views.push_back(agents.get<transform_component>(entity).get_position_global());
+    }
+    return views;
+}
+
+void nav_system::sync_runtime(entt::registry& registry,
+                              nav_world& world,
+                              bool is_game_running,
+                              const std::vector<nav_agent_type>& agent_types,
+                              float tile_size,
+                              float dt,
+                              std::vector<math::vec3> views)
+{
+    if(runtime_world_ != &world)
+    {
+        runtime_world_ = &world;
+        world.on_tile_built.connect(sentinel_, &runtime_, &nav_runtime_builder::on_tile_built);
+    }
+    if(!is_game_running)
+    {
+        if(!runtime_.is_active())
+        {
+            return;
+        }
+        // Play-time tiles go; the baked ones go back in at the next sync_volumes.
+        for(const uint64_t owner : runtime_.end(world))
+        {
+            const auto found = states_.find(owner);
+            if(found != states_.end())
+            {
+                world.remove_owner(owner);
+                found->second = {};
+            }
+        }
+        return;
+    }
+    nav_runtime_frame frame;
+    frame.volumes = &volumes_;
+    frame.agent_types = &agent_types;
+    frame.tile_size = tile_size;
+    frame.dt = dt;
+    frame.views = std::move(views);
+    APP_SCOPE_PERF("Navigation/Runtime Updates");
+    runtime_.update(registry, world, frame);
+}
+
+auto nav_system::get_runtime() -> nav_runtime_builder&
+{
+    return runtime_;
+}
+
+auto nav_system::get_runtime() const -> const nav_runtime_builder&
+{
+    return runtime_;
 }
 
 void nav_system::sync_area_overlays(entt::registry& registry, nav_world& world, bool is_game_running)

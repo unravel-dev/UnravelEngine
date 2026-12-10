@@ -1,6 +1,7 @@
 #include "nav_crowd.h"
 
 #include <engine/navigation/nav_avoidance.h>
+#include <engine/navigation/nav_links.h>
 #include <engine/navigation/nav_query_detail.h>
 #include <engine/navigation/nav_world.h>
 
@@ -15,6 +16,7 @@
 #include <logging/logging.h>
 
 #include <algorithm>
+#include <limits>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -59,6 +61,11 @@ constexpr float crowd_stuck_speed_share = 0.1f;
 /// Seconds without progress before an agent searches again, and before it is stuck.
 constexpr float crowd_stuck_replan_seconds = 1.0f;
 constexpr float crowd_stuck_seconds = 3.0f;
+/// Links: the shortest time in the air of a jump or a drop, in seconds; the least height of a jump's arc, in metres;
+/// and the fall of a drop, in metres per second per second.
+constexpr float crowd_link_least_air_time = 0.35f;
+constexpr float crowd_link_least_jump_height = 0.4f;
+constexpr float crowd_link_gravity = 9.81f;
 /// How close two agents count as touching, past their radii.
 constexpr float crowd_contact_margin = 0.15f;
 /// The area a follower takes in a pack, in squares of its width: agents that steer around each other leave room
@@ -120,6 +127,11 @@ auto get_crowd_give_way(const nav_agent_params& params, nav_agent_status status)
             return 0.0f;
     }
     // An agent that stands still steps aside for one that walks.
+    if(status == nav_agent_status::on_link)
+    {
+        // In the air or on a ladder: the others step aside.
+        return 0.0f;
+    }
     const bool is_standing = status == nav_agent_status::idle || status == nav_agent_status::arrived;
     return is_standing ? give * 2.0f : give;
 }
@@ -165,6 +177,117 @@ auto pack_crowd_cell(int32_t x, int32_t z) -> uint64_t
 {
     return (uint64_t(uint32_t(x)) << 32u) | uint64_t(uint32_t(z));
 }
+/**
+ * @brief Appends the lines that keep an agent at @p position, as wide as @p radius and as tall as @p height, clear of
+ * @p obstacles for the neighbours' horizon: a round obstacle as a neighbour that never gives way, an outline as walls
+ * that move with it. Only those it could reach within the horizon at @p speed count.
+ */
+/**
+ * The line that takes an agent at @p flat out of @p obstacle through the edge nearest it, within a step: none when it
+ * stands outside the outline.
+ */
+auto get_crowd_obstacle_exit(const math::vec2& flat, const nav_crowd_obstacle& obstacle, float radius, float step_time)
+    -> hpp::optional<nav_velocity_line>
+{
+    const size_t count = obstacle.outline.size();
+    float depth = std::numeric_limits<float>::max();
+    math::vec2 normal(0.0f);
+    for(size_t i = 0; i < count; ++i)
+    {
+        const math::vec2& a = obstacle.outline[i];
+        const math::vec2 edge = obstacle.outline[(i + 1) % count] - a;
+        const float length = math::length(edge);
+        if(length <= 1e-6f)
+        {
+            continue;
+        }
+        // The outline runs counter-clockwise: its outside is on the right of each edge.
+        const math::vec2 outward(edge.y / length, -edge.x / length);
+        const float inside = -math::dot(flat - a, outward);
+        if(inside < 0.0f)
+        {
+            return hpp::nullopt;
+        }
+        if(inside < depth)
+        {
+            depth = inside;
+            normal = outward;
+        }
+    }
+    if(depth == std::numeric_limits<float>::max())
+    {
+        return hpp::nullopt;
+    }
+    nav_velocity_line line;
+    line.point = obstacle.velocity + normal * ((depth + radius) / std::max(step_time, 1e-3f));
+    line.direction = math::vec2(normal.y, -normal.x);
+    return line;
+}
+
+void add_crowd_obstacle_lines(const math::vec3& position,
+                              const math::vec2& velocity,
+                              const math::vec2& preferred,
+                              float radius,
+                              float height,
+                              float speed,
+                              float step_time,
+                              const std::vector<nav_crowd_obstacle>& obstacles,
+                              std::vector<nav_velocity_line>& lines)
+{
+    const math::vec2 flat(position.x, position.z);
+    for(const auto& obstacle : obstacles)
+    {
+        if(position.y + height < obstacle.min_y || position.y > obstacle.max_y)
+        {
+            continue;
+        }
+        const math::vec2 offset = obstacle.middle - flat;
+        // Within reach of either moving toward the other over the horizon.
+        const float reach = radius + (speed + math::length(obstacle.velocity)) * crowd_neighbour_horizon;
+        const float gap = reach + obstacle.radius;
+        if(math::dot(offset, offset) > gap * gap)
+        {
+            continue;
+        }
+        if(obstacle.outline.size() < 3)
+        {
+            lines.push_back(make_nav_neighbour_line(offset,
+                                                    velocity - obstacle.velocity,
+                                                    radius + obstacle.radius,
+                                                    crowd_neighbour_horizon,
+                                                    step_time,
+                                                    velocity,
+                                                    1.0f));
+            continue;
+        }
+        const size_t count = obstacle.outline.size();
+        if(auto out = get_crowd_obstacle_exit(flat, obstacle, radius, step_time))
+        {
+            // Inside the outline no edge faces the agent: it leaves through the nearest one, and the obstacle with it.
+            lines.push_back(*out);
+            continue;
+        }
+        // The edges that face the agent, seen as it moves against the obstacle; the lines move back with it.
+        for(size_t i = 0; i < count; ++i)
+        {
+            const math::vec2& a = obstacle.outline[i];
+            const math::vec2& b = obstacle.outline[(i + 1) % count];
+            const math::vec2 edge = b - a;
+            const math::vec2 to_agent = flat - a;
+            if(edge.x * to_agent.y - edge.y * to_agent.x >= 0.0f)
+            {
+                continue;
+            }
+            auto line = make_nav_wall_line(flat, a, b, radius, crowd_neighbour_horizon, preferred - obstacle.velocity);
+            if(line)
+            {
+                line->point += obstacle.velocity;
+                lines.push_back(*line);
+            }
+        }
+    }
+}
+
 } // namespace
 
 /// One agent: its params, its state and the corridor of polygons it walks.
@@ -224,6 +347,8 @@ struct nav_crowd::agent
     /// How far it keeps from the mesh's edges: what its radius has beyond its agent type's, by which the mesh already
     /// keeps clear of walls.
     float wall_clearance = 0.0f;
+    /// Its agent type's height: an obstacle wholly above it lets it pass.
+    float height = 1.8f;
     /// Whether it had arrived when the step began: what the others read of it during the step.
     bool was_arrived = false;
     /// It arrived against a follower of the same target that had: it stays while the target stays.
@@ -240,6 +365,15 @@ struct nav_crowd::agent
     math::vec3 around_target{0.0f};
     /// Where the target stood when it arrived.
     math::vec3 arrived_target{0.0f};
+
+    /// On a link (state.link): where it stood when it started, the seconds since, those it takes to reach the link's
+    /// start and to cross, and whether a script completed a Custom link.
+    bool on_link = false;
+    math::vec3 link_from{0.0f};
+    float link_elapsed = 0.0f;
+    float link_approach = 0.0f;
+    float link_duration = 0.0f;
+    bool link_completed = false;
 };
 
 /// One polygon of a shared search: what reaching the target from it costs and the polygon to go to next.
@@ -407,7 +541,10 @@ void nav_crowd::set_destination(nav_agent_id id, const math::vec3& target)
         item->state.has_destination = true;
         item->state.stuck_seconds = 0.0f;
         item->state.reason.clear();
-        item->state.status = nav_agent_status::waiting;
+        if(!item->on_link)
+        {
+            item->state.status = nav_agent_status::waiting;
+        }
         item->around_seconds = 0.0f;
         ++item->state.walk;
     }
@@ -427,7 +564,10 @@ void nav_crowd::follow(nav_agent_id id, uint64_t key, float stop_distance)
         item->state.has_destination = true;
         item->state.stuck_seconds = 0.0f;
         item->state.reason.clear();
-        item->state.status = nav_agent_status::waiting;
+        if(!item->on_link)
+        {
+            item->state.status = nav_agent_status::waiting;
+        }
         item->around_seconds = 0.0f;
         ++item->state.walk;
     }
@@ -445,7 +585,8 @@ void nav_crowd::stop(nav_agent_id id)
         item->state.stuck_seconds = 0.0f;
         item->state.reason.clear();
         item->state.desired_velocity = math::vec3(0.0f);
-        if(item->state.status != nav_agent_status::off_mesh)
+        // One on a link crosses it first.
+        if(item->state.status != nav_agent_status::off_mesh && !item->on_link)
         {
             item->state.status = nav_agent_status::idle;
         }
@@ -464,6 +605,12 @@ void nav_crowd::warp(nav_agent_id id, const math::vec3& position)
     {
         item->state.position = position;
         item->state.velocity = math::vec3(0.0f);
+        if(item->on_link)
+        {
+            item->on_link = false;
+            item->state.link = {};
+            item->state.status = item->has_target ? nav_agent_status::waiting : nav_agent_status::idle;
+        }
         item->needs_snap = true;
         item->snap_reach = NAV_REACH_DISTANCE;
         item->needs_search = item->has_target;
@@ -478,6 +625,18 @@ void nav_crowd::push(nav_agent_id id, const math::vec3& displacement)
     {
         item->pending_push += displacement;
     }
+}
+
+auto nav_crowd::complete_link(nav_agent_id id) -> bool
+{
+    agent* item = find(id);
+    if(item == nullptr || !item->on_link || item->state.link.traversal != nav_link_traversal::custom ||
+       item->link_completed)
+    {
+        return false;
+    }
+    item->link_completed = true;
+    return true;
 }
 
 void nav_crowd::sync_position(nav_agent_id id, const math::vec3& position)
@@ -597,9 +756,10 @@ void nav_crowd::step(const nav_world& world, float dt, const nav_crowd_settings&
     place(world, tiles_changed);
     build_fields(world);
     search_paths(world, settings);
+    cross_links();
     steer(world, dt);
     find_neighbours(world);
-    avoid();
+    avoid(settings);
     move(world);
     separate(world);
     track_progress();
@@ -647,6 +807,7 @@ void nav_crowd::prepare(const nav_world& world, float dt, const nav_crowd_settin
         item.filter.setup(world, item.params.filter, type < type_count ? indexes_[type].get() : nullptr);
         const float type_radius = type < type_count ? world.get_agent_types()[type].radius : item.params.radius;
         item.wall_clearance = std::max(item.params.radius - type_radius, 0.0f);
+        item.height = type < type_count ? world.get_agent_types()[type].height : 1.8f;
         item.was_arrived = item.state.status == nav_agent_status::arrived;
         if(item.is_following)
         {
@@ -715,6 +876,13 @@ void nav_crowd::place(const nav_world& world, bool tiles_changed)
                        agent& item = agents_[index];
                        if(!item.alive)
                        {
+                           return;
+                       }
+                       if(item.on_link)
+                       {
+                           // The link moves it: what its mover or a push says waits until it lands.
+                           item.has_synced = false;
+                           item.pending_push = math::vec3(0.0f);
                            return;
                        }
                        dtNavMeshQuery* query = nav_internal::get_thread_query(world, item.params.filter.agent_type);
@@ -1041,7 +1209,7 @@ void nav_crowd::search_paths(const nav_world& world, const nav_crowd_settings& s
     for(uint32_t index = 0; index < uint32_t(agents_.size()); ++index)
     {
         const agent& item = agents_[index];
-        if(item.alive && item.needs_search && !item.needs_snap && !walks_field(item) &&
+        if(item.alive && item.needs_search && !item.needs_snap && !item.on_link && !walks_field(item) &&
            item.params.priority == nav_agent_priority::highest)
         {
             chosen.push_back(index);
@@ -1054,7 +1222,7 @@ void nav_crowd::search_paths(const nav_world& world, const nav_crowd_settings& s
     {
         const uint32_t index = uint32_t((search_cursor_ + step) % count);
         const agent& item = agents_[index];
-        if(!item.alive || !item.needs_search || item.needs_snap || walks_field(item) ||
+        if(!item.alive || !item.needs_search || item.needs_snap || item.on_link || walks_field(item) ||
            item.params.priority == nav_agent_priority::highest)
         {
             continue;
@@ -1145,7 +1313,7 @@ void nav_crowd::steer(const nav_world& world, float dt)
                    {
                        agent& item = agents_[index];
                        item.state.desired_velocity = math::vec3(0.0f);
-                       if(!item.alive || !item.steps || item.needs_snap)
+                       if(!item.alive || !item.steps || item.needs_snap || item.on_link)
                        {
                            return;
                        }
@@ -1166,6 +1334,10 @@ void nav_crowd::steer(const nav_world& world, float dt)
                            return;
                        }
                        find_next_corners(item, *query);
+                       if(starts_link(item, *query))
+                       {
+                           return;
+                       }
                        const walk_goal goal = measure_walk(item);
                        if(stays_arrived(item, goal) || settles_at_goal(item, goal, index))
                        {
@@ -1177,6 +1349,152 @@ void nav_crowd::steer(const nav_world& world, float dt)
                            item.state.status = nav_agent_status::moving;
                        }
                    });
+}
+
+void nav_crowd::cross_links()
+{
+    for_each_index(agents_.size(),
+                   [&](size_t index)
+                   {
+                       agent& item = agents_[index];
+                       if(!item.alive || !item.on_link || !item.steps)
+                       {
+                           return;
+                       }
+                       nav_agent_link& link = item.state.link;
+                       const math::vec3 before = item.state.position;
+                       item.link_elapsed += item.step_time;
+                       bool lands = false;
+                       if(item.link_elapsed < item.link_approach)
+                       {
+                           item.state.position =
+                               math::mix(item.link_from, link.start, item.link_elapsed / item.link_approach);
+                       }
+                       else if(link.traversal == nav_link_traversal::custom && !item.link_completed)
+                       {
+                           item.state.position = link.start;
+                           item.link_elapsed = item.link_approach;
+                           link.is_waiting = true;
+                       }
+                       else
+                       {
+                           const float t = item.link_duration > 0.0f
+                                               ? (item.link_elapsed - item.link_approach) / item.link_duration
+                                               : 1.0f;
+                           lands = t >= 1.0f;
+                           item.state.position = lands ? link.end : get_link_point(item, t);
+                       }
+                       math::vec3 moved = (item.state.position - before) / std::max(item.step_time, 1e-4f);
+                       moved.y = 0.0f;
+                       item.state.velocity = moved;
+                       if(lands)
+                       {
+                           // On the mesh past the link: the corridor went on from its end when the link started.
+                           item.on_link = false;
+                           link = {};
+                           item.corner_count = 0;
+                           item.has_tracked = false;
+                           item.state.status = !item.has_target  ? nav_agent_status::idle
+                                               : item.needs_search ? nav_agent_status::waiting
+                                                                   : nav_agent_status::moving;
+                       }
+                   });
+}
+
+auto nav_crowd::starts_link(agent& item, dtNavMeshQuery& query) -> bool
+{
+    if(item.corner_count == 0)
+    {
+        return false;
+    }
+    // The straight path ends at the start of the first link along the corridor.
+    const size_t last = size_t(item.corner_count - 1);
+    if((item.corner_flags[last] & DT_STRAIGHTPATH_OFFMESH_CONNECTION) == 0)
+    {
+        return false;
+    }
+    const math::vec3 corner = nav_internal::to_nav_vec(&item.corner_points[last * 3]);
+    const float speed = std::max(item.params.speed, 0.1f);
+    const float trigger = item.params.radius * 1.5f + speed * item.step_time;
+    if(get_crowd_flat_distance(item.state.position, corner) > trigger)
+    {
+        return false;
+    }
+    const dtPolyRef link_ref = item.corner_polys[last];
+    dtPolyRef ends[2] = {0, 0};
+    float start[3] = {0.0f, 0.0f, 0.0f};
+    float end[3] = {0.0f, 0.0f, 0.0f};
+    if(!item.corridor->moveOverOffmeshConnection(link_ref, ends, start, end, &query))
+    {
+        // The corridor does not lead onto the link from here: a search of its own finds the way again.
+        item.needs_search = item.has_target;
+        return false;
+    }
+    const dtNavMesh* mesh = query.getAttachedNavMesh();
+    unsigned short flags = 0;
+    mesh->getPolyFlags(link_ref, &flags);
+    const dtOffMeshConnection* connection = mesh->getOffMeshConnectionByRef(link_ref);
+    nav_agent_link& link = item.state.link;
+    link.start = nav_internal::to_nav_vec(start);
+    link.end = nav_internal::to_nav_vec(end);
+    link.traversal = get_nav_link_traversal(flags);
+    link.id = connection != nullptr ? connection->userId : 0;
+    link.is_waiting = false;
+    item.on_link = true;
+    item.link_completed = false;
+    item.link_from = item.state.position;
+    item.link_elapsed = 0.0f;
+    item.link_approach = get_crowd_flat_distance(item.state.position, link.start) / speed;
+    // How long crossing takes, from the agent's speed and what the link asks of it.
+    const float across = get_crowd_flat_distance(link.start, link.end);
+    const float fall = std::max(link.start.y - link.end.y, 0.0f);
+    switch(link.traversal)
+    {
+        case nav_link_traversal::walk:
+            item.link_duration = math::distance(link.start, link.end) / speed;
+            break;
+        case nav_link_traversal::jump:
+            item.link_duration = std::max(across / speed, crowd_link_least_air_time);
+            break;
+        case nav_link_traversal::drop:
+            item.link_duration = std::max({across / speed, std::sqrt(2.0f * fall / crowd_link_gravity), crowd_link_least_air_time});
+            break;
+        case nav_link_traversal::climb:
+            item.link_duration = math::distance(link.start, link.end) / (speed * 0.5f);
+            break;
+        case nav_link_traversal::teleport:
+        case nav_link_traversal::custom:
+            item.link_duration = 0.0f;
+            break;
+    }
+    item.state.status = nav_agent_status::on_link;
+    item.state.desired_velocity = math::vec3(0.0f);
+    item.state.next_corner = link.start;
+    item.corner_count = 0;
+    return true;
+}
+
+auto nav_crowd::get_link_point(const agent& item, float t) -> math::vec3
+{
+    const nav_agent_link& link = item.state.link;
+    const math::vec3 straight = math::mix(link.start, link.end, t);
+    switch(link.traversal)
+    {
+        case nav_link_traversal::jump:
+        {
+            // An arc over the gap, higher for a longer jump.
+            const float apex = std::max(crowd_link_least_jump_height, get_crowd_flat_distance(link.start, link.end) * 0.25f);
+            return straight + math::vec3(0.0f, 4.0f * apex * t * (1.0f - t), 0.0f);
+        }
+        case nav_link_traversal::drop:
+        {
+            // Off the edge in the first half, falling faster the longer it falls.
+            const math::vec3 across = math::mix(link.start, link.end, std::min(t * 2.0f, 1.0f));
+            return math::vec3(across.x, link.start.y + (link.end.y - link.start.y) * t * t, across.z);
+        }
+        default:
+            return straight;
+    }
 }
 
 void nav_crowd::take_field_corridor(agent& item, dtNavMeshQuery& query) const
@@ -1633,14 +1951,14 @@ auto nav_crowd::keep_right(const agent& item, const math::vec2& preferred) const
     return math::normalize(turned) * speed;
 }
 
-void nav_crowd::avoid()
+void nav_crowd::avoid(const nav_crowd_settings& settings)
 {
     for_each_index(agents_.size(),
                    [&](size_t index)
                    {
                        agent& item = agents_[index];
                        item.new_velocity = item.state.desired_velocity;
-                       if(!item.alive || !item.steps || !item.params.avoidance ||
+                       if(!item.alive || !item.steps || !item.params.avoidance || item.on_link ||
                           item.state.status == nav_agent_status::off_mesh)
                        {
                            return;
@@ -1652,20 +1970,34 @@ void nav_crowd::avoid()
                        // One list per thread, kept from agent to agent: no allocation in the loop.
                        thread_local std::vector<nav_velocity_line> lines;
                        lines.clear();
+                       const math::vec2 preferred = keep_right(item, get_crowd_flat(item.state.desired_velocity));
                        for(int i = 0; i < item.boundary->getSegmentCount(); ++i)
                        {
                            const float* segment = item.boundary->getSegment(i);
-                           const auto line = make_nav_wall_line(position,
-                                                                math::vec2(segment[0], segment[2]),
-                                                                math::vec2(segment[3], segment[5]),
-                                                                item.wall_clearance,
-                                                                crowd_wall_horizon);
+                           const math::vec2 a(segment[0], segment[2]);
+                           const math::vec2 b(segment[3], segment[5]);
+                           if(!is_in_front_of_nav_wall(position, a, b))
+                           {
+                               continue;
+                           }
+                           // Walls stand still: their lines keep as much of the wanted velocity as is safe.
+                           const auto line =
+                               make_nav_wall_line(position, a, b, item.wall_clearance, crowd_wall_horizon, preferred);
                            if(line)
                            {
                                lines.push_back(*line);
                            }
                        }
                        const size_t walls = lines.size();
+                       add_crowd_obstacle_lines(item.state.position,
+                                                velocity,
+                                                preferred,
+                                                item.params.radius,
+                                                item.height,
+                                                item.params.speed,
+                                                step_time,
+                                                settings.obstacles,
+                                                lines);
                        for(int i = 0; i < item.neighbour_count; ++i)
                        {
                            const agent& other = agents_[item.neighbours[size_t(i)]];
@@ -1687,7 +2019,6 @@ void nav_crowd::avoid()
                                                                    velocity,
                                                                    share));
                        }
-                       const math::vec2 preferred = keep_right(item, get_crowd_flat(item.state.desired_velocity));
                        const math::vec2 chosen = solve_nav_velocity(lines, walls, item.params.speed, preferred);
                        item.new_velocity = math::vec3(chosen.x, 0.0f, chosen.y);
                    });
@@ -1699,7 +2030,8 @@ void nav_crowd::move(const nav_world& world)
                    [&](size_t index)
                    {
                        agent& item = agents_[index];
-                       if(!item.alive || !item.steps || item.needs_snap || item.state.status == nav_agent_status::off_mesh)
+                       if(!item.alive || !item.steps || item.needs_snap || item.on_link ||
+                          item.state.status == nav_agent_status::off_mesh)
                        {
                            return;
                        }
@@ -1742,7 +2074,7 @@ void nav_crowd::separate(const nav_world& world)
                        {
                            agent& item = agents_[index];
                            item.separation = math::vec3(0.0f);
-                           if(!item.alive || !item.steps || item.needs_snap ||
+                           if(!item.alive || !item.steps || item.needs_snap || item.on_link ||
                               item.state.status == nav_agent_status::off_mesh)
                            {
                                return;
@@ -1804,6 +2136,13 @@ void nav_crowd::track_progress()
                        agent& item = agents_[index];
                        if(!item.alive || !item.steps)
                        {
+                           return;
+                       }
+                       if(item.on_link)
+                       {
+                           // A Custom link waits as long as its script takes: that is not being stuck.
+                           item.has_tracked = false;
+                           item.state.stuck_seconds = 0.0f;
                            return;
                        }
                        // Progress is what it moved since its last step ended, so an agent its mover holds in place, or

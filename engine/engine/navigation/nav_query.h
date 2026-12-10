@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class dtNavMesh;
@@ -106,7 +107,8 @@ struct nav_reachability
     std::string reason;
 };
 
-/// A part of a mesh that agents can walk all of: nothing walkable connects it to the other islands.
+/// A part of a mesh that agents can walk all of: nothing walkable connects it to the other islands both ways. A link one
+/// way only, such as a drop, leads from one island to another.
 struct nav_island
 {
     /// From 1, the largest island first.
@@ -136,6 +138,10 @@ public:
     /// The island of @p polygon; 0 when it is not in the tables.
     auto find_island(uint64_t polygon) const -> uint32_t;
 
+    /// Whether agents get from island @p from to island @p to: the same island, or one the links that go one way lead
+    /// to. False when either is 0.
+    auto can_reach(uint32_t from, uint32_t to) const -> bool;
+
     /// The area an overlay gives @p polygon; NAV_NO_OVERLAY_AREA when none does.
     auto find_overlay_area(uint64_t polygon) const -> uint8_t;
 
@@ -162,6 +168,8 @@ private:
     std::vector<uint32_t> island_of_;
     std::vector<uint8_t> overlay_;
     std::vector<nav_island> islands_;
+    /// By island with a link one way out of it: the other islands it gets to, in order.
+    std::unordered_map<uint32_t, std::vector<uint32_t>> reach_;
 };
 
 /**

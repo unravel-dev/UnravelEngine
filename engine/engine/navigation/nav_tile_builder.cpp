@@ -1,11 +1,13 @@
 #include "nav_tile_builder.h"
 
+#include <engine/navigation/nav_links.h>
 #include <engine/navigation/nav_voxel_cache.h>
 
 #include <logging/logging.h>
 
 #include <DetourAlloc.h>
 #include <DetourAssert.h>
+#include <DetourNavMesh.h>
 #include <DetourNavMeshBuilder.h>
 #include <Recast.h>
 #include <RecastAssert.h>
@@ -22,8 +24,6 @@ namespace unravel
 {
 namespace
 {
-/// The polygon flag of ground an agent walks on; the query filter (phase C) adds the rest.
-constexpr unsigned short nav_poly_flag_walk = 0x01;
 
 /// Recast's build context: keeps the first error the library logs, as the build's reason for failing.
 class nav_build_context : public rcContext
@@ -214,6 +214,7 @@ struct nav_tile_job::state
         contours,
         polygons,
         detail,
+        links,
         create,
         done,
     };
@@ -243,6 +244,8 @@ struct nav_tile_job::state
     std::unique_ptr<rcContourSet, contours_deleter> contours;
     std::unique_ptr<rcPolyMesh, poly_mesh_deleter> poly_mesh;
     std::unique_ptr<rcPolyMeshDetail, detail_mesh_deleter> detail_mesh;
+    /// The links the tile adds.
+    nav_link_connections links;
     /// What the stages made, when the input asks for it.
     std::shared_ptr<nav_tile_stages> stages;
 
@@ -654,12 +657,42 @@ struct nav_tile_job::state
             finish("The tile's detail mesh could not be built.");
             return;
         }
-        compact.reset();
         output.stats.detail_triangle_count = uint32_t(detail_mesh->ntris);
         output.stats.detail_ms = elapsed_ms(start);
         if(stages)
         {
             capture_detail();
+        }
+        current = stage::links;
+    }
+
+    void run_links()
+    {
+        const auto start = clock_type::now();
+        const auto& config = input.config;
+        for(const auto& link : input.links)
+        {
+            add_nav_link_source(link, config.agent_radius, links);
+        }
+        std::vector<nav_link_candidate> candidates;
+        find_nav_generated_links(*compact, *poly_mesh, config, candidates);
+        compact.reset();
+        const uint16_t drop_flags = get_nav_link_flags(nav_link_traversal::drop);
+        const uint16_t jump_flags = get_nav_link_flags(nav_link_traversal::jump);
+        const uint8_t area = to_recast_area(nav_area::jump);
+        for(const auto& candidate : candidates)
+        {
+            if(candidate.is_made)
+            {
+                const bool is_drop = candidate.traversal == nav_link_traversal::drop;
+                links.add(candidate.start, candidate.end, config.agent_radius, is_drop ? drop_flags : jump_flags, area, false, 0);
+                ++output.stats.generated_link_count;
+            }
+        }
+        output.stats.links_ms = elapsed_ms(start);
+        if(stages)
+        {
+            stages->links = std::move(candidates);
         }
         current = stage::create;
     }
@@ -677,7 +710,7 @@ struct nav_tile_job::state
         std::vector<unsigned short> flags(size_t(mesh.npolys), 0);
         for(int i = 0; i < mesh.npolys; ++i)
         {
-            flags[size_t(i)] = mesh.areas[i] != RC_NULL_AREA ? nav_poly_flag_walk : 0;
+            flags[size_t(i)] = mesh.areas[i] != RC_NULL_AREA ? NAV_POLY_FLAG_WALK : 0;
         }
 
         dtNavMeshCreateParams params{};
@@ -704,6 +737,16 @@ struct nav_tile_job::state
         params.cs = config.cell_size;
         params.ch = config.cell_height;
         params.buildBvTree = true;
+        if(links.size() > 0)
+        {
+            params.offMeshConVerts = links.points.data();
+            params.offMeshConRad = links.reach.data();
+            params.offMeshConFlags = links.flags.data();
+            params.offMeshConAreas = links.areas.data();
+            params.offMeshConDir = links.directions.data();
+            params.offMeshConUserID = links.ids.data();
+            params.offMeshConCount = int(links.size());
+        }
 
         unsigned char* data = nullptr;
         int data_size = 0;
@@ -712,6 +755,9 @@ struct nav_tile_job::state
             finish("The tile's navigation data could not be made.");
             return;
         }
+        // Detour keeps the links whose start lies in the tile: a wide link or one at the edge may start in the next.
+        const auto* header = reinterpret_cast<const dtMeshHeader*>(data);
+        output.stats.link_count = uint32_t(header->offMeshConCount);
         output.data.assign(data, data + data_size);
         dtFree(data);
         output.stats.data_bytes = uint32_t(data_size);
@@ -758,6 +804,9 @@ auto nav_tile_job::step() -> bool
             break;
         case state::stage::detail:
             s.run_detail();
+            break;
+        case state::stage::links:
+            s.run_links();
             break;
         case state::stage::create:
             s.run_create();

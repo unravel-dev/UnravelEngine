@@ -59,6 +59,34 @@ REFLECT(nav_agent_type)
             entt::attribute{"max", 89.0f},
             entt::attribute{"step", 1.0f},
             entt::attribute{"tooltip", "The steepest ground walked, in degrees from level."},
+        })
+        .data<&nav_agent_type::generate_links>("generate_links"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "generate_links"},
+            entt::attribute{"pretty_name", "Generate Links"},
+            entt::attribute{"tooltip", "Whether the tile builds add links where the walker can drop off a ledge or jump "
+                                       "a gap. The Path Probe's Links mode shows the places a link was not made, and "
+                                       "why."},
+        })
+        .data<&nav_agent_type::max_drop>("max_drop"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "max_drop"},
+            entt::attribute{"pretty_name", "Max Drop"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 50.0f},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip", "The deepest drop, in metres, that a generated link steps off. Used with Generate "
+                                       "Links."},
+        })
+        .data<&nav_agent_type::max_jump>("max_jump"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "max_jump"},
+            entt::attribute{"pretty_name", "Max Jump"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"max", 20.0f},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip", "The widest gap, in metres, that a generated link jumps between ground of the same "
+                                       "height. 0 makes no jumps. Used with Generate Links."},
         });
 }
 
@@ -69,6 +97,9 @@ SAVE(nav_agent_type)
     try_save(ar, ser20::make_nvp("height", obj.height));
     try_save(ar, ser20::make_nvp("step_height", obj.step_height));
     try_save(ar, ser20::make_nvp("max_slope", obj.max_slope));
+    try_save(ar, ser20::make_nvp("generate_links", obj.generate_links));
+    try_save(ar, ser20::make_nvp("max_drop", obj.max_drop));
+    try_save(ar, ser20::make_nvp("max_jump", obj.max_jump));
 }
 SAVE_INSTANTIATE(nav_agent_type, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(nav_agent_type, ser20::oarchive_binary_t);
@@ -80,6 +111,9 @@ LOAD(nav_agent_type)
     try_load(ar, ser20::make_nvp("height", obj.height));
     try_load(ar, ser20::make_nvp("step_height", obj.step_height));
     try_load(ar, ser20::make_nvp("max_slope", obj.max_slope));
+    try_load(ar, ser20::make_nvp("generate_links", obj.generate_links));
+    try_load(ar, ser20::make_nvp("max_drop", obj.max_drop));
+    try_load(ar, ser20::make_nvp("max_jump", obj.max_jump));
 }
 LOAD_INSTANTIATE(nav_agent_type, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(nav_agent_type, ser20::iarchive_binary_t);

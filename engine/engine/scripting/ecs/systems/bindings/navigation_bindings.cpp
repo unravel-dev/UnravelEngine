@@ -3,6 +3,7 @@
 
 #include "../script_interop.h"
 
+#include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/navigation/nav_query.h>
 #include <engine/navigation/nav_world.h>
 #include <engine/settings/settings.h>
@@ -311,6 +312,18 @@ void internal_m2n_navigation_forget_request(uint32_t request)
     }
 }
 
+auto internal_m2n_navigation_request_build() -> uint32_t
+{
+    auto& ctx = engine::context();
+    return ctx.has<nav_system>() ? ctx.get_cached<nav_system>().get_runtime().request_game_build() : 0;
+}
+
+auto internal_m2n_navigation_is_build_done(uint32_t build) -> bool
+{
+    auto& ctx = engine::context();
+    return !ctx.has<nav_system>() || ctx.get_cached<nav_system>().get_runtime().is_game_build_done(build);
+}
+
 } // namespace
 
 void forget_navigation_script_requests()
@@ -343,6 +356,8 @@ void register_navigation_script_bindings()
     UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_navigation_is_request_done);
     UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_navigation_take_request_path);
     UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_navigation_forget_request);
+    UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_navigation_request_build);
+    UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_navigation_is_build_done);
 }
 
 } // namespace unravel

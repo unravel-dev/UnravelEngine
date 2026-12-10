@@ -191,6 +191,7 @@ auto nav_world::add_to_mesh(mesh_slot& slot, nav_world_tile& tile) -> bool
     if(dtStatusSucceed(status))
     {
         slot.refs[coord] = ref;
+        apply_link_states(slot, coord, 0);
         return true;
     }
     // A full mesh grows, taking every tile of the slot along, this one included.
@@ -216,9 +217,77 @@ auto nav_world::grow(mesh_slot& slot) -> bool
         if(dtStatusSucceed(slot.mesh->addTile(tile.data.data(), int(tile.data.size()), 0, 0, &ref)))
         {
             slot.refs[coord] = ref;
+            apply_link_states(slot, coord, 0);
         }
     }
     return true;
+}
+
+auto nav_world::apply_link_states(mesh_slot& slot, const nav_tile_coord& coord, uint32_t only) -> bool
+{
+    const auto ref = slot.refs.find(coord);
+    if(!slot.mesh || ref == slot.refs.end())
+    {
+        return false;
+    }
+    const dtMeshTile* tile = slot.mesh->getTileByRef(ref->second);
+    if(tile == nullptr || tile->header == nullptr || tile->header->offMeshConCount == 0)
+    {
+        return false;
+    }
+    bool changed = false;
+    const dtPolyRef base = slot.mesh->getPolyRefBase(tile);
+    for(int i = 0; i < tile->header->offMeshConCount; ++i)
+    {
+        const dtOffMeshConnection& link = tile->offMeshCons[i];
+        if(link.userId == 0 || (only != 0 && link.userId != only))
+        {
+            continue;
+        }
+        const dtPoly& poly = tile->polys[link.poly];
+        const bool enabled = disabled_links_.count(link.userId) == 0;
+        const auto flags = uint16_t(enabled ? poly.flags | NAV_POLY_FLAG_WALK : poly.flags & ~NAV_POLY_FLAG_WALK);
+        if(flags != poly.flags)
+        {
+            slot.mesh->setPolyFlags(base | dtPolyRef(link.poly), flags);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+void nav_world::set_link_enabled(uint32_t id, bool enabled)
+{
+    if(id == 0 || enabled == (disabled_links_.count(id) == 0))
+    {
+        return;
+    }
+    if(enabled)
+    {
+        disabled_links_.erase(id);
+    }
+    else
+    {
+        disabled_links_.insert(id);
+    }
+    bool changed = false;
+    for(auto& slot : meshes_)
+    {
+        for(const auto& [coord, ref] : slot->refs)
+        {
+            changed = apply_link_states(*slot, coord, id) || changed;
+        }
+    }
+    if(changed)
+    {
+        // Paths and islands across the link are not what they were.
+        ++revision_;
+    }
+}
+
+auto nav_world::is_link_enabled(uint32_t id) const -> bool
+{
+    return disabled_links_.count(id) == 0;
 }
 
 auto nav_world::set_tile(uint32_t agent_type,

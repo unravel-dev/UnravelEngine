@@ -111,6 +111,34 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// Builds every Nav Mesh Volume set to Bake In Game in the loaded scenes, from what they hold now: for a level
+        /// made while the game runs. The tiles build on the worker threads, nearest the cameras first, and come into
+        /// the mesh as they finish; the task ends once all of them are in.
+        /// </summary>
+        /// <remarks>
+        /// A volume set to Bake In Game has no mesh until this is called, and builds again only when it is called
+        /// again. Obstacles and areas change its tiles afterwards as they do any volume's, by its Runtime Updates.
+        /// </remarks>
+        /// <param name="cancellationToken">Stops waiting; the tiles still build. Without one, waiting stops when play
+        /// stops.</param>
+        /// <example>
+        /// <code>
+        /// generator.PlaceRooms();
+        /// await Navigation.BuildAsync(token);
+        /// SpawnEnemies();
+        /// </code>
+        /// </example>
+        public static async Task BuildAsync(CancellationToken cancellationToken = default)
+        {
+            CancellationToken token = cancellationToken.CanBeCanceled ? cancellationToken : Application.exitCancellationToken;
+            uint build = internal_m2n_navigation_request_build();
+            while (!internal_m2n_navigation_is_build_done(build))
+            {
+                await Awaitable.NextFrameAsync(token);
+            }
+        }
+
+        /// <summary>
         /// Walks a straight line across the mesh from <paramref name="from"/> toward <paramref name="to"/> and finds
         /// where an edge of the mesh, such as a wall, stops it. The line follows the ground up and down.
         /// </summary>
@@ -245,5 +273,11 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_navigation_forget_request(uint request);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern uint internal_m2n_navigation_request_build();
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern bool internal_m2n_navigation_is_build_done(uint build);
     }
 }

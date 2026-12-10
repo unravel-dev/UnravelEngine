@@ -117,7 +117,8 @@ REFLECT(nav_runtime_updates)
             entt::attribute{"name", "geometry"},
             entt::attribute{"pretty_name", "Geometry"},
             entt::attribute{"tooltip", "Obstacles, areas, and static colliders added, moved or removed while the game "
-                                       "plays."},
+                                       "plays. The game reads the colliders the volume builds from twice a second for "
+                                       "it."},
         });
 }
 
@@ -170,8 +171,10 @@ REFLECT(nav_area_mode)
             entt::attribute{"name", "mark_volume"},
             entt::attribute{"pretty_name", "Mark Volume"},
             entt::attribute{"tooltip", "The ground inside the shape is of the area, whatever made it. When the shape "
-                                       "appears or moves in play, nothing is rebuilt: a polygon of the mesh takes the "
-                                       "area whole when the shape covers half of it or it holds a fifth of the shape."},
+                                       "appears or moves in play, a polygon of the mesh takes the area whole when the "
+                                       "shape covers half of it or it holds a fifth of the shape. A Not Walkable shape "
+                                       "also has the tiles under it rebuilt without its ground when the volume's "
+                                       "Runtime Updates are on."},
         })
         .data<nav_area_mode::leave_out>("leave_out"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -371,6 +374,255 @@ LOAD(nav_area_component)
 }
 LOAD_INSTANTIATE(nav_area_component, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(nav_area_component, ser20::iarchive_binary_t);
+
+REFLECT(nav_obstacle_shape)
+{
+    entt::meta_factory<nav_obstacle_shape>{}
+        .type("nav_obstacle_shape"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "nav_obstacle_shape"},
+            entt::attribute{"pretty_name", "Nav Obstacle Shape"},
+        })
+        .data<nav_obstacle_shape::from_collider>("from_collider"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "from_collider"},
+            entt::attribute{"pretty_name", "From Collider"},
+            entt::attribute{"tooltip", "The collider shapes of the entity and its children. Without any, a box of "
+                                       "the obstacle's size."},
+        })
+        .data<nav_obstacle_shape::box>("box"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "box"},
+            entt::attribute{"pretty_name", "Box"},
+            entt::attribute{"tooltip", "A box turned with the entity."},
+        })
+        .data<nav_obstacle_shape::cylinder>("cylinder"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "cylinder"},
+            entt::attribute{"pretty_name", "Cylinder"},
+            entt::attribute{"tooltip", "An upright cylinder standing on its base."},
+        });
+}
+
+REFLECT(nav_obstacle_component)
+{
+    entt::meta_factory<nav_obstacle_component>{}
+        .type("nav_obstacle_component"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "nav_obstacle_component"},
+            entt::attribute{"category", "Navigation"},
+            entt::attribute{"pretty_name", "Nav Obstacle"},
+        })
+        .func<&component_meta<nav_obstacle_component>::exists>("component_exists"_hs)
+        .func<&component_meta<nav_obstacle_component>::add>("component_add"_hs)
+        .func<&component_meta<nav_obstacle_component>::remove>("component_remove"_hs)
+        .func<&component_meta<nav_obstacle_component>::save>("component_save"_hs)
+        .func<&component_meta<nav_obstacle_component>::load>("component_load"_hs)
+        .data<&nav_obstacle_component::shape>("shape"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "shape"},
+            entt::attribute{"pretty_name", "Shape"},
+            entt::attribute{"tooltip", "What it blocks: the entity's colliders, a box or an upright cylinder."},
+        })
+        .data<&nav_obstacle_component::center>("center"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "center"},
+            entt::attribute{"pretty_name", "Center"},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip", "Box and Cylinder: the shape's middle in the entity's space, so a door turning on "
+                                       "its hinge blocks where its leaf is."},
+        })
+        .data<&nav_obstacle_component::size>("size"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "size"},
+            entt::attribute{"pretty_name", "Size"},
+            entt::attribute{"min", 0.01f},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip", "Box and Cylinder: the shape's size in metres, scaled by the entity's scale. A "
+                                       "cylinder's diameter is its size across x and its height its size along y."},
+        })
+        .data<&nav_obstacle_component::carve_when_still>("carve_when_still"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "carve_when_still"},
+            entt::attribute{"pretty_name", "Carve When Still"},
+            entt::attribute{"tooltip", "Cuts it out of the mesh once it has stood still for Still Time, so paths go round "
+                                       "it. Off, agents only steer round it, and a closed door does not stop a path "
+                                       "through it."},
+        })
+        .data<&nav_obstacle_component::still_time>("still_time"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "still_time"},
+            entt::attribute{"pretty_name", "Still Time"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"format", "%.2f s"},
+            entt::attribute{"tooltip", "How long it stands still before it is cut out of the mesh. Each cut builds the "
+                                       "tiles under it again, so something that stops and starts often waits longer."},
+        });
+}
+
+SAVE(nav_obstacle_component)
+{
+    try_save(ar, ser20::make_nvp("shape", obj.shape));
+    try_save(ar, ser20::make_nvp("center", obj.center));
+    try_save(ar, ser20::make_nvp("size", obj.size));
+    try_save(ar, ser20::make_nvp("carve_when_still", obj.carve_when_still));
+    try_save(ar, ser20::make_nvp("still_time", obj.still_time));
+}
+SAVE_INSTANTIATE(nav_obstacle_component, ser20::oarchive_associative_t);
+SAVE_INSTANTIATE(nav_obstacle_component, ser20::oarchive_binary_t);
+
+LOAD(nav_obstacle_component)
+{
+    try_load(ar, ser20::make_nvp("shape", obj.shape));
+    try_load(ar, ser20::make_nvp("center", obj.center));
+    try_load(ar, ser20::make_nvp("size", obj.size));
+    try_load(ar, ser20::make_nvp("carve_when_still", obj.carve_when_still));
+    try_load(ar, ser20::make_nvp("still_time", obj.still_time));
+}
+LOAD_INSTANTIATE(nav_obstacle_component, ser20::iarchive_associative_t);
+LOAD_INSTANTIATE(nav_obstacle_component, ser20::iarchive_binary_t);
+
+REFLECT(nav_link_traversal)
+{
+    entt::meta_factory<nav_link_traversal>{}
+        .type("nav_link_traversal"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "nav_link_traversal"},
+            entt::attribute{"pretty_name", "Nav Link Traversal"},
+        })
+        .data<nav_link_traversal::walk>("walk"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "walk"},
+            entt::attribute{"pretty_name", "Walk"},
+            entt::attribute{"tooltip", "The agent walks across in a straight line."},
+        })
+        .data<nav_link_traversal::jump>("jump"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "jump"},
+            entt::attribute{"pretty_name", "Jump"},
+            entt::attribute{"tooltip", "The agent jumps across in an arc."},
+        })
+        .data<nav_link_traversal::drop>("drop"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "drop"},
+            entt::attribute{"pretty_name", "Drop"},
+            entt::attribute{"tooltip", "The agent steps off the edge and falls to the end."},
+        })
+        .data<nav_link_traversal::climb>("climb"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "climb"},
+            entt::attribute{"pretty_name", "Climb"},
+            entt::attribute{"tooltip", "The agent climbs from end to end at half its speed, as on a ladder."},
+        })
+        .data<nav_link_traversal::teleport>("teleport"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "teleport"},
+            entt::attribute{"pretty_name", "Teleport"},
+            entt::attribute{"tooltip", "The agent is at the end at once."},
+        })
+        .data<nav_link_traversal::custom>("custom"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "custom"},
+            entt::attribute{"pretty_name", "Custom"},
+            entt::attribute{"tooltip", "The agent stops at the start and waits. Its script plays what crossing looks "
+                                       "like, then calls CompleteLink, and the agent goes on from the end."},
+        });
+}
+
+REFLECT(nav_link_component)
+{
+    entt::meta_factory<nav_link_component>{}
+        .type("nav_link_component"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "nav_link_component"},
+            entt::attribute{"category", "Navigation"},
+            entt::attribute{"pretty_name", "Nav Link"},
+        })
+        .func<&component_meta<nav_link_component>::exists>("component_exists"_hs)
+        .func<&component_meta<nav_link_component>::add>("component_add"_hs)
+        .func<&component_meta<nav_link_component>::remove>("component_remove"_hs)
+        .func<&component_meta<nav_link_component>::save>("component_save"_hs)
+        .func<&component_meta<nav_link_component>::load>("component_load"_hs)
+        .data<&nav_link_component::start>("start"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "start"},
+            entt::attribute{"pretty_name", "Start"},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip", "Where the link starts, in the entity's space. It joins the mesh within the agent "
+                                       "type's radius across and a step up or down."},
+        })
+        .data<&nav_link_component::end>("end"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "end"},
+            entt::attribute{"pretty_name", "End"},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip", "Where the link ends, in the entity's space: in the tile of the start or a "
+                                       "neighbouring one. It joins the mesh as the start does."},
+        })
+        .data<&nav_link_component::width>("width"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "width"},
+            entt::attribute{"pretty_name", "Width"},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 0.1f},
+            entt::attribute{"tooltip", "How wide the link is, in metres, across the way from start to end. 0 joins two "
+                                       "points. Wider joins two edges, such as a ledge to drop off anywhere along."},
+        })
+        .data<&nav_link_component::two_way>("two_way"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "two_way"},
+            entt::attribute{"pretty_name", "Two Way"},
+            entt::attribute{"tooltip", "Whether agents cross it from the end back to the start too. Off for a drop."},
+        })
+        .data<&nav_link_component::traversal>("traversal"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "traversal"},
+            entt::attribute{"pretty_name", "Traversal"},
+            entt::attribute{"tooltip", "What an agent does on it: walk, jump, drop, climb, teleport, or wait for its "
+                                       "script (Custom)."},
+        })
+        .data<&nav_link_component::area>("area"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "area"},
+            entt::attribute{"pretty_name", "Area"},
+            entt::attribute{"tooltip", "What crossing it costs a path, as this area's cost for each metre between its "
+                                       "ends. An agent that keeps off the area keeps off the link."},
+        })
+        .data<&nav_link_component::enabled>("enabled"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "enabled"},
+            entt::attribute{"pretty_name", "Enabled"},
+            entt::attribute{"tooltip", "Whether agents may cross it. Turning it off and on changes the mesh in place, "
+                                       "with no tile built again: a door that locks."},
+        });
+}
+
+SAVE(nav_link_component)
+{
+    try_save(ar, ser20::make_nvp("start", obj.start));
+    try_save(ar, ser20::make_nvp("end", obj.end));
+    try_save(ar, ser20::make_nvp("width", obj.width));
+    try_save(ar, ser20::make_nvp("two_way", obj.two_way));
+    try_save(ar, ser20::make_nvp("traversal", obj.traversal));
+    try_save(ar, ser20::make_nvp("area", obj.area));
+    try_save(ar, ser20::make_nvp("enabled", obj.enabled));
+}
+SAVE_INSTANTIATE(nav_link_component, ser20::oarchive_associative_t);
+SAVE_INSTANTIATE(nav_link_component, ser20::oarchive_binary_t);
+
+LOAD(nav_link_component)
+{
+    try_load(ar, ser20::make_nvp("start", obj.start));
+    try_load(ar, ser20::make_nvp("end", obj.end));
+    try_load(ar, ser20::make_nvp("width", obj.width));
+    try_load(ar, ser20::make_nvp("two_way", obj.two_way));
+    try_load(ar, ser20::make_nvp("traversal", obj.traversal));
+    try_load(ar, ser20::make_nvp("area", obj.area));
+    try_load(ar, ser20::make_nvp("enabled", obj.enabled));
+}
+LOAD_INSTANTIATE(nav_link_component, ser20::iarchive_associative_t);
+LOAD_INSTANTIATE(nav_link_component, ser20::iarchive_binary_t);
 
 REFLECT(nav_moved_by)
 {

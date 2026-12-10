@@ -15,6 +15,7 @@
 #include <memory>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class dtNavMesh;
@@ -139,6 +140,13 @@ public:
     /// What a metre of area @p area costs.
     auto get_area_cost(uint8_t area) const -> float;
 
+    /**
+     * @brief Turns the links of the Nav Link with id @p id (get_nav_link_id) on or off in every mesh, in place: no tile
+     * is built again, and a tile added later takes the state. Changes the revision when a link changed.
+     */
+    void set_link_enabled(uint32_t id, bool enabled);
+    auto is_link_enabled(uint32_t id) const -> bool;
+
     /// Sets the most polygons one search looks at (Detour's node pool, from 16 to 65535).
     void set_path_search_budget(uint32_t polygons);
     auto get_path_search_budget() const -> uint32_t;
@@ -223,6 +231,8 @@ private:
     auto grow(mesh_slot& slot) -> bool;
     void remove_from_mesh(mesh_slot& slot, const nav_tile_coord& coord);
     auto add_to_mesh(mesh_slot& slot, nav_world_tile& tile) -> bool;
+    /// Sets the walk flag of the links in @p tile of @p slot's mesh: those of @p only alone, or all with id 0.
+    auto apply_link_states(mesh_slot& slot, const nav_tile_coord& coord, uint32_t only) -> bool;
     /// Answers up to @p max path requests in a parallel loop.
     void answer_requests(size_t max);
 
@@ -234,6 +244,8 @@ private:
     uint64_t mesh_epoch_ = 0;
     std::thread::id own_thread_;
     std::vector<float> area_costs_;
+    /// The Nav Links turned off, by id.
+    std::unordered_set<uint32_t> disabled_links_;
     uint32_t path_search_budget_ = 4096;
     std::unordered_map<uint64_t, cost_overlay> overlays_;
     uint64_t overlay_revision_ = 0;
