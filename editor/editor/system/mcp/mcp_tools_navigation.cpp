@@ -688,6 +688,52 @@ auto get_nav_agent_status_name(nav_agent_status status) -> const char*
     return "idle";
 }
 
+auto get_nav_link_phase_name(nav_link_phase phase) -> const char*
+{
+    switch(phase)
+    {
+        case nav_link_phase::none:
+            return "none";
+        case nav_link_phase::approaching:
+            return "approaching";
+        case nav_link_phase::waiting:
+            return "waiting";
+        case nav_link_phase::crossing:
+            return "crossing";
+    }
+    return "none";
+}
+
+/// The link an agent crosses, or null while it is on none.
+auto nav_agent_link_to_json(const nav_agent_state& state) -> std::string
+{
+    if(state.status != nav_agent_status::on_link)
+    {
+        return "null";
+    }
+    return fmt::format(R"({{"traversal":"{}","phase":"{}","progress":{:.3g},"duration":{:.3g},"start":{},"end":{}}})",
+                       get_nav_link_traversal_name(state.link.traversal),
+                       get_nav_link_phase_name(state.link.phase),
+                       state.link.progress,
+                       state.link.duration,
+                       position_to_json(state.link.start),
+                       position_to_json(state.link.end));
+}
+
+/// The next link on an agent's way, or null while none is among its next corners.
+auto nav_agent_link_ahead_to_json(const nav_agent_state& state) -> std::string
+{
+    if(!state.has_link_ahead)
+    {
+        return "null";
+    }
+    return fmt::format(R"({{"traversal":"{}","distance":{:.3g},"start":{},"end":{}}})",
+                       get_nav_link_traversal_name(state.link_ahead.traversal),
+                       state.link_ahead_distance,
+                       position_to_json(state.link_ahead.start),
+                       position_to_json(state.link_ahead.end));
+}
+
 auto get_nav_moved_by_name(nav_moved_by moved_by) -> const char*
 {
     switch(moved_by)
@@ -722,7 +768,8 @@ auto nav_agent_to_json(scene& scn,
     std::string text = fmt::format(
         R"({{"entity_id":{},"name":{},"group":{},"status":"{}","position":{},"velocity":{},"speed":{:.3g},)"
         R"("has_destination":{},"destination":{},"remaining_distance":{:.3g},"path_status":"{}","follows":{},)"
-        R"("stuck_seconds":{:.2g},"far":{},"radius":{:.3g},"max_speed":{:.3g},"priority":{},"moved_by":{},"reason":{})",
+        R"("stuck_seconds":{:.2g},"far":{},"radius":{:.3g},"max_speed":{:.3g},"priority":{},"moved_by":{},"reason":{},)"
+        R"("link":{},"link_ahead":{})",
         entity ? make_json_string(entity_id_string(entity)) : "null",
         make_json_string(tag != nullptr ? tag->name : std::string()),
         state.group,
@@ -743,7 +790,9 @@ auto nav_agent_to_json(scene& scn,
         params.speed,
         int(params.priority),
         agent != nullptr ? fmt::format("\"{}\"", get_nav_moved_by_name(agent->moved_by)) : std::string("null"),
-        make_json_string(state.reason));
+        make_json_string(state.reason),
+        nav_agent_link_to_json(state),
+        nav_agent_link_ahead_to_json(state));
     if(is_detailed)
     {
         std::vector<math::vec3> corners;
@@ -1017,9 +1066,12 @@ void register_navigation_tools(mcp_tool_registry& registry)
              "stepped, path searches, shared searches of followed targets, agents waiting for a search, "
              "milliseconds); then the Nav Agents, each with its entity_id, name, status, position, velocity, "
              "destination, distance left, path status, the entity it follows, its stuck seconds, whether it is far "
-             "from every camera (it then steps every fourth frame), its radius, speed, priority, what moves it, and "
-             "reason, a sentence on why it failed, is stuck, off the mesh or walks a partial path. status lists the "
-             "agents of one status; include_group_members lists group members too; limit caps the list (100). "
+             "from every camera (it then steps every fourth frame), its radius, speed, priority, what moves it, "
+             "reason, a sentence on why it failed, is stuck, off the mesh or walks a partial path, link, the link it "
+             "is on (traversal, phase approaching, waiting or crossing, progress from 0 to 1, duration in seconds, "
+             "ends), and link_ahead, the next link among its next corners with the distance to its start. status "
+             "lists the agents of one status; include_group_members lists group members too; limit caps the list "
+             "(100). "
              "entity_id reads one Nav Agent with its next corners, desired velocity and the agents it steered around. "
              "Play mode only.",
          .input_schema_json = R"json({"type":"object","properties":{"entity_id":{"type":"string"},"status":{"type":"string","enum":["idle","waiting","moving","arrived","failed","stuck","off_mesh","on_link"]},"include_group_members":{"type":"boolean"},"limit":{"type":"integer"}}})json",

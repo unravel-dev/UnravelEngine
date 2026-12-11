@@ -73,6 +73,11 @@ Crowd
 - Agents that follow one target share one search outward from it (a goal field), and a
   follower that walks into the pack round the target stops there: packs settle round the
   target without a surround mode.
+- The goal field steps back across links, from where a link lands to where it leaves:
+  a polygon's own links name a one-way link only where it starts, so the field finds
+  them through the links that land in each tile it reaches (`crowd_field_links`). A
+  follower's corridor never ends on a link's polygon: Detour moves over a link only
+  with the polygon it lands on.
 - A `NavGroup` member has a number; `Add` takes the lowest free one, and `GetPositions` and
   `GetVelocities` write at each member's number, leaving numbers not in use as they were.
   Members have no entities: a script draws them (`Graphics.DrawMeshInstanced`), which skips
@@ -85,7 +90,9 @@ Crowd
 - A link crossed at once (teleport, a completed custom link) lands the agent standing: the
   jump of that step is no speed to carry on with.
 - `moved_by` decides who moves the entity: the agent, its Character Controller, or a script
-  reading `desiredVelocity`. Two movers on one entity fight.
+  reading `desiredVelocity`. Two movers on one entity fight. With `agent`, an entity moved by
+  anything else (even 1 mm) is a teleport: the agent warps there, which drops a link it is on.
+  A crossing's animation moves a child, never the agent's own entity.
 
 Links
 
@@ -95,6 +102,13 @@ Links
 - Generated links (`generate_links`, `max_drop`, `max_jump`) are one-way drops and same-height
   jumps made as a tile builds; `nav_get_tile` lists each candidate with the reason it was not
   made.
+- An agent takes a link within 1.5 radii of its start (`starts_link`): its status is `on_link`
+  and its link's phase `approaching` while it slides to the start, `waiting` at a Custom link,
+  then `crossing`, with `progress` from 0 to 1 over `duration` (a jump or drop at least 0.35 s,
+  a climb at half speed, a teleport and a custom link 0). Scripts time a crossing's animation
+  from the phase and progress (`linkPhase`, `linkProgress`, `NavGroup.GetLinkStates`).
+- `link_ahead` names the next link only while the corners (`crowd_max_corners`, 4) reach it:
+  `findCorners` ends at the first link, so one past more turns than that is not seen yet.
 
 ## How it works
 

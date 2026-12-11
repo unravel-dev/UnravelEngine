@@ -145,8 +145,65 @@ namespace Unravel.Core
         /// <summary>The next corner of its path it walks straight toward; its own place without one.</summary>
         public Vector3 nextCorner => internal_m2n_nav_agent_get_next_corner(owner);
 
-        /// <summary>Whether it crosses a link now (<see cref="NavAgentStatus.OnLink"/>).</summary>
+        /// <summary>
+        /// Whether it is on a link now (<see cref="NavAgentStatus.OnLink"/>): from the step it takes the link, a little
+        /// before its start, until the step it lands. <see cref="linkPhase"/> says where it is in crossing.
+        /// </summary>
+        /// <remarks>
+        /// While it crosses, the agent places its entity along the link. A script that animates the crossing moves a
+        /// child (the model), not the entity: with <see cref="NavMovedBy.Agent"/>, an entity moved by anything else is
+        /// warped to where it was put, which drops the link. To move the entity itself during a link, set
+        /// <see cref="movedBy"/> to <see cref="NavMovedBy.Script"/> first.
+        /// </remarks>
+        /// <example>
+        /// <code>
+        /// // The model child's controller takes off as the crossing begins and follows its progress.
+        /// bool crossing = agent.linkPhase == NavLinkPhase.Crossing;
+        /// if (crossing &amp;&amp; !wasCrossing)
+        /// {
+        ///     model.CrossFade(agent.linkTraversal == NavLinkTraversal.Climb ? "Climb" : "Jump", 0.1f);
+        /// }
+        /// model.SetFloat("LinkProgress", agent.linkProgress);
+        /// wasCrossing = crossing;
+        /// </code>
+        /// </example>
         public bool isOnLink => status == NavAgentStatus.OnLink;
+
+        /// <summary>
+        /// Where it is in crossing the link it is on: going to its start, waiting at a Custom link, or crossing;
+        /// <see cref="NavLinkPhase.None"/> when it is on none.
+        /// </summary>
+        public NavLinkPhase linkPhase => (NavLinkPhase)internal_m2n_nav_agent_get_link_phase(owner);
+
+        /// <summary>
+        /// How far across the link it is, from 0 at the start to 1 at the end: the normalized time of a crossing's
+        /// animation. 0 until it crosses and on no link.
+        /// </summary>
+        public float linkProgress => internal_m2n_nav_agent_get_link_progress(owner);
+
+        /// <summary>
+        /// The seconds crossing the link takes, from its speed and what the link asks of it: a jump or a drop is at
+        /// least 0.35 s in the air, and a climb goes at half its speed. 0 for a link crossed at once (Teleport,
+        /// Custom) and on no link.
+        /// </summary>
+        public float linkDuration => internal_m2n_nav_agent_get_link_duration(owner);
+
+        /// <summary>
+        /// The next link on its way while it walks, once the next corners of its path lead to it; null when none is
+        /// that near or it is on a link. It turns into <see cref="isOnLink"/> about one and a half radii before the
+        /// link's start: a character slows down or plays an anticipation as the distance shrinks.
+        /// </summary>
+        public NavLinkAhead? linkAhead
+        {
+            get
+            {
+                if (internal_m2n_nav_agent_get_link_ahead(owner, out NavLinkAhead ahead))
+                {
+                    return ahead;
+                }
+                return null;
+            }
+        }
 
         /// <summary>What it does on the link it crosses; <see cref="NavLinkTraversal.Walk"/> when it is on none.</summary>
         public NavLinkTraversal linkTraversal => (NavLinkTraversal)internal_m2n_nav_agent_get_link_traversal(owner);
@@ -363,6 +420,14 @@ namespace Unravel.Core
         private static extern Vector3 internal_m2n_nav_agent_get_link_end(Entity eid);
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern bool internal_m2n_nav_agent_is_waiting_at_link(Entity eid);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern int internal_m2n_nav_agent_get_link_phase(Entity eid);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float internal_m2n_nav_agent_get_link_progress(Entity eid);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float internal_m2n_nav_agent_get_link_duration(Entity eid);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern bool internal_m2n_nav_agent_get_link_ahead(Entity eid, out NavLinkAhead ahead);
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern Entity internal_m2n_nav_agent_get_link_entity(Entity eid);
         [MethodImpl(MethodImplOptions.InternalCall)]

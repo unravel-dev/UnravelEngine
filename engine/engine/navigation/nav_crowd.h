@@ -41,7 +41,20 @@ enum class nav_agent_status : uint8_t
     on_link,
 };
 
-/// A link an agent crosses.
+/// Where an agent is in crossing a link.
+enum class nav_link_phase : uint8_t
+{
+    /// It is on no link.
+    none,
+    /// It goes to the link's start, from where it stood when the link began.
+    approaching,
+    /// It stands at the start of a Custom link, waiting for complete_link.
+    waiting,
+    /// It left the start and crosses to the end.
+    crossing,
+};
+
+/// A link an agent crosses, or the next one on its way.
 struct nav_agent_link
 {
     math::vec3 start{0.0f};
@@ -49,8 +62,11 @@ struct nav_agent_link
     nav_link_traversal traversal = nav_link_traversal::walk;
     /// The Nav Link's id (get_nav_link_id); 0 for a link Generate Links made.
     uint32_t id = 0;
-    /// Whether it stands at the start of a Custom link, waiting for complete_link.
-    bool is_waiting = false;
+    nav_link_phase phase = nav_link_phase::none;
+    /// How far across it is, from 0 at the start to 1 at the end; 0 until it crosses.
+    float progress = 0.0f;
+    /// The seconds the crossing takes, from its speed and what the link asks of it; 0 for a link crossed at once.
+    float duration = 0.0f;
 };
 
 /// How much an agent gives way to others: an agent gives way less to those of lower priority.
@@ -131,6 +147,11 @@ struct nav_agent_state
     bool is_far = false;
     /// The link it crosses while its status is on_link.
     nav_agent_link link;
+    /// The next link on its way while it walks, once the next corners of its path lead to it; its phase is none.
+    nav_agent_link link_ahead;
+    /// How far it walks along its path to the start of link_ahead, in metres.
+    float link_ahead_distance = 0.0f;
+    bool has_link_ahead = false;
 };
 
 /**
@@ -272,6 +293,8 @@ private:
     void steer(const nav_world& world, float dt);
     /// Starts @p item across the link its corridor reaches, when it is near the link's start.
     static auto starts_link(agent& item, dtNavMeshQuery& query) -> bool;
+    /// Names the first link among @p item's corners as the link ahead, with the distance to its start.
+    static void find_link_ahead(agent& item, const dtNavMesh& mesh);
     /// Where @p item is on its link at @p t, from 0 at the start to 1 at the end.
     static auto get_link_point(const agent& item, float t) -> math::vec3;
     /// What an agent walks toward this step: how far it has left, how near it stops, and whether its corridor ends

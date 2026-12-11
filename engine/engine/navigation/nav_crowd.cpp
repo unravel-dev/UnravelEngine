@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstring>
 #include <queue>
+#include <unordered_map>
 
 namespace unravel
 {
@@ -150,6 +151,15 @@ auto get_crowd_share(float self, float other) -> float
 {
     const float sum = self + other;
     return sum > 0.0f ? self / sum : 0.5f;
+}
+
+/// Whether polygon @p ref is a link's.
+auto is_crowd_link_polygon(const dtNavMeshQuery& query, dtPolyRef ref) -> bool
+{
+    const dtMeshTile* tile = nullptr;
+    const dtPoly* poly = nullptr;
+    query.getAttachedNavMesh()->getTileAndPolyByRefUnsafe(ref, &tile, &poly);
+    return poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION;
 }
 
 /// The middle of a polygon of a tile.
@@ -392,6 +402,235 @@ struct crowd_field_entry
     dtPolyRef next = 0;
 };
 
+namespace
+{
+
+/// A link a search outward from a target steps back across: the polygon it leads onto, the link's polygon, and the
+/// link's vertex it leaves from.
+struct crowd_field_landing
+{
+    dtPolyRef landing = 0;
+    dtPolyRef link = 0;
+    /// 0 when it leaves from the link's start; 1 when a link that goes both ways is taken from its end.
+    uint8_t from_vertex = 0;
+};
+
+/**
+ * @class crowd_field_links
+ * @brief The links that lead onto the polygons of each tile a search outward from a target reaches. A polygon's own
+ * list names only the links that leave from it, while that search steps to the polygons a way leads from.
+ */
+class crowd_field_links
+{
+public:
+    explicit crowd_field_links(const dtNavMesh& mesh) : mesh_(mesh)
+    {
+    }
+
+    /// Calls @p visit with each link that leads onto polygon @p ref of @p tile.
+    template<typename Fn>
+    void for_each_landing(const dtMeshTile& tile, dtPolyRef ref, Fn&& visit)
+    {
+        for(const crowd_field_landing& landing : get_landings(tile))
+        {
+            if(landing.landing == ref)
+            {
+                visit(landing);
+            }
+        }
+    }
+
+private:
+    /// The links that lead onto the polygons of @p tile, found the first time it is asked for: a link lands in the tile
+    /// it starts in or in a neighbour.
+    auto get_landings(const dtMeshTile& tile) -> const std::vector<crowd_field_landing>&
+    {
+        const unsigned int here = mesh_.decodePolyIdTile(mesh_.getPolyRefBase(&tile));
+        auto [found, is_new] = tiles_.try_emplace(here);
+        if(!is_new)
+        {
+            return found->second;
+        }
+        constexpr int max_layers = 8;
+        std::array<const dtMeshTile*, max_layers> layers{};
+        for(int dz = -1; dz <= 1; ++dz)
+        {
+            for(int dx = -1; dx <= 1; ++dx)
+            {
+                const int count = mesh_.getTilesAt(tile.header->x + dx, tile.header->y + dz, layers.data(), max_layers);
+                for(int i = 0; i < count; ++i)
+                {
+                    add_landings(*layers[size_t(i)], here, found->second);
+                }
+            }
+        }
+        return found->second;
+    }
+
+    /// Adds to @p landings the links of @p tile that lead onto a polygon of the tile numbered @p here.
+    void add_landings(const dtMeshTile& tile, unsigned int here, std::vector<crowd_field_landing>& landings) const
+    {
+        const dtPolyRef base = mesh_.getPolyRefBase(&tile);
+        for(int i = 0; i < tile.header->offMeshConCount; ++i)
+        {
+            const dtOffMeshConnection& connection = tile.offMeshCons[i];
+            const dtPoly& poly = tile.polys[connection.poly];
+            const bool two_way = (connection.flags & DT_OFFMESH_CON_BIDIR) != 0;
+            for(unsigned int k = poly.firstLink; k != DT_NULL_LINK; k = tile.links[k].next)
+            {
+                // A link's edge 1 names the polygon at its end, its edge 0 the one at its start.
+                const dtLink& end = tile.links[k];
+                const bool leads_onto = end.edge == 1 || (end.edge == 0 && two_way);
+                if(end.ref == 0 || !leads_onto || mesh_.decodePolyIdTile(end.ref) != here)
+                {
+                    continue;
+                }
+                landings.push_back({end.ref, base | dtPolyRef(connection.poly), uint8_t(end.edge == 1 ? 0 : 1)});
+            }
+        }
+    }
+
+    const dtNavMesh& mesh_;
+    std::unordered_map<unsigned int, std::vector<crowd_field_landing>> tiles_;
+};
+
+/// A polygon a search outward from a target reaches, and the point of it the search measures from.
+struct crowd_field_node
+{
+    dtPolyRef ref = 0;
+    const dtMeshTile* tile = nullptr;
+    const dtPoly* poly = nullptr;
+    math::vec3 point{0.0f};
+};
+
+/// Vertex @p index of the polygon of @p node.
+auto get_crowd_field_vertex(const crowd_field_node& node, size_t index) -> math::vec3
+{
+    return nav_internal::to_nav_vec(&node.tile->verts[size_t(node.poly->verts[index]) * 3]);
+}
+
+/**
+ * @brief Searches outward from polygon @p target_ref, over the polygons within @p radius of @p target: what reaching
+ * the target costs from each, and the polygon next on the way.
+ *
+ * Ground polygons reach their neighbours across shared edges. A link is stepped back across, from the polygon it leads
+ * onto to the one it leaves from, so a way that drops or jumps toward the target holds the link's polygon between the
+ * two.
+ */
+void search_crowd_field(const nav_internal::nav_query_context& context,
+                        dtPolyRef target_ref,
+                        const math::vec3& target,
+                        float radius,
+                        std::unordered_map<dtPolyRef, crowd_field_entry>& entries)
+{
+    const dtNavMesh& mesh = *context.mesh;
+    const auto get_node = [&mesh](dtPolyRef ref)
+    {
+        crowd_field_node node;
+        node.ref = ref;
+        mesh.getTileAndPolyByRefUnsafe(ref, &node.tile, &node.poly);
+        return node;
+    };
+    using queued = std::pair<float, dtPolyRef>;
+    std::priority_queue<queued, std::vector<queued>, std::greater<queued>> open;
+    // Reaches @p from on the way to @p to, which costs @p cost to reach the target from, by walking between their
+    // points at what @p from costs.
+    const auto reach = [&](const crowd_field_node& from, const crowd_field_node& to, float cost)
+    {
+        if(!context.filter.passFilter(from.ref, from.tile, from.poly) ||
+           get_crowd_flat_distance(from.point, target) > radius)
+        {
+            return;
+        }
+        const auto a = to_crowd_array(from.point);
+        const auto b = to_crowd_array(to.point);
+        const float step = context.filter.getCost(a.data(),
+                                                  b.data(),
+                                                  0,
+                                                  nullptr,
+                                                  nullptr,
+                                                  from.ref,
+                                                  from.tile,
+                                                  from.poly,
+                                                  to.ref,
+                                                  to.tile,
+                                                  to.poly);
+        const float reached = cost + step;
+        const auto known = entries.find(from.ref);
+        if(known == entries.end() || reached < known->second.cost)
+        {
+            entries[from.ref] = {reached, to.ref};
+            open.push({reached, from.ref});
+        }
+    };
+    crowd_field_links links(mesh);
+    entries.reserve(1024);
+    entries[target_ref] = {0.0f, 0};
+    open.push({0.0f, target_ref});
+    while(!open.empty() && entries.size() < crowd_field_max_polygons)
+    {
+        const auto [cost, ref] = open.top();
+        open.pop();
+        const crowd_field_entry here = entries.find(ref)->second;
+        if(cost > here.cost)
+        {
+            continue;
+        }
+        crowd_field_node node = get_node(ref);
+        if(node.poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION)
+        {
+            // The link leads onto the polygon next on the way: the way back leaves from the polygon at its other end.
+            dtPolyRef ends[2] = {0, 0};
+            for(unsigned int k = node.poly->firstLink; k != DT_NULL_LINK; k = node.tile->links[k].next)
+            {
+                const dtLink& end = node.tile->links[k];
+                if(end.edge < 2)
+                {
+                    ends[end.edge] = end.ref;
+                }
+            }
+            const size_t onto = ends[1] == here.next ? 1 : 0;
+            if(ends[1 - onto] == 0 || ends[1 - onto] == here.next)
+            {
+                continue;
+            }
+            node.point = get_crowd_field_vertex(node, 1 - onto);
+            crowd_field_node from = get_node(ends[1 - onto]);
+            if(from.poly->getType() == DT_POLYTYPE_GROUND)
+            {
+                from.point = get_field_polygon_middle(*from.tile, *from.poly);
+                reach(from, node, cost);
+            }
+            continue;
+        }
+        node.point = get_field_polygon_middle(*node.tile, *node.poly);
+        for(unsigned int k = node.poly->firstLink; k != DT_NULL_LINK; k = node.tile->links[k].next)
+        {
+            const dtPolyRef next = node.tile->links[k].ref;
+            if(next == 0)
+            {
+                continue;
+            }
+            crowd_field_node from = get_node(next);
+            if(from.poly->getType() == DT_POLYTYPE_GROUND)
+            {
+                from.point = get_field_polygon_middle(*from.tile, *from.poly);
+                reach(from, node, cost);
+            }
+        }
+        links.for_each_landing(*node.tile,
+                               ref,
+                               [&](const crowd_field_landing& landing)
+                               {
+                                   crowd_field_node from = get_node(landing.link);
+                                   from.point = get_crowd_field_vertex(from, landing.from_vertex);
+                                   reach(from, node, cost);
+                               });
+    }
+}
+
+} // namespace
+
 /// A shared search: every polygon around a followed target, with the way to it.
 struct nav_crowd::field
 {
@@ -551,6 +790,7 @@ void nav_crowd::set_destination(nav_agent_id id, const math::vec3& target)
         item->state.has_destination = true;
         item->state.stuck_seconds = 0.0f;
         item->state.reason.clear();
+        item->state.has_link_ahead = false;
         if(!item->on_link)
         {
             item->state.status = nav_agent_status::waiting;
@@ -574,6 +814,7 @@ void nav_crowd::follow(nav_agent_id id, uint64_t key, float stop_distance)
         item->state.has_destination = true;
         item->state.stuck_seconds = 0.0f;
         item->state.reason.clear();
+        item->state.has_link_ahead = false;
         if(!item->on_link)
         {
             item->state.status = nav_agent_status::waiting;
@@ -595,6 +836,7 @@ void nav_crowd::stop(nav_agent_id id)
         item->state.stuck_seconds = 0.0f;
         item->state.reason.clear();
         item->state.desired_velocity = math::vec3(0.0f);
+        item->state.has_link_ahead = false;
         // One on a link crosses it first.
         if(item->state.status != nav_agent_status::off_mesh && !item->on_link)
         {
@@ -615,6 +857,7 @@ void nav_crowd::warp(nav_agent_id id, const math::vec3& position)
     {
         item->state.position = position;
         item->state.velocity = math::vec3(0.0f);
+        item->state.has_link_ahead = false;
         if(item->on_link)
         {
             item->on_link = false;
@@ -1120,67 +1363,7 @@ void nav_crowd::build_fields(const nav_world& world)
                        {
                            return;
                        }
-                       // Outward from the target: what each polygon costs to reach it from, and the polygon next on the
-                       // way.
-                       using queued = std::pair<float, dtPolyRef>;
-                       std::priority_queue<queued, std::vector<queued>, std::greater<queued>> open;
-                       item.entries.reserve(1024);
-                       item.entries[target.ref] = {0.0f, 0};
-                       open.push({0.0f, target.ref});
-                       while(!open.empty() && item.entries.size() < crowd_field_max_polygons)
-                       {
-                           const auto [cost, ref] = open.top();
-                           open.pop();
-                           if(cost > item.entries[ref].cost)
-                           {
-                               continue;
-                           }
-                           const dtMeshTile* tile = nullptr;
-                           const dtPoly* poly = nullptr;
-                           context.mesh->getTileAndPolyByRefUnsafe(ref, &tile, &poly);
-                           const math::vec3 middle = get_field_polygon_middle(*tile, *poly);
-                           for(unsigned int link = poly->firstLink; link != DT_NULL_LINK; link = tile->links[link].next)
-                           {
-                               const dtPolyRef next = tile->links[link].ref;
-                               if(next == 0)
-                               {
-                                   continue;
-                               }
-                               const dtMeshTile* next_tile = nullptr;
-                               const dtPoly* next_poly = nullptr;
-                               context.mesh->getTileAndPolyByRefUnsafe(next, &next_tile, &next_poly);
-                               if(next_poly->getType() != DT_POLYTYPE_GROUND ||
-                                  !context.filter.passFilter(next, next_tile, next_poly))
-                               {
-                                   continue;
-                               }
-                               const math::vec3 next_middle = get_field_polygon_middle(*next_tile, *next_poly);
-                               if(get_crowd_flat_distance(next_middle, item.target_position) > item.radius)
-                               {
-                                   continue;
-                               }
-                               const auto from = to_crowd_array(next_middle);
-                               const auto to = to_crowd_array(middle);
-                               const float step = context.filter.getCost(from.data(),
-                                                                         to.data(),
-                                                                         0,
-                                                                         nullptr,
-                                                                         nullptr,
-                                                                         next,
-                                                                         next_tile,
-                                                                         next_poly,
-                                                                         ref,
-                                                                         tile,
-                                                                         poly);
-                               const float reached = cost + step;
-                               const auto known = item.entries.find(next);
-                               if(known == item.entries.end() || reached < known->second.cost)
-                               {
-                                   item.entries[next] = {reached, ref};
-                                   open.push({reached, next});
-                               }
-                           }
-                       }
+                       search_crowd_field(context, target.ref, item.target_position, item.radius, item.entries);
                    });
     stats_.fields = 0;
     for(const auto& item : fields_)
@@ -1332,6 +1515,10 @@ void nav_crowd::steer(const nav_world& world, float dt)
                    {
                        agent& item = agents_[index];
                        item.state.desired_velocity = math::vec3(0.0f);
+                       if(item.steps)
+                       {
+                           item.state.has_link_ahead = false;
+                       }
                        if(!item.alive || !item.steps || item.needs_snap || item.on_link)
                        {
                            return;
@@ -1362,6 +1549,7 @@ void nav_crowd::steer(const nav_world& world, float dt)
                        {
                            return;
                        }
+                       find_link_ahead(item, *query->getAttachedNavMesh());
                        item.state.desired_velocity = get_corner_velocity(item, goal);
                        if(item.state.status != nav_agent_status::stuck)
                        {
@@ -1388,12 +1576,13 @@ void nav_crowd::cross_links()
                        {
                            item.state.position =
                                math::mix(item.link_from, link.start, item.link_elapsed / item.link_approach);
+                           link.phase = nav_link_phase::approaching;
                        }
                        else if(link.traversal == nav_link_traversal::custom && !item.link_completed)
                        {
                            item.state.position = link.start;
                            item.link_elapsed = item.link_approach;
-                           link.is_waiting = true;
+                           link.phase = nav_link_phase::waiting;
                        }
                        else
                        {
@@ -1402,6 +1591,8 @@ void nav_crowd::cross_links()
                                                : 1.0f;
                            lands = t >= 1.0f;
                            item.state.position = lands ? link.end : get_link_point(item, t);
+                           link.phase = nav_link_phase::crossing;
+                           link.progress = std::min(t, 1.0f);
                        }
                        // A link crossed at once (a teleport, a custom link its script completed) carries no speed to
                        // where it lands: the agent stands there and walks on from rest.
@@ -1462,7 +1653,8 @@ auto nav_crowd::starts_link(agent& item, dtNavMeshQuery& query) -> bool
     link.end = nav_internal::to_nav_vec(end);
     link.traversal = get_nav_link_traversal(flags);
     link.id = connection != nullptr ? connection->userId : 0;
-    link.is_waiting = false;
+    link.phase = nav_link_phase::approaching;
+    link.progress = 0.0f;
     item.on_link = true;
     item.link_completed = false;
     item.link_from = item.state.position;
@@ -1490,11 +1682,57 @@ auto nav_crowd::starts_link(agent& item, dtNavMeshQuery& query) -> bool
             item.link_duration = 0.0f;
             break;
     }
+    link.duration = item.link_duration;
     item.state.status = nav_agent_status::on_link;
     item.state.desired_velocity = math::vec3(0.0f);
     item.state.next_corner = link.start;
     item.corner_count = 0;
     return true;
+}
+
+void nav_crowd::find_link_ahead(agent& item, const dtNavMesh& mesh)
+{
+    // The corners end at the start of the first link along the corridor when one is among them.
+    if(item.corner_count == 0)
+    {
+        return;
+    }
+    const size_t last = size_t(item.corner_count - 1);
+    if((item.corner_flags[last] & DT_STRAIGHTPATH_OFFMESH_CONNECTION) == 0)
+    {
+        return;
+    }
+    const dtPolyRef link_ref = item.corner_polys[last];
+    const dtMeshTile* tile = nullptr;
+    const dtPoly* poly = nullptr;
+    if(dtStatusFailed(mesh.getTileAndPolyByRef(link_ref, &tile, &poly)) ||
+       poly->getType() != DT_POLYTYPE_OFFMESH_CONNECTION)
+    {
+        return;
+    }
+    // The corner is the link's start; its polygon's other point is where it lands.
+    const math::vec3 start = nav_internal::to_nav_vec(&item.corner_points[last * 3]);
+    const math::vec3 first = nav_internal::to_nav_vec(&tile->verts[size_t(poly->verts[0]) * 3]);
+    const math::vec3 second = nav_internal::to_nav_vec(&tile->verts[size_t(poly->verts[1]) * 3]);
+    unsigned short flags = 0;
+    mesh.getPolyFlags(link_ref, &flags);
+    const dtOffMeshConnection* connection = mesh.getOffMeshConnectionByRef(link_ref);
+    nav_agent_link& ahead = item.state.link_ahead;
+    ahead = {};
+    ahead.start = start;
+    ahead.end = math::distance2(start, first) <= math::distance2(start, second) ? second : first;
+    ahead.traversal = get_nav_link_traversal(flags);
+    ahead.id = connection != nullptr ? connection->userId : 0;
+    float distance = 0.0f;
+    math::vec3 from = item.state.position;
+    for(size_t corner = 0; corner <= last; ++corner)
+    {
+        const math::vec3 point = nav_internal::to_nav_vec(&item.corner_points[corner * 3]);
+        distance += math::distance(from, point);
+        from = point;
+    }
+    item.state.link_ahead_distance = distance;
+    item.state.has_link_ahead = true;
 }
 
 auto nav_crowd::get_link_point(const agent& item, float t) -> math::vec3
@@ -1547,6 +1785,12 @@ void nav_crowd::take_field_corridor(agent& item, dtNavMeshQuery& query) const
         {
             break;
         }
+    }
+    // A corridor leads onto a link only with the polygon it lands on: one cut at the link ends before it.
+    if(count > 1 && is_crowd_link_polygon(query, ref))
+    {
+        --count;
+        ref = polygons[size_t(count - 1)];
     }
     math::vec3 end = shared.target_position;
     if(ref != shared.target_ref)

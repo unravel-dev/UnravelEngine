@@ -106,6 +106,27 @@ struct nav_path_info
 	int32_t has_reason{};
 };
 
+/// Managed NavLinkState: where a group member is in crossing a link.
+struct nav_link_state
+{
+	int32_t phase{};
+	int32_t traversal{};
+	float progress{};
+	float duration{};
+	vector3 start{};
+	vector3 end{};
+};
+
+/// Managed NavLinkAhead: the next link on an agent's way.
+struct nav_link_ahead
+{
+	int32_t traversal{};
+	vector3 start{};
+	vector3 end{};
+	float distance{};
+	entt::entity link{};
+};
+
 struct manifold_point
 {
 	vector3 point{};

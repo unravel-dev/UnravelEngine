@@ -142,7 +142,9 @@ the tile's candidates (red ones rejected, the hovered one explained), and a
 second click adds a Nav Link as one undo step.
 
 While an agent crosses a link its status is on_link. At a custom link it
-waits at the start until its script calls CompleteLink.
+waits at the start until its script calls CompleteLink. Its link's phase
+is approaching (it slides to the start), waiting (custom only) or crossing,
+with progress from 0 to 1 over duration seconds.
 
 ## Wait, then read
 
@@ -216,7 +218,8 @@ priority (low, normal, high, highest) and can_be_pushed.
   pass on the right.
 - Many agents that follow one target share one search, and a follower that
   walks into the pack around the target stops there: the pack settles round
-  the target, the late ones walking around its edge to the far side.
+  the target, the late ones walking around its edge to the far side. The
+  shared search takes links as one agent's search does.
 - An agent that makes almost no progress for 3 seconds is stuck and says
   why in its reason; one more than its radius off the mesh is off_mesh. When
   play ends every agent and group is dropped.
@@ -225,10 +228,12 @@ priority (low, normal, high, highest) and can_be_pushed.
 Read them in play: nav_get_agents lists the crowd's counts by status, its
 groups and its last step (agents stepped, searches, milliseconds), then each
 Nav Agent with its status, position, velocity, destination, distance left,
-path status and reason. {"status":"stuck"} lists the stuck ones;
-{"entity_id":...} reads one agent with its next corners, desired velocity
-and the agents it steered around. Use play_skip_frame between reads to watch
-an agent walk.
+path status, reason, link (traversal, phase, progress, duration, ends; null
+off a link) and link_ahead (the next link among its next corners and the
+distance to its start; null when none). {"status":"stuck"} lists the stuck
+ones; {"entity_id":...} reads one agent with its next corners, desired
+velocity and the agents it steered around. Use play_skip_frame between reads
+to watch an agent walk.
 
 ## See it
 
@@ -261,19 +266,25 @@ A Nav Agent's component (NavAgentComponent) answers SetDestination(point)
 Warp(point), Push(displacement) and await MoveToAsync(point, token), which
 ends Arrived, ReachedNearest (no path leads all the way), Failed, Stuck or
 Stopped (another command took the walk); cancelling the token stops the
-agent and throws OperationCanceledException. It reads status, pathStatus, reason, remainingDistance, velocity,
-desiredVelocity and nextCorner. On a link (status OnLink) it reads
-linkTraversal, linkStart, linkEnd and link (the NavLinkComponent's entity);
-at a Custom link isWaitingAtLink is true until the script plays the
-crossing and calls CompleteLink(). NavLinkComponent sets start, end, width,
-twoWay, traversal, area and enabled from C#. NavBuildAroundComponent sets
-buildRadius and dropRadius. A NavGroup holds agents without entities
-for a pack or a horde: new NavGroup("Small", capacity: 2000), Add(position)
-returns a member number (the lowest free), then Follow, SetDestination,
-Push, Remove and GetPositions(span) / GetVelocities(span), which write at
-each member's number. Draw them with Graphics.DrawMeshInstanced each frame:
-no entities means none of their models' costs (GI cards, shadow casters,
-transforms). Dispose drops the group.
+agent and throws OperationCanceledException. It reads status, pathStatus,
+reason, remainingDistance, velocity, desiredVelocity and nextCorner. On a
+link (status OnLink) it reads linkTraversal, linkStart, linkEnd, link (the
+NavLinkComponent's entity), linkPhase (Approaching, Waiting, Crossing),
+linkProgress (0 to 1) and linkDuration (seconds): a jump clip starts as the
+phase turns Crossing. linkAhead names the next link while it still walks
+(traversal, ends, distance, link). At a Custom link isWaitingAtLink is true
+until the script plays the crossing and calls CompleteLink(). With movedBy
+Agent, a script that moves the agent's own entity warps it off the link:
+animate a child. NavLinkComponent sets start, end, width, twoWay, traversal,
+area and enabled from C#. NavBuildAroundComponent sets buildRadius and
+dropRadius. A NavGroup holds agents without entities for a pack or a horde:
+new NavGroup("Small", capacity: 2000), Add(position) returns a member number
+(the lowest free), then Follow, SetDestination, Push, Remove and
+GetPositions(span) / GetVelocities(span) / GetLinkStates(span), which write
+at each member's number; CompleteLink(member) ends a member's Custom link.
+Draw them with Graphics.DrawMeshInstanced each frame: no entities means none
+of their models' costs (GI cards, shadow casters, transforms). Dispose drops
+the group.
 
 ## Deploy and audit
 

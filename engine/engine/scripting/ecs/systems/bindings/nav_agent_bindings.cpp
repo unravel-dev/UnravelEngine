@@ -23,6 +23,13 @@ namespace
 {
 
 using managed_vector3 = dotnetpp_backend::managed_interface::vector3;
+using managed_nav_link_state = dotnetpp_backend::managed_interface::nav_link_state;
+using managed_nav_link_ahead = dotnetpp_backend::managed_interface::nav_link_ahead;
+
+auto to_managed_vector3(const math::vec3& value) -> managed_vector3
+{
+    return {value.x, value.y, value.z};
+}
 
 /// The crowd scripts drive; null before the engine made it.
 auto find_script_agent_system() -> nav_agent_system*
@@ -576,13 +583,14 @@ auto internal_m2n_nav_group_get_position(uint32_t group, int member) -> math::ve
     return state != nullptr ? state->position : math::vec3(0.0f);
 }
 
-/// Copies each member's position, or velocity, to @p out at its member number, below @p capacity; numbers not in use
-/// are left as they are. Returns the highest member number in use plus one, up to @p capacity.
-auto copy_script_group_values(uint32_t group, managed_vector3* out, int capacity, bool velocities) -> int
+/// Calls @p write with each member number of @p group below @p capacity that is in use, and the member's state;
+/// numbers not in use are skipped. Returns the highest member number in use plus one, up to @p capacity.
+template<typename Fn>
+auto for_script_group_states(uint32_t group, int capacity, Fn&& write) -> int
 {
     auto* system = find_script_agent_system();
     const nav_group* item = system != nullptr ? system->find_group(group) : nullptr;
-    if(item == nullptr || out == nullptr || capacity <= 0)
+    if(item == nullptr || capacity <= 0)
     {
         return 0;
     }
@@ -595,8 +603,7 @@ auto copy_script_group_values(uint32_t group, managed_vector3* out, int capacity
         {
             continue;
         }
-        const math::vec3& value = velocities ? state->velocity : state->position;
-        out[member] = {value.x, value.y, value.z};
+        write(member, *state);
         used = member + 1;
     }
     return used;
@@ -604,15 +611,114 @@ auto copy_script_group_values(uint32_t group, managed_vector3* out, int capacity
 
 auto internal_m2n_nav_group_copy_positions(uint32_t group, managed_vector3* out, int capacity) -> int
 {
-    return copy_script_group_values(group, out, capacity, false);
+    if(out == nullptr)
+    {
+        return 0;
+    }
+    return for_script_group_states(group,
+                                   capacity,
+                                   [&](int member, const nav_agent_state& state)
+                                   {
+                                       out[member] = to_managed_vector3(state.position);
+                                   });
 }
 
 auto internal_m2n_nav_group_copy_velocities(uint32_t group, managed_vector3* out, int capacity) -> int
 {
-    return copy_script_group_values(group, out, capacity, true);
+    if(out == nullptr)
+    {
+        return 0;
+    }
+    return for_script_group_states(group,
+                                   capacity,
+                                   [&](int member, const nav_agent_state& state)
+                                   {
+                                       out[member] = to_managed_vector3(state.velocity);
+                                   });
+}
+
+/// Where the agent of @p state is in crossing a link, as scripts read it: phase None when it is on no link.
+auto to_managed_link_state(const nav_agent_state& state) -> managed_nav_link_state
+{
+    managed_nav_link_state out{};
+    if(state.status != nav_agent_status::on_link)
+    {
+        return out;
+    }
+    out.phase = int32_t(state.link.phase);
+    out.traversal = int32_t(state.link.traversal);
+    out.progress = state.link.progress;
+    out.duration = state.link.duration;
+    out.start = to_managed_vector3(state.link.start);
+    out.end = to_managed_vector3(state.link.end);
+    return out;
+}
+
+void internal_m2n_nav_group_get_link_state(uint32_t group, int member, managed_nav_link_state* out)
+{
+    if(out == nullptr)
+    {
+        return;
+    }
+    *out = {};
+    auto* system = find_script_agent_system();
+    if(system == nullptr)
+    {
+        return;
+    }
+    if(const auto* state = system->get_crowd().get_state(system->get_group_member(group, member)))
+    {
+        *out = to_managed_link_state(*state);
+    }
+}
+
+auto internal_m2n_nav_group_copy_link_states(uint32_t group, managed_nav_link_state* out, int capacity) -> int
+{
+    if(out == nullptr)
+    {
+        return 0;
+    }
+    return for_script_group_states(group,
+                                   capacity,
+                                   [&](int member, const nav_agent_state& state)
+                                   {
+                                       out[member] = to_managed_link_state(state);
+                                   });
+}
+
+auto internal_m2n_nav_group_complete_link(uint32_t group, int member) -> bool
+{
+    auto* system = find_script_agent_system();
+    return system != nullptr && system->get_crowd().complete_link(system->get_group_member(group, member));
 }
 
 // --- links on the agent's way ----------------------------------------------------------------------------------------
+
+/// The link the Nav Agent of @p id crosses; null while it is on none.
+auto find_script_agent_link(entt::entity id) -> const nav_agent_link*
+{
+    const auto* state = find_script_agent_state(id);
+    return state != nullptr && state->status == nav_agent_status::on_link ? &state->link : nullptr;
+}
+
+/// The entity of the Nav Link of @p link_id in the scene of @p agent; null for 0, a link Generate Links made.
+auto find_script_link_entity(entt::entity agent, uint32_t link_id) -> entt::entity
+{
+    auto e = resolve_script_entity(agent);
+    if(link_id == 0 || !e)
+    {
+        return entt::entity(0);
+    }
+    auto& registry = *e.registry();
+    for(const auto entity : registry.view<nav_link_component>())
+    {
+        if(get_nav_link_id(entt::const_handle(registry, entity)) == link_id)
+        {
+            return entity;
+        }
+    }
+    return entt::entity(0);
+}
 
 auto internal_m2n_nav_agent_get_link_traversal(entt::entity id) -> int
 {
@@ -634,27 +740,48 @@ auto internal_m2n_nav_agent_get_link_end(entt::entity id) -> math::vec3
 
 auto internal_m2n_nav_agent_is_waiting_at_link(entt::entity id) -> bool
 {
-    const auto* state = find_script_agent_state(id);
-    return state != nullptr && state->status == nav_agent_status::on_link && state->link.is_waiting;
+    const auto* link = find_script_agent_link(id);
+    return link != nullptr && link->phase == nav_link_phase::waiting;
+}
+
+auto internal_m2n_nav_agent_get_link_phase(entt::entity id) -> int
+{
+    const auto* link = find_script_agent_link(id);
+    return int(link != nullptr ? link->phase : nav_link_phase::none);
+}
+
+auto internal_m2n_nav_agent_get_link_progress(entt::entity id) -> float
+{
+    const auto* link = find_script_agent_link(id);
+    return link != nullptr ? link->progress : 0.0f;
+}
+
+auto internal_m2n_nav_agent_get_link_duration(entt::entity id) -> float
+{
+    const auto* link = find_script_agent_link(id);
+    return link != nullptr ? link->duration : 0.0f;
 }
 
 auto internal_m2n_nav_agent_get_link_entity(entt::entity id) -> entt::entity
 {
+    const auto* link = find_script_agent_link(id);
+    return link != nullptr ? find_script_link_entity(id, link->id) : entt::entity(0);
+}
+
+auto internal_m2n_nav_agent_get_link_ahead(entt::entity id, managed_nav_link_ahead* out) -> bool
+{
     const auto* state = find_script_agent_state(id);
-    auto e = resolve_script_entity(id);
-    if(state == nullptr || state->status != nav_agent_status::on_link || state->link.id == 0 || !e)
+    if(out == nullptr || state == nullptr || !state->has_link_ahead)
     {
-        return entt::entity(0);
+        return false;
     }
-    auto& registry = *e.registry();
-    for(const auto entity : registry.view<nav_link_component>())
-    {
-        if(get_nav_link_id(entt::const_handle(registry, entity)) == state->link.id)
-        {
-            return entity;
-        }
-    }
-    return entt::entity(0);
+    const nav_agent_link& ahead = state->link_ahead;
+    out->traversal = int32_t(ahead.traversal);
+    out->start = to_managed_vector3(ahead.start);
+    out->end = to_managed_vector3(ahead.end);
+    out->distance = state->link_ahead_distance;
+    out->link = find_script_link_entity(id, ahead.id);
+    return true;
 }
 
 auto internal_m2n_nav_agent_complete_link(entt::entity id) -> bool
@@ -946,7 +1073,11 @@ void register_nav_agent_script_bindings()
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_start);
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_end);
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_is_waiting_at_link);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_phase);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_progress);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_duration);
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_entity);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_get_link_ahead);
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_agent_complete_link);
     }
     {
@@ -968,6 +1099,9 @@ void register_nav_agent_script_bindings()
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_get_position);
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_copy_positions);
         UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_copy_velocities);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_get_link_state);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_copy_link_states);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_nav_group_complete_link);
     }
 }
 

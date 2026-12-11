@@ -148,6 +148,33 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// Where member <paramref name="member"/> is in crossing a link: its phase, traversal, progress and duration;
+        /// phase <see cref="NavLinkPhase.None"/> when it is on no link.
+        /// </summary>
+        public NavLinkState GetLinkState(int member)
+        {
+            internal_m2n_nav_group_get_link_state(id, member, out NavLinkState state);
+            return state;
+        }
+
+        /// <summary>
+        /// Writes where each member is in crossing a link at its number into <paramref name="states"/>, like
+        /// <see cref="GetPositions"/>: a horde drawn with instanced meshes picks each member's pose from it.
+        /// </summary>
+        /// <returns>The highest member number in use plus one, at most the span's length.</returns>
+        public int GetLinkStates(Span<NavLinkState> states)
+        {
+            return states.Length == 0 ? 0 : internal_m2n_nav_group_copy_link_states(id, ref MemoryMarshal.GetReference(states), states.Length);
+        }
+
+        /// <summary>
+        /// Ends the <see cref="NavLinkTraversal.Custom"/> link member <paramref name="member"/> is on: it goes on from
+        /// the link's end at the next step. Called before it reaches the start, it crosses without waiting.
+        /// </summary>
+        /// <returns>False when the member is on no Custom link, or it was completed already.</returns>
+        public bool CompleteLink(int member) => internal_m2n_nav_group_complete_link(id, member);
+
+        /// <summary>
         /// Gives every member <paramref name="filter"/>'s excluded areas and area costs; the agent type stays the
         /// group's.
         /// </summary>
@@ -217,5 +244,11 @@ namespace Unravel.Core
         private static extern int internal_m2n_nav_group_copy_positions(uint group, ref Vector3 positions, int capacity);
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern int internal_m2n_nav_group_copy_velocities(uint group, ref Vector3 velocities, int capacity);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_nav_group_get_link_state(uint group, int member, out NavLinkState state);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern int internal_m2n_nav_group_copy_link_states(uint group, ref NavLinkState states, int capacity);
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern bool internal_m2n_nav_group_complete_link(uint group, int member);
     }
 }

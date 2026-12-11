@@ -83,6 +83,30 @@ tile makes one-way drops off ledges up to Max Drop and jumps over gaps up to Max
 The Path Probe's Links mode shows each candidate the build tried, and why a rejected one was not
 made.
 
+A script times a crossing's animation from the agent. `linkAhead` names the next link on its way,
+with the distance to it, while the agent still walks: slow down or play an anticipation there.
+About one and a half radii before the link, `isOnLink` turns true and `linkPhase` goes through
+`Approaching` (it slides to the start), `Waiting` (at a custom link only) and `Crossing`, the
+moment a jump takes off. While it crosses, `linkProgress` rises from 0 to 1 over `linkDuration`
+seconds: the normalized time of a jump or climb clip. `link` is the Nav Link's entity, where a
+script of its own can say which clip a ladder plays. A horde reads the same for each member with
+`NavGroup.GetLinkStates`.
+
+```csharp
+bool crossing = agent.linkPhase == NavLinkPhase.Crossing;
+if (crossing && !wasCrossing)
+{
+    model.CrossFade(agent.linkTraversal == NavLinkTraversal.Climb ? "Climb" : "Jump", 0.1f);
+}
+model.SetFloat("LinkProgress", agent.linkProgress);
+wasCrossing = crossing;
+```
+
+Animate a child of the agent, such as its model. With Moved By set to Agent, the agent places its
+own entity on the link each frame, and an entity moved by anything else counts as a teleport: the
+agent warps there and leaves the link. To move the entity itself while it crosses, set Moved By to
+Script first.
+
 ## Ground that changes in play
 
 A Nav Area that appears or moves in play changes costs at once, without a rebuild: the polygons it
@@ -121,6 +145,8 @@ obstacle, when the volume's Runtime Updates is not Off.
 A `NavGroup` holds agents without entities: packs of hundreds that walk in the same crowd as the
 hero and that a script draws itself. Members that follow one target share one search, so a pack
 costs about what one agent does, and they settle round the target instead of piling into it.
+The shared search takes the Nav Links on the way as a search of one agent would: a pack drops off
+a ledge or jumps a gap toward its target when that is the shorter way.
 
 ```csharp
 var pack = new NavGroup("Humanoid", capacity: 50) { speed = 4.5f };

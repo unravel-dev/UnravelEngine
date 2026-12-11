@@ -9,7 +9,13 @@
  *   - a link across a gap joins two floors: a path crosses it, and an agent crosses it the way its traversal says (a
  *     walk, a jump in an arc, a drop, a climb, a teleport); at a Custom link the agent waits until complete_link;
  *   - a teleport, or a Custom link once completed, carries no speed to where it lands: the agent stands there;
+ *   - an agent on a link says where it is in crossing it: approaching its start, then crossing with a progress that
+ *     rises from 0 to 1 over the duration its traversal takes;
+ *   - the next link on an agent's way is named before the agent takes it, its start on the agent's side, with a
+ *     distance that shrinks as the agent walks to it, and no link is named ahead while it is on one;
  *   - a one-way drop joins the upper floor to the lower and not back: reachability, the islands and the path agree;
+ *   - followers that share one search take the links on their way: a pack drops off a ledge rather than walk round by
+ *     the steps, goes up a link that goes both ways, and never up a drop;
  *   - turning a link off and on changes the mesh in place, with no tile built again, and paths follow it;
  *   - Generate Links makes a drop off a ledge and a jump over a gap within the agent type's Max Drop and Max Jump, and
  *     rejects the ones past them with a reason that says by how much.
@@ -26,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -166,7 +173,7 @@ auto cross_gap_link(nav_link_traversal traversal, float wait_seconds = 0.5f) -> 
             result.highest = std::max(result.highest, state->position.y);
             result.traversal = state->link.traversal;
             result.link_id = state->link.id;
-            if(state->link.is_waiting)
+            if(state->link.phase == nav_link_phase::waiting)
             {
                 result.waited = true;
                 waited += link_dt;
@@ -251,8 +258,12 @@ void test_custom_link_waits_for_its_script()
         crowd.step(*world, link_dt, {});
     }
     const auto* state = crowd.get_state(id);
-    check(state->status == nav_agent_status::on_link && state->link.is_waiting,
+    check(state->status == nav_agent_status::on_link && state->link.phase == nav_link_phase::waiting,
           "without complete_link it waits at the start for good: " + describe_link_agent(*state));
+    check(state->link.progress == 0.0f && state->link.duration == 0.0f,
+          fmt::format("a Custom link it waits at has no progress ({:.2f}) and no duration ({:.2f})",
+                      state->link.progress,
+                      state->link.duration));
     check(state->position.x < 7.0f, "it waits on its own side of the gap");
     check(crowd.complete_link(id), "complete_link ends the wait");
     crowd.step(*world, link_dt, {});
@@ -277,7 +288,7 @@ auto get_drift_after_instant_link(nav_link_traversal traversal) -> float
     {
         crowd.step(*world, link_dt, {});
         const auto* state = crowd.get_state(id);
-        if(state->status == nav_agent_status::on_link && state->link.is_waiting)
+        if(state->status == nav_agent_status::on_link && state->link.phase == nav_link_phase::waiting)
         {
             crowd.complete_link(id);
         }
@@ -297,6 +308,213 @@ void test_instant_links_land_standing()
     const float custom = get_drift_after_instant_link(nav_link_traversal::custom);
     check(custom < 0.3f,
           fmt::format("an agent whose Custom link is completed stands where it lands, not {:.2f} m away", custom));
+}
+
+/// What an agent said about the gap's link, step by step, while it crossed it.
+struct link_phases
+{
+    int approaching_steps = 0;
+    int crossing_steps = 0;
+    bool approaches_after_crossing = false;
+    bool has_progress_before_crossing = false;
+    bool progress_falls = false;
+    float first_progress = -1.0f;
+    float last_progress = 0.0f;
+    float duration = 0.0f;
+    bool landed = false;
+};
+
+/// Walks an agent across the gap's link of @p traversal and gathers what it said about the link at each step.
+auto watch_link_phases(nav_link_traversal traversal) -> link_phases
+{
+    auto world = make_link_world();
+    build_link_tile(*world, nav_agent_type{}, make_gap_floors(), {make_gap_link(traversal)});
+    nav_crowd crowd;
+    nav_agent_params params;
+    params.stop_distance = 0.2f;
+    const auto id = crowd.add(math::vec3(3.5f, 0.0f, 8.0f), params);
+    crowd.set_destination(id, math::vec3(12.5f, 0.0f, 8.0f));
+    link_phases result;
+    nav_link_phase previous = nav_link_phase::none;
+    for(float elapsed = 0.0f; elapsed < 20.0f && !result.landed; elapsed += link_dt)
+    {
+        crowd.step(*world, link_dt, {});
+        const auto* state = crowd.get_state(id);
+        if(state->status != nav_agent_status::on_link)
+        {
+            result.landed = previous == nav_link_phase::crossing;
+            continue;
+        }
+        const nav_agent_link& link = state->link;
+        if(link.phase == nav_link_phase::approaching)
+        {
+            ++result.approaching_steps;
+            result.approaches_after_crossing = result.approaches_after_crossing || result.crossing_steps > 0;
+            result.has_progress_before_crossing = result.has_progress_before_crossing || link.progress != 0.0f;
+        }
+        else if(link.phase == nav_link_phase::crossing)
+        {
+            if(result.crossing_steps == 0)
+            {
+                result.first_progress = link.progress;
+            }
+            result.progress_falls = result.progress_falls || link.progress < result.last_progress;
+            result.last_progress = link.progress;
+            ++result.crossing_steps;
+        }
+        result.duration = link.duration;
+        previous = link.phase;
+    }
+    return result;
+}
+
+void test_link_progress_follows_the_crossing()
+{
+    struct expectation
+    {
+        nav_link_traversal traversal;
+        const char* name;
+        /// The seconds crossing the gap's 3 m takes at the default speed of 3.5 m/s.
+        float duration;
+    };
+    const expectation cases[] = {
+        {nav_link_traversal::walk, "walk", 3.0f / 3.5f},
+        {nav_link_traversal::jump, "jump", 3.0f / 3.5f},
+        {nav_link_traversal::climb, "climb", 3.0f / 1.75f},
+    };
+    for(const auto& item : cases)
+    {
+        const link_phases phases = watch_link_phases(item.traversal);
+        require(phases.landed, fmt::format("an agent crosses a {} link and lands", item.name));
+        check(phases.approaching_steps >= 1,
+              fmt::format("the step it takes a {} link says it approaches the start", item.name));
+        check(!phases.approaches_after_crossing && !phases.has_progress_before_crossing,
+              fmt::format("on a {} link it approaches only before it crosses, with no progress", item.name));
+        check(std::abs(phases.duration - item.duration) < 0.01f,
+              fmt::format("a {} link takes {:.3f} s, not {:.3f} s", item.name, item.duration, phases.duration));
+        const float crossed = float(phases.crossing_steps) * link_dt;
+        check(std::abs(crossed - phases.duration) <= link_dt * 1.5f,
+              fmt::format("it crosses a {} link for its duration, {:.3f} s, not {:.3f} s",
+                          item.name,
+                          phases.duration,
+                          crossed));
+        const float one_step = link_dt / phases.duration;
+        check(phases.first_progress >= 0.0f && phases.first_progress <= one_step * 1.01f,
+              fmt::format("a {} crossing starts at a progress of 0, not {:.3f}", item.name, phases.first_progress));
+        check(phases.last_progress >= 1.0f - one_step * 1.01f,
+              fmt::format("a {} crossing ends at a progress of 1, not {:.3f}", item.name, phases.last_progress));
+        check(!phases.progress_falls, fmt::format("progress across a {} link never falls", item.name));
+    }
+}
+
+/// What an agent named as the link ahead while it walked across the gap from @p from to @p to.
+struct link_lookahead
+{
+    bool is_named = false;
+    bool is_named_on_link = false;
+    bool is_named_after_landing = false;
+    bool distance_grows = false;
+    float first_distance = 0.0f;
+    float last_distance = 0.0f;
+    nav_agent_link ahead;
+    bool arrived = false;
+};
+
+auto watch_link_ahead(const math::vec3& from, const math::vec3& to) -> link_lookahead
+{
+    auto world = make_link_world();
+    build_link_tile(*world, nav_agent_type{}, make_gap_floors(), {make_gap_link(nav_link_traversal::jump)});
+    nav_crowd crowd;
+    nav_agent_params params;
+    params.stop_distance = 0.2f;
+    const auto id = crowd.add(from, params);
+    crowd.set_destination(id, to);
+    link_lookahead result;
+    bool was_on_link = false;
+    for(float elapsed = 0.0f; elapsed < 20.0f; elapsed += link_dt)
+    {
+        crowd.step(*world, link_dt, {});
+        const auto* state = crowd.get_state(id);
+        if(state->status == nav_agent_status::on_link)
+        {
+            was_on_link = true;
+            result.is_named_on_link = result.is_named_on_link || state->has_link_ahead;
+            continue;
+        }
+        if(state->status == nav_agent_status::arrived)
+        {
+            result.arrived = true;
+            break;
+        }
+        if(!state->has_link_ahead)
+        {
+            continue;
+        }
+        if(was_on_link)
+        {
+            result.is_named_after_landing = true;
+            continue;
+        }
+        if(!result.is_named)
+        {
+            result.is_named = true;
+            result.first_distance = state->link_ahead_distance;
+            result.ahead = state->link_ahead;
+        }
+        else
+        {
+            result.distance_grows = result.distance_grows || state->link_ahead_distance > result.last_distance + 0.01f;
+        }
+        result.last_distance = state->link_ahead_distance;
+    }
+    return result;
+}
+
+void test_link_ahead_is_named_before_it_is_taken()
+{
+    const math::vec3 left_side(6.5f, 0.0f, 8.0f);
+    const math::vec3 right_side(9.5f, 0.0f, 8.0f);
+    struct direction
+    {
+        const char* name;
+        math::vec3 from;
+        math::vec3 to;
+        math::vec3 near_end;
+        math::vec3 far_end;
+    };
+    const direction directions[] = {
+        {"left to right", math::vec3(3.5f, 0.0f, 8.0f), math::vec3(12.5f, 0.0f, 8.0f), left_side, right_side},
+        {"right to left", math::vec3(12.5f, 0.0f, 8.0f), math::vec3(3.5f, 0.0f, 8.0f), right_side, left_side},
+    };
+    for(const auto& item : directions)
+    {
+        const link_lookahead seen = watch_link_ahead(item.from, item.to);
+        require(seen.arrived, fmt::format("an agent walks across the gap {}", item.name));
+        require(seen.is_named, fmt::format("walking {}, the link is named ahead before the agent takes it", item.name));
+        check(seen.ahead.traversal == nav_link_traversal::jump && seen.ahead.id == gap_link_id,
+              fmt::format("walking {}, the link ahead is the gap's jump", item.name));
+        check(seen.ahead.phase == nav_link_phase::none, "a link ahead has no phase yet");
+        check(math::distance(seen.ahead.start, item.near_end) < 0.3f &&
+                  math::distance(seen.ahead.end, item.far_end) < 0.3f,
+              fmt::format("walking {}, the link ahead starts on the agent's side: ({:.2f}, {:.2f}) to ({:.2f}, {:.2f})",
+                          item.name,
+                          seen.ahead.start.x,
+                          seen.ahead.start.z,
+                          seen.ahead.end.x,
+                          seen.ahead.end.z));
+        check(seen.first_distance > 2.0f,
+              fmt::format("walking {}, the link is named from {:.2f} m, over 2 m away",
+                          item.name,
+                          seen.first_distance));
+        check(seen.last_distance < 1.0f,
+              fmt::format("walking {}, it is still named {:.2f} m before the agent takes it",
+                          item.name,
+                          seen.last_distance));
+        check(!seen.distance_grows, fmt::format("walking {}, the distance to the link ahead only shrinks", item.name));
+        check(!seen.is_named_on_link, fmt::format("walking {}, no link is ahead while it is on one", item.name));
+        check(!seen.is_named_after_landing,
+              fmt::format("walking {}, past the gap's only link none is named ahead", item.name));
+    }
 }
 
 void test_one_way_drop_counts_in_reachability()
@@ -332,6 +550,120 @@ void test_one_way_drop_counts_in_reachability()
     check(find_nav_path(*world, upper, lower, {}, path), "a path goes down the drop: " + path.reason);
     path = {};
     check(!find_nav_path(*world, lower, upper, {}, path), "no path climbs back up it");
+}
+
+/// A ledge 1 m high over x 2..7, z 2..8, with steps down along z to a floor at y = 0 that runs round it: x 7..14 beside
+/// the ledge, and x 2..7 past the steps. A link off the ledge's side at z = 5 is the short way between them.
+auto make_ledge_with_steps() -> std::vector<nav_source>
+{
+    return {make_link_block(1, math::vec3(2.0f, -1.0f, 2.0f), math::vec3(7.0f, 1.0f, 8.0f)),
+            make_link_block(2, math::vec3(2.0f, -1.0f, 8.0f), math::vec3(7.0f, 0.75f, 9.0f)),
+            make_link_block(3, math::vec3(2.0f, -1.0f, 9.0f), math::vec3(7.0f, 0.5f, 10.0f)),
+            make_link_block(4, math::vec3(2.0f, -1.0f, 10.0f), math::vec3(7.0f, 0.25f, 11.0f)),
+            make_link_block(5, math::vec3(2.0f, -1.0f, 11.0f), math::vec3(7.0f, 0.0f, 14.0f)),
+            make_link_block(6, math::vec3(7.0f, -1.0f, 2.0f), math::vec3(14.0f, 0.0f, 14.0f))};
+}
+
+/// The link off the side of make_ledge_with_steps.
+auto make_ledge_link(nav_link_traversal traversal, bool two_way) -> nav_link_source
+{
+    nav_link_source link;
+    link.start = math::vec3(6.5f, 1.0f, 5.0f);
+    link.end = math::vec3(7.8f, 0.0f, 5.0f);
+    link.two_way = two_way;
+    link.traversal = traversal;
+    link.id = 11;
+    return link;
+}
+
+/// What a pack that followed one target did.
+struct pack_crossing
+{
+    size_t followers = 0;
+    /// The followers that went on the link.
+    size_t crossed = 0;
+    /// The followers that stand near the target, on its floor.
+    size_t reached = 0;
+    size_t most_fields = 0;
+    nav_link_traversal traversal = nav_link_traversal::walk;
+    std::string elsewhere;
+};
+
+/// Six agents from @p from follow a target at @p target over make_ledge_with_steps with @p link.
+auto follow_pack_across(const nav_link_source& link, const math::vec3& from, const math::vec3& target) -> pack_crossing
+{
+    auto world = make_link_world();
+    build_link_tile(*world, nav_agent_type{}, make_ledge_with_steps(), {link});
+    nav_crowd crowd;
+    nav_agent_params params;
+    constexpr uint64_t key = 3;
+    std::vector<nav_agent_id> ids;
+    for(int row = 0; row < 2; ++row)
+    {
+        for(int column = 0; column < 3; ++column)
+        {
+            ids.push_back(crowd.add(from + math::vec3(float(column), 0.0f, float(row) * 1.5f), params));
+            crowd.follow(ids.back(), key, 1.0f);
+        }
+    }
+    pack_crossing result;
+    result.followers = ids.size();
+    std::vector<bool> crossed(ids.size(), false);
+    for(float elapsed = 0.0f; elapsed < 20.0f; elapsed += link_dt)
+    {
+        crowd.set_target(key, target);
+        crowd.step(*world, link_dt, {});
+        result.most_fields = std::max(result.most_fields, crowd.get_stats().fields);
+        for(size_t i = 0; i < ids.size(); ++i)
+        {
+            const auto* state = crowd.get_state(ids[i]);
+            if(state->status == nav_agent_status::on_link)
+            {
+                crossed[i] = true;
+                result.traversal = state->link.traversal;
+            }
+        }
+    }
+    for(size_t i = 0; i < ids.size(); ++i)
+    {
+        const auto* state = crowd.get_state(ids[i]);
+        result.crossed += crossed[i] ? 1 : 0;
+        const math::vec2 flat(state->position.x - target.x, state->position.z - target.z);
+        const bool is_near = math::length(flat) <= 3.0f && std::abs(state->position.y - target.y) < 0.3f;
+        result.reached += is_near ? 1 : 0;
+        if(!is_near)
+        {
+            result.elsewhere += "\n    " + describe_link_agent(*state);
+        }
+    }
+    return result;
+}
+
+void test_followers_take_links()
+{
+    const math::vec3 on_ledge(3.5f, 1.0f, 3.5f);
+    const math::vec3 below(10.0f, 0.0f, 3.5f);
+    const math::vec3 ledge_target(4.0f, 1.0f, 5.0f);
+    const math::vec3 floor_target(11.0f, 0.0f, 5.0f);
+
+    const auto down = follow_pack_across(make_ledge_link(nav_link_traversal::drop, false), on_ledge, floor_target);
+    check_eq(down.most_fields, size_t(1), "the six followers share one search");
+    check_eq(down.crossed,
+             down.followers,
+             "every follower on the ledge takes the drop, not the way round by the steps");
+    check(down.traversal == nav_link_traversal::drop, "the link they take is the drop");
+    check_eq(down.reached, down.followers, "and every one reaches its target below" + down.elsewhere);
+
+    const auto up = follow_pack_across(make_ledge_link(nav_link_traversal::drop, false), below, ledge_target);
+    check_eq(up.most_fields, size_t(1), "followers below share one search");
+    check_eq(up.crossed, size_t(0), "no follower goes up a drop that goes one way");
+    check_eq(up.reached, up.followers, "every one walks up the steps to its target on the ledge" + up.elsewhere);
+
+    const auto jump = follow_pack_across(make_ledge_link(nav_link_traversal::jump, true), below, ledge_target);
+    check_eq(jump.most_fields, size_t(1), "followers below the jump share one search");
+    check_eq(jump.crossed, jump.followers, "every follower below takes a link that goes both ways from its end");
+    check(jump.traversal == nav_link_traversal::jump, "the link they take up is the jump");
+    check_eq(jump.reached, jump.followers, "and every one reaches its target on the ledge" + jump.elsewhere);
 }
 
 void test_toggle_changes_the_mesh_in_place()
@@ -492,7 +824,10 @@ void run_navigation_links_suite(rtti::context& ctx)
     RUN_CASE(test_agents_cross_each_traversal());
     RUN_CASE(test_custom_link_waits_for_its_script());
     RUN_CASE(test_instant_links_land_standing());
+    RUN_CASE(test_link_progress_follows_the_crossing());
+    RUN_CASE(test_link_ahead_is_named_before_it_is_taken());
     RUN_CASE(test_one_way_drop_counts_in_reachability());
+    RUN_CASE(test_followers_take_links());
     RUN_CASE(test_toggle_changes_the_mesh_in_place());
     RUN_CASE(test_generated_drops());
     RUN_CASE(test_generated_jumps());
