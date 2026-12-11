@@ -4,14 +4,15 @@
 #include <engine/navigation/nav_settings.h>
 
 #include <hpp/optional.hpp>
+#include <hpp/span.hpp>
 #include <math/math.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 class dtNavMesh;
@@ -46,6 +47,16 @@ struct nav_query_filter
     nav_query_filter()
     {
         costs.fill(-1.0f);
+    }
+
+    /// Takes the excluded areas and the NAV_MAX_AREAS costs at @p area_costs (none for null) of a script's NavFilter.
+    void set_areas(uint32_t excluded, const float* area_costs)
+    {
+        excluded_areas = excluded;
+        if(area_costs != nullptr)
+        {
+            std::copy_n(area_costs, NAV_MAX_AREAS, costs.begin());
+        }
     }
 };
 
@@ -95,6 +106,21 @@ struct nav_path
     uint32_t polygons_explored = 0;
     /// How long the search took.
     double microseconds = 0.0;
+
+    /// Empties the path for another search: every field as a new path has it, while its lists keep their memory.
+    void reset()
+    {
+        std::string kept_reason = std::move(reason);
+        std::vector<math::vec3> kept_corners = std::move(corners);
+        std::vector<uint64_t> kept_polygons = std::move(polygons);
+        *this = nav_path{};
+        kept_reason.clear();
+        kept_corners.clear();
+        kept_polygons.clear();
+        reason = std::move(kept_reason);
+        corners = std::move(kept_corners);
+        polygons = std::move(kept_polygons);
+    }
 };
 
 /// Whether a point can be walked to from another.
@@ -121,19 +147,38 @@ struct nav_island
     math::vec3 sample{0.0f};
 };
 
+/// A link that leads onto a polygon: the link's polygon, and the link's vertex it leaves from: 0 at its start, 1 when a
+/// link that goes both ways is taken from its end.
+struct nav_link_landing
+{
+    uint64_t link = 0;
+    uint8_t from_vertex = 0;
+};
+
+/// What one mesh at one revision gives a nav_poly_index, whatever the overlays; shared by the tables made over it.
+struct nav_poly_mesh_tables;
+
 /**
  * @class nav_poly_index
- * @brief Tables over one agent type's mesh as it stood at one revision: the island each polygon is on and the area a
- * cost overlay gives it. Made at once and never changed, so a query holds it while it runs.
+ * @brief Tables over one agent type's mesh as it stood at one revision: the island each polygon is on, the links that
+ * lead onto it and the area a cost overlay gives it. Made at once and never changed, so a query holds it while it runs.
  *
- * A polygon added since it was made is not in it: its island is 0 (not known) and it has no overlay.
+ * A polygon added since it was made is not in it: its island is 0 (not known), no link leads onto it and it has no
+ * overlay.
  */
 class ENGINE_EXPORT nav_poly_index
 {
 public:
-    /// Makes the tables of @p mesh, with the areas @p overlays give the polygons whose middles they hold.
-    static auto make(const dtNavMesh& mesh, uint64_t epoch, uint64_t revision, const std::vector<const nav_area_mark*>& overlays)
-        -> std::shared_ptr<const nav_poly_index>;
+    /**
+     * @brief Makes the tables of @p mesh, with the areas @p overlays give the polygons they cover. @p previous, the
+     * tables made last over the same mesh, lends its islands and links when the mesh is as it was then (the same epoch
+     * and revision): only the overlays are made again.
+     */
+    static auto make(const dtNavMesh& mesh,
+                     uint64_t epoch,
+                     uint64_t revision,
+                     const std::vector<const nav_area_mark*>& overlays,
+                     const nav_poly_index* previous = nullptr) -> std::shared_ptr<const nav_poly_index>;
 
     /// The island of @p polygon; 0 when it is not in the tables.
     auto find_island(uint64_t polygon) const -> uint32_t;
@@ -151,6 +196,10 @@ public:
 
     auto has_overlay() const -> bool;
 
+    /// The links that lead onto @p polygon; none when it is not in the tables. A polygon's own links in the mesh name
+    /// only those that leave from it.
+    auto get_landings(uint64_t polygon) const -> hpp::span<const nav_link_landing>;
+
     /// The islands, the largest first: island i is at i - 1.
     auto get_islands() const -> const std::vector<nav_island>&;
 
@@ -159,21 +208,12 @@ public:
     auto get_revision() const -> uint64_t;
 
 private:
-    /// The place of @p polygon in the tables; -1 when it is not there.
-    auto find_slot(uint64_t polygon) const -> int64_t;
-
     uint64_t epoch_ = 0;
     uint64_t revision_ = 0;
-    /// By Detour tile index: the slot of the tile's first polygon (UINT32_MAX for a free tile) and the tile's salt.
-    std::vector<uint32_t> tile_offsets_;
-    std::vector<uint32_t> tile_salts_;
-    std::vector<uint32_t> tile_counts_;
-    /// By slot.
-    std::vector<uint32_t> island_of_;
+    /// The polygons' places, islands and landings: never null in an index make made.
+    std::shared_ptr<const nav_poly_mesh_tables> mesh_;
+    /// By polygon slot, the area an overlay gives it; empty without overlays.
     std::vector<uint8_t> overlay_;
-    std::vector<nav_island> islands_;
-    /// By island with a link one way out of it: the other islands it gets to, in order.
-    std::unordered_map<uint32_t, std::vector<uint32_t>> reach_;
 };
 
 /**

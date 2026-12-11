@@ -607,7 +607,8 @@ auto nav_world::get_poly_index(uint32_t agent_type) const -> std::shared_ptr<con
             marks.push_back(overlay.mark.get());
         }
     }
-    index = nav_poly_index::make(*meshes_[agent_type]->mesh, mesh_epoch_, revision_, marks);
+    // While the mesh is the one the last tables were made over, they lend theirs: only the overlays are made again.
+    index = nav_poly_index::make(*meshes_[agent_type]->mesh, mesh_epoch_, revision_, marks, index.get());
     poly_index_overlay_revisions_[agent_type] = overlay_revision_;
     return index;
 }

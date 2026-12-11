@@ -7,6 +7,7 @@
 
 #include <math/math.h>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -14,6 +15,12 @@
 
 namespace unravel
 {
+
+/// The milliseconds from @p start to now, as the build stats count them.
+inline auto get_nav_milliseconds_since(std::chrono::steady_clock::time_point start) -> float
+{
+    return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
 
 /**
  * @struct nav_area_mark
@@ -46,6 +53,13 @@ struct nav_area_mark
     /// A box turned about the y axis by @p yaw radians, as a convex mark.
     static auto make_box(const math::vec3& center, const math::vec3& half_extents, float yaw,
                          uint8_t area = nav_area::not_walkable) -> nav_area_mark;
+
+    /// The height it reaches down to.
+    auto get_bottom() const -> float;
+    /// The height it reaches up to.
+    auto get_top() const -> float;
+    /// Where it reaches, in world space; an empty box for a convex mark with no footprint.
+    auto get_bounds() const -> math::bbox;
 };
 
 /**

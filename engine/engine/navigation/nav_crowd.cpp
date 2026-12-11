@@ -7,6 +7,8 @@
 
 #include <concurrency/parallel.h>
 
+#include <engine/navigation/nav_hash.h>
+
 #include <DetourCommon.h>
 #include <DetourLocalBoundary.h>
 #include <DetourNavMesh.h>
@@ -20,7 +22,6 @@
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <cstring>
 #include <queue>
 #include <unordered_map>
 #include <unordered_set>
@@ -52,6 +53,8 @@ constexpr size_t crowd_field_max_polygons = 16384;
 constexpr float crowd_field_margin = 8.0f;
 /// How often a shared search is made again while its target stays on one polygon, in seconds.
 constexpr float crowd_field_refresh = 0.25f;
+/// The slots a shared search's table starts with: it doubles while it is half full.
+constexpr size_t crowd_field_table_start = 2048;
 /// The polygons of a follower's corridor taken from a shared search.
 constexpr int crowd_field_corridor = 64;
 /// How often an agent that follows alone searches again while its target stays near where it was searched.
@@ -207,20 +210,8 @@ auto is_crowd_link_polygon(const dtNavMeshQuery& query, dtPolyRef ref) -> bool
 /// A content hash of what a filter keeps off and what it costs.
 auto hash_crowd_filter(const nav_query_filter& filter) -> uint64_t
 {
-    uint64_t hash = 1469598103934665603ull ^ filter.agent_type;
-    const auto mix = [&hash](uint64_t value)
-    {
-        hash ^= value;
-        hash *= 1099511628211ull;
-    };
-    mix(filter.excluded_areas);
-    for(const float cost : filter.costs)
-    {
-        uint32_t bits = 0;
-        std::memcpy(&bits, &cost, sizeof(bits));
-        mix(bits);
-    }
-    return hash;
+    const uint64_t hash = mix_nav_value(mix_nav_value(0, filter.agent_type), filter.excluded_areas);
+    return mix_nav_hash(hash, filter.costs.data(), sizeof(float) * filter.costs.size());
 }
 
 /**
@@ -277,7 +268,7 @@ void add_crowd_obstacle_lines(const math::vec3& position,
                               float height,
                               float speed,
                               float step_time,
-                              const std::vector<nav_crowd_obstacle>& obstacles,
+                              hpp::span<const nav_crowd_obstacle> obstacles,
                               std::vector<nav_velocity_line>& lines)
 {
     const math::vec2 flat(position.x, position.z);
@@ -336,6 +327,16 @@ void add_crowd_obstacle_lines(const math::vec3& position,
 
 } // namespace
 
+/// Why an agent stands off the mesh, as its reason says.
+enum class crowd_off_mesh_cause : uint8_t
+{
+    none,
+    /// Its mover left it farther than its radius from the mesh.
+    far_from_mover,
+    /// No mesh lies within its snap's reach.
+    no_mesh_near,
+};
+
 /// One agent: its params, its state and the corridor of polygons it walks.
 struct nav_crowd::agent
 {
@@ -361,6 +362,9 @@ struct nav_crowd::agent
     bool needs_snap = true;
     /// How far around its position the snap looks, across.
     float snap_reach = 0.0f;
+    /// What its off-mesh reason was written for, and the distance it names: written again only when they change.
+    crowd_off_mesh_cause off_mesh_cause = crowd_off_mesh_cause::none;
+    float off_mesh_distance = 0.0f;
     /// The corridor ends short of the path's end: the path was longer than a corridor holds.
     bool corridor_partial = false;
     float topology_time = 0.0f;
@@ -413,7 +417,6 @@ struct nav_crowd::agent
 
     /// On a link (state.link, which holds how long crossing takes): where it stood when it started, the seconds since,
     /// those it takes to reach the link's start, and whether a script completed a Custom link.
-    bool on_link = false;
     math::vec3 link_from{0.0f};
     float link_elapsed = 0.0f;
     float link_approach = 0.0f;
@@ -427,97 +430,104 @@ struct crowd_field_entry
     dtPolyRef next = 0;
 };
 
-namespace
-{
-
-/// A link a search outward from a target steps back across: the polygon it leads onto, the link's polygon, and the
-/// link's vertex it leaves from.
-struct crowd_field_landing
-{
-    dtPolyRef landing = 0;
-    dtPolyRef link = 0;
-    /// 0 when it leaves from the link's start; 1 when a link that goes both ways is taken from its end.
-    uint8_t from_vertex = 0;
-};
-
 /**
- * @class crowd_field_links
- * @brief The links that lead onto the polygons of each tile a search outward from a target reaches. A polygon's own
- * list names only the links that leave from it, while that search steps to the polygons a way leads from.
+ * @class crowd_field_table
+ * @brief What a shared search found at each polygon it reached, by polygon: open addressing over arrays that keep their
+ * memory from one search to the next, so a search made again allocates nothing.
  */
-class crowd_field_links
+class crowd_field_table
 {
 public:
-    explicit crowd_field_links(const dtNavMesh& mesh) : mesh_(mesh)
+    /// Forgets every polygon; the memory stays.
+    void clear()
     {
+        std::fill(keys_.begin(), keys_.end(), dtPolyRef(0));
+        size_ = 0;
     }
 
-    /// Calls @p visit with each link that leads onto polygon @p ref of @p tile.
-    template<typename Fn>
-    void for_each_landing(const dtMeshTile& tile, dtPolyRef ref, Fn&& visit)
+    auto size() const -> size_t
     {
-        for(const crowd_field_landing& landing : get_landings(tile))
+        return size_;
+    }
+
+    /// What the search found at @p ref; null when it did not reach it.
+    auto find(dtPolyRef ref) const -> const crowd_field_entry*
+    {
+        if(ref == 0 || keys_.empty())
         {
-            if(landing.landing == ref)
+            return nullptr;
+        }
+        for(size_t slot = get_home(ref);; slot = (slot + 1) & get_mask())
+        {
+            if(keys_[slot] == ref)
             {
-                visit(landing);
+                return &values_[slot];
+            }
+            if(keys_[slot] == 0)
+            {
+                return nullptr;
             }
         }
+    }
+
+    /// The entry of @p ref, which gets @p entry when it had none, and whether it was added. The entry stays where it is
+    /// until the next call.
+    auto try_emplace(dtPolyRef ref, const crowd_field_entry& entry) -> std::pair<crowd_field_entry*, bool>
+    {
+        if((size_ + 1) * 2 > keys_.size())
+        {
+            grow();
+        }
+        size_t slot = get_home(ref);
+        for(; keys_[slot] != 0; slot = (slot + 1) & get_mask())
+        {
+            if(keys_[slot] == ref)
+            {
+                return {&values_[slot], false};
+            }
+        }
+        keys_[slot] = ref;
+        values_[slot] = entry;
+        ++size_;
+        return {&values_[slot], true};
     }
 
 private:
-    /// The links that lead onto the polygons of @p tile, found the first time it is asked for: a link lands in the tile
-    /// it starts in or in a neighbour.
-    auto get_landings(const dtMeshTile& tile) -> const std::vector<crowd_field_landing>&
+    auto get_mask() const -> size_t
     {
-        const unsigned int here = mesh_.decodePolyIdTile(mesh_.getPolyRefBase(&tile));
-        auto [found, is_new] = tiles_.try_emplace(here);
-        if(!is_new)
-        {
-            return found->second;
-        }
-        constexpr int max_layers = 8;
-        std::array<const dtMeshTile*, max_layers> layers{};
-        for(int dz = -1; dz <= 1; ++dz)
-        {
-            for(int dx = -1; dx <= 1; ++dx)
-            {
-                const int count = mesh_.getTilesAt(tile.header->x + dx, tile.header->y + dz, layers.data(), max_layers);
-                for(int i = 0; i < count; ++i)
-                {
-                    add_landings(*layers[size_t(i)], here, found->second);
-                }
-            }
-        }
-        return found->second;
+        return keys_.size() - 1;
     }
 
-    /// Adds to @p landings the links of @p tile that lead onto a polygon of the tile numbered @p here.
-    void add_landings(const dtMeshTile& tile, unsigned int here, std::vector<crowd_field_landing>& landings) const
+    /// Where @p ref is looked for first: its bits spread over the table.
+    auto get_home(dtPolyRef ref) const -> size_t
     {
-        const dtPolyRef base = mesh_.getPolyRefBase(&tile);
-        for(int i = 0; i < tile.header->offMeshConCount; ++i)
+        return size_t((uint64_t(ref) * 0x9e3779b97f4a7c15ull) >> 32) & get_mask();
+    }
+
+    void grow()
+    {
+        const std::vector<dtPolyRef> keys = std::move(keys_);
+        const std::vector<crowd_field_entry> values = std::move(values_);
+        keys_.assign(std::max(keys.size() * 2, crowd_field_table_start), dtPolyRef(0));
+        values_.resize(keys_.size());
+        size_ = 0;
+        for(size_t slot = 0; slot < keys.size(); ++slot)
         {
-            const dtOffMeshConnection& connection = tile.offMeshCons[i];
-            const dtPoly& poly = tile.polys[connection.poly];
-            const bool two_way = (connection.flags & DT_OFFMESH_CON_BIDIR) != 0;
-            for(unsigned int k = poly.firstLink; k != DT_NULL_LINK; k = tile.links[k].next)
+            if(keys[slot] != 0)
             {
-                // A link's edge 1 names the polygon at its end, its edge 0 the one at its start.
-                const dtLink& end = tile.links[k];
-                const bool leads_onto = end.edge == 1 || (end.edge == 0 && two_way);
-                if(end.ref == 0 || !leads_onto || mesh_.decodePolyIdTile(end.ref) != here)
-                {
-                    continue;
-                }
-                landings.push_back({end.ref, base | dtPolyRef(connection.poly), uint8_t(end.edge == 1 ? 0 : 1)});
+                try_emplace(keys[slot], values[slot]);
             }
         }
     }
 
-    const dtNavMesh& mesh_;
-    std::unordered_map<unsigned int, std::vector<crowd_field_landing>> tiles_;
+    /// By slot: the polygon there, 0 for none, and what the search found at it.
+    std::vector<dtPolyRef> keys_;
+    std::vector<crowd_field_entry> values_;
+    size_t size_ = 0;
 };
+
+namespace
+{
 
 /// A polygon a search outward from a target reaches, and the point of it the search measures from.
 struct crowd_field_node
@@ -546,7 +556,7 @@ void search_crowd_field(const nav_internal::nav_query_context& context,
                         dtPolyRef target_ref,
                         const math::vec3& target,
                         float radius,
-                        std::unordered_map<dtPolyRef, crowd_field_entry>& entries)
+                        crowd_field_table& entries)
 {
     const dtNavMesh& mesh = *context.mesh;
     const auto get_node = [&mesh](dtPolyRef ref)
@@ -582,21 +592,19 @@ void search_crowd_field(const nav_internal::nav_query_context& context,
                                                   to.poly);
         const float reached = cost + step;
         const auto [known, added] = entries.try_emplace(from.ref, crowd_field_entry{reached, to.ref});
-        if(added || reached < known->second.cost)
+        if(added || reached < known->cost)
         {
-            known->second = {reached, to.ref};
+            *known = {reached, to.ref};
             open.push({reached, from.ref});
         }
     };
-    crowd_field_links links(mesh);
-    entries.reserve(1024);
-    entries[target_ref] = {0.0f, 0};
+    entries.try_emplace(target_ref, {0.0f, 0});
     open.push({0.0f, target_ref});
     while(!open.empty() && entries.size() < crowd_field_max_polygons)
     {
         const auto [cost, ref] = open.top();
         open.pop();
-        const crowd_field_entry here = entries.find(ref)->second;
+        const crowd_field_entry here = *entries.find(ref);
         if(cost > here.cost)
         {
             continue;
@@ -643,14 +651,18 @@ void search_crowd_field(const nav_internal::nav_query_context& context,
                 reach(from, node, cost);
             }
         }
-        links.for_each_landing(*node.tile,
-                               ref,
-                               [&](const crowd_field_landing& landing)
-                               {
-                                   crowd_field_node from = get_node(landing.link);
-                                   from.point = get_crowd_field_vertex(from, landing.from_vertex);
-                                   reach(from, node, cost);
-                               });
+        // A polygon's own links name only those that leave from it: the index knows those that lead onto it. The crowd
+        // made the index of its agent types before its steps.
+        if(context.index == nullptr)
+        {
+            continue;
+        }
+        for(const nav_link_landing& landing : context.index->get_landings(ref))
+        {
+            crowd_field_node from = get_node(dtPolyRef(landing.link));
+            from.point = get_crowd_field_vertex(from, landing.from_vertex);
+            reach(from, node, cost);
+        }
     }
 }
 
@@ -672,7 +684,7 @@ struct nav_crowd::field
     uint64_t revision = ~0ull;
     bool used = false;
     bool needs_build = true;
-    std::unordered_map<dtPolyRef, crowd_field_entry> entries;
+    crowd_field_table entries;
 };
 
 nav_crowd::nav_crowd() = default;
@@ -848,7 +860,7 @@ void nav_crowd::stop(nav_agent_id id)
         item->state.desired_velocity = math::vec3(0.0f);
         item->state.has_link_ahead = false;
         // One on a link crosses it first.
-        if(item->state.status != nav_agent_status::off_mesh && !item->on_link)
+        if(item->state.status != nav_agent_status::off_mesh && !item->state.is_on_link())
         {
             item->state.status = nav_agent_status::idle;
         }
@@ -864,7 +876,7 @@ void nav_crowd::begin_walk(agent& item)
     item.state.stuck_seconds = 0.0f;
     item.state.reason.clear();
     item.state.has_link_ahead = false;
-    if(!item.on_link)
+    if(!item.state.is_on_link())
     {
         item.state.status = nav_agent_status::waiting;
     }
@@ -897,9 +909,8 @@ void nav_crowd::warp(nav_agent_id id, const math::vec3& position)
         item->state.position = position;
         item->state.velocity = math::vec3(0.0f);
         item->state.has_link_ahead = false;
-        if(item->on_link)
+        if(item->state.is_on_link())
         {
-            item->on_link = false;
             item->state.link = {};
             item->state.status = get_rest_status(*item);
         }
@@ -922,7 +933,7 @@ void nav_crowd::push(nav_agent_id id, const math::vec3& displacement)
 auto nav_crowd::complete_link(nav_agent_id id) -> bool
 {
     agent* item = find(id);
-    if(item == nullptr || !item->on_link || item->state.link.traversal != nav_link_traversal::custom ||
+    if(item == nullptr || !item->state.is_on_link() || item->state.link.traversal != nav_link_traversal::custom ||
        item->link_completed)
     {
         return false;
@@ -968,13 +979,21 @@ auto nav_crowd::get_state(nav_agent_id id) const -> const nav_agent_state*
 void nav_crowd::get_corners(nav_agent_id id, std::vector<math::vec3>& out) const
 {
     out.clear();
-    if(const agent* item = find(id))
+    const auto points = get_corner_points(id);
+    for(size_t i = 0; i + 2 < points.size(); i += 3)
     {
-        for(int i = 0; i < item->corner_count; ++i)
-        {
-            out.push_back(nav_internal::to_nav_vec(&item->corner_points[size_t(i) * 3]));
-        }
+        out.push_back(nav_internal::to_nav_vec(&points[i]));
     }
+}
+
+auto nav_crowd::get_corner_points(nav_agent_id id) const -> hpp::span<const float>
+{
+    const agent* item = find(id);
+    if(item == nullptr)
+    {
+        return {};
+    }
+    return {item->corner_points.data(), size_t(item->corner_count) * 3};
 }
 
 void nav_crowd::get_neighbours(nav_agent_id id, std::vector<nav_agent_id>& out) const
@@ -1098,7 +1117,6 @@ void nav_crowd::prepare(const nav_world& world, float dt, const nav_crowd_settin
         {
             indexes_[type] = world.get_poly_index(type);
         }
-        item.filter.setup(world, item.params.filter, agent_type != nullptr ? indexes_[type].get() : nullptr);
         const float type_radius = agent_type != nullptr ? agent_type->radius : item.params.radius;
         item.wall_clearance = std::max(item.params.radius - type_radius, 0.0f);
         item.height = agent_type != nullptr ? agent_type->height : 1.8f;
@@ -1140,7 +1158,11 @@ void nav_crowd::prepare(const nav_world& world, float dt, const nav_crowd_settin
             {
                 end_walk(item);
                 item.state.reason = "The target it followed is gone.";
-                item.state.status = nav_agent_status::idle;
+                // One on a link crosses it first.
+                if(!item.state.is_on_link())
+                {
+                    item.state.status = nav_agent_status::idle;
+                }
             }
             else
             {
@@ -1153,6 +1175,24 @@ void nav_crowd::prepare(const nav_world& world, float dt, const nav_crowd_settin
 
 void nav_crowd::place(const nav_world& world, bool tiles_changed)
 {
+    // An agent off the mesh stays there for frames: its reason is written when what it says changes.
+    const auto set_off_mesh = [](agent& item, crowd_off_mesh_cause cause, float distance)
+    {
+        const bool is_written = item.state.status == nav_agent_status::off_mesh && item.off_mesh_cause == cause &&
+                                item.off_mesh_distance == distance && !item.state.reason.empty();
+        item.state.status = nav_agent_status::off_mesh;
+        if(is_written)
+        {
+            return;
+        }
+        item.off_mesh_cause = cause;
+        item.off_mesh_distance = distance;
+        item.state.reason = cause == crowd_off_mesh_cause::far_from_mover
+                                ? fmt::format("The agent is more than its radius of {:.2g} m from the navigation mesh.",
+                                              distance)
+                                : fmt::format("The agent is not on the navigation mesh: none is within {:.2g} m of it.",
+                                              distance);
+    };
     for_each_index(agents_.size(),
                    [&](size_t index)
                    {
@@ -1161,7 +1201,10 @@ void nav_crowd::place(const nav_world& world, bool tiles_changed)
                        {
                            return;
                        }
-                       if(item.on_link)
+                       // The filter of the step, over the index prepare made.
+                       const uint32_t type = item.params.filter.agent_type;
+                       item.filter.setup(world, item.params.filter, type < indexes_.size() ? indexes_[type].get() : nullptr);
+                       if(item.state.is_on_link())
                        {
                            // The link moves it: what its mover or a push says waits until it lands.
                            item.has_synced = false;
@@ -1174,6 +1217,7 @@ void nav_crowd::place(const nav_world& world, bool tiles_changed)
                        {
                            item.state.status = nav_agent_status::off_mesh;
                            item.state.reason = "The agent's agent type has no navigation mesh.";
+                           item.off_mesh_cause = crowd_off_mesh_cause::none;
                            return;
                        }
                        // A corridor whose first polygon went with its tile starts again from the mesh.
@@ -1198,10 +1242,7 @@ void nav_crowd::place(const nav_world& world, bool tiles_changed)
                                {
                                    item.needs_snap = true;
                                    item.state.position = item.synced;
-                                   item.state.status = nav_agent_status::off_mesh;
-                                   item.state.reason = fmt::format("The agent is more than its radius of {:.2g} m from "
-                                                                   "the navigation mesh.",
-                                                                   item.params.radius);
+                                   set_off_mesh(item, crowd_off_mesh_cause::far_from_mover, item.params.radius);
                                    return;
                                }
                                land_on_mesh(item);
@@ -1211,10 +1252,7 @@ void nav_crowd::place(const nav_world& world, bool tiles_changed)
                        {
                            if(!snap_onto_mesh(item, *query, item.state.position, item.snap_reach))
                            {
-                               item.state.status = nav_agent_status::off_mesh;
-                               item.state.reason = fmt::format("The agent is not on the navigation mesh: none is within "
-                                                               "{:.2g} m of it.",
-                                                               item.snap_reach);
+                               set_off_mesh(item, crowd_off_mesh_cause::no_mesh_near, item.snap_reach);
                                return;
                            }
                            land_on_mesh(item);
@@ -1300,7 +1338,7 @@ void nav_crowd::slide_to(agent& item, const math::vec3& point, dtNavMeshQuery& q
 
 auto nav_crowd::moves_this_step(const agent& item) -> bool
 {
-    return item.alive && item.steps && !item.needs_snap && !item.on_link &&
+    return item.alive && item.steps && !item.needs_snap && !item.state.is_on_link() &&
            item.state.status != nav_agent_status::off_mesh;
 }
 
@@ -1427,12 +1465,12 @@ void nav_crowd::build_fields(const nav_world& world)
 
 auto nav_crowd::walks_field(const agent& item) const -> bool
 {
-    return item.field != UINT32_MAX && fields_[item.field].entries.count(item.corridor->getFirstPoly()) != 0;
+    return item.field != UINT32_MAX && fields_[item.field].entries.find(item.corridor->getFirstPoly()) != nullptr;
 }
 
 auto nav_crowd::wants_own_search(const agent& item) const -> bool
 {
-    return item.alive && item.needs_search && !item.needs_snap && !item.on_link && !walks_field(item);
+    return item.alive && item.needs_search && !item.needs_snap && !item.state.is_on_link() && !walks_field(item);
 }
 
 void nav_crowd::search_paths(const nav_world& world, const nav_crowd_settings& settings)
@@ -1483,7 +1521,9 @@ void nav_crowd::search_paths(const nav_world& world, const nav_crowd_settings& s
                        item.search_age = 0.0f;
                        item.searched_target = item.target;
                        nav_internal::nav_query_context context;
-                       nav_path path;
+                       // Each worker's path keeps its lists from one search to the next.
+                       thread_local nav_path path;
+                       path.reset();
                        if(!nav_internal::open_nav_query(world, item.params.filter, context, path.reason))
                        {
                            item.state.status = nav_agent_status::failed;
@@ -1495,7 +1535,12 @@ void nav_crowd::search_paths(const nav_world& world, const nav_crowd_settings& s
                        start.ref = item.corridor->getFirstPoly();
                        start.position = nav_internal::to_nav_vec(item.corridor->getPos());
                        start.is_on_mesh = true;
-                       nav_internal::search_nav_path_from(context, start, start.position, item.target, path);
+                       nav_internal::search_nav_path_from(context,
+                                                          start,
+                                                          start.position,
+                                                          item.target,
+                                                          path,
+                                                          nav_internal::nav_path_detail::corridor);
                        item.state.path_status = path.status;
                        item.state.reason = path.reason;
                        if(path.status == nav_path_status::failed || path.polygons.empty() || path.corners.empty())
@@ -1548,7 +1593,7 @@ void nav_crowd::steer(const nav_world& world)
                        {
                            item.state.has_link_ahead = false;
                        }
-                       if(!item.alive || !item.steps || item.needs_snap || item.on_link)
+                       if(!item.alive || !item.steps || item.needs_snap || item.state.is_on_link())
                        {
                            return;
                        }
@@ -1593,7 +1638,7 @@ void nav_crowd::cross_links()
                    [&](size_t index)
                    {
                        agent& item = agents_[index];
-                       if(!item.alive || !item.on_link || !item.steps)
+                       if(!item.alive || !item.state.is_on_link() || !item.steps)
                        {
                            return;
                        }
@@ -1633,7 +1678,6 @@ void nav_crowd::cross_links()
                        if(lands)
                        {
                            // On the mesh past the link: the corridor went on from its end when the link started.
-                           item.on_link = false;
                            link = {};
                            item.corner_count = 0;
                            item.has_tracked = false;
@@ -1690,7 +1734,6 @@ auto nav_crowd::starts_link(agent& item, dtNavMeshQuery& query) -> bool
     describe_crowd_link(*query.getAttachedNavMesh(), link_ref, link);
     link.phase = nav_link_phase::approaching;
     link.progress = 0.0f;
-    item.on_link = true;
     item.link_completed = false;
     item.link_from = item.state.position;
     item.link_elapsed = 0.0f;
@@ -1770,8 +1813,8 @@ void nav_crowd::take_field_corridor(agent& item, dtNavMeshQuery& query) const
     std::array<dtPolyRef, crowd_field_corridor> polygons{};
     int count = 0;
     dtPolyRef ref = item.corridor->getFirstPoly();
-    auto entry = shared.entries.find(ref);
-    if(entry == shared.entries.end())
+    const crowd_field_entry* entry = shared.entries.find(ref);
+    if(entry == nullptr)
     {
         if(item.state.status == nav_agent_status::waiting)
         {
@@ -1781,12 +1824,12 @@ void nav_crowd::take_field_corridor(agent& item, dtNavMeshQuery& query) const
         return;
     }
     polygons[size_t(count++)] = ref;
-    while(count < crowd_field_corridor && entry->second.next != 0)
+    while(count < crowd_field_corridor && entry->next != 0)
     {
-        ref = entry->second.next;
+        ref = entry->next;
         polygons[size_t(count++)] = ref;
         entry = shared.entries.find(ref);
-        if(entry == shared.entries.end())
+        if(entry == nullptr)
         {
             break;
         }
@@ -2325,7 +2368,7 @@ void nav_crowd::avoid(const nav_crowd_settings& settings)
                    {
                        agent& item = agents_[index];
                        item.new_velocity = item.state.desired_velocity;
-                       if(!item.alive || !item.steps || !item.params.avoidance || item.on_link ||
+                       if(!item.alive || !item.steps || !item.params.avoidance || item.state.is_on_link() ||
                           item.state.status == nav_agent_status::off_mesh)
                        {
                            return;
@@ -2499,7 +2542,7 @@ void nav_crowd::track_progress()
                        {
                            return;
                        }
-                       if(item.on_link)
+                       if(item.state.is_on_link())
                        {
                            // A Custom link waits as long as its script takes: that is not being stuck.
                            item.has_tracked = false;

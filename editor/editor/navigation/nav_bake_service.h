@@ -88,9 +88,6 @@ struct nav_volume_status
     std::vector<std::string> problems;
 };
 
-/// @p bytes as KiB or MiB.
-auto format_nav_bytes(size_t bytes) -> std::string;
-
 /// One sentence on where @p status stands: "Ready: 4 tiles, 1234 polygons, 2.1 MiB."
 auto describe_nav_volume_status(const nav_volume_status& status) -> std::string;
 
@@ -133,10 +130,11 @@ public:
         return check_count_;
     }
 
-    /// Makes the next frame check every volume, rather than at the next interval.
+    /// Makes the next frame check every volume and gather what they build from, rather than at the next interval.
     void request_check()
     {
         checked_ = {};
+        wants_gather_ = true;
     }
 
     /// Whether volumes build by themselves when the scene changes.
@@ -203,7 +201,12 @@ private:
     void on_frame_update(rtti::context& ctx, const frame_times& times);
     void on_tile_built(const nav_build_result& result);
     /// Plans every volume of the main scene and builds what changed.
-    void check(rtti::context& ctx);
+    void check(rtti::context& ctx, std::chrono::steady_clock::time_point now);
+    /// Whether the check at @p now gathers the sources of @p volumes again: after an edit, for a volume not planned
+    /// or waiting for assets, when asked to, and once in a quiet interval.
+    auto is_gather_due(rtti::context& ctx,
+                       const std::vector<nav_volume_info>& volumes,
+                       std::chrono::steady_clock::time_point now) const -> bool;
     /// Takes @p plan as the volume's plan: what is built from the old one and still holds stays.
     void take_plan(rtti::context& ctx, volume_bake& bake, std::shared_ptr<const nav_volume_plan> plan);
     /// Requests the tiles of @p bake's plan that are not built from their input; how many.
@@ -224,6 +227,10 @@ private:
     std::vector<nav_volume_status> statuses_;
     std::chrono::steady_clock::time_point checked_{};
     uint64_t check_count_ = 0;
+    /// When the sources were gathered last, at which edit revision, and whether the next check gathers them anyway.
+    std::chrono::steady_clock::time_point gathered_{};
+    uint64_t gathered_revision_ = 0;
+    bool wants_gather_ = true;
     bool auto_rebuild_ = true;
     /// Build All asked for every volume: the next check builds those it did not know yet.
     bool wants_all_ = false;

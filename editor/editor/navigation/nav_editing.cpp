@@ -18,26 +18,6 @@
 namespace unravel
 {
 
-auto get_nav_project_settings(rtti::context& ctx) -> nav_project_settings
-{
-    nav_project_settings result;
-    if(ctx.has<settings>())
-    {
-        const auto& navigation = ctx.get<settings>().navigation;
-        result.agent_types = navigation.agent_types;
-        result.tile_size = navigation.tile_size > 0.0f ? navigation.tile_size : NAV_DEFAULT_TILE_SIZE;
-        for(const auto& area : navigation.areas)
-        {
-            result.area_costs.push_back(area.cost);
-        }
-    }
-    if(result.agent_types.empty())
-    {
-        result.agent_types.emplace_back();
-    }
-    return result;
-}
-
 namespace
 {
 /// Places @p volume's entity and sizes its box to @p bounds, whatever the entity's scale.
@@ -94,7 +74,7 @@ auto fit_nav_volume_to_scene(rtti::context& ctx, entt::handle volume) -> nav_fit
     nav_gather_settings gather;
     gather.geometry = component.geometry;
     gather.include_layers = component.include_layers;
-    const float tile_size = get_nav_project_settings(ctx).tile_size;
+    const float tile_size = get_nav_project_tile_size(ctx);
     outcome.fit = fit_nav_volume(*volume.registry(), gather, tile_size, get_nav_fit_headroom(ctx));
     if(!outcome.fit.bounds.is_populated())
     {
@@ -134,7 +114,7 @@ auto create_fitted_nav_volume(rtti::context& ctx, scene& scn) -> entt::handle
     nav_gather_settings gather;
     gather.geometry = volume.geometry;
     gather.include_layers = volume.include_layers;
-    const float tile_size = get_nav_project_settings(ctx).tile_size;
+    const float tile_size = get_nav_project_tile_size(ctx);
     const auto fit = fit_nav_volume(*scn.registry, gather, tile_size, get_nav_fit_headroom(ctx));
     if(fit.bounds.is_populated())
     {

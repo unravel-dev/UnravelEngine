@@ -54,6 +54,15 @@ void apply_meta_properties(rtti::context& ctx,
  */
 auto meta_value_to_json(rtti::context& ctx, entt::meta_any& value) -> hpp::optional<std::string>;
 
+/// A reflected enum value as its reflected name in JSON: the spelling the property tools take; null when not reflected.
+template<typename Enum>
+auto enum_name_json(rtti::context& ctx, Enum value) -> std::string
+{
+    entt::meta_any any{value};
+    const auto json = meta_value_to_json(ctx, any);
+    return json ? *json : std::string("null");
+}
+
 /**
  * @brief Reads @p value into @p target as a property write does: a struct merges the fields named,
  *        a container takes the array's length, anything else is replaced.

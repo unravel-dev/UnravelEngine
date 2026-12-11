@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -98,28 +99,32 @@ public:
     auto get_loading_count() const -> size_t;
 
     /**
-     * @brief While @p is_game_running, gives the Nav Areas in Mark Volume mode that appeared, moved or changed since
-     * the game started cost overlays in @p world: the baked tiles hold the areas as the game's first frame found them,
-     * after any splash, and a scene loaded in play with volumes of its own brings its areas as those were baked with
-     * them. The end of play takes the overlays away. Main thread, at the commit point, after sync_volumes.
+     * @brief While @p is_game_running, gathers the frame's Nav Areas in Mark Volume mode and Nav Links, and gives the
+     * areas that appeared, moved or changed since the game started cost overlays in @p world. The baked tiles hold the
+     * areas and links as the game's first frame found them, after any splash, and a scene loaded in play with volumes
+     * of its own brings its areas and links as those were baked with them: the runtime builder reads the same record.
+     * The end of play takes the overlays away. Main thread, at the commit point, after sync_volumes.
      */
     void sync_area_overlays(entt::registry& registry, nav_world& world, bool is_game_running);
 
-    /// Turns the links of @p registry's Nav Links on or off in @p world as their Enabled says, in edit and in play.
-    static void sync_links(entt::registry& registry, nav_world& world);
+    /**
+     * @brief Turns the links of @p registry's Nav Links on or off in @p world as their Enabled says, in edit and in
+     * play, and notes the entity of each link.
+     */
+    void sync_links(entt::registry& registry, nav_world& world);
+
+    /// The entity of the Nav Link of @p id as the last sync_links found it; null for none.
+    auto find_link_entity(uint32_t id) const -> entt::entity;
 
     /**
-     * @brief While @p is_game_running, runs one frame of the runtime builder over @p registry's volumes; when the game
-     * stops, ends it and puts the baked tiles of the volumes it changed back in at the next sync_volumes. @p views are
-     * where builds matter first. Main thread, at the commit point, after sync_volumes.
+     * @brief Runs one frame of the runtime builder over @p registry's volumes, areas and links, @p dt game seconds
+     * after the last; @p views are where builds matter first. Main thread, at the commit point, after
+     * sync_area_overlays.
      */
-    void sync_runtime(entt::registry& registry,
-                      nav_world& world,
-                      bool is_game_running,
-                      const std::vector<nav_agent_type>& agent_types,
-                      float tile_size,
-                      float dt,
-                      std::vector<math::vec3> views);
+    void update_runtime(entt::registry& registry, nav_world& world, float dt, std::vector<math::vec3> views);
+
+    /// Ends the runtime builder's play: the baked tiles of the volumes it changed go back in at the next sync_volumes.
+    void end_runtime(nav_world& world);
 
     /// The builder of tiles while the game plays.
     auto get_runtime() -> nav_runtime_builder&;
@@ -150,6 +155,15 @@ private:
     void on_play_begin(rtti::context& ctx);
     /// The scenes whose volumes came since the last call in this play: none when @p is_play_start.
     auto take_loaded_volume_groups(entt::registry& registry, bool is_play_start) -> std::unordered_set<scene_group_id>;
+    /**
+     * @brief Gathers the frame's areas and links; at @p is_play_start all of them are what the baked tiles hold, later
+     * those of a scene that arrived with volumes of its own join them.
+     */
+    void gather_play_marks(entt::registry& registry, bool is_play_start);
+    /// The area of @p id as the baked tiles hold it; null when they hold none.
+    auto find_baked_area(const hpp::uuid& id) const -> const nav_area_volume*;
+    /// Hands the runtime builder the world it hears finished builds from.
+    void connect_runtime(nav_world& world);
     /// Gives @p world the project's agent types, tile size, search budget and area costs; returns the commit's budget.
     auto apply_settings(rtti::context& ctx, nav_world& world) -> nav_sync_budget;
     /// The cameras and the first agents of @p registry: where builds matter first.
@@ -161,6 +175,11 @@ private:
     void apply(nav_world& world, const nav_volume_info& volume, const std::shared_ptr<const nav_data>& data);
     /// Puts queued tiles in, nearest the views first, within the budget of @p options.
     void put_pending(nav_world& world, const nav_volume_sync_options& options);
+    /**
+     * @brief Whether the queued tiles are still in order for @p views: none came since they were sorted, and each view
+     * moved less than a quarter of a tile of @p tile_size since.
+     */
+    auto is_pending_order_current(const std::vector<math::vec3>& views, float tile_size) const -> bool;
     /// Drops the queued tiles of @p owner.
     void drop_pending(uint64_t owner);
     /// The data of @p key when it is at hand; otherwise reads it, at once or on the background pool.
@@ -175,20 +194,30 @@ private:
 
     std::unordered_map<uint64_t, volume_state> states_;
     std::vector<pending_tile> pending_;
+    /// Whether pending_ is in order for pending_views_, the views it was last sorted for.
+    bool is_pending_sorted_ = false;
+    std::vector<math::vec3> pending_views_;
     std::shared_ptr<load_queue> loads_;
     /// The keys being read, and the files read and not yet taken by a volume.
     std::unordered_set<uint64_t> loading_;
     std::unordered_map<uint64_t, std::shared_ptr<const nav_data>> loaded_;
     std::vector<nav_volume_info> volumes_;
-    /// Each Mark Volume area's hash as the baked tiles hold it (when play started, or when its scene loaded), by
-    /// owner, and the hash of each overlay set since.
-    std::unordered_map<uint64_t, uint64_t> play_start_areas_;
+    /// The Mark Volume areas and the links of the frame in play, and those the baked tiles were built with (when play
+    /// started, or when their scene loaded): areas by id, links in the order get_nav_link_sources gives.
+    std::vector<nav_area_volume> play_areas_;
+    std::vector<nav_link_source> play_links_;
+    std::vector<nav_area_volume> baked_areas_;
+    std::map<hpp::uuid, nav_link_source> baked_link_map_;
+    std::vector<nav_link_source> baked_links_;
+    /// The hash of each overlay set, by owner.
     std::unordered_map<uint64_t, uint64_t> overlaid_areas_;
     /// The scenes whose volumes the overlays last saw.
     std::unordered_set<scene_group_id> overlay_volume_groups_;
     bool was_playing_ = false;
     /// The area costs last given to the world.
     std::vector<float> area_costs_;
+    /// The entity of each Nav Link, by link id, at the last sync_links.
+    std::unordered_map<uint32_t, entt::entity> link_entities_;
     nav_runtime_builder runtime_;
     /// The world whose finished builds the runtime builder hears of.
     nav_world* runtime_world_ = nullptr;

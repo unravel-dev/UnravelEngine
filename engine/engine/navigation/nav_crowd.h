@@ -5,8 +5,10 @@
 #include <engine/navigation/nav_settings.h>
 
 #include <hpp/optional.hpp>
+#include <hpp/span.hpp>
 #include <math/math.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -98,6 +100,17 @@ struct nav_agent_params
     nav_agent_priority priority = nav_agent_priority::normal;
     /// Whether agents that overlap it push it aside.
     bool can_be_pushed = true;
+
+    /// These params with the radius, the speeds and the stop distance kept to what the crowd can step.
+    auto clamped() const -> nav_agent_params
+    {
+        nav_agent_params out = *this;
+        out.radius = std::max(radius, 0.01f);
+        out.speed = std::max(speed, 0.0f);
+        out.acceleration = std::max(acceleration, 0.0f);
+        out.stop_distance = std::max(stop_distance, 0.0f);
+        return out;
+    }
 };
 
 /// An agent of a crowd. A removed agent's id is never valid again.
@@ -146,13 +159,19 @@ struct nav_agent_state
     bool has_destination = false;
     /// Whether it is beyond the crowd's detail distance from every view: it then steps every fourth frame.
     bool is_far = false;
-    /// The link it crosses while its status is on_link.
+    /// The link it crosses; its phase is none while it crosses none.
     nav_agent_link link;
     /// The next link on its way while it walks, once the next corners of its path lead to it; its phase is none.
     nav_agent_link link_ahead;
     /// How far it walks along its path to the start of link_ahead, in metres.
     float link_ahead_distance = 0.0f;
     bool has_link_ahead = false;
+
+    /// Whether it crosses a link: its status is on_link until it lands, whatever ends its walk meanwhile.
+    auto is_on_link() const -> bool
+    {
+        return link.phase != nav_link_phase::none;
+    }
 };
 
 /**
@@ -183,8 +202,8 @@ struct nav_crowd_settings
     uint32_t path_searches = 32;
     /// The points agents are seen from: the cameras.
     std::vector<math::vec3> views;
-    /// What agents steer round besides each other and the mesh's walls.
-    std::vector<nav_crowd_obstacle> obstacles;
+    /// What agents steer round besides each other and the mesh's walls: a view of a list that outlasts the step.
+    hpp::span<const nav_crowd_obstacle> obstacles;
 };
 
 /// What the last step did.
@@ -268,6 +287,8 @@ public:
     auto get_state(nav_agent_id id) const -> const nav_agent_state*;
     /// The next corners of the agent's path, from its position.
     void get_corners(nav_agent_id id, std::vector<math::vec3>& out) const;
+    /// The same corners as x, y and z in a row; none for an agent not alive.
+    auto get_corner_points(nav_agent_id id) const -> hpp::span<const float>;
     /// The agents it steered around at the last step.
     void get_neighbours(nav_agent_id id, std::vector<nav_agent_id>& out) const;
     /// Calls @p fn for every agent alive.

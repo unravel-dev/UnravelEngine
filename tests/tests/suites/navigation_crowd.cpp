@@ -255,6 +255,7 @@ void test_steps_aside_from_a_moving_crate()
     math::vec2 crate_middle(26.0f, 8.0f);
     float closest = std::numeric_limits<float>::max();
     nav_crowd_settings settings;
+    std::vector<nav_crowd_obstacle> crates;
     const float elapsed = step_crowd_until(
         crowd,
         *world,
@@ -266,7 +267,8 @@ void test_steps_aside_from_a_moving_crate()
             const float gap = math::length(math::max(offset - math::vec2(1.0f), math::vec2(0.0f)));
             closest = std::min(closest, gap);
             crate_middle += crate_velocity * crowd_dt;
-            settings.obstacles = {make_crowd_crate(crate_middle, crate_velocity)};
+            crates.assign(1, make_crowd_crate(crate_middle, crate_velocity));
+            settings.obstacles = crates;
             return state->status == nav_agent_status::arrived;
         },
         settings);
@@ -289,7 +291,8 @@ void test_steps_aside_from_a_moving_crate()
     const auto* walking = crowd.get_state(caught);
     const math::vec2 landed(walking->position.x + 0.3f, 8.0f);
     nav_crowd_settings on_top;
-    on_top.obstacles = {make_crowd_crate(landed, math::vec2(0.0f))};
+    crates.assign(1, make_crowd_crate(landed, math::vec2(0.0f)));
+    on_top.obstacles = crates;
     step_crowd_until(crowd,
                      *world,
                      1.0f,
@@ -1087,6 +1090,21 @@ void test_agents_move_their_entities()
     system.update(*scn.registry, *world, crowd_dt, {});
     check(get_flat_distance(walker_state->position, math::vec3(20.0f, 0.0f, 12.0f)) < 0.2f, "a teleport warps the agent");
 
+    // A script's warp moves the entity at once; a script's filter outlasts the component's params.
+    check(system.warp_agent(walker, math::vec3(24.0f, 0.0f, 4.0f)), "a script warps an entity's agent");
+    check(get_flat_distance(walker.get<transform_component>().get_position_global(), math::vec3(24.0f, 0.0f, 4.0f)) < 1e-4f,
+          "the entity stands there at once");
+    nav_query_filter avoid;
+    avoid.excluded_areas = 1u << 3u;
+    avoid.costs[4] = 9.0f;
+    system.set_agent_filter(walker, avoid);
+    system.update(*scn.registry, *world, crowd_dt, {});
+    check(get_flat_distance(walker_state->position, math::vec3(24.0f, 0.0f, 4.0f)) < 0.2f, "the agent stands where it was warped to");
+    const auto* walker_params = system.get_crowd().get_params(walker_id);
+    check(walker_params != nullptr && walker_params->filter.excluded_areas == avoid.excluded_areas &&
+              walker_params->filter.costs[4] == 9.0f,
+          "the areas and costs a script gave the agent stay over the component's params");
+
     // An inactive entity's agent leaves the crowd.
     scripted.remove<active_component>();
     system.update(*scn.registry, *world, crowd_dt, {});
@@ -1401,6 +1419,20 @@ void bench_streaming(float size, const char* build_target)
                 (void)world->get_poly_index(0);
             });
         print_bench(fmt::format("Island tables over {} tiles", count).c_str(), index_ms, "ms", "-");
+        // An area that moves in play: its overlay makes the index again over the islands the mesh has.
+        nav_area_mark gate;
+        gate.shape = nav_area_mark::shape_kind::cylinder;
+        gate.base = math::vec3(size * 0.5f, -1.0f, size * 0.5f);
+        gate.radius = 2.0f;
+        gate.height = 4.0f;
+        gate.area = nav_area::not_walkable;
+        world->set_cost_overlay(1, gate, 1);
+        const double overlay_ms = time_bench_ms(
+            [&]
+            {
+                (void)world->get_poly_index(0);
+            });
+        print_bench(fmt::format("Index again for one overlay over {} tiles", count).c_str(), overlay_ms, "ms", "-");
         const double remove_ms = time_bench_ms(
             [&]
             {

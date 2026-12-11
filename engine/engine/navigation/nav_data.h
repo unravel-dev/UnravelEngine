@@ -15,7 +15,6 @@ struct dtMeshHeader;
 
 namespace unravel
 {
-class nav_world;
 
 /// One baked tile as a .nav file keeps it.
 struct nav_data_tile
@@ -27,8 +26,9 @@ struct nav_data_tile
     uint64_t source_hash = 0;
     /// The Detour tile as dtCreateNavMeshData made it: no pointers, so it loads on 64-bit and 32-bit players alike.
     std::vector<uint8_t> data;
-    /// The compressed voxel cache (make_nav_voxel_cache), for volumes whose tiles rebuild in play; empty otherwise.
-    std::vector<uint8_t> voxel_cache;
+    /// The compressed voxel cache (make_nav_voxel_cache), for volumes whose tiles rebuild in play; null otherwise. The
+    /// world's tile and the editor's bake share it.
+    std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
     /// The tile's graph (make_nav_tile_graph), for searches between tiles far apart; null for an empty tile.
     std::shared_ptr<const nav_tile_graph> graph;
 };
@@ -94,16 +94,5 @@ ENGINE_EXPORT auto get_nav_tile_polygon_count(const std::vector<uint8_t>& data) 
  * so a tile that is not whole never reaches it: a .nav file holding one reads as damaged.
  */
 ENGINE_EXPORT auto is_nav_tile_whole(const std::vector<uint8_t>& data) -> bool;
-
-/**
- * @brief Sets every tile of @p data in @p world for @p owner: each agent type's tiles go to the world's agent type of
- * the same name, when they were built with that type's config. @p config_hashes holds hash_nav_build_config of each of
- * the world's agent types, by index. Agent types the world does not have, or built with another config, are left out.
- * Returns how many tiles went in.
- */
-ENGINE_EXPORT auto add_nav_data_to_world(const nav_data& data,
-                                         nav_world& world,
-                                         uint64_t owner,
-                                         const std::vector<uint64_t>& config_hashes) -> size_t;
 
 } // namespace unravel

@@ -13,7 +13,6 @@
 #include <engine/navigation/ecs/systems/nav_agent_system.h>
 #include <engine/navigation/nav_query.h>
 #include <engine/navigation/nav_world.h>
-#include <engine/physics/ecs/components/character_controller_component.h>
 
 #include <algorithm>
 
@@ -66,16 +65,6 @@ auto has_script_ground_near(const math::vec3& point, const nav_query_filter& fil
         return false;
     }
     return sample_nav_position(ctx.get_cached<nav_world>(), point, NAV_REACH_DISTANCE, filter).has_value();
-}
-
-/// Gives @p filter the excluded areas and the NAV_MAX_AREAS costs of a script's NavFilter; its agent type stays.
-void fill_script_filter(nav_query_filter& filter, uint32_t excluded_areas, const float* costs)
-{
-    filter.excluded_areas = excluded_areas;
-    if(costs != nullptr)
-    {
-        std::copy_n(costs, NAV_MAX_AREAS, filter.costs.begin());
-    }
 }
 
 //------------------------------
@@ -233,21 +222,7 @@ auto internal_m2n_nav_agent_warp(entt::entity id, const math::vec3& point) -> bo
     {
         return false;
     }
-    system->get_crowd().warp(agent, point);
-    // The entity goes there now, so scripts after this one see it moved; a character controller is teleported too, or
-    // the agent would follow it back.
-    if(auto e = resolve_script_entity(id))
-    {
-        if(auto* controller = e.try_get<character_controller_component>())
-        {
-            controller->warp(point);
-        }
-        if(auto* transform = e.try_get<transform_component>())
-        {
-            transform->set_position_global(point);
-        }
-    }
-    return true;
+    return system->warp_agent(resolve_script_entity(id), point);
 }
 
 void internal_m2n_nav_agent_push(entt::entity id, const math::vec3& displacement)
@@ -269,9 +244,9 @@ void internal_m2n_nav_agent_set_filter(entt::entity id, uint32_t excluded_areas,
     }
     if(const auto* current = system->get_crowd().get_params(agent))
     {
-        nav_agent_params params = *current;
-        fill_script_filter(params.filter, excluded_areas, costs);
-        system->get_crowd().set_params(agent, params);
+        nav_query_filter filter = current->filter;
+        filter.set_areas(excluded_areas, costs);
+        system->set_agent_filter(resolve_script_entity(id), filter);
     }
 }
 
@@ -358,12 +333,11 @@ auto internal_m2n_nav_agent_copy_corners(entt::entity id, managed_vector3* corne
     {
         return 0;
     }
-    std::vector<math::vec3> found;
-    system->get_crowd().get_corners(agent->get_crowd_id(), found);
-    const int count = std::min(capacity, int(found.size()));
+    const auto points = system->get_crowd().get_corner_points(agent->get_crowd_id());
+    const int count = std::min(capacity, int(points.size() / 3));
     for(int i = 0; i < count; ++i)
     {
-        corners[i] = {found[size_t(i)].x, found[size_t(i)].y, found[size_t(i)].z};
+        corners[i] = {points[size_t(i) * 3], points[size_t(i) * 3 + 1], points[size_t(i) * 3 + 2]};
     }
     return count;
 }
@@ -436,14 +410,14 @@ void internal_m2n_nav_group_set_params(uint32_t group,
         return;
     }
     nav_agent_params params = item->params;
-    params.radius = std::max(radius, 0.01f);
-    params.speed = std::max(speed, 0.0f);
-    params.acceleration = std::max(acceleration, 0.0f);
-    params.stop_distance = std::max(stop_distance, 0.0f);
+    params.radius = radius;
+    params.speed = speed;
+    params.acceleration = acceleration;
+    params.stop_distance = stop_distance;
     params.avoidance = avoidance;
     params.priority = nav_agent_priority(std::clamp(priority, 0, int(nav_agent_priority::highest)));
     params.can_be_pushed = can_be_pushed;
-    system->set_group_params(group, params);
+    system->set_group_params(group, params.clamped());
 }
 
 void internal_m2n_nav_group_set_filter(uint32_t group, uint32_t excluded_areas, const float* costs)
@@ -455,7 +429,7 @@ void internal_m2n_nav_group_set_filter(uint32_t group, uint32_t excluded_areas, 
         return;
     }
     nav_agent_params params = item->params;
-    fill_script_filter(params.filter, excluded_areas, costs);
+    params.filter.set_areas(excluded_areas, costs);
     system->set_group_params(group, params);
 }
 
@@ -637,7 +611,7 @@ auto internal_m2n_nav_group_copy_velocities(uint32_t group, managed_vector3* out
 auto to_managed_link_state(const nav_agent_state& state) -> managed_nav_link_state
 {
     managed_nav_link_state out{};
-    if(state.status != nav_agent_status::on_link)
+    if(!state.is_on_link())
     {
         return out;
     }
@@ -694,7 +668,7 @@ auto internal_m2n_nav_group_complete_link(uint32_t group, int member) -> bool
 auto find_script_agent_link(entt::entity id) -> const nav_agent_link*
 {
     const auto* state = find_script_agent_state(id);
-    return state != nullptr && state->status == nav_agent_status::on_link ? &state->link : nullptr;
+    return state != nullptr && state->is_on_link() ? &state->link : nullptr;
 }
 
 /// The entity of the Nav Link of @p link_id in the scene of @p agent; null for 0, a link Generate Links made.
@@ -705,15 +679,17 @@ auto find_script_link_entity(entt::entity agent, uint32_t link_id) -> entt::enti
     {
         return entt::entity(0);
     }
-    auto& registry = *e.registry();
-    for(const auto entity : registry.view<nav_link_component>())
+    auto& ctx = engine::context();
+    if(!ctx.has<nav_system>())
     {
-        if(get_nav_link_id(entt::const_handle(registry, entity)) == link_id)
-        {
-            return entity;
-        }
+        return entt::entity(0);
     }
-    return entt::entity(0);
+    // The link's entity as the commit point found it, still there and still holding that link.
+    auto& registry = *e.registry();
+    const entt::entity entity = ctx.get_cached<nav_system>().find_link_entity(link_id);
+    const bool holds_link = registry.valid(entity) && registry.all_of<nav_link_component>(entity) &&
+                            get_nav_link_id(entt::const_handle(registry, entity)) == link_id;
+    return holds_link ? entity : entt::entity(0);
 }
 
 auto internal_m2n_nav_agent_get_link_traversal(entt::entity id) -> int

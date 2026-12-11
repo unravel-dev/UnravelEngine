@@ -36,6 +36,19 @@ constexpr size_t NAV_MAX_BUILD_VIEWS = 64;
 constexpr std::chrono::microseconds NAV_BAKED_TILES_TIME{500};
 /// Last of the steps when play begins: after the player has loaded the scene play starts with.
 constexpr int NAV_PLAY_BEGIN_PRIORITY = -1000000;
+
+/// Where the area of @p id is in @p areas, which are by id, or where it would go.
+template<typename Areas>
+auto find_nav_area_place(Areas& areas, const hpp::uuid& id)
+{
+    return std::lower_bound(areas.begin(),
+                            areas.end(),
+                            id,
+                            [](const nav_area_volume& area, const hpp::uuid& key)
+                            {
+                                return area.id < key;
+                            });
+}
 } // namespace
 
 /// The files the background pool read, handed back to the main thread. Kept alive by every read in flight.
@@ -299,9 +312,9 @@ void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
         // once the game runs.
         const bool is_game_running = is_playing && !ctx.get_cached<play_mode>().is_splash();
         // The end of play hands the volumes the game changed back to sync_volumes before it runs.
-        if(!is_game_running && runtime_.is_active())
+        if(!is_game_running)
         {
-            sync_runtime(*scn.registry, world, false, {}, world.get_tile_size(), 0.0f, {});
+            end_runtime(world);
         }
         nav_volume_sync_options options;
         options.max_tiles = budget.max_tiles;
@@ -313,14 +326,7 @@ void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
         sync_links(*scn.registry, world);
         if(is_game_running)
         {
-            const auto& agent_types = world.get_agent_types();
-            sync_runtime(*scn.registry,
-                         world,
-                         true,
-                         agent_types,
-                         world.get_tile_size(),
-                         times.scaled.count(),
-                         std::move(options.views));
+            update_runtime(*scn.registry, world, times.scaled.count(), std::move(options.views));
         }
     }
     world.sync(budget);
@@ -328,11 +334,20 @@ void nav_system::on_frame_update(rtti::context& ctx, const frame_times& times)
 
 void nav_system::sync_links(entt::registry& registry, nav_world& world)
 {
+    link_entities_.clear();
     for(const auto entity : registry.view<nav_link_component>())
     {
         const auto& link = registry.get<nav_link_component>(entity);
-        world.set_link_enabled(get_nav_link_id(entt::const_handle(registry, entity)), link.enabled);
+        const uint32_t id = get_nav_link_id(entt::const_handle(registry, entity));
+        world.set_link_enabled(id, link.enabled);
+        link_entities_[id] = entity;
     }
+}
+
+auto nav_system::find_link_entity(uint32_t id) const -> entt::entity
+{
+    const auto found = link_entities_.find(id);
+    return found != link_entities_.end() ? found->second : entt::null;
 }
 
 auto nav_system::get_build_views(entt::registry& registry) -> std::vector<math::vec3>
@@ -356,46 +371,50 @@ auto nav_system::get_build_views(entt::registry& registry) -> std::vector<math::
     return views;
 }
 
-void nav_system::sync_runtime(entt::registry& registry,
-                              nav_world& world,
-                              bool is_game_running,
-                              const std::vector<nav_agent_type>& agent_types,
-                              float tile_size,
-                              float dt,
-                              std::vector<math::vec3> views)
+void nav_system::connect_runtime(nav_world& world)
 {
     if(runtime_world_ != &world)
     {
         runtime_world_ = &world;
         world.on_tile_built.connect(sentinel_, &runtime_, &nav_runtime_builder::on_tile_built);
     }
-    if(!is_game_running)
-    {
-        if(!runtime_.is_active())
-        {
-            return;
-        }
-        // Play-time tiles go; the baked ones go back in at the next sync_volumes.
-        for(const uint64_t owner : runtime_.end(world))
-        {
-            const auto found = states_.find(owner);
-            if(found != states_.end())
-            {
-                world.remove_owner(owner);
-                found->second = {};
-            }
-        }
-        return;
-    }
+}
+
+void nav_system::update_runtime(entt::registry& registry, nav_world& world, float dt, std::vector<math::vec3> views)
+{
+    connect_runtime(world);
     nav_runtime_frame frame;
     frame.volumes = &volumes_;
-    frame.agent_types = &agent_types;
-    frame.tile_size = tile_size;
+    frame.agent_types = &world.get_agent_types();
+    frame.tile_size = world.get_tile_size();
     frame.area_costs = &area_costs_;
+    frame.areas = &play_areas_;
+    frame.links = &play_links_;
+    frame.baked_areas = &baked_areas_;
+    frame.baked_links = &baked_links_;
     frame.dt = dt;
     frame.views = std::move(views);
     APP_SCOPE_PERF("Navigation/Runtime Updates");
     runtime_.update(registry, world, frame);
+}
+
+void nav_system::end_runtime(nav_world& world)
+{
+    connect_runtime(world);
+    if(!runtime_.is_active())
+    {
+        return;
+    }
+    // Play-time tiles go; the baked ones go back in at the next sync_volumes.
+    for(const uint64_t owner : runtime_.end(world))
+    {
+        const auto found = states_.find(owner);
+        if(found != states_.end())
+        {
+            world.remove_owner(owner);
+            found->second = {};
+        }
+    }
 }
 
 auto nav_system::get_runtime() -> nav_runtime_builder&
@@ -419,7 +438,11 @@ void nav_system::sync_area_overlays(entt::registry& registry, nav_world& world, 
                 world.remove_cost_overlay(owner);
             }
             overlaid_areas_.clear();
-            play_start_areas_.clear();
+            play_areas_.clear();
+            play_links_.clear();
+            baked_areas_.clear();
+            baked_link_map_.clear();
+            baked_links_.clear();
             overlay_volume_groups_.clear();
             was_playing_ = false;
         }
@@ -427,29 +450,14 @@ void nav_system::sync_area_overlays(entt::registry& registry, nav_world& world, 
     }
     const bool is_play_start = !was_playing_;
     was_playing_ = true;
-    const auto loaded_groups = take_loaded_volume_groups(registry, is_play_start);
+    gather_play_marks(registry, is_play_start);
     std::unordered_set<uint64_t> present;
-    for(const auto entity : registry.view<nav_area_component, transform_component>())
+    for(const auto& area : play_areas_)
     {
-        const entt::const_handle handle(registry, entity);
-        if(handle.get<nav_area_component>().mode != nav_area_mode::mark_volume || !handle.all_of<active_component>())
-        {
-            continue;
-        }
-        const auto area = get_nav_area_volume(handle);
         const uint64_t owner = get_nav_volume_owner(area.id);
         present.insert(owner);
-        const bool is_new = play_start_areas_.count(owner) == 0 && overlaid_areas_.count(owner) == 0;
-        // A scene that loads in play brings its areas as its volumes were baked with them.
-        const bool came_with_scene =
-            is_new && !loaded_groups.empty() && loaded_groups.count(find_scene_group(entt::handle(registry, entity))) != 0;
-        if(is_play_start || came_with_scene)
-        {
-            play_start_areas_[owner] = area.hash;
-            continue;
-        }
-        const auto baked = play_start_areas_.find(owner);
-        if(baked != play_start_areas_.end() && baked->second == area.hash)
+        const auto* baked = find_baked_area(area.id);
+        if(baked != nullptr && baked->hash == area.hash)
         {
             // Back where play found it: the baked tiles mark it.
             if(overlaid_areas_.erase(owner) != 0)
@@ -475,6 +483,78 @@ void nav_system::sync_area_overlays(entt::registry& registry, nav_world& world, 
         world.remove_cost_overlay(it->first);
         it = overlaid_areas_.erase(it);
     }
+}
+
+void nav_system::gather_play_marks(entt::registry& registry, bool is_play_start)
+{
+    const auto loaded_groups = take_loaded_volume_groups(registry, is_play_start);
+    play_areas_ = get_nav_area_volumes(registry);
+    play_links_ = get_nav_link_sources(registry);
+    if(is_play_start)
+    {
+        baked_areas_ = play_areas_;
+        baked_link_map_.clear();
+    }
+    else if(loaded_groups.empty())
+    {
+        return;
+    }
+    const auto is_baked = [&](entt::entity entity)
+    {
+        return is_play_start || loaded_groups.count(find_scene_group(entt::handle(registry, entity))) != 0;
+    };
+    // A scene that loads in play brings its areas as its volumes were baked with them; one already an overlay stays
+    // one.
+    if(!is_play_start)
+    {
+        for(const auto entity : registry.view<nav_area_component, transform_component, active_component>())
+        {
+            const entt::const_handle handle(registry, entity);
+            if(handle.get<nav_area_component>().mode != nav_area_mode::mark_volume || !is_baked(entity))
+            {
+                continue;
+            }
+            const auto id = get_nav_entity_uuid(handle);
+            const auto place = find_nav_area_place(baked_areas_, id);
+            const bool is_known = (place != baked_areas_.end() && place->id == id) ||
+                                  overlaid_areas_.count(get_nav_volume_owner(id)) != 0;
+            const auto now = find_nav_area_place(play_areas_, id);
+            if(!is_known && now != play_areas_.end() && now->id == id)
+            {
+                baked_areas_.insert(place, *now);
+            }
+        }
+    }
+    // And its links.
+    bool links_changed = is_play_start;
+    for(const auto entity : registry.view<nav_link_component, transform_component, active_component>())
+    {
+        if(!is_baked(entity))
+        {
+            continue;
+        }
+        const entt::const_handle handle(registry, entity);
+        const auto id = get_nav_entity_uuid(handle);
+        if(baked_link_map_.count(id) == 0)
+        {
+            baked_link_map_.emplace(id, get_nav_link_source(handle));
+            links_changed = true;
+        }
+    }
+    if(links_changed)
+    {
+        baked_links_.clear();
+        for(const auto& [id, link] : baked_link_map_)
+        {
+            baked_links_.push_back(link);
+        }
+    }
+}
+
+auto nav_system::find_baked_area(const hpp::uuid& id) const -> const nav_area_volume*
+{
+    const auto found = find_nav_area_place(baked_areas_, id);
+    return found != baked_areas_.end() && found->id == id ? &*found : nullptr;
 }
 
 auto nav_system::take_loaded_volume_groups(entt::registry& registry, bool is_play_start)
@@ -579,6 +659,23 @@ void nav_system::drop_pending(uint64_t owner)
                    pending_.end());
 }
 
+auto nav_system::is_pending_order_current(const std::vector<math::vec3>& views, float tile_size) const -> bool
+{
+    if(!is_pending_sorted_ || views.size() != pending_views_.size())
+    {
+        return false;
+    }
+    for(size_t i = 0; i < views.size(); ++i)
+    {
+        const math::vec3 moved = views[i] - pending_views_[i];
+        if(math::length(math::vec2(moved.x, moved.z)) > tile_size * 0.25f)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 void nav_system::put_pending(nav_world& world, const nav_volume_sync_options& options)
 {
     if(pending_.empty())
@@ -586,23 +683,28 @@ void nav_system::put_pending(nav_world& world, const nav_volume_sync_options& op
         return;
     }
     const float tile_size = world.get_tile_size();
-    for(auto& tile : pending_)
+    if(!is_pending_order_current(options.views, tile_size))
     {
-        const auto& source = tile.data->agent_types[tile.data_agent].tiles[tile.data_tile];
-        const math::vec2 middle((float(source.x) + 0.5f) * tile_size, (float(source.z) + 0.5f) * tile_size);
-        tile.distance = options.views.empty() ? 0.0f : std::numeric_limits<float>::max();
-        for(const auto& view : options.views)
+        for(auto& tile : pending_)
         {
-            tile.distance = std::min(tile.distance, math::distance(middle, math::vec2(view.x, view.z)));
+            const auto& source = tile.data->agent_types[tile.data_agent].tiles[tile.data_tile];
+            const math::vec2 middle((float(source.x) + 0.5f) * tile_size, (float(source.z) + 0.5f) * tile_size);
+            tile.distance = options.views.empty() ? 0.0f : std::numeric_limits<float>::max();
+            for(const auto& view : options.views)
+            {
+                tile.distance = std::min(tile.distance, math::distance(middle, math::vec2(view.x, view.z)));
+            }
         }
+        // The nearest last, so they come off the back; taking them off keeps the rest in order.
+        std::stable_sort(pending_.begin(),
+                         pending_.end(),
+                         [](const pending_tile& lhs, const pending_tile& rhs)
+                         {
+                             return lhs.distance > rhs.distance;
+                         });
+        is_pending_sorted_ = true;
+        pending_views_ = options.views;
     }
-    // The nearest last, so they come off the back.
-    std::stable_sort(pending_.begin(),
-                     pending_.end(),
-                     [](const pending_tile& lhs, const pending_tile& rhs)
-                     {
-                         return lhs.distance > rhs.distance;
-                     });
     const auto started = std::chrono::steady_clock::now();
     size_t put = 0;
     while(!pending_.empty() && put < options.max_tiles)
@@ -616,19 +718,13 @@ void nav_system::put_pending(nav_world& world, const nav_volume_sync_options& op
         const pending_tile tile = std::move(pending_.back());
         pending_.pop_back();
         const auto& source = tile.data->agent_types[tile.data_agent].tiles[tile.data_tile];
-        // The tile's voxel cache is read where the data holds it, which it keeps alive.
-        std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
-        if(!source.voxel_cache.empty())
-        {
-            voxel_cache = std::shared_ptr<const std::vector<uint8_t>>(tile.data, &source.voxel_cache);
-        }
         const nav_tile_coord coord{source.x, source.z};
         world.set_tile(tile.agent_type,
                        coord,
                        tile.owner,
                        source.data,
                        source.source_hash,
-                       std::move(voxel_cache),
+                       source.voxel_cache,
                        source.graph);
         // While the game plays, the marks over the tile go in again: an obstacle that stood there before it came.
         runtime_.on_baked_tile_placed(tile.owner, tile.agent_type, coord);
@@ -676,6 +772,7 @@ void nav_system::apply(nav_world& world, const nav_volume_info& volume, const st
             pending.data_tile = tile_slot;
             pending.data = data;
             pending_.push_back(std::move(pending));
+            is_pending_sorted_ = false;
         }
     }
     const auto is_kept = [&](uint32_t index, const nav_tile_coord& coord)

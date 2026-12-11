@@ -174,11 +174,7 @@ auto get_nav_area_abgr(rtti::context& ctx, uint8_t area, uint8_t alpha) -> uint3
 /// A Nav Mesh Volume's box and, on its floor, the borders of the tiles it covers.
 void draw_nav_volume(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
 {
-    float tile_size = NAV_DEFAULT_TILE_SIZE;
-    if(ctx.has<settings>() && ctx.get<settings>().navigation.tile_size > 0.0f)
-    {
-        tile_size = ctx.get<settings>().navigation.tile_size;
-    }
+    const float tile_size = get_nav_project_tile_size(ctx);
     const auto info = get_nav_volume_info(e);
     const math::bbox& bounds = info.bounds;
     DebugDrawEncoderScopePush scope(dd.encoder);

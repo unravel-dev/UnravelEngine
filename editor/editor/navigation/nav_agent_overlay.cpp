@@ -1,6 +1,7 @@
 #include "nav_agent_overlay.h"
 
 #include <editor/navigation/nav_editing.h>
+#include <editor/navigation/nav_overlay.h>
 
 #include <engine/ecs/components/transform_component.h>
 #include <engine/navigation/ecs/components/nav_agent_component.h>
@@ -22,11 +23,6 @@ constexpr size_t nav_overlay_agent_limit = 8192;
 /// How far above its feet an agent's ring and lines are drawn, so the mesh does not hide them.
 constexpr float nav_overlay_lift = 0.05f;
 
-auto to_overlay_vec(const math::vec3& value) -> bx::Vec3
-{
-    return {value.x, value.y, value.z};
-}
-
 auto is_crowd_playing(rtti::context& ctx) -> bool
 {
     return ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_active() && ctx.has<nav_agent_system>();
@@ -41,8 +37,8 @@ void draw_overlay_velocity(gfx::dd_raii& dd, const math::vec3& from, const math:
         return;
     }
     dd.encoder.setColor(color);
-    dd.encoder.moveTo(to_overlay_vec(from));
-    dd.encoder.lineTo(to_overlay_vec(from + flat));
+    dd.encoder.moveTo(nav_overlay::to_point(from));
+    dd.encoder.lineTo(nav_overlay::to_point(from + flat));
 }
 } // namespace
 
@@ -97,7 +93,7 @@ void draw_nav_agents(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)
             }
             const math::vec3 feet = state.position + math::vec3(0.0f, nav_overlay_lift, 0.0f);
             dd.encoder.setColor(get_nav_agent_status_abgr(state.status));
-            dd.encoder.drawCircle(bx::Vec3(0.0f, 1.0f, 0.0f), to_overlay_vec(feet), params.radius);
+            dd.encoder.drawCircle(bx::Vec3(0.0f, 1.0f, 0.0f), nav_overlay::to_point(feet), params.radius);
             if(math::distance(eye, state.position) <= detail_distance)
             {
                 draw_overlay_velocity(dd, feet, state.velocity, 0xffffffff);
@@ -127,7 +123,7 @@ void draw_nav_agent(rtti::context& ctx, entt::handle entity, gfx::dd_raii& dd)
     DebugDrawEncoderScopePush scope(dd.encoder);
     dd.encoder.setWireframe(true);
     dd.encoder.setColor(state != nullptr ? get_nav_agent_status_abgr(state->status) : 0xff50e050);
-    dd.encoder.drawCylinder(to_overlay_vec(feet), to_overlay_vec(feet + math::vec3(0.0f, height, 0.0f)), agent->radius);
+    dd.encoder.drawCylinder(nav_overlay::to_point(feet), nav_overlay::to_point(feet + math::vec3(0.0f, height, 0.0f)), agent->radius);
     if(state == nullptr || crowd == nullptr)
     {
         return;
@@ -139,15 +135,15 @@ void draw_nav_agent(rtti::context& ctx, entt::handle entity, gfx::dd_raii& dd)
     if(!corners.empty())
     {
         dd.encoder.setColor(0xff40d0ff);
-        dd.encoder.moveTo(to_overlay_vec(lifted));
+        dd.encoder.moveTo(nav_overlay::to_point(lifted));
         for(const math::vec3& corner : corners)
         {
-            dd.encoder.lineTo(to_overlay_vec(corner + math::vec3(0.0f, nav_overlay_lift, 0.0f)));
+            dd.encoder.lineTo(nav_overlay::to_point(corner + math::vec3(0.0f, nav_overlay_lift, 0.0f)));
         }
         for(const math::vec3& corner : corners)
         {
             dd.encoder.drawCircle(bx::Vec3(0.0f, 1.0f, 0.0f),
-                                  to_overlay_vec(corner + math::vec3(0.0f, nav_overlay_lift, 0.0f)),
+                                  nav_overlay::to_point(corner + math::vec3(0.0f, nav_overlay_lift, 0.0f)),
                                   0.1f);
         }
     }
@@ -155,7 +151,7 @@ void draw_nav_agent(rtti::context& ctx, entt::handle entity, gfx::dd_raii& dd)
     {
         dd.encoder.setColor(0xff40d0ff);
         dd.encoder.drawCircle(bx::Vec3(0.0f, 1.0f, 0.0f),
-                              to_overlay_vec(state->destination + math::vec3(0.0f, nav_overlay_lift, 0.0f)),
+                              nav_overlay::to_point(state->destination + math::vec3(0.0f, nav_overlay_lift, 0.0f)),
                               std::max(agent->stop_distance, 0.15f));
     }
     draw_overlay_velocity(dd, lifted + math::vec3(0.0f, 0.1f, 0.0f), state->desired_velocity, 0xffffff00);
@@ -168,8 +164,8 @@ void draw_nav_agent(rtti::context& ctx, entt::handle entity, gfx::dd_raii& dd)
     {
         if(const nav_agent_state* other = crowd->get_state(neighbour))
         {
-            dd.encoder.moveTo(to_overlay_vec(lifted));
-            dd.encoder.lineTo(to_overlay_vec(other->position + math::vec3(0.0f, nav_overlay_lift, 0.0f)));
+            dd.encoder.moveTo(nav_overlay::to_point(lifted));
+            dd.encoder.lineTo(nav_overlay::to_point(other->position + math::vec3(0.0f, nav_overlay_lift, 0.0f)));
         }
     }
 }

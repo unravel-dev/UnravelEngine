@@ -75,6 +75,19 @@ public:
     /// The crowd params of a Nav Agent.
     static auto make_params(const nav_agent_component& agent) -> nav_agent_params;
 
+    /**
+     * @brief Gives @p entity's Nav Agent the areas @p filter, a script's NavFilter, keeps off and the cost it gives each
+     * area: they stay until play ends, whatever its component says. Its agent type stays the component's.
+     */
+    void set_agent_filter(entt::handle entity, const nav_query_filter& filter);
+
+    /**
+     * @brief Puts @p entity's Nav Agent at @p point at once, and the entity and its character controller with it:
+     * scripts after this one see it moved, and the agent does not follow the controller back. Returns false when it
+     * has no agent.
+     */
+    auto warp_agent(entt::handle entity, const math::vec3& point) -> bool;
+
     /// Makes a group of at most @p capacity members that walk by @p params; returns its id, never 0.
     auto create_group(const nav_agent_params& params, uint32_t capacity) -> uint32_t;
     /// Removes the group and its members.
@@ -109,6 +122,8 @@ private:
         /// parent that moves the entity is no teleport.
         math::vec3 written{0.0f};
         bool has_written = false;
+        /// The areas and costs a script gave the agent; its agent type is not read.
+        nav_query_filter script_filter;
     };
 
     void on_frame_update(rtti::context& ctx, const frame_times& times);

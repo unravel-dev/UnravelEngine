@@ -83,11 +83,6 @@ struct detail_mesh_deleter
 
 using clock_type = std::chrono::steady_clock;
 
-auto elapsed_ms(clock_type::time_point start) -> float
-{
-    return std::chrono::duration<float, std::milli>(clock_type::now() - start).count();
-}
-
 /// The lowest and highest point of @p triangles and their solids; an empty box for none.
 auto get_geometry_bounds(const nav_triangles& triangles) -> math::bbox
 {
@@ -199,6 +194,33 @@ auto nav_area_mark::make_box(const math::vec3& center, const math::vec3& half_ex
         mark.footprint.push_back({center.x + corner.x * c + corner.y * s, center.z - corner.x * s + corner.y * c});
     }
     return mark;
+}
+
+auto nav_area_mark::get_bottom() const -> float
+{
+    return shape == shape_kind::cylinder ? base.y : min_y;
+}
+
+auto nav_area_mark::get_top() const -> float
+{
+    return shape == shape_kind::cylinder ? base.y + height : max_y;
+}
+
+auto nav_area_mark::get_bounds() const -> math::bbox
+{
+    math::bbox bounds;
+    if(shape == shape_kind::cylinder)
+    {
+        bounds.add_point(base - math::vec3(radius, 0.0f, radius));
+        bounds.add_point(base + math::vec3(radius, height, radius));
+        return bounds;
+    }
+    for(const auto& point : footprint)
+    {
+        bounds.add_point(math::vec3(point.x, min_y, point.y));
+        bounds.add_point(math::vec3(point.x, max_y, point.y));
+    }
+    return bounds;
 }
 
 struct nav_tile_job::state
@@ -406,7 +428,7 @@ struct nav_tile_job::state
             triangles.areas[t] = walkable ? to_recast_area(triangles.areas[t]) : RC_NULL_AREA;
         }
         output.stats.triangle_count = uint32_t(triangles.get_triangle_count());
-        output.stats.extract_ms = elapsed_ms(start);
+        output.stats.extract_ms = get_nav_milliseconds_since(start);
         if(stages)
         {
             // Each source alone, for the count of triangles it gave: only a build for the Tile Stage View pays for it.
@@ -469,7 +491,7 @@ struct nav_tile_job::state
         rcFilterLowHangingWalkableObstacles(&context, config.walkable_climb, *heightfield);
         rcFilterLedgeSpans(&context, config.walkable_height, config.walkable_climb, *heightfield);
         rcFilterWalkableLowHeightSpans(&context, config.walkable_height, *heightfield);
-        output.stats.rasterize_ms = elapsed_ms(start);
+        output.stats.rasterize_ms = get_nav_milliseconds_since(start);
         current = stage::compact;
     }
 
@@ -492,7 +514,7 @@ struct nav_tile_job::state
             output.stats.voxel_cache_bytes = uint32_t(cache->size());
             output.voxel_cache = std::move(cache);
         }
-        output.stats.compact_ms = elapsed_ms(start);
+        output.stats.compact_ms = get_nav_milliseconds_since(start);
         current = stage::mark;
     }
 
@@ -513,7 +535,7 @@ struct nav_tile_job::state
         output.voxel_cache = input.voxel_cache;
         output.stats.voxel_cache_bytes = uint32_t(input.voxel_cache->size());
         output.stats.span_count = uint32_t(compact->spanCount);
-        output.stats.compact_ms = elapsed_ms(start);
+        output.stats.compact_ms = get_nav_milliseconds_since(start);
         current = stage::mark;
     }
 
@@ -560,7 +582,7 @@ struct nav_tile_job::state
                                  area,
                                  *compact);
         }
-        output.stats.mark_ms = elapsed_ms(start);
+        output.stats.mark_ms = get_nav_milliseconds_since(start);
         if(stages)
         {
             capture_cells(stages->voxels, false);
@@ -585,7 +607,7 @@ struct nav_tile_job::state
             return;
         }
         output.stats.region_count = compact->maxRegions;
-        output.stats.regions_ms = elapsed_ms(start);
+        output.stats.regions_ms = get_nav_milliseconds_since(start);
         if(stages)
         {
             capture_cells(stages->regions, true);
@@ -605,7 +627,7 @@ struct nav_tile_job::state
             return;
         }
         output.stats.contour_count = uint32_t(contours->nconts);
-        output.stats.contours_ms = elapsed_ms(start);
+        output.stats.contours_ms = get_nav_milliseconds_since(start);
         if(stages)
         {
             capture_contours();
@@ -630,7 +652,7 @@ struct nav_tile_job::state
         contours.reset();
         output.stats.polygon_count = uint32_t(poly_mesh->npolys);
         output.stats.vertex_count = uint32_t(poly_mesh->nverts);
-        output.stats.polygons_ms = elapsed_ms(start);
+        output.stats.polygons_ms = get_nav_milliseconds_since(start);
         if(stages)
         {
             capture_polygons();
@@ -659,7 +681,7 @@ struct nav_tile_job::state
             return;
         }
         output.stats.detail_triangle_count = uint32_t(detail_mesh->ntris);
-        output.stats.detail_ms = elapsed_ms(start);
+        output.stats.detail_ms = get_nav_milliseconds_since(start);
         if(stages)
         {
             capture_detail();
@@ -690,7 +712,7 @@ struct nav_tile_job::state
                 ++output.stats.generated_link_count;
             }
         }
-        output.stats.links_ms = elapsed_ms(start);
+        output.stats.links_ms = get_nav_milliseconds_since(start);
         if(stages)
         {
             stages->links = std::move(candidates);
@@ -762,7 +784,7 @@ struct nav_tile_job::state
         output.data.assign(data, data + data_size);
         dtFree(data);
         output.stats.data_bytes = uint32_t(data_size);
-        output.stats.create_ms = elapsed_ms(start);
+        output.stats.create_ms = get_nav_milliseconds_since(start);
         output.stages = stages;
         release();
         current = stage::graph;
@@ -772,7 +794,7 @@ struct nav_tile_job::state
     {
         const auto start = clock_type::now();
         output.graph = make_nav_tile_graph(output.data, input.area_costs);
-        output.stats.graph_ms = elapsed_ms(start);
+        output.stats.graph_ms = get_nav_milliseconds_since(start);
         finish({});
     }
 };
@@ -828,7 +850,7 @@ auto nav_tile_job::step() -> bool
         case state::stage::done:
             return false;
     }
-    s.output.stats.total_ms += elapsed_ms(start);
+    s.output.stats.total_ms += get_nav_milliseconds_since(start);
     return s.current != state::stage::done;
 }
 

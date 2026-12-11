@@ -2,6 +2,7 @@
 #include "../panel.h"
 
 #include <editor/editing/editing_manager.h>
+#include <editor/format/format_bytes.h>
 #include <editor/hub/hub.h>
 #include <editor/imgui/integration/imgui_style.h>
 #include <editor/navigation/nav_bake_service.h>
@@ -292,11 +293,11 @@ void navigation_panel::draw_volume(rtti::context& ctx, const nav_volume_status& 
     ImGui::TableNextColumn();
     ImGui::Text("%zu", status.polygons);
     ImGui::TableNextColumn();
-    ImGui::TextUnformatted(format_nav_bytes(status.mesh_bytes + status.graph_bytes + status.cache_bytes).c_str());
+    ImGui::TextUnformatted(format_bytes(uint64_t(status.mesh_bytes + status.graph_bytes + status.cache_bytes), 1).c_str());
     ImGui::SetItemTooltip("Mesh %s, graphs for long paths %s, voxel cache %s.",
-                          format_nav_bytes(status.mesh_bytes).c_str(),
-                          format_nav_bytes(status.graph_bytes).c_str(),
-                          format_nav_bytes(status.cache_bytes).c_str());
+                          format_bytes(uint64_t(status.mesh_bytes), 1).c_str(),
+                          format_bytes(uint64_t(status.graph_bytes), 1).c_str(),
+                          format_bytes(uint64_t(status.cache_bytes), 1).c_str());
     ImGui::TableNextColumn();
     if(status.last_build_ms > 0.0)
     {

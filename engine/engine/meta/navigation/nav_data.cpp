@@ -15,7 +15,8 @@ SAVE(nav_data_tile)
     try_save(ar, ser20::make_nvp("layer", obj.layer));
     try_save(ar, ser20::make_nvp("source_hash", obj.source_hash));
     try_save(ar, ser20::make_nvp("data", serialization::packed(obj.data)));
-    try_save(ar, ser20::make_nvp("voxel_cache", serialization::packed(obj.voxel_cache)));
+    static const std::vector<uint8_t> no_cache;
+    try_save(ar, ser20::make_nvp("voxel_cache", serialization::packed(obj.voxel_cache ? *obj.voxel_cache : no_cache)));
     static const nav_tile_graph no_graph;
     const auto& graph = obj.graph ? *obj.graph : no_graph;
     try_save(ar, ser20::make_nvp("graph_polygon_count", graph.polygon_count));
@@ -32,7 +33,9 @@ LOAD(nav_data_tile)
     try_load(ar, ser20::make_nvp("layer", obj.layer));
     try_load(ar, ser20::make_nvp("source_hash", obj.source_hash));
     try_load(ar, ser20::make_nvp("data", serialization::packed(obj.data)));
-    try_load(ar, ser20::make_nvp("voxel_cache", serialization::packed(obj.voxel_cache)));
+    std::vector<uint8_t> voxel_cache;
+    try_load(ar, ser20::make_nvp("voxel_cache", serialization::packed(voxel_cache)));
+    obj.voxel_cache = voxel_cache.empty() ? nullptr : std::make_shared<const std::vector<uint8_t>>(std::move(voxel_cache));
     auto graph = std::make_shared<nav_tile_graph>();
     try_load(ar, ser20::make_nvp("graph_polygon_count", graph->polygon_count));
     try_load(ar, ser20::make_nvp("graph_rows", serialization::packed(graph->rows)));

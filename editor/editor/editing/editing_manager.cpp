@@ -1123,6 +1123,8 @@ void editing_manager::unload_scenes_scripting(const std::vector<scene*>& scenes)
 
 void editing_manager::clear(bool clear_unsaved)
 {
+    // What follows is another scene, or none: what was worked out from the scene before is out of date.
+    ++edit_revision_;
     if(clear_unsaved)
     {
         clear_unsaved_changes();

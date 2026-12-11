@@ -816,6 +816,60 @@ void test_no_links_without_generate_links()
     check(output.stats.generated_link_count == 0, "and makes none");
 }
 
+/// What an agent following a target across the gap's jump did when the target went away while it crossed.
+struct lost_target_crossing
+{
+    bool lost_while_crossing = false;
+    bool kept_link = true;
+    bool landed = false;
+    nav_agent_status after = nav_agent_status::waiting;
+    std::string state;
+};
+
+auto lose_target_on_link() -> lost_target_crossing
+{
+    auto world = make_link_world();
+    build_link_tile(*world, nav_agent_type{}, make_gap_floors(), {make_gap_link(nav_link_traversal::jump)});
+    nav_crowd crowd;
+    const auto id = crowd.add(math::vec3(3.5f, 0.0f, 8.0f), nav_agent_params{});
+    constexpr uint64_t key = 5;
+    crowd.follow(id, key, 1.0f);
+    lost_target_crossing result;
+    for(float elapsed = 0.0f; elapsed < 20.0f && !result.landed; elapsed += link_dt)
+    {
+        // The target is given until the agent has started across the jump, then never again.
+        if(!result.lost_while_crossing)
+        {
+            crowd.set_target(key, math::vec3(12.5f, 0.0f, 8.0f));
+        }
+        crowd.step(*world, link_dt, {});
+        const auto* state = crowd.get_state(id);
+        if(!result.lost_while_crossing)
+        {
+            result.lost_while_crossing = state->link.phase == nav_link_phase::crossing && state->link.progress > 0.0f;
+            continue;
+        }
+        if(state->is_on_link())
+        {
+            result.kept_link = result.kept_link && state->status == nav_agent_status::on_link;
+            continue;
+        }
+        result.landed = true;
+        result.after = state->status;
+    }
+    result.state = describe_link_agent(*crowd.get_state(id));
+    return result;
+}
+
+void test_link_outlasts_a_lost_target()
+{
+    const auto result = lose_target_on_link();
+    check(result.lost_while_crossing, "the follower was crossing the jump when its target went away: " + result.state);
+    check(result.kept_link, "its status stays on_link while its link phase says it crosses");
+    check(result.landed, "it lands across the gap: " + result.state);
+    check(result.after == nav_agent_status::idle, "and stands idle once it lands: " + result.state);
+}
+
 void run_navigation_links_suite(rtti::context& ctx)
 {
     (void)ctx;
@@ -828,6 +882,7 @@ void run_navigation_links_suite(rtti::context& ctx)
     RUN_CASE(test_link_ahead_is_named_before_it_is_taken());
     RUN_CASE(test_one_way_drop_counts_in_reachability());
     RUN_CASE(test_followers_take_links());
+    RUN_CASE(test_link_outlasts_a_lost_target());
     RUN_CASE(test_toggle_changes_the_mesh_in_place());
     RUN_CASE(test_generated_drops());
     RUN_CASE(test_generated_jumps());

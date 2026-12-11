@@ -233,7 +233,7 @@ auto inspector_nav_area_ref::inspect(rtti::context& ctx,
     (void)custom;
     auto& data = var.cast<nav_area_ref&>();
     inspect_result result{};
-    const auto areas = get_project_nav_areas(ctx);
+    const auto& areas = get_project_nav_areas(ctx);
     const auto swatch = [](const nav_area_type& area)
     {
         const ImVec4 color(area.color.value.r, area.color.value.g, area.color.value.b, 1.0f);
@@ -588,10 +588,10 @@ void add_nav_link_end_note(const nav_world& world, const math::vec3& point, cons
     }
 }
 
-/// The notes on the ends of @p link that do not reach the mesh.
-void add_nav_link_notes(rtti::context& ctx, const nav_link_component& link, entt::handle owner, row_notes& notes)
+/// The notes on the ends of @p owner's Nav Link that do not reach the mesh.
+void add_nav_link_notes(rtti::context& ctx, entt::handle owner, row_notes& notes)
 {
-    if(!owner || !owner.all_of<transform_component>() || !ctx.has<nav_world>())
+    if(!owner || !owner.all_of<nav_link_component, transform_component>() || !ctx.has<nav_world>())
     {
         return;
     }
@@ -600,9 +600,10 @@ void add_nav_link_notes(rtti::context& ctx, const nav_link_component& link, entt
     {
         return;
     }
-    const math::mat4 placed = owner.get<transform_component>().get_transform_global().get_matrix();
-    add_nav_link_end_note(world, math::vec3(placed * math::vec4(link.start, 1.0f)), "start", "Start", notes);
-    add_nav_link_end_note(world, math::vec3(placed * math::vec4(link.end, 1.0f)), "end", "End", notes);
+    // Its ends where the builds read them.
+    const nav_link_source source = get_nav_link_source(entt::const_handle(*owner.registry(), owner.entity()));
+    add_nav_link_end_note(world, source.start, "start", "Start", notes);
+    add_nav_link_end_note(world, source.end, "end", "End", notes);
 }
 } // namespace
 
@@ -614,7 +615,7 @@ auto inspector_nav_link_component::inspect(rtti::context& ctx,
 {
     auto& link = var.cast<nav_link_component&>();
     row_notes notes(var.base().data());
-    add_nav_link_notes(ctx, link, link.get_owner(), notes);
+    add_nav_link_notes(ctx, link.get_owner(), notes);
     notes.draw_summary(var.type());
     return inspect_var_properties(ctx, var, var_proxy, info, custom);
 }

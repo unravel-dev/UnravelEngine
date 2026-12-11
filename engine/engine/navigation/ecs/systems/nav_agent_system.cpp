@@ -100,14 +100,52 @@ auto nav_agent_system::make_params(const nav_agent_component& agent) -> nav_agen
 {
     nav_agent_params params;
     params.filter.agent_type = agent.agent_type.index;
-    params.radius = std::max(agent.radius, 0.01f);
-    params.speed = std::max(agent.speed, 0.0f);
-    params.acceleration = std::max(agent.acceleration, 0.0f);
-    params.stop_distance = std::max(agent.stop_distance, 0.0f);
+    params.radius = agent.radius;
+    params.speed = agent.speed;
+    params.acceleration = agent.acceleration;
+    params.stop_distance = agent.stop_distance;
     params.avoidance = agent.avoidance;
     params.priority = agent.priority;
     params.can_be_pushed = agent.can_be_pushed;
-    return params;
+    return params.clamped();
+}
+
+void nav_agent_system::set_agent_filter(entt::handle entity, const nav_query_filter& filter)
+{
+    const nav_agent_id id = ensure_agent(entity);
+    const auto* current = crowd_.get_params(id);
+    if(current == nullptr)
+    {
+        return;
+    }
+    members_[id.index].script_filter = filter;
+    nav_agent_params params = *current;
+    params.filter.excluded_areas = filter.excluded_areas;
+    params.filter.costs = filter.costs;
+    crowd_.set_params(id, params);
+}
+
+auto nav_agent_system::warp_agent(entt::handle entity, const math::vec3& point) -> bool
+{
+    const nav_agent_id id = ensure_agent(entity);
+    if(!id.is_valid())
+    {
+        return false;
+    }
+    crowd_.warp(id, point);
+    if(auto* controller = entity.try_get<character_controller_component>())
+    {
+        controller->warp(point);
+    }
+    if(auto* transform = entity.try_get<transform_component>())
+    {
+        transform->set_position_global(point);
+        // Placed by the agent: the next step finds no teleport to warp it again.
+        member& item = members_[id.index];
+        item.written = transform->get_position_local();
+        item.has_written = true;
+    }
+    return true;
 }
 
 auto nav_agent_system::find_entity(nav_agent_id id) const -> entt::entity
@@ -132,7 +170,7 @@ auto nav_agent_system::add_agent(entt::handle entity, nav_agent_component& agent
     {
         members_.resize(id.index + 1);
     }
-    members_[id.index] = {entity.entity(), id, position, false};
+    members_[id.index] = {entity.entity(), id, position, false, {}};
     return id;
 }
 
@@ -186,15 +224,12 @@ void nav_agent_system::take_in_agents(entt::registry& registry)
             add_agent(entt::handle(registry, entity), agent);
             continue;
         }
-        nav_agent_params params = make_params(agent);
-        if(const auto* current = crowd_.get_params(id))
-        {
-            // The areas and costs a script gave the agent stay; the component holds the rest.
-            params.filter.excluded_areas = current->filter.excluded_areas;
-            params.filter.costs = current->filter.costs;
-        }
-        crowd_.set_params(id, params);
         member& item = members_[id.index];
+        // The areas and costs a script gave the agent stay; the component holds the rest.
+        nav_agent_params params = make_params(agent);
+        params.filter.excluded_areas = item.script_filter.excluded_areas;
+        params.filter.costs = item.script_filter.costs;
+        crowd_.set_params(id, params);
         const math::vec3& position = transform.get_position_global();
         switch(agent.moved_by)
         {
@@ -276,7 +311,7 @@ void nav_agent_system::move_entities(entt::registry& registry, float dt)
         }
         else if(auto* controller = registry.try_get<character_controller_component>(item.entity))
         {
-            if(state->status == nav_agent_status::on_link)
+            if(state->is_on_link())
             {
                 // A jump or a drop the controller would stop at: the link carries it.
                 controller->warp(state->position);

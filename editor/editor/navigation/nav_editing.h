@@ -12,18 +12,6 @@ namespace unravel
 {
 class scene;
 
-/// The project's agent types and tile size, as the world takes them: one default agent type when the list is empty.
-struct nav_project_settings
-{
-    std::vector<nav_agent_type> agent_types;
-    float tile_size = NAV_DEFAULT_TILE_SIZE;
-    /// What a metre of each area costs, by area.
-    std::vector<float> area_costs;
-};
-
-/// The project's agent types, tile size and area costs from its Navigation settings.
-auto get_nav_project_settings(rtti::context& ctx) -> nav_project_settings;
-
 /// What Fit to Scene did.
 struct nav_fit_outcome
 {

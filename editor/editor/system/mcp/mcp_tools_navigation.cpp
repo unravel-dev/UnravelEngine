@@ -1,3 +1,4 @@
+#include "mcp_meta_properties.h"
 #include "mcp_protocol.h"
 #include "mcp_tools_common.h"
 
@@ -466,29 +467,8 @@ auto handle_nav_get_islands(rtti::context& ctx, const simdjson::dom::object& arg
                                 out)};
 }
 
-/// The name the tools give @p traversal.
-auto get_nav_link_traversal_name(nav_link_traversal traversal) -> const char*
-{
-    switch(traversal)
-    {
-        case nav_link_traversal::walk:
-            return "walk";
-        case nav_link_traversal::jump:
-            return "jump";
-        case nav_link_traversal::drop:
-            return "drop";
-        case nav_link_traversal::climb:
-            return "climb";
-        case nav_link_traversal::teleport:
-            return "teleport";
-        case nav_link_traversal::custom:
-            return "custom";
-    }
-    return "walk";
-}
-
 /// The links Generate Links tried in a tile build, the rejected ones first, as a JSON list of at most 64.
-auto make_nav_link_candidates_json(const nav_tile_stages& stages) -> std::string
+auto make_nav_link_candidates_json(rtti::context& ctx, const nav_tile_stages& stages) -> std::string
 {
     std::vector<const nav_link_candidate*> ordered;
     ordered.reserve(stages.links.size());
@@ -506,9 +486,9 @@ auto make_nav_link_candidates_json(const nav_tile_stages& stages) -> std::string
     for(size_t i = 0; i < ordered.size() && i < 64; ++i)
     {
         const auto& candidate = *ordered[i];
-        json += fmt::format(R"({}{{"traversal":"{}","start":{},"end":{},"made":{},"reason":{}}})",
+        json += fmt::format(R"({}{{"traversal":{},"start":{},"end":{},"made":{},"reason":{}}})",
                             i > 0 ? "," : "",
-                            get_nav_link_traversal_name(candidate.traversal),
+                            enum_name_json(ctx, candidate.traversal),
                             vec3_to_json(candidate.start),
                             vec3_to_json(candidate.end),
                             bool_to_json(candidate.is_made),
@@ -637,7 +617,7 @@ auto handle_nav_get_tile(rtti::context& ctx, const simdjson::dom::object& args) 
                             stats.total_ms,
                             stats.link_count,
                             stats.generated_link_count,
-                            report.stages ? make_nav_link_candidates_json(*report.stages) : std::string("[]"));
+                            report.stages ? make_nav_link_candidates_json(ctx, *report.stages) : std::string("[]"));
     }
     return {.text = fmt::format(R"({{"tile":[{},{}],"in_world":{},"polygons":{},"bytes":{},"volume_id":{},"volume":{},)"
                                 R"("error":{},"build":{},"sources":{}}})",
@@ -694,14 +674,14 @@ auto get_nav_link_phase_name(nav_link_phase phase) -> const char*
 }
 
 /// The link an agent crosses, or null while it is on none.
-auto nav_agent_link_to_json(const nav_agent_state& state) -> std::string
+auto nav_agent_link_to_json(rtti::context& ctx, const nav_agent_state& state) -> std::string
 {
-    if(state.status != nav_agent_status::on_link)
+    if(!state.is_on_link())
     {
         return "null";
     }
-    return fmt::format(R"({{"traversal":"{}","phase":"{}","progress":{:.3g},"duration":{:.3g},"start":{},"end":{}}})",
-                       get_nav_link_traversal_name(state.link.traversal),
+    return fmt::format(R"({{"traversal":{},"phase":"{}","progress":{:.3g},"duration":{:.3g},"start":{},"end":{}}})",
+                       enum_name_json(ctx, state.link.traversal),
                        get_nav_link_phase_name(state.link.phase),
                        state.link.progress,
                        state.link.duration,
@@ -710,35 +690,22 @@ auto nav_agent_link_to_json(const nav_agent_state& state) -> std::string
 }
 
 /// The next link on an agent's way, or null while none is among its next corners.
-auto nav_agent_link_ahead_to_json(const nav_agent_state& state) -> std::string
+auto nav_agent_link_ahead_to_json(rtti::context& ctx, const nav_agent_state& state) -> std::string
 {
     if(!state.has_link_ahead)
     {
         return "null";
     }
-    return fmt::format(R"({{"traversal":"{}","distance":{:.3g},"start":{},"end":{}}})",
-                       get_nav_link_traversal_name(state.link_ahead.traversal),
+    return fmt::format(R"({{"traversal":{},"distance":{:.3g},"start":{},"end":{}}})",
+                       enum_name_json(ctx, state.link_ahead.traversal),
                        state.link_ahead_distance,
                        position_to_json(state.link_ahead.start),
                        position_to_json(state.link_ahead.end));
 }
 
-auto get_nav_moved_by_name(nav_moved_by moved_by) -> const char*
-{
-    switch(moved_by)
-    {
-        case nav_moved_by::agent:
-            return "agent";
-        case nav_moved_by::character_controller:
-            return "character_controller";
-        case nav_moved_by::script:
-            return "script";
-    }
-    return "agent";
-}
-
 /// One agent of the crowd as JSON; @p entity is its Nav Agent's, null for a group member.
-auto nav_agent_to_json(scene& scn,
+auto nav_agent_to_json(rtti::context& ctx,
+                       scene& scn,
                        const nav_agent_system& system,
                        nav_agent_id id,
                        const nav_agent_state& state,
@@ -778,10 +745,10 @@ auto nav_agent_to_json(scene& scn,
         params.radius,
         params.speed,
         int(params.priority),
-        agent != nullptr ? fmt::format("\"{}\"", get_nav_moved_by_name(agent->moved_by)) : std::string("null"),
+        agent != nullptr ? enum_name_json(ctx, agent->moved_by) : std::string("null"),
         make_json_string(state.reason),
-        nav_agent_link_to_json(state),
-        nav_agent_link_ahead_to_json(state));
+        nav_agent_link_to_json(ctx, state),
+        nav_agent_link_ahead_to_json(ctx, state));
     if(is_detailed)
     {
         std::vector<math::vec3> corners;
@@ -853,7 +820,7 @@ auto handle_nav_get_agents(rtti::context& ctx, const simdjson::dom::object& args
                             "runs. Step a frame with play_skip_frame and call again.",
                     .is_error = true};
         }
-        return {.text = nav_agent_to_json(scn, system, agent->get_crowd_id(), *state, *params, entity, true)};
+        return {.text = nav_agent_to_json(ctx, scn, system, agent->get_crowd_id(), *state, *params, entity, true)};
     }
     int64_t limit = 100;
     (void)args["limit"].get(limit);
@@ -889,7 +856,8 @@ auto handle_nav_get_agents(rtti::context& ctx, const simdjson::dom::object& args
                 return;
             }
             const auto entity = scn.create_handle(system.find_entity(agent_id));
-            agents += (agents.empty() ? "" : ",") + nav_agent_to_json(scn, system, agent_id, state, params, entity, false);
+            agents += (agents.empty() ? "" : ",") +
+                      nav_agent_to_json(ctx, scn, system, agent_id, state, params, entity, false);
             ++listed;
         });
     std::string groups;

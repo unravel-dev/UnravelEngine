@@ -55,40 +55,35 @@ auto does_volume_cover(const nav_volume_info& volume, const nav_tile_coord& coor
     return volume.bounds.is_populated() && get_nav_tile_range(volume.bounds, tile_size).contains(coord);
 }
 
-/// The places of the Not Walkable areas of @p areas, by id: their hashes and boxes.
-auto get_blocking_places(const std::vector<nav_area_volume>& areas) -> std::map<hpp::uuid, std::pair<uint64_t, math::bbox>>
-{
-    std::map<hpp::uuid, std::pair<uint64_t, math::bbox>> blocking;
-    for(const auto& area : areas)
-    {
-        if(area.mark.area == nav_area::not_walkable)
-        {
-            blocking[area.id] = {area.hash, area.bounds};
-        }
-    }
-    return blocking;
-}
-
 /// Calls @p changed with the box of each place that @p before or @p now holds and the other lacks or holds with
-/// another hash: the place it left and the place it took.
+/// another hash: the place it left and the place it took. Both lists are by id.
 template<typename Places, typename Fn>
 void for_each_changed_place(const Places& before, const Places& now, Fn&& changed)
 {
-    for(const auto& [id, old] : before)
+    size_t old_index = 0;
+    size_t new_index = 0;
+    while(old_index < before.size() || new_index < now.size())
     {
-        const auto found = now.find(id);
-        if(found == now.end() || found->second.first != old.first)
+        const bool is_gone = new_index == now.size() ||
+                             (old_index < before.size() && before[old_index].id < now[new_index].id);
+        if(is_gone)
         {
-            changed(old.second);
+            changed(before[old_index++].box);
+            continue;
         }
-    }
-    for(const auto& [id, place] : now)
-    {
-        const auto found = before.find(id);
-        if(found == before.end() || found->second.first != place.first)
+        const bool is_new = old_index == before.size() || now[new_index].id < before[old_index].id;
+        if(is_new)
         {
-            changed(place.second);
+            changed(now[new_index++].box);
+            continue;
         }
+        if(before[old_index].hash != now[new_index].hash)
+        {
+            changed(before[old_index].box);
+            changed(now[new_index].box);
+        }
+        ++old_index;
+        ++new_index;
     }
 }
 
@@ -108,17 +103,15 @@ auto make_avoided_obstacle(const nav_area_mark& mark, const math::vec2& velocity
 {
     nav_crowd_obstacle obstacle;
     obstacle.velocity = velocity;
+    obstacle.min_y = mark.get_bottom();
+    obstacle.max_y = mark.get_top();
     if(mark.shape == nav_area_mark::shape_kind::cylinder)
     {
         obstacle.middle = math::vec2(mark.base.x, mark.base.z);
         obstacle.radius = mark.radius;
-        obstacle.min_y = mark.base.y;
-        obstacle.max_y = mark.base.y + mark.height;
         return obstacle;
     }
     obstacle.outline = mark.footprint;
-    obstacle.min_y = mark.min_y;
-    obstacle.max_y = mark.max_y;
     math::vec2 sum(0.0f);
     for(const auto& point : mark.footprint)
     {
@@ -146,11 +139,6 @@ void add_carved_marks(const nav_obstacle_marks& marks, std::vector<nav_area_volu
         out.push_back(std::move(volume));
     }
 }
-
-auto get_milliseconds_since(std::chrono::steady_clock::time_point start) -> float
-{
-    return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
-}
 } // namespace
 
 nav_runtime_builder::nav_runtime_builder() = default;
@@ -158,19 +146,21 @@ nav_runtime_builder::~nav_runtime_builder() = default;
 
 void nav_runtime_builder::update(entt::registry& registry, nav_world& world, const nav_runtime_frame& frame)
 {
-    if(frame.volumes == nullptr || frame.agent_types == nullptr)
+    const bool is_whole = frame.volumes != nullptr && frame.agent_types != nullptr && frame.areas != nullptr &&
+                          frame.links != nullptr && frame.baked_areas != nullptr && frame.baked_links != nullptr;
+    if(!is_whole)
     {
         return;
     }
     tile_size_ = frame.tile_size > 0.0f ? frame.tile_size : NAV_DEFAULT_TILE_SIZE;
     if(!is_active_)
     {
-        start(registry, frame);
+        start(frame);
     }
     update_obstacles(registry, frame);
-    update_volumes(registry, frame);
-    update_blocking_areas(registry);
-    update_links(registry);
+    update_volumes(frame);
+    update_blocking_areas(frame);
+    update_links(frame);
     update_build_around(registry, world, frame);
     if(requested_game_build_ > started_game_build_)
     {
@@ -187,15 +177,11 @@ void nav_runtime_builder::update(entt::registry& registry, nav_world& world, con
     update_stats();
 }
 
-void nav_runtime_builder::start(entt::registry& registry, const nav_runtime_frame& frame)
+void nav_runtime_builder::start(const nav_runtime_frame& frame)
 {
     is_active_ = true;
-    start_areas_ = get_nav_area_volumes(registry);
-    areas_ = start_areas_;
-    start_links_ = get_nav_link_sources(registry);
-    links_ = start_links_;
-    link_places_ = get_link_places(links_);
-    blocking_ = get_blocking_places(start_areas_);
+    link_places_ = get_link_places(*frame.links);
+    blocking_ = get_blocking_places(*frame.areas);
     // The widest border any tile build reads past its square.
     border_ = 0.0f;
     for(const auto& type : *frame.agent_types)
@@ -289,7 +275,7 @@ void nav_runtime_builder::update_obstacles(entt::registry& registry, const nav_r
     }
 }
 
-void nav_runtime_builder::update_volumes(entt::registry& registry, const nav_runtime_frame& frame)
+void nav_runtime_builder::update_volumes(const nav_runtime_frame& frame)
 {
     std::vector<uint64_t> owners;
     for(const auto& volume : *frame.volumes)
@@ -313,40 +299,6 @@ void nav_runtime_builder::update_volumes(entt::registry& registry, const nav_run
         }
         finish_game_tile(it->first);
         it = tiles_.erase(it);
-    }
-    // A scene's areas and links are as it was baked with when it loads.
-    for(auto& area : get_nav_area_volumes(registry))
-    {
-        const auto known = std::find_if(start_areas_.begin(),
-                                        start_areas_.end(),
-                                        [&](const nav_area_volume& other)
-                                        {
-                                            return other.id == area.id;
-                                        });
-        if(known == start_areas_.end())
-        {
-            start_areas_.insert(std::upper_bound(start_areas_.begin(),
-                                                 start_areas_.end(),
-                                                 area,
-                                                 [](const nav_area_volume& lhs, const nav_area_volume& rhs)
-                                                 {
-                                                     return lhs.id < rhs.id;
-                                                 }),
-                                std::move(area));
-        }
-    }
-    for(const auto& link : get_nav_link_sources(registry))
-    {
-        const bool known = std::any_of(start_links_.begin(),
-                                       start_links_.end(),
-                                       [&](const nav_link_source& other)
-                                       {
-                                           return other.id == link.id;
-                                       });
-        if(!known)
-        {
-            start_links_.push_back(link);
-        }
     }
     // The obstacles cut out learn which tiles under them rebuild now.
     for(auto& [id, state] : obstacles_)
@@ -390,10 +342,9 @@ void nav_runtime_builder::find_carved_tiles(obstacle_state& state, const nav_run
     }
 }
 
-void nav_runtime_builder::update_blocking_areas(entt::registry& registry)
+void nav_runtime_builder::update_blocking_areas(const nav_runtime_frame& frame)
 {
-    areas_ = get_nav_area_volumes(registry);
-    auto blocking = get_blocking_places(areas_);
+    auto blocking = get_blocking_places(*frame.areas);
     for_each_changed_place(blocking_,
                            blocking,
                            [&](const math::bbox& box)
@@ -403,10 +354,9 @@ void nav_runtime_builder::update_blocking_areas(entt::registry& registry)
     blocking_ = std::move(blocking);
 }
 
-void nav_runtime_builder::update_links(entt::registry& registry)
+void nav_runtime_builder::update_links(const nav_runtime_frame& frame)
 {
-    links_ = get_nav_link_sources(registry);
-    auto places = get_link_places(links_);
+    auto places = get_link_places(*frame.links);
     for_each_changed_place(link_places_,
                            places,
                            [&](const math::bbox& box)
@@ -416,21 +366,43 @@ void nav_runtime_builder::update_links(entt::registry& registry)
     link_places_ = std::move(places);
 }
 
-auto nav_runtime_builder::get_link_places(const std::vector<nav_link_source>& links) -> link_place_map
+auto nav_runtime_builder::get_blocking_places(const std::vector<nav_area_volume>& areas) -> area_place_list
 {
-    link_place_map places;
-    for(const auto& link : links)
+    // The areas come by id.
+    area_place_list places;
+    for(const auto& area : areas)
     {
-        const math::vec3 half(link.width * 0.5f, 0.0f, link.width * 0.5f);
-        places[link.id] = {hash_nav_links({link}), math::bbox(link.start - half, link.start + half)};
+        if(area.mark.area == nav_area::not_walkable)
+        {
+            places.push_back({area.id, area.hash, area.bounds});
+        }
     }
     return places;
 }
 
-auto nav_runtime_builder::get_tile_links(const math::bbox& square) const -> std::vector<nav_link_source>
+auto nav_runtime_builder::get_link_places(const std::vector<nav_link_source>& links) -> link_place_list
+{
+    link_place_list places;
+    places.reserve(links.size());
+    for(const auto& link : links)
+    {
+        const math::vec3 half(link.width * 0.5f, 0.0f, link.width * 0.5f);
+        places.push_back({link.id, hash_nav_link(link), math::bbox(link.start - half, link.start + half)});
+    }
+    std::sort(places.begin(),
+              places.end(),
+              [](const auto& lhs, const auto& rhs)
+              {
+                  return lhs.id < rhs.id;
+              });
+    return places;
+}
+
+auto nav_runtime_builder::get_tile_links(const nav_runtime_frame& frame, const math::bbox& square)
+    -> std::vector<nav_link_source>
 {
     std::vector<nav_link_source> links;
-    add_nav_links(links_, square, links);
+    add_nav_links(*frame.links, square, links);
     return links;
 }
 
@@ -456,10 +428,11 @@ void nav_runtime_builder::mark_dirty(const math::bbox& bounds, float tile_size)
     }
 }
 
-auto nav_runtime_builder::get_tile_marks(uint32_t agent_type, const math::bbox& reach) const -> std::vector<nav_area_mark>
+auto nav_runtime_builder::get_tile_marks(const nav_runtime_frame& frame, uint32_t agent_type, const math::bbox& reach) const
+    -> std::vector<nav_area_mark>
 {
     std::vector<nav_area_mark> marks;
-    add_nav_area_marks(areas_, agent_type, reach, marks);
+    add_nav_area_marks(*frame.areas, agent_type, reach, marks);
     add_nav_area_marks(carved_, agent_type, reach, marks);
     return marks;
 }
@@ -510,8 +483,8 @@ void nav_runtime_builder::rebuild_dirty_tiles(nav_world& world, const nav_runtim
                 const math::bbox reach = config.get_tile_bounds(coord, volume.bounds.min.y, volume.bounds.max.y);
                 const math::bbox square = config.get_tile_square(coord, volume.bounds.min.y, volume.bounds.max.y);
                 nav_tile_input start_input;
-                add_nav_area_marks(start_areas_, type, reach, start_input.marks);
-                add_nav_links(start_links_, square, start_input.links);
+                add_nav_area_marks(*frame.baked_areas, type, reach, start_input.marks);
+                add_nav_links(*frame.baked_links, square, start_input.links);
                 const tile_key key{volume.owner, type, coord};
                 tile_record* record = find_or_take_record(world, key, get_extras_hash(start_input));
                 if(record->is_pending && record->is_from_sources)
@@ -525,8 +498,8 @@ void nav_runtime_builder::rebuild_dirty_tiles(nav_world& world, const nav_runtim
                     continue;
                 }
                 tile_request request;
-                request.input.marks = get_tile_marks(type, reach);
-                request.input.links = get_tile_links(square);
+                request.input.marks = get_tile_marks(frame, type, reach);
+                request.input.links = get_tile_links(frame, square);
                 const uint64_t marks_hash = get_extras_hash(request.input);
                 if(marks_hash == record->marks_hash)
                 {
@@ -617,7 +590,7 @@ void nav_runtime_builder::start_game_build(entt::registry& registry, nav_world& 
     if(game_pending_.empty())
     {
         done_game_build_ = started_game_build_;
-        stats_.game_build_ms = get_milliseconds_since(game_build_started_);
+        stats_.game_build_ms = get_nav_milliseconds_since(game_build_started_);
     }
     send_requests(world, requests, frame);
 }
@@ -673,7 +646,7 @@ void nav_runtime_builder::finish_game_tile(const tile_key& key)
     if(game_pending_.erase(key) != 0 && game_pending_.empty() && done_game_build_ < started_game_build_)
     {
         done_game_build_ = started_game_build_;
-        stats_.game_build_ms = get_milliseconds_since(game_build_started_);
+        stats_.game_build_ms = get_nav_milliseconds_since(game_build_started_);
     }
 }
 
@@ -834,7 +807,7 @@ void nav_runtime_builder::update_build_around(entt::registry& registry, nav_worl
     }
     // Obstacles cut out over the new tiles are in their marks already; they learn which tiles hold them.
     find_carving_tiles(frame);
-    stats_.around_check_ms = get_milliseconds_since(started);
+    stats_.around_check_ms = get_nav_milliseconds_since(started);
     send_requests(world, requests, frame);
 }
 
@@ -918,7 +891,7 @@ void nav_runtime_builder::check_geometry(entt::registry& registry, nav_world& wo
         }
     }
     send_requests(world, requests, frame);
-    stats_.geometry_check_ms = get_milliseconds_since(started);
+    stats_.geometry_check_ms = get_nav_milliseconds_since(started);
 }
 
 void nav_runtime_builder::send_requests(nav_world& world, std::vector<tile_request>& requests, const nav_runtime_frame& frame)
@@ -1000,10 +973,12 @@ void nav_runtime_builder::on_baked_tile_placed(uint64_t owner, uint32_t agent_ty
 void nav_runtime_builder::update_avoided_obstacles()
 {
     avoided_.clear();
+    stats_.carved_obstacles = 0;
     for(const auto& [id, state] : obstacles_)
     {
         if(is_obstacle_carved(id))
         {
+            ++stats_.carved_obstacles;
             continue;
         }
         for(const auto& mark : state.marks.marks)
@@ -1015,12 +990,8 @@ void nav_runtime_builder::update_avoided_obstacles()
 
 void nav_runtime_builder::update_stats()
 {
+    // The carved ones were counted as the avoided ones were gathered, just before.
     stats_.obstacles = uint32_t(obstacles_.size());
-    stats_.carved_obstacles = 0;
-    for(const auto& [id, state] : obstacles_)
-    {
-        stats_.carved_obstacles += is_obstacle_carved(id) ? 1u : 0u;
-    }
     stats_.avoided_obstacles = stats_.obstacles - stats_.carved_obstacles;
     stats_.pending_tiles = 0;
     for(const auto& [key, record] : tiles_)
@@ -1030,7 +1001,7 @@ void nav_runtime_builder::update_stats()
     stats_.is_game_build_running = done_game_build_ < started_game_build_;
     if(stats_.is_game_build_running)
     {
-        stats_.game_build_ms = get_milliseconds_since(game_build_started_);
+        stats_.game_build_ms = get_nav_milliseconds_since(game_build_started_);
     }
 }
 
@@ -1053,10 +1024,6 @@ auto nav_runtime_builder::end(nav_world& world) -> std::set<uint64_t>
     }
     is_active_ = false;
     volume_owners_.clear();
-    start_areas_.clear();
-    areas_.clear();
-    start_links_.clear();
-    links_.clear();
     link_places_.clear();
     blocking_.clear();
     obstacles_.clear();

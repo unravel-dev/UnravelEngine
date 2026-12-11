@@ -14,7 +14,8 @@
  *     without a search, and its path ends at the nearest point the start connects to; a bridge makes them one;
  *   - an expensive area is walked around, and through when a filter makes it cheap; an excluded area is kept off, and
  *     reachability then searches; an area cheaper than plain ground draws the path along it; a cost overlay keeps a
- *     path off ground baked walkable until it goes, and a shape smaller than a polygon gives the polygon its area;
+ *     path off ground baked walkable until it goes, and a shape smaller than a polygon gives the polygon its area; an
+ *     overlay makes the polygon index again over the islands it had;
  *   - a raycast stops at a wall with the wall's normal, passes open ground, and is blocked where a start off the mesh
  *     begins; the nearest edge is the wall's; a sampled point lies on the ground under it;
  *   - a random point lies in its circle on the start's island, and a seed picks the same point again;
@@ -362,10 +363,14 @@ void test_cost_overlays()
     const auto strip = sample_nav_position(*world, math::vec3(16.0f, 0.0f, 4.0f), 0.5f);
     require(strip.has_value(), "the strip is on the mesh");
 
+    const auto before = world->get_poly_index(0);
     world->set_cost_overlay(7,
                             make_area_mark(math::vec3(13.5f, -1.0f, -1.0f), math::vec3(18.5f, 2.0f, 12.5f), nav_area::not_walkable),
                             1);
     check_eq(world->get_cost_overlay_count(), 1, "the overlay is held");
+    const auto after = world->get_poly_index(0);
+    check(after != before && &after->get_islands() == &before->get_islands(),
+          "an overlay makes the index again and keeps the mesh's islands: they are not worked out again");
     check_eq(get_nav_polygon_area(*world, 0, strip->polygon), nav_area::not_walkable, "the strip's polygons read as not walkable");
     check(find_nav_path(*world, k_left, k_right, {}, path), "a path still reaches the target");
     check(has_corner_beyond_z(path, 11.0f), "around the overlaid strip");

@@ -114,17 +114,9 @@ void nav_overlay::set_focus_island(uint32_t island)
 auto nav_overlay::get_island_color(uint32_t island) -> math::color
 {
     // Hues a golden angle apart: neighbouring ids stay far apart in colour.
-    const float hue = std::fmod(float(island) * 0.618034f, 1.0f) * 6.0f;
-    const float x = 1.0f - std::abs(std::fmod(hue, 2.0f) - 1.0f);
-    const int sector = int(hue);
-    const math::vec3 rgb = sector == 0   ? math::vec3(1.0f, x, 0.0f)
-                           : sector == 1 ? math::vec3(x, 1.0f, 0.0f)
-                           : sector == 2 ? math::vec3(0.0f, 1.0f, x)
-                           : sector == 3 ? math::vec3(0.0f, x, 1.0f)
-                           : sector == 4 ? math::vec3(x, 0.0f, 1.0f)
-                                         : math::vec3(1.0f, 0.0f, x);
+    const math::color hue = math::color::hsv(std::fmod(float(island) * 0.618034f, 1.0f), 1.0f, 1.0f);
     // Lifted toward white so the ground under it still reads.
-    const math::vec3 light = rgb * 0.75f + math::vec3(0.2f);
+    const math::vec3 light = math::vec3(hue.value) * 0.75f + math::vec3(0.2f);
     return math::color(light.x, light.y, light.z, 1.0f);
 }
 
@@ -281,7 +273,7 @@ void nav_overlay::draw(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)
     {
         return;
     }
-    const std::vector<nav_area_type> areas = get_project_nav_areas(ctx);
+    const std::vector<nav_area_type>& areas = get_project_nav_areas(ctx);
     DebugDrawEncoderScopePush scope(dd.encoder);
     const math::vec3& eye = cam.get_position();
     const math::mat4 pull = math::translate(math::mat4(1.0f), eye) *

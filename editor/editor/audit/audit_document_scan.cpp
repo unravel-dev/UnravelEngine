@@ -500,7 +500,7 @@ void add_nav_problems(rtti::context& ctx, entt::registry& registry, const std::s
                 {
                     // The mesh with its graph: both stay in memory while the scene is loaded.
                     use.mesh_bytes += tile.data.size() + (tile.graph ? tile.graph->get_bytes() : 0);
-                    use.cache_bytes += tile.voxel_cache.size();
+                    use.cache_bytes += tile.voxel_cache ? tile.voxel_cache->size() : 0;
                 }
             }
         }

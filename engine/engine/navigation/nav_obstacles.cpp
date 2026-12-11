@@ -97,24 +97,6 @@ auto make_nav_collider_mark(const nav_source& source) -> nav_area_mark
     return make_nav_box_mark(math::translate(math::mat4(1.0f), middle), (source.bounds.max - source.bounds.min) * 0.5f);
 }
 
-/// Where @p mark reaches, in world space.
-auto get_nav_mark_bounds(const nav_area_mark& mark) -> math::bbox
-{
-    math::bbox bounds;
-    if(mark.shape == nav_area_mark::shape_kind::cylinder)
-    {
-        bounds.add_point(mark.base - math::vec3(mark.radius, 0.0f, mark.radius));
-        bounds.add_point(mark.base + math::vec3(mark.radius, mark.height, mark.radius));
-        return bounds;
-    }
-    for(const auto& point : mark.footprint)
-    {
-        bounds.add_point(math::vec3(point.x, mark.min_y, point.y));
-        bounds.add_point(math::vec3(point.x, mark.max_y, point.y));
-    }
-    return bounds;
-}
-
 /// The z of the cross product of @p b - @p a and @p c - @p a: positive when the three turn left.
 auto get_nav_outline_turn(const math::vec2& a, const math::vec2& b, const math::vec2& c) -> float
 {
@@ -212,7 +194,7 @@ auto get_nav_obstacle_marks(entt::handle entity) -> nav_obstacle_marks
     }
     for(const auto& mark : result.marks)
     {
-        const math::bbox bounds = get_nav_mark_bounds(mark);
+        const math::bbox bounds = mark.get_bounds();
         if(bounds.is_populated())
         {
             result.bounds.add_point(bounds.min);

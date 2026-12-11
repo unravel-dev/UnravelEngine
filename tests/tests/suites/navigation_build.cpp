@@ -783,10 +783,7 @@ void test_format_round_trip()
         tile.z = coord.z;
         tile.source_hash = 1000u + uint64_t(coord.x);
         tile.data = std::move(output.data);
-        if(output.voxel_cache)
-        {
-            tile.voxel_cache = *output.voxel_cache;
-        }
+        tile.voxel_cache = output.voxel_cache;
         agent.tiles.push_back(std::move(tile));
     }
     data.agent_types.push_back(agent);
@@ -802,13 +799,17 @@ void test_format_round_trip()
     require(read->agent_types.size() == 2, "both agent types survive");
     const auto& read_agent = read->agent_types[0];
     check(read_agent.name == agent.name && read_agent.config_hash == agent.config_hash, "the agent type survives");
+    const auto get_cache = [](const nav_data_tile& tile)
+    {
+        return tile.voxel_cache ? *tile.voxel_cache : std::vector<uint8_t>();
+    };
     bool tiles_same = read_agent.tiles.size() == agent.tiles.size();
     for(size_t i = 0; tiles_same && i < agent.tiles.size(); ++i)
     {
         const auto& a = agent.tiles[i];
         const auto& b = read_agent.tiles[i];
         tiles_same = a.x == b.x && a.z == b.z && a.layer == b.layer && a.source_hash == b.source_hash && a.data == b.data &&
-                     a.voxel_cache == b.voxel_cache;
+                     get_cache(a) == get_cache(b);
     }
     check(tiles_same, "every tile survives, its voxel cache included");
     check(write_nav_data_bytes(*read) == bytes, "written again it is the same bytes");
@@ -826,18 +827,36 @@ void test_format_round_trip()
     other_version.detour_version += 1;
     check(read_nav_data_bytes(write_nav_data_bytes(other_version)) == nullptr, "tiles of another Detour version read as none");
 
+    // Play puts a bake in the world as the nav system does: a volume names the bake's key.
+    auto keyed = std::make_shared<nav_data>(*read);
+    keyed->key = 0x5eedu;
+    scene scn("navigation build");
+    auto volume = scene::create_entity(*scn.registry, "volume");
+    (void)volume.get_or_emplace<active_component>();
+    volume.emplace<nav_mesh_volume_component>().set_bake_key(keyed->key);
+    const uint64_t owner = get_nav_volume_info(volume).owner;
+    const auto put_in = [&](nav_world& world)
+    {
+        nav_system system;
+        system.publish(keyed);
+        system.sync_volumes(*scn.registry, world, false);
+        return world.get_tiles(0).size();
+    };
     nav_world world;
     world.configure({nav_agent_type{}}, config.tile_size);
+    nav_agent_type wider;
+    wider.radius += 0.2f;
     nav_world stale_world;
-    stale_world.configure({nav_agent_type{}}, config.tile_size);
-    check_eq(add_nav_data_to_world(*read, stale_world, 5, {agent.config_hash + 1}), 0,
-             "tiles built with another config of the agent type are left out");
-    check_eq(add_nav_data_to_world(*read, world, 5, {agent.config_hash}), 2, "both tiles go into the world, the unknown agent type left out");
+    stale_world.configure({wider}, config.tile_size);
+    check_eq(put_in(stale_world), 0, "tiles built with another config of the agent type are left out");
+    check_eq(put_in(world), 2, "both tiles go into the world, the unknown agent type left out");
     const auto* tile = world.find_tile(0, {1, 0});
-    check(tile && tile->owner == 5 && tile->source_hash == 1001u && tile->voxel_cache, "a tile keeps its owner, hash and cache");
+    check(tile && tile->owner == owner && tile->source_hash == 1001u && tile->voxel_cache,
+          "a tile keeps its volume as owner, its hash and its cache");
+    check(tile && tile->voxel_cache == keyed->agent_types[0].tiles[1].voxel_cache, "the world shares the bake's cache");
     nav_world other_size;
     other_size.configure({nav_agent_type{}}, 8.0f);
-    check_eq(add_nav_data_to_world(*read, other_size, 5, {agent.config_hash}), 0, "tiles of another size go into no world");
+    check_eq(put_in(other_size), 0, "tiles of another size go into no world");
 
     check(get_nav_bake_path(0x1234u).generic_string() == "app:/compiled/.navmesh/0000000000001234.nav",
           "a bake's file is named by its key in the compiled cache");

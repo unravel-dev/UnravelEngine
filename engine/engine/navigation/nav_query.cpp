@@ -194,9 +194,8 @@ auto make_nav_overlay_shape(const nav_area_mark& mark) -> nav_overlay_shape
         shape.min = math::min(shape.min, point);
         shape.max = math::max(shape.max, point);
     }
-    const bool is_cylinder = mark.shape == nav_area_mark::shape_kind::cylinder;
-    shape.low = is_cylinder ? mark.base.y : mark.min_y;
-    shape.high = is_cylinder ? mark.base.y + mark.height : mark.max_y;
+    shape.low = mark.get_bottom();
+    shape.high = mark.get_top();
     return shape;
 }
 
@@ -344,11 +343,17 @@ auto measure_nav_cost(const nav_query_context& context,
     return cost;
 }
 
-/// Finds the corridor and the corners from @p start to @p target; sets the status and the reason.
-void search_nav_corridor(nav_query_context& context, const nav_snap& start, const nav_snap& target, nav_path& out)
+/// Finds the corridor from @p start to @p target, and what @p detail asks for of the rest; sets the status and the
+/// reason.
+void search_nav_corridor(nav_query_context& context,
+                         const nav_snap& start,
+                         const nav_snap& target,
+                         nav_path& out,
+                         nav_path_detail detail)
 {
     const int budget = int(context.world->get_path_search_budget());
-    std::vector<dtPolyRef> corridor;
+    // The search writes into the path's own list.
+    std::vector<dtPolyRef>& corridor = out.polygons;
     const float start_position[3] = {start.position.x, start.position.y, start.position.z};
     const float target_position[3] = {target.position.x, target.position.y, target.position.z};
     dtStatus status = DT_SUCCESS;
@@ -397,6 +402,15 @@ void search_nav_corridor(nav_query_context& context, const nav_snap& start, cons
                                        "this search keeps off.");
     }
 
+    if(detail == nav_path_detail::corridor)
+    {
+        // Where the corners would end: the target, or the point of the last polygon nearest it.
+        float end[3] = {target_position[0], target_position[1], target_position[2]};
+        context.query->closestPointOnPolyBoundary(corridor.back(), target_position, end);
+        out.corners.push_back(to_nav_vec(end));
+        out.status = out.reason.empty() ? nav_path_status::complete : nav_path_status::partial;
+        return;
+    }
     std::vector<float> corners(size_t(count + 2) * 3);
     int corner_count = 0;
     for(;;)
@@ -425,7 +439,6 @@ void search_nav_corridor(nav_query_context& context, const nav_snap& start, cons
         }
     }
     out.cost = measure_nav_cost(context, start_position, target_position, corridor);
-    out.polygons.assign(corridor.begin(), corridor.end());
     out.status = out.reason.empty() ? nav_path_status::complete : nav_path_status::partial;
 }
 
@@ -546,7 +559,8 @@ void search_nav_path_from(nav_query_context& context,
                           const nav_snap& start,
                           const math::vec3& from,
                           const math::vec3& to,
-                          nav_path& out)
+                          nav_path& out,
+                          nav_path_detail detail)
 {
     nav_snap target = snap_to_nav(context, to, NAV_REACH_DISTANCE);
     if(target.ref == 0)
@@ -592,7 +606,7 @@ void search_nav_path_from(nav_query_context& context,
         }
         out.reason = "The target is on another island: the path ends at the nearest point the start connects to.";
     }
-    search_nav_corridor(context, start, target, out);
+    search_nav_corridor(context, start, target, out, detail);
 }
 } // namespace nav_internal
 
@@ -614,18 +628,53 @@ void search_nav_path(nav_query_context& context, const math::vec3& from, const m
 
 // --- nav_poly_index --------------------------------------------------------------------------------------------------
 
-auto nav_poly_index::make(const dtNavMesh& mesh,
-                          uint64_t epoch,
-                          uint64_t revision,
-                          const std::vector<const nav_area_mark*>& overlays) -> std::shared_ptr<const nav_poly_index>
+/// What one mesh at one revision gives the tables, whatever its overlays: the slot of each polygon, the island it is
+/// on, the islands links one way lead to, and the links that lead onto it.
+struct nav_poly_mesh_tables
 {
-    auto index = std::make_shared<nav_poly_index>();
-    index->epoch_ = epoch;
-    index->revision_ = revision;
+    /// By Detour tile index: the slot of the tile's first polygon (UINT32_MAX for a free tile), the tile's salt and its
+    /// polygon count.
+    std::vector<uint32_t> tile_offsets;
+    std::vector<uint32_t> tile_salts;
+    std::vector<uint32_t> tile_counts;
+    uint32_t slot_count = 0;
+    /// By slot.
+    std::vector<uint32_t> island_of;
+    std::vector<nav_island> islands;
+    /// By island with a link one way out of it: the other islands it gets to, in order.
+    std::unordered_map<uint32_t, std::vector<uint32_t>> reach;
+    /// By slot, where the polygon's links in landings start; one more holds where the last one's end.
+    std::vector<uint32_t> landing_offsets;
+    std::vector<nav_link_landing> landings;
+
+    /// The slot of @p polygon; -1 when it is not in the tables.
+    auto find_slot(uint64_t polygon) const -> int64_t
+    {
+        const uint64_t salt_mask = (uint64_t(1) << DT_SALT_BITS) - 1;
+        const uint64_t tile_mask = (uint64_t(1) << DT_TILE_BITS) - 1;
+        const uint64_t poly_mask = (uint64_t(1) << DT_POLY_BITS) - 1;
+        const auto salt = uint32_t((polygon >> (DT_POLY_BITS + DT_TILE_BITS)) & salt_mask);
+        const auto tile = size_t((polygon >> DT_POLY_BITS) & tile_mask);
+        const auto poly = uint32_t(polygon & poly_mask);
+        if(tile >= tile_offsets.size() || tile_offsets[tile] == UINT32_MAX || tile_salts[tile] != salt ||
+           poly >= tile_counts[tile])
+        {
+            return -1;
+        }
+        return int64_t(tile_offsets[tile]) + int64_t(poly);
+    }
+};
+
+namespace
+{
+
+/// Gives each polygon of @p mesh its slot in @p tables, tile by tile.
+void place_nav_poly_slots(const dtNavMesh& mesh, nav_poly_mesh_tables& tables)
+{
     const int max_tiles = mesh.getMaxTiles();
-    index->tile_offsets_.assign(size_t(max_tiles), UINT32_MAX);
-    index->tile_salts_.assign(size_t(max_tiles), 0);
-    index->tile_counts_.assign(size_t(max_tiles), 0);
+    tables.tile_offsets.assign(size_t(max_tiles), UINT32_MAX);
+    tables.tile_salts.assign(size_t(max_tiles), 0);
+    tables.tile_counts.assign(size_t(max_tiles), 0);
     uint32_t total = 0;
     for(int i = 0; i < max_tiles; ++i)
     {
@@ -634,20 +683,30 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
         {
             continue;
         }
-        index->tile_offsets_[size_t(i)] = total;
-        index->tile_salts_[size_t(i)] = tile->salt;
-        index->tile_counts_[size_t(i)] = uint32_t(tile->header->polyCount);
+        tables.tile_offsets[size_t(i)] = total;
+        tables.tile_salts[size_t(i)] = tile->salt;
+        tables.tile_counts[size_t(i)] = uint32_t(tile->header->polyCount);
         total += uint32_t(tile->header->polyCount);
     }
+    tables.slot_count = total;
+}
 
-    // Polygons joined both ways are on one island. A link joins its start both ways; its end only when it is two way,
-    // so a drop leads from one island to another. A link turned off joins nothing.
-    std::vector<uint32_t> parent(total);
-    for(uint32_t slot = 0; slot < total; ++slot)
+/**
+ * Joins in @p parent, a union-find over the slots, the polygons joined both ways, and lists in @p one_way the slots a
+ * way leads from and to one way only. A link joins its start both ways; its end only when it is two way, so a drop leads
+ * from one island to another. A link turned off joins nothing.
+ */
+void join_nav_islands(const dtNavMesh& mesh,
+                      const nav_poly_mesh_tables& tables,
+                      std::vector<uint32_t>& parent,
+                      std::vector<std::pair<uint32_t, uint32_t>>& one_way)
+{
+    parent.resize(tables.slot_count);
+    for(uint32_t slot = 0; slot < tables.slot_count; ++slot)
     {
         parent[slot] = slot;
     }
-    std::vector<std::pair<uint32_t, uint32_t>> one_way;
+    const int max_tiles = mesh.getMaxTiles();
     for(int i = 0; i < max_tiles; ++i)
     {
         const dtMeshTile* tile = mesh.getTile(i);
@@ -655,7 +714,7 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
         {
             continue;
         }
-        const uint32_t base = index->tile_offsets_[size_t(i)];
+        const uint32_t base = tables.tile_offsets[size_t(i)];
         const dtPolyRef tile_base = mesh.getPolyRefBase(tile);
         for(int p = 0; p < tile->header->polyCount; ++p)
         {
@@ -667,7 +726,7 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
             for(unsigned int k = tile->polys[p].firstLink; k != DT_NULL_LINK; k = tile->links[k].next)
             {
                 const dtPolyRef other_ref = tile->links[k].ref;
-                const int64_t neighbour = index->find_slot(other_ref);
+                const int64_t neighbour = tables.find_slot(other_ref);
                 if(neighbour < 0)
                 {
                     continue;
@@ -695,8 +754,12 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
             }
         }
     }
+}
 
-    // Each island's polygons, area, bounds and largest polygon.
+/// Numbers the islands of @p parent, the largest first, and gives each polygon its island's number.
+void number_nav_islands(const dtNavMesh& mesh, std::vector<uint32_t>& parent, nav_poly_mesh_tables& tables)
+{
+    const int max_tiles = mesh.getMaxTiles();
     struct gathered
     {
         nav_island island;
@@ -710,7 +773,7 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
         {
             continue;
         }
-        const uint32_t base = index->tile_offsets_[size_t(i)];
+        const uint32_t base = tables.tile_offsets[size_t(i)];
         for(int p = 0; p < tile->header->polyCount; ++p)
         {
             const dtPoly& poly = tile->polys[p];
@@ -760,21 +823,24 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
     {
         ordered[i].second.id = uint32_t(i + 1);
         island_of_root[ordered[i].first] = uint32_t(i + 1);
-        index->islands_.push_back(ordered[i].second);
+        tables.islands.push_back(ordered[i].second);
     }
-    index->island_of_.resize(total);
-    for(uint32_t slot = 0; slot < total; ++slot)
+    tables.island_of.resize(tables.slot_count);
+    for(uint32_t slot = 0; slot < tables.slot_count; ++slot)
     {
         const auto found = island_of_root.find(find_nav_root(parent, slot));
-        index->island_of_[slot] = found != island_of_root.end() ? found->second : 0;
+        tables.island_of[slot] = found != island_of_root.end() ? found->second : 0;
     }
+}
 
-    // Where the links that go one way lead, island to island, and everything each island gets to through them.
+/// Lists, for each island a way one way leads out of, every island it gets to through such ways.
+void find_nav_island_reach(const std::vector<std::pair<uint32_t, uint32_t>>& one_way, nav_poly_mesh_tables& tables)
+{
     std::unordered_map<uint32_t, std::set<uint32_t>> leads_to;
     for(const auto& [from, to] : one_way)
     {
-        const uint32_t a = index->island_of_[from];
-        const uint32_t b = index->island_of_[to];
+        const uint32_t a = tables.island_of[from];
+        const uint32_t b = tables.island_of[to];
         if(a != 0 && b != 0 && a != b)
         {
             leads_to[a].insert(b);
@@ -798,62 +864,129 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
                 open.insert(open.end(), further->second.begin(), further->second.end());
             }
         }
-        index->reach_[island] = std::vector<uint32_t>(reached.begin(), reached.end());
+        tables.reach[island] = std::vector<uint32_t>(reached.begin(), reached.end());
     }
+}
 
-    // The overlays, later ones over earlier ones.
-    if(!overlays.empty())
+/// Lists, by polygon, the links that lead onto it: a polygon's own links name only the links that leave from it.
+void find_nav_link_landings(const dtNavMesh& mesh, nav_poly_mesh_tables& tables)
+{
+    std::vector<std::pair<uint32_t, nav_link_landing>> found;
+    for(int i = 0; i < mesh.getMaxTiles(); ++i)
     {
-        index->overlay_.assign(total, NAV_NO_OVERLAY_AREA);
-        std::vector<nav_overlay_shape> shapes;
-        shapes.reserve(overlays.size());
-        for(const auto* mark : overlays)
+        const dtMeshTile* tile = mesh.getTile(i);
+        if(tile == nullptr || tile->header == nullptr)
         {
-            shapes.push_back(make_nav_overlay_shape(*mark));
+            continue;
         }
-        for(int i = 0; i < max_tiles; ++i)
+        const dtPolyRef base = mesh.getPolyRefBase(tile);
+        for(int c = 0; c < tile->header->offMeshConCount; ++c)
         {
-            const dtMeshTile* tile = mesh.getTile(i);
-            if(tile == nullptr || tile->header == nullptr)
+            const dtOffMeshConnection& connection = tile->offMeshCons[c];
+            const dtPoly& poly = tile->polys[connection.poly];
+            const bool two_way = (connection.flags & DT_OFFMESH_CON_BIDIR) != 0;
+            for(unsigned int k = poly.firstLink; k != DT_NULL_LINK; k = tile->links[k].next)
             {
-                continue;
-            }
-            const uint32_t base = index->tile_offsets_[size_t(i)];
-            for(int p = 0; p < tile->header->polyCount; ++p)
-            {
-                for(const auto& shape : shapes)
+                // A link's edge 1 names the polygon at its end, its edge 0 the one at its start.
+                const dtLink& end = tile->links[k];
+                const bool leads_onto = end.edge == 1 || (end.edge == 0 && two_way);
+                const int64_t slot = end.ref != 0 && leads_onto ? tables.find_slot(end.ref) : -1;
+                if(slot >= 0)
                 {
-                    if(does_nav_mark_cover_polygon(shape, *tile, tile->polys[p]))
-                    {
-                        index->overlay_[base + uint32_t(p)] = shape.mark->area;
-                    }
+                    found.push_back({uint32_t(slot), {base | dtPolyRef(connection.poly), uint8_t(end.edge == 1 ? 0 : 1)}});
                 }
             }
         }
     }
-    return index;
+    tables.landing_offsets.assign(size_t(tables.slot_count) + 1, 0);
+    for(const auto& item : found)
+    {
+        ++tables.landing_offsets[size_t(item.first) + 1];
+    }
+    for(size_t slot = 1; slot < tables.landing_offsets.size(); ++slot)
+    {
+        tables.landing_offsets[slot] += tables.landing_offsets[slot - 1];
+    }
+    tables.landings.resize(found.size());
+    std::vector<uint32_t> next(tables.landing_offsets.begin(), tables.landing_offsets.end() - 1);
+    for(const auto& item : found)
+    {
+        tables.landings[next[item.first]++] = item.second;
+    }
 }
 
-auto nav_poly_index::find_slot(uint64_t polygon) const -> int64_t
+auto make_nav_poly_mesh_tables(const dtNavMesh& mesh) -> std::shared_ptr<const nav_poly_mesh_tables>
 {
-    const uint64_t salt_mask = (uint64_t(1) << DT_SALT_BITS) - 1;
-    const uint64_t tile_mask = (uint64_t(1) << DT_TILE_BITS) - 1;
-    const uint64_t poly_mask = (uint64_t(1) << DT_POLY_BITS) - 1;
-    const auto salt = uint32_t((polygon >> (DT_POLY_BITS + DT_TILE_BITS)) & salt_mask);
-    const auto tile = size_t((polygon >> DT_POLY_BITS) & tile_mask);
-    const auto poly = uint32_t(polygon & poly_mask);
-    if(tile >= tile_offsets_.size() || tile_offsets_[tile] == UINT32_MAX || tile_salts_[tile] != salt ||
-       poly >= tile_counts_[tile])
+    auto tables = std::make_shared<nav_poly_mesh_tables>();
+    place_nav_poly_slots(mesh, *tables);
+    std::vector<uint32_t> parent;
+    std::vector<std::pair<uint32_t, uint32_t>> one_way;
+    join_nav_islands(mesh, *tables, parent, one_way);
+    number_nav_islands(mesh, parent, *tables);
+    find_nav_island_reach(one_way, *tables);
+    find_nav_link_landings(mesh, *tables);
+    return tables;
+}
+
+/// The area @p overlays give each polygon of @p tables, by slot, later ones over earlier ones; empty without overlays.
+auto get_nav_overlay_areas(const dtNavMesh& mesh,
+                           const nav_poly_mesh_tables& tables,
+                           const std::vector<const nav_area_mark*>& overlays) -> std::vector<uint8_t>
+{
+    if(overlays.empty())
     {
-        return -1;
+        return {};
     }
-    return int64_t(tile_offsets_[tile]) + int64_t(poly);
+    std::vector<nav_overlay_shape> shapes;
+    shapes.reserve(overlays.size());
+    for(const auto* mark : overlays)
+    {
+        shapes.push_back(make_nav_overlay_shape(*mark));
+    }
+    std::vector<uint8_t> areas(tables.slot_count, NAV_NO_OVERLAY_AREA);
+    for(int i = 0; i < mesh.getMaxTiles(); ++i)
+    {
+        const dtMeshTile* tile = mesh.getTile(i);
+        if(tile == nullptr || tile->header == nullptr)
+        {
+            continue;
+        }
+        const uint32_t base = tables.tile_offsets[size_t(i)];
+        for(int p = 0; p < tile->header->polyCount; ++p)
+        {
+            for(const auto& shape : shapes)
+            {
+                if(does_nav_mark_cover_polygon(shape, *tile, tile->polys[p]))
+                {
+                    areas[base + uint32_t(p)] = shape.mark->area;
+                }
+            }
+        }
+    }
+    return areas;
+}
+
+} // namespace
+
+auto nav_poly_index::make(const dtNavMesh& mesh,
+                          uint64_t epoch,
+                          uint64_t revision,
+                          const std::vector<const nav_area_mark*>& overlays,
+                          const nav_poly_index* previous) -> std::shared_ptr<const nav_poly_index>
+{
+    auto index = std::make_shared<nav_poly_index>();
+    index->epoch_ = epoch;
+    index->revision_ = revision;
+    const bool is_same_mesh = previous != nullptr && previous->epoch_ == epoch && previous->revision_ == revision;
+    index->mesh_ = is_same_mesh ? previous->mesh_ : make_nav_poly_mesh_tables(mesh);
+    index->overlay_ = get_nav_overlay_areas(mesh, *index->mesh_, overlays);
+    return index;
 }
 
 auto nav_poly_index::find_island(uint64_t polygon) const -> uint32_t
 {
-    const int64_t slot = find_slot(polygon);
-    return slot >= 0 ? island_of_[size_t(slot)] : 0;
+    const int64_t slot = mesh_->find_slot(polygon);
+    return slot >= 0 ? mesh_->island_of[size_t(slot)] : 0;
 }
 
 auto nav_poly_index::can_reach(uint32_t from, uint32_t to) const -> bool
@@ -866,8 +999,8 @@ auto nav_poly_index::can_reach(uint32_t from, uint32_t to) const -> bool
     {
         return true;
     }
-    const auto found = reach_.find(from);
-    return found != reach_.end() && std::binary_search(found->second.begin(), found->second.end(), to);
+    const auto found = mesh_->reach.find(from);
+    return found != mesh_->reach.end() && std::binary_search(found->second.begin(), found->second.end(), to);
 }
 
 auto nav_poly_index::find_overlay_area(uint64_t polygon) const -> uint8_t
@@ -876,7 +1009,7 @@ auto nav_poly_index::find_overlay_area(uint64_t polygon) const -> uint8_t
     {
         return NAV_NO_OVERLAY_AREA;
     }
-    const int64_t slot = find_slot(polygon);
+    const int64_t slot = mesh_->find_slot(polygon);
     return slot >= 0 ? overlay_[size_t(slot)] : NAV_NO_OVERLAY_AREA;
 }
 
@@ -891,9 +1024,21 @@ auto nav_poly_index::has_overlay() const -> bool
     return !overlay_.empty();
 }
 
+auto nav_poly_index::get_landings(uint64_t polygon) const -> hpp::span<const nav_link_landing>
+{
+    const int64_t slot = mesh_->find_slot(polygon);
+    if(slot < 0)
+    {
+        return {};
+    }
+    const uint32_t first = mesh_->landing_offsets[size_t(slot)];
+    const uint32_t last = mesh_->landing_offsets[size_t(slot) + 1];
+    return {mesh_->landings.data() + first, size_t(last - first)};
+}
+
 auto nav_poly_index::get_islands() const -> const std::vector<nav_island>&
 {
-    return islands_;
+    return mesh_->islands;
 }
 
 auto nav_poly_index::get_epoch() const -> uint64_t
@@ -971,7 +1116,7 @@ auto find_nav_path(const nav_world& world,
                    nav_path& out) -> bool
 {
     const auto started = std::chrono::steady_clock::now();
-    out = nav_path{};
+    out.reset();
     nav_query_context context;
     if(open_nav_query(world, filter, context, out.reason))
     {
@@ -1070,7 +1215,7 @@ auto check_nav_reachable(const nav_world& world, const math::vec3& from, const m
     }
     // The islands do not know the areas this filter keeps off, or do not know these polygons yet.
     nav_path path;
-    search_nav_corridor(context, start, target, path);
+    search_nav_corridor(context, start, target, path, nav_path_detail::corridor);
     result.searched = true;
     result.is_reachable = path.status == nav_path_status::complete;
     result.reason = result.is_reachable ? std::string() : path.reason;

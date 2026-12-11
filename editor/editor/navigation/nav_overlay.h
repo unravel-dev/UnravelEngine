@@ -61,11 +61,7 @@ public:
     }
     void set_colors(nav_overlay_colors colors);
 
-    /// The island drawn bright while the rest dims; 0 for none.
-    auto get_focus_island() const -> uint32_t
-    {
-        return focus_island_;
-    }
+    /// Draws island @p island bright while the rest dims; 0 for none.
     void set_focus_island(uint32_t island);
 
     /// The colour island @p island is drawn in.
@@ -73,6 +69,12 @@ public:
 
     /// @p color with @p alpha, both 0 to 1, as debug draw takes a colour: ABGR, 8 bits a channel.
     static auto to_abgr(const math::color& color, float alpha) -> uint32_t;
+
+    /// @p point as debug draw takes a point.
+    static auto to_point(const math::vec3& point) -> bx::Vec3
+    {
+        return {point.x, point.y, point.z};
+    }
 
     /// How many geometries the overlay holds: what it costs in draws.
     auto get_geometry_count() const -> size_t;

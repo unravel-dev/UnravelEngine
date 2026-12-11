@@ -20,8 +20,8 @@
  *   - a Nav Link added in play builds the tile it starts in again and a path crosses it into the next tile; turned off
  *     through its component no path crosses, and play's end puts the baked tiles back;
  *   - two scenes that stream in have their files read on the background pool and their tiles put in within the
- *     frame's budget, nearest the camera first; their tiles stitch, and an unloaded scene's tiles go at once, waiting
- *     ones included;
+ *     frame's budget, nearest the camera first, and nearest where it stands now once it moves; their tiles stitch, and
+ *     an unloaded scene's tiles go at once, waiting ones included;
  *   - a Nav Build Around keeps the tiles of a Bake In Game volume built within its Build Radius as it moves, drops
  *     those past its Drop Radius and keeps those between, and BuildAsync then builds only round it.
  */
@@ -31,6 +31,7 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
 #include <engine/meta/ecs/components/nav_components.hpp>
+#include <engine/navigation/ecs/components/nav_area_component.h>
 #include <engine/navigation/ecs/components/nav_build_around_component.h>
 #include <engine/navigation/ecs/components/nav_link_component.h>
 #include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
@@ -169,8 +170,8 @@ struct runtime_play
     {
         system.sync_volumes(registry, world, true);
         system.sync_area_overlays(registry, world, true);
-        nav_system::sync_links(registry, world);
-        system.sync_runtime(registry, world, true, world.get_agent_types(), world.get_tile_size(), dt, {});
+        system.sync_links(registry, world);
+        system.update_runtime(registry, world, dt, {});
         world.sync(budget);
         note_progress();
     }
@@ -208,7 +209,7 @@ struct runtime_play
     /// The end of play, as the engine runs it.
     void end(entt::registry& registry)
     {
-        system.sync_runtime(registry, world, false, {}, world.get_tile_size(), 0.0f, {});
+        system.end_runtime(world);
         system.sync_volumes(registry, world, false);
         system.sync_area_overlays(registry, world, false);
     }
@@ -475,6 +476,45 @@ void test_link_added_in_play()
     check(!play.reaches(west, east), "after play the baked gap is back");
 }
 
+void test_area_of_another_scene_cuts_when_a_scene_loads()
+{
+    doorway_scene level;
+    auto& registry = *level.scn.registry;
+    runtime_play play;
+    const auto data = play.bake(registry, level.volume);
+    require(data != nullptr, "the doorway bakes");
+    const auto baked = get_baked_tiles(*data);
+    play.frame(registry, runtime_frame_dt);
+    require(play.reaches(west_of_door, east_of_door), "a path goes through the open doorway");
+
+    // A scene with a volume of its own loads far off, and in the same frame a Not Walkable area that shuts the
+    // doorway appears in the scene that was there: the baked tiles do not hold it.
+    play.built.clear();
+    auto loaded = add_runtime_volume(registry,
+                                     "loaded",
+                                     math::vec3(200.0f, 2.0f, 8.0f),
+                                     math::vec3(14.0f, 8.0f, 14.0f),
+                                     nav_runtime_updates::obstacles);
+    loaded.get_or_emplace<root_component>().group = FIRST_ADDITIVE_SCENE_GROUP;
+    auto gate = scene::create_entity(registry, "gate");
+    (void)gate.get_or_emplace<active_component>();
+    gate.get_or_emplace<root_component>().group = MAIN_SCENE_GROUP;
+    gate.get<transform_component>().set_position_global(math::vec3(24.0f, 1.0f, 8.0f));
+    auto& area = gate.emplace<nav_area_component>();
+    area.mode = nav_area_mode::mark_volume;
+    area.area.index = nav_area::not_walkable;
+    area.size = math::vec3(2.0f, 4.0f, 4.0f);
+    const bool rebuilt = play.run_until(registry,
+                                        runtime_frame_dt,
+                                        [&]
+                                        {
+                                            return play.built.count({1, 0}) == 1;
+                                        });
+    check(rebuilt && play.built[{1, 0}] != baked.at({1, 0}), "the gate's tile is built again with the gate cut out");
+    check(!play.reaches(west_of_door, east_of_door), "no path goes through the shut doorway");
+    play.end(registry);
+}
+
 void test_game_builds_a_large_level()
 {
     scene scn("level");
@@ -671,6 +711,24 @@ void test_streamed_scenes_stitch_and_unload()
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     check(system.get_pending_tile_count() > 0, "a scene loaded again waits for its tiles");
+    // The camera crosses to the far west corner: the waiting tiles are put in order for where it stands now.
+    std::set<nav_tile_coord> in_before;
+    for(const auto& [coord, tile] : world.get_tiles(0))
+    {
+        in_before.insert(coord);
+    }
+    one_tile.views = {math::vec3(0.0f, 0.0f, 0.0f)};
+    system.sync_volumes(registry, world, true, one_tile);
+    std::vector<nav_tile_coord> put_now;
+    for(const auto& [coord, tile] : world.get_tiles(0))
+    {
+        if(in_before.count(coord) == 0)
+        {
+            put_now.push_back(coord);
+        }
+    }
+    check(put_now.size() == 1 && put_now.front() == nav_tile_coord{2, 0},
+          "after the camera moved, the waiting tile nearest it goes in next");
     east.unload();
     system.sync_volumes(registry, world, true, one_tile);
     check(system.get_pending_tile_count() == 0, "the tiles of a scene that went are no longer waited for");
@@ -813,6 +871,7 @@ void run_navigation_runtime_suite(rtti::context& ctx)
     RUN_CASE(test_carve_on_the_main_thread());
     RUN_CASE(test_collider_added_in_play());
     RUN_CASE(test_link_added_in_play());
+    RUN_CASE(test_area_of_another_scene_cuts_when_a_scene_loads());
     RUN_CASE(test_game_builds_a_large_level());
     RUN_CASE(test_streamed_scenes_stitch_and_unload());
     RUN_CASE(test_builds_around_an_entity());

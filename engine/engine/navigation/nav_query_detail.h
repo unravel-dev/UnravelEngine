@@ -5,6 +5,8 @@
 #include <engine/navigation/nav_settings.h>
 #include <engine/navigation/nav_world.h>
 
+#include <hpp/string_view.hpp>
+
 #include <DetourCommon.h>
 #include <DetourNavMesh.h>
 #include <DetourNavMeshQuery.h>
@@ -185,7 +187,8 @@ struct nav_query_context
     std::shared_ptr<const nav_poly_index> index;
     nav_engine_filter filter;
     uint32_t agent_type = 0;
-    std::string agent_name;
+    /// The agent type's name, as the world holds it.
+    hpp::string_view agent_name;
     float agent_height = 2.0f;
 };
 
@@ -213,6 +216,15 @@ auto snap_to_nav(const nav_query_context& context, const math::vec3& point, floa
 /// The hit at @p position on polygon @p ref, with its area and island.
 auto make_nav_hit(const nav_query_context& context, dtPolyRef ref, const math::vec3& position, float distance) -> nav_hit;
 
+/// What a path search fills in.
+enum class nav_path_detail : uint8_t
+{
+    /// The corners, the length and the cost too.
+    full,
+    /// The corridor, and the end alone as its one corner: an agent finds its corners as it walks.
+    corridor,
+};
+
 /**
  * @brief The path from @p start, a point already on the mesh, to @p to in an open @p context: the target snaps onto
  * the mesh, a target on another island ends the path at the nearest point the start connects to, and the reason says
@@ -222,7 +234,8 @@ void search_nav_path_from(nav_query_context& context,
                           const nav_snap& start,
                           const math::vec3& from,
                           const math::vec3& to,
-                          nav_path& out);
+                          nav_path& out,
+                          nav_path_detail detail = nav_path_detail::full);
 
 /// What a search over the tiles' graphs came to.
 enum class nav_route_outcome

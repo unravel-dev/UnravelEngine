@@ -131,6 +131,9 @@ ENGINE_EXPORT auto get_nav_link_sources(const entt::registry& registry) -> std::
 /// A content hash of @p links, in order: where they are and how they are crossed, not whether they are on.
 ENGINE_EXPORT auto hash_nav_links(const std::vector<nav_link_source>& links) -> uint64_t;
 
+/// hash_nav_links of a list that holds @p link alone.
+ENGINE_EXPORT auto hash_nav_link(const nav_link_source& link) -> uint64_t;
+
 /// Appends the links of @p links that start in the tile square @p square, across x and z, in their order: what a tile
 /// build adds.
 ENGINE_EXPORT void add_nav_links(const std::vector<nav_link_source>& links,

@@ -2,7 +2,6 @@
 
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/meta/navigation/nav_data.hpp>
-#include <engine/navigation/nav_world.h>
 
 #include <filesystem/pack.h>
 #include <logging/logging.h>
@@ -189,44 +188,6 @@ auto write_nav_data_bytes(const nav_data& data) -> std::vector<uint8_t>
 auto read_nav_data_bytes(const std::vector<uint8_t>& bytes) -> std::shared_ptr<nav_data>
 {
     return read_nav_data_buffer(bytes.data(), bytes.size());
-}
-
-auto add_nav_data_to_world(const nav_data& data,
-                           nav_world& world,
-                           uint64_t owner,
-                           const std::vector<uint64_t>& config_hashes) -> size_t
-{
-    if(!data.is_current() || data.tile_size != world.get_tile_size())
-    {
-        return 0;
-    }
-    size_t added = 0;
-    const auto& agent_types = world.get_agent_types();
-    for(const auto& agent : data.agent_types)
-    {
-        const auto found = find_nav_agent_type(agent_types, agent.name);
-        if(!found)
-        {
-            continue;
-        }
-        const uint32_t index = *found;
-        if(index >= config_hashes.size() || config_hashes[index] != agent.config_hash)
-        {
-            continue;
-        }
-        for(const auto& tile : agent.tiles)
-        {
-            std::shared_ptr<const std::vector<uint8_t>> cache;
-            if(!tile.voxel_cache.empty())
-            {
-                cache = std::make_shared<const std::vector<uint8_t>>(tile.voxel_cache);
-            }
-            const auto commit =
-                world.set_tile(index, {tile.x, tile.z}, owner, tile.data, tile.source_hash, std::move(cache), tile.graph);
-            added += commit == nav_tile_commit::added ? 1 : 0;
-        }
-    }
-    return added;
 }
 
 auto read_nav_tile_header(const std::vector<uint8_t>& data, dtMeshHeader& header) -> bool

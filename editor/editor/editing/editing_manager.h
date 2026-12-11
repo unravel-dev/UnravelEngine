@@ -526,7 +526,8 @@ struct editing_manager
     void clear_unsaved_changes() { has_unsaved_changes_ = false; }
     /// Marks the scene as changed with no undo step: for a value derived from it, such as a navigation bake key.
     void mark_unsaved_changes() { has_unsaved_changes_ = true; }
-    /// Rises with every action that changes scene content and every undo and redo, in edit mode and in play.
+    /// Rises with every action that changes scene content, every undo and redo, in edit mode and in play, and when the
+    /// scene is opened or closed (clear).
     auto get_edit_revision() const -> uint64_t { return edit_revision_; }
 
     /// Starts a new undo step: the next action never merges into the previous one. For edits made outside a

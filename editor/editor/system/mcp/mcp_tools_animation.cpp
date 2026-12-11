@@ -35,15 +35,6 @@ auto json_float(float value) -> std::string
     return std::isfinite(value) ? fmt::format("{:.4f}", value) : std::string("0");
 }
 
-/// A reflected enum value as its reflected name in JSON: the spelling assets_set_properties_batch takes.
-template<typename Enum>
-auto enum_name_json(rtti::context& ctx, Enum value) -> std::string
-{
-    entt::meta_any any{value};
-    const auto json = meta_value_to_json(ctx, any);
-    return json ? *json : std::string("null");
-}
-
 /// Clips of a player state with their weights, as JSON.
 auto state_clips_json(const animation_state& state) -> std::string
 {

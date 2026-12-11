@@ -32,11 +32,7 @@ auto make_script_filter(int agent_type, uint32_t excluded_areas, const float* co
 {
     nav_query_filter filter;
     filter.agent_type = uint32_t(std::max(agent_type, 0));
-    filter.excluded_areas = excluded_areas;
-    if(costs != nullptr)
-    {
-        std::copy_n(costs, NAV_MAX_AREAS, filter.costs.begin());
-    }
+    filter.set_areas(excluded_areas, costs);
     return filter;
 }
 
@@ -77,11 +73,10 @@ auto get_script_path_requests() -> script_path_requests&
     return requests;
 }
 
-/// Makes @p path the one the script reads next, and tells it what it holds.
-void hand_path_to_script(nav_path path, managed_nav_path_info* info)
+/// Tells the script what the path it reads next holds.
+void describe_path_to_script(managed_nav_path_info* info)
 {
-    auto& last = get_script_last_path();
-    last = std::move(path);
+    const auto& last = get_script_last_path();
     info->status = int32_t(last.status);
     info->corner_count = int32_t(last.corners.size());
     info->length = last.length;
@@ -115,18 +110,19 @@ auto internal_m2n_navigation_find_path(managed_nav_path_info* info,
                                        uint32_t excluded_areas,
                                        const float* costs) -> bool
 {
-    nav_path path;
+    // Found where the script reads it, whose lists keep their memory from one path to the next.
+    auto& path = get_script_last_path();
     if(const auto* world = find_script_nav_world())
     {
         find_nav_path(*world, from, to, make_script_filter(agent_type, excluded_areas, costs), path);
     }
     else
     {
+        path.reset();
         path.reason = "Navigation is not running.";
     }
-    const bool is_complete = path.status == nav_path_status::complete;
-    hand_path_to_script(std::move(path), info);
-    return is_complete;
+    describe_path_to_script(info);
+    return path.status == nav_path_status::complete;
 }
 
 auto internal_m2n_navigation_copy_path_corners(managed_vector3* corners, int capacity) -> int
@@ -224,7 +220,7 @@ auto internal_m2n_navigation_get_agent_type_name(int index) -> std::string
 
 auto internal_m2n_navigation_find_area(const std::string& name) -> int
 {
-    const auto areas = get_project_nav_areas(engine::context());
+    const auto& areas = get_project_nav_areas(engine::context());
     const auto it = std::find_if(areas.begin(),
                                  areas.end(),
                                  [&](const nav_area_type& area)
@@ -236,7 +232,7 @@ auto internal_m2n_navigation_find_area(const std::string& name) -> int
 
 auto internal_m2n_navigation_get_area_name(int index) -> std::string
 {
-    const auto areas = get_project_nav_areas(engine::context());
+    const auto& areas = get_project_nav_areas(engine::context());
     return index >= 0 && size_t(index) < areas.size() ? areas[size_t(index)].name : std::string();
 }
 
@@ -270,18 +266,18 @@ auto internal_m2n_navigation_take_request_path(uint32_t request, managed_nav_pat
 {
     auto& requests = get_script_path_requests().requests;
     const auto it = requests.find(request);
-    nav_path path;
+    auto& path = get_script_last_path();
     if(it == requests.end() || !it->second->is_done())
     {
+        path.reset();
         path.reason = "The path request was not answered: navigation is not running, or it was cancelled.";
     }
     else
     {
         path = it->second->get_path();
     }
-    const bool is_complete = path.status == nav_path_status::complete;
-    hand_path_to_script(std::move(path), info);
-    return is_complete;
+    describe_path_to_script(info);
+    return path.status == nav_path_status::complete;
 }
 
 void internal_m2n_navigation_forget_request(uint32_t request)

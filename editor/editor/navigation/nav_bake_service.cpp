@@ -2,6 +2,7 @@
 #include "nav_editing.h"
 
 #include <editor/editing/editing_manager.h>
+#include <editor/format/format_bytes.h>
 
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/scene.h>
@@ -30,8 +31,11 @@ namespace
 {
 /// How long a volume holds still before its file is written: a drag writes one file, not one a check.
 constexpr std::chrono::milliseconds NAV_WRITE_DELAY{1000};
-/// How often the volumes are planned again: each plan gathers what the volumes build from.
+/// How often the volumes are checked: their builds requested, their files made and their statuses read.
 constexpr std::chrono::milliseconds NAV_CHECK_INTERVAL{100};
+/// How often a check gathers what the volumes build from with no edit since the last gather: what changes the
+/// scene outside an edit (an asset imported again, a script that runs in edit mode) is seen within this.
+constexpr std::chrono::milliseconds NAV_QUIET_GATHER_INTERVAL{1000};
 /// The files written for a volume this session that stay: the current one and the one before, for an undo.
 constexpr size_t NAV_KEPT_FILES = 2;
 
@@ -79,15 +83,6 @@ auto is_playing(rtti::context& ctx) -> bool
 
 } // namespace
 
-auto format_nav_bytes(size_t bytes) -> std::string
-{
-    if(bytes >= size_t(1) << 20u)
-    {
-        return fmt::format("{:.1f} MiB", double(bytes) / double(1u << 20u));
-    }
-    return fmt::format("{:.0f} KiB", double(bytes) / 1024.0);
-}
-
 auto describe_nav_volume_status(const nav_volume_status& status) -> std::string
 {
     switch(status.state)
@@ -116,7 +111,7 @@ auto describe_nav_volume_status(const nav_volume_status& status) -> std::string
             return fmt::format("Ready: {} tiles, {} polygons, {}.",
                                status.tiles,
                                status.polygons,
-                               format_nav_bytes(status.mesh_bytes + status.graph_bytes + status.cache_bytes));
+                               format_bytes(uint64_t(status.mesh_bytes + status.graph_bytes + status.cache_bytes), 1));
     }
 }
 
@@ -307,7 +302,7 @@ void nav_bake_service::on_frame_update(rtti::context& ctx, const frame_times& ti
     {
         checked_ = now;
         APP_SCOPE_PERF("Navigation/Bake Check");
-        check(ctx);
+        check(ctx, now);
         ++check_count_;
     }
     write_settled(now);
@@ -342,7 +337,26 @@ void nav_bake_service::on_tile_built(const nav_build_result& result)
         nav_built_tile{result.source_hash, result.output.data, result.output.voxel_cache, result.output.graph};
 }
 
-void nav_bake_service::check(rtti::context& ctx)
+auto nav_bake_service::is_gather_due(rtti::context& ctx,
+                                     const std::vector<nav_volume_info>& volumes,
+                                     std::chrono::steady_clock::time_point now) const -> bool
+{
+    if(wants_gather_ || wants_all_ || now - gathered_ >= NAV_QUIET_GATHER_INTERVAL ||
+       ctx.get_cached<editing_manager>().get_edit_revision() != gathered_revision_)
+    {
+        return true;
+    }
+    // A volume not planned yet, or one whose sources still load, needs them each check.
+    return std::any_of(volumes.begin(),
+                       volumes.end(),
+                       [&](const nav_volume_info& volume)
+                       {
+                           const auto found = bakes_.find(volume.owner);
+                           return found == bakes_.end() || !found->second.plan || found->second.waiting > 0;
+                       });
+}
+
+void nav_bake_service::check(rtti::context& ctx, std::chrono::steady_clock::time_point now)
 {
     auto& world = ctx.get_cached<nav_world>();
     auto& system = ctx.get_cached<nav_system>();
@@ -355,6 +369,7 @@ void nav_bake_service::check(rtti::context& ctx)
         {
             bake.pending.clear();
         }
+        wants_gather_ = true;
     }
     auto& scn = ctx.get_cached<ecs>().get_scene();
     std::vector<nav_volume_info> volumes;
@@ -391,8 +406,16 @@ void nav_bake_service::check(rtti::context& ctx)
     const auto built_here = get_nav_volumes_baked(volumes, nav_bake::in_editor);
     if(!built_here.empty())
     {
+        // Between gathers the plans stand: only an edit, a load or the quiet interval changes what they come from.
+        const bool is_gathering = is_gather_due(ctx, built_here, now);
         nav_scene_sources sources;
-        sources.gather(*scn.registry, built_here, project.tile_size);
+        if(is_gathering)
+        {
+            sources.gather(*scn.registry, built_here, project.tile_size);
+            gathered_ = now;
+            gathered_revision_ = ctx.get_cached<editing_manager>().get_edit_revision();
+            wants_gather_ = false;
+        }
         const uint64_t settings_hash = get_settings_hash(project);
         // Builds lost to a scheduler that went idle are requested again.
         const bool is_scheduler_idle = world.get_scheduler().is_idle();
@@ -417,18 +440,21 @@ void nav_bake_service::check(rtti::context& ctx)
             }
             bake.info = volume;
             bake.entity = volume.entity;
-            bake.waiting = sources.get_pending(volume);
             if(is_scheduler_idle)
             {
                 bake.pending.clear();
             }
-            const uint64_t signature = get_volume_signature(volume, sources.get_hash(), settings_hash);
-            if(signature != bake.signature || !bake.plan)
+            if(is_gathering)
             {
-                bake.signature = signature;
-                auto plan = std::make_shared<nav_volume_plan>(
-                    plan_nav_volume(volume, sources, project.agent_types, project.tile_size, project.area_costs));
-                take_plan(ctx, bake, std::move(plan));
+                bake.waiting = sources.get_pending(volume);
+                const uint64_t signature = get_volume_signature(volume, sources.get_hash(), settings_hash);
+                if(signature != bake.signature || !bake.plan)
+                {
+                    bake.signature = signature;
+                    auto plan = std::make_shared<nav_volume_plan>(
+                        plan_nav_volume(volume, sources, project.agent_types, project.tile_size, project.area_costs));
+                    take_plan(ctx, bake, std::move(plan));
+                }
             }
             const bool may_build = bake.waiting == 0 && !bake.held && (auto_rebuild_ || bake.wanted);
             if(may_build && bake.errors.empty())
@@ -480,12 +506,7 @@ void nav_bake_service::take_plan(rtti::context& ctx, volume_bake& bake, std::sha
                 {
                     continue;
                 }
-                std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
-                if(!tile.voxel_cache.empty())
-                {
-                    voxel_cache = std::make_shared<const std::vector<uint8_t>>(tile.voxel_cache);
-                }
-                bake.built[key] = nav_built_tile{tile.source_hash, tile.data, std::move(voxel_cache), tile.graph};
+                bake.built[key] = nav_built_tile{tile.source_hash, tile.data, tile.voxel_cache, tile.graph};
             }
         }
     }
@@ -768,7 +789,7 @@ void nav_bake_service::update_statuses(rtti::context& ctx, const std::vector<nav
         {
             status.problems.push_back(fmt::format("Its voxel cache takes {}: set Runtime Updates to Off or Detail to "
                                                   "Coarse if nothing changes it in play.",
-                                                  format_nav_bytes(status.cache_bytes)));
+                                                  format_bytes(uint64_t(status.cache_bytes), 1)));
         }
 
         if(bake.held)

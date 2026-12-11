@@ -60,13 +60,40 @@ auto get_builtin_nav_areas() -> std::vector<nav_area_type>
     };
 }
 
-auto get_project_nav_areas(rtti::context& ctx) -> std::vector<nav_area_type>
+auto get_project_nav_areas(rtti::context& ctx) -> const std::vector<nav_area_type>&
 {
     if(ctx.has<settings>() && !ctx.get<settings>().navigation.areas.empty())
     {
         return ctx.get<settings>().navigation.areas;
     }
-    return get_builtin_nav_areas();
+    static const std::vector<nav_area_type> builtin = get_builtin_nav_areas();
+    return builtin;
+}
+
+auto get_nav_project_settings(rtti::context& ctx) -> nav_project_settings
+{
+    nav_project_settings result;
+    if(ctx.has<settings>())
+    {
+        const auto& navigation = ctx.get<settings>().navigation;
+        result.agent_types = navigation.agent_types;
+        for(const auto& area : navigation.areas)
+        {
+            result.area_costs.push_back(area.cost);
+        }
+    }
+    if(result.agent_types.empty())
+    {
+        result.agent_types.emplace_back();
+    }
+    result.tile_size = get_nav_project_tile_size(ctx);
+    return result;
+}
+
+auto get_nav_project_tile_size(rtti::context& ctx) -> float
+{
+    const float size = ctx.has<settings>() ? ctx.get<settings>().navigation.tile_size : 0.0f;
+    return size > 0.0f ? size : NAV_DEFAULT_TILE_SIZE;
 }
 
 auto get_nav_area_color(const std::vector<nav_area_type>& areas, uint32_t area) -> math::color

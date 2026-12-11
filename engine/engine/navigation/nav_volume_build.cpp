@@ -88,8 +88,6 @@ auto get_nav_area_volume(entt::const_handle entity) -> nav_area_volume
         volume.mark.radius = size.x * 0.5f;
         volume.mark.height = size.y;
         volume.mark.area = area.area.index;
-        volume.bounds = math::bbox(volume.mark.base - math::vec3(volume.mark.radius, 0.0f, volume.mark.radius),
-                                   volume.mark.base + math::vec3(volume.mark.radius, size.y, volume.mark.radius));
     }
     else
     {
@@ -97,14 +95,8 @@ auto get_nav_area_volume(entt::const_handle entity) -> nav_area_volume
         const math::vec3 axis = transform.get_rotation_global() * math::vec3(1.0f, 0.0f, 0.0f);
         const float yaw = std::atan2(-axis.z, axis.x);
         volume.mark = nav_area_mark::make_box(center, size * 0.5f, yaw, area.area.index);
-        math::bbox bounds;
-        for(const auto& corner : volume.mark.footprint)
-        {
-            bounds.add_point(math::vec3(corner.x, volume.mark.min_y, corner.y));
-            bounds.add_point(math::vec3(corner.x, volume.mark.max_y, corner.y));
-        }
-        volume.bounds = bounds;
     }
+    volume.bounds = volume.mark.get_bounds();
     volume.hash = mix_nav_value(hash_nav_area_mark(volume.mark), volume.agent_types);
     return volume;
 }
@@ -186,19 +178,33 @@ auto get_nav_link_sources(const entt::registry& registry) -> std::vector<nav_lin
     return links;
 }
 
+namespace
+{
+/// @p hash with @p link mixed in.
+auto mix_nav_link(uint64_t hash, const nav_link_source& link) -> uint64_t
+{
+    const float numbers[] = {link.start.x, link.start.y, link.start.z, link.end.x, link.end.y, link.end.z, link.width};
+    hash = mix_nav_hash(hash, numbers, sizeof(numbers));
+    hash = mix_nav_value(hash, link.two_way);
+    hash = mix_nav_value(hash, link.area);
+    hash = mix_nav_value(hash, uint8_t(link.traversal));
+    return mix_nav_value(hash, link.id);
+}
+} // namespace
+
 auto hash_nav_links(const std::vector<nav_link_source>& links) -> uint64_t
 {
     uint64_t hash = mix_nav_value(0, uint64_t(links.size()));
     for(const auto& link : links)
     {
-        const float numbers[] = {link.start.x, link.start.y, link.start.z, link.end.x, link.end.y, link.end.z, link.width};
-        hash = mix_nav_hash(hash, numbers, sizeof(numbers));
-        hash = mix_nav_value(hash, link.two_way);
-        hash = mix_nav_value(hash, link.area);
-        hash = mix_nav_value(hash, uint8_t(link.traversal));
-        hash = mix_nav_value(hash, link.id);
+        hash = mix_nav_link(hash, link);
     }
     return hash;
+}
+
+auto hash_nav_link(const nav_link_source& link) -> uint64_t
+{
+    return mix_nav_link(mix_nav_value(0, uint64_t(1)), link);
 }
 
 void add_nav_links(const std::vector<nav_link_source>& links, const math::bbox& square, std::vector<nav_link_source>& out)
@@ -568,10 +574,7 @@ auto assemble_nav_data(const nav_volume_plan& plan, const nav_built_tiles& built
             saved.z = tile.coord.z;
             saved.source_hash = tile.hash;
             saved.data = found->second.data;
-            if(found->second.voxel_cache)
-            {
-                saved.voxel_cache = *found->second.voxel_cache;
-            }
+            saved.voxel_cache = found->second.voxel_cache;
             saved.graph = found->second.graph;
             type.tiles.push_back(std::move(saved));
         }

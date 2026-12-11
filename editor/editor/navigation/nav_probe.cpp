@@ -29,11 +29,6 @@ constexpr size_t NAV_PROBE_MAX_CORRIDOR = 512;
 /// The most vertices one debug draw list takes.
 constexpr size_t NAV_PROBE_MAX_LIST = 30000;
 
-auto to_probe_vec(const math::vec3& value) -> bx::Vec3
-{
-    return {value.x, value.y, value.z};
-}
-
 auto get_probe_source_kind(nav_source_kind kind) -> const char*
 {
     switch(kind)
@@ -298,7 +293,7 @@ auto nav_probe::inspect_point(rtti::context& ctx, uint32_t agent_type, const mat
     report.position = hit->position;
     report.polygon = hit->polygon;
     report.area = hit->area;
-    const auto areas = get_project_nav_areas(ctx);
+    const auto& areas = get_project_nav_areas(ctx);
     report.area_name = get_nav_area_name(areas, hit->area);
     report.cost = world.get_area_cost(hit->area);
     report.island = hit->island;
@@ -569,8 +564,8 @@ void nav_probe::draw(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)
                 dd.encoder.setColor(nav_overlay::to_abgr(nav_overlay::get_island_color(reach_->island), 1.0f));
                 const math::vec3 at = reach_->position + math::vec3(0.0f, NAV_PROBE_LIFT, 0.0f);
                 dd.encoder.drawCircle(Axis::Y, at.x, at.y, at.z, 0.5f);
-                dd.encoder.moveTo(to_probe_vec(at));
-                dd.encoder.lineTo(to_probe_vec(at + math::vec3(0.0f, 2.0f, 0.0f)));
+                dd.encoder.moveTo(nav_overlay::to_point(at));
+                dd.encoder.lineTo(nav_overlay::to_point(at + math::vec3(0.0f, 2.0f, 0.0f)));
             }
             break;
         case nav_probe_mode::inspect:
@@ -592,8 +587,8 @@ void nav_probe::draw_links(rtti::context& ctx, gfx::dd_raii& dd)
     const auto draw_way = [&](const math::vec3& from, const math::vec3& to, uint32_t color)
     {
         dd.encoder.setColor(color);
-        dd.encoder.moveTo(to_probe_vec(from + lift));
-        dd.encoder.lineTo(to_probe_vec(to + lift));
+        dd.encoder.moveTo(nav_overlay::to_point(from + lift));
+        dd.encoder.lineTo(nav_overlay::to_point(to + lift));
         dd.encoder.drawCircle(Axis::Y, from.x, from.y + NAV_PROBE_LIFT, from.z, 0.12f);
         dd.encoder.drawCircle(Axis::Y, to.x, to.y + NAV_PROBE_LIFT, to.z, 0.2f);
     };
@@ -642,8 +637,8 @@ void nav_probe::draw_links(rtti::context& ctx, gfx::dd_raii& dd)
         if(link_hover_)
         {
             dd.encoder.setStipple(true, 1.0f);
-            dd.encoder.moveTo(to_probe_vec(*link_start_ + lift));
-            dd.encoder.lineTo(to_probe_vec(*link_hover_ + lift));
+            dd.encoder.moveTo(nav_overlay::to_point(*link_start_ + lift));
+            dd.encoder.lineTo(nav_overlay::to_point(*link_hover_ + lift));
             dd.encoder.setStipple(false);
         }
     }
@@ -679,10 +674,10 @@ void nav_probe::draw_path(rtti::context& ctx, gfx::dd_raii& dd)
     {
         dd.encoder.setColor(line_color);
         const math::vec3 lift(0.0f, NAV_PROBE_LIFT, 0.0f);
-        dd.encoder.moveTo(to_probe_vec(path_.corners.front() + lift));
+        dd.encoder.moveTo(nav_overlay::to_point(path_.corners.front() + lift));
         for(size_t i = 1; i < path_.corners.size(); ++i)
         {
-            dd.encoder.lineTo(to_probe_vec(path_.corners[i] + lift));
+            dd.encoder.lineTo(nav_overlay::to_point(path_.corners[i] + lift));
         }
         for(const auto& corner : path_.corners)
         {
@@ -694,8 +689,8 @@ void nav_probe::draw_path(rtti::context& ctx, gfx::dd_raii& dd)
     {
         dd.encoder.setColor(0xff4040ffu);
         dd.encoder.setStipple(true, 1.0f);
-        dd.encoder.moveTo(to_probe_vec(path_.corners.back() + math::vec3(0.0f, NAV_PROBE_LIFT, 0.0f)));
-        dd.encoder.lineTo(to_probe_vec(*path_end_ + math::vec3(0.0f, NAV_PROBE_LIFT, 0.0f)));
+        dd.encoder.moveTo(nav_overlay::to_point(path_.corners.back() + math::vec3(0.0f, NAV_PROBE_LIFT, 0.0f)));
+        dd.encoder.lineTo(nav_overlay::to_point(*path_end_ + math::vec3(0.0f, NAV_PROBE_LIFT, 0.0f)));
         dd.encoder.setStipple(false);
     }
     if(path_start_)
@@ -776,7 +771,7 @@ void nav_probe::draw_stage(rtti::context& ctx, gfx::dd_raii& dd)
         build.triangles.clear();
         build.lines.clear();
         const auto& stages = *report->stages;
-        const auto areas = get_project_nav_areas(ctx);
+        const auto& areas = get_project_nav_areas(ctx);
         const auto lift = math::vec3(0.0f, NAV_PROBE_LIFT, 0.0f);
         const auto add_cells = [&](const std::vector<nav_tile_stages::cell>& cells, bool by_region)
         {

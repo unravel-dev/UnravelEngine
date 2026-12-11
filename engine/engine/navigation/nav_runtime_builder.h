@@ -57,6 +57,13 @@ struct nav_runtime_frame
     float tile_size = NAV_DEFAULT_TILE_SIZE;
     /// What a metre of each of the project's areas costs, by area, for the tiles' graphs; null for 1 everywhere.
     const std::vector<float>* area_costs = nullptr;
+    /// The Mark Volume areas and the links of the scene this frame, and those the baked tiles were built with: as play
+    /// found them, and as each scene that loaded in play with volumes of its own brought them. Areas by id, links in
+    /// the order get_nav_link_sources gives.
+    const std::vector<nav_area_volume>* areas = nullptr;
+    const std::vector<nav_link_source>* links = nullptr;
+    const std::vector<nav_area_volume>* baked_areas = nullptr;
+    const std::vector<nav_link_source>* baked_links = nullptr;
     /// The game's time since the last frame, in seconds: 0 while paused.
     float dt = 0.0f;
     /// Where builds matter first: the cameras and the agents. Tiles nearer them are asked for first.
@@ -179,21 +186,33 @@ private:
         float drop_radius = 0.0f;
     };
 
-    void start(entt::registry& registry, const nav_runtime_frame& frame);
+    /// Where a Not Walkable area or the start of a link is: its hash and its box.
+    template<typename Id>
+    struct place
+    {
+        Id id{};
+        uint64_t hash = 0;
+        math::bbox box;
+    };
+    /// The places of areas and of links' starts, by id.
+    using area_place_list = std::vector<place<hpp::uuid>>;
+    using link_place_list = std::vector<place<uint32_t>>;
+
+    void start(const nav_runtime_frame& frame);
     void update_obstacles(entt::registry& registry, const nav_runtime_frame& frame);
     /**
-     * @brief When the volumes changed since the last frame (a scene loaded), takes the areas and links that came with
-     * them as they start, and lists the tiles under each obstacle cut out again.
+     * @brief When the volumes changed since the last frame (a scene loaded or unloaded), forgets the tiles of those
+     * that went and lists the tiles under each obstacle cut out again.
      */
-    void update_volumes(entt::registry& registry, const nav_runtime_frame& frame);
+    void update_volumes(const nav_runtime_frame& frame);
     /// Lists the tiles that hold @p state's carved marks and whether every volume under it rebuilds.
     void find_carved_tiles(obstacle_state& state, const nav_runtime_frame& frame) const;
-    void update_blocking_areas(entt::registry& registry);
-    /// Marks dirty the start tiles of the Nav Links added, moved or changed since the last frame.
-    void update_links(entt::registry& registry);
-    /// By link id: the link's hash and the box its start spans.
-    using link_place_map = std::map<uint32_t, std::pair<uint64_t, math::bbox>>;
-    static auto get_link_places(const std::vector<nav_link_source>& links) -> link_place_map;
+    /// Marks dirty the tiles under the Not Walkable areas added, moved, changed or gone since the last frame.
+    void update_blocking_areas(const nav_runtime_frame& frame);
+    /// Marks dirty the start tiles of the Nav Links added, moved, changed or gone since the last frame.
+    void update_links(const nav_runtime_frame& frame);
+    static auto get_blocking_places(const std::vector<nav_area_volume>& areas) -> area_place_list;
+    static auto get_link_places(const std::vector<nav_link_source>& links) -> link_place_list;
     void start_game_build(entt::registry& registry, nav_world& world, const nav_runtime_frame& frame);
     /**
      * @brief Finds the Nav Build Around entities; drops the Bake In Game tiles past every Drop Radius and, at most every
@@ -222,15 +241,18 @@ private:
     void check_geometry(entt::registry& registry, nav_world& world, const nav_runtime_frame& frame);
     void rebuild_dirty_tiles(nav_world& world, const nav_runtime_frame& frame);
     void send_requests(nav_world& world, std::vector<tile_request>& requests, const nav_runtime_frame& frame);
+    /// Gathers the obstacles not cut out for the crowd to steer round, and counts those cut out.
     void update_avoided_obstacles();
+    /// The rest of the stats, after update_avoided_obstacles.
     void update_stats();
 
     /// Marks dirty the tiles within reach of @p bounds.
     void mark_dirty(const math::bbox& bounds, float tile_size);
-    /// The areas and carved obstacles that mark a tile of @p reach for @p agent_type.
-    auto get_tile_marks(uint32_t agent_type, const math::bbox& reach) const -> std::vector<nav_area_mark>;
-    /// The links that start in the tile square @p square.
-    auto get_tile_links(const math::bbox& square) const -> std::vector<nav_link_source>;
+    /// The areas of @p frame and the carved obstacles that mark a tile of @p reach for @p agent_type.
+    auto get_tile_marks(const nav_runtime_frame& frame, uint32_t agent_type, const math::bbox& reach) const
+        -> std::vector<nav_area_mark>;
+    /// The links of @p frame that start in the tile square @p square.
+    static auto get_tile_links(const nav_runtime_frame& frame, const math::bbox& square) -> std::vector<nav_link_source>;
     /// The record of @p key, made from the world's tile on first use; @p start_hash is what play found the tile built
     /// with (get_extras_hash).
     auto find_or_take_record(nav_world& world, const tile_key& key, uint64_t start_hash) -> tile_record*;
@@ -241,16 +263,9 @@ private:
     float tile_size_ = NAV_DEFAULT_TILE_SIZE;
     /// How far past a mark's box a tile's build reads, at most: the largest agent border.
     float border_ = 2.0f;
-    /// The Nav Areas in Mark Volume mode when play started, and as they stand now.
-    std::vector<nav_area_volume> start_areas_;
-    std::vector<nav_area_volume> areas_;
-    /// The Nav Links when play started, and as they stand now, by id; where each is now, by id: its hash and its
-    /// start's box.
-    std::vector<nav_link_source> start_links_;
-    std::vector<nav_link_source> links_;
-    link_place_map link_places_;
-    /// The Not Walkable areas at the last update, by id: their hashes and boxes.
-    std::map<hpp::uuid, std::pair<uint64_t, math::bbox>> blocking_;
+    /// Where the links' starts and the Not Walkable areas were at the last update.
+    link_place_list link_places_;
+    area_place_list blocking_;
     std::map<hpp::uuid, obstacle_state> obstacles_;
     /// The marks of the obstacles cut out of the mesh, as tile builds read them.
     std::vector<nav_area_volume> carved_;

@@ -51,8 +51,9 @@ struct nav_area_type
 /// The built-in areas, in their places (nav_area): Walkable, Not Walkable and Jump.
 ENGINE_EXPORT auto get_builtin_nav_areas() -> std::vector<nav_area_type>;
 
-/// The areas of the project's Navigation settings, or the built-in ones when it has none.
-ENGINE_EXPORT auto get_project_nav_areas(rtti::context& ctx) -> std::vector<nav_area_type>;
+/// The areas of the project's Navigation settings, or the built-in ones when it has none: as the settings hold them
+/// until they change.
+ENGINE_EXPORT auto get_project_nav_areas(rtti::context& ctx) -> const std::vector<nav_area_type>&;
 
 /// The colour of area @p area in @p areas; grey for an area the list does not hold.
 ENGINE_EXPORT auto get_nav_area_color(const std::vector<nav_area_type>& areas, uint32_t area) -> math::color;
@@ -192,6 +193,21 @@ struct nav_agent_type
 
     friend auto operator==(const nav_agent_type& lhs, const nav_agent_type& rhs) -> bool = default;
 };
+
+/// The project's agent types and tile size, as the world takes them: one default agent type when the list is empty.
+struct nav_project_settings
+{
+    std::vector<nav_agent_type> agent_types;
+    float tile_size = NAV_DEFAULT_TILE_SIZE;
+    /// What a metre of each area costs, by area.
+    std::vector<float> area_costs;
+};
+
+/// The project's agent types, tile size and area costs from its Navigation settings.
+ENGINE_EXPORT auto get_nav_project_settings(rtti::context& ctx) -> nav_project_settings;
+
+/// The project's tile size from its Navigation settings; the default when it has none.
+ENGINE_EXPORT auto get_nav_project_tile_size(rtti::context& ctx) -> float;
 
 /// The place in @p types of the agent type named @p name; none when no type has that name.
 ENGINE_EXPORT auto find_nav_agent_type(const std::vector<nav_agent_type>& types, hpp::string_view name)
