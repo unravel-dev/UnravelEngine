@@ -15,6 +15,8 @@
  *     far side, without overlapping and on the mesh;
  *   - the crowd ends in the same positions, bit for bit, on one thread and on many;
  *   - an agent replans when the tiles under its path change, and walks through the gap a new wall leaves;
+ *   - an agent keeps off a costly area its search went round, and goes round one, or a Not Walkable one, that an
+ *     overlay lays across its way while it walks;
  *   - Stop, Warp, Push and a followed target that goes do what they say; an agent its mover keeps in place is stuck;
  *   - agents far from every view step every fourth frame and still arrive;
  *   - Nav Agents move their entities: Agent mode places and turns them, a teleport warps the agent, Character
@@ -100,12 +102,14 @@ auto make_crowd_floor(uint8_t id, const math::vec2& min_xz, const math::vec2& ma
     return make_crowd_block(id, math::vec3(min_xz.x, -1.0f, min_xz.y), math::vec3(max_xz.x, 0.0f, max_xz.y));
 }
 
-/// Builds the tiles x 0..tiles_x-1, z 0..tiles_z-1 over @p sources into @p world for owner 1, on this thread.
+/// Builds the tiles x 0..tiles_x-1, z 0..tiles_z-1 over @p sources and @p marks into @p world for owner 1, on this
+/// thread.
 void build_crowd_tiles(nav_world& world,
                        const std::vector<nav_source>& sources,
                        int32_t tiles_x,
                        int32_t tiles_z,
-                       const nav_agent_type& type = {})
+                       const nav_agent_type& type = {},
+                       const std::vector<nav_area_mark>& marks = {})
 {
     const auto config = make_nav_build_config(type, nav_detail::standard, NAV_DEFAULT_TILE_SIZE);
     for(int32_t z = 0; z < tiles_z; ++z)
@@ -118,6 +122,7 @@ void build_crowd_tiles(nav_world& world,
             input.min_y = -10.0f;
             input.max_y = 20.0f;
             input.sources = sources;
+            input.marks = marks;
             auto output = build_nav_tile(std::move(input));
             require(output.error.empty(), "a test tile builds: " + output.error);
             const auto commit = world.set_tile(0, {x, z}, 1, std::move(output.data), 0, nullptr);
@@ -831,6 +836,83 @@ void test_replans_when_tiles_change()
     check(went_through_gap, "through the gap the new wall leaves");
 }
 
+/// A box mark of @p area from @p min to @p max.
+auto make_crowd_mark(const math::vec3& min, const math::vec3& max, uint8_t area) -> nav_area_mark
+{
+    return nav_area_mark::make_box((min + max) * 0.5f, (max - min) * 0.5f, 0.0f, area);
+}
+
+/// What an agent did walking past a plate that an overlay covers.
+struct plate_walk
+{
+    bool arrived = false;
+    /// It stood on the plate while the overlay covered it.
+    bool crossed = false;
+    std::string state;
+};
+
+/**
+ * @brief Walks an agent across the open ground from x 4 to x 28, past a plate of its own area at x 14..18, z 0..12
+ * that lies on the straight way. @p lit_after seconds into the walk, or before it when 0, an overlay of @p area
+ * covers the plate.
+ */
+auto walk_past_plate(uint8_t area, float lit_after) -> plate_walk
+{
+    constexpr uint8_t plate = 3;
+    auto world = make_crowd_world();
+    world->set_area_costs({1.0f, 1.0f, 1.0f, 1.0f, 20.0f});
+    build_crowd_tiles(*world,
+                      make_open_ground(),
+                      2,
+                      1,
+                      {},
+                      {make_crowd_mark(math::vec3(14.0f, -1.0f, -1.0f), math::vec3(18.0f, 2.0f, 12.0f), plate)});
+    const auto mark = make_crowd_mark(math::vec3(13.5f, -1.0f, -1.0f), math::vec3(18.5f, 2.0f, 12.5f), area);
+    nav_crowd crowd;
+    const auto id = crowd.add(math::vec3(4.0f, 0.0f, 4.0f), nav_agent_params{});
+    bool lit = false;
+    if(lit_after <= 0.0f)
+    {
+        world->set_cost_overlay(7, mark, 1);
+        lit = true;
+    }
+    crowd.set_destination(id, math::vec3(28.0f, 0.0f, 4.0f));
+    plate_walk result;
+    for(float elapsed = 0.0f; elapsed < 30.0f && !result.arrived; elapsed += crowd_dt)
+    {
+        if(!lit && elapsed >= lit_after)
+        {
+            world->set_cost_overlay(7, mark, 1);
+            lit = true;
+        }
+        crowd.step(*world, crowd_dt, {});
+        const auto* state = crowd.get_state(id);
+        const math::vec3& at = state->position;
+        result.crossed = result.crossed || (lit && at.x > 14.3f && at.x < 17.7f && at.z < 11.7f);
+        result.arrived = state->status == nav_agent_status::arrived;
+    }
+    const auto* state = crowd.get_state(id);
+    result.state =
+        fmt::format("status {}, at ({:.2f}, {:.2f})", int(state->status), state->position.x, state->position.z);
+    return result;
+}
+
+void test_keeps_off_costly_areas()
+{
+    constexpr uint8_t fire = 4;
+    // The search goes round the burning plate, and straightening the corridor as it walks keeps it round.
+    const auto burning = walk_past_plate(fire, 0.0f);
+    check(burning.arrived, "an agent walks past a burning plate and arrives: " + burning.state);
+    check(!burning.crossed, "round the plate its search went round, not across it");
+    // The plate catches fire while the agent walks toward it on a straight corridor.
+    const auto lit = walk_past_plate(fire, 1.0f);
+    check(lit.arrived, "an agent arrives when a plate on its way catches fire: " + lit.state);
+    check(!lit.crossed, "it searches again and goes round the fire");
+    const auto blocked = walk_past_plate(nav_area::not_walkable, 1.0f);
+    check(blocked.arrived, "an agent arrives when a Not Walkable overlay lands on its way: " + blocked.state);
+    check(!blocked.crossed, "it goes round the overlay, never over it");
+}
+
 void test_commands()
 {
     auto world = make_crowd_world();
@@ -1513,6 +1595,7 @@ void run_navigation_crowd_suite(rtti::context& ctx)
     RUN_CASE(test_small_pack_stands_round_its_target());
     RUN_CASE(test_same_positions_on_any_thread_count());
     RUN_CASE(test_replans_when_tiles_change());
+    RUN_CASE(test_keeps_off_costly_areas());
     RUN_CASE(test_commands());
     RUN_CASE(test_far_agents_step_less_often());
     RUN_CASE(test_agents_move_their_entities());

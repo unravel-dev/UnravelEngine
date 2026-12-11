@@ -89,8 +89,10 @@ inside it) or leave_out (its geometry is not walkable at all); area picks the
 area; agent_types limits which meshes it changes. A mark_volume that appears
 or moves in play rebuilds nothing: a polygon takes its area whole when the
 shape covers half of it or it holds a fifth of the shape, until play ends or
-the shape moves back. A Not Walkable mark_volume also rebuilds the tiles
-under it without its ground when the volume's runtime_updates is not off.
+the shape moves back; agents whose way crosses those polygons search again
+and go round when it costs more. A Not Walkable mark_volume also rebuilds
+the tiles under it without its ground when the volume's runtime_updates is
+not off.
 
 - The baked tiles hold the areas as play found them, and a scene loaded
   additively in play with volumes of its own brings its areas as they were

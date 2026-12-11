@@ -78,6 +78,12 @@ Crowd
   Members have no entities: a script draws them (`Graphics.DrawMeshInstanced`), which skips
   the per-entity costs of models (GI surface cards, shadow casters, transforms).
 - Agents farther than `crowd_detail_distance` from every view step every fourth frame.
+- A walking agent keeps its corridor until a tile under it changes, or an area overlay makes a
+  polygon of it cost more or keeps it off: then it searches again. Straightening the corridor
+  keeps to polygons that cost no more than the one the agent stands on, since Detour's ray sees
+  only walkable ground and would cut across an area the search went round.
+- A link crossed at once (teleport, a completed custom link) lands the agent standing: the
+  jump of that step is no speed to carry on with.
 - `moved_by` decides who moves the entity: the agent, its Character Controller, or a script
   reading `desiredVelocity`. Two movers on one entity fight.
 

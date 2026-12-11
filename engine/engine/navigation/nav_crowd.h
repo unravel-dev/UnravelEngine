@@ -290,6 +290,13 @@ private:
     static auto has_walk(const agent& item) -> bool;
     /// Straightens the corridor of @p item and finds its next corners.
     static void find_next_corners(agent& item, dtNavMeshQuery& query);
+    /// Takes the corridor of @p item straight toward @p next where a ray sees the way, over polygons that cost no more
+    /// than the one it stands on.
+    static void shortcut_corridor(agent& item, const float* next, dtNavMeshQuery& query);
+    /// The tables of the step before for @p agent_type when an area overlay changed since; null when none did.
+    auto get_tables_before(uint32_t agent_type) const -> const nav_poly_index*;
+    /// Whether a polygon of the corridor of @p item costs more now than under @p before, or is kept off now.
+    static auto is_way_costlier(const agent& item, const dtNavMesh& mesh, const nav_poly_index& before) -> bool;
     /// Measures what @p item has left to walk, and keeps its state's distance and next corner.
     static auto measure_walk(agent& item) -> walk_goal;
     /// Whether @p item had arrived and stays; a follower whose target walked away moves on.
@@ -344,6 +351,8 @@ private:
     std::unordered_map<uint64_t, math::vec3> targets_;
     /// The tables each agent type's filters read during a step.
     std::vector<std::shared_ptr<const nav_poly_index>> indexes_;
+    /// The tables of the step before, to tell what an area overlay changed under the corridors.
+    std::vector<std::shared_ptr<const nav_poly_index>> indexes_before_;
     /// Agents by neighbour grid cell, for the last step.
     std::vector<uint32_t> grid_order_;
     std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> grid_cells_;

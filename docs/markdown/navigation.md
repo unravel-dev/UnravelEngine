@@ -86,8 +86,8 @@ made.
 ## Ground that changes in play
 
 A Nav Area that appears or moves in play changes costs at once, without a rebuild: the polygons it
-covers take its area. Burning ground is a set of Fire areas saved switched off, so the bake leaves
-them out, that a script switches on in turn:
+covers take its area, and agents whose way crosses them search again. Burning ground is a set of
+Fire areas saved switched off, so the bake leaves them out, that a script switches on in turn:
 
 ```csharp
 public class BurningGround : ScriptComponent

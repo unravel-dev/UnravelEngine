@@ -8,6 +8,7 @@
  * What it pins:
  *   - a link across a gap joins two floors: a path crosses it, and an agent crosses it the way its traversal says (a
  *     walk, a jump in an arc, a drop, a climb, a teleport); at a Custom link the agent waits until complete_link;
+ *   - a teleport, or a Custom link once completed, carries no speed to where it lands: the agent stands there;
  *   - a one-way drop joins the upper floor to the lower and not back: reachability, the islands and the path agree;
  *   - turning a link off and on changes the mesh in place, with no tile built again, and paths follow it;
  *   - Generate Links makes a drop off a ledge and a jump over a gap within the agent type's Max Drop and Max Jump, and
@@ -258,6 +259,46 @@ void test_custom_link_waits_for_its_script()
     check(crowd.get_state(id)->position.x > 9.0f, "the next step puts it at the link's end");
 }
 
+/// Takes an agent over the gap's link of @p traversal to the link's own end and returns how far it stood from that end
+/// a second after it landed; a Custom link is completed as soon as the agent waits at it.
+auto get_drift_after_instant_link(nav_link_traversal traversal) -> float
+{
+    auto world = make_link_world();
+    build_link_tile(*world, nav_agent_type{}, make_gap_floors(), {make_gap_link(traversal)});
+    nav_crowd crowd;
+    nav_agent_params params;
+    params.stop_distance = 0.2f;
+    const auto id = crowd.add(math::vec3(3.5f, 0.0f, 8.0f), params);
+    const math::vec3 end(9.5f, 0.0f, 8.0f);
+    crowd.set_destination(id, end);
+    bool landed = false;
+    float after = 0.0f;
+    for(float elapsed = 0.0f; elapsed < 20.0f && after < 1.0f; elapsed += link_dt)
+    {
+        crowd.step(*world, link_dt, {});
+        const auto* state = crowd.get_state(id);
+        if(state->status == nav_agent_status::on_link && state->link.is_waiting)
+        {
+            crowd.complete_link(id);
+        }
+        landed = landed || state->position.x > 8.0f;
+        after += landed ? link_dt : 0.0f;
+    }
+    require(landed, "the agent crosses the link: " + describe_link_agent(*crowd.get_state(id)));
+    return math::distance(crowd.get_state(id)->position, end);
+}
+
+void test_instant_links_land_standing()
+{
+    // The link's end is the goal: the agent lands there and has nothing left to walk.
+    const float teleport = get_drift_after_instant_link(nav_link_traversal::teleport);
+    check(teleport < 0.3f,
+          fmt::format("an agent that teleports to its goal stands where it lands, not {:.2f} m away", teleport));
+    const float custom = get_drift_after_instant_link(nav_link_traversal::custom);
+    check(custom < 0.3f,
+          fmt::format("an agent whose Custom link is completed stands where it lands, not {:.2f} m away", custom));
+}
+
 void test_one_way_drop_counts_in_reachability()
 {
     auto world = make_link_world();
@@ -450,6 +491,7 @@ void run_navigation_links_suite(rtti::context& ctx)
     RUN_CASE(test_link_joins_two_floors());
     RUN_CASE(test_agents_cross_each_traversal());
     RUN_CASE(test_custom_link_waits_for_its_script());
+    RUN_CASE(test_instant_links_land_standing());
     RUN_CASE(test_one_way_drop_counts_in_reachability());
     RUN_CASE(test_toggle_changes_the_mesh_in_place());
     RUN_CASE(test_generated_drops());

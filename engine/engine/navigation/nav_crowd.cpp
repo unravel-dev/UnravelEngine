@@ -104,6 +104,15 @@ auto get_crowd_flat_distance(const math::vec3& a, const math::vec3& b) -> float
     return std::sqrt(dx * dx + dz * dz);
 }
 
+/// What a metre of polygon @p ref costs @p filter, an overlay's area counted.
+auto get_crowd_poly_cost(const dtNavMesh& mesh, const nav_internal::nav_engine_filter& filter, dtPolyRef ref) -> float
+{
+    const dtMeshTile* tile = nullptr;
+    const dtPoly* poly = nullptr;
+    mesh.getTileAndPolyByRefUnsafe(ref, &tile, &poly);
+    return filter.get_cost(filter.area_of(ref, *poly));
+}
+
 /// How readily an agent gives way: 0 never, larger more.
 auto get_crowd_give_way(const nav_agent_params& params, nav_agent_status status) -> float
 {
@@ -491,6 +500,7 @@ void nav_crowd::clear()
     fields_.clear();
     targets_.clear();
     indexes_.clear();
+    indexes_before_.clear();
     grid_order_.clear();
     grid_cells_.clear();
     stats_ = {};
@@ -765,6 +775,7 @@ void nav_crowd::step(const nav_world& world, float dt, const nav_crowd_settings&
     track_progress();
 
     targets_.clear();
+    indexes_before_ = std::move(indexes_);
     indexes_.clear();
     stats_.agents = get_count();
     stats_.microseconds = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
@@ -986,6 +997,14 @@ void nav_crowd::place(const nav_world& world, bool tiles_changed)
                                                           item.corridor->getPos(),
                                                           query,
                                                           &item.filter);
+                           item.needs_search = true;
+                       }
+                       // An area overlay came onto its way: a polygon of its corridor that costs more now, or is kept
+                       // off, sends it to search again. A follower of a shared search takes the next one.
+                       const nav_poly_index* before = get_tables_before(item.params.filter.agent_type);
+                       if(before != nullptr && item.has_target && !item.needs_search && item.field == UINT32_MAX &&
+                          is_way_costlier(item, *mesh, *before))
+                       {
                            item.needs_search = true;
                        }
                        // One that follows alone searches again when the target moved off its path's end, or a while
@@ -1384,7 +1403,11 @@ void nav_crowd::cross_links()
                            lands = t >= 1.0f;
                            item.state.position = lands ? link.end : get_link_point(item, t);
                        }
-                       math::vec3 moved = (item.state.position - before) / std::max(item.step_time, 1e-4f);
+                       // A link crossed at once (a teleport, a custom link its script completed) carries no speed to
+                       // where it lands: the agent stands there and walks on from rest.
+                       const bool is_instant = lands && item.link_duration <= 0.0f;
+                       math::vec3 moved = is_instant ? math::vec3(0.0f)
+                                                     : (item.state.position - before) / std::max(item.step_time, 1e-4f);
                        moved.y = 0.0f;
                        item.state.velocity = moved;
                        if(lands)
@@ -1570,9 +1593,105 @@ void nav_crowd::find_next_corners(agent& item, dtNavMeshQuery& query)
     if(item.corner_count > 0)
     {
         const int ahead = std::min(1, item.corner_count - 1);
-        const float* next = &item.corner_points[size_t(ahead) * 3];
-        item.corridor->optimizePathVisibility(next, item.params.radius * 30.0f, &query, &item.filter);
+        shortcut_corridor(item, &item.corner_points[size_t(ahead) * 3], query);
     }
+}
+
+void nav_crowd::shortcut_corridor(agent& item, const float* next, dtNavMeshQuery& query)
+{
+    // A ray finds ground walkable whatever a metre of it costs: the shortcut keeps to the polygons before the first
+    // that costs more than the one the agent stands on, so it never cuts across an area the search went round.
+    const float* position = item.corridor->getPos();
+    const float distance = dtVdist2D(position, next);
+    if(distance < 0.01f)
+    {
+        return;
+    }
+    // A little past the corner, as far as the range reaches: open ground in tiled meshes straightens better.
+    const float range = item.params.radius * 30.0f;
+    float delta[3];
+    float goal[3];
+    dtVsub(delta, next, position);
+    dtVmad(goal, position, delta, range / std::min(distance + 0.01f, range));
+    std::array<dtPolyRef, 32> crossed{};
+    int crossed_count = 0;
+    float hit = 0.0f;
+    float normal[3];
+    query.raycast(item.corridor->getFirstPoly(),
+                  position,
+                  goal,
+                  &item.filter,
+                  &hit,
+                  normal,
+                  crossed.data(),
+                  &crossed_count,
+                  int(crossed.size()));
+    if(crossed_count <= 1 || hit <= 0.99f)
+    {
+        return;
+    }
+    const dtNavMesh& mesh = *query.getAttachedNavMesh();
+    const float ceiling = get_crowd_poly_cost(mesh, item.filter, crossed[0]);
+    int kept = 1;
+    while(kept < crossed_count && get_crowd_poly_cost(mesh, item.filter, crossed[size_t(kept)]) <= ceiling)
+    {
+        ++kept;
+    }
+    if(kept <= 1)
+    {
+        return;
+    }
+    // Filled from the corridor up to its count, which is all the merge reads.
+    std::array<dtPolyRef, crowd_corridor_size> path;
+    const int path_count = item.corridor->getPathCount();
+    std::copy_n(item.corridor->getPath(), path_count, path.begin());
+    const int merged = dtMergeCorridorStartShortcut(path.data(), path_count, crowd_corridor_size, crossed.data(), kept);
+    float target[3];
+    dtVcopy(target, item.corridor->getTarget());
+    item.corridor->setCorridor(target, path.data(), merged);
+}
+
+auto nav_crowd::get_tables_before(uint32_t agent_type) const -> const nav_poly_index*
+{
+    if(agent_type >= indexes_.size() || agent_type >= indexes_before_.size())
+    {
+        return nullptr;
+    }
+    const auto& now = indexes_[agent_type];
+    const auto& before = indexes_before_[agent_type];
+    // Tables of another mesh read its polygons otherwise: a mesh made again starts every agent anew.
+    const bool changed = now && before && now != before && now->get_epoch() == before->get_epoch() &&
+                         (now->has_overlay() || before->has_overlay());
+    return changed ? before.get() : nullptr;
+}
+
+auto nav_crowd::is_way_costlier(const agent& item, const dtNavMesh& mesh, const nav_poly_index& before) -> bool
+{
+    const dtPolyRef* path = item.corridor->getPath();
+    const int count = item.corridor->getPathCount();
+    for(int i = 0; i < count; ++i)
+    {
+        const dtMeshTile* tile = nullptr;
+        const dtPoly* poly = nullptr;
+        if(dtStatusFailed(mesh.getTileAndPolyByRef(path[i], &tile, &poly)))
+        {
+            continue;
+        }
+        if(!item.filter.passFilter(path[i], tile, poly))
+        {
+            return true;
+        }
+        uint8_t area_before = before.find_overlay_area(path[i]);
+        if(area_before == NAV_NO_OVERLAY_AREA)
+        {
+            area_before = from_recast_area(poly->getArea());
+        }
+        if(item.filter.get_cost(item.filter.area_of(path[i], *poly)) > item.filter.get_cost(area_before))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 auto nav_crowd::measure_walk(agent& item) -> walk_goal
