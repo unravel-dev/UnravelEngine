@@ -2,8 +2,6 @@
 
 #include <engine/engine_export.h>
 
-#include <hpp/span.hpp>
-
 #include <cstdint>
 
 namespace unravel
@@ -25,18 +23,6 @@ constexpr float cascade_depth_snap_fraction = 1.0f / 8.0f;
 /// whose differences pick the casters' texture mips, so a cascade that moved by an odd count of texels would pair other
 /// texels of the world and clip its casters' edges a little differently.
 constexpr std::uint32_t cascade_snap_texels = 2;
-
-/// Sections of the view, from the Near Plane to the Shadow Distance in equal ratios of depth, that the receivers' area
-/// is sorted into: a cascade before the last holds a share of each section's area, from the nearest section on.
-constexpr std::uint32_t cascade_receiver_sections = 64;
-
-/// A box around something the camera sees, which receives the cascades' shadows: a model, a terrain patch, a cell of
-/// plants, lines and trails, instanced meshes. From the cascades' origin, in world axes.
-struct cascade_receiver
-{
-    float min[3] = {0.0f, 0.0f, 0.0f};
-    float max[3] = {0.0f, 0.0f, 0.0f};
-};
 
 /**
  * @brief View depth where cascade @p index of @p count ends under a practical split of [near_depth, far_depth]: a
@@ -87,13 +73,6 @@ struct cascade_placement_input
     /// camera's inverse view, taken from the cascades' origin, then the light's view, a rotation.
     float camera_to_light[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
                                  0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
-    /// Camera space to the cascades' origin space, bx layout: the camera's inverse view, taken from the origin, a
-    /// rotation and a move. The receivers are cut to the view in it.
-    float camera_to_origin[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
-                                  0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
-    /// What the camera sees: the cascades before the last are placed over the parts of these boxes inside a strip down
-    /// the middle of the view, nearest first. With none they are placed over the view from the Near Plane.
-    hpp::span<const cascade_receiver> receivers;
     /// The cascades' origin in light space: the snapping grids are fixed in absolute light space.
     double origin_light[3] = {0.0, 0.0, 0.0};
 };
@@ -114,15 +93,12 @@ struct cascade_crop
     /// View depth where this cascade's slice ends (its split, the Shadow Distance for the last). The shaders scale the
     /// filter by it and fade the last cascade out toward it (u_csmFarDistances).
     float split_far = 0.0f;
-    /// View depths of the section of the view the crop is placed over: the whole view for the last cascade.
+    /// View depths of the section of the view the crop is placed over, from where the cascade before it stops: the
+    /// whole view for the last cascade.
     float section_near = 0.0f;
     float section_far = 0.0f;
-    /// View depth up to which this cascade and the ones before it would hold the view whichever way the camera faces,
-    /// were they placed over the view from the Near Plane.
+    /// View depth up to which this cascade and the ones before it hold the view whichever way the camera faces.
     float guaranteed_reach = 0.0f;
-    /// Whether the crop is placed over receivers: then its section runs from the nearest of them to the depth it holds
-    /// them to.
-    bool holds_receivers = false;
 };
 
 /// A directional light's placed cascades.
@@ -133,7 +109,7 @@ struct cascade_placement
 };
 
 /**
- * @brief Sizes and places a directional light's cascades over the camera's view.
+ * @brief Sizes and places a directional light's cascades around the camera's view.
  *
  * Every size depends only on the settings and the lens, never on where the camera is or faces, and a stabilized
  * crop moves only in steps of cascade_snap_texels whole texels of absolute light space: shadow edges hold still while
@@ -144,19 +120,9 @@ struct cascade_placement
  * leaves the shaders' edge band (cascade_edge_band), half the step a snap moves the crop by and a texel and a half for
  * the filter.
  *
- * The cascades before the last are placed over what the camera sees: the receivers' faces are cut to a strip down the
- * middle of the view, half as wide as the cascade's usable part at the middle of the view and wider toward its
- * bottom, and their area sorted by depth into cascade_receiver_sections sections. Receivers as near as each other on
- * the left and on the right of the view then never pull a cascade from one to the other, and the nearest ground, at
- * the bottom of the view, stays in. A strip holding little area (a camera so high that the strip meets no receiver
- * before the Shadow Distance) takes in the whole view for the share it lacks. Each cascade holds that area from the
- * nearest section on: of each section the share that keeps the spread of what it holds across the map inside the
- * usable part, the share falling evenly as the spread comes to fill it, and never less than a quarter of the usable
- * part's area, nearest first. It centres on the middle of what it holds. Each larger cascade holds the same nearest
- * area and reaches farther; once a cascade holds all of it, it centres on all of it. Every share follows the
- * surfaces' areas evenly, so a crop glides as the surfaces do when the camera moves or turns, and never jumps. When
- * the view holds no receivers, the cascades cover the view section by section from the Near Plane, each to the
- * farthest depth whose section still fits its usable part.
+ * The cascades before the last cover the view section by section from the Near Plane: each starts where the one
+ * before it stops and reaches the farthest depth whose section still fits its usable part, so the first cascade always
+ * holds the nearest part of the view. The placement reads only the camera and the settings, never the scene.
  */
 ENGINE_EXPORT auto place_cascades(const cascade_placement_input& input) -> cascade_placement;
 

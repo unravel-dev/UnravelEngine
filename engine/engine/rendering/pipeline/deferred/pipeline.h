@@ -520,14 +520,12 @@ public:
     /// Reserves the shadow atlas tiles of the local lights @p camera sees, before any of them renders.
     void reserve_shadow_atlas_tiles(scene& scn, const camera& camera, const feature_limits& limits);
 
-    /// Renders the shadow maps the camera needs, every light as `limits` limit it (limit_light). A directional light
-    /// places its first cascades over @p receivers, the world boxes of what the camera sees.
+    /// Renders the shadow maps the camera needs, every light as `limits` limit it (limit_light).
     void build_shadows(scene& scn,
                        const camera& camera,
                        delta_t dt,
                        const feature_limits& limits,
-                       layer_mask render_mask = layer_mask{layer_reserved::everything_layer},
-                       hpp::span<const math::bbox> receivers = {});
+                       layer_mask render_mask = layer_mask{layer_reserved::everything_layer});
 
     /// Lists a camera run's instanced sources, mesh particle emitters and scripted instance draws: the ones the G-buffer
     /// draws and the ones casting shadows. The run's probe captures draw none (a capture would keep one moment of their
@@ -550,17 +548,10 @@ private:
     void begin_camera_frame(const run_context& run);
     /// The reflection probes the camera sees that are due: each face is a run of its own, nested in this one.
     void capture_reflection_probes(const run_context& run);
-    /// What the passes read: the pre-exposure, the GI scene, the render targets and the camera's jitter.
+    /// What the passes read: the shadow maps, the pre-exposure, the GI scene, the render targets and the camera's jitter.
     void prepare_passes(const run_context& run);
-    /// What the camera sees: its visible models (returned), lines and trails, terrain patches and plants.
-    auto collect_geometry(const run_context& run) -> visibility_set_models_t;
-    /// The shadow maps the run needs, the sun's cascades placed over what the camera sees (@p visibility_set and the
-    /// collected terrain, plants, lines and instanced meshes).
-    void render_shadows(const run_context& run, const visibility_set_models_t& visibility_set);
-    /// The world boxes of what @p camera sees, into shadow_receivers_.
-    void gather_shadow_receivers(const camera& camera, const visibility_set_models_t& visibility_set);
     /// The visible models into the G-buffer and the velocity buffer, then the screen-space AO over them.
-    void render_geometry(const run_context& run, visibility_set_models_t& visibility_set);
+    void render_geometry(const run_context& run);
     /// The run's post-process materials of @p location over @p color, which the last one writes back
     /// (post_material_pass). Camera runs only.
     void run_post_process_materials(const run_context& run, material_post_process_location location, const gfx::frame_buffer::ptr& color);
@@ -1823,8 +1814,6 @@ private:
     uint64_t shadow_casters_frame_{~0ULL};
     /// The subset of the two lists reaching into the range of the local light being generated.
     shadow::shadow_map_models_t shadow_light_casters_;
-    /// The world boxes of what the run's camera sees (gather_shadow_receivers): the sun's first cascades lie on them.
-    std::vector<math::bbox> shadow_receivers_;
     /// The camera run's instanced sources the camera sees, and the ones casting shadows (gather_instance_sources).
     std::vector<const instanced_mesh_source*> instance_sources_;
     shadow::shadow_map_models_t instance_source_casters_;

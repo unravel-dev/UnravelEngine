@@ -168,16 +168,12 @@ Pipeline, targets and draws:
   crop moves only in steps of `cascade_snap_texels` (2) whole texels of absolute light space
   (`shadow::place_cascades`, `cascade_placement.h`). A crop sized per frame (fitted to what the view sees) makes
   every edge in it swim at each size change. The sizes come from the settings and the lens alone (Split 1 to 3, in
-  metres, end the inner cascades' slices). The inner crops are placed over what the camera sees: the pipeline
-  collects the camera's models, terrain patches, plant cells, lines and instanced meshes before it builds the shadows
-  (`render_shadows`, `gather_shadow_receivers`). Each inner cascade holds their area inside a strip down the middle
-  of the view from the nearest on, a share of each depth section that falls evenly as the spread of what it holds
-  comes to fill the crop, so a raised camera's first cascade lies on the ground and a move or turn glides a crop,
-  never across the view: receivers as near as each other left and right of the view (two forests seen from the air)
-  pull a crop between them when the whole view counts. Every weight in the placement changes evenly with the camera:
-  a cut plane that runs straight up or across the view lies along the faces of world-aligned boxes (terrain patches)
-  when the camera faces along a world axis, so a whole face enters at once and the crop jumps; the strip's sides
-  lean. The last crop holds the whole view. The placement leaves the shaders' edge
+  metres, end the inner cascades' slices). The crops are placed around the camera's view, never from the scene: each
+  inner crop covers the view from where the one before it stops, as far as its size reaches, so the first cascade
+  always holds the nearest part of the view, and the last crop holds the whole view. Never place them over the
+  bounding boxes of what the camera sees: boxes are not surfaces, and a town built as one model, or a part whose box
+  holds the camera, pulls the first cascade away from the nearest surfaces. A raised camera's inner cascades cover
+  air; a game seen from above pushes Split 1 out. The placement leaves the shaders' edge
   band (`cascade_edge_band`, the 0.01 / 0.99 tests in `fs_pbr_lighting.sh`, `mg_forward.sh`, `particle_lighting.sh`)
   to the next cascade: widen one, widen both. Suite "cascade placement".
 - A pattern a shadow caster's pixel shader keys on its pixel (a dither of coverage or of a LOD fade) moves with the

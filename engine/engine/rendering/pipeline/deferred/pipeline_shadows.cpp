@@ -1,8 +1,5 @@
 #include "pipeline_internal.h"
 
-#include <engine/foliage/foliage_renderer.h>
-#include <engine/terrain/terrain_renderer.h>
-
 namespace unravel
 {
 namespace
@@ -137,58 +134,11 @@ void deferred::reserve_shadow_atlas_tiles(scene& scn, const camera& camera, cons
     shadow::shadow_atlas::get().reserve(shadow_atlas_requests_);
 }
 
-void deferred::gather_shadow_receivers(const camera& camera, const visibility_set_models_t& visibility_set)
-{
-    APP_SCOPE_PERF("Rendering/Gather Shadow Receivers");
-    shadow_receivers_.clear();
-    for(const auto& element : visibility_set)
-    {
-        if(const auto* model_comp = element.entity.try_get<model_component>())
-        {
-            shadow_receivers_.push_back(model_comp->get_world_bounds());
-        }
-    }
-    for(size_t index = 0; index < terrain_draw_count_; ++index)
-    {
-        const auto& draw = terrain_draws_[index];
-        for(const auto& patch : draw.patches)
-        {
-            shadow_receivers_.push_back(terrain_renderer::get_patch_bounds(draw, patch));
-        }
-    }
-    const math::frustum& frustum = camera.get_frustum();
-    for(size_t index = 0; index < foliage_draw_count_; ++index)
-    {
-        append_foliage_cell_world_bounds(foliage_draws_[index]->input, &frustum, shadow_receivers_);
-    }
-    for(size_t index = 0; index < dynamic_opaque_count_; ++index)
-    {
-        shadow_receivers_.push_back(dynamic_opaque_[index].world_bounds);
-    }
-    for(size_t index = 0; index < dynamic_forward_count_; ++index)
-    {
-        shadow_receivers_.push_back(dynamic_forward_[index].world_bounds);
-    }
-    for(const auto* source : instance_sources_)
-    {
-        if(source->get_mesh_bounds().is_populated())
-        {
-            shadow_receivers_.push_back(source->get_mesh_bounds());
-        }
-    }
-    // Boxes that were never filled hold no receiver.
-    shadow_receivers_.erase(std::remove_if(shadow_receivers_.begin(),
-                                           shadow_receivers_.end(),
-                                           [](const math::bbox& box) { return !box.is_populated(); }),
-                            shadow_receivers_.end());
-}
-
 void deferred::build_shadows(scene& scn,
                              const camera& camera,
                              delta_t dt,
                              const feature_limits& limits,
-                             layer_mask render_mask,
-                             hpp::span<const math::bbox> receivers)
+                             layer_mask render_mask)
 {
     APP_SCOPE_PERF("Rendering/Shadow Generation Pass");
 
@@ -223,7 +173,7 @@ void deferred::build_shadows(scene& scn,
 
             const auto world_transform = light_component::get_light_frame(transform_comp.get_transform_global());
 
-            generator.update(camera, light, world_transform, is_active, is_directional ? receivers : hpp::span<const math::bbox>{});
+            generator.update(camera, light, world_transform, is_active);
 
             // Camera independent: no view of this frame wants shadow maps from this light. A disabled
             // light, or one that adds no light, keeps its maps allocated so switching it back on is cheap.

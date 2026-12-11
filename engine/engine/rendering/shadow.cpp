@@ -1367,11 +1367,7 @@ void shadowmap_generator::request_programs(const feature_limits& limits)
     programs_.request(limits.soft_shadows, batch_collector::is_skinned_mesh_batching_enabled());
 }
 
-void shadowmap_generator::update(const camera& cam,
-                                 const light& l,
-                                 const math::transform& ltrans,
-                                 bool is_active,
-                                 hpp::span<const math::bbox> receivers)
+void shadowmap_generator::update(const camera& cam, const light& l, const math::transform& ltrans, bool is_active)
 {
     if(!l.casts_shadows)
     {
@@ -1772,7 +1768,7 @@ void shadowmap_generator::update(const camera& cam,
             double(origin_.x) * lightView[0][1] + double(origin_.y) * lightView[0][5] + double(origin_.z) * lightView[0][9],
             double(origin_.x) * lightView[0][2] + double(origin_.y) * lightView[0][6] + double(origin_.z) * lightView[0][10]};
 
-        // Fixed sizes placed over the view (place_cascades): edges hold still while the camera moves or turns.
+        // Fixed sizes placed around the view (place_cascades): edges hold still while the camera moves or turns.
         cascade_placement_input placement_input;
         placement_input.near_plane = currentSmSettings->m_near;
         placement_input.far_plane = currentSmSettings->m_far;
@@ -1784,17 +1780,7 @@ void shadowmap_generator::update(const camera& cam,
         placement_input.map_size = current_shadow_map_size_;
         placement_input.stabilize = settings_.m_stabilize;
         bx::mtxMul(placement_input.camera_to_light, mtxViewInv, lightView[0]);
-        std::copy(mtxViewInv, mtxViewInv + 16, std::begin(placement_input.camera_to_origin));
         std::copy(std::begin(origin_light), std::end(origin_light), std::begin(placement_input.origin_light));
-        // What the camera sees, from the origin: the first cascades lie on it rather than on the air before it.
-        cascade_receivers_.clear();
-        for(const auto& box : receivers)
-        {
-            const math::vec3 low = box.min - origin_;
-            const math::vec3 high = box.max - origin_;
-            cascade_receivers_.push_back({{low.x, low.y, low.z}, {high.x, high.y, high.z}});
-        }
-        placement_input.receivers = hpp::span<const cascade_receiver>(cascade_receivers_.data(), cascade_receivers_.size());
         const cascade_placement placement = place_cascades(placement_input);
 
         for(uint32_t ii = 0; ii < placement.count; ++ii)

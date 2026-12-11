@@ -418,9 +418,7 @@ void deferred::run_pipeline_impl(const gfx::frame_buffer::ptr& output,
     begin_camera_frame(run);
     capture_reflection_probes(run);
     prepare_passes(run);
-    auto visibility_set = collect_geometry(run);
-    render_shadows(run, visibility_set);
-    render_geometry(run, visibility_set);
+    render_geometry(run);
     render_reflection_layers(run);
     const gfx::frame_buffer::ptr lighting = render_lighting(run);
     const lit_scene lit = render_sky_fog_and_particles(run, lighting);
@@ -467,6 +465,10 @@ void deferred::capture_reflection_probes(const run_context& run)
 
 void deferred::prepare_passes(const run_context& run)
 {
+    if(run.runs_shadow_step())
+    {
+        build_shadows(run.scn, run.cam, run.dt, run.params.limits, run.render_mask);
+    }
     // Before any pass writes or reads scene lighting (the nested probe captures rendered with their own unit
     // pre-exposure). Stored in the render view; the passes read it back.
     update_pre_exposure(run.rview, run.params);
@@ -476,29 +478,13 @@ void deferred::prepare_passes(const run_context& run)
     apply_pipeline_taa_jitter_to_camera(run.cam, run.render_size, run.params);
 }
 
-auto deferred::collect_geometry(const run_context& run) -> visibility_set_models_t
+void deferred::render_geometry(const run_context& run)
 {
     begin_velocity_recording(run.params);
     auto visibility_set = collect_visible_models(run.scn, run.cam, run.params, run.render_mask, run.dt);
     collect_dynamic_geometry(run);
     collect_terrain(run);
     collect_foliage(run);
-    return visibility_set;
-}
-
-void deferred::render_shadows(const run_context& run, const visibility_set_models_t& visibility_set)
-{
-    if(!run.runs_shadow_step())
-    {
-        return;
-    }
-    gather_shadow_receivers(run.cam, visibility_set);
-    const hpp::span<const math::bbox> receivers(shadow_receivers_.data(), shadow_receivers_.size());
-    build_shadows(run.scn, run.cam, run.dt, run.params.limits, run.render_mask, receivers);
-}
-
-void deferred::render_geometry(const run_context& run, visibility_set_models_t& visibility_set)
-{
     update_foliage_gi_canopy(run);
     update_foliage_far_canopy(run);
     render_foliage_ground(run);

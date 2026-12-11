@@ -16,17 +16,14 @@
  *     shaders take receivers from), for lenses, camera directions, sun directions and split sets; before the last
  *     cascade's fade the depth ranges miss none where the slice spheres miss none, and about as many where a wide lens
  *     under a low sun spans more depth than either can hold;
- *   - without receivers each cascade before the last reaches at least its guaranteed depth, their sections chain from
- *     the Near Plane, and the last one is placed over the whole view;
+ *   - each cascade before the last reaches at least its guaranteed depth, their sections chain from the Near Plane,
+ *     and the last one is placed over the whole view;
  *   - the splits (Split 1 to 3) end the slices in order between the Near Plane and the Shadow Distance, a light with
  *     fewer cascades reads the first of them, and the cascades before the last keep their slice spheres' sizes while
  *     the last one holds the whole view's sphere with its margin;
- *   - with receivers the first cascade lies on the nearest ground a raised camera sees, a lone receiver far off lies in
- *     the first cascade and the cascades after it stay on it, each cascade holds the receivers from the nearest on and
- *     reaches farther than the one before it, sizes stay the same, and every point of the view still lies in some crop;
- *   - a camera high up that sees only far ground, too wide for the first cascade, still gets crops with a place;
- *   - over a rolling ground with trees, a camera that moves 2 cm or turns 0.02 degrees moves no crop by more than
- *     25 cm, near the ground, raised over it or high above it;
+ *   - the first cascade holds the nearest part of the view whichever way the camera and the sun face;
+ *   - a camera that moves 2 cm or turns 0.02 degrees moves no crop by more than 25 cm, near the ground, raised over it
+ *     or high above it;
  *   - a nearer first split gives the points near a camera close to the ground smaller texels;
  *   - the Last Border's fade start and the practical split a light saved with a split distribution turns into.
  */
@@ -139,21 +136,6 @@ void make_camera_to_light(const placement_view& view, float out[16])
     }
 }
 
-/// Camera space to the origin's space for @p view, bx layout: the camera's axes and position in world axes.
-void make_camera_to_origin(const placement_view& view, float out[16])
-{
-    placement_vec3 camera[3];
-    get_camera_axes(view, camera);
-    const placement_vec3 rows[4] = {camera[0], camera[1], camera[2], view.position};
-    for(int row = 0; row < 4; ++row)
-    {
-        out[row * 4 + 0] = float(rows[row].x);
-        out[row * 4 + 1] = float(rows[row].y);
-        out[row * 4 + 2] = float(rows[row].z);
-        out[row * 4 + 3] = row == 3 ? 1.0f : 0.0f;
-    }
-}
-
 /// Where cascades 0, 1 and 2 end (Split 1 to 3), in metres.
 struct placement_splits
 {
@@ -168,7 +150,6 @@ auto make_input(const placement_view& view, const placement_splits& splits = {})
     cascade_placement_input input;
     std::copy(std::begin(splits.ends), std::end(splits.ends), std::begin(input.split_ends));
     make_camera_to_light(view, input.camera_to_light);
-    make_camera_to_origin(view, input.camera_to_origin);
     return input;
 }
 
@@ -765,38 +746,6 @@ void test_nearer_split_sharpens_near_ground()
               std::to_string(worst_gain) + ")");
 }
 
-/// A box from the origin, in world axes.
-auto make_receiver(const placement_vec3& low, const placement_vec3& high) -> cascade_receiver
-{
-    cascade_receiver receiver;
-    receiver.min[0] = float(low.x);
-    receiver.min[1] = float(low.y);
-    receiver.min[2] = float(low.z);
-    receiver.max[0] = float(high.x);
-    receiver.max[1] = float(high.y);
-    receiver.max[2] = float(high.z);
-    return receiver;
-}
-
-/// Camera-space point where the view ray through @p across and @p down (-1..1 over the view) meets the ground at
-/// height 0, for a camera above it looking down; a depth of 0 when the ray misses it.
-auto get_ground_point(const cascade_placement_input& input, const placement_view& view, double across, double down)
-    -> placement_vec3
-{
-    placement_vec3 camera[3];
-    get_camera_axes(view, camera);
-    const double half_height = std::tan(to_radians(double(input.fov_y_degrees) * 0.5));
-    const double half_width = half_height * double(input.aspect);
-    const placement_vec3 ray{across * half_width, down * half_height, 1.0};
-    const double drop = ray.x * camera[0].y + ray.y * camera[1].y + ray.z * camera[2].y;
-    if(!(drop < 0.0))
-    {
-        return {};
-    }
-    const double distance = view.position.y / -drop;
-    return {ray.x * distance, ray.y * distance, distance};
-}
-
 /// The first cascade that holds light-space point @p point in its usable part; the count for none.
 auto find_holding_cascade(const cascade_placement& placement, const placement_vec3& point) -> std::uint32_t
 {
@@ -810,186 +759,44 @@ auto find_holding_cascade(const cascade_placement& placement, const placement_ve
     return placement.count;
 }
 
-void test_cascades_follow_receivers()
+void test_first_cascade_holds_the_nearest_view()
 {
-    std::printf("test_cascades_follow_receivers\n");
-    // A camera 30 m over a wide ground with a cube on it, looking 35 degrees down: the near cascades of the view lie in
-    // the air before the ground.
-    const std::vector<cascade_receiver> ground_and_cube = {make_receiver({-400.0, -0.5, -400.0}, {400.0, 0.0, 400.0}),
-                                                           make_receiver({-1.0, 0.0, 40.0}, {1.0, 2.0, 42.0})};
-    std::size_t first_on_ground = 0;
-    std::size_t first_off_ground_without = 0;
-    std::size_t sizes_differ = 0;
-    std::size_t missed = 0;
-    std::size_t views = 0;
-    for(double yaw = 0.0; yaw < 360.0; yaw += 20.0)
+    std::printf("test_first_cascade_holds_the_nearest_view\n");
+    // Every point of the view up to where the first cascade's section ends reads the first cascade, for every camera
+    // and sun direction and every split set: the nearest surfaces the camera sees get the sharpest shadows, whatever
+    // the scene holds.
+    std::size_t points = 0;
+    std::size_t elsewhere = 0;
+    std::size_t short_sections = 0;
+    for(const auto& splits : placement_split_sets)
     {
-        for(const double sun_elevation : {20.0, 50.0, 85.0})
+        for(const auto& view : make_view_sweep())
         {
-            placement_view view;
-            view.yaw = yaw;
-            view.pitch = -35.0;
-            view.position = {3.0, 30.0, -5.0};
-            view.sun_elevation = sun_elevation;
-            view.sun_azimuth = yaw * 0.5;
-            auto input = make_input(view);
-            const auto without = place_cascades(input);
-            input.receivers = hpp::span<const cascade_receiver>(ground_and_cube.data(), ground_and_cube.size());
-            const auto with = place_cascades(input);
-            ++views;
-
-            const auto nearest_ground = get_ground_point(input, view, 0.0, -1.0);
-            const auto light_point = to_light_space(input.camera_to_light, nearest_ground);
-            first_on_ground += find_holding_cascade(with, light_point) == 0 ? 1u : 0u;
-            first_off_ground_without += find_holding_cascade(without, light_point) != 0 ? 1u : 0u;
-            for(std::uint32_t cascade = 0; cascade < with.count; ++cascade)
+            const auto input = make_input(view, splits);
+            const auto placement = place_cascades(input);
+            const auto& first = placement.crops[0];
+            short_sections += first.section_far < first.guaranteed_reach * (1.0f - 1e-5f) ? 1u : 0u;
+            for(const auto& point : make_view_points(input))
             {
-                const auto& a = with.crops[cascade];
-                const auto& b = without.crops[cascade];
-                sizes_differ += (a.half_size == b.half_size && a.texel_world == b.texel_world && a.split_far == b.split_far)
-                                    ? 0u
-                                    : 1u;
-            }
-            coverage_misses misses;
-            count_view_misses(input, with.crops, with.count, misses);
-            missed += misses.across;
-        }
-    }
-    check(first_on_ground == views,
-          "the first cascade holds the nearest ground a raised camera sees (" + std::to_string(first_on_ground) + " of " +
-              std::to_string(views) + " views)");
-    // Without receivers it depends on the sun: a sun overhead can put the ground under the camera in the first crop.
-    std::printf("  without receivers the first cascade misses that ground in %zu of %zu views\n", first_off_ground_without, views);
-    check(sizes_differ == 0, "receivers leave every size, texel and slice end as they are");
-    check(missed == 0, "with receivers every point of the view still lies in some crop (" + std::to_string(missed) + " missed)");
-}
-
-void test_lone_receiver_and_unseen_receivers()
-{
-    std::printf("test_lone_receiver_and_unseen_receivers\n");
-    placement_view view;
-    view.yaw = 0.0;
-    view.pitch = 0.0;
-    view.position = {0.0, 2.0, 0.0};
-    // A lone box 80 m ahead: the first cascade lies on it.
-    {
-        auto input = make_input(view);
-        const std::vector<cascade_receiver> far_box = {make_receiver({-2.0, 0.0, 78.0}, {2.0, 4.0, 82.0})};
-        input.receivers = hpp::span<const cascade_receiver>(far_box.data(), far_box.size());
-        const auto placement = place_cascades(input);
-        bool corners_in_first = true;
-        for(int corner = 0; corner < 8; ++corner)
-        {
-            // The box's corners in camera space: the camera sits at (0, 2, 0) facing +z.
-            const placement_vec3 point{(corner & 1) != 0 ? 2.0 : -2.0,
-                                       ((corner & 2) != 0 ? 4.0 : 0.0) - 2.0,
-                                       (corner & 4) != 0 ? 82.0 : 78.0};
-            corners_in_first = corners_in_first && is_in_usable_crop(placement.crops[0], to_light_space(input.camera_to_light, point));
-        }
-        check(placement.crops[0].holds_receivers, "the first cascade is placed over the lone receiver");
-        check(corners_in_first, "the lone receiver 80 m ahead lies in the first cascade");
-        bool rest_on_it = true;
-        for(std::uint32_t cascade = 1; cascade + 1 < placement.count; ++cascade)
-        {
-            const auto& crop = placement.crops[cascade];
-            rest_on_it = rest_on_it && crop.holds_receivers && crop.section_near == placement.crops[0].section_near &&
-                         crop.section_far == placement.crops[0].section_far;
-        }
-        check(rest_on_it, "the cascades after the one holding every receiver stay on them");
-    }
-    // Receivers behind the camera or past the Shadow Distance leave the cascades on the view.
-    {
-        auto input = make_input(view);
-        const std::vector<cascade_receiver> unseen = {make_receiver({-2.0, 0.0, -30.0}, {2.0, 4.0, -20.0}),
-                                                      make_receiver({-2.0, 0.0, 400.0}, {2.0, 4.0, 410.0})};
-        input.receivers = hpp::span<const cascade_receiver>(unseen.data(), unseen.size());
-        const auto placement = place_cascades(input);
-        const auto plain = place_cascades(make_input(view));
-        bool same = true;
-        for(std::uint32_t cascade = 0; cascade < placement.count; ++cascade)
-        {
-            same = same && !placement.crops[cascade].holds_receivers &&
-                   placement.crops[cascade].offset[0] == plain.crops[cascade].offset[0] &&
-                   placement.crops[cascade].offset[1] == plain.crops[cascade].offset[1];
-        }
-        check(same, "receivers outside the view place the cascades as without receivers");
-    }
-    // A receiver across the whole view, wider than the first cascade, is held in part by it, and the next one holds it
-    // from the same nearest part, farther.
-    {
-        placement_view high = view;
-        high.position = {0.0, 60.0, 0.0};
-        high.pitch = -20.0;
-        auto input = make_input(high);
-        const std::vector<cascade_receiver> ground = {make_receiver({-1000.0, -1.0, -1000.0}, {1000.0, 0.0, 1000.0})};
-        input.receivers = hpp::span<const cascade_receiver>(ground.data(), ground.size());
-        const auto placement = place_cascades(input);
-        check(placement.crops[0].holds_receivers && placement.crops[1].holds_receivers,
-              "a ground seen from 60 m up is held by the first cascades");
-        check_near(placement.crops[1].section_near,
-                   placement.crops[0].section_near,
-                   1e-4f,
-                   "the next cascade holds the ground from the same nearest part");
-        check(placement.crops[1].section_far > placement.crops[0].section_far,
-              "the next cascade reaches farther over the ground");
-    }
-}
-
-void test_far_ground_alone()
-{
-    std::printf("test_far_ground_alone\n");
-    // A camera 500 m up looking 20 degrees down sees the ground from about 650 m on: the nearest section of it is far
-    // wider than a first cascade sized for 3 m, so not even a sliver of it fits there.
-    placement_view aerial;
-    aerial.position = {0.0, 500.0, 0.0};
-    aerial.pitch = -20.0;
-    auto input = make_input(aerial, placement_split_sets[1]);
-    input.far_plane = 900.0f;
-    const std::vector<cascade_receiver> ground = {make_receiver({-3000.0, -1.0, -3000.0}, {3000.0, 0.0, 3000.0})};
-    input.receivers = hpp::span<const cascade_receiver>(ground.data(), ground.size());
-    const auto placement = place_cascades(input);
-    bool finite = true;
-    for(std::uint32_t cascade = 0; cascade < placement.count; ++cascade)
-    {
-        const auto& crop = placement.crops[cascade];
-        finite = finite && std::isfinite(crop.offset[0]) && std::isfinite(crop.offset[1]) && std::isfinite(crop.depth_center);
-    }
-    check(finite, "every crop of a view that sees only far ground has a place");
-    check(placement.crops[0].holds_receivers, "the first cascade lies on the far ground");
-}
-
-/// A rolling ground of tiles with trees on it, as a terrain's patches and the plants' cells hand them over: boxes from
-/// the origin, in world axes.
-auto make_rolling_ground() -> std::vector<cascade_receiver>
-{
-    std::vector<cascade_receiver> receivers;
-    const double tile = 16.0;
-    for(int row = -20; row < 20; ++row)
-    {
-        for(int column = -20; column < 20; ++column)
-        {
-            const double x = double(column) * tile;
-            const double z = double(row) * tile;
-            const double height = 3.0 * std::sin(0.13 * double(column)) + 2.0 * std::cos(0.21 * double(row));
-            receivers.push_back(make_receiver({x, height - 2.0, z}, {x + tile, height + 3.0, z + tile}));
-            if((row * 7 + column * 3) % 5 == 0)
-            {
-                const double tree_x = x + double((row * 13 + column * 5) % 11);
-                const double tree_z = z + double((row * 3 + column * 17) % 11);
-                receivers.push_back(make_receiver({tree_x, height, tree_z}, {tree_x + 4.0, height + 10.0, tree_z + 4.0}));
+                if(point.z > double(first.section_far))
+                {
+                    continue;
+                }
+                ++points;
+                elsewhere += find_holding_cascade(placement, to_light_space(input.camera_to_light, point)) == 0 ? 0u : 1u;
             }
         }
     }
-    return receivers;
+    check(points > 0 && elsewhere == 0,
+          "every point of the view before the first cascade's section ends reads the first cascade (" +
+              std::to_string(elsewhere) + " of " + std::to_string(points) + " read another)");
+    check(short_sections == 0, "the first cascade's section reaches its guaranteed depth in every view");
 }
 
 /// The farthest a crop's centre moves across the map in one step of @p steps, each placing the cascades for
 /// @p step_view(view, step), in metres of light space.
 template<typename StepView>
-auto get_largest_cascade_step(const placement_view& view,
-                              const std::vector<cascade_receiver>& receivers,
-                              int steps,
-                              const StepView& step_view) -> double
+auto get_largest_cascade_step(const placement_view& view, int steps, const StepView& step_view) -> double
 {
     double largest = 0.0;
     double previous[max_cascade_count][2] = {};
@@ -997,7 +804,6 @@ auto get_largest_cascade_step(const placement_view& view,
     {
         auto input = make_input(step_view(view, step));
         input.stabilize = false;
-        input.receivers = hpp::span<const cascade_receiver>(receivers.data(), receivers.size());
         const auto placement = place_cascades(input);
         for(std::uint32_t cascade = 0; cascade < placement.count; ++cascade)
         {
@@ -1014,119 +820,9 @@ auto get_largest_cascade_step(const placement_view& view,
     return largest;
 }
 
-/// Ground of 64 m patches lined up with the world's axes, out to 1.6 km, with a forest on each side of the z axis 600 m
-/// out: two groups of trees as near to a camera on that axis as each other.
-auto make_valley_ground() -> std::vector<cascade_receiver>
-{
-    std::vector<cascade_receiver> receivers;
-    const double patch = 64.0;
-    for(int row = -25; row < 25; ++row)
-    {
-        for(int column = -25; column < 25; ++column)
-        {
-            const double x = double(column) * patch;
-            const double z = double(row) * patch;
-            const double height = 12.0 * std::sin(0.31 * double(column)) + 9.0 * std::cos(0.23 * double(row));
-            receivers.push_back(make_receiver({x, height - 20.0, z}, {x + patch, height + 20.0, z + patch}));
-        }
-    }
-    for(const double side : {-1.0, 1.0})
-    {
-        for(int tree = 0; tree < 60; ++tree)
-        {
-            const double tree_x = side * (260.0 + double((tree * 37) % 90));
-            const double tree_z = 560.0 + double((tree * 53) % 80);
-            receivers.push_back(make_receiver({tree_x, 10.0, tree_z}, {tree_x + 6.0, 34.0, tree_z + 6.0}));
-        }
-    }
-    return receivers;
-}
-
-/// The farthest any crop but the last moves in one of @p steps steps of @p step_view from @p view, unstabilized, with
-/// the valley's splits and Shadow Distance.
-template<typename StepView>
-auto get_largest_valley_step(const placement_view& view,
-                             const std::vector<cascade_receiver>& receivers,
-                             int steps,
-                             const StepView& step_view) -> double
-{
-    const placement_splits valley_splits{{24.0f, 57.0f, 166.0f}};
-    double largest = 0.0;
-    double previous[max_cascade_count][2] = {};
-    for(int step = 0; step <= steps; ++step)
-    {
-        auto input = make_input(step_view(view, step), valley_splits);
-        input.far_plane = 900.0f;
-        input.stabilize = false;
-        input.receivers = hpp::span<const cascade_receiver>(receivers.data(), receivers.size());
-        const auto placement = place_cascades(input);
-        for(std::uint32_t cascade = 0; cascade + 1 < placement.count; ++cascade)
-        {
-            const auto& crop = placement.crops[cascade];
-            const double center[2] = {-double(crop.offset[0]) / double(crop.scale), -double(crop.offset[1]) / double(crop.scale)};
-            if(step > 0)
-            {
-                largest = std::max(largest, std::hypot(center[0] - previous[cascade][0], center[1] - previous[cascade][1]));
-            }
-            previous[cascade][0] = center[0];
-            previous[cascade][1] = center[1];
-        }
-    }
-    return largest;
-}
-
-void test_aerial_views_glide()
-{
-    std::printf("test_aerial_views_glide\n");
-    const auto receivers = make_valley_ground();
-    // A camera 450 m up looking 30 degrees down along the z axis: the nearest ground it sees is a band far wider than
-    // the first cascades, the forests on either side lie as near as each other, and the patches' sides line up with
-    // the view.
-    placement_view aerial;
-    aerial.position = {0.0, 450.0, 0.0};
-    aerial.pitch = -30.0;
-    aerial.sun_azimuth = 40.0;
-    aerial.sun_elevation = 35.0;
-    // And one so high that its line of sight meets the ground past the Shadow Distance.
-    placement_view higher = aerial;
-    higher.position.y = 700.0;
-    higher.pitch = -20.0;
-    double worst_turn = 0.0;
-    double worst_slide = 0.0;
-    for(const auto& view : {aerial, higher})
-    {
-        worst_turn = std::max(worst_turn,
-                              get_largest_valley_step(view,
-                                                      receivers,
-                                                      200,
-                                                      [](placement_view turned, int step)
-                                                      {
-                                                          turned.yaw = -5.0 + 0.05 * double(step);
-                                                          return turned;
-                                                      }));
-        worst_slide = std::max(worst_slide,
-                               get_largest_valley_step(view,
-                                                       receivers,
-                                                       200,
-                                                       [](placement_view slid, int step)
-                                                       {
-                                                           slid.position.x += 0.25 * double(step);
-                                                           return slid;
-                                                       }));
-    }
-    std::printf("  the farthest a crop moved in one step: %.3f m turning, %.3f m sliding\n", worst_turn, worst_slide);
-    check(worst_turn < 3.0,
-          "turning a camera high over the ground 0.05 degrees moves no crop by more than 3 m (worst " +
-              std::to_string(worst_turn) + " m)");
-    check(worst_slide < 3.0,
-          "sliding a camera high over the ground 25 cm sideways moves no crop by more than 3 m (worst " +
-              std::to_string(worst_slide) + " m)");
-}
-
 void test_small_moves_move_cascades_a_little()
 {
     std::printf("test_small_moves_move_cascades_a_little\n");
-    const auto receivers = make_rolling_ground();
     // A camera near the ground looking ahead, one raised looking down at the ground, and one high over it.
     placement_view low;
     low.position = {5.0, 4.5, -3.0};
@@ -1150,7 +846,6 @@ void test_small_moves_move_cascades_a_little()
         view.sun_elevation = 35.0;
         worst_move = std::max(worst_move,
                               get_largest_cascade_step(view,
-                                                       receivers,
                                                        200,
                                                        [&](placement_view moved, int step)
                                                        {
@@ -1161,7 +856,6 @@ void test_small_moves_move_cascades_a_little()
                                                        }));
         worst_turn = std::max(worst_turn,
                               get_largest_cascade_step(view,
-                                                       receivers,
                                                        200,
                                                        [&](placement_view turned, int step)
                                                        {
@@ -1221,10 +915,7 @@ void run_cascade_placement_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_cascades_keep_slice_spheres());
     RUN_CASE(test_splits_end_the_slices());
     RUN_CASE(test_nearer_split_sharpens_near_ground());
-    RUN_CASE(test_cascades_follow_receivers());
-    RUN_CASE(test_lone_receiver_and_unseen_receivers());
-    RUN_CASE(test_far_ground_alone());
-    RUN_CASE(test_aerial_views_glide());
+    RUN_CASE(test_first_cascade_holds_the_nearest_view());
     RUN_CASE(test_small_moves_move_cascades_a_little());
     RUN_CASE(test_fade_start_and_practical_splits());
 }

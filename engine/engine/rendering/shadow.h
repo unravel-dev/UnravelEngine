@@ -22,7 +22,6 @@
 #include <engine/rendering/gpu_program.h>
 #include <graphics/graphics.h>
 #include <hpp/small_vector.hpp>
-#include <hpp/span.hpp>
 
 #include <cstdint>
 #include <limits>
@@ -794,15 +793,9 @@ public:
     void deinit_textures();
     void deinit_uniforms();
 
-    /**
-     * @brief Sizes and places the light's maps for @p cam. A directional light places its cascades before the last over
-     * @p receivers, the world boxes of what the camera sees (shadow::place_cascades); without them over the view.
-     */
-    void update(const camera& cam,
-                const light& l,
-                const math::transform& ltrans,
-                bool is_active,
-                hpp::span<const math::bbox> receivers = {});
+    /// Sizes and places the light's maps for @p cam: a directional light's cascades around its view
+    /// (shadow::place_cascades).
+    void update(const camera& cam, const light& l, const math::transform& ltrans, bool is_active);
     /// A run's wish for the programs its limits and skinned batching use (Programs::request).
     void request_programs(const feature_limits& limits);
 
@@ -1184,8 +1177,6 @@ private:
     /// The pixel each cascade's casters count their dither from (get_cascade_dither_origin), so it stays on the world
     /// while the cascade moves.
     cascade_dither_origin cascade_dither_origins_[ShadowMapRenderTargets::Count]{};
-    /// update's receivers from the cascades' origin, kept between frames for their storage.
-    std::vector<cascade_receiver> cascade_receivers_;
 
     bgfx::UniformHandle tex_color_{bgfx::kInvalidHandle};
     bgfx::UniformHandle shadow_map_[ShadowMapRenderTargets::Count];
