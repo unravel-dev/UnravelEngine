@@ -23,6 +23,10 @@ namespace
 constexpr size_t NAV_OVERLAY_MAX_GEOMETRIES = 160;
 /// How far above the ground the overlay floats, so the ground does not hide it.
 constexpr float NAV_OVERLAY_LIFT = 0.05f;
+/// How much nearer the eye the overlay is drawn, as a share of its distance. A point moved along its own view ray keeps
+/// its place on screen and only comes nearer in depth, the more the farther it is, as the depth buffer's steps grow:
+/// patches and markers laid on the ground near the overlay's height then stay under it at every distance.
+constexpr float NAV_OVERLAY_EYE_PULL = 0.002f;
 
 template<typename T>
 auto mix_overlay_value(uint64_t seed, const T& value) -> uint64_t
@@ -274,7 +278,6 @@ void nav_overlay::update(rtti::context& ctx)
 
 void nav_overlay::draw(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)
 {
-    (void)cam;
     if(!ctx.has<nav_world>())
     {
         return;
@@ -290,6 +293,11 @@ void nav_overlay::draw(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)
         areas = ctx.get<settings>().navigation.areas;
     }
     DebugDrawEncoderScopePush scope(dd.encoder);
+    const math::vec3& eye = cam.get_position();
+    const math::mat4 pull = math::translate(math::mat4(1.0f), eye) *
+                            math::scale(math::mat4(1.0f), math::vec3(1.0f - NAV_OVERLAY_EYE_PULL)) *
+                            math::translate(math::mat4(1.0f), -eye);
+    dd.encoder.pushTransform(math::value_ptr(pull));
     for(const auto& [key, item] : chunks_)
     {
         for(const auto& piece : item.parts)
@@ -322,6 +330,7 @@ void nav_overlay::draw(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)
             dd.encoder.draw(piece.geometry);
         }
     }
+    dd.encoder.popTransform();
 }
 
 } // namespace unravel
