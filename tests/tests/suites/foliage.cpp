@@ -1743,7 +1743,7 @@ void test_gpu_shadow_cull_plan()
     // More faces than the kernel tests plan nothing: the CPU casts them.
     const math::frustum many[FOLIAGE_CULL_MAX_FACES + 1] = {};
     foliage_gpu_cull_plan plan;
-    plan_foliage_gpu_shadow_cull(input, camera, foliage_shadow_faces{many, uint8_t(FOLIAGE_CULL_MAX_FACES + 1), false}, plan);
+    plan_foliage_gpu_shadow_cull(input, camera, foliage_shadow_faces{many, uint8_t(FOLIAGE_CULL_MAX_FACES + 1), nullptr}, plan);
     check(plan.chunks.empty(), "a light with more faces than the kernel tests is not planned");
 }
 

@@ -2684,7 +2684,7 @@ void check_rows_name_document_nodes(entt::handle entity, const std::string& stat
 template<typename... Components>
 void add_components(entt::handle entity, std::tuple<Components...>*)
 {
-    (entity.get_or_emplace<Components>(), ...);
+    ((void)entity.get_or_emplace<Components>(), ...);
 }
 
 template<typename... Components>
