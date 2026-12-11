@@ -1686,19 +1686,13 @@ void register_viewport_tools(mcp_tool_registry& registry)
              }
              if(set_agent_type)
              {
-                 const auto& agent_types = ctx.get<settings>().navigation.agent_types;
-                 const auto found = std::find_if(agent_types.begin(),
-                                                 agent_types.end(),
-                                                 [&](const nav_agent_type& type)
-                                                 {
-                                                     return type.name == agent_type_name;
-                                                 });
-                 if(found == agent_types.end())
+                 const auto found = find_nav_agent_type(ctx.get<settings>().navigation.agent_types, agent_type_name);
+                 if(!found)
                  {
                      return {.text = fmt::format("The project has no agent type \"{}\": nav_get_status lists them.", agent_type_name),
                              .is_error = true};
                  }
-                 overlay.set_agent_type(uint32_t(found - agent_types.begin()));
+                 overlay.set_agent_type(*found);
              }
              const auto run =
                  [&]() -> std::string

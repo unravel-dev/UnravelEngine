@@ -31,15 +31,6 @@ namespace
 {
 constexpr const char* NAV_SETTINGS_HINT = "Navigation";
 
-auto get_project_areas(rtti::context& ctx) -> std::vector<nav_area_type>
-{
-    if(ctx.has<settings>() && !ctx.get<settings>().navigation.areas.empty())
-    {
-        return ctx.get<settings>().navigation.areas;
-    }
-    return get_builtin_nav_areas();
-}
-
 auto find_volume_status(rtti::context& ctx, const nav_mesh_volume_component& volume) -> const nav_volume_status*
 {
     const auto owner = volume.get_owner();
@@ -242,7 +233,7 @@ auto inspector_nav_area_ref::inspect(rtti::context& ctx,
     (void)custom;
     auto& data = var.cast<nav_area_ref&>();
     inspect_result result{};
-    const auto areas = get_project_areas(ctx);
+    const auto areas = get_project_nav_areas(ctx);
     const auto swatch = [](const nav_area_type& area)
     {
         const ImVec4 color(area.color.value.r, area.color.value.g, area.color.value.b, 1.0f);

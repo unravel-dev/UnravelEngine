@@ -27,7 +27,12 @@ struct nav_group
     std::vector<nav_agent_id> members;
     /// Member numbers free for the next member, the lowest last.
     std::vector<uint32_t> free;
-    size_t count = 0;
+
+    /// How many member numbers are in use.
+    auto get_count() const -> size_t
+    {
+        return members.size() - free.size();
+    }
 };
 
 /**

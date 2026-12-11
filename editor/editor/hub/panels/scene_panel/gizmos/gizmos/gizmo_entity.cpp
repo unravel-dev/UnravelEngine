@@ -17,6 +17,7 @@
 #include <engine/navigation/nav_obstacles.h>
 #include <engine/navigation/nav_volume_build.h>
 #include <editor/navigation/nav_agent_overlay.h>
+#include <editor/navigation/nav_overlay.h>
 #include <engine/settings/settings.h>
 
 #include <editor/editing/thumbnail_manager.h>
@@ -164,22 +165,10 @@ void draw_emitter_forces(gfx::dd_raii& dd, const particle_emitter_component& emi
     }
 }
 
-/// The world bounds of a model, and of its submeshes when asked for, colored by LOD. An early return leaves only
-/// this part, so that the gizmos of the entity's other components still draw.
-/// The colour of area @p area as the project gives it, opaque, as debug draw takes it.
+/// The colour of area @p area as the project gives it, with alpha @p alpha, as debug draw takes it.
 auto get_nav_area_abgr(rtti::context& ctx, uint8_t area, uint8_t alpha) -> uint32_t
 {
-    std::vector<nav_area_type> areas = get_builtin_nav_areas();
-    if(ctx.has<settings>() && !ctx.get<settings>().navigation.areas.empty())
-    {
-        areas = ctx.get<settings>().navigation.areas;
-    }
-    const math::color color = area < areas.size() ? areas[area].color : math::color(0.6f, 0.6f, 0.6f, 1.0f);
-    const auto channel = [](float value) -> uint32_t
-    {
-        return uint32_t(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
-    };
-    return (uint32_t(alpha) << 24u) | (channel(color.value.b) << 16u) | (channel(color.value.g) << 8u) | channel(color.value.r);
+    return nav_overlay::to_abgr(get_nav_area_color(get_project_nav_areas(ctx), area), float(alpha) / 255.0f);
 }
 
 /// A Nav Mesh Volume's box and, on its floor, the borders of the tiles it covers.
@@ -356,6 +345,8 @@ void draw_nav_link(rtti::context& ctx, entt::handle e, gfx::dd_raii& dd)
     }
 }
 
+/// The world bounds of a model, and of its submeshes when asked for, colored by LOD. An early return leaves only
+/// this part, so that the gizmos of the entity's other components still draw.
 void draw_model_bounds(model_component& model_comp,
                        const gizmos_data& settings,
                        const camera& cam,

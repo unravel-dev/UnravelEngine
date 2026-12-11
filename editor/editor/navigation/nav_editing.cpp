@@ -44,7 +44,7 @@ namespace
 void apply_fit(entt::handle volume, const math::bbox& bounds)
 {
     auto& transform = volume.get<transform_component>();
-    const math::vec3 center = (bounds.min + bounds.max) * 0.5f;
+    const math::vec3 center = bounds.get_center();
     transform.set_position_global(center);
     math::vec3 scale = math::abs(transform.get_scale_global());
     scale = math::max(scale, math::vec3(0.0001f));

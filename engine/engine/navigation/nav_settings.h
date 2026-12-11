@@ -1,12 +1,19 @@
 #pragma once
 #include <engine/engine_export.h>
 
+#include <hpp/optional.hpp>
+#include <hpp/string_view.hpp>
 #include <math/math.h>
 
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
+
+namespace rtti
+{
+struct context;
+}
 
 namespace unravel
 {
@@ -44,6 +51,15 @@ struct nav_area_type
 /// The built-in areas, in their places (nav_area): Walkable, Not Walkable and Jump.
 ENGINE_EXPORT auto get_builtin_nav_areas() -> std::vector<nav_area_type>;
 
+/// The areas of the project's Navigation settings, or the built-in ones when it has none.
+ENGINE_EXPORT auto get_project_nav_areas(rtti::context& ctx) -> std::vector<nav_area_type>;
+
+/// The colour of area @p area in @p areas; grey for an area the list does not hold.
+ENGINE_EXPORT auto get_nav_area_color(const std::vector<nav_area_type>& areas, uint32_t area) -> math::color;
+
+/// The name of area @p area in @p areas; "Area" and its number for an area the list does not hold.
+ENGINE_EXPORT auto get_nav_area_name(const std::vector<nav_area_type>& areas, uint32_t area) -> std::string;
+
 /// What an agent does on a link, between its ends.
 enum class nav_link_traversal : uint8_t
 {
@@ -65,6 +81,9 @@ enum class nav_link_traversal : uint8_t
 constexpr uint16_t NAV_POLY_FLAG_WALK = 0x01;
 constexpr uint16_t NAV_POLY_TRAVERSAL_SHIFT = 8;
 constexpr uint16_t NAV_POLY_TRAVERSAL_MASK = 0x0f00;
+
+/// The cheapest a metre counts for when a search scales its costs: a free area still costs it a little.
+constexpr float NAV_MIN_SEARCH_COST = 0.01f;
 
 /// The agent types a volume or an area is for: bit i is the project's agent type i.
 struct nav_agent_type_mask
@@ -174,6 +193,10 @@ struct nav_agent_type
     friend auto operator==(const nav_agent_type& lhs, const nav_agent_type& rhs) -> bool = default;
 };
 
+/// The place in @p types of the agent type named @p name; none when no type has that name.
+ENGINE_EXPORT auto find_nav_agent_type(const std::vector<nav_agent_type>& types, hpp::string_view name)
+    -> hpp::optional<uint32_t>;
+
 /**
  * @struct nav_build_config
  * @brief What a tile build needs, all derived from an agent type, a detail and the tile size: nothing in it is set by
@@ -236,6 +259,38 @@ ENGINE_EXPORT auto make_nav_build_config(const nav_agent_type& agent, nav_detail
 /// A content hash of @p config: tiles built with configs of different hashes do not belong in one file.
 ENGINE_EXPORT auto hash_nav_build_config(const nav_build_config& config) -> uint64_t;
 
+/// The tiles a box meets, across x and z, both ends included; empty when the last comes before the first.
+struct nav_tile_range
+{
+    int32_t x0 = 0;
+    int32_t z0 = 0;
+    int32_t x1 = -1;
+    int32_t z1 = -1;
+
+    auto is_empty() const -> bool
+    {
+        return x1 < x0 || z1 < z0;
+    }
+
+    auto contains(const nav_tile_coord& coord) const -> bool
+    {
+        return coord.x >= x0 && coord.x <= x1 && coord.z >= z0 && coord.z <= z1;
+    }
+};
+
+/// Two grid indices packed in one number: a tile's place, or a cell's.
+inline auto pack_nav_cell(int32_t x, int32_t z) -> uint64_t
+{
+    return (uint64_t(uint32_t(x)) << 32u) | uint64_t(uint32_t(z));
+}
+
+/// The tile that holds @p point on tiles of @p tile_size metres.
+ENGINE_EXPORT auto get_nav_tile_at(const math::vec3& point, float tile_size) -> nav_tile_coord;
+
+/// The tiles whose squares @p bounds meets, across x and z, on tiles of @p tile_size metres: a box that ends exactly on
+/// a tile edge does not reach into the next tile.
+ENGINE_EXPORT auto get_nav_tile_range(const math::bbox& bounds, float tile_size) -> nav_tile_range;
+
 /// The tiles whose squares @p bounds meets, across x and z, on tiles of @p tile_size metres.
 ENGINE_EXPORT auto get_nav_tiles_in(const math::bbox& bounds, float tile_size) -> std::vector<nav_tile_coord>;
 
@@ -254,8 +309,7 @@ struct hash<unravel::nav_tile_coord>
 {
     auto operator()(const unravel::nav_tile_coord& coord) const noexcept -> size_t
     {
-        const uint64_t packed = (uint64_t(uint32_t(coord.x)) << 32u) | uint64_t(uint32_t(coord.z));
-        return std::hash<uint64_t>{}(packed);
+        return std::hash<uint64_t>{}(unravel::pack_nav_cell(coord.x, coord.z));
     }
 };
 } // namespace std

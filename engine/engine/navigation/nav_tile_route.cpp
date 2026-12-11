@@ -34,27 +34,6 @@ constexpr float route_heuristic_weight = 1.5f;
 /// The most tiles of the route one Detour search crosses; the tiles beside them are open to it too.
 constexpr size_t route_leg_tiles = 5;
 
-/// A tile's place packed in one number.
-auto pack_route_coord(int32_t x, int32_t z) -> uint64_t
-{
-    return (uint64_t(uint32_t(x)) << 32u) | uint64_t(uint32_t(z));
-}
-
-/// The middle of @p poly in @p tile.
-auto get_route_center(const dtMeshTile& tile, const dtPoly& poly) -> math::vec3
-{
-    float center[3] = {};
-    for(int v = 0; v < poly.vertCount; ++v)
-    {
-        dtVadd(center, center, &tile.verts[poly.verts[v] * 3]);
-    }
-    if(poly.vertCount > 0)
-    {
-        dtVscale(center, center, 1.0f / float(poly.vertCount));
-    }
-    return to_nav_vec(center);
-}
-
 /**
  * @class route_leg_filter
  * @brief The engine's filter, kept to some tiles: a Detour search of one leg of a route.
@@ -68,7 +47,7 @@ public:
 
     bool passFilter(const dtPolyRef ref, const dtMeshTile* tile, const dtPoly* poly) const override
     {
-        const uint64_t coord = pack_route_coord(tile->header->x, tile->header->y);
+        const uint64_t coord = pack_nav_cell(tile->header->x, tile->header->y);
         return std::binary_search(tiles_.begin(), tiles_.end(), coord) && inner_.passFilter(ref, tile, poly);
     }
 
@@ -111,7 +90,7 @@ public:
         cheapest_ = context.filter.get_cheapest_cost();
         for(uint32_t area = 0; area < NAV_MAX_AREAS; ++area)
         {
-            cheapest_ = std::min(cheapest_, std::max(context.world->get_area_cost(uint8_t(area)), nav_min_search_cost));
+            cheapest_ = std::min(cheapest_, std::max(context.world->get_area_cost(uint8_t(area)), NAV_MIN_SEARCH_COST));
         }
         guess_scale_ = cheapest_ * route_heuristic_weight;
     }
@@ -184,7 +163,7 @@ public:
         const dtMeshTile* tile = nullptr;
         const dtPoly* poly = nullptr;
         mesh_.getTileAndPolyByRefUnsafe(ref, &tile, &poly);
-        return get_route_center(*tile, *poly);
+        return get_nav_polygon_center(*tile, *poly);
     }
 
 private:
@@ -292,7 +271,7 @@ private:
     /// What a metre of polygon @p poly costs this search.
     auto get_cost(dtPolyRef ref, const dtPoly& poly) const -> float
     {
-        return std::max(context_.filter.get_cost(context_.filter.area_of(ref, poly)), nav_min_search_cost);
+        return std::max(context_.filter.get_poly_cost(ref, poly), NAV_MIN_SEARCH_COST);
     }
 
     /// Reaches polygon @p ref at cost @p g from node @p parent, in whichever tile it lies.
@@ -332,7 +311,7 @@ private:
         {
             return;
         }
-        add(entry, polygon, g, parent, get_route_center(*entry.tile, *poly));
+        add(entry, polygon, g, parent, get_nav_polygon_center(*entry.tile, *poly));
     }
 
     void add(tile_entry& entry, uint16_t polygon, float g, int32_t parent, const math::vec3& center)
@@ -419,7 +398,7 @@ private:
             }
             else if(next_tile != entry.tile && context_.filter.passFilter(next, next_tile, next_poly))
             {
-                const math::vec3 center = get_route_center(*next_tile, *next_poly);
+                const math::vec3 center = get_nav_polygon_center(*next_tile, *next_poly);
                 const float cost = math::distance(current.center, center) * 0.5f * (here_cost + get_cost(next, *next_poly));
                 reach(next, current.g + cost, index);
             }
@@ -459,7 +438,7 @@ private:
         const bool from_a = math::distance(current.center, a) <= math::distance(current.center, b);
         const math::vec3& near_end = from_a ? a : b;
         const math::vec3& far_end = from_a ? b : a;
-        const math::vec3 other_center = get_route_center(*other_tile, *other_poly);
+        const math::vec3 other_center = get_nav_polygon_center(*other_tile, *other_poly);
         const float cost = math::distance(current.center, near_end) * here_cost +
                            math::distance(a, b) * get_cost(link, link_poly) +
                            math::distance(far_end, other_center) * get_cost(other, *other_poly);
@@ -513,7 +492,7 @@ void add_route_tiles(const dtNavMesh& mesh, dtPolyRef ref, std::vector<uint64_t>
     {
         for(int32_t dx = -1; dx <= 1; ++dx)
         {
-            tiles.push_back(pack_route_coord(tile->header->x + dx, tile->header->y + dz));
+            tiles.push_back(pack_nav_cell(tile->header->x + dx, tile->header->y + dz));
         }
     }
 }

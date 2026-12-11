@@ -167,6 +167,11 @@ private:
     auto take_data(uint64_t key, bool in_background) -> std::shared_ptr<const nav_data>;
     /// Takes the files the background pool finished reading.
     void take_loaded();
+    /// The data of bake @p key read before and still held; none when it is not, with @p unreadable set when its file
+    /// could not be read.
+    auto find_known(uint64_t key, bool& unreadable) -> std::shared_ptr<const nav_data>;
+    /// Keeps what reading bake @p key gave: @p data, or none when the file could not be read or holds another bake.
+    auto remember_read(uint64_t key, std::shared_ptr<const nav_data> data) -> std::shared_ptr<const nav_data>;
 
     std::unordered_map<uint64_t, volume_state> states_;
     std::vector<pending_tile> pending_;

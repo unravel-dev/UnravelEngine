@@ -1,6 +1,7 @@
 #include "nav_world.h"
 
 #include <engine/events.h>
+#include <engine/navigation/nav_data.h>
 
 #include <concurrency/concurrentqueue.h>
 #include <concurrency/parallel.h>
@@ -41,13 +42,8 @@ void free_navmesh(dtNavMesh* mesh)
 /// Whether @p data is a Detour tile of this build's version standing at @p coord.
 auto is_tile_data_at(const std::vector<uint8_t>& data, const nav_tile_coord& coord) -> bool
 {
-    if(data.size() < sizeof(dtMeshHeader))
-    {
-        return false;
-    }
     dtMeshHeader header{};
-    std::memcpy(&header, data.data(), sizeof(header));
-    return header.magic == DT_NAVMESH_MAGIC && header.version == DT_NAVMESH_VERSION && header.x == coord.x &&
+    return read_nav_tile_header(data, header) && header.version == DT_NAVMESH_VERSION && header.x == coord.x &&
            header.y == coord.z && header.layer == 0;
 }
 } // namespace
@@ -468,6 +464,24 @@ void nav_world::clear_conflicts()
     conflicts_.clear();
 }
 
+auto nav_world::find_owner_tiles_gone(uint64_t owner,
+                                      const std::function<bool(uint32_t agent_type, const nav_tile_coord& coord)>& is_kept) const
+    -> std::vector<std::pair<uint32_t, nav_tile_coord>>
+{
+    std::vector<std::pair<uint32_t, nav_tile_coord>> gone;
+    for(uint32_t agent_type = 0; agent_type < uint32_t(get_agent_types().size()); ++agent_type)
+    {
+        for(const auto& [coord, tile] : get_tiles(agent_type))
+        {
+            if(tile.owner == owner && !is_kept(agent_type, coord))
+            {
+                gone.emplace_back(agent_type, coord);
+            }
+        }
+    }
+    return gone;
+}
+
 void nav_world::forget_refused(uint64_t owner,
                                const std::function<bool(uint32_t agent_type, const nav_tile_coord& coord)>& is_wanted)
 {
@@ -724,10 +738,9 @@ void get_nav_tile_triangles(const nav_world& world,
             area = 0;
             island = index->find_island(ref);
         }
-        else if(index != nullptr && index->has_overlay())
+        else if(index != nullptr)
         {
-            const uint8_t overlay = index->find_overlay_area(ref);
-            area = overlay != NAV_NO_OVERLAY_AREA ? overlay : area;
+            area = index->get_area(ref, poly.getArea());
         }
         auto& group = find_group(area, island);
         const dtPolyDetail& detail = tile->detailMeshes[p];

@@ -75,16 +75,6 @@ auto nav_random_float() -> float
     return float(nav_thread_random() >> 40u) * (1.0f / float(1u << 24u));
 }
 
-auto get_nav_polygon_middle(const dtMeshTile& tile, const dtPoly& poly) -> math::vec3
-{
-    math::vec3 middle{0.0f};
-    for(unsigned int v = 0; v < poly.vertCount; ++v)
-    {
-        middle += to_nav_vec(&tile.verts[poly.verts[v] * 3]);
-    }
-    return poly.vertCount > 0 ? middle / float(poly.vertCount) : middle;
-}
-
 /// The polygon's area across x and z, in square metres.
 auto get_nav_polygon_area_size(const dtMeshTile& tile, const dtPoly& poly) -> float
 {
@@ -180,55 +170,85 @@ auto get_nav_mark_outline(const nav_area_mark& mark) -> std::vector<math::vec2>
 constexpr float nav_overlay_polygon_share = 0.5f;
 constexpr float nav_overlay_mark_share = 0.2f;
 
-/**
- * Whether @p mark gives its area to the polygon: when it covers half of the polygon, or the polygon holds a fifth of
- * the mark. A polygon takes an overlay's area whole, so a small shape inside a large polygon marks it, and a shape that
- * only spills onto a neighbour leaves the neighbour alone.
- */
-auto does_nav_mark_cover_polygon(const nav_area_mark& mark, const dtMeshTile& tile, const dtPoly& poly) -> bool
+/// A mark as the overlay pass tests the polygons against it: its outline across x and z, that outline's area and box,
+/// and the heights it spans.
+struct nav_overlay_shape
 {
-    if(poly.vertCount < 3)
+    const nav_area_mark* mark = nullptr;
+    std::vector<math::vec2> outline;
+    float area = 0.0f;
+    math::vec2 min{FLT_MAX};
+    math::vec2 max{-FLT_MAX};
+    float low = 0.0f;
+    float high = 0.0f;
+};
+
+auto make_nav_overlay_shape(const nav_area_mark& mark) -> nav_overlay_shape
+{
+    nav_overlay_shape shape;
+    shape.mark = &mark;
+    shape.outline = get_nav_mark_outline(mark);
+    shape.area = std::abs(get_nav_signed_area(shape.outline));
+    for(const auto& point : shape.outline)
+    {
+        shape.min = math::min(shape.min, point);
+        shape.max = math::max(shape.max, point);
+    }
+    const bool is_cylinder = mark.shape == nav_area_mark::shape_kind::cylinder;
+    shape.low = is_cylinder ? mark.base.y : mark.min_y;
+    shape.high = is_cylinder ? mark.base.y + mark.height : mark.max_y;
+    return shape;
+}
+
+/**
+ * Whether the mark of @p shape gives its area to the polygon: when it covers half of the polygon, or the polygon holds
+ * a fifth of the mark. A polygon takes an overlay's area whole, so a small shape inside a large polygon marks it, and a
+ * shape that only spills onto a neighbour leaves the neighbour alone.
+ */
+auto does_nav_mark_cover_polygon(const nav_overlay_shape& shape, const dtMeshTile& tile, const dtPoly& poly) -> bool
+{
+    if(poly.vertCount < 3 || shape.outline.size() < 3)
     {
         return false;
     }
     float low = FLT_MAX;
     float high = -FLT_MAX;
+    math::vec2 min(FLT_MAX);
+    math::vec2 max(-FLT_MAX);
     for(unsigned int v = 0; v < poly.vertCount; ++v)
     {
-        const float y = tile.verts[poly.verts[v] * 3 + 1];
-        low = std::min(low, y);
-        high = std::max(high, y);
+        const float* corner = &tile.verts[poly.verts[v] * 3];
+        low = std::min(low, corner[1]);
+        high = std::max(high, corner[1]);
+        min = math::min(min, math::vec2(corner[0], corner[2]));
+        max = math::max(max, math::vec2(corner[0], corner[2]));
     }
-    const bool is_cylinder = mark.shape == nav_area_mark::shape_kind::cylinder;
-    const float mark_low = is_cylinder ? mark.base.y : mark.min_y;
-    const float mark_high = is_cylinder ? mark.base.y + mark.height : mark.max_y;
-    if(high < mark_low || low > mark_high)
+    if(high < shape.low || low > shape.high)
     {
         return false;
     }
-    const auto mark_outline = get_nav_mark_outline(mark);
-    if(mark_outline.size() < 3)
+    // A polygon whose box across x and z misses the mark's shares no ground with it.
+    if(max.x < shape.min.x || min.x > shape.max.x || max.y < shape.min.y || min.y > shape.max.y)
     {
         return false;
     }
     const auto outline = get_nav_polygon_outline(tile, poly);
-    const float overlap = std::abs(get_nav_signed_area(clip_nav_outline(outline, mark_outline)));
+    const float overlap = std::abs(get_nav_signed_area(clip_nav_outline(outline, shape.outline)));
     if(!(overlap > 0.0f))
     {
         return false;
     }
     return overlap >= nav_overlay_polygon_share * std::abs(get_nav_signed_area(outline)) ||
-           overlap >= nav_overlay_mark_share * std::abs(get_nav_signed_area(mark_outline));
+           overlap >= nav_overlay_mark_share * shape.area;
 }
 
-/// Union-find over polygon slots.
 /// Whether polygon @p from has a way to @p to, and @p from is not a link turned off.
 auto does_nav_link_back(const dtNavMesh& mesh, dtPolyRef from, dtPolyRef to) -> bool
 {
     const dtMeshTile* tile = nullptr;
     const dtPoly* poly = nullptr;
     mesh.getTileAndPolyByRefUnsafe(from, &tile, &poly);
-    if(poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION && (poly->flags & nav_query_walk_flag) == 0)
+    if(poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION && (poly->flags & NAV_POLY_FLAG_WALK) == 0)
     {
         return false;
     }
@@ -242,6 +262,7 @@ auto does_nav_link_back(const dtNavMesh& mesh, dtPolyRef from, dtPolyRef to) -> 
     return false;
 }
 
+/// Union-find over polygon slots.
 auto find_nav_root(std::vector<uint32_t>& parent, uint32_t slot) -> uint32_t
 {
     while(parent[slot] != slot)
@@ -316,7 +337,7 @@ auto measure_nav_cost(const nav_query_context& context,
         const dtPoly* poly = nullptr;
         const dtPolyRef ref = refs[size_t(i)];
         const float area_cost = ref != 0 && dtStatusSucceed(context.mesh->getTileAndPolyByRef(ref, &tile, &poly))
-                                    ? context.filter.get_cost(context.filter.area_of(ref, *poly))
+                                    ? context.filter.get_poly_cost(ref, *poly)
                                     : 1.0f;
         cost += dtVdist(&points[size_t(i) * 3], &points[size_t(i + 1) * 3]) * area_cost;
     }
@@ -639,7 +660,7 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
         for(int p = 0; p < tile->header->polyCount; ++p)
         {
             const bool is_link = tile->polys[p].getType() == DT_POLYTYPE_OFFMESH_CONNECTION;
-            if(is_link && (tile->polys[p].flags & nav_query_walk_flag) == 0)
+            if(is_link && (tile->polys[p].flags & NAV_POLY_FLAG_WALK) == 0)
             {
                 continue;
             }
@@ -658,7 +679,7 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
                     const dtPoly* other = nullptr;
                     mesh.getTileAndPolyByRefUnsafe(other_ref, &other_tile, &other);
                     const bool is_off = other->getType() == DT_POLYTYPE_OFFMESH_CONNECTION &&
-                                        (other->flags & nav_query_walk_flag) == 0;
+                                        (other->flags & NAV_POLY_FLAG_WALK) == 0;
                     if(!is_off)
                     {
                         one_way.emplace_back(from, uint32_t(neighbour));
@@ -709,7 +730,7 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
             if(size > item.largest)
             {
                 item.largest = size;
-                item.island.sample = get_nav_polygon_middle(*tile, poly);
+                item.island.sample = get_nav_polygon_center(*tile, poly);
             }
         }
     }
@@ -784,6 +805,12 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
     if(!overlays.empty())
     {
         index->overlay_.assign(total, NAV_NO_OVERLAY_AREA);
+        std::vector<nav_overlay_shape> shapes;
+        shapes.reserve(overlays.size());
+        for(const auto* mark : overlays)
+        {
+            shapes.push_back(make_nav_overlay_shape(*mark));
+        }
         for(int i = 0; i < max_tiles; ++i)
         {
             const dtMeshTile* tile = mesh.getTile(i);
@@ -794,11 +821,11 @@ auto nav_poly_index::make(const dtNavMesh& mesh,
             const uint32_t base = index->tile_offsets_[size_t(i)];
             for(int p = 0; p < tile->header->polyCount; ++p)
             {
-                for(const auto* mark : overlays)
+                for(const auto& shape : shapes)
                 {
-                    if(does_nav_mark_cover_polygon(*mark, *tile, tile->polys[p]))
+                    if(does_nav_mark_cover_polygon(shape, *tile, tile->polys[p]))
                     {
-                        index->overlay_[base + uint32_t(p)] = mark->area;
+                        index->overlay_[base + uint32_t(p)] = shape.mark->area;
                     }
                 }
             }
@@ -851,6 +878,12 @@ auto nav_poly_index::find_overlay_area(uint64_t polygon) const -> uint8_t
     }
     const int64_t slot = find_slot(polygon);
     return slot >= 0 ? overlay_[size_t(slot)] : NAV_NO_OVERLAY_AREA;
+}
+
+auto nav_poly_index::get_area(uint64_t polygon, uint8_t recast_area) const -> uint8_t
+{
+    const uint8_t overlay = find_overlay_area(polygon);
+    return overlay != NAV_NO_OVERLAY_AREA ? overlay : from_recast_area(recast_area);
 }
 
 auto nav_poly_index::has_overlay() const -> bool
@@ -1230,7 +1263,7 @@ auto pick_nav_tile(const dtNavMesh& mesh,
     for(int p = 0; p < tile.header->polyCount; ++p)
     {
         const dtPoly& poly = tile.polys[p];
-        if(poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION || (poly.flags & nav_query_walk_flag) == 0)
+        if(poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION || (poly.flags & NAV_POLY_FLAG_WALK) == 0)
         {
             continue;
         }
@@ -1330,15 +1363,8 @@ auto get_nav_polygon_area(const nav_world& world, uint32_t agent_type, uint64_t 
     {
         return nav_area::not_walkable;
     }
-    if(const auto index = world.get_poly_index(agent_type))
-    {
-        const uint8_t overlay = index->find_overlay_area(polygon);
-        if(overlay != NAV_NO_OVERLAY_AREA)
-        {
-            return overlay;
-        }
-    }
-    return from_recast_area(poly->getArea());
+    const auto index = world.get_poly_index(agent_type);
+    return index != nullptr ? index->get_area(polygon, poly->getArea()) : from_recast_area(poly->getArea());
 }
 
 // --- path requests ---------------------------------------------------------------------------------------------------

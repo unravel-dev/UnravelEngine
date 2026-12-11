@@ -145,6 +145,10 @@ public:
     /// The area an overlay gives @p polygon; NAV_NO_OVERLAY_AREA when none does.
     auto find_overlay_area(uint64_t polygon) const -> uint8_t;
 
+    /// The area of @p polygon after overlays: an overlay's when one gives it one, the project's area of
+    /// @p recast_area, the polygon's own Recast area id, otherwise.
+    auto get_area(uint64_t polygon, uint8_t recast_area) const -> uint8_t;
+
     auto has_overlay() const -> bool;
 
     /// The islands, the largest first: island i is at i - 1.

@@ -204,17 +204,12 @@ auto add_nav_data_to_world(const nav_data& data,
     const auto& agent_types = world.get_agent_types();
     for(const auto& agent : data.agent_types)
     {
-        const auto found = std::find_if(agent_types.begin(),
-                                        agent_types.end(),
-                                        [&](const nav_agent_type& type)
-                                        {
-                                            return type.name == agent.name;
-                                        });
-        if(found == agent_types.end())
+        const auto found = find_nav_agent_type(agent_types, agent.name);
+        if(!found)
         {
             continue;
         }
-        const auto index = uint32_t(found - agent_types.begin());
+        const uint32_t index = *found;
         if(index >= config_hashes.size() || config_hashes[index] != agent.config_hash)
         {
             continue;
@@ -234,15 +229,20 @@ auto add_nav_data_to_world(const nav_data& data,
     return added;
 }
 
-auto get_nav_tile_polygon_count(const std::vector<uint8_t>& data) -> uint32_t
+auto read_nav_tile_header(const std::vector<uint8_t>& data, dtMeshHeader& header) -> bool
 {
     if(data.size() < sizeof(dtMeshHeader))
     {
-        return 0;
+        return false;
     }
-    dtMeshHeader header{};
     std::memcpy(&header, data.data(), sizeof(header));
-    if(header.magic != DT_NAVMESH_MAGIC || header.polyCount < 0)
+    return header.magic == DT_NAVMESH_MAGIC;
+}
+
+auto get_nav_tile_polygon_count(const std::vector<uint8_t>& data) -> uint32_t
+{
+    dtMeshHeader header{};
+    if(!read_nav_tile_header(data, header) || header.polyCount < 0)
     {
         return 0;
     }
@@ -251,14 +251,9 @@ auto get_nav_tile_polygon_count(const std::vector<uint8_t>& data) -> uint32_t
 
 auto is_nav_tile_whole(const std::vector<uint8_t>& data) -> bool
 {
-    if(data.size() < sizeof(dtMeshHeader))
-    {
-        return false;
-    }
     dtMeshHeader header{};
-    std::memcpy(&header, data.data(), sizeof(header));
     // Detour's addTile writes the last link of the tile's free list, so a whole tile has at least one.
-    return header.magic == DT_NAVMESH_MAGIC && header.version == DT_NAVMESH_VERSION && header.polyCount > 0 &&
+    return read_nav_tile_header(data, header) && header.version == DT_NAVMESH_VERSION && header.polyCount > 0 &&
            header.maxLinkCount > 0 && get_nav_tile_bytes(header) == int64_t(data.size());
 }
 

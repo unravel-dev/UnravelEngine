@@ -6,8 +6,7 @@
 #include <engine/rendering/camera.h>
 #include <engine/settings/settings.h>
 
-#define XXH_INLINE_ALL
-#include <filesystem/xxhash.h>
+#include <engine/navigation/nav_hash.h>
 
 #include <DetourNavMesh.h>
 
@@ -27,12 +26,6 @@ constexpr float NAV_OVERLAY_LIFT = 0.05f;
 /// its place on screen and only comes nearer in depth, the more the farther it is, as the depth buffer's steps grow:
 /// patches and markers laid on the ground near the overlay's height then stay under it at every distance.
 constexpr float NAV_OVERLAY_EYE_PULL = 0.002f;
-
-template<typename T>
-auto mix_overlay_value(uint64_t seed, const T& value) -> uint64_t
-{
-    return XXH3_64bits_withSeed(&value, sizeof(value), seed);
-}
 
 /// What the tables say of the tile's polygons, as far as the overlay draws it: their overlay areas, and their islands
 /// when the overlay colours by island.
@@ -57,10 +50,10 @@ auto hash_overlay_tile_tables(const nav_world& world,
     for(int p = 0; p < tile->header->polyCount; ++p)
     {
         const dtPolyRef ref = base | dtPolyRef(p);
-        hash = mix_overlay_value(hash, index->find_overlay_area(ref));
+        hash = mix_nav_value(hash, index->find_overlay_area(ref));
         if(by_island)
         {
-            hash = mix_overlay_value(hash, index->find_island(ref));
+            hash = mix_nav_value(hash, index->find_island(ref));
         }
     }
     return hash;
@@ -71,7 +64,11 @@ auto floor_div(int32_t value, int32_t divisor) -> int32_t
     return int32_t(std::floor(float(value) / float(divisor)));
 }
 
-auto to_abgr(const math::color& color, float alpha) -> uint32_t
+} // namespace
+
+nav_overlay::nav_overlay() = default;
+
+auto nav_overlay::to_abgr(const math::color& color, float alpha) -> uint32_t
 {
     const auto channel = [](float value) -> uint32_t
     {
@@ -79,9 +76,6 @@ auto to_abgr(const math::color& color, float alpha) -> uint32_t
     };
     return (channel(alpha) << 24u) | (channel(color.value.b) << 16u) | (channel(color.value.g) << 8u) | channel(color.value.r);
 }
-} // namespace
-
-nav_overlay::nav_overlay() = default;
 
 nav_overlay::~nav_overlay() = default;
 
@@ -218,12 +212,12 @@ void nav_overlay::update(rtti::context& ctx)
     {
         const chunk_key key{floor_div(coord.x, chunk_side_), floor_div(coord.z, chunk_side_)};
         auto& signature = signatures[key];
-        signature = mix_overlay_value(signature, coord.x) ^ mix_overlay_value(tile.source_hash, coord.z);
-        signature = mix_overlay_value(signature, tile.owner);
-        signature = mix_overlay_value(signature, uint64_t(tile.data.size()));
-        signature = mix_overlay_value(signature, reinterpret_cast<uintptr_t>(tile.data.data()));
-        signature = mix_overlay_value(signature, hash_overlay_tile_tables(world, agent_type_, coord, index.get(), by_island));
-        signature = mix_overlay_value(signature, by_island);
+        signature = mix_nav_value(signature, coord.x) ^ mix_nav_value(tile.source_hash, coord.z);
+        signature = mix_nav_value(signature, tile.owner);
+        signature = mix_nav_value(signature, uint64_t(tile.data.size()));
+        signature = mix_nav_value(signature, reinterpret_cast<uintptr_t>(tile.data.data()));
+        signature = mix_nav_value(signature, hash_overlay_tile_tables(world, agent_type_, coord, index.get(), by_island));
+        signature = mix_nav_value(signature, by_island);
         members[key].push_back(coord);
     }
     for(auto it = chunks_.begin(); it != chunks_.end();)
@@ -287,11 +281,7 @@ void nav_overlay::draw(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)
     {
         return;
     }
-    std::vector<nav_area_type> areas = get_builtin_nav_areas();
-    if(ctx.has<settings>() && !ctx.get<settings>().navigation.areas.empty())
-    {
-        areas = ctx.get<settings>().navigation.areas;
-    }
+    const std::vector<nav_area_type> areas = get_project_nav_areas(ctx);
     DebugDrawEncoderScopePush scope(dd.encoder);
     const math::vec3& eye = cam.get_position();
     const math::mat4 pull = math::translate(math::mat4(1.0f), eye) *
@@ -302,7 +292,7 @@ void nav_overlay::draw(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)
     {
         for(const auto& piece : item.parts)
         {
-            math::color color = piece.area < areas.size() ? areas[piece.area].color : math::color(0.6f, 0.6f, 0.6f, 1.0f);
+            math::color color = get_nav_area_color(areas, piece.area);
             float fill = 0.35f;
             float edge = 0.8f;
             if(grouped_by_island_)

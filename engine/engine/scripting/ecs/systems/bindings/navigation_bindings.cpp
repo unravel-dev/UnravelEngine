@@ -208,14 +208,8 @@ auto internal_m2n_navigation_find_agent_type(const std::string& name) -> int
     {
         return -1;
     }
-    const auto& types = world->get_agent_types();
-    const auto it = std::find_if(types.begin(),
-                                 types.end(),
-                                 [&](const nav_agent_type& type)
-                                 {
-                                     return type.name == name;
-                                 });
-    return it == types.end() ? -1 : int(it - types.begin());
+    const auto found = find_nav_agent_type(world->get_agent_types(), name);
+    return found ? int(*found) : -1;
 }
 
 auto internal_m2n_navigation_get_agent_type_name(int index) -> std::string
@@ -228,20 +222,9 @@ auto internal_m2n_navigation_get_agent_type_name(int index) -> std::string
     return world->get_agent_types()[size_t(index)].name;
 }
 
-/// The project's areas: the settings' when there are any, else the built-in ones.
-auto get_script_nav_areas() -> std::vector<nav_area_type>
-{
-    auto& ctx = engine::context();
-    if(ctx.has<settings>() && !ctx.get<settings>().navigation.areas.empty())
-    {
-        return ctx.get<settings>().navigation.areas;
-    }
-    return get_builtin_nav_areas();
-}
-
 auto internal_m2n_navigation_find_area(const std::string& name) -> int
 {
-    const auto areas = get_script_nav_areas();
+    const auto areas = get_project_nav_areas(engine::context());
     const auto it = std::find_if(areas.begin(),
                                  areas.end(),
                                  [&](const nav_area_type& area)
@@ -253,7 +236,7 @@ auto internal_m2n_navigation_find_area(const std::string& name) -> int
 
 auto internal_m2n_navigation_get_area_name(int index) -> std::string
 {
-    const auto areas = get_script_nav_areas();
+    const auto areas = get_project_nav_areas(engine::context());
     return index >= 0 && size_t(index) < areas.size() ? areas[size_t(index)].name : std::string();
 }
 

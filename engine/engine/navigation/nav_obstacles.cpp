@@ -1,6 +1,5 @@
 #include "nav_obstacles.h"
 
-#include <engine/ecs/components/id_component.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/navigation/ecs/components/nav_obstacle_component.h>
 #include <engine/navigation/nav_sources.h>
@@ -9,7 +8,6 @@
 #include <entt/entity/registry.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <limits>
 
@@ -20,22 +18,6 @@ namespace
 {
 /// Below this far from the vertical, an upright round shape blocks a cylinder of ground.
 constexpr float nav_obstacle_upright_cos = 0.97f;
-
-/// The id of @p entity, or a number made from its handle for an entity without one.
-auto get_nav_obstacle_uuid(entt::handle entity) -> hpp::uuid
-{
-    if(const auto* id = entity.try_get<id_component>(); id != nullptr && !id->id.is_nil())
-    {
-        return id->id;
-    }
-    std::array<uint8_t, 16> bytes{};
-    const auto value = uint32_t(entt::to_integral(entity.entity()));
-    for(size_t i = 0; i < sizeof(value); ++i)
-    {
-        bytes[i] = uint8_t(value >> (8u * i));
-    }
-    return hpp::uuid(bytes);
-}
 
 /// The ground under the box of @p half_extents about the origin of @p world, as a convex mark.
 auto make_nav_box_mark(const math::mat4& world, const math::vec3& half_extents) -> nav_area_mark
@@ -111,7 +93,7 @@ auto make_nav_collider_mark(const nav_source& source) -> nav_area_mark
             break;
     }
     // A mesh: the box of its bounds.
-    const math::vec3 middle = (source.bounds.min + source.bounds.max) * 0.5f;
+    const math::vec3 middle = source.bounds.get_center();
     return make_nav_box_mark(math::translate(math::mat4(1.0f), middle), (source.bounds.max - source.bounds.min) * 0.5f);
 }
 
@@ -200,7 +182,7 @@ auto get_nav_obstacle_marks(entt::handle entity) -> nav_obstacle_marks
     const auto& obstacle = entity.get<nav_obstacle_component>();
     const auto& transform = entity.get<transform_component>();
     nav_obstacle_marks result;
-    result.id = get_nav_obstacle_uuid(entity);
+    result.id = get_nav_entity_uuid(entity);
     std::vector<nav_source> colliders;
     if(obstacle.shape == nav_obstacle_shape::from_collider)
     {
@@ -212,10 +194,7 @@ auto get_nav_obstacle_marks(entt::handle entity) -> nav_obstacle_marks
     }
     if(colliders.empty())
     {
-        math::mat4 world = math::translate(math::mat4(1.0f), transform.get_position_global());
-        world = world * math::mat4_cast(transform.get_rotation_global());
-        world = math::scale(world, transform.get_scale_global());
-        world = math::translate(world, obstacle.center);
+        const math::mat4 world = math::translate(get_nav_body_matrix(transform, true), obstacle.center);
         const math::vec3 half = math::abs(obstacle.size) * 0.5f;
         if(obstacle.shape == nav_obstacle_shape::cylinder)
         {

@@ -1,6 +1,5 @@
 #include "nav_volume_build.h"
 
-#include <engine/ecs/components/id_component.h>
 #include <engine/ecs/components/tag_component.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/navigation/ecs/components/nav_area_component.h>
@@ -11,8 +10,7 @@
 #include <concurrency/parallel.h>
 #include <logging/logging.h>
 
-#define XXH_INLINE_ALL
-#include <filesystem/xxhash.h>
+#include <engine/navigation/nav_hash.h>
 
 #include <entt/entity/registry.hpp>
 
@@ -25,45 +23,6 @@ namespace unravel
 
 namespace
 {
-auto mix_volume_hash(uint64_t seed, const void* data, size_t size) -> uint64_t
-{
-    return XXH3_64bits_withSeed(data, size, seed);
-}
-
-template<typename T>
-auto mix_volume_value(uint64_t seed, const T& value) -> uint64_t
-{
-    return mix_volume_hash(seed, &value, sizeof(value));
-}
-
-auto mix_volume_text(uint64_t seed, const std::string& text) -> uint64_t
-{
-    return mix_volume_hash(mix_volume_value(seed, uint64_t(text.size())), text.data(), text.size());
-}
-
-/// The id of @p entity, or a number made from its handle for an entity without one.
-auto get_volume_uuid(entt::const_handle entity) -> hpp::uuid
-{
-    if(const auto* id = entity.try_get<id_component>(); id != nullptr && !id->id.is_nil())
-    {
-        return id->id;
-    }
-    std::array<uint8_t, 16> bytes{};
-    const auto value = uint32_t(entt::to_integral(entity.entity()));
-    for(size_t i = 0; i < sizeof(value); ++i)
-    {
-        bytes[i] = uint8_t(value >> (8u * i));
-    }
-    return hpp::uuid(bytes);
-}
-
-/// Whether @p lhs and @p rhs share any point.
-auto boxes_meet(const math::bbox& lhs, const math::bbox& rhs) -> bool
-{
-    return lhs.min.x <= rhs.max.x && rhs.min.x <= lhs.max.x && lhs.min.y <= rhs.max.y && rhs.min.y <= lhs.max.y &&
-           lhs.min.z <= rhs.max.z && rhs.min.z <= lhs.max.z;
-}
-
 auto is_same_gather(const nav_gather_settings& lhs, const nav_gather_settings& rhs) -> bool
 {
     return lhs.geometry == rhs.geometry && lhs.include_layers.mask == rhs.include_layers.mask;
@@ -73,26 +32,26 @@ auto is_same_gather(const nav_gather_settings& lhs, const nav_gather_settings& r
 
 auto hash_nav_area_mark(const nav_area_mark& mark) -> uint64_t
 {
-    uint64_t hash = mix_volume_value(0, mark.shape);
-    hash = mix_volume_value(hash, mark.area);
-    hash = mix_volume_value(hash, uint64_t(mark.footprint.size()));
+    uint64_t hash = mix_nav_value(0, mark.shape);
+    hash = mix_nav_value(hash, mark.area);
+    hash = mix_nav_value(hash, uint64_t(mark.footprint.size()));
     if(!mark.footprint.empty())
     {
-        hash = mix_volume_hash(hash, mark.footprint.data(), mark.footprint.size() * sizeof(math::vec2));
+        hash = mix_nav_hash(hash, mark.footprint.data(), mark.footprint.size() * sizeof(math::vec2));
     }
-    hash = mix_volume_value(hash, mark.min_y);
-    hash = mix_volume_value(hash, mark.max_y);
-    hash = mix_volume_hash(hash, &mark.base[0], sizeof(float) * 3);
-    hash = mix_volume_value(hash, mark.radius);
-    return mix_volume_value(hash, mark.height);
+    hash = mix_nav_value(hash, mark.min_y);
+    hash = mix_nav_value(hash, mark.max_y);
+    hash = mix_nav_hash(hash, &mark.base[0], sizeof(float) * 3);
+    hash = mix_nav_value(hash, mark.radius);
+    return mix_nav_value(hash, mark.height);
 }
 
 auto hash_nav_area_marks(const std::vector<nav_area_mark>& marks) -> uint64_t
 {
-    uint64_t hash = mix_volume_value(0, uint64_t(marks.size()));
+    uint64_t hash = mix_nav_value(0, uint64_t(marks.size()));
     for(const auto& mark : marks)
     {
-        hash = mix_volume_value(hash, hash_nav_area_mark(mark));
+        hash = mix_nav_value(hash, hash_nav_area_mark(mark));
     }
     return hash;
 }
@@ -105,7 +64,7 @@ void add_nav_area_marks(const std::vector<nav_area_volume>& areas,
     const uint32_t bit = agent_type < 32 ? 1u << agent_type : 0u;
     for(const auto& area : areas)
     {
-        if((area.agent_types & bit) != 0 && boxes_meet(area.bounds, reach))
+        if((area.agent_types & bit) != 0 && area.bounds.intersect(reach))
         {
             out.push_back(area.mark);
         }
@@ -120,7 +79,7 @@ auto get_nav_area_volume(entt::const_handle entity) -> nav_area_volume
     const math::vec3 scale = math::abs(transform.get_scale_global());
     const math::vec3 size = math::abs(area.size) * scale;
     nav_area_volume volume;
-    volume.id = get_volume_uuid(entity);
+    volume.id = get_nav_entity_uuid(entity);
     volume.agent_types = area.agent_types.bits;
     if(area.shape == nav_area_shape::cylinder)
     {
@@ -146,8 +105,21 @@ auto get_nav_area_volume(entt::const_handle entity) -> nav_area_volume
         }
         volume.bounds = bounds;
     }
-    volume.hash = mix_volume_value(hash_nav_area_mark(volume.mark), volume.agent_types);
+    volume.hash = mix_nav_value(hash_nav_area_mark(volume.mark), volume.agent_types);
     return volume;
+}
+
+auto get_nav_volumes_baked(const std::vector<nav_volume_info>& volumes, nav_bake bake) -> std::vector<nav_volume_info>
+{
+    std::vector<nav_volume_info> baked;
+    for(const auto& volume : volumes)
+    {
+        if(volume.bake == bake)
+        {
+            baked.push_back(volume);
+        }
+    }
+    return baked;
 }
 
 auto get_nav_area_volumes(const entt::registry& registry) -> std::vector<nav_area_volume>
@@ -173,7 +145,7 @@ auto get_nav_area_volumes(const entt::registry& registry) -> std::vector<nav_are
 
 auto get_nav_link_id(entt::const_handle entity) -> uint32_t
 {
-    return get_nav_link_id(get_volume_uuid(entity));
+    return get_nav_link_id(get_nav_entity_uuid(entity));
 }
 
 auto get_nav_link_source(entt::const_handle entity) -> nav_link_source
@@ -197,7 +169,7 @@ auto get_nav_link_sources(const entt::registry& registry) -> std::vector<nav_lin
     for(const auto entity : registry.view<nav_link_component, transform_component, active_component>())
     {
         const entt::const_handle handle(registry, entity);
-        found.emplace_back(get_volume_uuid(handle), get_nav_link_source(handle));
+        found.emplace_back(get_nav_entity_uuid(handle), get_nav_link_source(handle));
     }
     std::sort(found.begin(),
               found.end(),
@@ -216,15 +188,15 @@ auto get_nav_link_sources(const entt::registry& registry) -> std::vector<nav_lin
 
 auto hash_nav_links(const std::vector<nav_link_source>& links) -> uint64_t
 {
-    uint64_t hash = mix_volume_value(0, uint64_t(links.size()));
+    uint64_t hash = mix_nav_value(0, uint64_t(links.size()));
     for(const auto& link : links)
     {
         const float numbers[] = {link.start.x, link.start.y, link.start.z, link.end.x, link.end.y, link.end.z, link.width};
-        hash = mix_volume_hash(hash, numbers, sizeof(numbers));
-        hash = mix_volume_value(hash, link.two_way);
-        hash = mix_volume_value(hash, link.area);
-        hash = mix_volume_value(hash, uint8_t(link.traversal));
-        hash = mix_volume_value(hash, link.id);
+        hash = mix_nav_hash(hash, numbers, sizeof(numbers));
+        hash = mix_nav_value(hash, link.two_way);
+        hash = mix_nav_value(hash, link.area);
+        hash = mix_nav_value(hash, uint8_t(link.traversal));
+        hash = mix_nav_value(hash, link.id);
     }
     return hash;
 }
@@ -255,7 +227,7 @@ auto get_nav_volume_info(entt::const_handle volume) -> nav_volume_info
 {
     const auto& component = volume.get<nav_mesh_volume_component>();
     nav_volume_info info;
-    info.id = get_volume_uuid(volume);
+    info.id = get_nav_entity_uuid(volume);
     info.owner = get_nav_volume_owner(info.id);
     info.entity = volume.entity();
     if(const auto* tag = volume.try_get<tag_component>())
@@ -378,7 +350,7 @@ void nav_scene_sources::gather(entt::registry& registry, const std::vector<nav_v
     area_volumes_.clear();
     pending_ = 0;
     tile_size_ = tile_size;
-    uint64_t hash = mix_volume_value(0, tile_size);
+    uint64_t hash = mix_nav_value(0, tile_size);
     for(const auto& volume : volumes)
     {
         const bool is_known = std::any_of(indexes_.begin(),
@@ -395,21 +367,21 @@ void nav_scene_sources::gather(entt::registry& registry, const std::vector<nav_v
         item.settings = volume.gather;
         item.index = std::make_unique<nav_source_index>(tile_size);
         pending_ += gather_registry_nav_sources(registry, volume.gather, *item.index, &item.pending_at);
-        hash = mix_volume_value(hash, item.settings.geometry);
-        hash = mix_volume_value(hash, item.settings.include_layers.mask);
-        hash = mix_volume_value(hash, item.index->get_hash());
+        hash = mix_nav_value(hash, item.settings.geometry);
+        hash = mix_nav_value(hash, item.settings.include_layers.mask);
+        hash = mix_nav_value(hash, item.index->get_hash());
         indexes_.push_back(std::move(item));
     }
     area_volumes_ = get_nav_area_volumes(registry);
     for(const auto& area : area_volumes_)
     {
         const auto id = area.id.as_array();
-        hash = mix_volume_hash(hash, id.data(), id.size());
-        hash = mix_volume_value(hash, area.hash);
+        hash = mix_nav_hash(hash, id.data(), id.size());
+        hash = mix_nav_value(hash, area.hash);
     }
     links_ = get_nav_link_sources(registry);
-    hash = mix_volume_value(hash, hash_nav_links(links_));
-    hash_ = mix_volume_value(hash, pending_);
+    hash = mix_nav_value(hash, hash_nav_links(links_));
+    hash_ = mix_nav_value(hash, pending_);
 }
 
 auto nav_scene_sources::find_index(const nav_gather_settings& settings) const -> const nav_source_index*
@@ -482,26 +454,26 @@ auto nav_scene_sources::get_hash() const -> uint64_t
 
 auto hash_nav_tile_input(const nav_tile_input& input) -> uint64_t
 {
-    uint64_t hash = mix_volume_value(0, hash_nav_build_config(input.config));
-    hash = mix_volume_value(hash, input.coord.x);
-    hash = mix_volume_value(hash, input.coord.z);
-    hash = mix_volume_value(hash, input.min_y);
-    hash = mix_volume_value(hash, input.max_y);
-    hash = mix_volume_value(hash, input.keep_voxel_cache);
-    hash = mix_volume_value(hash, hash_nav_sources(input.sources));
-    hash = mix_volume_value(hash, uint64_t(input.marks.size()));
+    uint64_t hash = mix_nav_value(0, hash_nav_build_config(input.config));
+    hash = mix_nav_value(hash, input.coord.x);
+    hash = mix_nav_value(hash, input.coord.z);
+    hash = mix_nav_value(hash, input.min_y);
+    hash = mix_nav_value(hash, input.max_y);
+    hash = mix_nav_value(hash, input.keep_voxel_cache);
+    hash = mix_nav_value(hash, hash_nav_sources(input.sources));
+    hash = mix_nav_value(hash, uint64_t(input.marks.size()));
     for(const auto& mark : input.marks)
     {
-        hash = mix_volume_value(hash, hash_nav_area_mark(mark));
+        hash = mix_nav_value(hash, hash_nav_area_mark(mark));
     }
     if(!input.links.empty())
     {
-        hash = mix_volume_value(hash, hash_nav_links(input.links));
+        hash = mix_nav_value(hash, hash_nav_links(input.links));
     }
-    hash = mix_volume_value(hash, uint64_t(input.area_costs.size()));
+    hash = mix_nav_value(hash, uint64_t(input.area_costs.size()));
     for(const float cost : input.area_costs)
     {
-        hash = mix_volume_value(hash, cost);
+        hash = mix_nav_value(hash, cost);
     }
     return hash;
 }
@@ -519,10 +491,10 @@ auto plan_nav_volume(const nav_volume_info& volume,
     const auto coords = only != nullptr ? *only : get_nav_volume_tiles(volume, tile_size);
     const auto* index = sources.find_index(volume.gather);
     // The file is the volume's own: two volumes alike in all else never share one.
-    uint64_t key = mix_volume_value(0, volume.owner);
-    key = mix_volume_value(key, nav_data::FORMAT_VERSION);
-    key = mix_volume_value(key, get_nav_detour_version());
-    key = mix_volume_value(key, tile_size);
+    uint64_t key = mix_nav_value(0, volume.owner);
+    key = mix_nav_value(key, nav_data::FORMAT_VERSION);
+    key = mix_nav_value(key, get_nav_detour_version());
+    key = mix_nav_value(key, tile_size);
     for(uint32_t type = 0; type < uint32_t(agent_types.size()) && type < 32; ++type)
     {
         if(!volume.agent_types.has(type))
@@ -534,8 +506,8 @@ auto plan_nav_volume(const nav_volume_info& volume,
         agent.index = type;
         agent.name = agent_types[type].name;
         agent.config_hash = hash_nav_build_config(config);
-        key = mix_volume_text(key, agent.name);
-        key = mix_volume_value(key, agent.config_hash);
+        key = mix_nav_text(key, agent.name.data(), agent.name.size());
+        key = mix_nav_value(key, agent.config_hash);
         plan.agents.push_back(agent);
         for(const auto& coord : coords)
         {
@@ -558,10 +530,10 @@ auto plan_nav_volume(const nav_volume_info& volume,
                           config.get_tile_square(coord, volume.bounds.min.y, volume.bounds.max.y),
                           tile.input.links);
             tile.hash = hash_nav_tile_input(tile.input);
-            key = mix_volume_value(key, type);
-            key = mix_volume_value(key, coord.x);
-            key = mix_volume_value(key, coord.z);
-            key = mix_volume_value(key, tile.hash);
+            key = mix_nav_value(key, type);
+            key = mix_nav_value(key, coord.x);
+            key = mix_nav_value(key, coord.z);
+            key = mix_nav_value(key, tile.hash);
             plan.tiles.push_back(std::move(tile));
         }
     }

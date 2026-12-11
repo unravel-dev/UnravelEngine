@@ -48,6 +48,10 @@ ENGINE_EXPORT auto get_nav_volume_owner(const hpp::uuid& id) -> uint64_t;
 /// @p volume's Nav Mesh Volume as the builds read it; @p volume has the component.
 ENGINE_EXPORT auto get_nav_volume_info(entt::const_handle volume) -> nav_volume_info;
 
+/// The volumes of @p volumes whose meshes are built where @p bake says.
+ENGINE_EXPORT auto get_nav_volumes_baked(const std::vector<nav_volume_info>& volumes, nav_bake bake)
+    -> std::vector<nav_volume_info>;
+
 /// The Nav Mesh Volumes of active entities of @p registry, by id.
 ENGINE_EXPORT auto get_nav_volumes(const entt::registry& registry) -> std::vector<nav_volume_info>;
 

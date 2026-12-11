@@ -17,8 +17,7 @@
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/terrain/terrain_data.h>
 
-#define XXH_INLINE_ALL
-#include <filesystem/xxhash.h>
+#include <engine/navigation/nav_hash.h>
 
 #include <algorithm>
 #include <array>
@@ -36,33 +35,6 @@ constexpr int lathe_segments = 16;
 /// Rings from pole to pole of a tessellated sphere, and per half of a capsule.
 constexpr int sphere_rings = 8;
 constexpr int capsule_half_rings = 4;
-
-auto mix_hash(uint64_t seed, const void* data, size_t size) -> uint64_t
-{
-    return XXH3_64bits_withSeed(data, size, seed);
-}
-
-template<typename T>
-auto mix_value(uint64_t seed, const T& value) -> uint64_t
-{
-    return mix_hash(seed, &value, sizeof(value));
-}
-
-/// The entity's id, or a number made from its handle for an entity without one.
-auto get_entity_uuid(entt::handle entity) -> hpp::uuid
-{
-    if(const auto* id = entity.try_get<id_component>(); id != nullptr && !id->id.is_nil())
-    {
-        return id->id;
-    }
-    std::array<uint8_t, 16> bytes{};
-    const auto value = uint32_t(entt::to_integral(entity.entity()));
-    for(size_t i = 0; i < sizeof(value); ++i)
-    {
-        bytes[i] = uint8_t(value >> (8u * i));
-    }
-    return hpp::uuid(bytes);
-}
 
 auto is_on_layers(entt::handle entity, const layer_mask& include) -> bool
 {
@@ -83,12 +55,12 @@ auto transform_bounds(const math::mat4& world, const math::bbox& local) -> math:
 /// The hash of everything a source holds that is not a reference: kind, area, placement and size.
 auto hash_source_basics(const nav_source& source) -> uint64_t
 {
-    uint64_t hash = mix_value(0, source.kind);
-    hash = mix_value(hash, source.area);
-    hash = mix_value(hash, source.area_agent_types);
-    hash = mix_value(hash, source.agent_types);
-    hash = mix_hash(hash, &source.world[0][0], sizeof(float) * 16);
-    hash = mix_hash(hash, &source.size[0], sizeof(float) * 3);
+    uint64_t hash = mix_nav_value(0, source.kind);
+    hash = mix_nav_value(hash, source.area);
+    hash = mix_nav_value(hash, source.area_agent_types);
+    hash = mix_nav_value(hash, source.agent_types);
+    hash = mix_nav_hash(hash, &source.world[0][0], sizeof(float) * 16);
+    hash = mix_nav_hash(hash, &source.size[0], sizeof(float) * 3);
     return hash;
 }
 
@@ -96,22 +68,21 @@ auto hash_source_basics(const nav_source& source) -> uint64_t
 auto hash_mesh_bytes(uint64_t seed, const hpp::uuid& uid, mesh& mesh_ref) -> uint64_t
 {
     const auto bytes = uid.as_array();
-    uint64_t hash = mix_hash(seed, bytes.data(), bytes.size());
-    hash = mix_value(hash, mesh_ref.get_vertex_count());
-    hash = mix_value(hash, mesh_ref.get_face_count());
+    uint64_t hash = mix_nav_hash(seed, bytes.data(), bytes.size());
+    hash = mix_nav_value(hash, mesh_ref.get_vertex_count());
+    hash = mix_nav_value(hash, mesh_ref.get_face_count());
     if(const uint8_t* vertices = mesh_ref.get_system_vb())
     {
         const size_t stride = mesh_ref.get_vertex_format().getStride();
-        hash = mix_hash(hash, vertices, stride * mesh_ref.get_vertex_count());
+        hash = mix_nav_hash(hash, vertices, stride * mesh_ref.get_vertex_count());
     }
     if(const uint32_t* indices = mesh_ref.get_system_ib())
     {
-        hash = mix_hash(hash, indices, sizeof(uint32_t) * 3 * size_t(mesh_ref.get_face_count()));
+        hash = mix_nav_hash(hash, indices, sizeof(uint32_t) * 3 * size_t(mesh_ref.get_face_count()));
     }
     return hash;
 }
 
-/// The matrix of a body: its world place and turn, and with Autoscale its entity's scale.
 /// hash_mesh_bytes of loaded meshes, kept while each mesh lives: an editor gathers its scene often, and the bytes of a
 /// loaded mesh never change.
 struct mesh_hash_cache
@@ -155,17 +126,6 @@ auto hash_mesh(const hpp::uuid& uid, const std::shared_ptr<mesh>& mesh_ptr) -> u
     }
     cache.entries[mesh_ptr.get()] = {mesh_ptr, uid, hash};
     return hash;
-}
-
-auto get_body_matrix(const transform_component& transform, bool autoscaled) -> math::mat4
-{
-    math::mat4 matrix = math::translate(math::mat4(1.0f), transform.get_position_global());
-    matrix = matrix * math::mat4_cast(transform.get_rotation_global());
-    if(autoscaled)
-    {
-        matrix = math::scale(matrix, transform.get_scale_global());
-    }
-    return matrix;
 }
 
 /// A primitive collider as a source: @p local places the unit shape in the body.
@@ -264,8 +224,8 @@ auto gather_physics_sources(entt::handle entity, bool wait, std::vector<nav_sour
         return 0;
     }
     uint32_t pending = 0;
-    const math::mat4 body_matrix = get_body_matrix(*transform, body->is_autoscaled());
-    const math::mat4 rigid_matrix = get_body_matrix(*transform, false);
+    const math::mat4 body_matrix = get_nav_body_matrix(*transform, body->is_autoscaled());
+    const math::mat4 rigid_matrix = get_nav_body_matrix(*transform, false);
     const math::vec3 body_scale = body->is_autoscaled() ? transform->get_scale_global() : math::vec3(1.0f);
     for(const auto& compound : body->get_shapes())
     {
@@ -380,7 +340,7 @@ auto gather_terrain_source(entt::handle entity, std::vector<nav_source>& out) ->
     source.kind = nav_source_kind::terrain;
     source.world = terrain->get_terrain_to_world();
     source.bounds = terrain->get_world_bounds();
-    source.hash = mix_value(0, data->key);
+    source.hash = mix_nav_value(0, data->key);
     source.terrain = data;
     out.push_back(std::move(source));
     return 0;
@@ -488,13 +448,13 @@ auto gather_foliage_source(entt::handle entity, bool wait, std::vector<nav_sourc
     }
     reach *= std::max(store->get_max_scale(), store->get_thinned_max_scale());
     math::bbox local;
-    uint64_t hash = mix_value(0, plants->density);
+    uint64_t hash = mix_nav_value(0, plants->density);
     const auto& cells = store->get_cells();
     for(size_t i = 0; i < cells.size(); ++i)
     {
         local.add_point(cells[i].box_min - math::vec3(reach));
         local.add_point(cells[i].box_min + cells[i].box_size + math::vec3(reach));
-        hash = mix_value(hash, store->get_cell_hash(i));
+        hash = mix_nav_value(hash, store->get_cell_hash(i));
     }
     if(!local.is_populated())
     {
@@ -503,11 +463,11 @@ auto gather_foliage_source(entt::handle entity, bool wait, std::vector<nav_sourc
     source.bounds = transform_bounds(source.world, local);
     for(const auto& shape : plants->shapes)
     {
-        hash = mix_value(hash, shape.key);
+        hash = mix_nav_value(hash, shape.key);
     }
     std::vector<uint32_t> hidden(plants->hidden.begin(), plants->hidden.end());
     std::sort(hidden.begin(), hidden.end());
-    source.hash = mix_hash(hash, hidden.data(), hidden.size() * sizeof(uint32_t));
+    source.hash = mix_nav_hash(hash, hidden.data(), hidden.size() * sizeof(uint32_t));
     source.foliage = std::move(plants);
     out.push_back(std::move(source));
     return 0;
@@ -936,6 +896,32 @@ auto is_under_nav_obstacle(entt::handle entity) -> bool
 }
 } // namespace
 
+auto get_nav_entity_uuid(entt::const_handle entity) -> hpp::uuid
+{
+    if(const auto* id = entity.try_get<id_component>(); id != nullptr && !id->id.is_nil())
+    {
+        return id->id;
+    }
+    std::array<uint8_t, 16> bytes{};
+    const auto value = uint32_t(entt::to_integral(entity.entity()));
+    for(size_t i = 0; i < sizeof(value); ++i)
+    {
+        bytes[i] = uint8_t(value >> (8u * i));
+    }
+    return hpp::uuid(bytes);
+}
+
+auto get_nav_body_matrix(const transform_component& transform, bool autoscaled) -> math::mat4
+{
+    math::mat4 matrix = math::translate(math::mat4(1.0f), transform.get_position_global());
+    matrix = matrix * math::mat4_cast(transform.get_rotation_global());
+    if(autoscaled)
+    {
+        matrix = math::scale(matrix, transform.get_scale_global());
+    }
+    return matrix;
+}
+
 auto gather_nav_sources(entt::handle entity, const nav_gather_settings& settings, std::vector<nav_source>& out)
     -> nav_gather_result
 {
@@ -980,7 +966,7 @@ auto gather_nav_sources(entt::handle entity, const nav_gather_settings& settings
         out.resize(first);
         return result;
     }
-    const hpp::uuid id = get_entity_uuid(entity);
+    const hpp::uuid id = get_nav_entity_uuid(entity);
     for(size_t i = first; i < out.size(); ++i)
     {
         auto& source = out[i];
@@ -989,7 +975,7 @@ auto gather_nav_sources(entt::handle entity, const nav_gather_settings& settings
         source.area = area;
         source.area_agent_types = area_agent_types;
         source.agent_types = agent_types;
-        source.hash = mix_value(hash_source_basics(source), source.hash);
+        source.hash = mix_nav_value(hash_source_basics(source), source.hash);
     }
     return result;
 }
@@ -1105,10 +1091,10 @@ auto nav_source_index::query(const math::bbox& box) const -> std::vector<nav_sou
 
 auto nav_source_index::get_hash() const -> uint64_t
 {
-    uint64_t hash = mix_value(0, uint64_t(entries_.size()));
+    uint64_t hash = mix_nav_value(0, uint64_t(entries_.size()));
     for(const auto& [entity, item] : entries_)
     {
-        hash = mix_value(hash, hash_nav_sources(item.sources));
+        hash = mix_nav_value(hash, hash_nav_sources(item.sources));
     }
     return hash;
 }
@@ -1200,13 +1186,13 @@ auto select_nav_sources_for(std::vector<nav_source> sources, uint32_t agent_type
 
 auto hash_nav_sources(const std::vector<nav_source>& sources) -> uint64_t
 {
-    uint64_t hash = mix_value(0, uint64_t(sources.size()));
+    uint64_t hash = mix_nav_value(0, uint64_t(sources.size()));
     for(const auto& source : sources)
     {
         const auto id = source.entity.as_array();
-        hash = mix_hash(hash, id.data(), id.size());
-        hash = mix_value(hash, source.part);
-        hash = mix_value(hash, source.hash);
+        hash = mix_nav_hash(hash, id.data(), id.size());
+        hash = mix_nav_value(hash, source.part);
+        hash = mix_nav_value(hash, source.hash);
     }
     return hash;
 }

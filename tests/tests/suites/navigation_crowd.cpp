@@ -1124,7 +1124,7 @@ void test_groups()
     check(system.add_group_member(group, math::vec3(4.0f, 0.0f, 8.0f)) == 2, "up to the capacity");
     check(system.add_group_member(group, math::vec3(4.0f, 0.0f, 10.0f)) == -1, "a full group takes no more");
     system.remove_group_member(group, 1);
-    check_eq(system.find_group(group)->count, 2, "a removed member leaves the count");
+    check_eq(system.find_group(group)->get_count(), 2, "a removed member leaves the count");
     check(system.add_group_member(group, math::vec3(4.0f, 0.0f, 12.0f)) == 1, "and its number goes to the next member");
 
     auto hero = scene::create_entity(*scn.registry, "hero");

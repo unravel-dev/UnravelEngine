@@ -145,14 +145,7 @@ auto plan_document_nav_volumes(rtti::context& ctx, entt::registry& registry) -> 
     result.agent_types = std::move(project.agent_types);
     result.tile_size = project.tile_size;
     const auto area_costs = std::move(project.area_costs);
-    std::vector<nav_volume_info> built;
-    for(const auto& volume : volumes)
-    {
-        if(volume.bake == nav_bake::in_editor)
-        {
-            built.push_back(volume);
-        }
-    }
+    const auto built = get_nav_volumes_baked(volumes, nav_bake::in_editor);
     nav_scene_sources sources;
     sources.gather(registry, built, result.tile_size);
     for(auto& volume : volumes)

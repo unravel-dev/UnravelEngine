@@ -25,11 +25,7 @@ namespace
 using managed_vector3 = dotnetpp_backend::managed_interface::vector3;
 using managed_nav_link_state = dotnetpp_backend::managed_interface::nav_link_state;
 using managed_nav_link_ahead = dotnetpp_backend::managed_interface::nav_link_ahead;
-
-auto to_managed_vector3(const math::vec3& value) -> managed_vector3
-{
-    return {value.x, value.y, value.z};
-}
+using converter = dotnetpp_backend::managed_interface::converter;
 
 /// The crowd scripts drive; null before the engine made it.
 auto find_script_agent_system() -> nav_agent_system*
@@ -414,7 +410,7 @@ auto internal_m2n_nav_group_get_count(uint32_t group) -> int
 {
     auto* system = find_script_agent_system();
     const nav_group* item = system != nullptr ? system->find_group(group) : nullptr;
-    return item != nullptr ? int(item->count) : 0;
+    return item != nullptr ? int(item->get_count()) : 0;
 }
 
 auto internal_m2n_nav_group_is_alive(uint32_t group, int member) -> bool
@@ -619,7 +615,7 @@ auto internal_m2n_nav_group_copy_positions(uint32_t group, managed_vector3* out,
                                    capacity,
                                    [&](int member, const nav_agent_state& state)
                                    {
-                                       out[member] = to_managed_vector3(state.position);
+                                       out[member] = converter::convert<math::vec3, managed_vector3>(state.position);
                                    });
 }
 
@@ -633,7 +629,7 @@ auto internal_m2n_nav_group_copy_velocities(uint32_t group, managed_vector3* out
                                    capacity,
                                    [&](int member, const nav_agent_state& state)
                                    {
-                                       out[member] = to_managed_vector3(state.velocity);
+                                       out[member] = converter::convert<math::vec3, managed_vector3>(state.velocity);
                                    });
 }
 
@@ -649,8 +645,8 @@ auto to_managed_link_state(const nav_agent_state& state) -> managed_nav_link_sta
     out.traversal = int32_t(state.link.traversal);
     out.progress = state.link.progress;
     out.duration = state.link.duration;
-    out.start = to_managed_vector3(state.link.start);
-    out.end = to_managed_vector3(state.link.end);
+    out.start = converter::convert<math::vec3, managed_vector3>(state.link.start);
+    out.end = converter::convert<math::vec3, managed_vector3>(state.link.end);
     return out;
 }
 
@@ -722,20 +718,20 @@ auto find_script_link_entity(entt::entity agent, uint32_t link_id) -> entt::enti
 
 auto internal_m2n_nav_agent_get_link_traversal(entt::entity id) -> int
 {
-    const auto* state = find_script_agent_state(id);
-    return state != nullptr && state->status == nav_agent_status::on_link ? int(state->link.traversal) : 0;
+    const auto* link = find_script_agent_link(id);
+    return link != nullptr ? int(link->traversal) : 0;
 }
 
 auto internal_m2n_nav_agent_get_link_start(entt::entity id) -> math::vec3
 {
-    const auto* state = find_script_agent_state(id);
-    return state != nullptr && state->status == nav_agent_status::on_link ? state->link.start : math::vec3(0.0f);
+    const auto* link = find_script_agent_link(id);
+    return link != nullptr ? link->start : math::vec3(0.0f);
 }
 
 auto internal_m2n_nav_agent_get_link_end(entt::entity id) -> math::vec3
 {
-    const auto* state = find_script_agent_state(id);
-    return state != nullptr && state->status == nav_agent_status::on_link ? state->link.end : math::vec3(0.0f);
+    const auto* link = find_script_agent_link(id);
+    return link != nullptr ? link->end : math::vec3(0.0f);
 }
 
 auto internal_m2n_nav_agent_is_waiting_at_link(entt::entity id) -> bool
@@ -777,8 +773,8 @@ auto internal_m2n_nav_agent_get_link_ahead(entt::entity id, managed_nav_link_ahe
     }
     const nav_agent_link& ahead = state->link_ahead;
     out->traversal = int32_t(ahead.traversal);
-    out->start = to_managed_vector3(ahead.start);
-    out->end = to_managed_vector3(ahead.end);
+    out->start = converter::convert<math::vec3, managed_vector3>(ahead.start);
+    out->end = converter::convert<math::vec3, managed_vector3>(ahead.end);
     out->distance = state->link_ahead_distance;
     out->link = find_script_link_entity(id, ahead.id);
     return true;

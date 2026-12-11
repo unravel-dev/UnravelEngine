@@ -21,6 +21,7 @@ namespace unravel
 class mesh;
 class foliage_store;
 class terrain_data;
+class transform_component;
 
 /// What a navigation source is made of.
 enum class nav_source_kind : uint8_t
@@ -102,6 +103,12 @@ struct nav_gather_result
     /// Sources not added because an asset they need is still loading: gather the entity again once it loaded.
     uint32_t pending = 0;
 };
+
+/// The id of @p entity, or a number made from its handle for an entity without one.
+ENGINE_EXPORT auto get_nav_entity_uuid(entt::const_handle entity) -> hpp::uuid;
+
+/// The matrix of a body: its world place and turn, and with @p autoscaled its entity's scale.
+ENGINE_EXPORT auto get_nav_body_matrix(const transform_component& transform, bool autoscaled) -> math::mat4;
 
 /**
  * @brief Appends the navigation sources of @p entity's own components (not its children's) to @p out: the colliders of

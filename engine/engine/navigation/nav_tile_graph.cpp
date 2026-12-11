@@ -1,5 +1,6 @@
 #include "nav_tile_graph.h"
 
+#include <engine/navigation/nav_data.h>
 #include <engine/navigation/nav_settings.h>
 
 #include <DetourCommon.h>
@@ -7,7 +8,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <functional>
 #include <limits>
 #include <queue>
@@ -60,17 +60,10 @@ void read_graph_polygons(const dtMeshTile& tile, const std::vector<float>& area_
         const dtPoly& poly = tile.polys[i];
         auto& out = polygons[size_t(i)];
         out.is_ground = is_graph_ground(poly);
-        for(int v = 0; v < poly.vertCount; ++v)
-        {
-            dtVadd(out.center, out.center, &tile.verts[poly.verts[v] * 3]);
-        }
-        if(poly.vertCount > 0)
-        {
-            dtVscale(out.center, out.center, 1.0f / float(poly.vertCount));
-        }
+        dtCalcPolyCenter(out.center, poly.verts, int(poly.vertCount), tile.verts);
         const uint8_t area = from_recast_area(poly.getArea());
         const float cost = area < area_costs.size() ? area_costs[area] : 1.0f;
-        out.cost = std::isfinite(cost) ? std::max(cost, 0.01f) : 1.0f;
+        out.cost = std::isfinite(cost) ? std::max(cost, NAV_MIN_SEARCH_COST) : 1.0f;
     }
 }
 
@@ -176,13 +169,8 @@ void store_graph_costs(const std::vector<float>& costs, float unit, std::vector<
 auto make_nav_tile_graph(const std::vector<uint8_t>& data, const std::vector<float>& area_costs)
     -> std::shared_ptr<const nav_tile_graph>
 {
-    if(data.size() < sizeof(dtMeshHeader))
-    {
-        return nullptr;
-    }
     dtMeshHeader header{};
-    std::memcpy(&header, data.data(), sizeof(header));
-    if(header.magic != DT_NAVMESH_MAGIC || header.version != DT_NAVMESH_VERSION || header.polyCount <= 0 ||
+    if(!read_nav_tile_header(data, header) || header.version != DT_NAVMESH_VERSION || header.polyCount <= 0 ||
        header.polyCount >= int(NAV_GRAPH_UNREACHED))
     {
         return nullptr;

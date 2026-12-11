@@ -225,18 +225,13 @@ auto read_nav_filter(rtti::context& ctx, const simdjson::dom::object& args, nav_
     std::string type_name;
     if(read_string(args, "agent_type", type_name))
     {
-        const auto found = std::find_if(types.begin(),
-                                        types.end(),
-                                        [&](const nav_agent_type& type)
-                                        {
-                                            return type.name == type_name;
-                                        });
-        if(found == types.end())
+        const auto found = find_nav_agent_type(types, type_name);
+        if(!found)
         {
             error = fmt::format("The project has no agent type \"{}\": nav_get_status lists them.", type_name);
             return false;
         }
-        filter.agent_type = uint32_t(found - types.begin());
+        filter.agent_type = *found;
     }
     if(filter.agent_type >= types.size())
     {
@@ -307,12 +302,6 @@ auto require_nav_world(rtti::context& ctx, std::string& error) -> bool
     }
     error = "Navigation is not set up: the project's Navigation settings need an agent type.";
     return false;
-}
-
-auto get_nav_area_name(rtti::context& ctx, uint32_t area) -> std::string
-{
-    const auto areas = nav_probe::get_area_names(ctx);
-    return area < areas.size() ? areas[area] : "Area " + std::to_string(area);
 }
 
 auto nav_point_report_to_json(rtti::context& ctx, const nav_point_report& report, const math::vec3& asked) -> std::string

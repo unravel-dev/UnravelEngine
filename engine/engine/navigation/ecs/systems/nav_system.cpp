@@ -95,36 +95,46 @@ auto nav_system::find(uint64_t key) -> std::shared_ptr<const nav_data>
     {
         return nullptr;
     }
+    bool unreadable = false;
+    if(auto data = find_known(key, unreadable); data || unreadable)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto found = known_.find(key);
-        if(found != known_.end())
-        {
-            if(auto data = found->second.lock())
-            {
-                return data;
-            }
-            known_.erase(found);
-        }
-        if(unreadable_.count(key) != 0)
-        {
-            return nullptr;
-        }
+        return data;
     }
-    std::shared_ptr<const nav_data> loaded = load_nav_data(fs::resolve_protocol(get_nav_bake_path(key)));
-    if(loaded && loaded->key != key)
+    return remember_read(key, load_nav_data(fs::resolve_protocol(get_nav_bake_path(key))));
+}
+
+auto nav_system::find_known(uint64_t key, bool& unreadable) -> std::shared_ptr<const nav_data>
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = known_.find(key);
+    if(found != known_.end())
+    {
+        if(auto data = found->second.lock())
+        {
+            unreadable = false;
+            return data;
+        }
+        known_.erase(found);
+    }
+    unreadable = unreadable_.count(key) != 0;
+    return nullptr;
+}
+
+auto nav_system::remember_read(uint64_t key, std::shared_ptr<const nav_data> data) -> std::shared_ptr<const nav_data>
+{
+    if(data && data->key != key)
     {
         APPLOG_WARNING("The navigation file of bake {:016x} holds another bake and was ignored.", key);
-        loaded.reset();
+        data.reset();
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    if(!loaded)
+    if(!data)
     {
         unreadable_.insert(key);
         return nullptr;
     }
-    known_[key] = loaded;
-    return loaded;
+    known_[key] = data;
+    return data;
 }
 
 auto nav_system::find_applied(uint64_t owner) const -> std::shared_ptr<const nav_data>
@@ -183,21 +193,10 @@ auto nav_system::take_data(uint64_t key, bool in_background) -> std::shared_ptr<
     {
         return find(key);
     }
+    bool unreadable = false;
+    if(auto data = find_known(key, unreadable); data || unreadable)
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto found = known_.find(key);
-        if(found != known_.end())
-        {
-            if(auto data = found->second.lock())
-            {
-                return data;
-            }
-            known_.erase(found);
-        }
-        if(unreadable_.count(key) != 0)
-        {
-            return nullptr;
-        }
+        return data;
     }
     if(loading_.insert(key).second)
     {
@@ -219,19 +218,10 @@ void nav_system::take_loaded()
     {
         auto& [key, data] = item;
         loading_.erase(key);
-        if(data && data->key != key)
+        if(auto kept = remember_read(key, std::move(data)))
         {
-            APPLOG_WARNING("The navigation file of bake {:016x} holds another bake and was ignored.", key);
-            data.reset();
+            loaded_[key] = std::move(kept);
         }
-        std::lock_guard<std::mutex> lock(mutex_);
-        if(!data)
-        {
-            unreadable_.insert(key);
-            continue;
-        }
-        known_[key] = data;
-        loaded_[key] = std::move(data);
     }
 }
 
@@ -626,10 +616,11 @@ void nav_system::put_pending(nav_world& world, const nav_volume_sync_options& op
         const pending_tile tile = std::move(pending_.back());
         pending_.pop_back();
         const auto& source = tile.data->agent_types[tile.data_agent].tiles[tile.data_tile];
+        // The tile's voxel cache is read where the data holds it, which it keeps alive.
         std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
         if(!source.voxel_cache.empty())
         {
-            voxel_cache = std::make_shared<const std::vector<uint8_t>>(source.voxel_cache);
+            voxel_cache = std::shared_ptr<const std::vector<uint8_t>>(tile.data, &source.voxel_cache);
         }
         const nav_tile_coord coord{source.x, source.z};
         world.set_tile(tile.agent_type,
@@ -657,18 +648,13 @@ void nav_system::apply(nav_world& world, const nav_volume_info& volume, const st
     for(size_t agent_slot = 0; agent_slot < data->agent_types.size(); ++agent_slot)
     {
         const auto& agent = data->agent_types[agent_slot];
-        const auto found = std::find_if(world_types.begin(),
-                                        world_types.end(),
-                                        [&](const nav_agent_type& type)
-                                        {
-                                            return type.name == agent.name;
-                                        });
-        if(found == world_types.end())
+        const auto found = find_nav_agent_type(world_types, agent.name);
+        if(!found)
         {
             continue;
         }
-        const auto index = uint32_t(found - world_types.begin());
-        const auto config = make_nav_build_config(*found, volume.detail, world.get_tile_size());
+        const uint32_t index = *found;
+        const auto config = make_nav_build_config(world_types[index], volume.detail, world.get_tile_size());
         if(!volume.agent_types.has(index) || hash_nav_build_config(config) != agent.config_hash)
         {
             continue;
@@ -692,26 +678,15 @@ void nav_system::apply(nav_world& world, const nav_volume_info& volume, const st
             pending_.push_back(std::move(pending));
         }
     }
-    for(uint32_t index = 0; index < uint32_t(world_types.size()); ++index)
+    const auto is_kept = [&](uint32_t index, const nav_tile_coord& coord)
     {
-        std::vector<nav_tile_coord> gone;
-        for(const auto& [coord, tile] : world.get_tiles(index))
-        {
-            if(tile.owner == volume.owner && kept.count({index, coord}) == 0)
-            {
-                gone.push_back(coord);
-            }
-        }
-        for(const auto& coord : gone)
-        {
-            world.remove_tile(index, coord, volume.owner);
-        }
+        return kept.count({index, coord}) != 0;
+    };
+    for(const auto& [index, coord] : world.find_owner_tiles_gone(volume.owner, is_kept))
+    {
+        world.remove_tile(index, coord, volume.owner);
     }
-    world.forget_refused(volume.owner,
-                         [&](uint32_t index, const nav_tile_coord& coord)
-                         {
-                             return kept.count({index, coord}) != 0;
-                         });
+    world.forget_refused(volume.owner, is_kept);
 }
 
 } // namespace unravel

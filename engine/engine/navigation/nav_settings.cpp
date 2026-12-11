@@ -1,5 +1,8 @@
 #include "nav_settings.h"
 
+#include <context/context.hpp>
+#include <engine/settings/settings.h>
+
 #define XXH_INLINE_ALL
 #include <filesystem/xxhash.h>
 
@@ -55,6 +58,37 @@ auto get_builtin_nav_areas() -> std::vector<nav_area_type>
         nav_area_type{"Not Walkable", 1.0f, math::color(0.9f, 0.2f, 0.2f, 1.0f)},
         nav_area_type{"Jump", 1.0f, math::color(1.0f, 0.78f, 0.2f, 1.0f)},
     };
+}
+
+auto get_project_nav_areas(rtti::context& ctx) -> std::vector<nav_area_type>
+{
+    if(ctx.has<settings>() && !ctx.get<settings>().navigation.areas.empty())
+    {
+        return ctx.get<settings>().navigation.areas;
+    }
+    return get_builtin_nav_areas();
+}
+
+auto get_nav_area_color(const std::vector<nav_area_type>& areas, uint32_t area) -> math::color
+{
+    return area < areas.size() ? areas[area].color : math::color(0.6f, 0.6f, 0.6f, 1.0f);
+}
+
+auto get_nav_area_name(const std::vector<nav_area_type>& areas, uint32_t area) -> std::string
+{
+    return area < areas.size() ? areas[area].name : "Area " + std::to_string(area);
+}
+
+auto find_nav_agent_type(const std::vector<nav_agent_type>& types, hpp::string_view name) -> hpp::optional<uint32_t>
+{
+    for(size_t index = 0; index < types.size(); ++index)
+    {
+        if(types[index].name == name)
+        {
+            return uint32_t(index);
+        }
+    }
+    return hpp::nullopt;
 }
 
 auto nav_build_config::get_tile_bounds(const nav_tile_coord& coord, float min_y, float max_y) const -> math::bbox
@@ -149,22 +183,37 @@ auto hash_nav_build_config(const nav_build_config& config) -> uint64_t
     return XXH3_64bits_withSeed(links, sizeof(links), hash);
 }
 
+auto get_nav_tile_at(const math::vec3& point, float tile_size) -> nav_tile_coord
+{
+    return {to_tile_index(point.x, tile_size), to_tile_index(point.z, tile_size)};
+}
+
+auto get_nav_tile_range(const math::bbox& bounds, float tile_size) -> nav_tile_range
+{
+    nav_tile_range range;
+    if(!(tile_size > 0.0f) || bounds.max.x < bounds.min.x || bounds.max.z < bounds.min.z)
+    {
+        return range;
+    }
+    range.x0 = to_tile_index(bounds.min.x, tile_size);
+    range.z0 = to_tile_index(bounds.min.z, tile_size);
+    range.x1 = std::max(range.x0, int32_t(std::ceil(bounds.max.x / tile_size)) - 1);
+    range.z1 = std::max(range.z0, int32_t(std::ceil(bounds.max.z / tile_size)) - 1);
+    return range;
+}
+
 auto get_nav_tiles_in(const math::bbox& bounds, float tile_size) -> std::vector<nav_tile_coord>
 {
     std::vector<nav_tile_coord> tiles;
-    if(!(tile_size > 0.0f) || bounds.max.x < bounds.min.x || bounds.max.z < bounds.min.z)
+    const nav_tile_range range = get_nav_tile_range(bounds, tile_size);
+    if(range.is_empty())
     {
         return tiles;
     }
-    const int32_t x0 = to_tile_index(bounds.min.x, tile_size);
-    const int32_t z0 = to_tile_index(bounds.min.z, tile_size);
-    // A box that ends exactly on a tile edge does not reach into the next tile.
-    const int32_t x1 = std::max(x0, int32_t(std::ceil(bounds.max.x / tile_size)) - 1);
-    const int32_t z1 = std::max(z0, int32_t(std::ceil(bounds.max.z / tile_size)) - 1);
-    tiles.reserve(size_t(x1 - x0 + 1) * size_t(z1 - z0 + 1));
-    for(int32_t z = z0; z <= z1; ++z)
+    tiles.reserve(size_t(range.x1 - range.x0 + 1) * size_t(range.z1 - range.z0 + 1));
+    for(int32_t z = range.z0; z <= range.z1; ++z)
     {
-        for(int32_t x = x0; x <= x1; ++x)
+        for(int32_t x = range.x0; x <= range.x1; ++x)
         {
             tiles.push_back({x, z});
         }

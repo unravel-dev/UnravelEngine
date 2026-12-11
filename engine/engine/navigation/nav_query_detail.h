@@ -19,14 +19,17 @@
 namespace unravel::nav_internal
 {
 
-/// The walk flag the tile builder gives every walkable polygon.
-constexpr unsigned short nav_query_walk_flag = 0x01;
-/// The cheapest a metre counts for when the search scales its costs: a free area still costs it a little.
-constexpr float nav_min_search_cost = 0.01f;
-
 inline auto to_nav_vec(const float* value) -> math::vec3
 {
     return {value[0], value[1], value[2]};
+}
+
+/// The middle of @p poly in @p tile: the mean of its corners.
+inline auto get_nav_polygon_center(const dtMeshTile& tile, const dtPoly& poly) -> math::vec3
+{
+    float center[3];
+    dtCalcPolyCenter(center, poly.verts, int(poly.vertCount), tile.verts);
+    return to_nav_vec(center);
 }
 
 /// This thread's query over @p agent_type's mesh of @p world; null when there is none. One per thread and agent type,
@@ -60,7 +63,7 @@ public:
         {
             if((excluded_ & (1u << area)) == 0)
             {
-                cheapest = std::min(cheapest, std::max(costs_[area], nav_min_search_cost));
+                cheapest = std::min(cheapest, std::max(costs_[area], NAV_MIN_SEARCH_COST));
             }
         }
         search_scale_ = 1.0f / cheapest;
@@ -94,7 +97,7 @@ public:
         return area < NAV_MAX_AREAS ? costs_[area] : 1.0f;
     }
 
-    /// The least a metre of any area this filter walks costs, never below nav_min_search_cost.
+    /// The least a metre of any area this filter walks costs, never below NAV_MIN_SEARCH_COST.
     auto get_cheapest_cost() const -> float
     {
         return 1.0f / search_scale_;
@@ -112,23 +115,22 @@ public:
         return excluded_ == (1u << nav_area::not_walkable) && (index_ == nullptr || !index_->has_overlay());
     }
 
+    /// The area of polygon @p ref after overlays.
     auto area_of(dtPolyRef ref, const dtPoly& poly) const -> uint8_t
     {
-        if(index_ != nullptr && index_->has_overlay())
-        {
-            const uint8_t overlay = index_->find_overlay_area(ref);
-            if(overlay != NAV_NO_OVERLAY_AREA)
-            {
-                return overlay;
-            }
-        }
-        return from_recast_area(poly.getArea());
+        return index_ != nullptr ? index_->get_area(ref, poly.getArea()) : from_recast_area(poly.getArea());
+    }
+
+    /// What a metre of polygon @p ref costs this filter, its overlay's area counted.
+    auto get_poly_cost(dtPolyRef ref, const dtPoly& poly) const -> float
+    {
+        return get_cost(area_of(ref, poly));
     }
 
     bool passFilter(const dtPolyRef ref, const dtMeshTile* tile, const dtPoly* poly) const override
     {
         (void)tile;
-        if((poly->flags & nav_query_walk_flag) == 0)
+        if((poly->flags & NAV_POLY_FLAG_WALK) == 0)
         {
             return false;
         }
@@ -159,7 +161,7 @@ public:
         (void)next_ref;
         (void)next_tile;
         (void)next_poly;
-        return dtVdist(pa, pb) * get_cost(area_of(cur_ref, *cur_poly)) * search_scale_;
+        return dtVdist(pa, pb) * get_poly_cost(cur_ref, *cur_poly) * search_scale_;
     }
 
 private:

@@ -206,6 +206,10 @@ private:
     auto is_beyond_drop(const nav_tile_coord& coord) const -> bool;
     /// Forgets the tile of @p key and takes it out of the world, its build cancelled.
     void drop_tile(nav_world& world, const tile_key& key);
+    /// Counts tile @p key of the game build as done: the build is over when it was the last one waited for.
+    void finish_game_tile(const tile_key& key);
+    /// The obstacles cut out learn which tiles under them rebuild.
+    void find_carving_tiles(const nav_runtime_frame& frame);
     /**
      * @brief Records @p tile of @p volume as built from its colliders and adds its request to @p requests, as part of
      * game build @p game_build (0 for none). A tile with nothing to build is taken out of the world instead.

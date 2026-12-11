@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+struct dtMeshHeader;
+
 namespace unravel
 {
 class nav_world;
@@ -78,6 +80,10 @@ ENGINE_EXPORT auto write_nav_data_bytes(const nav_data& data) -> std::vector<uin
 
 /// The data @p bytes hold, as load_nav_data reads a file: null when they are damaged or of another version.
 ENGINE_EXPORT auto read_nav_data_bytes(const std::vector<uint8_t>& bytes) -> std::shared_ptr<nav_data>;
+
+/// Reads the Detour header at the start of the tile @p data into @p header; false when the data is too short for one or
+/// is not a Detour tile. The header's version is the caller's to check.
+ENGINE_EXPORT auto read_nav_tile_header(const std::vector<uint8_t>& data, dtMeshHeader& header) -> bool;
 
 /// How many polygons the Detour tile @p data holds; 0 for empty or damaged data.
 ENGINE_EXPORT auto get_nav_tile_polygon_count(const std::vector<uint8_t>& data) -> uint32_t;

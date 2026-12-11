@@ -15,6 +15,7 @@
 #include <entt/entity/registry.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 
 namespace unravel
@@ -382,7 +383,6 @@ auto nav_agent_system::add_group_member(uint32_t group, const math::vec3& positi
     const uint32_t member = item->free.back();
     item->free.pop_back();
     item->members[member] = crowd_.add(position, item->params, group);
-    ++item->count;
     return int32_t(member);
 }
 
@@ -395,15 +395,10 @@ void nav_agent_system::remove_group_member(uint32_t group, int32_t member)
     }
     crowd_.remove(item->members[size_t(member)]);
     item->members[size_t(member)] = {};
-    // The lowest free number is used next, so a horde's arrays stay packed at the front.
-    item->free.push_back(uint32_t(member));
-    std::sort(item->free.begin(),
-              item->free.end(),
-              [](uint32_t lhs, uint32_t rhs)
-              {
-                  return lhs > rhs;
-              });
-    --item->count;
+    // The lowest free number is used next, so a horde's arrays stay packed at the front: the list stays in falling
+    // order.
+    item->free.insert(std::upper_bound(item->free.begin(), item->free.end(), uint32_t(member), std::greater<>()),
+                      uint32_t(member));
 }
 
 auto nav_agent_system::get_group_member(uint32_t group, int32_t member) const -> nav_agent_id

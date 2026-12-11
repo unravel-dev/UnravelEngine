@@ -71,6 +71,9 @@ public:
     /// The colour island @p island is drawn in.
     static auto get_island_color(uint32_t island) -> math::color;
 
+    /// @p color with @p alpha, both 0 to 1, as debug draw takes a colour: ABGR, 8 bits a channel.
+    static auto to_abgr(const math::color& color, float alpha) -> uint32_t;
+
     /// How many geometries the overlay holds: what it costs in draws.
     auto get_geometry_count() const -> size_t;
 

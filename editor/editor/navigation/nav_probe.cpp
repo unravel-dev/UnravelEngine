@@ -29,32 +29,9 @@ constexpr size_t NAV_PROBE_MAX_CORRIDOR = 512;
 /// The most vertices one debug draw list takes.
 constexpr size_t NAV_PROBE_MAX_LIST = 30000;
 
-auto to_probe_abgr(const math::color& color, float alpha) -> uint32_t
-{
-    const auto channel = [](float value) -> uint32_t
-    {
-        return uint32_t(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
-    };
-    return (channel(alpha) << 24u) | (channel(color.value.b) << 16u) | (channel(color.value.g) << 8u) | channel(color.value.r);
-}
-
 auto to_probe_vec(const math::vec3& value) -> bx::Vec3
 {
     return {value.x, value.y, value.z};
-}
-
-auto get_probe_areas(rtti::context& ctx) -> std::vector<nav_area_type>
-{
-    if(ctx.has<settings>() && !ctx.get<settings>().navigation.areas.empty())
-    {
-        return ctx.get<settings>().navigation.areas;
-    }
-    return get_builtin_nav_areas();
-}
-
-auto get_probe_area_color(const std::vector<nav_area_type>& areas, uint32_t area) -> math::color
-{
-    return area < areas.size() ? areas[area].color : math::color(0.6f, 0.6f, 0.6f, 1.0f);
 }
 
 auto get_probe_source_kind(nav_source_kind kind) -> const char*
@@ -321,8 +298,8 @@ auto nav_probe::inspect_point(rtti::context& ctx, uint32_t agent_type, const mat
     report.position = hit->position;
     report.polygon = hit->polygon;
     report.area = hit->area;
-    const auto areas = get_probe_areas(ctx);
-    report.area_name = hit->area < areas.size() ? areas[hit->area].name : "Area " + std::to_string(hit->area);
+    const auto areas = get_project_nav_areas(ctx);
+    report.area_name = get_nav_area_name(areas, hit->area);
     report.cost = world.get_area_cost(hit->area);
     report.island = hit->island;
     if(const auto* mesh = world.get_navmesh(agent_type))
@@ -376,13 +353,13 @@ auto nav_probe::make_tile_report(rtti::context& ctx, uint32_t agent_type, const 
 auto nav_probe::get_tile_at(rtti::context& ctx, const math::vec3& point) -> nav_tile_coord
 {
     const float side = ctx.has<nav_world>() ? ctx.get_cached<nav_world>().get_tile_size() : NAV_DEFAULT_TILE_SIZE;
-    return {int32_t(std::floor(point.x / side)), int32_t(std::floor(point.z / side))};
+    return get_nav_tile_at(point, side);
 }
 
 auto nav_probe::get_area_names(rtti::context& ctx) -> std::vector<std::string>
 {
     std::vector<std::string> names;
-    for(const auto& area : get_probe_areas(ctx))
+    for(const auto& area : get_project_nav_areas(ctx))
     {
         names.push_back(area.name);
     }
@@ -589,7 +566,7 @@ void nav_probe::draw(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd)
         case nav_probe_mode::reach:
             if(reach_)
             {
-                dd.encoder.setColor(to_probe_abgr(nav_overlay::get_island_color(reach_->island), 1.0f));
+                dd.encoder.setColor(nav_overlay::to_abgr(nav_overlay::get_island_color(reach_->island), 1.0f));
                 const math::vec3 at = reach_->position + math::vec3(0.0f, NAV_PROBE_LIFT, 0.0f);
                 dd.encoder.drawCircle(Axis::Y, at.x, at.y, at.z, 0.5f);
                 dd.encoder.moveTo(to_probe_vec(at));
@@ -799,7 +776,7 @@ void nav_probe::draw_stage(rtti::context& ctx, gfx::dd_raii& dd)
         build.triangles.clear();
         build.lines.clear();
         const auto& stages = *report->stages;
-        const auto areas = get_probe_areas(ctx);
+        const auto areas = get_project_nav_areas(ctx);
         const auto lift = math::vec3(0.0f, NAV_PROBE_LIFT, 0.0f);
         const auto add_cells = [&](const std::vector<nav_tile_stages::cell>& cells, bool by_region)
         {
@@ -810,8 +787,8 @@ void nav_probe::draw_stage(rtti::context& ctx, gfx::dd_raii& dd)
             }
             for(auto& [value, vertices] : by_value)
             {
-                const auto color = by_region ? nav_overlay::get_island_color(value) : get_probe_area_color(areas, value);
-                build.triangles.emplace_back(to_probe_abgr(color, 0.6f), std::move(vertices));
+                const auto color = by_region ? nav_overlay::get_island_color(value) : get_nav_area_color(areas, value);
+                build.triangles.emplace_back(nav_overlay::to_abgr(color, 0.6f), std::move(vertices));
             }
         };
         const auto add_outlines = [&](const std::vector<nav_tile_stages::outline>& outlines, bool by_region)
@@ -830,8 +807,8 @@ void nav_probe::draw_stage(rtti::context& ctx, gfx::dd_raii& dd)
             }
             for(auto& [value, vertices] : by_value)
             {
-                const auto color = by_region ? nav_overlay::get_island_color(value) : get_probe_area_color(areas, value);
-                build.lines.emplace_back(to_probe_abgr(color, 1.0f), std::move(vertices));
+                const auto color = by_region ? nav_overlay::get_island_color(value) : get_nav_area_color(areas, value);
+                build.lines.emplace_back(nav_overlay::to_abgr(color, 1.0f), std::move(vertices));
             }
         };
         switch(stage_)

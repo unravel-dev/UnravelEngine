@@ -17,8 +17,7 @@
 #include <filesystem/filesystem.h>
 #include <logging/logging.h>
 
-#define XXH_INLINE_ALL
-#include <filesystem/xxhash.h>
+#include <engine/navigation/nav_hash.h>
 
 #include <entt/entity/registry.hpp>
 
@@ -36,45 +35,39 @@ constexpr std::chrono::milliseconds NAV_CHECK_INTERVAL{100};
 /// The files written for a volume this session that stay: the current one and the one before, for an undo.
 constexpr size_t NAV_KEPT_FILES = 2;
 
-template<typename T>
-auto mix_bake_value(uint64_t seed, const T& value) -> uint64_t
-{
-    return XXH3_64bits_withSeed(&value, sizeof(value), seed);
-}
-
 /// What a volume's plan is made from besides the scene's sources: its own settings and the project's.
 auto get_volume_signature(const nav_volume_info& volume, uint64_t sources_hash, uint64_t settings_hash) -> uint64_t
 {
-    uint64_t hash = mix_bake_value(sources_hash, settings_hash);
-    hash = mix_bake_value(hash, volume.owner);
-    hash = mix_bake_value(hash, volume.bounds.min);
-    hash = mix_bake_value(hash, volume.bounds.max);
-    hash = mix_bake_value(hash, volume.gather.geometry);
-    hash = mix_bake_value(hash, volume.gather.include_layers.mask);
-    hash = mix_bake_value(hash, volume.detail);
-    hash = mix_bake_value(hash, volume.runtime_updates);
-    hash = mix_bake_value(hash, volume.agent_types.bits);
+    uint64_t hash = mix_nav_value(sources_hash, settings_hash);
+    hash = mix_nav_value(hash, volume.owner);
+    hash = mix_nav_value(hash, volume.bounds.min);
+    hash = mix_nav_value(hash, volume.bounds.max);
+    hash = mix_nav_value(hash, volume.gather.geometry);
+    hash = mix_nav_value(hash, volume.gather.include_layers.mask);
+    hash = mix_nav_value(hash, volume.detail);
+    hash = mix_nav_value(hash, volume.runtime_updates);
+    hash = mix_nav_value(hash, volume.agent_types.bits);
     return hash;
 }
 
 auto get_settings_hash(const nav_project_settings& project) -> uint64_t
 {
     const auto& agent_types = project.agent_types;
-    uint64_t hash = mix_bake_value(0, project.tile_size);
+    uint64_t hash = mix_nav_value(0, project.tile_size);
     for(const float cost : project.area_costs)
     {
-        hash = mix_bake_value(hash, cost);
+        hash = mix_nav_value(hash, cost);
     }
     for(const auto& type : agent_types)
     {
-        hash = XXH3_64bits_withSeed(type.name.data(), type.name.size(), hash);
-        hash = mix_bake_value(hash, type.radius);
-        hash = mix_bake_value(hash, type.height);
-        hash = mix_bake_value(hash, type.step_height);
-        hash = mix_bake_value(hash, type.max_slope);
-        hash = mix_bake_value(hash, type.generate_links);
-        hash = mix_bake_value(hash, type.max_drop);
-        hash = mix_bake_value(hash, type.max_jump);
+        hash = mix_nav_hash(hash, type.name.data(), type.name.size());
+        hash = mix_nav_value(hash, type.radius);
+        hash = mix_nav_value(hash, type.height);
+        hash = mix_nav_value(hash, type.step_height);
+        hash = mix_nav_value(hash, type.max_slope);
+        hash = mix_nav_value(hash, type.generate_links);
+        hash = mix_nav_value(hash, type.max_drop);
+        hash = mix_nav_value(hash, type.max_jump);
     }
     return hash;
 }
@@ -395,14 +388,7 @@ void nav_bake_service::check(rtti::context& ctx)
     }
     // With nothing left to save, the keys the volumes hold are the saved scene's: their files stay.
     const bool is_saved = !ctx.get_cached<editing_manager>().has_unsaved_changes();
-    std::vector<nav_volume_info> built_here;
-    for(const auto& volume : volumes)
-    {
-        if(volume.bake == nav_bake::in_editor)
-        {
-            built_here.push_back(volume);
-        }
-    }
+    const auto built_here = get_nav_volumes_baked(volumes, nav_bake::in_editor);
     if(!built_here.empty())
     {
         nav_scene_sources sources;
@@ -523,20 +509,13 @@ void nav_bake_service::take_plan(rtti::context& ctx, volume_bake& bake, std::sha
         world.get_scheduler().cancel_owner(bake.info.owner);
         bake.pending.clear();
     }
-    for(uint32_t type = 0; type < uint32_t(world.get_agent_types().size()); ++type)
+    const auto is_planned = [&](uint32_t type, const nav_tile_coord& coord)
     {
-        std::vector<nav_tile_coord> gone;
-        for(const auto& [coord, tile] : world.get_tiles(type))
-        {
-            if(tile.owner == bake.info.owner && bake.plan_hashes.count({type, coord}) == 0)
-            {
-                gone.push_back(coord);
-            }
-        }
-        for(const auto& coord : gone)
-        {
-            world.remove_tile(type, coord, bake.info.owner);
-        }
+        return bake.plan_hashes.count({type, coord}) != 0;
+    };
+    for(const auto& [type, coord] : world.find_owner_tiles_gone(bake.info.owner, is_planned))
+    {
+        world.remove_tile(type, coord, bake.info.owner);
     }
     // A change after a failure is tried again.
     bake.errors.clear();

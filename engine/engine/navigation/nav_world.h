@@ -204,6 +204,12 @@ public:
     /// Forgets the tiles refused to @p owner that @p is_wanted says it no longer asks for: a volume moved off them.
     void forget_refused(uint64_t owner, const std::function<bool(uint32_t agent_type, const nav_tile_coord& coord)>& is_wanted);
 
+    /// The places of @p owner's tiles of every agent type that @p is_kept does not keep: what a new plan or bake of
+    /// the owner no longer has.
+    auto find_owner_tiles_gone(uint64_t owner,
+                               const std::function<bool(uint32_t agent_type, const nav_tile_coord& coord)>& is_kept) const
+        -> std::vector<std::pair<uint32_t, nav_tile_coord>>;
+
     /// Counts every change of any tile: a reader that saw this number has seen every tile as it is.
     auto get_revision() const -> uint64_t;
 

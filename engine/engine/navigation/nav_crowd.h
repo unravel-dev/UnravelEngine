@@ -4,6 +4,7 @@
 #include <engine/navigation/nav_query.h>
 #include <engine/navigation/nav_settings.h>
 
+#include <hpp/optional.hpp>
 #include <math/math.h>
 
 #include <cstdint>
@@ -290,7 +291,26 @@ private:
     void search_paths(const nav_world& world, const nav_crowd_settings& settings);
     /// Moves the agents on links along them, and lands those at the end.
     void cross_links();
-    void steer(const nav_world& world, float dt);
+    void steer(const nav_world& world);
+    /// Starts a walk of @p item: a search is due, and its state forgets the walk before.
+    static void begin_walk(agent& item);
+    /// Ends the walk of @p item: no destination, no search, and its corridor cut back to where it stands.
+    static void end_walk(agent& item);
+    /// The status of @p item at rest: waiting while it has a destination, idle without one.
+    static auto get_rest_status(const agent& item) -> nav_agent_status;
+    /// Snaps @p item onto the mesh at the polygon nearest @p point, within @p reach across and its height up and down;
+    /// false when there is none.
+    static auto snap_onto_mesh(agent& item, dtNavMeshQuery& query, const math::vec3& point, float reach) -> bool;
+    /// Puts @p item back on the mesh after a snap: a search is due when it has a destination.
+    static void land_on_mesh(agent& item);
+    /// Moves @p item along its corridor toward @p point, as far as the mesh lets it.
+    static void slide_to(agent& item, const math::vec3& point, dtNavMeshQuery& query);
+    /// Whether @p item moves this step: alive, stepping, on the mesh and off any link.
+    static auto moves_this_step(const agent& item) -> bool;
+    /// Whether @p item waits for a path search of its own.
+    auto wants_own_search(const agent& item) const -> bool;
+    /// The corner of @p item that is a link's start: its last, when one is among them.
+    static auto get_corner_link(const agent& item) -> hpp::optional<size_t>;
     /// Starts @p item across the link its corridor reaches, when it is near the link's start.
     static auto starts_link(agent& item, dtNavMeshQuery& query) -> bool;
     /// Names the first link among @p item's corners as the link ahead, with the distance to its start.
@@ -367,6 +387,10 @@ private:
     /// Runs @p fn for each agent index, in parallel when allowed.
     template<typename Fn>
     void for_each_index(size_t count, Fn&& fn);
+    /// Runs @p fn for each of @p count searches (paths, shared searches), in parallel when allowed: each is work
+    /// enough to take a thread of its own.
+    template<typename Fn>
+    void for_each_search(size_t count, Fn&& fn);
 
     std::vector<agent> agents_;
     std::vector<uint32_t> free_;
@@ -376,9 +400,17 @@ private:
     std::vector<std::shared_ptr<const nav_poly_index>> indexes_;
     /// The tables of the step before, to tell what an area overlay changed under the corridors.
     std::vector<std::shared_ptr<const nav_poly_index>> indexes_before_;
-    /// Agents by neighbour grid cell, for the last step.
+    /// An occupied neighbour grid cell: its key and its agents' range of grid_order_.
+    struct grid_range
+    {
+        uint64_t key = 0;
+        uint32_t first = 0;
+        uint32_t last = 0;
+    };
+    /// Agents by neighbour grid cell, for the last step: the cells in key order, a column of cells after another.
     std::vector<uint32_t> grid_order_;
-    std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> grid_cells_;
+    std::vector<grid_range> grid_ranges_;
+    std::vector<std::pair<uint64_t, uint32_t>> grid_keyed_;
     float grid_cell_ = 1.0f;
     uint64_t epoch_ = ~0ull;
     uint64_t revision_ = ~0ull;
