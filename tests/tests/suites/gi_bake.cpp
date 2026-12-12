@@ -25,9 +25,9 @@
 #include <engine/rendering/gi/mesh_sdf_source.h>
 #include <engine/rendering/gi/sdf_instance_grid.h>
 #include <engine/rendering/pipeline/passes/gi_pass_common.h>
-// The generator templates mesh::create_plane builds primitives from, so the plane test bakes the
-// exact geometry the embedded plane asset carries.
+// The generator templates the mirrored doubled sheet is built from.
 #include <engine/rendering/generator/generator.hpp>
+#include <graphics/vertex_decl.h>
 // For submesh_pose_mat4: the surface cache places a field wherever model::submit draws the
 // submesh, so the two read the same pose structure.
 #include <engine/rendering/model.h>
@@ -1316,7 +1316,7 @@ void test_doubled_sheet_bakes_unsigned()
             const float x1 = x0 + step;
             const float z1 = z0 + step;
             // Up-facing sheet, then the same quad wound the other way, with its own vertices --
-            // exactly what merge_mesh produces for the two rotated copies.
+            // as the engine plane merges its sheet with a copy wound the other way.
             add_quad(g, {x0, 0.0f, z0}, {x0, 0.0f, z1}, {x1, 0.0f, z1}, {x1, 0.0f, z0});
             add_quad(g, {x0, 0.0f, z0}, {x1, 0.0f, z0}, {x1, 0.0f, z1}, {x0, 0.0f, z1});
         }
@@ -1357,18 +1357,34 @@ void test_doubled_sheet_bakes_unsigned()
     check(negative_off_plane == 0, "no point clear of the slab reads as solid");
 }
 
-/// The EXACT geometry mesh::create_plane produces for the embedded "engine:/embedded/plane" asset
-/// (defaults::init_assets): a generator plane rotated -90 and +90 degrees about X and merged, i.e. two
-/// coincident, oppositely wound sheets - through the same generator templates, float trig and merge.
+/// The geometry mesh::create_plane builds for the engine's plane asset (engine_data/data/meshes/plane.emesh): two
+/// coincident sheets whose triangles pair up exactly with reversed winding.
 auto make_engine_plane_geometry() -> sdf_source_geometry
+{
+    mesh plane;
+    sdf_source_geometry g;
+    const bool is_built = plane.create_plane(gfx::mesh_vertex::get_layout(), 10.0f, 10.0f, 1, 1, false) &&
+                          extract_sdf_source_geometry(plane.get_system_vb(),
+                                                      plane.get_vertex_count(),
+                                                      plane.get_vertex_format(),
+                                                      plane.get_system_ib(0),
+                                                      plane.get_face_count(),
+                                                      g);
+    check(is_built, "the engine plane builds");
+    recompute_bounds(g);
+    return g;
+}
+
+/// Two coincident, oppositely wound sheets whose triangulations mirror each other: the generator plane turned -90 and
+/// +90 degrees about X and merged. They weld into a closed manifold that encloses no volume (the first form of
+/// mesh_sdf_baker's doubled sheet).
+auto make_mirrored_doubled_sheet_geometry() -> sdf_source_geometry
 {
     using namespace generator;
     plane_mesh_t plane({5.0f, 5.0f}, {1, 1});
-    math::quat rot1(math::vec3(math::radians(-90.0f), 0.f, 0.0f));
-    math::quat rot2(math::vec3(math::radians(90.0f), 0.f, 0.0f));
-    auto plane1 = rotate_mesh(plane, rot1);
-    auto plane2 = rotate_mesh(plane, rot2);
-    auto merged = merge_mesh(plane1, plane2);
+    auto upward = rotate_mesh(plane, math::quat(math::vec3(math::radians(-90.0f), 0.f, 0.0f)));
+    auto downward = rotate_mesh(plane, math::quat(math::vec3(math::radians(90.0f), 0.f, 0.0f)));
+    auto merged = merge_mesh(upward, downward);
     sdf_source_geometry g;
     const generator::any_mesh soup(merged);
     for(const auto& v : soup.vertices())
@@ -1386,13 +1402,11 @@ auto make_engine_plane_geometry() -> sdf_source_geometry
     return g;
 }
 
-void test_engine_plane_primitive_bakes_flat()
+/// Bakes the doubled plane @p g named @p name and checks it bakes as a flat unsigned slab.
+void check_doubled_plane_bakes_flat(const char* name, const sdf_source_geometry& g)
 {
-    std::printf("test_engine_plane_primitive_bakes_flat\n");
-    // The doubled-sheet fixture above is a hand-built analog of the engine plane; a divergence between the two
-    // names the fixture as unfaithful rather than leaving it to be inferred from a screenshot.
-    const sdf_source_geometry g = make_engine_plane_geometry();
-    std::printf("  %zu vertices, %zu triangles, bounds y [%.6f, %.6f]\n",
+    std::printf("  %s: %zu vertices, %zu triangles, bounds y [%.6f, %.6f]\n",
+                name,
                 g.positions.size(),
                 g.indices.size() / 3,
                 g.bounds.min.y,
@@ -1450,6 +1464,16 @@ void test_engine_plane_primitive_bakes_flat()
                 worst,
                 sdf.two_sided_thickness);
     check(negative_off_plane == 0, "no point clear of the embedded plane's slab reads as solid");
+}
+
+void test_engine_plane_primitive_bakes_flat()
+{
+    std::printf("test_engine_plane_primitive_bakes_flat\n");
+    // The doubled-sheet fixture above is a hand-built analog of the engine plane; a divergence between the two
+    // names the fixture as unfaithful rather than leaving it to be inferred from a screenshot. Sheets with mirrored
+    // triangulations, as imported doubled geometry can be, bake the same way.
+    check_doubled_plane_bakes_flat("engine plane", make_engine_plane_geometry());
+    check_doubled_plane_bakes_flat("mirrored doubled sheet", make_mirrored_doubled_sheet_geometry());
 }
 
 namespace

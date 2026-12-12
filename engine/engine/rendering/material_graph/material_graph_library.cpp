@@ -1490,18 +1490,18 @@ void add_more_math_nodes(std::vector<material_node_def>& nodes)
                               "refract(normalize({in}), normalize({normal}), {ratio})");
     nodes.push_back(with_keywords(refract, "refraction bend glass water ior"));
     // The float forms cast: DXC reads a bare literal as a double, and DXIL has no double derivative.
-    auto ddx = make_unary("ddx", "DDX", "How much the value changes from this pixel to the next one across the screen. The pixel stage only.", "dFdx({in})");
-    ddx.scalar_expression = "dFdx(float({in}))";
+    auto ddx = make_unary("ddx", "DDX", "How much the value changes from this pixel to the next one across the screen. The pixel stage only.", "mg_dFdx({in})");
+    ddx.scalar_expression = "mg_dFdx(float({in}))";
     nodes.push_back(as_pixel_only(with_keywords(ddx, "derivative dfdx partial screen space")));
-    auto ddy = make_unary("ddy", "DDY", "How much the value changes from this pixel to the next one down the screen. The pixel stage only.", "dFdy({in})");
-    ddy.scalar_expression = "dFdy(float({in}))";
+    auto ddy = make_unary("ddy", "DDY", "How much the value changes from this pixel to the next one down the screen. The pixel stage only.", "mg_dFdy({in})");
+    ddy.scalar_expression = "mg_dFdy(float({in}))";
     nodes.push_back(as_pixel_only(with_keywords(ddy, "derivative dfdy partial screen space")));
     auto width = make_unary("fwidth",
                             "FWidth",
                             "How much the value changes over one pixel (DDX and DDY added without their signs): the width to "
                             "smooth a procedural edge over. The pixel stage only.",
-                            "fwidth({in})");
-    width.scalar_expression = "fwidth(float({in}))";
+                            "mg_fwidth({in})");
+    width.scalar_expression = "mg_fwidth(float({in}))";
     nodes.push_back(as_pixel_only(with_keywords(width, "derivative antialias filter width")));
 }
 

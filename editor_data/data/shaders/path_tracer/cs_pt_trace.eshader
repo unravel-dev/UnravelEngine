@@ -1,0 +1,160 @@
+[variants]
+default
+// shadow: the shadow rays a bounce casts, the first round.
+shadow     PT_TRACE_SHADOWS
+// shadow_resolve: the shadow rays the round before stopped at a surface whose material decides, every later round.
+shadow_resolve    PT_TRACE_SHADOWS PT_RESOLVE_SHADOWS
+
+[code]
+/*
+ * The path tracer's rays (pt_common.sh), one thread per entry of the queue it reads.
+ *
+ * The default variant: the nearest surface along each path's ray, or nothing, counted by its material slot (a miss in
+ * the misses' bucket) for cs_pt_sort.eshader.
+ * The shadow variant: whether anything stops each shadow ray within the stretch left of it. A ray nothing stops adds
+ * its light to its path's. One a surface stops whose material decides (PT_INSTANCE_SHADOW_DECIDED) goes into the
+ * round's pending queue (u_pt_layout.z), counted by that material's slot, and its next round goes on from the surface
+ * (pt_is_hit_before: the other sheet of that place comes next and draws the same numbers);
+ * one any other surface stops is in shadow, and so is one any surface stops in the bounce's last round (PT_NO_QUEUE):
+ * it met as many surfaces whose materials decide as there are rounds.
+ * The shadow_resolve variant, one thread per place of the sorted pending queue the round before filled
+ * (u_pt_layout.y): the surface a ray stopped at stops it with the chance its material wrote (the emissive target's
+ * alpha, fs_material_graph_path_hit.sh), and otherwise the ray goes on as in the shadow variant.
+ */
+
+#include "bgfx_compute.sh"
+#include "common.sh"
+#include "pt_common.sh"
+#include "pt_scene.sh"
+#include "pt_queues.sh"
+
+BUFFER_RW(b_pt_paths, uint, PT_PATHS_STAGE);
+// Read back by the shadow_resolve variant: the surface the round before stopped a shadow ray at, which it passes.
+BUFFER_RW(b_pt_hits, uint, PT_HITS_STAGE);
+BUFFER_RW(b_pt_queues, uint, PT_QUEUES_STAGE);
+BUFFER_RW(b_pt_control, uint, PT_CONTROL_STAGE);
+
+#if PT_RESOLVE_SHADOWS
+// The surfaces the materials wrote at the sorted places' pixels (path_tracer_materials).
+SAMPLER2D(s_pt_hit_emissive, PT_HIT_EMISSIVE_STAGE);
+#endif
+
+/// Writes @p hit as path @p path's hit.
+void pt_store_hit(uint path, pt_hit hit)
+{
+	b_pt_hits[PT_AT(path, PT_HIT_INSTANCE)] = hit.instance;
+	b_pt_hits[PT_AT(path, PT_HIT_TRIANGLE)] = hit.triangle_index;
+	b_pt_hits[PT_AT(path, PT_HIT_BARYCENTRICS)] = floatBitsToUint(hit.barycentrics.x);
+	b_pt_hits[PT_AT(path, PT_HIT_BARYCENTRICS + 1u)] = floatBitsToUint(hit.barycentrics.y);
+}
+
+#if PT_TRACE_SHADOWS
+/**
+ * Traces path @p path's shadow ray over the stretch left of it. Gives the slot of the surface whose material decides
+ * that stopped it, its hit stored and the ray's stretch starting there, or PT_INVALID: nothing stopped it, and its light
+ * was added to its path's, or another surface did, or any did in the last round, and it is in shadow.
+ */
+uint pt_trace_shadow(uint path)
+{
+	vec3 origin = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_SHADOW_ORIGIN);
+	vec3 direction = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_SHADOW_DIRECTION);
+	float t_near = uintBitsToFloat(b_pt_paths[PT_AT(path, PT_PATH_SHADOW_NEAR)]);
+	float t_far = uintBitsToFloat(b_pt_paths[PT_AT(path, PT_PATH_SHADOW_FAR)]);
+#if PT_RESOLVE_SHADOWS
+	// The surface the round before stopped it at, where it starts, which it passes.
+	pt_hit passed = pt_make_hit(t_near, b_pt_hits[PT_AT(path, PT_HIT_INSTANCE)], b_pt_hits[PT_AT(path, PT_HIT_TRIANGLE)]);
+	passed.slack = pt_place_slack(passed.instance, origin, direction);
+	uint round = PT_SHADOW_STEP;
+#else
+	pt_hit passed = pt_make_hit(t_near, PT_INVALID, PT_INVALID);
+	uint round = 0u;
+#endif
+	bool meets_as_path = b_pt_paths[PT_AT(path, PT_PATH_SHADOW_AS_PATH)] != 0u;
+	pt_hit hit = pt_trace(origin, direction, passed, t_far, true, meets_as_path);
+	if(hit.instance == PT_INVALID)
+	{
+		vec3 light = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_LIGHT) + PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_SHADOW_LIGHT);
+		PT_STORE_VEC3(b_pt_paths, path, PT_PATH_LIGHT, light)
+		return PT_INVALID;
+	}
+	uvec4 record = pt_instance_record(hit.instance);
+	if((record.w & PT_INSTANCE_SHADOW_DECIDED) == 0u || PT_QUEUE_OUT >= PT_QUEUES)
+	{
+		return PT_INVALID;
+	}
+	pt_store_hit(path, hit);
+	b_pt_paths[PT_AT(path, PT_PATH_SHADOW_NEAR)] = floatBitsToUint(hit.t);
+	// The other sheet of the place it passed draws the numbers that decided the first.
+	if(!pt_is_same_place(hit, passed))
+	{
+		b_pt_paths[PT_AT(path, PT_PATH_SHADOW_ROUND)] = round;
+	}
+	return record.y;
+}
+#endif
+
+#if PT_RESOLVE_SHADOWS
+/**
+ * Whether the surface the shadow ray of path @p path stopped at, drawn at sorted place @p place, lets it through: a
+ * light's with the chance its coverage leaves, one that meets surfaces as paths do with the chance of what they pass on
+ * average (pt_mean_passed), its light weighted by what they pass over that chance.
+ */
+bool pt_is_let_through(uint path, uint place)
+{
+	vec4 surface = texelFetch(s_pt_hit_emissive, mg_path_hit_texel(place), 0);
+	uint round = b_pt_paths[PT_AT(path, PT_PATH_SHADOW_ROUND)];
+	float u = pt_random1(PT_PATH_SAMPLER(b_pt_paths, path), PT_DIMENSION_SHADOW_PASS(round));
+	if(b_pt_paths[PT_AT(path, PT_PATH_SHADOW_AS_PATH)] == 0u)
+	{
+		return u >= surface.w;
+	}
+	uvec4 record = pt_instance_record(b_pt_hits[PT_AT(path, PT_HIT_INSTANCE)]);
+	uint blend = (record.w >> PT_INSTANCE_BLEND_SHIFT) & PT_INSTANCE_BLEND_MASK;
+	vec3 passed = pt_mean_passed(blend, surface.w, surface.xyz);
+	float chance = min(max(passed.x, max(passed.y, passed.z)), 1.0);
+	if(u >= chance)
+	{
+		return false;
+	}
+	vec3 light = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_SHADOW_LIGHT) * (passed / chance);
+	PT_STORE_VEC3(b_pt_paths, path, PT_PATH_SHADOW_LIGHT, light)
+	return true;
+}
+#endif
+
+NUM_THREADS(PT_GROUP_SIZE, 1, 1)
+void main()
+{
+	uint index = gl_GlobalInvocationID.x;
+	uint path = 0u;
+	uint bucket = PT_INVALID;
+	if(index < b_pt_control[PT_QUEUE_IN])
+	{
+#if PT_RESOLVE_SHADOWS
+		path = b_pt_queues[PT_QUEUE_AT(PT_QUEUE_SORTED, index)];
+		if(pt_is_let_through(path, index))
+		{
+			bucket = pt_trace_shadow(path);
+		}
+#elif PT_TRACE_SHADOWS
+		path = b_pt_queues[PT_QUEUE_AT(PT_QUEUE_IN, index)];
+		bucket = pt_trace_shadow(path);
+#else
+		path = b_pt_queues[PT_QUEUE_AT(PT_QUEUE_IN, index)];
+		vec3 origin = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_ORIGIN);
+		vec3 direction = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_DIRECTION);
+		pt_hit hit = pt_trace(origin, direction, pt_make_hit(0.0, PT_INVALID, PT_INVALID), PT_FAR, false, false);
+		pt_store_hit(path, hit);
+		bucket = PT_MISS_BUCKET;
+		if(hit.instance != PT_INVALID)
+		{
+			bucket = pt_instance_record(hit.instance).y;
+		}
+#endif
+	}
+	uint place;
+	PT_GROUP_ADD(b_pt_control, PT_CONTROL_BUCKETS, bucket, place)
+#if PT_TRACE_SHADOWS
+	PT_GROUP_APPEND(b_pt_queues, b_pt_control, bucket == PT_INVALID ? PT_INVALID : PT_QUEUE_OUT, path)
+#endif
+}

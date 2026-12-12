@@ -3,6 +3,8 @@
 #include "detail/scene_backend.h"
 
 #include <algorithm>
+#include <array>
+#include <numeric>
 
 namespace raytracing
 {
@@ -106,6 +108,134 @@ auto triangle_scene::collect_triangles(const math::bbox& region, float reach, hp
 auto triangle_scene::get_normal(uint32_t triangle) const -> const math::vec3&
 {
     return normals_[triangle];
+}
+
+auto triangle_scene::export_gpu_tree(gpu_tree& out) const -> bool
+{
+    out = {};
+    return implementation_ != nullptr && implementation_->export_gpu_tree(out);
+}
+
+namespace
+{
+
+/// Builds a gpu_tree whose leaves are single boxes (build_gpu_box_tree).
+class gpu_box_tree_builder
+{
+public:
+    gpu_box_tree_builder(hpp::span<const math::bbox> boxes, gpu_tree& out)
+        : boxes_(boxes)
+        , out_(out)
+    {
+        order_.resize(boxes.size());
+        std::iota(order_.begin(), order_.end(), 0u);
+    }
+
+    void build()
+    {
+        build_node(0, uint32_t(order_.size()));
+    }
+
+private:
+    struct group
+    {
+        uint32_t first = 0;
+        uint32_t count = 0;
+    };
+
+    /// Splits @p range in two at the median of its centres along the axis they spread most along.
+    auto split(const group& range) -> std::array<group, 2>
+    {
+        math::bbox centers;
+        for(uint32_t i = range.first; i < range.first + range.count; ++i)
+        {
+            centers.add_point(boxes_[order_[i]].get_center());
+        }
+        const math::vec3 spread = centers.max - centers.min;
+        const int axis = spread.x >= spread.y && spread.x >= spread.z ? 0 : (spread.y >= spread.z ? 1 : 2);
+        const uint32_t half = range.count / 2;
+        const auto begin = order_.begin() + range.first;
+        std::nth_element(begin,
+                         begin + half,
+                         begin + range.count,
+                         [&](uint32_t a, uint32_t b)
+                         {
+                             return boxes_[a].get_center()[axis] < boxes_[b].get_center()[axis];
+                         });
+        return {group{range.first, half}, group{range.first + half, range.count - half}};
+    }
+
+    /// The groups of @p range a node holds, @p count of them: each box alone when there are four or fewer, else its
+    /// quarters.
+    auto get_groups(const group& range, uint32_t& count) -> std::array<group, gpu_tree::lanes>
+    {
+        std::array<group, gpu_tree::lanes> groups{};
+        count = 0;
+        if(range.count <= gpu_tree::lanes)
+        {
+            for(uint32_t i = 0; i < range.count; ++i)
+            {
+                groups[count++] = group{range.first + i, 1};
+            }
+            return groups;
+        }
+        for(const group& half : split(range))
+        {
+            if(half.count == 1)
+            {
+                groups[count++] = half;
+                continue;
+            }
+            for(const group& quarter : split(half))
+            {
+                groups[count++] = quarter;
+            }
+        }
+        return groups;
+    }
+
+    auto build_node(uint32_t first, uint32_t count) -> uint32_t
+    {
+        const uint32_t node = uint32_t(out_.node_children.size() / gpu_tree::lanes);
+        out_.node_children.resize(out_.node_children.size() + gpu_tree::lanes);
+        out_.node_bounds.resize(out_.node_bounds.size() + gpu_tree::bounds_rows);
+        std::array<math::vec4, gpu_tree::bounds_rows> rows{};
+        std::array<uint32_t, gpu_tree::lanes> children{};
+        uint32_t group_count = 0;
+        const auto groups = get_groups(group{first, count}, group_count);
+        for(uint32_t lane = 0; lane < gpu_tree::lanes; ++lane)
+        {
+            math::bbox bounds;
+            children[lane] = gpu_tree::empty_child;
+            if(lane < group_count)
+            {
+                const group& part = groups[lane];
+                for(uint32_t i = part.first; i < part.first + part.count; ++i)
+                {
+                    bounds.add_point(boxes_[order_[i]].min);
+                    bounds.add_point(boxes_[order_[i]].max);
+                }
+                children[lane] = part.count == 1 ? gpu_tree::make_leaf(order_[part.first], 1) : build_node(part.first, part.count);
+            }
+            gpu_tree::set_lane_bounds(rows, lane, bounds);
+        }
+        std::copy(rows.begin(), rows.end(), out_.node_bounds.begin() + ptrdiff_t(node) * gpu_tree::bounds_rows);
+        std::copy(children.begin(), children.end(), out_.node_children.begin() + ptrdiff_t(node) * gpu_tree::lanes);
+        return node;
+    }
+
+    hpp::span<const math::bbox> boxes_;
+    gpu_tree& out_;
+    std::vector<uint32_t> order_;
+};
+
+} // namespace
+
+auto build_gpu_box_tree(hpp::span<const math::bbox> boxes) -> gpu_tree
+{
+    gpu_tree tree;
+    gpu_box_tree_builder(boxes, tree).build();
+    return tree;
 }
 
 } // namespace raytracing

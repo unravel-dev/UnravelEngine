@@ -50,6 +50,18 @@ auto create_shader_from_variants(const std::vector<compiled_shader_variant>& com
                                  const std::string& origin,
                                  const std::string& key) -> std::shared_ptr<gfx::shader>;
 
+/**
+ * @brief A handle to @p shader that belongs to no asset of its own (no uid), named @p key: a shader made at run time,
+ * such as a graph material's or a preview's. Empty for a null @p shader.
+ */
+auto make_detached_shader_handle(tpp::thread_pool& pool, std::shared_ptr<gfx::shader> shader, const std::string& key)
+    -> asset_handle<gfx::shader>;
+
+/// A handle that belongs to no asset (make_detached_shader_handle) to the shader of compiled @p variants
+/// (create_shader_from_variants), named @p key; empty when they hold no default variant.
+auto create_detached_shader(tpp::thread_pool& pool, const std::vector<compiled_shader_variant>& variants, const std::string& key)
+    -> asset_handle<gfx::shader>;
+
 namespace detail
 {
 template<typename T>

@@ -1,0 +1,50 @@
+[inputs]
+vec2 v_texcoord0
+
+[code]
+/*
+ * The path tracer's image: each pixel's mean of its samples, pre-exposed as the lit image is. A sample whose camera ray
+ * escaped counts as the lit image's pixel (the sky drawn behind the scene), and a pixel without a sample yet shows
+ * the lit image, as do the columns from u_pt_compose.x on, which the view compares with the lit image. With
+ * u_pt_compose.y set, the traced columns show each pixel's samples as a share of the most a pixel has, from blue (few)
+ * to red (the most), in place of its light.
+ */
+
+#include "common.sh"
+#include "bgfx_compute.sh"
+#include "pt_common.sh"
+#include "pre_exposure.sh"
+
+SAMPLER2D(s_pt_lit, 0);
+BUFFER_RO(b_pt_sums, uint, 1);
+
+/// x: the first column that shows the lit image; y: 1 to show the samples; z: the most samples a pixel has.
+uniform vec4 u_pt_compose;
+
+/// A share @p t from 0 to 1 as a colour from blue through green to red, pre-exposed to show about mid-grey bright.
+vec3 pt_heat_color(float t)
+{
+	vec3 color = saturate(vec3(1.5, 1.5, 1.5) - abs(4.0 * saturate(t) - vec3(3.0, 2.0, 1.0)));
+	return color * 0.5;
+}
+
+void main()
+{
+	// Inside the image: a 2x2 quad on an odd edge runs a helper pixel past it, and its read must stay in the buffer
+	// (an out-of-range read faults on some Vulkan drivers).
+	uvec2 at = min(uvec2(gl_FragCoord.xy), uvec2(PT_IMAGE_WIDTH - 1u, PT_IMAGE_HEIGHT - 1u));
+	uint sum = PT_SUM_AT(at.y * PT_IMAGE_WIDTH + at.x);
+	uint samples = b_pt_sums[sum + PT_SUM_SAMPLES];
+	vec4 lit = texelFetch(s_pt_lit, ivec2(at), 0);
+	if(u_pt_compose.y > 0.5 && gl_FragCoord.x < u_pt_compose.x)
+	{
+		gl_FragColor = vec4(pt_heat_color(float(samples) / max(u_pt_compose.z, 1.0)), 1.0);
+		return;
+	}
+	if(samples == 0u || gl_FragCoord.x >= u_pt_compose.x)
+	{
+		gl_FragColor = lit;
+		return;
+	}
+	gl_FragColor = vec4(PT_PIXEL_TOTAL(b_pt_sums, sum, u_pre_exposure_value, lit.rgb) / float(samples), 1.0);
+}

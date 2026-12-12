@@ -33,6 +33,12 @@ order: 70
   "particle_overdraw" shows how many particle layers each pixel shades (blue 1,
   green 4, yellow 8, red 16, white 32+): the view to judge an effect's fill
   cost before reaching for half_resolution, octagon or max_screen_size.
+- viewport_set_path_tracer {"enabled":true} shows a path traced reference of
+  the Scene view in place of the rendered image, to compare lighting against.
+  It gains samples every frame while the camera and the scene hold still and
+  starts over when either changes; call it without arguments to read the
+  samples per pixel, and capture once they are high enough for the noise to
+  settle. {"enabled":false} shows the rendered image again.
 
 ## Play mode testing (physics, animation, particles, scripts)
 

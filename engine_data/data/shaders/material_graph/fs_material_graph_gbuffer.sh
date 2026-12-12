@@ -4,36 +4,26 @@
 /*
  * main() of every material graph's G-buffer shader, and of fs_deferred_geom.eshader, which draws the default surface
  * while a graph's shader is not compiled: the surface from the graph's evaluate_material, the distance and LOD
- * dithering, the alpha clip, two-sided normals and the encoding.
+ * dithering, the alpha clip, two-sided normals and the encoding (mg_gbuffer.sh, which names the defines it reads).
  *
  * The generated shader defines, from its Surface Output node:
  *   MATERIAL_TWO_SIDED          back faces turn their normal toward the viewer
  *   MATERIAL_OPACITY_MASK       Opacity Mask clips pixels below Opacity Mask Clip, dithered like a masked material
  *   MATERIAL_DITHERED           the surface is see-through: dithered out by its Opacity as an alpha
  *   MATERIAL_FADE               an Opaque surface is dithered out by its Fade where the camera sees it
- *   MATERIAL_UNLIT              the surface shows its Emissive alone: written as a black surface that reflects
- *                               nothing (Metallic 1 makes F0 0, which the shading's micro-occlusion term turns into no
- *                               specular; AO 0 takes the indirect light) and glows with its Emissive
- *   MATERIAL_SPECULAR_WORKFLOW  the surface is diffuse, specular and glossiness, converted to the G-buffer's base
- *                               color, metallic and roughness (mg_specular_to_metallic)
- *   MATERIAL_FOLIAGE            the surface lights by the Foliage shading model (thin transmission, wrapped diffuse,
- *                               occluded highlights): marked in the subsurface attachment's alpha (EncodeGBuffer)
  * Opacity Mask Clip, Fade and Camera Fade Distance are the surface's. A plant darkens toward its base as its type's
  * Base Shade says (v_lod_params.z), and the middle of its canopy loses ambient light as its type's Canopy Occlusion
  * says (v_lod_params.w), in every variant. The "foliage" variant (FOLIAGE_GROUND) draws plants: a far one takes on the
  * ground under it (foliage/foliage_ground.sh).
  */
 
+#include "mg_gbuffer.sh"
 #if FOLIAGE_GROUND
 #include "../foliage/foliage_ground.sh"
 #endif
 
 // per frame
 uniform vec4 u_camera_clip_planes; //.x = near, .y = far, .z = material texture mip bias
-
-// The clip a dithered surface's alpha dithers at: alpha 1 draws every pixel, alpha 0 none, and the pixels between
-// spread over the dither pattern.
-#define TRANSLUCENT_DITHER_CLIP 0.25
 
 void main()
 {
@@ -105,16 +95,13 @@ void main()
 	bool alpha_discard = false;
 #if MATERIAL_DITHERED && DEFERRED_GEOM_CARD_CAPTURE
 	// The GI's cards show what the view shows, dithered; an impostor bake clips at half, for a coverage without noise.
-	alpha_discard = u_card_capture_clip.x > 0.5 ? s.opacity_mask < 0.5
-											   : s.opacity_mask + 0.01 + (dither * (1.0 - TRANSLUCENT_DITHER_CLIP)) < 1.0;
-#elif MATERIAL_DITHERED
-	alpha_discard = s.opacity_mask + 0.01 + (dither * (1.0 - TRANSLUCENT_DITHER_CLIP)) < 1.0;
+	alpha_discard = u_card_capture_clip.x > 0.5 ? s.opacity_mask < 0.5 : mg_is_alpha_clipped(s, dither);
 #elif MATERIAL_OPACITY_MASK && DEFERRED_GEOM_CARD_CAPTURE
 	// A GI card capture keeps every texel of a masked material: its cards cover the whole surface the mesh shows them.
 	// An impostor bake clips without a dither, so its coverage is the surface's own.
 	alpha_discard = u_card_capture_clip.x > 0.5 && s.opacity_mask < s.opacity_mask_clip;
-#elif MATERIAL_OPACITY_MASK
-	alpha_discard = s.opacity_mask + 0.01 + (dither * (1.0 - s.opacity_mask_clip)) < 1.0;
+#else
+	alpha_discard = mg_is_alpha_clipped(s, dither);
 #endif
 #if MATERIAL_FADE && !DEFERRED_GEOM_CARD_CAPTURE
 	// The Fade dithers as a Dithered surface's Opacity does; the GI's cards and impostor bakes keep the surface whole,
@@ -126,38 +113,10 @@ void main()
 		discard;
 	}
 
-#if MATERIAL_UNLIT
-	s.base_color = vec3_splat(0.0);
-	s.metallic = 1.0;
-	s.roughness = 1.0;
-	s.ambient_occlusion = 0.0;
-	s.subsurface_color = vec3_splat(0.0);
-	s.subsurface_opacity = 0.0;
-	s.normal = vec3(0.0, 0.0, 1.0);
-#elif MATERIAL_SPECULAR_WORKFLOW
-	mg_specular_to_metallic(s.base_color, s.specular, s.glossiness, s.base_color, s.metallic, s.roughness);
-#endif
-
-	mat3 tangent_to_world_space = constructTangentToWorldSpaceMatrix(normalize(v_wtangent), normalize(v_wbitangent), normalize(vertex_normal));
-	vec3 world_normal = normalize(mul(tangent_to_world_space, normalize(s.normal)).xyz);
-
-	// Not named "buffer": that is a reserved word in GLSL 4.30, the OpenGL shader baseline.
-	GBufferData gbuffer;
-	gbuffer.base_color = s.base_color;
+	GBufferData gbuffer = mg_surface_gbuffer(s, normalize(v_wtangent), normalize(v_wbitangent), normalize(vertex_normal));
 	// v_lod_params.w: the share of the ambient light a plant's canopy lets reach this point of it (1 on every other
 	// surface).
-	gbuffer.ambient_occlusion = saturate(s.ambient_occlusion) * v_lod_params.w;
-	gbuffer.world_normal = world_normal;
-	gbuffer.roughness = saturate(s.roughness);
-	gbuffer.emissive_color = max(s.emissive, vec3_splat(0.0));
-	gbuffer.metallic = saturate(s.metallic);
-	gbuffer.subsurface_color = saturate(s.subsurface_color);
-	gbuffer.subsurface_opacity = saturate(s.subsurface_opacity);
-#if MATERIAL_FOLIAGE
-	gbuffer.foliage = 1.0;
-#else
-	gbuffer.foliage = 0.0;
-#endif
+	gbuffer.ambient_occlusion *= v_lod_params.w;
 	// The plants around a plant shade its lower part: its colour darkens under every light by v_lod_params.z, the share
 	// of the light that reaches this point of it (1 on every other surface). Its specular stays.
 	gbuffer.base_color *= v_lod_params.z;
@@ -190,13 +149,7 @@ void main()
 	}
 #endif
 
-	vec4 result[4];
-	EncodeGBuffer(gbuffer, result);
-
-	gl_FragData[0] = result[0];
-	gl_FragData[1] = result[1];
-	gl_FragData[2] = result[2];
-	gl_FragData[3] = result[3];
+	mg_write_gbuffer(gbuffer);
 }
 
 #endif // FS_MATERIAL_GRAPH_GBUFFER_SH_HEADER_GUARD

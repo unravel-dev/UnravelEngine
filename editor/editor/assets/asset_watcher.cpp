@@ -212,7 +212,8 @@ auto remove_meta_tag(const std::vector<fs::path>& synced_paths) -> std::vector<f
     return reduced;
 }
 
-/// The files a graph material's compile writes beside its compiled file @p synced_path: its shader for each renderer.
+/// The files a graph material's compile writes beside its compiled file @p synced_path: its shader for each renderer,
+/// and the path tracer's shader of its graph where the editor's path tracer compiled one.
 auto get_graph_material_shader_files(const fs::path& synced_path) -> std::vector<fs::path>
 {
     std::vector<fs::path> files;
@@ -223,41 +224,53 @@ auto get_graph_material_shader_files(const fs::path& synced_path) -> std::vector
         if(!extension.empty())
         {
             files.emplace_back(get_graph_material_shader_file(compiled, extension));
+            files.emplace_back(asset_compiler::get_graph_material_path_hit_shader_file(compiled, extension));
         }
     }
     return files;
 }
 
-/// @p on_removed for materials: a graph material's shaders go with its compiled file.
-auto remove_graph_material_shaders_too(const fs::syncer::on_entry_removed_t& on_removed) -> fs::syncer::on_entry_removed_t
+/// The file the editor's path tracer keeps a mesh's trees in beside its compiled file @p synced_path.
+auto get_mesh_path_tracer_files(const fs::path& synced_path) -> std::vector<fs::path>
 {
-    return [on_removed](const std::string& ext, const fs::path& ref_path, const std::vector<fs::path>& synced_paths)
+    return {asset_compiler::get_mesh_path_tracer_file(remove_meta_tag(synced_path).string())};
+}
+
+/// The files a type's assets keep beside their compiled file, by the compiled file's path.
+using files_beside_t = std::vector<fs::path> (*)(const fs::path& synced_path);
+
+/// @p on_removed for a type whose assets keep @p files_beside: they go with the compiled file.
+auto remove_files_beside_too(const fs::syncer::on_entry_removed_t& on_removed, files_beside_t files_beside)
+    -> fs::syncer::on_entry_removed_t
+{
+    return [on_removed, files_beside](const std::string& ext, const fs::path& ref_path, const std::vector<fs::path>& synced_paths)
     {
         auto paths = synced_paths;
         for(const auto& synced_path : synced_paths)
         {
-            const auto shaders = get_graph_material_shader_files(synced_path);
-            paths.insert(paths.end(), shaders.begin(), shaders.end());
+            const auto files = files_beside(synced_path);
+            paths.insert(paths.end(), files.begin(), files.end());
         }
         on_removed(ext, ref_path, paths);
     };
 }
 
-/// @p on_renamed for materials: a graph material's shaders move with its compiled file.
-auto rename_graph_material_shaders_too(const fs::syncer::on_entry_renamed_t& on_renamed) -> fs::syncer::on_entry_renamed_t
+/// @p on_renamed for a type whose assets keep @p files_beside: they move with the compiled file.
+auto rename_files_beside_too(const fs::syncer::on_entry_renamed_t& on_renamed, files_beside_t files_beside)
+    -> fs::syncer::on_entry_renamed_t
 {
-    return [on_renamed](const std::string& ext,
-                        const fs::syncer::rename_pair_t& ref_paths,
-                        const std::vector<fs::syncer::rename_pair_t>& synced_paths)
+    return [on_renamed, files_beside](const std::string& ext,
+                                      const fs::syncer::rename_pair_t& ref_paths,
+                                      const std::vector<fs::syncer::rename_pair_t>& synced_paths)
     {
         auto paths = synced_paths;
         for(const auto& [from, to] : synced_paths)
         {
-            const auto old_shaders = get_graph_material_shader_files(from);
-            const auto new_shaders = get_graph_material_shader_files(to);
-            for(size_t i = 0; i < old_shaders.size(); ++i)
+            const auto old_files = files_beside(from);
+            const auto new_files = files_beside(to);
+            for(size_t i = 0; i < old_files.size(); ++i)
             {
-                paths.emplace_back(old_shaders[i], new_shaders[i]);
+                paths.emplace_back(old_files[i], new_files[i]);
             }
         }
         on_renamed(ext, ref_paths, paths);
@@ -988,8 +1001,16 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
 
     add_to_syncer<gfx::texture>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<gfx::shader>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<mesh>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<material>(ctx, syncer, compile_gate_, remove_graph_material_shaders_too(on_removed), rename_graph_material_shaders_too(on_renamed));
+    add_to_syncer<mesh>(ctx,
+                        syncer,
+                        compile_gate_,
+                        remove_files_beside_too(on_removed, get_mesh_path_tracer_files),
+                        rename_files_beside_too(on_renamed, get_mesh_path_tracer_files));
+    add_to_syncer<material>(ctx,
+                            syncer,
+                            compile_gate_,
+                            remove_files_beside_too(on_removed, get_graph_material_shader_files),
+                            rename_files_beside_too(on_renamed, get_graph_material_shader_files));
     add_to_syncer<animation_clip>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<prefab>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<scene_prefab>(ctx, syncer, compile_gate_, on_removed, on_renamed);

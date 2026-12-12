@@ -6,6 +6,7 @@
 #include <engine/ecs/ecs.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/gpu_program.h>
+#include <engine/rendering/pipeline/sky_radiance.h>
 #include <engine/rendering/light.h>
 #include <engine/rendering/shadow.h>
 #include <engine/rendering/batch_collector.h>
@@ -88,6 +89,11 @@ class deferred : public pipeline
 public:
     deferred();
     ~deferred();
+
+    /// @p mat as a graph material the G-buffer draws with its own program; null for any other material and for a
+    /// surface of the translucency pass, which has no G-buffer program (an instanced source bringing one draws the
+    /// stand-in).
+    static auto get_g_buffer_graph(const material& mat) -> const graph_material*;
 
     /// Whether bake_impostor can draw @p request now: the bake's programs and each graph material's capture program
     /// are built.
@@ -920,6 +926,9 @@ private:
     /// A camera run's lit scene into its output: post-processing, overlays, the upscale of a scaled run, and the depth
     /// next frame reads.
     void finish_camera_image(const run_context& run, const lit_scene& lit);
+    /// The image the exposure, bloom and tone curve show for the lit scene @p resolved: what the run's
+    /// replace_lit_image returns, else @p resolved.
+    auto get_shown_lit_image(const run_context& run, const gfx::frame_buffer::ptr& resolved) -> gfx::frame_buffer::ptr;
     /// TAA, the scene history next frame reads, auto exposure, bloom, the tone curve and FXAA, into @p output.
     /// @param is_upscaled The output is upscaled afterwards, which adds the film grain and dither instead.
     void render_post_processing(const run_context& run,
@@ -1208,23 +1217,9 @@ private:
     {
         void cache_uniforms()
         {
-            cache_uniform(program.get(), u_mode, "u_mode", bgfx::UniformType::Vec4);
-            cache_uniform(program.get(), u_irradiance_tint_intensity, "u_irradiance_tint_intensity", bgfx::UniformType::Vec4);
-            cache_uniform(program.get(), u_sun_direction, "u_sun_direction", bgfx::UniformType::Vec4);
-            cache_uniform(program.get(), u_sky_luminance_xyz, "u_sky_luminance_xyz", bgfx::UniformType::Vec4);
-            cache_uniform(program.get(), u_exposition, "u_exposition", bgfx::UniformType::Vec4);
-            cache_uniform(program.get(), u_perez_coeff, "u_perez_coeff", bgfx::UniformType::Vec4, 5);
-            cache_uniform(program.get(), s_env, "s_env", bgfx::UniformType::Sampler);
-            cache_uniform(program.get(), s_cloudShadow, "s_cloudShadow", bgfx::UniformType::Sampler);
+            sky.cache_uniforms();
         }
-        gfx::program::uniform_ptr u_mode;
-        gfx::program::uniform_ptr u_irradiance_tint_intensity;
-        gfx::program::uniform_ptr u_sun_direction;
-        gfx::program::uniform_ptr u_sky_luminance_xyz;
-        gfx::program::uniform_ptr u_exposition;
-        gfx::program::uniform_ptr u_perez_coeff;
-        gfx::program::uniform_ptr s_env;
-        gfx::program::uniform_ptr s_cloudShadow;
+        sky_radiance_uniforms sky;
 
         std::unique_ptr<gpu_program> program;
     } irradiance_compute_program_;
@@ -1232,6 +1227,8 @@ private:
     /// Cloud shadow map of the current run (rendered before the lighting passes, consumed by
     /// the directional light and the irradiance bake).
     atmospheric_pass_perez::cloud_shadow_result cloud_shadow_{};
+    /// The sky the current run's environment SH is projected from (run_irradiance_pass).
+    sky_radiance sky_radiance_{};
     /// The atlas requests of the view being rendered (reserve_shadow_atlas_tiles), kept to reuse the allocation.
     std::vector<shadow::shadow_atlas_request> shadow_atlas_requests_;
 
@@ -1448,10 +1445,6 @@ private:
      * cannot draw with the plain program, without the values.
      */
     auto draws_instance_values(geom_program& program, const material& mat) -> bool;
-    /// @p mat as a graph material the G-buffer draws with its own program; null for any other material and for a
-    /// surface of the translucency pass, which has no G-buffer program (an instanced source bringing one draws the
-    /// stand-in).
-    static auto get_g_buffer_graph(const material& mat) -> const graph_material*;
     /// The graph a terrain draws @p mat with: get_g_buffer_graph's, and one reading the terrain's layers.
     static auto get_terrain_graph(const material& mat) -> const graph_material*;
     /**

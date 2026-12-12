@@ -21,22 +21,11 @@ flat vec4 v_material3
 
 [code]
 /*
- * What a graph material draws while its own shader is not compiled for the renderer: the Standard material's default
- * surface (engine:/data/materials/standard.mat), written by the main every graph's G-buffer shader has. Every material is
- * a graph; this shader is the stand-in, not a material of its own.
+ * What a graph material draws while its own shader is not compiled for the renderer: the default surface
+ * (default_surface.sh), written by the main every graph's G-buffer shader has.
  */
 #include "../common.sh"
 #include "../lighting.sh"
 #include "../material_graph/material_graph.sh"
-
-// The Standard material's defaults (standard_surface in standard_material.h): a white, slightly rough dielectric.
-#define DEFAULT_SURFACE_BASE_COLOR 1.0
-#define DEFAULT_SURFACE_ROUGHNESS 0.3
-
-void evaluate_material(MaterialInputs i, inout MaterialSurface s)
-{
-	s.base_color = vec3_splat(DEFAULT_SURFACE_BASE_COLOR);
-	s.roughness = DEFAULT_SURFACE_ROUGHNESS;
-}
-
+#include "default_surface.sh"
 #include "../material_graph/fs_material_graph_gbuffer.sh"

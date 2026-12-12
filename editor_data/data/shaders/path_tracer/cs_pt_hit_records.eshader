@@ -1,0 +1,99 @@
+[code]
+/*
+ * The path tracer's hit records (material_graph/mg_path_hit.sh), one thread per entry of the queue it reads: the
+ * paths' hits (u_pt_bounce.y 0) or the pending shadow rays' (1 + the round). Each takes the next place of its hit's
+ * bucket (cs_pt_sort.eshader) and writes there which path it is (the sorted queue) and, for a hit, the surface as a
+ * material graph's path hit shader reads it.
+ */
+
+#include "bgfx_compute.sh"
+#include "common.sh"
+#include "pt_common.sh"
+#include "pt_scene.sh"
+#include "pt_surface.sh"
+#include "pt_queues.sh"
+
+BUFFER_RO(b_pt_paths, uint, PT_PATHS_STAGE);
+BUFFER_RO(b_pt_hits, uint, PT_HITS_STAGE);
+BUFFER_WO(b_pt_hit_records, uint, MG_PATH_HIT_STAGE);
+BUFFER_RW(b_pt_queues, uint, PT_QUEUES_STAGE);
+BUFFER_RW(b_pt_control, uint, PT_CONTROL_STAGE);
+
+/// @p v at unit length; @p fallback where it has none.
+vec3 pt_normalize_or(vec3 v, vec3 fallback)
+{
+	float length2 = dot(v, v);
+	return length2 > 1.0e-20 ? v * inversesqrt(length2) : fallback;
+}
+
+NUM_THREADS(PT_GROUP_SIZE, 1, 1)
+void main()
+{
+	uint index = gl_GlobalInvocationID.x;
+	uint path = 0u;
+	uint instance = PT_INVALID;
+	uint bucket = PT_INVALID;
+	if(index < b_pt_control[PT_QUEUE_IN])
+	{
+		path = b_pt_queues[PT_QUEUE_AT(PT_QUEUE_IN, index)];
+		instance = b_pt_hits[PT_AT(path, PT_HIT_INSTANCE)];
+		bucket = PT_MISS_BUCKET;
+		if(instance != PT_INVALID)
+		{
+			bucket = pt_instance_record(instance).y;
+		}
+	}
+	uint place;
+	PT_GROUP_ADD(b_pt_control, PT_CONTROL_CURSORS, bucket, place)
+	if(bucket == PT_INVALID)
+	{
+		return;
+	}
+	b_pt_queues[PT_QUEUE_AT(PT_QUEUE_SORTED, place)] = path;
+	if(instance == PT_INVALID)
+	{
+		return;
+	}
+	vec2 barycentrics = vec2(uintBitsToFloat(b_pt_hits[PT_AT(path, PT_HIT_BARYCENTRICS)]),
+	                         uintBitsToFloat(b_pt_hits[PT_AT(path, PT_HIT_BARYCENTRICS + 1u)]));
+	pt_surface surface = pt_get_surface(instance, b_pt_hits[PT_AT(path, PT_HIT_TRIANGLE)], barycentrics);
+	vec3 normal = pt_normalize_or(surface.normal, surface.geometric_normal);
+	// A mesh without tangents has the fallback axes (path_tracer_mesh); a degenerate blend of them gets the normal's.
+	vec3 tangent = pt_normalize_or(surface.tangent, vec3(1.0, 0.0, 0.0));
+	vec3 bitangent = pt_normalize_or(surface.bitangent, vec3(0.0, 1.0, 0.0));
+	uint pixel = b_pt_paths[PT_AT(path, PT_PATH_PIXEL)];
+	vec3 direction;
+	uint dither_dimension;
+	if(PT_SHADOW_STEP == 0u)
+	{
+		direction = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_DIRECTION);
+		dither_dimension = PT_DIMENSION_DITHER;
+	}
+	else
+	{
+		direction = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_SHADOW_DIRECTION);
+		dither_dimension = PT_DIMENSION_SHADOW_DITHER(b_pt_paths[PT_AT(path, PT_PATH_SHADOW_ROUND)]);
+	}
+	vec2 screen_uv = (vec2(float(pixel % PT_IMAGE_WIDTH), float(pixel / PT_IMAGE_WIDTH)) + vec2_splat(0.5)) / u_pt_frame.xy;
+	// The instance's rows of its object to world matrix, packed as the G-buffer's vertex shader packs them: each
+	// column (an axis) with one component of the position.
+	vec4 row0 = pt_instance_row(instance, 0u);
+	vec4 row1 = pt_instance_row(instance, 1u);
+	vec4 row2 = pt_instance_row(instance, 2u);
+
+	MG_STORE_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_POSITION, surface.position)
+	MG_STORE_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_NORMAL, normal)
+	MG_STORE_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_TANGENT, tangent)
+	MG_STORE_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_BITANGENT, bitangent)
+	MG_STORE_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_FACE_NORMAL, surface.geometric_normal)
+	MG_STORE_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_VIEW, -normalize(direction))
+	MG_STORE_RECORD_VEC2(b_pt_hit_records, place, MG_PATH_HIT_UV0, surface.uv0)
+	MG_STORE_RECORD_VEC2(b_pt_hit_records, place, MG_PATH_HIT_UV1, surface.uv1)
+	b_pt_hit_records[MG_PATH_HIT_AT(place, MG_PATH_HIT_COLOR)] = mg_pack_color(surface.color);
+	MG_STORE_RECORD_VEC4(b_pt_hit_records, place, MG_PATH_HIT_OBJECT, vec4(row0.x, row1.x, row2.x, row0.w))
+	MG_STORE_RECORD_VEC4(b_pt_hit_records, place, MG_PATH_HIT_OBJECT + 4u, vec4(row0.y, row1.y, row2.y, row1.w))
+	MG_STORE_RECORD_VEC4(b_pt_hit_records, place, MG_PATH_HIT_OBJECT + 8u, vec4(row0.z, row1.z, row2.z, row2.w))
+	MG_STORE_RECORD_VEC2(b_pt_hit_records, place, MG_PATH_HIT_SCREEN_UV, screen_uv)
+	pt_sampler numbers = pt_make_sampler(pixel, b_pt_paths[PT_AT(path, PT_PATH_SAMPLE)], PT_BOUNCE);
+	b_pt_hit_records[MG_PATH_HIT_AT(place, MG_PATH_HIT_DITHER)] = floatBitsToUint(pt_random1(numbers, dither_dimension));
+}

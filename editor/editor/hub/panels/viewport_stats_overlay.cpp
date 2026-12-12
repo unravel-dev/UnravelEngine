@@ -338,9 +338,8 @@ void draw_timing_tiles()
 {
     const auto* stats = bgfx::getStats();
     const double to_cpu_ms = static_cast<double>(MILLISECONDS_PER_SECOND) / static_cast<double>(stats->cpuTimerFreq);
-    const double to_gpu_ms = static_cast<double>(MILLISECONDS_PER_SECOND) / static_cast<double>(stats->gpuTimerFreq);
     const double cpu_ms = static_cast<double>(stats->cpuTimeEnd - stats->cpuTimeBegin) * to_cpu_ms;
-    const double gpu_ms = static_cast<double>(stats->gpuTimeEnd - stats->gpuTimeBegin) * to_gpu_ms;
+    const double gpu_ms = gfx::get_frame_gpu_ms(*stats);
     const int latency = static_cast<int>(stats->maxGpuLatency);
     draw_tiles({{
         {"CPU", fmt::format("{:.2f} ms", cpu_ms), "Time the CPU spent submitting render commands to the driver.\n"

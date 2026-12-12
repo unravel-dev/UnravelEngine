@@ -861,6 +861,10 @@ void test_file_classification(const fs::path& root)
     check(!deployment::is_shipped_compiled_file(root / "libs/game.pdb", false) &&
               deployment::is_shipped_compiled_file(root / "libs/game.pdb", true),
           "symbols ship only when asked for");
+    check(!deployment::is_shipped_compiled_file(root / "rock.fbx.asset.path_trace", true) &&
+              !deployment::is_shipped_compiled_file(root / "rock.mat.asset.path_hit.dxil", true) &&
+              deployment::is_shipped_compiled_file(root / "rock.mat.asset.dxil", false),
+          "the editor's path tracer files never ship, the materials' shaders do");
 }
 
 void test_editor_script_libraries()

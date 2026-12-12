@@ -1,0 +1,53 @@
+[outputs]
+vec2 v_texcoord0
+
+[code]
+/*
+ * The path tracer's material draws (path_tracer_materials): the rectangles of the hits' target that hold material slot
+ * u_mg_path_hit.y's range of the sorted order (cs_pt_sort.eshader), at most three: the rest of the range's first row,
+ * the whole rows after it, and the start of its last row. Six corners each, two triangles; an empty range's
+ * rectangles have no area.
+ */
+
+#include "common.sh"
+#include "bgfx_compute.sh"
+#include "material_graph/mg_path_hit.sh"
+
+BUFFER_RO(b_mg_path_hits, uint, MG_PATH_HIT_STAGE);
+
+void main()
+{
+	uint slot = uint(u_mg_path_hit.y);
+	uint start = b_mg_path_hits[MG_PATH_HIT_RANGE_AT(slot)];
+	uint count = b_mg_path_hits[MG_PATH_HIT_RANGE_AT(slot) + 1u];
+	uint width = MG_PATH_HIT_TARGET_WIDTH;
+	uint rows = MG_PATH_HIT_RECORD_STRIDE / width;
+	uint end = start + count;
+	uint first_row = start / width;
+	uint last_row = count > 0u ? (end - 1u) / width : first_row;
+	int rect = gl_VertexID / 6;
+	int corner = gl_VertexID - rect * 6;
+	// The six corners of a rectangle's two triangles: u = ((corner + 1) / 3) & 1, v = corner & 1.
+	int u_step = (corner + 1) / 3;
+	vec2 uv = vec2(float(u_step - (u_step / 2) * 2), float(corner - (corner / 2) * 2));
+	// The rectangle as its columns [x, z) and rows [y, w).
+	uvec4 box = uvec4(0u, 0u, 0u, 0u);
+	if(count > 0u)
+	{
+		if(rect == 0)
+		{
+			box = uvec4(start - first_row * width, first_row, last_row == first_row ? end - first_row * width : width, first_row + 1u);
+		}
+		else if(rect == 1)
+		{
+			box = last_row > first_row + 1u ? uvec4(0u, first_row + 1u, width, last_row) : box;
+		}
+		else
+		{
+			box = last_row > first_row ? uvec4(0u, last_row, end - last_row * width, last_row + 1u) : box;
+		}
+	}
+	vec2 pixel = mix(vec2(box.xy), vec2(box.zw), uv);
+	gl_Position = vec4(pixel.x / float(width) * 2.0 - 1.0, 1.0 - pixel.y / float(rows) * 2.0, 0.0, 1.0);
+	v_texcoord0 = uv;
+}

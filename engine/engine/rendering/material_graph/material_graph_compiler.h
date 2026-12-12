@@ -135,6 +135,26 @@ constexpr uint32_t MATERIAL_GRAPH_NORMAL_CHANNEL_REGISTERS = (MATERIAL_GRAPH_MAX
  */
 auto get_material_graph_shader_includes() -> std::vector<std::string>;
 
+/// The engine shader file holding main() of a graph's path hit shader (material_graph_compile_options::is_path_hit),
+/// relative to engine:/data/shaders: what that shader depends on beside the graph and the files every graph includes.
+auto get_material_graph_path_hit_main_include() -> const char*;
+
+/// The path tracer's hit records that a graph's path hit shader reads (material_graph/mg_path_hit.sh, whose defines
+/// these mirror).
+struct material_graph_path_hit
+{
+    /// Words of one record (MG_PATH_HIT_WORDS).
+    static constexpr uint32_t record_words = 38;
+    /// Places in a row of the hits' target (MG_PATH_HIT_TARGET_WIDTH).
+    static constexpr uint32_t target_width = 1024;
+    /// The stage the records are bound at (MG_PATH_HIT_STAGE).
+    static constexpr uint8_t records_stage = 7;
+    /// The uniform that says where the records' words lie and which material slot a draw shades (u_mg_path_hit).
+    static constexpr const char* uniform_name = "u_mg_path_hit";
+    /// Words each material slot's range takes after the records: its first place and its count (MG_PATH_HIT_RANGE_AT).
+    static constexpr uint32_t range_words = 2;
+};
+
 /// The uniform the preview shader reads the node to show from: x = the node's index in the graph.
 constexpr const char* MATERIAL_GRAPH_PREVIEW_UNIFORM = "u_mg_preview";
 
@@ -287,6 +307,13 @@ struct material_graph_compile_options
      * graph's order) for the swatch (fs_material_graph_preview.sh).
      */
     bool is_preview{};
+    /**
+     * Writes the shader the editor's path tracer shades the graph's hits with in place of the G-buffer shader: the
+     * surface at each traced hit, read from the hit records rather than from varyings, written in the G-buffer's
+     * encoding (fs_material_graph_path_hit.sh). A surface graph's only; the parameters and textures are laid out as
+     * the G-buffer shader's, so the material's own binding draws it.
+     */
+    bool is_path_hit{};
 };
 
 /**

@@ -85,6 +85,27 @@ struct submesh_pose_mat4
         transforms.clear();
         submesh_to_transform_indices.clear();
     }
+
+    /**
+     * @brief Calls @p visit with each world transform submesh @p submesh_index is drawn at: each active transform mapped
+     *        to it, else @p world, the model's own, when none is mapped.
+     */
+    template<typename Visit>
+    void for_each_placement(uint32_t submesh_index, const math::mat4& world, Visit&& visit) const
+    {
+        if(submesh_index >= submesh_to_transform_indices.size() || submesh_to_transform_indices[submesh_index].empty())
+        {
+            visit(world);
+            return;
+        }
+        for(const auto& mapped : submesh_to_transform_indices[submesh_index])
+        {
+            if(mapped.active && mapped.index < transforms.size())
+            {
+                visit(transforms[mapped.index]);
+            }
+        }
+    }
     
     /**
      * @brief Reserves space for submeshes.

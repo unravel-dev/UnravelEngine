@@ -351,6 +351,14 @@ constexpr const char* POST_PROCESS_SHADER_INTERFACE = "[variants]\n"
                                                       "vec2 v_texcoord0";
 constexpr const char* POST_PROCESS_HEADER_INCLUDE = "material_graph/mg_post.sh";
 constexpr const char* POST_PROCESS_MAIN_INCLUDE = "material_graph/fs_material_graph_post.sh";
+/// The path tracer's shader of a surface graph (material_graph_compile_options::is_path_hit): one variant, drawn over
+/// the material's range of the hits' target (the editor's path_tracer/vs_pt_slot_rects.eshader), and its main().
+constexpr const char* PATH_HIT_SHADER_INTERFACE = "[variants]\n"
+                                                  "default\n"
+                                                  "\n"
+                                                  "[inputs]\n"
+                                                  "vec2 v_texcoord0";
+constexpr const char* PATH_HIT_MAIN_INCLUDE = "material_graph/fs_material_graph_path_hit.sh";
 /// The made-up view a swatch of a decal or post-process material reads its Scene Textures from.
 constexpr const char* PREVIEW_VIEW_INCLUDE = "material_graph/mg_preview_view.sh";
 
@@ -875,12 +883,17 @@ private:
     }
 
     /// Whether the surface graph may read the scene's colour or depth, which only the translucency pass has; reports
-    /// why not on node @p node_id otherwise. Decal and post-process graphs check their sources by domain.
+    /// why not on node @p node_id otherwise. Decal and post-process graphs check their sources by domain. A path hit has
+    /// no scene image: its reads take their default values, unreported (is_refused_scene_read).
     auto can_surface_read_scene(const std::string& node_id, const std::string& what) -> bool
     {
-        if(!is_surface_domain() || is_output_forward())
+        if(!is_surface_domain() || has_scene_image())
         {
             return true;
+        }
+        if(options_.is_path_hit)
+        {
+            return false;
         }
         report(material_graph_severity::error,
                node_id,
@@ -892,8 +905,8 @@ private:
     }
 
     /// A surface's read of the scene its shader does not have (reported by check_domain_nodes): a Scene Texture or a
-    /// Depth Fade outside the translucency pass, or a Scene Texture of a source only decals and post-process materials
-    /// read. It reads its default value.
+    /// Depth Fade outside the translucency pass or in a path hit, or a Scene Texture of a source only decals and
+    /// post-process materials read. It reads its default value.
     auto is_refused_scene_read(size_t index) const -> bool
     {
         const auto& state = states_[index];
@@ -906,7 +919,7 @@ private:
         {
             return false;
         }
-        if(!is_output_forward())
+        if(!has_scene_image())
         {
             return true;
         }
@@ -925,6 +938,13 @@ private:
     {
         return output_ >= 0 && states_[size_t(output_)].node != nullptr &&
                is_material_blend_mode_forward(get_material_blend_mode(*states_[size_t(output_)].node));
+    }
+
+    /// Whether the surface's shader has the scene behind it to read: a surface of the translucency pass the raster
+    /// draws. A path hit has none, its rays going on through the surface.
+    auto has_scene_image() const -> bool
+    {
+        return is_output_forward() && !options_.is_path_hit;
     }
 
     /// A lit surface whose textures and scene reads leave the radiance cache's stages free (the "gi" variant).
@@ -2325,11 +2345,12 @@ private:
                code == material_node_code::function_call || code == material_node_code::vertex_interpolator;
     }
 
-    /// A Vertex Interpolator: in the vertex stage (and a preview, which has none) its input itself; in the pixel stage
-    /// the varying the vertex shader writes it into, past the last one a graph has, its input computed per pixel.
+    /// A Vertex Interpolator: in the vertex stage (and a preview or a path hit, which have none) its input itself; in
+    /// the pixel stage the varying the vertex shader writes it into, past the last one a graph has, its input computed
+    /// per pixel.
     auto make_interpolator_code(size_t index) -> std::string
     {
-        if(options_.is_preview || is_emitting_vertex_)
+        if(options_.is_preview || options_.is_path_hit || is_emitting_vertex_)
         {
             return get_input_code(index, 0);
         }
@@ -3030,7 +3051,11 @@ private:
             emit_domain_output();
             return;
         }
-        emit_discards();
+        // A path hit keeps its pixel: its discards mark the surface written below (mg_discard_if), so they come after it.
+        if(!options_.is_path_hit)
+        {
+            emit_discards();
+        }
         const size_t index = size_t(output_);
         const auto& state = states_[index];
         const auto& def = *state.def;
@@ -3063,6 +3088,10 @@ private:
         body_.push_back(fmt::format("{}// {}: {}", INDENT, make_comment_text(state.node->id), def.label));
         body_.insert(body_.end(), assignments.begin(), assignments.end());
         node_lines_.push_back({index, first_line, body_.size() - first_line});
+        if(options_.is_path_hit)
+        {
+            emit_discards();
+        }
         collect_surface_defines(index);
     }
 
@@ -3736,7 +3765,8 @@ private:
             // matte, and pays for no highlight.
             defines_.push_back("#define MATERIAL_PARTICLE_SPECULAR 1");
         }
-        if(result_.is_forward())
+        // A path hit has no scene behind it to bend or read: the tracer's rays go on through the surface.
+        if(result_.is_forward() && !options_.is_path_hit)
         {
             if(is_output_refracting())
             {
@@ -3948,8 +3978,7 @@ private:
     /// vertex shader that computes nothing.
     void emit_vertex()
     {
-        const bool has_vertex_stage = result_.uses_world_position_offset || result_.reads_vertex_outputs();
-        if(!has_vertex_stage)
+        if(!has_vertex_stage())
         {
             return;
         }
@@ -4343,27 +4372,52 @@ private:
     void assemble_domain_shader()
     {
         const bool is_decal = result_.domain == material_domain::decal;
-        std::vector<std::string> lines;
-        const std::string source = options_.source_name.empty() ? std::string{} : fmt::format(" from {}", make_comment_text(options_.source_name));
-        lines.push_back(fmt::format("// Generated by the material graph compiler{}. Edit the graph, not this file.", source));
-        add_lines(lines, is_decal ? DECAL_SHADER_INTERFACE : POST_PROCESS_SHADER_INTERFACE);
-        lines.emplace_back();
-        lines.emplace_back("[code]");
+        const char* domain_define = nullptr;
         if(is_decal)
         {
             // A decal's instances carry the values of the first parameter registers (vs_decal.eshader).
-            lines.emplace_back("#define MATERIAL_GRAPH_INSTANCE_MATERIAL 1");
+            domain_define = "#define MATERIAL_GRAPH_INSTANCE_MATERIAL 1";
         }
         else if(result_.post_location == material_post_process_location::after_tonemapping)
         {
-            lines.emplace_back("#define POST_PROCESS_DISPLAY 1");
+            domain_define = "#define POST_PROCESS_DISPLAY 1";
+        }
+        assemble_evaluate_shader("",
+                                 is_decal ? DECAL_SHADER_INTERFACE : POST_PROCESS_SHADER_INTERFACE,
+                                 domain_define,
+                                 is_decal ? DECAL_HEADER_INCLUDE : POST_PROCESS_HEADER_INCLUDE,
+                                 is_decal ? DECAL_MAIN_INCLUDE : POST_PROCESS_MAIN_INCLUDE);
+    }
+
+    /// A shader of the graph's evaluate_material alone around a main: @p shader_interface (variants and inputs), then the
+    /// code: @p first_define (none when null) and the graph's defines, the shared headers and @p header_include (none
+    /// when null), the declarations and functions, evaluate_material, and @p main_include. @p purpose follows the
+    /// source in the first comment.
+    void assemble_evaluate_shader(const char* purpose,
+                                  const char* shader_interface,
+                                  const char* first_define,
+                                  const char* header_include,
+                                  const char* main_include)
+    {
+        std::vector<std::string> lines;
+        const std::string source = options_.source_name.empty() ? std::string{} : fmt::format(" from {}", make_comment_text(options_.source_name));
+        lines.push_back(fmt::format("// Generated by the material graph compiler{}{}. Edit the graph, not this file.", source, purpose));
+        add_lines(lines, shader_interface);
+        lines.emplace_back();
+        lines.emplace_back("[code]");
+        if(first_define != nullptr)
+        {
+            lines.emplace_back(first_define);
         }
         add_defines(lines);
         for(const auto* include : SHADER_HEADER_INCLUDES)
         {
             lines.push_back(make_include_line(include));
         }
-        lines.push_back(make_include_line(is_decal ? DECAL_HEADER_INCLUDE : POST_PROCESS_HEADER_INCLUDE));
+        if(header_include != nullptr)
+        {
+            lines.push_back(make_include_line(header_include));
+        }
         lines.emplace_back();
         add_declarations(lines);
         lines.insert(lines.end(), functions_.begin(), functions_.end());
@@ -4373,7 +4427,7 @@ private:
         lines.insert(lines.end(), body_.begin(), body_.end());
         lines.push_back("}");
         lines.emplace_back();
-        lines.push_back(make_include_line(is_decal ? DECAL_MAIN_INCLUDE : POST_PROCESS_MAIN_INCLUDE));
+        lines.push_back(make_include_line(main_include));
         for(const auto& range : node_lines_)
         {
             auto& info = get_info(range.node);
@@ -4392,6 +4446,17 @@ private:
         if(!is_surface_domain())
         {
             assemble_domain_shader();
+            return;
+        }
+        if(options_.is_path_hit)
+        {
+            // The path tracer's shader of a surface graph: the G-buffer shader's code around the main that reads the
+            // hit records.
+            assemble_evaluate_shader(" for the path tracer's hits",
+                                     PATH_HIT_SHADER_INTERFACE,
+                                     "#define MATERIAL_PATH_HIT 1",
+                                     nullptr,
+                                     PATH_HIT_MAIN_INCLUDE);
             return;
         }
         std::vector<std::string> lines;
@@ -4576,10 +4641,18 @@ private:
         }
     }
 
+    /// Whether the graph's shader has a vertex shader of its own: for its World Position Offset or the values its pixels
+    /// read from the vertex stage. The path tracer's hits have none: they read what a vertex would hand on from the hit
+    /// records.
+    auto has_vertex_stage() const -> bool
+    {
+        return !options_.is_path_hit && (result_.uses_world_position_offset || result_.reads_vertex_outputs());
+    }
+
     /// The vertex shader of a graph with a vertex stage (emit_vertex); none for another.
     void assemble_vertex_shader()
     {
-        if(!result_.uses_world_position_offset && !result_.reads_vertex_outputs())
+        if(!has_vertex_stage())
         {
             return;
         }
@@ -5130,6 +5203,11 @@ auto has_material_graph_preview(const material_graph& graph, const material_grap
     }
     const auto* def = find_material_node_def(graph.nodes[index].type);
     return def != nullptr && has_material_node_preview(*def);
+}
+
+auto get_material_graph_path_hit_main_include() -> const char*
+{
+    return PATH_HIT_MAIN_INCLUDE;
 }
 
 auto get_material_graph_shader_includes() -> std::vector<std::string>

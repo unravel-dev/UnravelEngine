@@ -72,7 +72,7 @@ void gpu_pass_log::collect()
     {
         pass_gpu_ms_[collapse_layer_ids(view.name)] += view.gpu_ms;
     }
-    frame_gpu_ms_ += static_cast<double>(stats->gpuTimeEnd - stats->gpuTimeBegin) * gpu_to_ms;
+    frame_gpu_ms_ += gfx::get_frame_gpu_ms(*stats);
     collect_pacing(*stats, gpu_to_ms);
     ++frames_;
     const double window_seconds = std::chrono::duration<double>(now - window_start_).count();

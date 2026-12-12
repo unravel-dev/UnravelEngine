@@ -39,6 +39,13 @@ constexpr auto grow_capacity(uint32_t current, uint32_t required, uint32_t minim
     return larger > minimum ? larger : minimum;
 }
 
+/// A buffer of @p count words (uint) that compute shaders read and write (BUFFER_RW(name, uint, stage)), and pixel
+/// shaders read.
+inline auto make_uint_buffer(uint32_t count) -> bgfx::DynamicIndexBufferHandle
+{
+    return bgfx::createDynamicIndexBuffer(count, BGFX_BUFFER_COMPUTE_READ_WRITE | BGFX_BUFFER_INDEX32);
+}
+
 /// Destroys a bgfx handle when it is valid and invalidates it.
 template<typename Handle>
 void destroy_handle(Handle& handle)

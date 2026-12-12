@@ -1,0 +1,17 @@
+[variants]
+default
+
+[inputs]
+vec2 v_texcoord0
+
+[code]
+/*
+ * The path tracer's hits of a material without a path hit shader of its own (path_tracer_materials): the raster's
+ * default surface (deferred_geom/default_surface.sh), evaluated at each hit as a graph's path hit shader evaluates it.
+ */
+#define MATERIAL_PATH_HIT 1
+#include "common.sh"
+#include "lighting.sh"
+#include "material_graph/material_graph.sh"
+#include "deferred_geom/default_surface.sh"
+#include "material_graph/fs_material_graph_path_hit.sh"

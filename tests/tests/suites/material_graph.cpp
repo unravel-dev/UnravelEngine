@@ -26,7 +26,8 @@
  *   - only what feeds the output is in the shader; each node's lines are where the result says;
  *   - parameters pack vectors first, then scalars four to a register;
  *   - every example the editor ships compiles without errors, and its shader - and one using every node type - compiles
- *     with shaderc on every renderer of this platform and the web's (WGSL, GLSL ES);
+ *     with shaderc on every renderer of this platform and the web's (WGSL, GLSL ES); the path tracer's path hit
+ *     shader of every node and of the Standard graph compiles with no vertex shader on this platform's renderers;
  *   - the binding a renderer relies on: samplers named by index on stages clear of the skinning palette's, at most
  *     MATERIAL_GRAPH_MAX_TEXTURES of them and MATERIAL_GRAPH_MAX_PARAMETER_REGISTERS registers;
  *   - a graph material packs its parameters' defaults as the shader reads them, draws two-sided as its graph says,
@@ -1867,6 +1868,36 @@ auto read_text(const fs::path& file) -> std::string
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
+/// Whether @p a and @p b bind the same parameters at the same registers and the same textures at the same stages.
+auto has_same_parameters_and_textures(const material_graph_binding& a, const material_graph_binding& b) -> bool
+{
+    const auto same_parameter = [](const material_graph_parameter& x, const material_graph_parameter& y)
+    {
+        return x.name == y.name && x.type == y.type && x.register_index == y.register_index && x.component == y.component;
+    };
+    const auto same_texture = [](const material_graph_texture& x, const material_graph_texture& y)
+    {
+        return x.name == y.name && x.sampler == y.sampler && x.stage == y.stage;
+    };
+    return a.parameter_registers == b.parameter_registers &&
+           std::equal(a.parameters.begin(), a.parameters.end(), b.parameters.begin(), b.parameters.end(), same_parameter) &&
+           std::equal(a.textures.begin(), a.textures.end(), b.textures.begin(), b.textures.end(), same_texture);
+}
+
+/// The path tracer's hit records: mg_path_hit.sh's layout, stage and uniform are material_graph_path_hit's.
+void test_path_hit_record_layout()
+{
+    std::printf("test_path_hit_record_layout\n");
+    const std::string text = read_text(fs::resolve_protocol("engine:/data/shaders/material_graph/mg_path_hit.sh"));
+    check(contains(text, "#define MG_PATH_HIT_WORDS " + std::to_string(material_graph_path_hit::record_words) + "u") &&
+              contains(text, "#define MG_PATH_HIT_TARGET_WIDTH " + std::to_string(material_graph_path_hit::target_width) + "u") &&
+              contains(text, "#define MG_PATH_HIT_STAGE " + std::to_string(material_graph_path_hit::records_stage)),
+          "the hit records' words, target width and stage are the same in mg_path_hit.sh and material_graph_path_hit");
+    check(contains(text, std::string("uniform vec4 ") + material_graph_path_hit::uniform_name + ";") &&
+              contains(text, "(_slot) * " + std::to_string(material_graph_path_hit::range_words) + "u)"),
+          "the records' uniform and the words of a slot's range are the same in mg_path_hit.sh and material_graph_path_hit");
+}
+
 void write_text(const fs::path& file, const std::string& text)
 {
     fs::error_code ec;
@@ -2616,6 +2647,12 @@ void test_vertex_stage_outputs()
     link(pixel_only, "output", "metallic", "per_vertex");
     check(has_diagnostic(compile_material_graph(pixel_only), material_graph_severity::error, "slope"),
           "a pixel-only node cannot feed a Vertex Interpolator");
+    material_graph_compile_options path_hit;
+    path_hit.is_path_hit = true;
+    const auto traced = compile_material_graph(interpolated, path_hit);
+    check(!traced.has_errors() && traced.vertex_shader.empty() && !contains(traced.shader, "i.interpolator0") &&
+              contains(traced.shader, "sin(i.time)"),
+          "a path hit shader, which has no vertex stage, computes the Vertex Interpolators' values per hit" + describe(traced));
 }
 
 auto make_vertex_attribute_graph() -> material_graph;
@@ -2879,6 +2916,8 @@ constexpr size_t FOLIAGE_GROUND_VARIANT_COUNT = 1;
 /// A surface of the translucency pass: the forward main alone.
 constexpr size_t FORWARD_VARIANT_COUNT = 1;
 constexpr size_t PREVIEW_VARIANT_COUNT = 1;
+/// The editor path tracer's shader of a surface (material_graph_compile_options::is_path_hit): its one main.
+constexpr size_t PATH_HIT_VARIANT_COUNT = 1;
 /// A decal material's shader: the colour path and the decal buffers' path; a post-process material's: one.
 constexpr size_t DECAL_VARIANT_COUNT = 2;
 constexpr size_t POST_PROCESS_VARIANT_COUNT = 1;
@@ -2932,10 +2971,11 @@ public:
     }
 
     /// Adds the compiles of a generated shader, and of its vertex shader if it has one, for every tested renderer; a
-    /// preview for the renderers of this platform, as the editor compiles it for its own.
+    /// preview or a path hit shader for the renderers of this platform, as the editor compiles them for its own.
     void add(const std::string& name, const material_graph_compile_result& result)
     {
         const bool is_preview = contains(result.shader, "evaluate_preview");
+        const bool is_path_hit = contains(result.shader, "#define MATERIAL_PATH_HIT 1");
         const bool has_casters = result.uses_opacity_mask || result.uses_world_position_offset;
         const size_t domain_variant_count = result.domain == material_domain::decal ? DECAL_VARIANT_COUNT : POST_PROCESS_VARIANT_COUNT;
         const size_t surface_variant_count =
@@ -2948,11 +2988,13 @@ public:
                                                            : 0)
                                 : (has_casters ? MASKED_VARIANT_COUNT : PLAIN_VARIANT_COUNT) +
                                       (result.foliage_ground_stage != MATERIAL_NO_FOLIAGE_GROUND_STAGE ? FOLIAGE_GROUND_VARIANT_COUNT : 0);
-        const size_t variant_count = is_preview ? PREVIEW_VARIANT_COUNT
-                                                : (result.domain == material_domain::surface ? surface_variant_count : domain_variant_count);
+        const size_t variant_count = is_preview    ? PREVIEW_VARIANT_COUNT
+                                     : is_path_hit ? PATH_HIT_VARIANT_COUNT
+                                                   : (result.domain == material_domain::surface ? surface_variant_count : domain_variant_count);
         const std::string file_name = sanitize_material_graph_identifier(name) + ".eshader";
         const auto& platform = gfx::get_renderer_platform_supported_filename_extensions();
-        const auto renderers = is_preview ? std::set<std::string>(platform.begin(), platform.end()) : get_tested_renderers();
+        const auto renderers =
+            is_preview || is_path_hit ? std::set<std::string>(platform.begin(), platform.end()) : get_tested_renderers();
         add_text(name, "fs_" + file_name, result.shader, variant_count, renderers);
         if(!result.vertex_shader.empty())
         {
@@ -3493,6 +3535,18 @@ void test_examples(asset_manager* am, const fs::path& output_folder)
         forward_results.emplace_back(std::string("forward_scene_reads_") + get_material_shading_model_key(model) +
                                          (order_independent ? "_oit" : ""),
                                      std::move(compiled));
+        if(model == material_shading_model::default_lit && !order_independent)
+        {
+            // The path tracer's hits of a see-through surface: its blend and Opacity, nothing of the scene behind it.
+            material_graph_compile_options path_hit;
+            path_hit.is_path_hit = true;
+            auto traced = compile_material_graph(reads, path_hit);
+            check(!traced.has_errors() && traced.scene_textures == 0 && contains(traced.shader, "#define MATERIAL_FORWARD 1") &&
+                      !contains(traced.shader, "#define MATERIAL_REFRACTION") &&
+                      contains(traced.shader, get_material_graph_path_hit_main_include()),
+                  "a see-through surface's path hit shader keeps its blend and reads nothing behind it" + describe(traced));
+            forward_results.emplace_back("forward_path_hit", std::move(traced));
+        }
     }
     // Particle surfaces: the particle nodes lit and unlit, with their velocity variant; every node as a particle
     // surface; and the scene reads (Scene Color, Depth Fade, Refraction) of a lit and an unlit one.
@@ -3547,6 +3601,28 @@ void test_examples(asset_manager* am, const fs::path& output_folder)
         }
         batch.add("every_node", result);
         batch.add("every_node_preview", preview);
+        material_graph_compile_options path_hit;
+        path_hit.is_path_hit = true;
+        const auto every_node_path_hit = compile_material_graph(every_node, path_hit);
+        const auto standard_path_hit = compile_material_graph(make_standard_material_graph({}), path_hit);
+        for(const auto* path_hit_result : {&every_node_path_hit, &standard_path_hit})
+        {
+            check(!path_hit_result->has_errors() && path_hit_result->vertex_shader.empty() &&
+                      contains(path_hit_result->shader, get_material_graph_path_hit_main_include()),
+                  "a path hit shader includes its main and has no vertex shader" + describe(*path_hit_result));
+        }
+        check(has_same_parameters_and_textures(make_material_graph_binding(every_node_path_hit), make_material_graph_binding(result)),
+              "a path hit shader reads the parameters and textures where the material binds them for its G-buffer shader");
+        // The G-buffer's Discard nodes clip before the surface's channels are worked out; a path hit's mark the surface
+        // they clip once the channels are there, as its coverage.
+        const auto first_discard = [](const std::string& shader) { return shader.find("mg_discard_if("); };
+        const auto last_surface_assignment = [](const std::string& shader) { return shader.rfind("\ts."); };
+        check(first_discard(result.shader) != std::string::npos &&
+                  first_discard(result.shader) < result.shader.find("\ts.") &&
+                  first_discard(every_node_path_hit.shader) > last_surface_assignment(every_node_path_hit.shader),
+              "a G-buffer shader clips before its surface, a path hit shader after it");
+        batch.add("every_node_path_hit", every_node_path_hit);
+        batch.add("standard_path_hit", standard_path_hit);
         const auto vertex_every_node = compile_material_graph(make_vertex_graph_of_every_node());
         check(!vertex_every_node.has_errors() && vertex_every_node.uses_world_position_offset,
               "a graph of every node a vertex runs moves the vertices without errors" + describe(vertex_every_node));
@@ -4551,6 +4627,7 @@ void run_material_graph_suite(rtti::context& ctx)
     RUN_CASE(test_node_code_choices());
     RUN_CASE(test_vertex_stage_outputs());
     RUN_CASE(test_vertex_attribute_inputs());
+    RUN_CASE(test_path_hit_record_layout());
     RUN_CASE(test_texture_objects());
     RUN_CASE(test_material_attributes());
     RUN_CASE(test_quality_switch());

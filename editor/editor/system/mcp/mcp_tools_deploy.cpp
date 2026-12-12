@@ -218,7 +218,7 @@ constexpr const char* WEB_SETTING_KEYS[] = {"web_graphics",
 
 /// The name deploy_settings.cpp reflects for @p value, as a JSON string; null for a value it does not declare.
 template<typename Enum>
-auto enum_name_json(Enum value) -> std::string
+auto deploy_enum_name_json(Enum value) -> std::string
 {
     for(auto [id, data] : entt::resolve<Enum>().data())
     {
@@ -273,8 +273,8 @@ auto android_settings_to_json(const android_deploy_settings& android, const std:
         android.application_id.empty() ? "null" : make_json_string(android.application_id),
         android_permissions_to_json(android.permissions),
         android.version_code,
-        enum_name_json(android.screen_orientation),
-        enum_name_json(android.texture_compression),
+        deploy_enum_name_json(android.screen_orientation),
+        deploy_enum_name_json(android.texture_compression),
         asset_handle_key_json(android.icon),
         color_to_json(android.icon_background),
         bool_to_json(android.release),
@@ -489,12 +489,12 @@ auto web_settings_to_json(const web_deploy_settings& web) -> std::string
     return fmt::format(
         R"({{"graphics":{},"fallback_notice":{},"help_link":{},"run_graphics":{},"texture_compression":{},"phone_texture_compression":{},)"
         R"("lowers_settings_on_phones":{}}})",
-        enum_name_json(web.graphics),
-        enum_name_json(web.fallback_notice),
+        deploy_enum_name_json(web.graphics),
+        deploy_enum_name_json(web.fallback_notice),
         make_json_string(web.help_link),
-        enum_name_json(web.run_graphics),
-        enum_name_json(web.texture_compression),
-        enum_name_json(web.phone_texture_compression),
+        deploy_enum_name_json(web.run_graphics),
+        deploy_enum_name_json(web.texture_compression),
+        deploy_enum_name_json(web.phone_texture_compression),
         web.lowers_settings_on_phones ? "true" : "false");
 }
 

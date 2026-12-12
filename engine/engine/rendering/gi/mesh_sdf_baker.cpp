@@ -308,9 +308,9 @@ public:
      *
      * The inside/outside test is only meaningful when all three hold. On an open surface the
      * pseudonormal reports "inside" for regions that are plainly outside. And a surface can be
-     * combinatorially a PERFECT closed manifold while enclosing nothing: the engine's plane
-     * primitive is two coincident, oppositely wound sheets whose rotations mirror their
-     * triangulations, so every welded edge is shared by exactly two faces, each traversed once
+     * combinatorially a PERFECT closed manifold while enclosing nothing: two coincident, oppositely
+     * wound sheets whose triangulations mirror each other (a plane merged with itself turned half
+     * a turn about one of its axes) weld so that every welded edge is shared by exactly two faces, each traversed once
      * per direction -- a zero-volume "pillow" that no edge counting can distinguish from a real
      * solid. Its cancelling pseudonormals make every voxel's sign floating-point noise, which
      * bakes as phantom brick-quantised walls. The enclosed-volume test is what catches it: the
@@ -331,9 +331,9 @@ public:
      * @brief Whether the surface is a doubled sheet: geometry that renders from both sides because every
      *        face has a coincident, oppositely wound twin.
      *
-     * Two forms: the engine's plane primitive, whose mirrored triangulations weld into a closed manifold
-     * that encloses no volume, and a sheet merged with a copy that shares its triangulation, whose
-     * triangles pair up exactly with reversed winding. Either is two-sided geometry: no sign is
+     * Two forms: sheets whose mirrored triangulations weld into a closed manifold that encloses no
+     * volume, and a sheet merged with a copy that shares its triangulation, whose triangles pair up
+     * exactly with reversed winding (the engine's plane primitive). Either is two-sided geometry: no sign is
      * meaningful, and a backface vote would be a coin toss between coincident faces.
      */
     auto is_doubled_sheet() const -> bool

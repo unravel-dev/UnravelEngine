@@ -603,7 +603,8 @@ void handle_view_manipulator(entt::handle editor_camera, const camera_component&
     const auto& camera = camera_comp.get_camera();
     auto& camera_trans = editor_camera.get<transform_component>();
 
-    auto view = camera.get_view().get_matrix();
+    const math::mat4 camera_view = camera.get_view().get_matrix();
+    auto view = camera_view;
     static const ImVec2 view_gizmo_sz(100.0f, 100.0f);
 
     ImGuizmo::ViewManipulate(value_ptr(view),
@@ -612,6 +613,13 @@ void handle_view_manipulator(entt::handle editor_camera, const camera_component&
                              view_gizmo_sz,
                              ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.0f)));
 
+    // The camera turns only when the cube turned it: a rotation taken back out of the same view differs from the
+    // camera's own in its last bits, and a camera that moves every frame restarts what accumulates over still views
+    // (the path tracer's samples).
+    if(view == camera_view)
+    {
+        return;
+    }
     math::transform tr = glm::inverse(view);
     camera_trans.set_rotation_local(tr.get_rotation());
 }
@@ -1779,6 +1787,7 @@ void scene_panel::init(rtti::context& ctx)
 
 void scene_panel::deinit(rtti::context& ctx)
 {
+    path_tracer_.reset();
     gizmos_.deinit(ctx);
     ctx.remove<gizmo_registry>();
 }
@@ -1939,6 +1948,15 @@ void scene_panel::draw_scene(rtti::context& ctx, const frame_times& times)
         // The shapes scripts draw go with the other gizmos.
         view.draws_debug_shapes = em.show_gizmos;
         view.post_process_materials = visualization_menu_state_.show_post_process_materials;
+        if(path_tracer_)
+        {
+            view.replace_lit_image = [this, &ctx](const rendering::lit_image& lit)
+            {
+                path_tracer_->set_traced_share(path_tracer_share_);
+                path_tracer_->set_settings(path_tracer_settings_);
+                return path_tracer_->render(ctx, lit);
+            };
+        }
         path.render_scene(handle, camera_comp, *target_scene, times, view);
         gizmos_.on_frame_render(ctx, *target_scene, handle, dd_2d_);
     }
@@ -2106,6 +2124,7 @@ void scene_panel::draw_view_bar(rtti::context& ctx, editing_manager& em, const I
         visualization_menu::draw_toolbar_dropdown(visualize_passes_, visualization_menu_state_);
         draw_inverse_kinematics_dropdown(em);
         draw_camera_dropdown(ctx);
+        draw_path_tracer_toggle(ctx);
         panel_toolbar::separator();
         viewport_stats_overlay::draw_toolbar_toggle(stats_overlay_state_);
     }
@@ -2308,6 +2327,234 @@ void scene_panel::set_visualization_scale(float scale)
 auto scene_panel::get_visualization_scale() const -> float
 {
     return visualize_scale_;
+}
+
+auto scene_panel::set_path_tracing(rtti::context& ctx, bool is_on) -> bool
+{
+    if(!is_on)
+    {
+        path_tracer_.reset();
+        return true;
+    }
+    if(path_tracer_)
+    {
+        return true;
+    }
+    path_tracer_ = std::make_unique<path_tracer>();
+    if(!path_tracer_->init(ctx))
+    {
+        path_tracer_.reset();
+        return false;
+    }
+    return true;
+}
+
+auto scene_panel::get_path_tracer() const -> const path_tracer*
+{
+    return path_tracer_.get();
+}
+
+void scene_panel::set_path_tracer_share(float share)
+{
+    path_tracer_share_ = ImClamp(share, 0.0f, 1.0f);
+}
+
+auto scene_panel::get_path_tracer_share() const -> float
+{
+    return path_tracer_share_;
+}
+
+void scene_panel::set_path_tracer_settings(const path_tracer_settings& settings)
+{
+    path_tracer_settings_ = settings.get_valid();
+}
+
+auto scene_panel::get_path_tracer_settings() const -> const path_tracer_settings&
+{
+    return path_tracer_settings_;
+}
+
+void scene_panel::draw_path_tracer_toggle(rtti::context& ctx)
+{
+    const bool is_on = path_tracer_ != nullptr;
+    const char* tooltip = is_on ? "Show the rendered image again."
+                                : "Show a path traced reference of this view, to compare its lighting with the "
+                                  "rendered image.";
+    if(panel_toolbar::toggle("##path_tracer", ICON_MDI_CAMERA_IRIS, is_on, tooltip))
+    {
+        set_path_tracing(ctx, !is_on);
+    }
+    draw_path_tracer_settings();
+}
+
+/// The path tracer's settings, in the dropdown beside its toggle.
+void scene_panel::draw_path_tracer_settings()
+{
+    if(!panel_toolbar::begin_dropdown("##path_tracer_settings", nullptr, "Path Tracing Settings"))
+    {
+        return;
+    }
+    ImGui::SeparatorText("Path Tracing");
+    ImGui::PushItemWidth(SCENE_TOOLBAR_POPUP_KNOB_WIDTH);
+    auto settings = path_tracer_settings_;
+    ImGui::KnobSliderScalarT("Noise Threshold", &settings.noise_threshold, 0.0f, 8.0f, "%.2f");
+    ImGui::SetItemTooltipEx("%s",
+                            "The noise, in steps of an 8-bit display value, below which a pixel stops taking samples, "
+                            "so the samples go where the image is still noisy. At 0 every pixel takes samples for as "
+                            "long as the path tracer runs.");
+    ImGui::KnobSliderScalarT("Min Samples", &settings.min_samples, 2u, 1024u, "%u", ImGuiSliderFlags_Logarithmic);
+    ImGui::SetItemTooltipEx("%s", "The samples every pixel takes before its noise decides whether it takes more.");
+    ImGui::Checkbox("Show Samples", &settings.shows_samples);
+    ImGui::SetItemTooltipEx("%s",
+                            "Show how many samples each pixel took, from blue (few) to red (the most a pixel has), in "
+                            "place of the path traced image.");
+    ImGui::PopItemWidth();
+    set_path_tracer_settings(settings);
+    panel_toolbar::end_dropdown();
+}
+
+/// What the path tracer is doing, at the bottom right of @p view while it shows: preparing the scene, or its samples.
+void scene_panel::draw_path_tracer_status(const ImRect& view) const
+{
+    if(!path_tracer_)
+    {
+        return;
+    }
+    std::string text;
+    const char* tooltip = nullptr;
+    if(path_tracer_->is_preparing())
+    {
+        const uint32_t meshes = path_tracer_->get_scene().get_building_meshes();
+        const uint32_t materials = path_tracer_->get_materials().get_compiling_count();
+        text = fmt::format("Path Tracing: preparing {} mesh{} and {} material{}",
+                           meshes,
+                           meshes == 1 ? "" : "es",
+                           materials,
+                           materials == 1 ? "" : "s");
+        tooltip = "The view shows the rendered image until every mesh of the scene is built and every material's shader "
+                  "compiled.";
+    }
+    else
+    {
+        const uint32_t samples = path_tracer_->get_samples_per_pixel();
+        const float active_percent = path_tracer_->get_active_share() * 100.0f;
+        const bool is_converged = path_tracer_->is_converged();
+        // Once pixels stop, they differ: the count is the most a pixel has.
+        text = fmt::format("Path Tracing: {}{}{} sample{} per pixel",
+                           is_converged ? "done, " : "",
+                           active_percent < 100.0f ? "up to " : "",
+                           samples,
+                           samples == 1 ? "" : "s");
+        if(!is_converged && active_percent < 100.0f)
+        {
+            // Never 100 while a pixel has stopped, never 0 while one samples.
+            text += fmt::format(", {:.0f}% of pixels sampling", std::min(std::ceil(active_percent), 99.0f));
+        }
+        tooltip = "Samples add up while the camera, the scene and its lighting stay as they are. A change starts the "
+                  "image over. A pixel stops taking samples once its noise falls below the threshold in the path "
+                  "tracer's settings, and the image is done when no pixel takes more.";
+    }
+    const float padding = panel_toolbar::get_overlay_padding();
+    const ImVec2 text_size = ImGui::CalcTextSize(text.c_str());
+    const ImVec2 card_size(text_size.x + padding * 2.0f + ImGui::GetStyle().FramePadding.x * 2.0f,
+                           ImGui::GetFrameHeight() + padding * 2.0f);
+    const ImVec2 min(view.Max.x - padding - card_size.x, view.Max.y - padding - card_size.y);
+    if(panel_toolbar::begin_overlay("##path_tracer_status", ImRect(min, min + card_size)))
+    {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(text.c_str());
+        ImGui::SetItemTooltip("%s", tooltip);
+    }
+    panel_toolbar::end_overlay();
+}
+
+/**
+ * The divider over @p image between the path traced image, left of it, and the rendered one, right of it, once the
+ * path tracer shows its image: dragging it moves the split, a double-click splits the view in half. Its line below the
+ * toolbar and its handle are small child windows, so a click on them never reaches the scene.
+ */
+void scene_panel::draw_path_tracer_divider(const ImRect& image)
+{
+    if(!path_tracer_ || path_tracer_->is_preparing() || image.GetWidth() <= 0.0f || image.GetHeight() <= 0.0f)
+    {
+        return;
+    }
+    const float frame_height = ImGui::GetFrameHeight();
+    const float line_x = image.Min.x + path_tracer_share_ * image.GetWidth();
+    const ImVec2 handle_center(line_x, image.GetCenter().y);
+    const float handle_radius = frame_height * 0.5f;
+
+    auto draw_list = ImGui::GetWindowDrawList();
+    draw_list->AddLine(ImVec2(line_x, image.Min.y), ImVec2(line_x, image.Max.y), IM_COL32(0, 0, 0, 160), 3.0f);
+    draw_list->AddLine(ImVec2(line_x, image.Min.y), ImVec2(line_x, image.Max.y), IM_COL32(255, 255, 255, 230), 1.0f);
+    draw_list->AddCircleFilled(handle_center, handle_radius, ImGui::GetColorU32(ImGuiCol_PopupBg));
+    draw_list->AddCircle(handle_center, handle_radius, IM_COL32(255, 255, 255, 230), 0, 1.0f);
+    const ImVec2 icon_size = ImGui::CalcTextSize(ICON_MDI_ARROW_LEFT_RIGHT);
+    draw_list->AddText(handle_center - icon_size * 0.5f, ImGui::GetColorU32(ImGuiCol_Text), ICON_MDI_ARROW_LEFT_RIGHT);
+
+    // A side's name beside the handle, where that side has room for it.
+    const ImVec2 padding = ImGui::GetStyle().FramePadding;
+    auto draw_side_label = [&](const char* label, bool is_left)
+    {
+        const ImVec2 size = ImGui::CalcTextSize(label);
+        const float gap = handle_radius + padding.x * 2.0f;
+        const float x = is_left ? line_x - gap - size.x : line_x + gap;
+        if(x - padding.x < image.Min.x || x + size.x + padding.x > image.Max.x)
+        {
+            return;
+        }
+        const ImVec2 pos(x, handle_center.y - size.y * 0.5f);
+        draw_list->AddRectFilled(pos - padding,
+                                 pos + size + padding,
+                                 ImGui::GetColorU32(ImGuiCol_PopupBg),
+                                 ImGui::GetStyle().FrameRounding);
+        draw_list->AddText(pos, ImGui::GetColorU32(ImGuiCol_Text), label);
+    };
+    draw_side_label("Path Traced", true);
+    draw_side_label("Rendered", false);
+
+    auto drag_area = [&](const char* id, const ImVec2& min, const ImVec2& size)
+    {
+        const ImVec2 clamped(ImClamp(min.x, image.Min.x, image.Max.x - size.x), min.y);
+        ImGui::SetCursorScreenPos(clamped);
+        const ImGuiWindowFlags flags = ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
+                                       ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings |
+                                       ImGuiWindowFlags_NoNav;
+        if(ImGui::BeginChild(id, size, ImGuiChildFlags_None, flags))
+        {
+            ImGui::InvisibleButton("##drag", size);
+            if(ImGui::IsItemActive())
+            {
+                set_path_tracer_share((ImGui::GetIO().MousePos.x - image.Min.x) / image.GetWidth());
+            }
+            if(ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+            {
+                set_path_tracer_share(0.5f);
+            }
+            if(ImGui::IsItemHovered() || ImGui::IsItemActive())
+            {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            }
+            ImGui::SetItemTooltip("%s",
+                                  "Drag to compare the path traced image, left of the line, with the rendered image, "
+                                  "right of it. Double-click to split the view in half.");
+        }
+        ImGui::EndChild();
+    };
+    // The line's drag area leaves the toolbar's bars their clicks.
+    const float line_width = frame_height * 0.4f;
+    const float below_toolbar = ImGui::GetCurrentWindow()->ContentRegionRect.Min.y + toolbar_extent_ +
+                                panel_toolbar::get_bar_margin();
+    const float line_top = ImMax(image.Min.y, below_toolbar);
+    if(line_top < image.Max.y)
+    {
+        drag_area("##path_tracer_divider_line",
+                  ImVec2(line_x - line_width * 0.5f, line_top),
+                  ImVec2(line_width, image.Max.y - line_top));
+    }
+    drag_area("##path_tracer_divider_handle",
+              handle_center - ImVec2(handle_radius, handle_radius),
+              ImVec2(handle_radius * 2.0f, handle_radius * 2.0f));
 }
 
 void scene_panel::draw_inverse_kinematics_dropdown(editing_manager& em)
@@ -2826,6 +3073,7 @@ void scene_panel::draw_ui(rtti::context& ctx)
     setup_camera_viewport(camera_comp, render_size, ImRect(view_pos, view_pos + view_size));
     draw_scene_viewport(ctx, view_size, view_pos, device_frame);
     process_drag_drop_target(ctx, camera_comp, view_image_);
+    draw_path_tracer_divider(view_image_.get_rect());
     // After the image: the shadows of the bars go into this window's draw list, on top of it.
     draw_toolbar(ctx, toolbar_area);
 
@@ -2841,6 +3089,7 @@ void scene_panel::draw_ui(rtti::context& ctx)
     {
         parent_->get_navigation_panel().show(true);
     }
+    draw_path_tracer_status(ImRect(view_pos, view_pos + view_size));
     visualization_menu::draw_legend_overlay(visualize_passes_, visualization_menu_state_, "scene");
 
     if(stats_overlay_state_.open_profiler_requested)

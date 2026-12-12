@@ -1239,7 +1239,7 @@ void surface_cache_system::update_world(scene& scn)
     release_unused_fields();
     sweep_tracked_placements();
     // The lights the surface cache's direct lighting reads.
-    light_buffer_.update(scn);
+    light_buffer_.update(scn, gpu_light_buffer::intensity_kind::indirect);
     update_global_lighting_state(scn);
     atlas_.flush();
     upload_instances();

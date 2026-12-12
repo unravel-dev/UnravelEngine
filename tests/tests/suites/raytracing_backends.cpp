@@ -12,7 +12,8 @@
  *   - no ray slips between two triangles that share an edge or a corner;
  *   - the skipped triangle and the t range are honoured;
  *   - a batch answers as its rays do one by one;
- *   - a region query lists every triangle whose bounds come within reach, each once.
+ *   - a region query lists every triangle whose bounds come within reach, each once;
+ *   - the native tree, as exported for a GPU traversal, finds the reference's hits through its lanes and blocks.
  * The last test prints what each backend costs per ray, for comparing them.
  */
 
@@ -27,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <numeric>
 #include <random>
 #include <string>
 #include <vector>
@@ -386,6 +388,289 @@ void test_closest_hits_match_brute_force()
                   name + ": every hit and miss that rounding does not decide matches the reference");
             check(comparison.distance_mismatches == 0, name + ": every distance matches the reference");
         }
+    }
+}
+
+/// Whether @p ray enters the box of @p lane of node @p node of @p tree within its range (a slab test in double).
+auto enters_box(const math::bbox& box, const raytracing::ray& ray, double t_far) -> bool
+{
+    double enter = double(ray.t_near);
+    double leave = t_far;
+    for(uint32_t axis = 0; axis < 3; ++axis)
+    {
+        const double minimum = double(box.min[axis]);
+        const double maximum = double(box.max[axis]);
+        if(minimum > maximum)
+        {
+            return false;
+        }
+        const double origin = double(ray.origin[axis]);
+        const double direction = double(ray.direction[axis]);
+        if(direction == 0.0)
+        {
+            if(origin < minimum || origin > maximum)
+            {
+                return false;
+            }
+            continue;
+        }
+        const double t0 = (minimum - origin) / direction;
+        const double t1 = (maximum - origin) / direction;
+        enter = std::max(enter, std::min(t0, t1));
+        leave = std::min(leave, std::max(t0, t1));
+    }
+    return enter <= leave;
+}
+
+/// Whether @p ray enters lane @p lane of @p tree's node @p node before @p t_far.
+auto enters_child(const raytracing::gpu_tree& tree, uint32_t node, uint32_t lane, const raytracing::ray& ray, double t_far)
+    -> bool
+{
+    math::bbox box;
+    for(uint32_t axis = 0; axis < 3; ++axis)
+    {
+        box.min[axis] = tree.node_bounds[node * raytracing::gpu_tree::bounds_rows + 2 * axis + 0][lane];
+        box.max[axis] = tree.node_bounds[node * raytracing::gpu_tree::bounds_rows + 2 * axis + 1][lane];
+    }
+    return enters_box(box, ray, t_far);
+}
+
+/// The closest hit found by walking @p tree as a GPU traversal does: the nodes' lanes and child words, the blocks'
+/// triangles, each tested in double against @p geometry. Also counts in @p bad_corners the block lanes whose corner
+/// rows are not the corners of the triangle they name.
+auto walk_gpu_tree(const raytracing::gpu_tree& tree, const mesh& geometry, const raytracing::ray& ray, uint32_t& bad_corners)
+    -> raytracing::ray_hit
+{
+    raytracing::ray_hit best;
+    best.t = ray.t_far;
+    if(tree.node_children.empty())
+    {
+        return best;
+    }
+    mesh single;
+    std::vector<uint32_t> stack = {0u};
+    while(!stack.empty())
+    {
+        const uint32_t child = stack.back();
+        stack.pop_back();
+        const uint32_t blocks = raytracing::gpu_tree::get_leaf_blocks(child);
+        const uint32_t index = raytracing::gpu_tree::get_child_index(child);
+        if(blocks == 0)
+        {
+            for(uint32_t lane = 0; lane < raytracing::gpu_tree::lanes; ++lane)
+            {
+                const uint32_t next = tree.node_children[index * raytracing::gpu_tree::lanes + lane];
+                if(next != raytracing::gpu_tree::empty_child && enters_child(tree, index, lane, ray, double(best.t)))
+                {
+                    stack.push_back(next);
+                }
+            }
+            continue;
+        }
+        for(uint32_t block = index; block < index + blocks; ++block)
+        {
+            for(uint32_t lane = 0; lane < raytracing::gpu_tree::lanes; ++lane)
+            {
+                const uint32_t triangle = tree.block_triangles[block * raytracing::gpu_tree::lanes + lane];
+                for(uint32_t corner = 0; corner < 3; ++corner)
+                {
+                    const math::vec3& position = geometry.positions[geometry.indices[triangle * 3 + corner]];
+                    for(uint32_t axis = 0; axis < 3; ++axis)
+                    {
+                        const float row =
+                            tree.block_corners[block * raytracing::gpu_tree::corner_rows + corner * 3 + axis][lane];
+                        bad_corners += row != position[axis] ? 1u : 0u;
+                    }
+                }
+                single.positions.clear();
+                single.indices.clear();
+                single.add_triangle(geometry.positions[geometry.indices[triangle * 3 + 0]],
+                                    geometry.positions[geometry.indices[triangle * 3 + 1]],
+                                    geometry.positions[geometry.indices[triangle * 3 + 2]]);
+                raytracing::ray limited = ray;
+                limited.t_far = best.t;
+                const raytracing::ray_hit hit = intersect_by_brute_force(single, limited);
+                if(hit.is_hit && hit.t < best.t)
+                {
+                    best = hit;
+                    best.triangle = triangle;
+                }
+            }
+        }
+    }
+    return best;
+}
+
+/// The native backend's tree, as exported for the GPU, finds the closest hits the brute-force reference finds, and its
+/// blocks hold the corners of the triangles they name.
+void test_gpu_tree_matches_brute_force()
+{
+    std::printf("test_gpu_tree_matches_brute_force\n");
+    struct fixture
+    {
+        const char* name = "";
+        mesh geometry;
+    };
+    const std::array<fixture, 3> fixtures = {{
+        {"sphere", make_sphere(1.0f, 24, 36, math::vec3(0.0f))},
+        {"overlapping soup", make_soup(1500, 1.0f, 5u)},
+        {"grid far from the origin", make_grid(32, 0.37f, math::vec3(-900.0f, 310.0f, 2400.0f))},
+    }};
+    for(const fixture& f : fixtures)
+    {
+        raytracing::triangle_scene scene;
+        check(scene.build(f.geometry.positions, f.geometry.indices, raytracing::backend::native),
+              std::string(f.name) + ": the scene builds");
+        raytracing::gpu_tree tree;
+        check(scene.export_gpu_tree(tree), std::string(f.name) + ": the tree exports");
+        const uint32_t nodes = uint32_t(tree.node_children.size() / raytracing::gpu_tree::lanes);
+        const uint32_t blocks = uint32_t(tree.block_triangles.size() / raytracing::gpu_tree::lanes);
+        check(nodes > 0 && tree.node_bounds.size() == size_t(nodes) * raytracing::gpu_tree::bounds_rows,
+              std::string(f.name) + ": six bound rows per node");
+        check(blocks > 0 && tree.block_corners.size() == size_t(blocks) * raytracing::gpu_tree::corner_rows,
+              std::string(f.name) + ": nine corner rows per block");
+        const std::vector<raytracing::ray> rays = make_random_rays(f.geometry, 3000, 17u);
+        const float tolerance = 1e-5f * f.geometry.get_coordinate_scale();
+        hit_comparison comparison;
+        uint32_t bad_corners = 0;
+        for(const raytracing::ray& ray : rays)
+        {
+            compare_hits(f.geometry,
+                         ray,
+                         intersect_by_brute_force(f.geometry, ray),
+                         walk_gpu_tree(tree, f.geometry, ray, bad_corners),
+                         tolerance,
+                         comparison);
+        }
+        std::printf("  %s: %u nodes, %u blocks, %u rays, %u hits, hit/miss differs %u, distance differs %u\n",
+                    f.name,
+                    nodes,
+                    blocks,
+                    comparison.rays,
+                    comparison.hits,
+                    comparison.hit_mismatches,
+                    comparison.distance_mismatches);
+        check(comparison.hits > comparison.rays / 10, std::string(f.name) + ": the rays meaningfully hit");
+        check(comparison.hit_mismatches == 0, std::string(f.name) + ": every hit and miss matches the reference");
+        check(comparison.distance_mismatches == 0, std::string(f.name) + ": every distance matches the reference");
+        check(bad_corners == 0, std::string(f.name) + ": every block lane holds its triangle's corners");
+    }
+    raytracing::triangle_scene empty;
+    raytracing::gpu_tree tree;
+    check(!empty.export_gpu_tree(tree), "a scene that was never built exports no tree");
+}
+
+/// The leaves of @p tree that @p ray reaches before its far end, sorted: every lane it enters, down to the leaves, as a
+/// GPU traversal of a top-level tree finds its instances. Counts in @p bad_leaves the leaves that are not one block.
+auto walk_gpu_box_tree(const raytracing::gpu_tree& tree, const raytracing::ray& ray, uint32_t& bad_leaves) -> std::vector<uint32_t>
+{
+    std::vector<uint32_t> reached;
+    std::vector<uint32_t> stack = {0u};
+    while(!stack.empty())
+    {
+        const uint32_t node = stack.back();
+        stack.pop_back();
+        for(uint32_t lane = 0; lane < raytracing::gpu_tree::lanes; ++lane)
+        {
+            const uint32_t child = tree.node_children[node * raytracing::gpu_tree::lanes + lane];
+            if(child == raytracing::gpu_tree::empty_child || !enters_child(tree, node, lane, ray, double(ray.t_far)))
+            {
+                continue;
+            }
+            if(raytracing::gpu_tree::get_leaf_blocks(child) == 0)
+            {
+                stack.push_back(raytracing::gpu_tree::get_child_index(child));
+                continue;
+            }
+            bad_leaves += raytracing::gpu_tree::get_leaf_blocks(child) == 1 ? 0u : 1u;
+            reached.push_back(raytracing::gpu_tree::get_child_index(child));
+        }
+    }
+    std::sort(reached.begin(), reached.end());
+    return reached;
+}
+
+void test_gpu_box_tree_matches_brute_force()
+{
+    std::printf("test_gpu_box_tree_matches_brute_force\n");
+    std::mt19937 random(23u);
+    std::uniform_real_distribution<float> position(-50.0f, 50.0f);
+    std::uniform_real_distribution<float> extent(0.1f, 6.0f);
+    std::uniform_real_distribution<float> reach(10.0f, 200.0f);
+    for(const uint32_t count : {0u, 1u, 3u, 4u, 5u, 17u, 300u})
+    {
+        const std::string name = std::to_string(count) + " boxes";
+        std::vector<math::bbox> boxes(count);
+        for(math::bbox& box : boxes)
+        {
+            const math::vec3 center(position(random), position(random), position(random));
+            const math::vec3 half(extent(random), extent(random), extent(random));
+            box = math::bbox(center - half, center + half);
+        }
+        const raytracing::gpu_tree tree = raytracing::build_gpu_box_tree(boxes);
+        const uint32_t nodes = uint32_t(tree.node_children.size() / raytracing::gpu_tree::lanes);
+        check(nodes > 0 && tree.node_bounds.size() == size_t(nodes) * raytracing::gpu_tree::bounds_rows &&
+                  tree.block_corners.empty() && tree.block_triangles.empty(),
+              name + ": a root, six bound rows per node and no blocks");
+
+        // Each box is the leaf of one lane, whose bounds are the box's.
+        std::vector<uint32_t> leaves;
+        uint32_t bad_bounds = 0;
+        for(uint32_t node = 0; node < nodes; ++node)
+        {
+            for(uint32_t lane = 0; lane < raytracing::gpu_tree::lanes; ++lane)
+            {
+                const uint32_t child = tree.node_children[node * raytracing::gpu_tree::lanes + lane];
+                if(child == raytracing::gpu_tree::empty_child || raytracing::gpu_tree::get_leaf_blocks(child) == 0)
+                {
+                    continue;
+                }
+                const uint32_t box = raytracing::gpu_tree::get_child_index(child);
+                leaves.push_back(box);
+                for(uint32_t axis = 0; axis < 3 && box < count; ++axis)
+                {
+                    bad_bounds += tree.node_bounds[node * raytracing::gpu_tree::bounds_rows + 2 * axis + 0][lane] != boxes[box].min[axis] ? 1u : 0u;
+                    bad_bounds += tree.node_bounds[node * raytracing::gpu_tree::bounds_rows + 2 * axis + 1][lane] != boxes[box].max[axis] ? 1u : 0u;
+                }
+            }
+        }
+        std::sort(leaves.begin(), leaves.end());
+        std::vector<uint32_t> every_box(count);
+        std::iota(every_box.begin(), every_box.end(), 0u);
+        check(leaves == every_box, name + ": each box is the leaf of exactly one lane");
+        check(bad_bounds == 0, name + ": a leaf lane's bounds are its box");
+
+        uint32_t mismatches = 0;
+        uint32_t reached = 0;
+        uint32_t bad_leaves = 0;
+        for(uint32_t i = 0; i < 500; ++i)
+        {
+            // Half the rays aim at a box, so a few boxes are entered too.
+            raytracing::ray ray;
+            ray.origin = math::vec3(position(random), position(random), position(random)) * 1.4f;
+            ray.direction = make_random_direction(random);
+            ray.t_far = reach(random);
+            if(count > 0 && i % 2 == 0)
+            {
+                const math::vec3 target = boxes[random() % count].get_center();
+                ray.direction = math::normalize(target - ray.origin);
+                ray.t_far = math::distance(target, ray.origin) * 1.5f;
+            }
+            std::vector<uint32_t> entered;
+            for(uint32_t box = 0; box < count; ++box)
+            {
+                if(enters_box(boxes[box], ray, double(ray.t_far)))
+                {
+                    entered.push_back(box);
+                }
+            }
+            reached += uint32_t(entered.size());
+            mismatches += walk_gpu_box_tree(tree, ray, bad_leaves) == entered ? 0u : 1u;
+        }
+        std::printf("  %s: %u nodes, 500 rays, %u boxes entered, %u rays reach other boxes\n", name.c_str(), nodes, reached, mismatches);
+        check(count == 0 || reached >= 250, name + ": the rays meaningfully enter boxes");
+        check(mismatches == 0, name + ": every ray reaches the boxes it enters, and only those");
+        check(bad_leaves == 0, name + ": every leaf is one box");
     }
 }
 
@@ -762,6 +1047,8 @@ void run_raytracing_backends_suite(rtti::context& ctx)
 {
     (void)ctx;
     RUN_CASE(test_closest_hits_match_brute_force());
+    RUN_CASE(test_gpu_tree_matches_brute_force());
+    RUN_CASE(test_gpu_box_tree_matches_brute_force());
     RUN_CASE(test_shared_edges_are_watertight());
     RUN_CASE(test_skip_and_range());
     RUN_CASE(test_batches_answer_as_single_rays());

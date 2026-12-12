@@ -210,13 +210,27 @@ vec4 mg_vertex_color_srgb(vec4 _color)
 	_i.object_axis_z = vec3(0.0, 0.0, 1.0)
 
 // A texture node's read. A vertex has no derivatives to pick a mip by, and GLSL rejects biased reads outside the
-// fragment stage even in a function nobody calls: the vertex stage reads the top mip.
-#if BGFX_SHADER_TYPE_FRAGMENT
+// fragment stage even in a function nobody calls: the vertex stage reads the top mip. So do the path tracer's hits
+// (MATERIAL_PATH_HIT), whose neighbouring pixels are other paths: the samples of a pixel spread over its footprint, so
+// their mean is the texture filtered over it.
+#if BGFX_SHADER_TYPE_FRAGMENT && !MATERIAL_PATH_HIT
 #define mg_texture2D(_sampler, _coord, _bias) texture2DBias(_sampler, _coord, _bias)
 #define mg_textureCube(_sampler, _coord, _bias) textureCubeBias(_sampler, _coord, _bias)
 #else
 #define mg_texture2D(_sampler, _coord, _bias) texture2DLod(_sampler, _coord, 0.0)
 #define mg_textureCube(_sampler, _coord, _bias) textureCubeLod(_sampler, _coord, 0.0)
+#endif
+// The screen derivatives the nodes take (DDX, DDY, FWidth, the shapes' edges, Parallax Occlusion's and Flipbook's
+// gradients). The path tracer's hits have none: their neighbouring pixels are other paths, so every derivative there is
+// 0, a hit's edges are hard and its reads take the top mip, as its texture reads do (Normal From Height bends nothing).
+#if MATERIAL_PATH_HIT
+#define mg_dFdx(_x) ((_x) * 0.0)
+#define mg_dFdy(_y) ((_y) * 0.0)
+#define mg_fwidth(_x) ((_x) * 0.0)
+#else
+#define mg_dFdx(_x) dFdx(_x)
+#define mg_dFdy(_y) dFdy(_y)
+#define mg_fwidth(_x) fwidth(_x)
 #endif
 // A read of the mip a sample's Mip input gives (its Mip setting: Level), the same in every stage.
 #define mg_texture2D_level(_sampler, _coord, _level) texture2DLod(_sampler, _coord, _level)
@@ -255,12 +269,17 @@ MaterialSurface mg_default_surface()
 }
 
 // A Discard node's test: the pixel is not drawn where it holds. A GI card capture keeps every texel, as it keeps a
-// masked material's; an impostor bake clips (u_card_capture_clip, fs_material_graph_gbuffer.sh).
+// masked material's; an impostor bake clips (u_card_capture_clip, fs_material_graph_gbuffer.sh). The path tracer's hits
+// keep every pixel, each another path's surface: there the test, which the compiler writes after the surface's channels,
+// sets the surface's Opacity Mask (its Opacity on a see-through surface) below anything a clip keeps, and the main
+// marks the hit left out (fs_material_graph_path_hit.sh). It writes the surface evaluate_material fills, s.
 #if DEFERRED_GEOM_CARD_CAPTURE && BGFX_SHADER_TYPE_FRAGMENT
 /// x = 1: a masked surface is clipped as it draws, as an impostor bake draws it; 0 keeps every texel, as the GI's card
 /// captures do (deferred::bake_impostor, deferred::capture_gi_cards).
 uniform vec4 u_card_capture_clip;
 #define mg_discard_if(condition) if(u_card_capture_clip.x > 0.5 && (condition)) { discard; }
+#elif MATERIAL_PATH_HIT
+#define mg_discard_if(condition) if(condition) { s.opacity_mask = -1.0; }
 #elif DEFERRED_GEOM_CARD_CAPTURE
 #define mg_discard_if(condition)
 #else
@@ -269,16 +288,12 @@ uniform vec4 u_card_capture_clip;
 
 // The vertex normal turned toward the viewer on the back of a two-sided material (MATERIAL_TWO_SIDED): mirrored through
 // the triangle's plane, as the back of a thin leaf or blade faces. A normal along the face turns around; the part of it
-// that lies in the plane (a bent leaf's curve, a grass blade's lean toward the sky) stays. The triangle's normal from the
-// position derivatives tells which side the viewer is on and which side the vertex normals face; both products use it,
-// so each backend's screen-axis convention cancels. Fragment stage only: it reads derivatives.
-#if BGFX_SHADER_TYPE_FRAGMENT
-vec3 mg_facing_vertex_normal(vec3 world_position, vec3 vertex_normal, vec3 view_direction)
+// that lies in the plane (a bent leaf's curve, a grass blade's lean toward the sky) stays. The triangle's normal
+// @p face_normal tells which side the viewer is on and which side the vertex normals face; both products use it, so
+// its sign and length do not matter, and a face too small to have one keeps the vertex normal.
+vec3 mg_facing_vertex_normal_of_face(vec3 face_normal, vec3 vertex_normal, vec3 view_direction)
 {
 #if MATERIAL_TWO_SIDED
-	vec3 face_normal = cross(dFdx(world_position), dFdy(world_position));
-	// Mirrored through the face's plane, with the face normal unnormalized: a face too small to have one keeps the
-	// vertex normal.
 	float face_length2 = dot(face_normal, face_normal);
 	if(face_length2 > 1.0e-30 && dot(face_normal, view_direction) * dot(face_normal, vertex_normal) < 0.0)
 	{
@@ -289,10 +304,22 @@ vec3 mg_facing_vertex_normal(vec3 world_position, vec3 vertex_normal, vec3 view_
 }
 
 // The Two Sided Sign input: 1 where the vertex normal faces the viewer, -1 where it faces away, by the same test.
+float mg_two_sided_sign_of_face(vec3 face_normal, vec3 vertex_normal, vec3 view_direction)
+{
+	return dot(face_normal, view_direction) * dot(face_normal, vertex_normal) < 0.0 ? -1.0 : 1.0;
+}
+
+// Both of a raster pixel, whose triangle's normal comes from the position derivatives: each backend's screen-axis
+// convention cancels in the two products. Fragment stage only.
+#if BGFX_SHADER_TYPE_FRAGMENT
+vec3 mg_facing_vertex_normal(vec3 world_position, vec3 vertex_normal, vec3 view_direction)
+{
+	return mg_facing_vertex_normal_of_face(cross(dFdx(world_position), dFdy(world_position)), vertex_normal, view_direction);
+}
+
 float mg_two_sided_sign(vec3 world_position, vec3 vertex_normal, vec3 view_direction)
 {
-	vec3 face_normal = cross(dFdx(world_position), dFdy(world_position));
-	return dot(face_normal, view_direction) * dot(face_normal, vertex_normal) < 0.0 ? -1.0 : 1.0;
+	return mg_two_sided_sign_of_face(cross(dFdx(world_position), dFdy(world_position)), vertex_normal, view_direction);
 }
 #endif
 
@@ -409,8 +436,8 @@ vec3 mg_normal_from_texture(sampler2D tex, vec2 uv, float offset, float strength
 // (facing the view) to max_steps (grazing), at most 64, reading with the pixel's own gradients, then a linear refine.
 vec2 mg_parallax_occlusion(sampler2D tex, vec2 uv, vec3 tangent_view, float height_scale, float min_steps, float max_steps, float reference_plane, vec4 channel)
 {
-	vec2 dx = dFdx(uv);
-	vec2 dy = dFdy(uv);
+	vec2 dx = mg_dFdx(uv);
+	vec2 dy = mg_dFdy(uv);
 	vec3 view = normalize(tangent_view);
 	float steps = clamp(mix(max_steps, min_steps, saturate(view.z)), 1.0, 64.0);
 	float layer = 1.0 / steps;
@@ -521,8 +548,8 @@ vec4 mg_triplanar(sampler2D tex, vec3 position, vec3 normal, float sharpness, fl
 vec4 mg_flipbook(sampler2D tex, vec2 uv, vec2 next_uv, float blend, float bias)
 {
 	float gradient_scale = exp2(bias);
-	vec2 uv_dx = dFdx(uv) * gradient_scale;
-	vec2 uv_dy = dFdy(uv) * gradient_scale;
+	vec2 uv_dx = mg_dFdx(uv) * gradient_scale;
+	vec2 uv_dy = mg_dFdy(uv) * gradient_scale;
 	vec4 texel = mg_texture2D(tex, uv, bias);
 	if(blend > 0.0)
 	{
@@ -1007,6 +1034,10 @@ vec3 mg_normal_reconstruct_z(vec2 xy)
 // from the height's and the position's screen derivatives of each pixel (surface gradient). Fragment stage only.
 vec3 mg_normal_from_height(float height, float strength, vec3 world_position, vec3 normal, vec3 tangent, vec3 bitangent)
 {
+#if MATERIAL_PATH_HIT
+	// A hit has no derivatives to take the gradient from: the height bends nothing.
+	return vec3(0.0, 0.0, 1.0);
+#else
 	vec3 dpdx = mg_ddx_fine(world_position);
 	vec3 dpdy = mg_ddy_fine(world_position);
 	float dhdx = mg_ddx_fine(height) * strength;
@@ -1017,19 +1048,20 @@ vec3 mg_normal_from_height(float height, float strength, vec3 world_position, ve
 	vec3 gradient = (r1 * dhdx + r2 * dhdy) * sign(det);
 	vec3 world_normal = normalize(abs(det) * normal - gradient);
 	return normalize(vec3(dot(world_normal, tangent), dot(world_normal, bitangent), dot(world_normal, normal)));
+#endif
 }
 
 // Shape nodes: 1 inside the shape centred on the UV square, 0 outside, the edge smoothed over one pixel.
 float mg_ellipse(vec2 uv, float width, float height)
 {
 	float d = length((uv * 2.0 - 1.0) / vec2(max(width, 0.00001), max(height, 0.00001)));
-	return saturate((1.0 - d) / max(fwidth(d), 0.00001));
+	return saturate((1.0 - d) / max(mg_fwidth(d), 0.00001));
 }
 
 float mg_rectangle(vec2 uv, float width, float height)
 {
 	vec2 d = abs(uv * 2.0 - 1.0) - vec2(width, height);
-	d = 1.0 - d / max(fwidth(d), vec2_splat(0.00001));
+	d = 1.0 - d / max(mg_fwidth(d), vec2_splat(0.00001));
 	return saturate(min(d.x, d.y));
 }
 
@@ -1038,7 +1070,7 @@ float mg_rounded_rectangle(vec2 uv, float width, float height, float radius)
 	float r = max(min(min(abs(radius * 2.0), abs(width)), abs(height)), 0.00001);
 	vec2 p = abs(uv * 2.0 - 1.0) - vec2(width, height) + r;
 	float d = length(max(p, vec2_splat(0.0))) / r;
-	return saturate((1.0 - d) / max(fwidth(d), 0.00001));
+	return saturate((1.0 - d) / max(mg_fwidth(d), 0.00001));
 }
 
 float mg_polygon(vec2 uv, float sides, float width, float height)
@@ -1050,7 +1082,7 @@ float mg_polygon(vec2 uv, float sides, float width, float height)
 	float angle = atan2(p.x, p.y);
 	float r = mg_const_tau / n;
 	float d = cos(floor(0.5 + angle / r) * r - angle) * length(p);
-	return saturate((1.0 - d) / max(fwidth(d), 0.00001));
+	return saturate((1.0 - d) / max(mg_fwidth(d), 0.00001));
 }
 #endif
 

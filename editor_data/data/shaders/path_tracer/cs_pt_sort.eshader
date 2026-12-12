@@ -1,0 +1,69 @@
+[code]
+/*
+ * The path tracer's sort of hits by material slot (pt_common.sh), in one group: from each bucket's count (a slot's
+ * hits, then the misses), where its hits start in the sorted order. Writes each bucket's range after the hit records,
+ * where the materials' draws read it (mg_path_hit.sh), and its next place, from which cs_pt_hit_records.eshader hands
+ * out places, and clears its count. Also sets the dispatch over the sorted hits and empties the queues the kernels
+ * after it fill: the one it writes (u_pt_layout.z) and, for the paths' hits, the shadow rays' queue.
+ */
+
+#include "bgfx_compute.sh"
+#include "common.sh"
+#include "pt_common.sh"
+
+BUFFER_RW(b_pt_records, uint, MG_PATH_HIT_STAGE);
+BUFFER_RW(b_pt_control, uint, PT_CONTROL_STAGE);
+BUFFER_RW(b_pt_args, uvec4, PT_ARGS_STAGE);
+
+#define PT_SORT_GROUP_SIZE 256
+
+SHARED uint s_pt_scan[PT_SORT_GROUP_SIZE];
+
+NUM_THREADS(PT_SORT_GROUP_SIZE, 1, 1)
+void main()
+{
+	uint local = gl_LocalInvocationIndex;
+	uint buckets = PT_BUCKETS;
+	uint carry = 0u;
+	for(uint first = 0u; first < buckets; first += uint(PT_SORT_GROUP_SIZE))
+	{
+		uint bucket = first + local;
+		uint count = 0u;
+		if(bucket < buckets)
+		{
+			count = b_pt_control[PT_CONTROL_BUCKETS + bucket];
+		}
+		s_pt_scan[local] = count;
+		barrier();
+		// The inclusive sums of the chunk's counts (Hillis and Steele).
+		for(uint offset = 1u; offset < uint(PT_SORT_GROUP_SIZE); offset *= 2u)
+		{
+			uint before = local >= offset ? s_pt_scan[local - offset] : 0u;
+			barrier();
+			s_pt_scan[local] += before;
+			barrier();
+		}
+		uint start = carry + s_pt_scan[local] - count;
+		if(bucket < buckets)
+		{
+			b_pt_control[PT_CONTROL_CURSORS + bucket] = start;
+			b_pt_control[PT_CONTROL_BUCKETS + bucket] = 0u;
+			b_pt_records[MG_PATH_HIT_RANGE_AT(bucket)] = start;
+			b_pt_records[MG_PATH_HIT_RANGE_AT(bucket) + 1u] = count;
+		}
+		carry += s_pt_scan[PT_SORT_GROUP_SIZE - 1];
+		barrier();
+	}
+	if(local == 0u)
+	{
+		dispatchIndirect(b_pt_args, PT_ARGS_SORTED, pt_group_count(b_pt_control[PT_QUEUE_IN]), 1u, 1u);
+		if(PT_QUEUE_OUT < PT_QUEUES)
+		{
+			b_pt_control[PT_QUEUE_OUT] = 0u;
+		}
+		if(PT_SHADOW_STEP == 0u)
+		{
+			b_pt_control[PT_QUEUE_SHADOWS] = 0u;
+		}
+	}
+}

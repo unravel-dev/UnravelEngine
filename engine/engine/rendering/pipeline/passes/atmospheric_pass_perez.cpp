@@ -819,9 +819,14 @@ auto perez_channel(float a, float b, float c, float d, float e, float costeta, f
     return (1.0f + a * std::exp(b * inv_costeta)) *
            (1.0f + c * std::exp(d * std::acos(cosgamma)) + e * cosgamma * cosgamma);
 }
-} // namespace
 
-auto compute_perez_horizontal_irradiance(const irradiance_perez_params& perez) -> float
+/**
+ * @brief Hands @p visit each of the bake's PEREZ_BAKE_SAMPLES hemisphere directions (cs_irradiance_sh.eshader's
+ *        Hammersley set) with the luminance of @p perez's sky along it at unit exposition: sky_radiance.sh's
+ *        sample_perez_sky, whose saturation boost keeps the luminance.
+ */
+template<typename Visit>
+void for_each_perez_bake_sample(const irradiance_perez_params& perez, Visit&& visit)
 {
     // The shader's chain, per channel of the xyY coefficients (perez_coeff[row][channel]).
     const float* A = perez.perez_coeff[0];
@@ -839,12 +844,6 @@ auto compute_perez_horizontal_irradiance(const irradiance_perez_params& perez) -
     const math::vec3& xyz = perez.sky_luminance_xyz;
     const float denom = std::max(xyz.x + xyz.y + xyz.z, 0.0001f);
     const float sky_xyY[3] = {xyz.x / denom, xyz.y / denom, xyz.y};
-    // Only the SH bands that survive at the zenith: Y00, Y1(y), Y2(3z^2 - 1), Y2(x^2 - y^2).
-    float sh0 = 0.0f;
-    float sh1 = 0.0f;
-    float sh7 = 0.0f;
-    float sh8 = 0.0f;
-    const float d_omega = 2.0f * math::pi<float>() / float(PEREZ_BAKE_SAMPLES);
     for(int i = 0; i < PEREZ_BAKE_SAMPLES; ++i)
     {
         const float e_x = float(i) / float(PEREZ_BAKE_SAMPLES);
@@ -869,18 +868,44 @@ auto compute_perez_horizontal_irradiance(const irradiance_perez_params& perez) -
         const float r = std::max(3.2404542f * X - 1.5371385f * Y - 0.4985314f * Z, 0.0f);
         const float g = std::max(-0.9692660f * X + 1.8760108f * Y + 0.0415560f * Z, 0.0f);
         const float b = std::max(0.0556434f * X - 0.2040259f * Y + 1.0572252f * Z, 0.0f);
-        const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-        sh0 += luma * 0.282095f * d_omega;
-        sh1 += luma * 0.488603f * dir.y * d_omega;
-        sh7 += luma * 0.315392f * (3.0f * dir.z * dir.z - 1.0f) * d_omega;
-        sh8 += luma * 0.546274f * (dir.x - dir.y) * (dir.x + dir.y) * d_omega;
+        visit(dir, 0.2126f * r + 0.7152f * g + 0.0722f * b);
     }
+}
+} // namespace
+
+auto compute_perez_horizontal_irradiance(const irradiance_perez_params& perez) -> float
+{
+    // Only the SH bands that survive at the zenith: Y00, Y1(y), Y2(3z^2 - 1), Y2(x^2 - y^2).
+    float sh0 = 0.0f;
+    float sh1 = 0.0f;
+    float sh7 = 0.0f;
+    float sh8 = 0.0f;
+    const float d_omega = 2.0f * math::pi<float>() / float(PEREZ_BAKE_SAMPLES);
+    for_each_perez_bake_sample(perez,
+                               [&](const math::vec3& dir, float luma)
+                               {
+                                   sh0 += luma * 0.282095f * d_omega;
+                                   sh1 += luma * 0.488603f * dir.y * d_omega;
+                                   sh7 += luma * 0.315392f * (3.0f * dir.z * dir.z - 1.0f) * d_omega;
+                                   sh8 += luma * 0.546274f * (dir.x - dir.y) * (dir.x + dir.y) * d_omega;
+                               });
     // eval_irradiance_sh at N = (0, 1, 0): lobes A0, A1 * y, A2 * (3z^2 - 1) = -A2, A2 * (x^2 - y^2) = -A2.
     const float A0 = math::pi<float>();
     const float A1 = 2.0f * math::pi<float>() / 3.0f;
     const float A2 = math::pi<float>() * 0.25f;
     const float irradiance = A0 * 0.282095f * sh0 + A1 * 0.488603f * sh1 - A2 * 0.315392f * sh7 - A2 * 0.546274f * sh8;
     return std::max(irradiance, 0.0f);
+}
+
+auto compute_perez_mean_luminance(const irradiance_perez_params& perez) -> float
+{
+    float sum = 0.0f;
+    for_each_perez_bake_sample(perez,
+                               [&sum](const math::vec3& /*dir*/, float luma)
+                               {
+                                   sum += luma;
+                               });
+    return sum / float(PEREZ_BAKE_SAMPLES);
 }
 
 void compute_perez_luminance(const math::vec3& light_direction,

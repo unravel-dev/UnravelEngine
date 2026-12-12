@@ -536,13 +536,8 @@ inline auto has_view_size(const gfx::texture::ptr& tex, const usize32_t& size) -
     return tex && tex->get_size().width == size.width && tex->get_size().height == size.height;
 }
 
-/// A uint buffer compute passes read and write (BUFFER_RW(name, uint, stage)).
-inline auto make_uint_buffer(uint32_t count) -> bgfx::DynamicIndexBufferHandle
-{
-    return bgfx::createDynamicIndexBuffer(count, BGFX_BUFFER_COMPUTE_READ_WRITE | BGFX_BUFFER_INDEX32);
-}
-
 using gpu_resource::destroy_handle;
+using gpu_resource::make_uint_buffer;
 
 /// A full-resolution RGBA16F scratch texture of the render view for a frame's transient results: the reflections'
 /// resolve writes it and their temporal reads it. Nothing reads it across frames.

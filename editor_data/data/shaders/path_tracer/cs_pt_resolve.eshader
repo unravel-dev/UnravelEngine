@@ -1,0 +1,50 @@
+[code]
+/*
+ * The path tracer's sums: adds what the paths of each pixel of the wave gathered to its sums, with the squares of their
+ * luminance, one thread a pixel.
+ */
+
+#include "bgfx_compute.sh"
+#include "common.sh"
+#include "lighting.sh"
+#include "pt_common.sh"
+
+BUFFER_RO(b_pt_paths, uint, PT_PATHS_STAGE);
+BUFFER_RW(b_pt_sums, uint, PT_SUMS_STAGE);
+BUFFER_RO(b_pt_active, uint, PT_ACTIVE_STAGE);
+
+NUM_THREADS(PT_GROUP_SIZE, 1, 1)
+void main()
+{
+	uint place = gl_GlobalInvocationID.x;
+	uint pixels = pt_wave_pixels(b_pt_active[PT_ACTIVE_COUNT]);
+	if(place >= pixels)
+	{
+		return;
+	}
+	vec3 light = vec3_splat(0.0);
+	float squares = 0.0;
+	uint kept = 0u;
+	uint background = 0u;
+	for(uint sample_place = 0u; sample_place < PT_WAVE_SAMPLES; ++sample_place)
+	{
+		uint path = sample_place * pixels + place;
+		vec3 path_light = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_LIGHT);
+		// A sample that went wrong (a NaN or an infinity) is left out: it would spoil every sample after it.
+		if(!any(isnan(path_light)) && !any(isinf(path_light)))
+		{
+			light += path_light;
+			float luminance = Luminance(path_light);
+			squares += luminance * luminance;
+			kept += 1u;
+			background += b_pt_paths[PT_AT(path, PT_PATH_RAY)] == PT_RAY_BACKGROUND ? 1u : 0u;
+		}
+	}
+	uint sum = PT_SUM_AT(b_pt_paths[PT_AT(place, PT_PATH_PIXEL)]);
+	// Every path counts, kept or not, so the pixel's next path takes the next sample (pt_sampler).
+	b_pt_sums[sum + PT_SUM_PATHS] = b_pt_sums[sum + PT_SUM_PATHS] + PT_WAVE_SAMPLES;
+	PT_STORE_WORDS3(b_pt_sums, sum + PT_SUM_LIGHT, PT_LOAD_WORDS3(b_pt_sums, sum + PT_SUM_LIGHT) + light)
+	b_pt_sums[sum + PT_SUM_SAMPLES] = b_pt_sums[sum + PT_SUM_SAMPLES] + kept;
+	b_pt_sums[sum + PT_SUM_SQUARES] = floatBitsToUint(uintBitsToFloat(b_pt_sums[sum + PT_SUM_SQUARES]) + squares);
+	b_pt_sums[sum + PT_SUM_BACKGROUND] = b_pt_sums[sum + PT_SUM_BACKGROUND] + background;
+}

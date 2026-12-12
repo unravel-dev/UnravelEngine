@@ -1,0 +1,99 @@
+[variants]
+default
+// count: the active pixels' count into an image the CPU reads back.
+count  PT_ADAPT_COUNT
+
+[code]
+/*
+ * The path tracer's active pixels (pt_common.sh): the pixels the next samples trace. A pixel stays active while it, or
+ * a pixel next to it, has fewer samples than the minimum or noise of at least the threshold, so an edge whose pixels
+ * happened to agree keeps sampling beside a noisy neighbour. The noise is the standard error of the pixel's mean as the
+ * display shows it: the mean, pre-exposed as the composed image is (a sample whose camera ray escaped counts as the lit
+ * image's pixel), and that mean plus its standard error, each through a curve that compresses the highlights as a tone
+ * curve does and encodes as the display does; their difference is the noise. The count variant copies how many pixels
+ * are active into the image the CPU reads back.
+ */
+
+#include "bgfx_compute.sh"
+#include "common.sh"
+#include "lighting.sh"
+#include "pt_common.sh"
+#include "pre_exposure.sh"
+
+#if PT_ADAPT_COUNT
+
+BUFFER_RO(b_pt_active, uint, PT_ACTIVE_STAGE);
+UIMAGE2D_WO(i_pt_active_count, r32ui, 0);
+
+NUM_THREADS(1, 1, 1)
+void main()
+{
+	imageStore(i_pt_active_count, ivec2(0, 0), uvec4(b_pt_active[PT_ACTIVE_COUNT], 0u, 0u, 0u));
+}
+
+#else
+
+#include "pt_queues.sh"
+
+/// x: the noise, in display values from 0 to 1, from which a pixel samples on; y: the samples a pixel takes before its
+/// noise decides, 2 at least.
+uniform vec4 u_pt_adapt;
+
+SAMPLER2D(s_pt_lit, 0);
+BUFFER_RO(b_pt_sums, uint, PT_SUMS_STAGE);
+BUFFER_RW(b_pt_active, uint, PT_ACTIVE_STAGE);
+
+/// A pre-exposed value @p x as the display shows it, 0 to 1: highlights compressed, then encoded with gamma 2.2.
+float pt_display_value(float x)
+{
+	return toGamma(x / (1.0 + x));
+}
+
+/// Whether the pixel at @p at needs more samples: fewer than the minimum, or noise of at least the threshold.
+bool pt_needs_samples(ivec2 at)
+{
+	uint sum = PT_SUM_AT(uint(at.y) * PT_IMAGE_WIDTH + uint(at.x));
+	float samples = float(b_pt_sums[sum + PT_SUM_SAMPLES]);
+	if(samples < u_pt_adapt.y)
+	{
+		return true;
+	}
+	vec3 lit = texelFetch(s_pt_lit, at, 0).rgb;
+	float lit_luminance = Luminance(lit);
+	float background = float(b_pt_sums[sum + PT_SUM_BACKGROUND]);
+	float total = Luminance(PT_PIXEL_TOTAL(b_pt_sums, sum, u_pre_exposure_value, lit));
+	float squares = uintBitsToFloat(b_pt_sums[sum + PT_SUM_SQUARES]) * u_pre_exposure_value * u_pre_exposure_value +
+					background * lit_luminance * lit_luminance;
+	float mean = total / samples;
+	float variance = max(squares / samples - mean * mean, 0.0) * samples / (samples - 1.0);
+	float error = sqrt(variance / samples);
+	return pt_display_value(mean + error) - pt_display_value(mean) >= u_pt_adapt.x;
+}
+
+NUM_THREADS(PT_GROUP_SIZE, 1, 1)
+void main()
+{
+	uint pixel = gl_GlobalInvocationID.x;
+	bool is_active = false;
+	if(pixel < PT_IMAGE_WIDTH * PT_IMAGE_HEIGHT)
+	{
+		ivec2 at = ivec2(int(pixel % PT_IMAGE_WIDTH), int(pixel / PT_IMAGE_WIDTH));
+		ivec2 last = ivec2(int(PT_IMAGE_WIDTH) - 1, int(PT_IMAGE_HEIGHT) - 1);
+		for(int y = -1; y <= 1 && !is_active; ++y)
+		{
+			for(int x = -1; x <= 1 && !is_active; ++x)
+			{
+				is_active = pt_needs_samples(clamp(at + ivec2(x, y), ivec2(0, 0), last));
+			}
+		}
+	}
+	// Every thread of the group appends, as PT_GROUP_ADD holds barriers.
+	uint place;
+	PT_GROUP_ADD(b_pt_active, PT_ACTIVE_COUNT, is_active ? 0u : PT_INVALID, place)
+	if(is_active)
+	{
+		b_pt_active[PT_ACTIVE_LIST + place] = pixel;
+	}
+}
+
+#endif

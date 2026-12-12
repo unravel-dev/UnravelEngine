@@ -69,6 +69,7 @@ void apply_view_params(rtti::context& ctx, rendering::pipeline::run_params& para
     {
         params.post_process_materials.clear();
     }
+    params.replace_lit_image = view.replace_lit_image;
 }
 } // namespace
 

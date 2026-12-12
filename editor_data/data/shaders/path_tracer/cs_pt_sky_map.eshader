@@ -1,0 +1,139 @@
+[variants]
+default
+// top: the levels above the default variant's, and the whole map's sum.
+top    PT_SKY_MAP_TOP
+
+[code]
+/*
+ * The path tracer's sky map (pt_sky_map.sh), built when the sky changes. The default variant: a group of
+ * PT_SKY_MAP_GROUP texels of the finest level, a run of Morton numbers, writes their luminance, the four levels of sums
+ * above them and the sums of their pt_sky_moments. The top variant, one group, sums those groups' cells into the levels
+ * above and the whole map, sums their moments, and decides whether the sky is drawn as a light.
+ */
+
+#include "bgfx_compute.sh"
+#include "common.sh"
+#include "lighting.sh"
+#include "gi/gi_equal_area_mapping.sh"
+#include "pt_sky_map.sh"
+
+#define SKY_RADIANCE_ENV_STAGE 11
+#define SKY_RADIANCE_CLOUD_STAGE 12
+#include "irradiance/sky_radiance.sh"
+
+BUFFER_RW(b_pt_sky_map, vec4, PT_SKY_MAP_STAGE);
+
+/// The cells a group starts from, and the levels of 2x2 sums it writes above them: the top variant's group takes the
+/// default variant's groups' last cells, one a thread.
+#define PT_SKY_MAP_GROUP 256u
+#define PT_SKY_MAP_GROUP_LEVELS 4u
+#if PT_SKY_MAP_LEVELS != 2u * PT_SKY_MAP_GROUP_LEVELS
+#error The top variant's group sums one cell of each of the default variant's groups.
+#endif
+
+/// How many times less the variance of drawing the sky from the map must be than that of the BxDF's rays, for a
+/// surface facing up, for the sky to be drawn as a light: it costs a shadow ray at most surfaces, and lowers only the
+/// share of the noise that the sky's light brings.
+#define PT_SKY_LIGHT_MIN_GAIN 4.0
+
+/**
+ * What a texel of luminance @p luminance in direction @p direction adds to the sums the variances of an upward
+ * surface's two estimates of its sky light come from (pt_is_sky_light): its luminance times the cosine to the up axis
+ * (y), its luminance squared times that cosine, and its luminance times the squared cosine, all 0 below the horizon.
+ */
+vec3 pt_sky_moments(float luminance, vec3 direction)
+{
+    float cosine = max(direction.y, 0.0);
+    return vec3(luminance * cosine, luminance * luminance * cosine, luminance * cosine * cosine);
+}
+
+SHARED float s_pt_sky_cells[PT_SKY_MAP_GROUP];
+SHARED vec3 s_pt_sky_moments[PT_SKY_MAP_GROUP];
+
+/// The sky's mean luminance over the texel @p texel of the finest level.
+float pt_sky_texel_luminance(uvec2 texel)
+{
+    float sum = 0.0;
+    for(uint index = 0u; index < PT_SKY_MAP_SUBSAMPLES * PT_SKY_MAP_SUBSAMPLES; ++index)
+    {
+        vec2 offset = vec2(float(index % PT_SKY_MAP_SUBSAMPLES), float(index / PT_SKY_MAP_SUBSAMPLES)) + 0.5;
+        vec2 uv = (vec2(texel) + offset / float(PT_SKY_MAP_SUBSAMPLES)) / float(PT_SKY_MAP_SIZE);
+        sum += Luminance(sky_radiance(GiEquiAreaSphericalMapping(uv)));
+    }
+    return sum / float(PT_SKY_MAP_SUBSAMPLES * PT_SKY_MAP_SUBSAMPLES);
+}
+
+/**
+ * Whether the sky is drawn as a light: whether an upward surface's estimate of its sky light has PT_SKY_LIGHT_MIN_GAIN
+ * times less variance when the sky is drawn from the map than when the BxDF's cosine-weighted rays find it, from the
+ * map's sum @p total and the sums @p moments of pt_sky_moments over every texel. With A, B and C those three sums, S
+ * the total and w a texel's solid angle, the variances times (pi / w)^2 are B pi / w - A^2 for the rays and S C - A^2
+ * for the map. A black sky is no light.
+ */
+bool pt_is_sky_light(float total, vec3 moments)
+{
+    float mean_square = moments.x * moments.x;
+    float rays = moments.y * PI / PT_SKY_MAP_TEXEL_SOLID_ANGLE - mean_square;
+    float map = total * moments.z - mean_square;
+    return rays > PT_SKY_LIGHT_MIN_GAIN * max(map, 0.0);
+}
+
+NUM_THREADS(256, 1, 1)
+void main()
+{
+    uint slot = gl_LocalInvocationIndex;
+    uint run = gl_WorkGroupID.x;
+#if PT_SKY_MAP_TOP
+    // The cells the default variant's groups ended at, from the sums under them.
+    uint level = PT_SKY_MAP_LEVELS - PT_SKY_MAP_GROUP_LEVELS;
+    vec4 under = b_pt_sky_map[pt_sky_map_level_start(level + 1u) + slot];
+    s_pt_sky_cells[slot] = under.x + under.y + under.z + under.w;
+    s_pt_sky_moments[slot] = b_pt_sky_map[PT_SKY_MAP_MOMENTS + slot].xyz;
+#else
+    uint level = PT_SKY_MAP_LEVELS;
+    uvec2 texel = pt_sky_map_texel(run * PT_SKY_MAP_GROUP + slot);
+    float luminance = pt_sky_texel_luminance(texel);
+    s_pt_sky_cells[slot] = luminance;
+    vec3 center = GiEquiAreaSphericalMapping((vec2(texel) + 0.5) / float(PT_SKY_MAP_SIZE));
+    s_pt_sky_moments[slot] = pt_sky_moments(luminance, center);
+#endif
+    barrier();
+    uint cells = PT_SKY_MAP_GROUP;
+    for(uint written = 0u; written < PT_SKY_MAP_GROUP_LEVELS; ++written)
+    {
+        // Each four cells, under one cell of the level above, are one vec4 of their level; their moments are summed
+        // along.
+        uint quads = cells / 4u;
+        vec4 four = vec4_splat(0.0);
+        vec3 moments = vec3_splat(0.0);
+        if(slot < quads)
+        {
+            four = vec4(s_pt_sky_cells[4u * slot],
+                        s_pt_sky_cells[4u * slot + 1u],
+                        s_pt_sky_cells[4u * slot + 2u],
+                        s_pt_sky_cells[4u * slot + 3u]);
+            moments = s_pt_sky_moments[4u * slot] + s_pt_sky_moments[4u * slot + 1u] +
+                      s_pt_sky_moments[4u * slot + 2u] + s_pt_sky_moments[4u * slot + 3u];
+            b_pt_sky_map[pt_sky_map_level_start(level) + run * quads + slot] = four;
+        }
+        barrier();
+        if(slot < quads)
+        {
+            s_pt_sky_cells[slot] = four.x + four.y + four.z + four.w;
+            s_pt_sky_moments[slot] = moments;
+        }
+        barrier();
+        cells = quads;
+        level -= 1u;
+    }
+    if(slot == 0u)
+    {
+#if PT_SKY_MAP_TOP
+        float total = s_pt_sky_cells[0];
+        float is_light = pt_is_sky_light(total, s_pt_sky_moments[0]) ? 1.0 : 0.0;
+        b_pt_sky_map[PT_SKY_MAP_TOTAL] = vec4(total, is_light, 0.0, 0.0);
+#else
+        b_pt_sky_map[PT_SKY_MAP_MOMENTS + run] = vec4(s_pt_sky_moments[0], 0.0);
+#endif
+    }
+}

@@ -122,26 +122,6 @@ auto intersect_submesh(const mesh::submesh& submesh,
     return best;
 }
 
-/// The transforms a submesh is drawn at: each node transform mapped to it, else the model's own.
-auto collect_placements(const submesh_pose_mat4& pose, uint32_t submesh_index, const math::mat4& world)
-    -> std::vector<math::mat4>
-{
-    if(submesh_index >= pose.submesh_to_transform_indices.size() ||
-       pose.submesh_to_transform_indices[submesh_index].empty())
-    {
-        return {world};
-    }
-    std::vector<math::mat4> placements;
-    for(const auto& mapped : pose.submesh_to_transform_indices[submesh_index])
-    {
-        if(mapped.active && mapped.index < pose.transforms.size())
-        {
-            placements.push_back(pose.transforms[mapped.index]);
-        }
-    }
-    return placements;
-}
-
 /// @p bounds grown by the rounding padding and by @p extra (how far morph targets move a vertex at most).
 auto padded(const math::bbox& bounds, float extra) -> math::bbox
 {
@@ -258,14 +238,17 @@ auto raycast_model(entt::handle entity,
         {
             continue;
         }
-        for(const auto& placement : collect_placements(pose, submesh_index, world))
+        const auto positions = [&]() -> const std::vector<math::vec3>&
         {
-            const auto positions = [&]() -> const std::vector<math::vec3>&
-            {
-                return get_tested_positions(*source, shape, cache);
-            };
-            found = hit_placed_submesh(*submesh, submesh_index, indices, placement, shape.padding, ray, positions, nearest) || found;
-        }
+            return get_tested_positions(*source, shape, cache);
+        };
+        pose.for_each_placement(submesh_index,
+                                world,
+                                [&](const math::mat4& placement)
+                                {
+                                    found = hit_placed_submesh(*submesh, submesh_index, indices, placement, shape.padding, ray, positions, nearest) ||
+                                            found;
+                                });
     }
     if(!found)
     {

@@ -34,6 +34,13 @@ public:
     /// @ref triangle_scene::collect_triangles.
     virtual auto collect_triangles(const math::bbox& region, float reach, hpp::span<uint32_t> out) const
         -> uint32_t = 0;
+
+    /// @ref triangle_scene::export_gpu_tree. False for a backend that keeps no such tree.
+    virtual auto export_gpu_tree(gpu_tree& out) const -> bool
+    {
+        (void)out;
+        return false;
+    }
 };
 
 #if defined(RAYTRACING_WITH_EMBREE)

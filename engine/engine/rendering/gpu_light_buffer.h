@@ -45,15 +45,25 @@ public:
     auto init() -> bool;
     void shutdown();
 
+    /// The intensity a record carries.
+    enum class intensity_kind
+    {
+        /// The light's intensity scaled by its indirect intensity: what the GI bounces.
+        indirect,
+        /// The light's intensity: what the direct lighting shades with.
+        direct,
+    };
+
     auto is_valid() const -> bool
     {
         return bgfx::isValid(buffer_);
     }
 
     /**
-     * @brief Rebuilds the buffer from the scene's active lights and uploads it.
+     * @brief Rebuilds the buffer from the scene's active lights, with @p kind's intensity, and uploads it. A disabled
+     *        light keeps a record of zero intensity that casts no shadow.
      */
-    void update(scene& scn);
+    void update(scene& scn, intensity_kind kind);
 
     auto get_buffer() const -> bgfx::DynamicVertexBufferHandle
     {
@@ -77,6 +87,12 @@ public:
         return entities_;
     }
 
+    /// Counts the updates that changed the records: equal revisions hold the same records.
+    auto get_revision() const -> uint64_t
+    {
+        return revision_;
+    }
+
 private:
     void ensure_capacity(uint32_t required_vec4);
 
@@ -85,8 +101,9 @@ private:
     uint32_t light_count_ = 0;
     std::vector<float> data_;
     std::vector<entt::entity> entities_;
-    /// FNV-1a of the bytes last uploaded; an unchanged light set skips the upload.
+    /// FNV-1a of the records of the last update; unchanged records skip the upload.
     uint64_t content_hash_ = 0;
+    uint64_t revision_ = 0;
     /// Whether the current buffer object holds the bytes content_hash_ describes. Cleared on
     /// recreate: an unchanged hash must still upload into a fresh buffer.
     bool buffer_uploaded_ = false;

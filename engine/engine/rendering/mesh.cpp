@@ -33,9 +33,13 @@ namespace
 // Local Module Level Namespaces.
 //-----------------------------------------------------------------------------
 
-/// create_plane's sheets: the generator plane turned about X to face up (+Y) and down.
-constexpr float k_plane_upward_degrees = -90.0f;
-constexpr float k_plane_downward_degrees = 90.0f;
+/// The upper sheet of a create_plane plane: the generator plane turned about X to face up (+Y).
+auto make_plane_upward_sheet(float width, float height, uint32_t width_segments, uint32_t height_segments)
+{
+    using namespace generator;
+    const plane_mesh_t plane({width * 0.5f, height * 0.5f}, {width_segments, height_segments});
+    return rotate_mesh(plane, math::quat(math::vec3(math::radians(-90.0f), 0.f, 0.0f)));
+}
 
 auto hf_height_at(hpp::span<const float> heights, uint32_t vx, int32_t sx, int32_t sz, int32_t ix, int32_t iz) -> double
 {
@@ -624,13 +628,10 @@ auto mesh::create_plane(const bgfx::VertexLayout& format,
     prepare_mesh(format);
 
     using namespace generator;
-    plane_mesh_t plane({width * 0.5f, height * 0.5f}, {width_segments, height_segments});
-    math::quat rot1(math::vec3(math::radians(k_plane_upward_degrees), 0.f, 0.0f));
-    math::quat rot2(math::vec3(math::radians(k_plane_downward_degrees), 0.f, 0.0f));
-
-    auto plane1 = rotate_mesh(plane, rot1);
-    auto plane2 = rotate_mesh(plane, rot2);
-    auto mesh = merge_mesh(plane1, plane2);
+    auto upward = make_plane_upward_sheet(width, height, width_segments, height_segments);
+    // The lower sheet is the upper one wound the other way: the same triangles and texture coordinates at each
+    // point, so a mask or a texture lines up on both sides, as on a thin sheet seen from behind.
+    auto mesh = merge_mesh(upward, flip_mesh(upward));
 
     create_mesh(vertex_format_, mesh, preparation_data_, bbox_);
     gi_source_geometry_ = std::make_shared<const sdf_source_geometry>(
@@ -642,9 +643,7 @@ auto mesh::create_plane(const bgfx::VertexLayout& format,
 auto mesh::create_plane_gi_geometry(float width, float height, uint32_t width_segments, uint32_t height_segments)
     -> sdf_source_geometry
 {
-    using namespace generator;
-    plane_mesh_t plane({width * 0.5f, height * 0.5f}, {width_segments, height_segments});
-    const any_mesh upward(rotate_mesh(plane, math::quat(math::vec3(math::radians(k_plane_upward_degrees), 0.f, 0.0f))));
+    const generator::any_mesh upward(make_plane_upward_sheet(width, height, width_segments, height_segments));
     sdf_source_geometry geometry;
     for(const auto& v : upward.vertices())
     {

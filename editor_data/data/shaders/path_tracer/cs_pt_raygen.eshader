@@ -1,0 +1,61 @@
+[code]
+/*
+ * The path tracer's camera rays: starts a wave's paths, PT_WAVE_SAMPLES for each of its active pixels (pt_common.sh),
+ * at the camera, through a random point of the pixel, and queues them all for the first bounce. The pixel's paths so
+ * far, plus the path's place among the pixel's in the wave, number its sample (pt_sampler).
+ */
+
+#include "bgfx_compute.sh"
+#include "common.sh"
+#include "pt_common.sh"
+
+BUFFER_WO(b_pt_paths, uint, PT_PATHS_STAGE);
+BUFFER_RO(b_pt_sums, uint, PT_SUMS_STAGE);
+BUFFER_RO(b_pt_active, uint, PT_ACTIVE_STAGE);
+BUFFER_WO(b_pt_queues, uint, PT_QUEUES_STAGE);
+BUFFER_RW(b_pt_control, uint, PT_CONTROL_STAGE);
+BUFFER_RW(b_pt_args, uvec4, PT_ARGS_STAGE);
+
+/// The camera's world position.
+uniform vec4 u_pt_camera_position;
+/// From clip space to the camera's view-relative space (world axes, the camera at the origin), unjittered.
+uniform mat4 u_pt_clip_to_view;
+
+NUM_THREADS(PT_GROUP_SIZE, 1, 1)
+void main()
+{
+	uint path = gl_GlobalInvocationID.x;
+	uint pixels = pt_wave_pixels(b_pt_active[PT_ACTIVE_COUNT]);
+	uint paths = pixels * PT_WAVE_SAMPLES;
+	if(path == 0u)
+	{
+		for(uint queue = 0u; queue < PT_QUEUES; ++queue)
+		{
+			b_pt_control[queue] = queue == PT_QUEUE_PATHS_A ? paths : 0u;
+		}
+		dispatchIndirect(b_pt_args, PT_ARGS_RAYS, pt_group_count(paths), 1u, 1u);
+	}
+	if(path >= paths)
+	{
+		return;
+	}
+	uint pixel = b_pt_active[PT_ACTIVE_LIST + PT_WAVE_FIRST + path % pixels];
+	uint sample_index = b_pt_sums[PT_SUM_AT(pixel) + PT_SUM_PATHS] + path / pixels;
+	vec2 jitter = pt_random2(pt_make_sampler(pixel, sample_index, 0u), PT_DIMENSION_CAMERA);
+	vec2 at = vec2(float(pixel % PT_IMAGE_WIDTH), float(pixel / PT_IMAGE_WIDTH)) + jitter;
+	vec2 ndc = vec2(at.x / u_pt_frame.x * 2.0 - 1.0, 1.0 - at.y / u_pt_frame.y * 2.0);
+	// Two points along the pixel's ray: the near plane, and halfway into reversed depth, which a perspective
+	// projection with an infinite far plane maps to a finite distance too.
+	vec3 near_point = clipToWorld(u_pt_clip_to_view, vec3(ndc, DEPTH_NEAR));
+	vec3 far_point = clipToWorld(u_pt_clip_to_view, vec3(ndc, 0.5));
+
+	PT_STORE_VEC3(b_pt_paths, path, PT_PATH_ORIGIN, u_pt_camera_position.xyz + near_point)
+	PT_STORE_VEC3(b_pt_paths, path, PT_PATH_DIRECTION, normalize(far_point - near_point))
+	PT_STORE_VEC3(b_pt_paths, path, PT_PATH_THROUGHPUT, vec3_splat(1.0))
+	PT_STORE_VEC3(b_pt_paths, path, PT_PATH_LIGHT, vec3_splat(0.0))
+	b_pt_paths[PT_AT(path, PT_PATH_PIXEL)] = pixel;
+	b_pt_paths[PT_AT(path, PT_PATH_SAMPLE)] = sample_index;
+	b_pt_paths[PT_AT(path, PT_PATH_RAY)] = PT_RAY_CAMERA;
+	b_pt_paths[PT_AT(path, PT_PATH_SCATTER_DENSITY)] = floatBitsToUint(0.0);
+	b_pt_queues[PT_QUEUE_AT(PT_QUEUE_PATHS_A, path)] = path;
+}

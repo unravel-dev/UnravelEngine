@@ -1087,6 +1087,73 @@ void register_viewport_tools(mcp_tool_registry& registry)
          .idempotent = true});
 
     registry.add(
+        {.name = "viewport_set_path_tracer",
+         .description =
+             "Show the reference path tracer's image in the Scene panel in place of the rendered one (enabled true), "
+             "or the rendered image again (false); left out, the call only reports. The path traced image gains "
+             "samples every frame while the camera and the scene hold still and starts over when either changes; "
+             "exposure, bloom and the tone curve apply to it as to the rendered image. Returns whether it is on, the "
+             "most samples a pixel has (samples_per_pixel), the instances it traces, the meshes still being prepared for it and the "
+             "materials whose shaders it still compiles (the rendered image shows until those are ready). "
+             "traced_share (0 to 1, the panel's divider) is the share of the view, from its left edge, that shows "
+             "the path traced image; the rendered image shows right of it, and the samples stay. A pixel stops "
+             "taking samples once its noise, in steps of an 8-bit display value, falls below noise_threshold (0: "
+             "never), after min_samples; show_samples shows each pixel's samples as a heat map. The result says the "
+             "share of the pixels still taking samples (active_share) and whether none is (converged).",
+         .input_schema_json = R"json({"type":"object","properties":{"enabled":{"type":"boolean","description":"Show the path traced image (true) or the rendered one (false)"},"traced_share":{"type":"number","minimum":0,"maximum":1,"description":"The share of the view, from its left edge, that shows the path traced image"},"noise_threshold":{"type":"number","minimum":0,"description":"The noise, in steps of an 8-bit display value, below which a pixel stops taking samples; 0 samples every pixel"},"min_samples":{"type":"integer","minimum":2,"description":"The samples every pixel takes before its noise decides"},"show_samples":{"type":"boolean","description":"Show each pixel's samples as a heat map in place of its light"}}})json",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             auto& panel = resolve_scene_panel(ctx);
+             double traced_share = 0.0;
+             if(args["traced_share"].get(traced_share) == simdjson::SUCCESS)
+             {
+                 panel.set_path_tracer_share(float(traced_share));
+             }
+             auto settings = panel.get_path_tracer_settings();
+             double noise_threshold = 0.0;
+             if(read_double(args, "noise_threshold", noise_threshold))
+             {
+                 settings.noise_threshold = float(noise_threshold);
+             }
+             uint64_t min_samples = 0;
+             if(args["min_samples"].get(min_samples) == simdjson::SUCCESS)
+             {
+                 settings.min_samples = uint32_t(std::min<uint64_t>(min_samples, UINT32_MAX));
+             }
+             read_bool(args, "show_samples", settings.shows_samples);
+             panel.set_path_tracer_settings(settings);
+             const auto& applied = panel.get_path_tracer_settings();
+             bool enabled = false;
+             if(args["enabled"].get(enabled) == simdjson::SUCCESS && !panel.set_path_tracing(ctx, enabled))
+             {
+                 return {.text = "The path tracer's shaders failed to load, and the editor log names the shader. The "
+                                 "Scene panel keeps the rendered image.",
+                         .is_error = true};
+             }
+             const path_tracer* tracer = panel.get_path_tracer();
+             if(tracer == nullptr)
+             {
+                 return {.text = R"({"ok":true,"enabled":false})", .is_error = false};
+             }
+             return {.text = fmt::format(
+                         R"({{"ok":true,"enabled":true,"traced_share":{},"noise_threshold":{},"min_samples":{},"show_samples":{},"samples_per_pixel":{},"active_share":{},"converged":{},"instances":{},"building_meshes":{},"compiling_materials":{}}})",
+                         panel.get_path_tracer_share(),
+                         applied.noise_threshold,
+                         applied.min_samples,
+                         applied.shows_samples,
+                         tracer->get_samples_per_pixel(),
+                         tracer->get_active_share(),
+                         tracer->is_converged(),
+                         tracer->get_scene().get_instance_count(),
+                         tracer->get_scene().get_building_meshes(),
+                         tracer->get_materials().get_compiling_count()),
+                     .is_error = false};
+         },
+         .mutates_scene = false,
+         .idempotent = true});
+
+    registry.add(
         {.name = "viewport_measure_temporal",
          .description =
              "Temporal stability of the Scene panel image (temporal_probe_pass): folds `frames` "

@@ -582,6 +582,15 @@ auto get_view_stats(const bgfx::Stats& stats) -> std::vector<view_stats>
     return views;
 }
 
+auto get_frame_gpu_ms(const bgfx::Stats& stats) -> double
+{
+    if(stats.gpuTimerFreq <= 0)
+    {
+        return 0.0;
+    }
+    return static_cast<double>(stats.gpuTimeEnd - stats.gpuTimeBegin) * 1000.0 / static_cast<double>(stats.gpuTimerFreq);
+}
+
 auto screen_quad(float dest_width, float dest_height, float depth, float width, float height) -> uint64_t
 {
     float texture_half = get_half_texel();

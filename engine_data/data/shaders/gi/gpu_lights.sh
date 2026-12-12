@@ -15,7 +15,7 @@
  * run. If the two drift, indirect light stops agreeing with the direct light it is supposed to
  * be a bounce of, and the mismatch reads as a lighting bug with no obvious source.
  *
- * RESERVED RESOURCE STAGE 5.
+ * The buffer binds at GPU_LIGHTS_STAGE: 5 unless the includer defines another first.
  */
 
 #include "../bgfx_compute.sh"
@@ -28,7 +28,11 @@
 #define GPU_LIGHT_TYPE_POINT       1
 #define GPU_LIGHT_TYPE_DIRECTIONAL 2
 
-BUFFER_RO(b_gpu_lights, vec4, 5);
+#ifndef GPU_LIGHTS_STAGE
+#define GPU_LIGHTS_STAGE 5
+#endif
+
+BUFFER_RO(b_gpu_lights, vec4, GPU_LIGHTS_STAGE);
 
 /// x = light count. yzw reserved.
 uniform vec4 u_gpu_light_params;

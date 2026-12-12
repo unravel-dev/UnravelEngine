@@ -345,6 +345,23 @@ inline auto get_format_version<unravel::mesh>() -> uint64_t
     return 39;
 }
 
+/// The mesh format that describes a shape for a generator (unravel::mesh_shape) instead of holding geometry.
+inline auto get_mesh_shape_format() -> const std::string&
+{
+    static const std::string format = ".emesh";
+    return format;
+}
+
+/// The version of what the shape generators (unravel::mesh_shape) build from an .emesh description: a new one whenever a
+/// generator builds other geometry from the same numbers, so that the shapes compile again and nothing else does.
+inline auto get_mesh_shape_generator_version() -> uint64_t
+{
+    // 1: the generators the built-in shapes first shipped with.
+    // 2: the plane's lower sheet is its upper sheet wound the other way, so both sheets hold the same texture
+    //    coordinates at each point.
+    return 2;
+}
+
 template<>
 inline auto get_format_version<unravel::material>() -> uint64_t
 {
@@ -483,6 +500,13 @@ inline auto get_format_version(const std::string& extension) -> uint64_t
         return get_format_version<gfx::shader>();
     }
 
+    if(extension == get_mesh_shape_format())
+    {
+        // A compiled shape is a mesh made by a generator: it changes with either.
+        constexpr uint64_t generator_versions = 1000;
+        return get_format_version<unravel::mesh>() * generator_versions + get_mesh_shape_generator_version();
+    }
+
     if(is_format<unravel::mesh>(extension))
     {
         return get_format_version<unravel::mesh>();
@@ -619,13 +643,6 @@ inline auto get_source_path_from_compiled(const fs::path& compiled) -> fs::path
 inline auto should_keep_key_as_is(const std::string& key) noexcept -> bool
 {
     return has_filename_extension(key) || is_embedded_key(key);
-}
-
-/// The mesh format that describes a shape for a generator (unravel::mesh_shape) instead of holding geometry.
-inline auto get_mesh_shape_format() -> const std::string&
-{
-    static const std::string format = ".emesh";
-    return format;
 }
 
 /**

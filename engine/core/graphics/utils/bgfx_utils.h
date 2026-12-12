@@ -27,7 +27,7 @@
 /// header) and right before the GPU texture is created. Return false to skip the GPU allocation.
 using TexturePreCreateFn = std::function<bool(const bgfx::TextureInfo& _info)>;
 
-/// Pixels of a texture read back to the CPU: RGBA8, rows of width * 4 bytes.
+/// Pixels of a texture read back to the CPU, in the format readTexture read them in: rows of width texels.
 struct ReadbackImage
 {
     std::vector<uint8_t> pixels;
@@ -38,11 +38,16 @@ struct ReadbackImage
 /// Receives a readback on the main thread, inside gfx::frame() (or gfx::shutdown()).
 using ReadbackFn = std::function<void(ReadbackImage&& _image)>;
 
-/// Reads mip 0 of @p _texture (non-MSAA RGBA8, @p width x @p height) back to the CPU. The pixels
-/// come back through a GPU readback that lands a couple of frames later, so this only issues the
-/// copy in @p viewId (which must run after the texture is final); gfx::frame() hands them to
+/// Reads mip 0 of @p _texture (non-MSAA, @p width x @p height, in @p _format) back to the CPU. The
+/// pixels come back through a GPU readback that lands a couple of frames later, so this only issues
+/// the copy in @p viewId (which must run after the texture is final); gfx::frame() hands them to
 /// @p _onLanded once they are there. Returns false when the copy could not be issued.
-bool readTexture(bgfx::ViewId viewId, bgfx::TextureHandle _texture, uint32_t width, uint32_t height, ReadbackFn _onLanded);
+bool readTexture(bgfx::ViewId viewId,
+                 bgfx::TextureHandle _texture,
+                 uint32_t width,
+                 uint32_t height,
+                 ReadbackFn _onLanded,
+                 bgfx::TextureFormat::Enum _format = bgfx::TextureFormat::RGBA8);
 
 /// Saves the first color attachment of @p fbo (non-MSAA RGBA8, @p width x @p height) as a PNG at
 /// @p _filePath through readTexture: gfx::frame() writes the file once the readback has landed.

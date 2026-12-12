@@ -47,6 +47,7 @@
 #include "passes/tonemapping_pass.h"
 #include "passes/upscale_pass.h"
 #include "passes/taa_pass.h"
+#include "lit_image.h"
 #include "pre_exposure.h"
 #include "volume_resolver.h"
 
@@ -341,6 +342,12 @@ public:
         /// of the frame shares (graphics.reflection_probe_faces_per_frame). Off, the run bakes its probes whole: an
         /// asset preview takes its picture in one render, with its reflections resolved.
         bool shares_probe_face_budget = true;
+
+        /// Camera runs: called with the lit scene after temporal AA and the scene history the next frame's
+        /// reflections read, before the exposure, bloom and tone curve. The image it returns, of the lit scene's
+        /// size and pre-exposed alike, is what those show; null keeps the lit scene. What it draws runs in views
+        /// begun inside the call. Empty: the lit scene is shown.
+        std::function<gfx::frame_buffer::ptr(const lit_image& lit)> replace_lit_image;
     };
 
     pipeline() = default;

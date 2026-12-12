@@ -1083,24 +1083,28 @@ void writePng(const bx::FilePath& _filePath, const ReadbackImage& _image)
 }
 } // namespace
 
-bool readTexture(bgfx::ViewId viewId, bgfx::TextureHandle _texture, uint32_t width, uint32_t height, ReadbackFn _onLanded)
+bool readTexture(bgfx::ViewId viewId,
+                 bgfx::TextureHandle _texture,
+                 uint32_t width,
+                 uint32_t height,
+                 ReadbackFn _onLanded,
+                 bgfx::TextureFormat::Enum _format)
 {
     if(!bgfx::isValid(_texture) || 0 == width || 0 == height)
     {
         return false;
     }
     // A blit copies texels without converting them, so the readback has the format of the texture.
-    constexpr bgfx::TextureFormat::Enum format = bgfx::TextureFormat::RGBA8;
     constexpr uint64_t flags = BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK | BGFX_SAMPLER_U_CLAMP |
                                BGFX_SAMPLER_V_CLAMP;
     auto pending = std::make_unique<PendingReadback>();
-    pending->readback = bgfx::createTexture2D(uint16_t(width), uint16_t(height), false, 1, format, flags);
+    pending->readback = bgfx::createTexture2D(uint16_t(width), uint16_t(height), false, 1, _format, flags);
     if(!bgfx::isValid(pending->readback))
     {
         return false;
     }
     bgfx::TextureInfo info;
-    bgfx::calcTextureSize(info, uint16_t(width), uint16_t(height), 1, false, false, 1, format);
+    bgfx::calcTextureSize(info, uint16_t(width), uint16_t(height), 1, false, false, 1, _format);
     pending->image.pixels.resize(info.storageSize);
     pending->image.width = width;
     pending->image.height = height;

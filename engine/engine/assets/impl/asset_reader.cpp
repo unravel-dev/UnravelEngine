@@ -345,18 +345,11 @@ void attach_graph_material_shader(tpp::thread_pool& pool, graph_material& mat, c
         return;
     }
     // Handles of no asset of their own: the shaders are the material's, reloaded with it.
-    const auto make_handle = [&](std::shared_ptr<gfx::shader> loaded)
-    {
-        asset_handle<gfx::shader> handle;
-        handle.set_internal_ids({}, key);
-        load_from_instance(pool, handle, std::move(loaded));
-        return handle;
-    };
     auto vertex_shader = compiled.vertex_variants.empty()
                              ? nullptr
                              : find_or_create_graph_shader("vs|" + identity, compiled.vertex_variants, shader_path, key);
-    mat.set_vertex_shader(vertex_shader ? make_handle(std::move(vertex_shader)) : asset_handle<gfx::shader>{});
-    mat.set_shader(make_handle(std::move(shader)));
+    mat.set_vertex_shader(make_detached_shader_handle(pool, std::move(vertex_shader), key));
+    mat.set_shader(make_detached_shader_handle(pool, std::move(shader), key));
 }
 
 } // namespace detail
@@ -366,6 +359,24 @@ auto create_shader_from_variants(const std::vector<compiled_shader_variant>& com
                                  const std::string& key) -> std::shared_ptr<gfx::shader>
 {
     return detail::create_shader_from_variants(compiled, origin, key);
+}
+
+auto make_detached_shader_handle(tpp::thread_pool& pool, std::shared_ptr<gfx::shader> shader, const std::string& key)
+    -> asset_handle<gfx::shader>
+{
+    asset_handle<gfx::shader> handle;
+    if(shader)
+    {
+        handle.set_internal_ids({}, key);
+        load_from_instance(pool, handle, std::move(shader));
+    }
+    return handle;
+}
+
+auto create_detached_shader(tpp::thread_pool& pool, const std::vector<compiled_shader_variant>& variants, const std::string& key)
+    -> asset_handle<gfx::shader>
+{
+    return make_detached_shader_handle(pool, create_shader_from_variants(variants, key, key), key);
 }
 
 auto load_texture_from_file(tpp::thread_pool& pool,

@@ -556,22 +556,10 @@ auto deferred::run_irradiance_pass(scene& scn, gfx::render_view& rview, const fe
         gfx::render_pass irr_pass("Irradiance/Compute Pass");
         bgfx::setImage(0, irradiance_tex->native_handle(), 0, bgfx::Access::Write);
 
-        int mode = 0;
-        float ambient_vec[4];
-        if(dominant.use_perez)
-        {
-            ambient_vec[0] = dominant.tint.x;
-            ambient_vec[1] = dominant.tint.y;
-            ambient_vec[2] = dominant.tint.z;
-            ambient_vec[3] = dominant.intensity;
-        }
-        else
-        {
-            ambient_vec[0] = dominant.color.x;
-            ambient_vec[1] = dominant.color.y;
-            ambient_vec[2] = dominant.color.z;
-            ambient_vec[3] = dominant.intensity;
-        }
+        sky_radiance_ = {};
+        sky_radiance_.sun_weight = dominant.sun_weight;
+        sky_radiance_.exposition = dominant.exposition;
+        sky_radiance_.tint_intensity = math::vec4(dominant.use_perez ? dominant.tint : dominant.color, dominant.intensity);
         auto cubemap_tex = dominant.cubemap.get();
         const bool use_cubemap = dominant.is_skybox && dominant.use_sky && cubemap_tex && cubemap_tex->info.cubeMap;
 
@@ -585,53 +573,44 @@ auto deferred::run_irradiance_pass(scene& scn, gfx::render_view& rview, const fe
         // missing or still loading), which also renders the flat mode: gating on use_sky
         // boosted that fallback 2x and made the ambient pop when the cubemap finished loading.
         if(use_cubemap)
-            ambient_vec[3] *= dominant.sky_brightness;
+            sky_radiance_.tint_intensity.w *= dominant.sky_brightness;
         else if(dominant.use_perez && !dominant.perez.sun_relative)
-            ambient_vec[3] *= sky_ambient_cubemap_parity;
+            sky_radiance_.tint_intensity.w *= sky_ambient_cubemap_parity;
 
-        gfx::set_uniform(irradiance_compute_program_.u_irradiance_tint_intensity, ambient_vec);
-
-        // exposition: scale ambient to display range (matches atmospheric sky, ~0.1 at noon).
-        float exp_val = dominant.exposition;
-        float exp_vec[4] = {exp_val, 0.0f, 0.0f, 0.0f};
-        gfx::set_uniform(irradiance_compute_program_.u_exposition, exp_vec);
-
-        // Only the cubemap modes read s_env, but the program declares it and D3D11 flags an empty
-        // sampler slot on every dispatch, so the other modes bind a black cube.
-        gfx::texture::ptr env_texture = default_textures::get().black_cube_texture();
         if(dominant.intensity > 0.0f && dominant.use_perez)
         {
-            // mode 1 = full directional SH, mode 5 = flat (the SAME Perez integration
-            // truncated to L0), mirroring the cubemap pair below.
-            mode = dominant.directional ? 1 : 5;
-            gfx::set_uniform(irradiance_compute_program_.u_sun_direction, dominant.perez.sun_direction);
-            gfx::set_uniform(irradiance_compute_program_.u_sky_luminance_xyz, dominant.perez.sky_luminance_xyz);
-            gfx::set_uniform(irradiance_compute_program_.u_perez_coeff, &dominant.perez.perez_coeff[0][0], 5);
+            // The full directional SH, or flat (the SAME Perez integration truncated to L0),
+            // mirroring the cubemap pair below.
+            sky_radiance_.mode = dominant.directional ? sky_radiance::source::perez : sky_radiance::source::perez_flat;
+            sky_radiance_.sun_direction = math::vec4(dominant.perez.sun_direction, 0.0f);
+            sky_radiance_.sky_luminance_xyz = math::vec4(dominant.perez.sky_luminance_xyz, 0.0f);
+            for(size_t i = 0; i < sky_radiance_.perez_coeff.size(); ++i)
+            {
+                const float* coeff = dominant.perez.perez_coeff[i];
+                sky_radiance_.perez_coeff[i] = math::vec4(coeff[0], coeff[1], coeff[2], coeff[3]);
+            }
         }
         else if(use_cubemap)
         {
-            // mode 2 = full directional SH, mode 3 = flat (cubemap averaged into L0 only).
-            mode = dominant.directional ? 2 : 3;
-            env_texture = cubemap_tex;
+            // The full directional SH, or flat (cubemap averaged into L0 only).
+            sky_radiance_.mode = dominant.directional ? sky_radiance::source::cubemap : sky_radiance::source::cubemap_flat;
+            sky_radiance_.environment = cubemap_tex;
         }
         else if(!dominant.use_sky && dominant.directional)
         {
             // No sky contribution but directional requested: hemisphere gradient from the tint
-            // (full tint up -> darkened tint down). Flat tint-only stays at mode 0.
-            mode = 4;
+            // (full tint up -> darkened tint down). Flat tint-only stays uniform.
+            sky_radiance_.mode = sky_radiance::source::tint_gradient;
         }
-        gfx::set_texture(irradiance_compute_program_.s_env, 1, env_texture);
 
-        // Cloud coverage coupling: the Perez sky is blended toward an overcast grey by the mean
-        // cloud transmittance (lowest mip of the cloud shadow map).
-        const bool couple_clouds = dominant.use_perez && cloud_shadow_.valid && cloud_shadow_.map;
-        gfx::set_texture(irradiance_compute_program_.s_cloudShadow,
-                         2,
-                         couple_clouds ? cloud_shadow_.map : default_textures::get().white_texture());
-
-        // x=mode, y=sun_weight (applied in shader for all modes), z=cloud coverage coupling
-        float mode_vec[4] = {float(mode), dominant.sun_weight, couple_clouds ? 1.0f : 0.0f, 0.0f};
-        gfx::set_uniform(irradiance_compute_program_.u_mode, mode_vec);
+        // Cloud coverage coupling: the Perez sky is blended toward an overcast grey of its mean
+        // luminance by the mean cloud transmittance (lowest mip of the cloud shadow map).
+        if(dominant.use_perez && cloud_shadow_.valid && cloud_shadow_.map)
+        {
+            sky_radiance_.cloud_shadow = cloud_shadow_.map;
+            sky_radiance_.perez_mean_luminance = compute_perez_mean_luminance(dominant.perez);
+        }
+        irradiance_compute_program_.sky.submit(sky_radiance_, 1, 2);
 
         gfx::dispatch(irr_pass.id, irradiance_compute_program_.program->native_handle(), 1, 1, 1);
         irradiance_compute_program_.program->end();
@@ -658,6 +637,8 @@ auto deferred::run_irradiance_pass(scene& scn, gfx::render_view& rview, const fe
                 }
             });
         write_flat_irradiance(irradiance_tex, ambient);
+        sky_radiance_ = {};
+        sky_radiance_.tint_intensity = math::vec4(ambient, 1.0f);
     }
 
     return result;

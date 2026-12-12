@@ -248,8 +248,7 @@ auto frame_stats_json(rtti::context& ctx) -> std::string
     const auto* stats = bgfx::getStats();
     const double cpu_ms = static_cast<double>(stats->cpuTimeEnd - stats->cpuTimeBegin) * k_milliseconds_per_second /
                           static_cast<double>(stats->cpuTimerFreq);
-    const double gpu_ms = static_cast<double>(stats->gpuTimeEnd - stats->gpuTimeBegin) * k_milliseconds_per_second /
-                          static_cast<double>(stats->gpuTimerFreq);
+    const double gpu_ms = gfx::get_frame_gpu_ms(*stats);
     const float fps = ImGui::GetIO().Framerate;
     std::string error;
     const auto scene_camera = resolve_scene_camera(ctx, error);

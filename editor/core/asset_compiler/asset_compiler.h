@@ -61,6 +61,31 @@ auto compile_graph_material_shader(const fs::path& key,
                                    const fs::path& output,
                                    material_graph_quality quality = material_graph_quality::high) -> bool;
 
+/// The file beside the compiled graph material at @p compiled_material_path that holds the path tracer's shader of its
+/// graph (compile_graph_material_path_hit_shader) for the renderer of @p renderer_extension (".dxil").
+auto get_graph_material_path_hit_shader_file(const std::string& compiled_material_path, const std::string& renderer_extension)
+    -> std::string;
+
+/// The file beside the compiled mesh at @p compiled_mesh_path where the editor's path tracer keeps the trees it built
+/// over the mesh, for the next time it traces it.
+auto get_mesh_path_tracer_file(const std::string& compiled_mesh_path) -> std::string;
+
+/// Whether @p file is one the editor's path tracer keeps beside a compiled asset (get_graph_material_path_hit_shader_file,
+/// get_mesh_path_tracer_file): the editor alone reads them, so a deploy ships none.
+auto is_path_tracer_file(const fs::path& file) -> bool;
+
+/**
+ * @brief Compiles the shader the editor's path tracer shades a graph material's hits with
+ *        (material_graph_compile_options::is_path_hit) from its graph @p graph, for the renderer `output`'s extension
+ *        names, into `output` (get_graph_material_path_hit_shader_file) unless it holds that code already, and reads
+ *        the compiled variants. Slow when it compiles: run it off the main thread.
+ * @param[out] variants The compiled variants.
+ * @return False when it did not compile; the log says why.
+ */
+auto compile_graph_material_path_hit_shader(const material_graph& graph,
+                                            const fs::path& output,
+                                            std::vector<compiled_shader_variant>& variants) -> bool;
+
 /// Whether `output` holds the shader the graph material at `key` generates now for `quality`, compiled for its renderer
 /// as compile_graph_material_shader would compile it.
 auto is_graph_material_shader_compiled(const fs::path& key,

@@ -258,7 +258,7 @@ distance fields and cards like any model.
   Over MCP: `assets_import_batch` from a staging folder outside the project; never write fetched files
   into `app:/data` directly.
 - Add a built-in shape: one `.emesh` plus a `.meta` with a fresh id, LODs off, SDF resolution 64. A
-  generator change bumps `ex::get_format_version<mesh>()`.
+  generator change bumps `ex::get_mesh_shape_generator_version()`, which recompiles the shapes alone.
 
 ## Verify
 

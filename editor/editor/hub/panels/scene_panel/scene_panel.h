@@ -16,6 +16,7 @@
 #include "../viewport_device_frame.h"
 #include "../viewport_image.h"
 #include "../visualization_menu.h"
+#include <editor/rendering/path_tracer/path_tracer.h>
 
 #include <engine/frame_times.h>
 #include <engine/settings/settings.h>
@@ -84,6 +85,18 @@ public:
     /// would be overwritten by the panel on the next frame.
     void set_visualization_mode(int mode);
     auto get_visualization_mode() const -> int;
+    /// Shows the reference path tracer's image in place of the rendered one, or the rendered one again; false when
+    /// its shaders failed to load, which keeps the rendered image.
+    auto set_path_tracing(rtti::context& ctx, bool is_on) -> bool;
+    /// The reference path tracer while the view shows its image, else null.
+    auto get_path_tracer() const -> const path_tracer*;
+    /// The share of the view, from its left edge, that shows the path traced image while it is on, 0 to 1: the
+    /// rendered image shows right of the divider. Kept while the path tracer is off.
+    void set_path_tracer_share(float share);
+    auto get_path_tracer_share() const -> float;
+    /// How the path tracer spends its samples and what it shows of them, kept while it is off.
+    void set_path_tracer_settings(const path_tracer_settings& settings);
+    auto get_path_tracer_settings() const -> const path_tracer_settings&;
     /// Linear readback scale of the radiance-valued debug views (pipeline::set_debug_view_scale).
     void set_visualization_scale(float scale);
     auto get_visualization_scale() const -> float;
@@ -137,6 +150,11 @@ private:
     void draw_grid_controls(editing_manager& em);
     void draw_inverse_kinematics_dropdown(editing_manager& em);
     void draw_camera_dropdown(rtti::context& ctx);
+    /// The toolbar's switch between the rendered image and the reference path tracer's.
+    void draw_path_tracer_toggle(rtti::context& ctx);
+    void draw_path_tracer_settings();
+    void draw_path_tracer_status(const ImRect& view) const;
+    void draw_path_tracer_divider(const ImRect& image);
 
 
     // Drag selection helper functions
@@ -226,6 +244,11 @@ private:
 
     viewport_stats_overlay::state stats_overlay_state_{};
     visualization_menu::state visualization_menu_state_{};
+    /// The reference path tracer, while the view shows its image.
+    std::unique_ptr<path_tracer> path_tracer_;
+    /// The share of the view that shows the path traced image (set_path_tracer_share).
+    float path_tracer_share_ = 1.0f;
+    path_tracer_settings path_tracer_settings_{};
     gizmos_menu::state gizmos_menu_state_{};
     camera_preview_overlay::state camera_preview_state_{};
 

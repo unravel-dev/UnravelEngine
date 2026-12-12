@@ -39,7 +39,7 @@ enum class mesh_shape_kind : uint8_t
  * reads the fields its generator takes and ignores the others.
  *
  * A compiled shape is a function of its generator: a change to what a generator builds needs a bump of
- * ex::get_format_version<mesh>() (asset_extensions.h), or projects keep the mesh compiled before the change.
+ * ex::get_mesh_shape_generator_version() (asset_extensions.h), or projects keep the mesh compiled before the change.
  */
 struct mesh_shape
 {

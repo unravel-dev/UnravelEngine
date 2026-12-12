@@ -1,0 +1,662 @@
+[code]
+/*
+ * The path tracer's surfaces, one thread per place of the sorted hits (pt_common.sh): what each path gathers at the
+ * surface its ray hit, or from the sky it escaped to, the shadow ray it casts, and where it goes next. The surface is
+ * its material's (the hits' G-buffer, path_tracer_materials), shaded with the raster's BxDF: the visibility, Fresnel
+ * and diffuse terms lighting.sh selects (Visibility, Fresnel, Diffuse), as the raster's StandardShadingDirect takes
+ * them, and GGX's distribution from the half vector's tangent components (D_GGXaniso), which keep a mirror's lobe in
+ * float where N.H cannot.
+ *
+ * Light reaches a path three ways, none counted twice:
+ *   lights    one light chosen at every surface by what it would bring there unshadowed, the sky among them, with a
+ *             shadow ray when it casts shadows (the shadow rounds of cs_pt_trace.eshader add its light if nothing stops
+ *             it); lights that cast none are added at once. A sphere is sampled over the cone it subtends, a tube as
+ *             spheres of its radius spread evenly along its length, a directional light along its direction. Rays
+ *             never hit a light, as the raster never draws one, and the BxDF takes the roughness the raster lights
+ *             with (GetLightingRoughness); the sky's takes the one the next ray is drawn with.
+ *   surfaces  emissive surfaces, where a ray hits one.
+ *   sky       the sky the environment light is projected from (irradiance/sky_radiance.sh), where a scattered ray
+ *             escapes and as a light along a direction drawn from the sky map (pt_sky_map.sh): at the last bounce,
+ *             which scatters no ray, and before it where the map says that lowers the noise (a concentrated sky).
+ *             The two are weighted against each other by the power heuristic (multiple importance sampling): the map
+ *             draws a bright sky's directions well, the BxDF a narrow lobe's. The sky's shadow ray meets what a ray
+ *             scattered along it would (PT_PATH_SHADOW_AS_PATH), and a see-through surface lets through what it
+ *             passes of those rays (pt_mean_passed). One that meets more surfaces whose materials decide than the
+ *             bounce has shadow rounds is in shadow, where the scattered ray goes on: a stack of see-through surfaces
+ *             lets less of the sky through than it should. A camera ray that escapes having passed through nothing but
+ *             clipped surfaces is the lit image's sky instead (fs_pt_compose): the backdrop, not light.
+ * The next ray follows the BxDF: one lobe, chosen by its share of the reflected light at the view, samples it (the
+ * diffuse lobe by the cosine, the specular one by GGX's visible normals), weighted by both lobes' densities. From the
+ * third bounce on, Russian roulette ends paths that carry little.
+ *
+ * How much of a surface is there (the emissive target's alpha, fs_material_graph_path_hit.sh) decides, by its blend
+ * (PT_BLEND_*), whether the path stops at it or goes on through it from its far side, which takes one of the path's
+ * bounces. Each choice is random and weighted so that the mean is the raster's blend: an opaque surface clipped there
+ * is passed; a Translucent one is a whole surface with the chance of its Opacity; a Premultiplied one adds its light
+ * and covers what is behind by its Opacity; an Additive one adds its light scaled by its Opacity over what is behind;
+ * a Modulate one tints what is behind by its colour.
+ */
+
+#include "bgfx_compute.sh"
+#include "common.sh"
+#include "lighting.sh"
+#include "pt_common.sh"
+#include "pt_scene.sh"
+#include "pt_queues.sh"
+#include "gi/gi_reflection_sampling.sh"
+#include "gi/gi_equal_area_mapping.sh"
+#include "pt_sky_map.sh"
+
+#define GPU_LIGHTS_STAGE 6
+#include "gi/gpu_lights.sh"
+#if PHYSICAL_SPEC_D != 2
+#error The next ray is drawn by GGX's visible normals, so lighting.sh's distribution must be GGX.
+#endif
+
+#define SKY_RADIANCE_ENV_STAGE 11
+#define SKY_RADIANCE_CLOUD_STAGE 12
+#include "irradiance/sky_radiance.sh"
+
+BUFFER_RW(b_pt_paths, uint, PT_PATHS_STAGE);
+BUFFER_RO(b_pt_hits, uint, PT_HITS_STAGE);
+// The hits' positions and face normals, as the materials read them (cs_pt_hit_records.eshader).
+BUFFER_RO(b_pt_hit_records, uint, MG_PATH_HIT_STAGE);
+BUFFER_RW(b_pt_queues, uint, PT_QUEUES_STAGE);
+BUFFER_RW(b_pt_control, uint, PT_CONTROL_STAGE);
+BUFFER_RO(b_pt_sky_map, vec4, PT_SKY_MAP_STAGE);
+
+// The hits' surfaces in the G-buffer's encoding, a pixel per sorted place (path_tracer_materials).
+SAMPLER2D(s_pt_hit_color, PT_HIT_COLOR_STAGE);
+SAMPLER2D(s_pt_hit_normal, PT_HIT_NORMAL_STAGE);
+SAMPLER2D(s_pt_hit_emissive, PT_HIT_EMISSIVE_STAGE);
+
+/// The bounce from which Russian roulette may end a path.
+#define PT_ROULETTE_BOUNCE 2u
+/// The highest chance Russian roulette lets a path go on with: even a bright path ends sometimes.
+#define PT_ROULETTE_MAX_CHANCE 0.95
+/// The least chance a Premultiplied surface's path scatters off it: its own light counts whatever its Opacity.
+#define PT_PREMULTIPLIED_MIN_SCATTER 0.25
+
+/// A surface as the BxDF sees it.
+struct pt_bxdf
+{
+    vec3 N;
+    /// The frame of N (z along it) the next ray is sampled in.
+    GiReflectionBasis frame;
+    vec3 diffuse_color;
+    vec3 specular_color;
+    /// The perceptual roughness the next ray samples and weighs by (MakeRoughnessSafe), and the one the lights shade
+    /// with, as the raster's (GetLightingRoughness).
+    float roughness;
+    float lighting_roughness;
+    /// The view in the frame (pt_view_in_frame), and the share of the next rays the specular lobe takes
+    /// (pt_specular_share).
+    vec3 view_ts;
+    float specular_share;
+};
+
+/**
+ * A ray's start just off the surface at @p p, along the unit @p n: a few float steps of the position away (Wachter and
+ * Binder's offset), so a ray never hits the surface it leaves at any distance from the origin.
+ */
+vec3 pt_offset_ray(vec3 p, vec3 n)
+{
+    const float near_origin = 1.0 / 32.0;
+    const float float_scale = 1.0 / 65536.0;
+    const float int_scale = 256.0;
+    ivec3 steps = ivec3(n * int_scale);
+    vec3 stepped = vec3(uintBitsToFloat(floatBitsToUint(p.x) + uint(p.x < 0.0 ? -steps.x : steps.x)),
+                        uintBitsToFloat(floatBitsToUint(p.y) + uint(p.y < 0.0 ? -steps.y : steps.y)),
+                        uintBitsToFloat(floatBitsToUint(p.z) + uint(p.z < 0.0 ? -steps.z : steps.z)));
+    vec3 nudged = p + n * float_scale;
+    return vec3(abs(p.x) < near_origin ? nudged.x : stepped.x,
+                abs(p.y) < near_origin ? nudged.y : stepped.y,
+                abs(p.z) < near_origin ? nudged.z : stepped.z);
+}
+
+/// GGX's distribution at perceptual @p roughness for the unit half vector @p half_ts in the surface's frame.
+float pt_distribution(vec3 half_ts, float roughness)
+{
+    vec3 tangent = vec3(1.0, 0.0, 0.0);
+    vec3 bitangent = vec3(0.0, 1.0, 0.0);
+    return half_ts.z > 0.0 ? D_GGXaniso(roughness, roughness, half_ts.z, half_ts, tangent, bitangent) : 0.0;
+}
+
+/// The BxDF times N.L for light from @p L seen from @p V at perceptual @p roughness, their half vector @p half_ts in
+/// the surface's frame.
+vec3 pt_evaluate_bxdf(pt_bxdf s, vec3 V, vec3 L, vec3 half_ts, float roughness)
+{
+    BxDFContext context;
+    Init(context, s.N, V, L);
+    if(context.NoL <= 0.0)
+    {
+        return vec3_splat(0.0);
+    }
+    float NoV = max(context.NoV, 1e-5);
+    float D = pt_distribution(half_ts, roughness);
+    float Vis = Visibility(roughness, NoV, context.NoL, context.VoH, context.NoH);
+    vec3 F = Fresnel(s.specular_color, context.VoH);
+    vec3 diffuse = Diffuse(s.diffuse_color, roughness, NoV, context.NoL, context.VoH, context.NoH, 1.0);
+    return (diffuse + D * Vis * F) * context.NoL;
+}
+
+/// The unit half vector of @p V and @p L in the surface's frame.
+vec3 pt_half_in_frame(pt_bxdf s, vec3 V, vec3 L)
+{
+    return GiReflectionToTangent(s.frame, normalize(V + L));
+}
+
+/// The view @p V in the frame of the surface's normal, kept above the surface: a normal map can turn the normal away
+/// from the view, where GGX's visible normals have no density.
+vec3 pt_view_in_frame(pt_bxdf s, vec3 V)
+{
+    vec3 view = GiReflectionToTangent(s.frame, V);
+    return vec3(view.xy, max(view.z, 1e-5));
+}
+
+/// The share of the next rays the specular lobe takes: its part of what the surface reflects at the view.
+float pt_specular_share(pt_bxdf s, float NoV)
+{
+    float specular = Luminance(F_Schlick(s.specular_color, NoV));
+    float diffuse = Luminance(s.diffuse_color);
+    return specular / max(specular + diffuse, 1e-6);
+}
+
+/// The density the next ray is drawn along @p L with, its half vector with the view @p half_ts in the surface's frame:
+/// both lobes' densities by their shares, the specular one GGX's bounded visible normals (gi_reflection_sampling.sh).
+float pt_scatter_density(pt_bxdf s, vec3 L, vec3 half_ts)
+{
+    float alpha = s.roughness * s.roughness;
+    float specular = pt_distribution(half_ts, s.roughness) * GiReflectionVndfDirectionPdfOverNdf(s.view_ts, alpha);
+    return s.specular_share * specular + (1.0 - s.specular_share) * max(dot(s.N, L), 0.0) * RECIP_PI;
+}
+
+/// Whether the kernel's bounce is the path's last: it queues no path for another, so no ray follows its surfaces.
+bool pt_is_last_bounce()
+{
+    return PT_QUEUE_OUT >= PT_QUEUES;
+}
+
+/// The power heuristic's weight of a direction drawn with @p density, against another way of drawing it with @p other.
+float pt_power_heuristic(float density, float other)
+{
+    float ratio = other / density;
+    return 1.0 / (1.0 + ratio * ratio);
+}
+
+/// The sky map's sum: 0 for a black sky.
+float pt_sky_map_total()
+{
+    return b_pt_sky_map[PT_SKY_MAP_TOTAL].x;
+}
+
+/// The sky map's sum where the sky is drawn as a light before the last bounce, where the map says that lowers the noise
+/// (pt_sky_map.sh); 0 where it is not.
+float pt_sky_light_total()
+{
+    vec4 summary = b_pt_sky_map[PT_SKY_MAP_TOTAL];
+    return summary.y > 0.0 ? summary.x : 0.0;
+}
+
+/// The share of the sky's directions the last bounce draws evenly over the sphere rather than from the map, so it draws
+/// the directions too that the map holds no light for (a map built before the sky's texture loaded, a sun between
+/// its subsamples): no scattered ray finds them after it.
+#define PT_SKY_EVEN_SHARE 0.1
+
+/// The density over solid angle the sky map draws the direction @p L with, its sum @p total.
+float pt_sky_map_density(vec3 L, float total)
+{
+    vec2 texel = GiInverseEquiAreaSphericalMapping(L) * float(PT_SKY_MAP_SIZE);
+    uint cell = pt_sky_map_cell(uvec2(clamp(texel, vec2_splat(0.0), vec2_splat(float(PT_SKY_MAP_SIZE - 1u)))));
+    vec4 four = b_pt_sky_map[pt_sky_map_level_start(PT_SKY_MAP_LEVELS) + (cell >> 2u)];
+    uint slot = cell & 3u;
+    float value = slot == 0u ? four.x : (slot == 1u ? four.y : (slot == 2u ? four.z : four.w));
+    return value / (total * PT_SKY_MAP_TEXEL_SOLID_ANGLE);
+}
+
+/// A direction drawn from the sky map, and the density it was drawn with.
+struct pt_sky_direction
+{
+    vec3 L;
+    float density;
+};
+
+/// Which of two halves the uniform number @p u of [0, 1) falls in, the first's share @p share of them; @p u rescaled to
+/// the share it fell in.
+uint pt_choose_half(inout float u, float share)
+{
+    uint half_index = u < share ? 0u : 1u;
+    u = half_index == 0u ? u / share : (u - share) / (1.0 - share);
+    u = min(u, 0.99999994);
+    return half_index;
+}
+
+/**
+ * The direction the point @p u of [0, 1)^2 draws from the sky map, its sum @p total above 0: down the levels, each time
+ * to one of the four cells under the last by their shares of it (the column by x, then the cell in it by y), the
+ * point rescaled to the share it fell in, then to that point of the finest texel reached, all of whose directions have
+ * one density.
+ */
+pt_sky_direction pt_draw_sky_direction(vec2 u, float total)
+{
+    uint cell = 0u;
+    float value = total;
+    for(uint level = 1u; level <= PT_SKY_MAP_LEVELS; ++level)
+    {
+        vec4 four = b_pt_sky_map[pt_sky_map_level_start(level) + cell];
+        float first_column = four.x + four.z;
+        uint x = pt_choose_half(u.x, first_column / (first_column + four.y + four.w));
+        vec2 column = x == 0u ? four.xz : four.yw;
+        uint y = pt_choose_half(u.y, column.x / (column.x + column.y));
+        value = y == 0u ? column.x : column.y;
+        cell = 4u * cell + 2u * y + x;
+    }
+    pt_sky_direction result;
+    result.L = GiEquiAreaSphericalMapping((vec2(pt_sky_map_texel(cell)) + u) / float(PT_SKY_MAP_SIZE));
+    result.density = value / (total * PT_SKY_MAP_TEXEL_SOLID_ANGLE);
+    return result;
+}
+
+/// A light's sample at a surface: the direction to it, how far it lies along it, and what it brings there through the
+/// BxDF.
+struct pt_light_sample
+{
+    vec3 L;
+    float distance;
+    vec3 reflected;
+};
+
+/// Light @p source, which shines, sampled from @p position, its light through the surface @p s seen from @p V; nothing
+/// where it lies behind @p facing_normal. It draws the numbers of light @p light from @p numbers.
+pt_light_sample pt_sample_light(GpuLight source, uint light, pt_bxdf s, vec3 position, vec3 facing_normal, vec3 V,
+                                pt_sampler numbers)
+{
+    pt_light_sample result;
+    result.L = vec3(0.0, 0.0, 1.0);
+    result.distance = 0.0;
+    result.reflected = vec3_splat(0.0);
+    vec3 arriving;
+    if(source.type == GPU_LIGHT_TYPE_DIRECTIONAL)
+    {
+        result.L = -source.direction;
+        result.distance = PT_FAR;
+        arriving = source.color * source.intensity;
+    }
+    else
+    {
+        // The range window and the cone take the light's position, as the raster's do.
+        vec3 to_position = source.position - position;
+        float mask = LocalLightRangeMask(to_position, 1.0 / source.range);
+        if(source.type == GPU_LIGHT_TYPE_SPOT)
+        {
+            mask *= LocalLightSpotMask(normalize(to_position), source.direction, GpuSpotAngles(source));
+        }
+        float along = 0.5;
+        if(dot(source.source_axis, source.source_axis) > 0.0)
+        {
+            along = pt_random1(numbers, PT_DIMENSION_LIGHT_ALONG(light));
+        }
+        vec3 to_center = to_position + (along - 0.5) * source.source_axis;
+        float distance_sqr = dot(to_center, to_center);
+        float radius_sqr = source.source_radius * source.source_radius;
+        vec3 W = to_center * inversesqrt(max(distance_sqr, 1e-20));
+        if(radius_sqr > 0.0 && distance_sqr > radius_sqr)
+        {
+            // A direction of the cone the sphere subtends, all of equal density, and the distance to the sphere
+            // along it. Its radiance spreads the intensity over the sphere's disc: I / (pi r^2).
+            vec2 u = pt_random2(numbers, PT_DIMENSION_LIGHT_POINT(light));
+            float sin_sqr = radius_sqr / distance_sqr;
+            float cos_max = sqrt(1.0 - sin_sqr);
+            float one_minus_cos_max = sin_sqr / (1.0 + cos_max);
+            float cos_theta = 1.0 - u.x * one_minus_cos_max;
+            float sin_theta = sqrt(max(1.0 - cos_theta * cos_theta, 0.0));
+            float phi = 2.0 * PI * u.y;
+            vec3 cone_direction = vec3(sin_theta * cos(phi), sin_theta * sin(phi), cos_theta);
+            result.L = GiReflectionToWorld(GiReflectionMakeBasis(W), cone_direction);
+            float center_distance = sqrt(distance_sqr);
+            float half_chord_sqr = max(radius_sqr - distance_sqr * sin_theta * sin_theta, 0.0);
+            result.distance = center_distance * cos_theta - sqrt(half_chord_sqr);
+            float solid_angle = 2.0 * PI * one_minus_cos_max;
+            arriving = source.color * (source.intensity / (PI * radius_sqr) * solid_angle * mask);
+        }
+        else
+        {
+            result.L = W;
+            result.distance = sqrt(distance_sqr);
+            arriving = source.color * (source.intensity * mask / (distance_sqr + LOCAL_LIGHT_DISTANCE_BIAS_SQR));
+        }
+    }
+    if(dot(result.L, facing_normal) > 0.0 && dot(arriving, arriving) > 0.0)
+    {
+        vec3 half_ts = pt_half_in_frame(s, V, result.L);
+        result.reflected = arriving * pt_evaluate_bxdf(s, V, result.L, half_ts, s.lighting_roughness);
+    }
+    return result;
+}
+
+/**
+ * The sky's light at the surface @p s seen from @p V, along a direction drawn from the sky map: through the BxDF at the
+ * roughness the next ray is drawn with, weighted against that ray escaping along it (pt_power_heuristic). At the last
+ * bounce, which draws no next ray, the sky is always drawn, a share of its directions evenly (PT_SKY_EVEN_SHARE), and
+ * weighted by 1. Nothing before it where the sky is not drawn as a light (pt_sky_light_total), nor where the direction
+ * lies behind @p facing_normal.
+ */
+pt_light_sample pt_sample_sky(pt_bxdf s, vec3 facing_normal, vec3 V, pt_sampler numbers)
+{
+    pt_light_sample result;
+    result.L = vec3(0.0, 0.0, 1.0);
+    result.distance = PT_FAR;
+    result.reflected = vec3_splat(0.0);
+    bool is_last = pt_is_last_bounce();
+    float total = is_last ? pt_sky_map_total() : pt_sky_light_total();
+    float even_share = is_last ? (total > 0.0 ? PT_SKY_EVEN_SHARE : 1.0) : 0.0;
+    if(total <= 0.0 && even_share <= 0.0)
+    {
+        return result;
+    }
+    vec2 u = pt_random2(numbers, PT_DIMENSION_SKY);
+    float map_density = 0.0;
+    if(pt_choose_half(u.x, even_share) == 0u)
+    {
+        result.L = GiEquiAreaSphericalMapping(u);
+        if(total > 0.0)
+        {
+            map_density = pt_sky_map_density(result.L, total);
+        }
+    }
+    else
+    {
+        pt_sky_direction drawn = pt_draw_sky_direction(u, total);
+        result.L = drawn.L;
+        map_density = drawn.density;
+    }
+    float density = even_share / (4.0 * PI) + (1.0 - even_share) * map_density;
+    if(density <= 0.0 || dot(result.L, facing_normal) <= 0.0)
+    {
+        return result;
+    }
+    vec3 half_ts = pt_half_in_frame(s, V, result.L);
+    vec3 reflected = pt_evaluate_bxdf(s, V, result.L, half_ts, s.roughness);
+    if(dot(reflected, reflected) <= 0.0)
+    {
+        return result;
+    }
+    float weight = 1.0;
+    if(!is_last)
+    {
+        // The escape weighs by the map's density looked up as here, so the two weights of a direction sum to 1.
+        float looked_up = pt_sky_map_density(result.L, total);
+        weight = looked_up > 0.0 ? pt_power_heuristic(looked_up, pt_scatter_density(s, result.L, half_ts)) : 0.0;
+    }
+    result.reflected = sky_radiance(result.L) * reflected * (weight / density);
+    return result;
+}
+
+/**
+ * What the scene's lights bring the surface @p s at @p position, seen from @p V: the lights that cast no shadow at
+ * once (returned), and one of those that do or the sky (pt_sample_sky), chosen by the luminance it would bring
+ * unshadowed and weighted by its chance, as the shadow ray of path @p path (its light still to be multiplied by what
+ * the path carries). Writes the shadow ray and gives true when there is one.
+ * @param facing_normal The geometric normal on the side the path arrived from.
+ */
+vec3 pt_sample_lights(uint path, pt_bxdf s, vec3 position, vec3 facing_normal, vec3 V, vec3 weight, pt_sampler numbers,
+                      out bool casts)
+{
+    vec3 unshadowed = vec3_splat(0.0);
+    // The sky first: the reservoir takes the first candidate whatever its number.
+    pt_light_sample chosen = pt_sample_sky(s, facing_normal, V, numbers);
+    float chosen_luminance = Luminance(chosen.reflected);
+    float total = chosen_luminance;
+    bool is_sky = total > 0.0;
+    for(int index = 0; index < u_gpu_light_count; ++index)
+    {
+        GpuLight source = GpuLoadLight(index);
+        if(source.intensity <= 0.0)
+        {
+            continue;
+        }
+        pt_light_sample candidate = pt_sample_light(source, uint(index), s, position, facing_normal, V, numbers);
+        if(!source.casts_shadows)
+        {
+            unshadowed += candidate.reflected;
+            continue;
+        }
+        float luminance = Luminance(candidate.reflected);
+        if(luminance <= 0.0)
+        {
+            continue;
+        }
+        // One of the lights seen so far, each with the chance of its share of their luminance (a reservoir).
+        total += luminance;
+        if(pt_random1(numbers, PT_DIMENSION_LIGHT_CHOICE(uint(index))) * total < luminance)
+        {
+            chosen = candidate;
+            chosen_luminance = luminance;
+            is_sky = false;
+        }
+    }
+    casts = total > 0.0;
+    if(casts)
+    {
+        PT_STORE_VEC3(b_pt_paths, path, PT_PATH_SHADOW_ORIGIN, pt_offset_ray(position, facing_normal))
+        PT_STORE_VEC3(b_pt_paths, path, PT_PATH_SHADOW_DIRECTION, chosen.L)
+        b_pt_paths[PT_AT(path, PT_PATH_SHADOW_NEAR)] = floatBitsToUint(0.0);
+        b_pt_paths[PT_AT(path, PT_PATH_SHADOW_FAR)] = floatBitsToUint(chosen.distance);
+        PT_STORE_VEC3(b_pt_paths, path, PT_PATH_SHADOW_LIGHT, weight * chosen.reflected * (total / chosen_luminance))
+        b_pt_paths[PT_AT(path, PT_PATH_SHADOW_AS_PATH)] = is_sky ? 1u : 0u;
+    }
+    return unshadowed;
+}
+
+/// What a path does at a surface: how much of the surface's own light it takes, the chance it scatters off the surface
+/// rather than goes on through it, and the weights of the two.
+struct pt_choice
+{
+    float light_weight;
+    bool scatters;
+    vec3 weight;
+    /// The path passes the surface as the camera's ray would the raster's: a clipped pixel, not a see-through one.
+    bool is_clip;
+};
+
+/// The choice at a surface of blend @p blend (PT_BLEND_*) that is there by @p coverage, whose emission is @p emissive,
+/// by the uniform number @p u.
+pt_choice pt_choose(uint blend, float coverage, vec3 emissive, float u)
+{
+    pt_choice choice;
+    choice.light_weight = 1.0;
+    choice.scatters = true;
+    choice.weight = vec3_splat(1.0);
+    choice.is_clip = false;
+    if(blend == PT_BLEND_OPAQUE)
+    {
+        choice.scatters = coverage >= 0.5;
+        choice.light_weight = choice.scatters ? 1.0 : 0.0;
+        choice.is_clip = !choice.scatters;
+    }
+    else if(blend == PT_BLEND_TRANSLUCENT)
+    {
+        // The whole surface where its Opacity covers what is behind, what is behind elsewhere.
+        choice.scatters = u < coverage;
+        choice.light_weight = choice.scatters ? 1.0 : 0.0;
+    }
+    else if(blend == PT_BLEND_PREMULTIPLIED)
+    {
+        // Its light whatever its Opacity, and what is behind by what its Opacity leaves.
+        float chance = coverage >= 1.0 ? 1.0 : max(coverage, PT_PREMULTIPLIED_MIN_SCATTER);
+        choice.scatters = u < chance;
+        choice.weight = vec3_splat(choice.scatters ? 1.0 / chance : (1.0 - coverage) / (1.0 - chance));
+    }
+    else if(blend == PT_BLEND_ADDITIVE)
+    {
+        // Its light scaled by its Opacity, and all of what is behind.
+        float chance = 0.5 * coverage;
+        choice.light_weight = coverage;
+        choice.scatters = u < chance;
+        choice.weight = vec3_splat(choice.scatters ? coverage / chance : 1.0 / (1.0 - chance));
+    }
+    else
+    {
+        // What is behind, tinted by its colour where its Opacity covers it.
+        choice.light_weight = 0.0;
+        choice.scatters = false;
+        choice.weight = pt_mean_passed(PT_BLEND_MODULATE, coverage, emissive);
+    }
+    return choice;
+}
+
+/// Where the path from @p ray goes on through a surface: a camera ray stays one through a clipped pixel.
+uint pt_passed_ray(uint ray, bool is_clip)
+{
+    return ray == PT_RAY_SCATTERED || is_clip ? ray : PT_RAY_PASSED;
+}
+
+/**
+ * Shades path @p path at sorted place @p place: what it gathers there, and whether it goes on (@p continues) and casts
+ * a shadow ray (@p casts).
+ */
+void pt_shade(uint path, uint place, out bool continues, out bool casts)
+{
+    continues = false;
+    casts = false;
+    uint instance = b_pt_hits[PT_AT(path, PT_HIT_INSTANCE)];
+    vec3 direction = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_DIRECTION);
+    vec3 throughput = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_THROUGHPUT);
+    vec3 light = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_LIGHT);
+    uint ray = b_pt_paths[PT_AT(path, PT_PATH_RAY)];
+    if(instance == PT_INVALID)
+    {
+        if(ray == PT_RAY_CAMERA)
+        {
+            b_pt_paths[PT_AT(path, PT_PATH_RAY)] = PT_RAY_BACKGROUND;
+        }
+        else
+        {
+            // Weighted against the light sample of the surface the ray scattered off (pt_sample_sky), a bounce before
+            // the last.
+            float weight = 1.0;
+            float total = pt_sky_light_total();
+            if(total > 0.0)
+            {
+                float scatter_density = uintBitsToFloat(b_pt_paths[PT_AT(path, PT_PATH_SCATTER_DENSITY)]);
+                if(scatter_density > 0.0)
+                {
+                    weight = pt_power_heuristic(scatter_density, pt_sky_map_density(direction, total));
+                }
+            }
+            PT_STORE_VEC3(b_pt_paths, path, PT_PATH_LIGHT, light + throughput * sky_radiance(direction) * weight)
+        }
+        return;
+    }
+
+    ivec2 texel = mg_path_hit_texel(place);
+    vec3 position = MG_LOAD_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_POSITION);
+    vec3 face_normal = MG_LOAD_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_FACE_NORMAL);
+    vec3 facing_normal = dot(face_normal, direction) < 0.0 ? face_normal : -face_normal;
+    GBufferDataEmissive emissive = DecodeGBufferEmissiveTexel(texel, s_pt_hit_emissive);
+    float coverage = texelFetch(s_pt_hit_emissive, texel, 0).w;
+    uint blend = (pt_instance_record(instance).w >> PT_INSTANCE_BLEND_SHIFT) & PT_INSTANCE_BLEND_MASK;
+    pt_sampler numbers = PT_PATH_SAMPLER(b_pt_paths, path);
+    pt_choice choice = pt_choose(blend, coverage, emissive.emissive_color, pt_random1(numbers, PT_DIMENSION_BLEND));
+
+    vec3 V = -direction;
+    pt_bxdf s;
+    s.N = facing_normal;
+    s.diffuse_color = vec3_splat(0.0);
+    s.specular_color = vec3_splat(0.0);
+    s.roughness = 1.0;
+    s.lighting_roughness = 1.0;
+    if(choice.light_weight > 0.0 || choice.scatters)
+    {
+        GBufferDataColorAndAO color = DecodeGBufferColorAndAOTexel(texel, s_pt_hit_color);
+        GBufferDataNormalMetalRoughness normal = DecodeGBufferNormalMetalRoughnessTexel(texel, s_pt_hit_normal);
+        s.N = normalize(normal.world_normal);
+        s.diffuse_color = ComputeDiffuseColor(color.base_color, normal.metallic);
+        s.specular_color = ComputeF0(0.5, color.base_color, normal.metallic);
+        s.roughness = MakeRoughnessSafe(normal.roughness);
+        s.lighting_roughness = GetLightingRoughness(normal.roughness);
+    }
+    s.frame = GiReflectionMakeBasis(s.N);
+    s.view_ts = pt_view_in_frame(s, V);
+    s.specular_share = pt_specular_share(s, max(dot(s.N, V), 1e-5));
+    if(choice.light_weight > 0.0)
+    {
+        vec3 weight = throughput * choice.light_weight;
+        vec3 lights = pt_sample_lights(path, s, position, facing_normal, V, weight, numbers, casts);
+        light += weight * (emissive.emissive_color + lights);
+    }
+
+    PT_STORE_VEC3(b_pt_paths, path, PT_PATH_LIGHT, light)
+    if(pt_is_last_bounce())
+    {
+        return;
+    }
+    if(!choice.scatters)
+    {
+        // On through the surface, from its far side, along the same ray.
+        PT_STORE_VEC3(b_pt_paths, path, PT_PATH_ORIGIN, pt_offset_ray(position, -facing_normal))
+        PT_STORE_VEC3(b_pt_paths, path, PT_PATH_THROUGHPUT, throughput * choice.weight)
+        b_pt_paths[PT_AT(path, PT_PATH_RAY)] = pt_passed_ray(ray, choice.is_clip);
+        continues = true;
+        return;
+    }
+
+    // The next ray: one lobe samples it, both weigh it. The specular lobe's half vector is kept as drawn: rebuilt from
+    // the ray, it would lose the precision a mirror's distribution needs.
+    vec2 u = pt_random2(numbers, PT_DIMENSION_DIRECTION);
+    vec3 L;
+    vec3 half_ts;
+    if(pt_random1(numbers, PT_DIMENSION_LOBE) < s.specular_share)
+    {
+        half_ts = GiReflectionSampleGgxVndf(s.view_ts, s.roughness * s.roughness, u.x, u.y);
+        L = reflect(-V, GiReflectionToWorld(s.frame, half_ts));
+    }
+    else
+    {
+        float r = sqrt(u.x);
+        float phi = 2.0 * PI * u.y;
+        L = GiReflectionToWorld(s.frame, vec3(r * cos(phi), r * sin(phi), sqrt(max(1.0 - u.x, 0.0))));
+        half_ts = pt_half_in_frame(s, V, L);
+    }
+    vec3 reflected = pt_evaluate_bxdf(s, V, L, half_ts, s.roughness);
+    float density = pt_scatter_density(s, L, half_ts);
+    if(dot(L, facing_normal) <= 0.0 || density <= 0.0 || dot(reflected, reflected) <= 0.0)
+    {
+        return;
+    }
+    throughput *= choice.weight * reflected / density;
+    if(PT_BOUNCE >= PT_ROULETTE_BOUNCE)
+    {
+        float chance = min(max(throughput.x, max(throughput.y, throughput.z)), PT_ROULETTE_MAX_CHANCE);
+        if(pt_random1(numbers, PT_DIMENSION_ROULETTE) >= chance)
+        {
+            return;
+        }
+        throughput /= chance;
+    }
+    PT_STORE_VEC3(b_pt_paths, path, PT_PATH_ORIGIN, pt_offset_ray(position, facing_normal))
+    PT_STORE_VEC3(b_pt_paths, path, PT_PATH_DIRECTION, L)
+    PT_STORE_VEC3(b_pt_paths, path, PT_PATH_THROUGHPUT, throughput)
+    b_pt_paths[PT_AT(path, PT_PATH_RAY)] = PT_RAY_SCATTERED;
+    if(pt_sky_light_total() > 0.0)
+    {
+        b_pt_paths[PT_AT(path, PT_PATH_SCATTER_DENSITY)] = floatBitsToUint(density);
+    }
+    continues = true;
+}
+
+NUM_THREADS(PT_GROUP_SIZE, 1, 1)
+void main()
+{
+	uint place = gl_GlobalInvocationID.x;
+	uint path = 0u;
+	bool continues = false;
+	bool casts = false;
+	if(place < b_pt_control[PT_QUEUE_IN])
+	{
+		path = b_pt_queues[PT_QUEUE_AT(PT_QUEUE_SORTED, place)];
+		pt_shade(path, place, continues, casts);
+	}
+	PT_GROUP_APPEND(b_pt_queues, b_pt_control, continues ? PT_QUEUE_OUT : PT_INVALID, path)
+	PT_GROUP_APPEND(b_pt_queues, b_pt_control, casts ? PT_QUEUE_SHADOWS : PT_INVALID, path)
+}

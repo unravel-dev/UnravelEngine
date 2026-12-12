@@ -1759,51 +1759,93 @@ struct graph_material_shader_source
     material_graph_binding binding;
 };
 
-/**
- * @brief The part of a graph material's code hash the engine shader files it includes give: each file's fingerprint on
- * a line. Every material's check and compile reads it, so it is computed again only when one of the files changed on
- * disk (the include list comes from their text, so it is valid as long as they are).
- */
+/// A fingerprint of files' contents, each on a line, for a code hash: the files are listed and read again only when
+/// one of them changed on disk (the list comes from their text, so it is valid as long as they are).
+class stamped_fingerprint
+{
+public:
+    /// The fingerprint of the files @p list_files appends to the list it is given.
+    template<typename List>
+    auto get(const List& list_files) -> std::string
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(!are_file_stamps_current(stamps_))
+        {
+            std::vector<fs::path> files;
+            list_files(files);
+            stamps_.clear();
+            fingerprint_.clear();
+            for(const auto& file : files)
+            {
+                stamps_.push_back(make_file_stamp(file));
+                fingerprint_ += "\n" + fs::hash_file_fingerprint(file, true);
+            }
+        }
+        return fingerprint_;
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<file_stamp> stamps_;
+    std::string fingerprint_;
+};
+
+/// The part of a graph material's code hash the engine shader files it includes give. Every material's check and
+/// compile reads it.
 auto get_graph_material_includes_fingerprint() -> std::string
 {
-    static std::mutex mutex;
-    static std::vector<file_stamp> stamps;
-    static std::string fingerprint;
-    std::lock_guard<std::mutex> lock(mutex);
-    if(are_file_stamps_current(stamps))
-    {
-        return fingerprint;
-    }
-    std::vector<fs::path> includes;
-    resolve_graph_material_shader_dependencies(includes);
-    stamps.clear();
-    fingerprint.clear();
-    for(const auto& include : includes)
-    {
-        stamps.push_back(make_file_stamp(include));
-        fingerprint += "\n" + fs::hash_file_fingerprint(include, true);
-    }
-    return fingerprint;
+    static stamped_fingerprint fingerprint;
+    return fingerprint.get(
+        [](std::vector<fs::path>& files)
+        {
+            resolve_graph_material_shader_dependencies(files);
+        });
 }
 
-auto make_graph_material_shader_source(const graph_material& mat, material_graph_quality quality = material_graph_quality::high)
+/// The part of a path hit shader's code hash its main() and what that includes give, beside what every graph
+/// material's includes give.
+auto get_graph_material_path_hit_fingerprint() -> std::string
+{
+    static stamped_fingerprint fingerprint;
+    return fingerprint.get(
+        [](std::vector<fs::path>& files)
+        {
+            const auto main = fs::resolve_protocol("engine:/data/shaders") / get_material_graph_path_hit_main_include();
+            files.push_back(main);
+            resolve_dependencies<gfx::shader>(main, files);
+        });
+}
+
+/// The shader @p options make of @p graph and the hash of its code. Named after no file: materials of the same graph
+/// code (Standard materials of other values) generate the same text and hash, so they share the shader's compile and,
+/// once loaded, its programs. A Quality Switch is resolved into the code, so a graph without one has the same hash at
+/// every quality.
+auto make_graph_material_shader_source(const material_graph& graph, const material_graph_compile_options& options)
     -> graph_material_shader_source
 {
     graph_material_shader_source source;
-    // Named after no file: materials of the same graph code (Standard materials of other values) generate the same
-    // text and hash, so they share the shader's compile and, once loaded, its programs. A Quality Switch is resolved
-    // into the code, so a graph without one has the same hash at every quality.
-    material_graph_compile_options options;
-    options.quality = quality;
-    auto compiled = compile_material_graph(mat.get_graph(), options);
+    auto compiled = compile_material_graph(graph, options);
     source.binding = make_material_graph_binding(compiled);
     source.text = std::move(compiled.shader);
     source.vertex_text = std::move(compiled.vertex_shader);
     std::string hashed = source.text + source.vertex_text;
     hashed += fmt::format("\nshader format {}", ex::get_format_version<gfx::shader>());
     hashed += get_graph_material_includes_fingerprint();
+    if(options.is_path_hit)
+    {
+        hashed += get_graph_material_path_hit_fingerprint();
+    }
     source.code_hash = fs::hash_bytes_fingerprint(hashed.data(), hashed.size());
     return source;
+}
+
+/// The G-buffer shader of graph material @p mat at @p quality.
+auto make_graph_material_shader_source(const graph_material& mat, material_graph_quality quality = material_graph_quality::high)
+    -> graph_material_shader_source
+{
+    material_graph_compile_options options;
+    options.quality = quality;
+    return make_graph_material_shader_source(mat.get_graph(), options);
 }
 
 /// The name a graph material's generated shader compiles under, beside the material: shaderc takes the stage from its
@@ -1900,7 +1942,13 @@ auto compile_graph_material_shader_source(const fs::path& material_path,
                                           const graph_material_shader_source& source,
                                           const fs::path& output) -> bool
 {
-    if(is_graph_material_shader_current(output, source.code_hash) || copy_graph_material_shader_of_same_code(source.code_hash, output))
+    if(is_graph_material_shader_current(output, source.code_hash))
+    {
+        // Compiled in an earlier session: other materials of the same code copy it from here.
+        remember_graph_material_shader(source.code_hash, output);
+        return true;
+    }
+    if(copy_graph_material_shader_of_same_code(source.code_hash, output))
     {
         return true;
     }
@@ -1990,6 +2038,44 @@ auto compile_graph_material_shader(const fs::path& key, const fs::path& output, 
     }
     const auto material_path = resolve_input_file(key);
     return compile_graph_material_shader_source(material_path, make_graph_material_shader_source(*mat, quality), output);
+}
+
+auto get_graph_material_path_hit_shader_file(const std::string& compiled_material_path, const std::string& renderer_extension)
+    -> std::string
+{
+    return get_graph_material_shader_file(compiled_material_path, ".path_hit" + renderer_extension);
+}
+
+auto get_mesh_path_tracer_file(const std::string& compiled_mesh_path) -> std::string
+{
+    return compiled_mesh_path + ".path_trace";
+}
+
+auto is_path_tracer_file(const fs::path& file) -> bool
+{
+    return file.extension() == ".path_trace" || file.stem().extension() == ".path_hit";
+}
+
+auto compile_graph_material_path_hit_shader(const material_graph& graph,
+                                            const fs::path& output,
+                                            std::vector<compiled_shader_variant>& variants) -> bool
+{
+    material_graph_compile_options options;
+    options.is_path_hit = true;
+    const auto source = make_graph_material_shader_source(graph, options);
+    // Named after its file: the compile's messages say which material's hits it shades.
+    if(!compile_graph_material_shader_source(output, source, output))
+    {
+        return false;
+    }
+    compiled_graph_material_shader compiled;
+    if(!load_from_file_bin(output.string(), compiled) || compiled.code_hash != source.code_hash)
+    {
+        APPLOG_ERROR("The path tracer's shader {0} could not be read back after its compile.", output.string());
+        return false;
+    }
+    variants = std::move(compiled.variants);
+    return !variants.empty();
 }
 
 auto is_graph_material_shader_compiled(const fs::path& key, const fs::path& output, material_graph_quality quality) -> bool

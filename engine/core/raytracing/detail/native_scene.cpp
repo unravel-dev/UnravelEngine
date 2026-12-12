@@ -608,12 +608,13 @@ private:
     std::vector<reference> leaf_references_;
 };
 
-/// Rows of a wide node's bounds: the minimum and the maximum along x, then y, then z.
-constexpr uint32_t k_bounds_rows = 6;
+/// Rows of a wide node's bounds: the minimum and the maximum along x, then y, then z, as the GPU tree's.
+constexpr uint32_t k_bounds_rows = gpu_tree::bounds_rows;
 
 /// A child of a wide node or an entry of a traversal stack: a node's index, or a leaf's first triangle block with its
-/// block count in the top bits (Embree tags its node references alike), so a child is one 32-bit word.
-constexpr uint32_t k_leaf_blocks_shift = 29;
+/// block count in the top bits (Embree tags its node references alike), so a child is one 32-bit word. The GPU tree's
+/// children are the same words (gpu_tree::make_leaf).
+constexpr uint32_t k_leaf_blocks_shift = gpu_tree::leaf_blocks_shift;
 constexpr uint32_t k_child_index_mask = (1u << k_leaf_blocks_shift) - 1u;
 static_assert(k_max_leaf_triangles / k_block_triangles < (1u << (32u - k_leaf_blocks_shift)), "block count fits");
 
@@ -1212,6 +1213,38 @@ public:
             }
         }
         return count;
+    }
+
+    auto export_gpu_tree(gpu_tree& out) const -> bool override
+    {
+        static_assert(gpu_tree::lanes == k_node_width && gpu_tree::lanes == k_block_triangles, "four lanes");
+        out.node_bounds.reserve(nodes_.size() * gpu_tree::bounds_rows);
+        out.node_children.reserve(nodes_.size() * gpu_tree::lanes);
+        for(const wide_node& node : nodes_)
+        {
+            std::array<math::vec4, k_bounds_rows> rows = node.bounds;
+            for(uint32_t lane = 0; lane < k_node_width; ++lane)
+            {
+                const bool is_used = lane < node.child_count;
+                out.node_children.push_back(is_used ? node.child[lane] : gpu_tree::empty_child);
+                if(!is_used)
+                {
+                    gpu_tree::set_lane_bounds(rows, lane, math::bbox{});
+                }
+            }
+            out.node_bounds.insert(out.node_bounds.end(), rows.begin(), rows.end());
+        }
+        out.block_corners.reserve(blocks_.size() * gpu_tree::corner_rows);
+        out.block_triangles.reserve(blocks_.size() * gpu_tree::lanes);
+        for(const triangle_block& block : blocks_)
+        {
+            for(const auto* corner : {&block.a, &block.b, &block.c})
+            {
+                out.block_corners.insert(out.block_corners.end(), corner->begin(), corner->end());
+            }
+            out.block_triangles.insert(out.block_triangles.end(), block.id.begin(), block.id.end());
+        }
+        return true;
     }
 
 private:

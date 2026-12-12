@@ -92,17 +92,24 @@ vec3 GiReflectionSampleGgxVndf(vec3 view_ts, float alpha, float u1, float u2)
 	return normalize(vec3(alpha * h.x, alpha * h.y, max(1e-6, h.z)));
 }
 
-/// Solid-angle density of the sampler above, evaluated at `half_ts`. The resolve divides a
-/// neighbour's radiance by this to re-weight its sample under the CENTRE pixel's lobe.
-float GiReflectionVndfPdf(vec3 view_ts, vec3 half_ts, float alpha)
+/// The density GiReflectionSampleGgxVndf draws a reflected direction with, over the GGX distribution at its half vector:
+/// the direction's density is the distribution times this.
+float GiReflectionVndfDirectionPdfOverNdf(vec3 view_ts, float alpha)
 {
 	float a2 = alpha * alpha;
 	float n_dot_v = view_ts.z;
-	float v_dot_h = max(dot(view_ts, half_ts), 0.0);
-	float d = GiReflectionNdf(alpha, half_ts.z);
 	float k = GiReflectionVndfCapBound(view_ts, alpha);
 	float denom = k * n_dot_v + sqrt(max(n_dot_v * (n_dot_v - n_dot_v * a2) + a2, 0.0));
-	return (2.0 * v_dot_h * d) / max(denom, 1e-8);
+	return 0.5 / max(denom, 1e-8);
+}
+
+/// Solid-angle density of GiReflectionSampleGgxVndf, evaluated at `half_ts`. The resolve divides a
+/// neighbour's radiance by this to re-weight its sample under the CENTRE pixel's lobe.
+float GiReflectionVndfPdf(vec3 view_ts, vec3 half_ts, float alpha)
+{
+	float v_dot_h = max(dot(view_ts, half_ts), 0.0);
+	float d = GiReflectionNdf(alpha, half_ts.z);
+	return 4.0 * v_dot_h * d * GiReflectionVndfDirectionPdfOverNdf(view_ts, alpha);
 }
 
 /// BRDF-over-pdf weight of a sample that arrives along `direction` at a surface whose lobe

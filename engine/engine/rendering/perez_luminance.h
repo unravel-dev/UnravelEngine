@@ -85,6 +85,13 @@ struct irradiance_perez_params
 auto compute_perez_horizontal_irradiance(const irradiance_perez_params& perez) -> float;
 
 /**
+ * @brief The mean luminance of this sky at unit exposition over the hemisphere directions of the irradiance SH bake
+ * (the same samples and chain as compute_perez_horizontal_irradiance): the grey sky_radiance.sh turns the sky toward
+ * under cloud cover.
+ */
+auto compute_perez_mean_luminance(const irradiance_perez_params& perez) -> float;
+
+/**
  * @brief Fills the Perez parameters for the SH bake and the sky dome.
  * @param sun_intensity The directional light's luminous intensity in engine units (0 = no
  *        sun: the fixed conversion). The sky then lights a horizontal surface with

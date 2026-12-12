@@ -125,6 +125,9 @@ struct view_stats
 /// whose frequency bgfx does not report gives 0.
 auto get_view_stats(const bgfx::Stats& stats) -> std::vector<view_stats>;
 
+/// The GPU time of the frame @p stats describe, in milliseconds; 0 where bgfx reports no GPU timer frequency.
+auto get_frame_gpu_ms(const bgfx::Stats& stats) -> double;
+
 /// Camera views store reversed depth: the near plane at device depth 1, the far plane at 0, cleared to 0 and
 /// tested nearer-is-greater. Shadow maps and GI card captures keep standard depth. Mirrored by DEPTH_NEAR / DEPTH_FAR
 /// in engine_data/data/shaders/shaderlib.sh (suite "depth convention").

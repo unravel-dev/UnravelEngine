@@ -735,11 +735,12 @@ void deferred::render_post_processing(const run_context& run,
                                       const gfx::frame_buffer::ptr& output,
                                       bool is_upscaled)
 {
-    const gfx::frame_buffer::ptr resolved = run_taa_pass(run.cam, run.rview, lit.color, run.params, lit.particle_reactive);
+    const gfx::frame_buffer::ptr taa_resolved = run_taa_pass(run.cam, run.rview, lit.color, run.params, lit.particle_reactive);
     // Scene-referred history for next frame's SSR trace and GI far-field. Taken after TAA
     // (temporally stable) and before bloom/tonemap/UI (still linear HDR, no display encode,
     // no interface pixels). Only kept while a consumer exists.
-    snapshot_prev_scene_color(run.rview, resolved, run.cam, has_scene_history_reader(run.params));
+    snapshot_prev_scene_color(run.rview, taa_resolved, run.cam, has_scene_history_reader(run.params));
+    const gfx::frame_buffer::ptr resolved = get_shown_lit_image(run, taa_resolved);
     run_auto_exposure_pass(run.rview, run.cam, resolved, run.params, run.dt);
     // After the history the reflections read and the exposure meter, so neither feeds back; what they add blooms.
     run_post_process_materials(run, material_post_process_location::before_bloom, resolved);
@@ -748,6 +749,17 @@ void deferred::render_post_processing(const run_context& run,
     const gfx::frame_buffer::ptr tonemapped = run_tonemapping_pass(run.rview, resolved, bloom, output, run.params, is_upscaled);
     run_post_process_materials(run, material_post_process_location::after_tonemapping, tonemapped);
     run_fxaa_pass(run.rview, tonemapped, output, run.params, is_upscaled);
+}
+
+auto deferred::get_shown_lit_image(const run_context& run, const gfx::frame_buffer::ptr& resolved) -> gfx::frame_buffer::ptr
+{
+    if(!run.params.replace_lit_image)
+    {
+        return resolved;
+    }
+    const lit_image lit{resolved, run.scn, run.cam, run.rview, run.render_mask, get_pre_exposure(run.rview), sky_radiance_};
+    gfx::frame_buffer::ptr replaced = run.params.replace_lit_image(lit);
+    return replaced ? replaced : resolved;
 }
 
 void deferred::render_overlays(const run_context& run,

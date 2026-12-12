@@ -87,7 +87,7 @@ void gpu_light_buffer::ensure_capacity(uint32_t required_vec4)
     buffer_uploaded_ = false;
 }
 
-void gpu_light_buffer::update(scene& scn)
+void gpu_light_buffer::update(scene& scn, intensity_kind kind)
 {
     APP_SCOPE_PERF("Rendering/GPU Light Buffer");
     data_.clear();
@@ -98,10 +98,12 @@ void gpu_light_buffer::update(scene& scn)
         {
             entities_.push_back(entity);
             const auto& light = light_comp.get_light();
-            // A light that adds nothing to the GI (disabled, or indirect intensity 0) keeps a record
+            // A light that adds nothing (disabled, or for the GI an indirect intensity of 0) keeps a record
             // with zero intensity and no shadows: the record order and count stay stable, so turning
             // a light on or off relights only its own reach instead of the whole scene.
-            const bool contributes = light_comp.is_enabled() && light.indirect_intensity > 0.0f;
+            const float intensity = kind == intensity_kind::indirect ? light.intensity * light.indirect_intensity
+                                                                      : light.intensity;
+            const bool contributes = light_comp.is_enabled() && intensity > 0.0f;
             const auto world_transform = light_component::get_light_frame(transform_comp.get_transform_global());
             const auto position = world_transform.get_position();
             const auto direction = world_transform.z_unit_axis();
@@ -138,7 +140,7 @@ void gpu_light_buffer::update(scene& scn)
             dst[8] = light_color_linear.x;
             dst[9] = light_color_linear.y;
             dst[10] = light_color_linear.z;
-            dst[11] = contributes ? light.intensity * light.indirect_intensity : 0.0f;
+            dst[11] = contributes ? intensity : 0.0f;
             dst[12] = cos_inner;
             dst[13] = cos_outer;
             // The emitter, as the direct pass gets it in u_light_source.
@@ -150,13 +152,6 @@ void gpu_light_buffer::update(scene& scn)
             dst[18] = source_axis.z;
             ++light_count_;
         });
-    if(data_.empty())
-    {
-        // Nothing to upload; the reset hash makes the next populated frame upload whatever it holds.
-        content_hash_ = fnv_offset_basis;
-        return;
-    }
-    ensure_capacity(uint32_t(data_.size() / 4u));
     // FNV-1a over the exact bytes the GPU receives gates the upload: re-staging an unchanged
     // light set every frame is, on Vulkan, continuous staging-allocator churn for identical bytes.
     uint64_t hash = fnv_offset_basis;
@@ -165,6 +160,17 @@ void gpu_light_buffer::update(scene& scn)
     {
         hash = (hash ^ bytes[i]) * fnv_prime;
     }
+    if(hash != content_hash_)
+    {
+        ++revision_;
+    }
+    if(data_.empty())
+    {
+        // Nothing to upload; the next populated frame's hash differs and uploads whatever it holds.
+        content_hash_ = hash;
+        return;
+    }
+    ensure_capacity(uint32_t(data_.size() / 4u));
     if(hash == content_hash_ && buffer_uploaded_)
     {
         return;

@@ -1,0 +1,23 @@
+[code]
+/*
+ * The path tracer's indirect dispatches over its queues (pt_common.sh), after a bounce's shade filled them: over the
+ * paths of the queue the next bounce traces (u_pt_layout.y), and over the shadow rays the bounce cast, which its first
+ * round traces. Empties the pending queue that round fills.
+ */
+
+#include "bgfx_compute.sh"
+#include "common.sh"
+#include "pt_common.sh"
+
+BUFFER_RW(b_pt_control, uint, PT_CONTROL_STAGE);
+BUFFER_RW(b_pt_args, uvec4, PT_ARGS_STAGE);
+
+NUM_THREADS(1, 1, 1)
+void main()
+{
+	uint paths = PT_QUEUE_IN < PT_QUEUES ? b_pt_control[PT_QUEUE_IN] : 0u;
+	uint shadows = b_pt_control[PT_QUEUE_SHADOWS];
+	dispatchIndirect(b_pt_args, PT_ARGS_RAYS, pt_group_count(paths), 1u, 1u);
+	dispatchIndirect(b_pt_args, PT_ARGS_SHADOWS, pt_group_count(shadows), 1u, 1u);
+	b_pt_control[PT_QUEUE_PENDING_A] = 0u;
+}

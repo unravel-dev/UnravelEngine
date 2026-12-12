@@ -8,6 +8,7 @@
 #include <engine/rendering/debug_draw_renderer.h>
 #include <engine/rendering/instanced_draw_list.h>
 #include <engine/rendering/morph_deformer.h>
+#include <engine/rendering/pipeline/lit_image.h>
 #include <graphics/frame_buffer.h>
 #include <graphics/render_view.h>
 #include <graphics/debugdraw.h>
@@ -61,6 +62,9 @@ struct view_render_params
     /// Draws the view's own overlays over its image, after the debug shapes and before the screen-space UI, so the
     /// game's UI stays on top: the editor's Game view draws the navigation overlay there. Empty: none.
     std::function<void(const camera& cam, const gfx::render_view& rview)> draw_overlays;
+    /// Replaces the lit scene the view's post-processing shows (pipeline::run_params::replace_lit_image): the
+    /// editor's reference path tracer. Empty: the lit scene is shown.
+    std::function<gfx::frame_buffer::ptr(const rendering::lit_image& lit)> replace_lit_image;
 };
 
 /**
