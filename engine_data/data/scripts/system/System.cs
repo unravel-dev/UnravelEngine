@@ -58,44 +58,47 @@ namespace Unravel.Core
     }
 
     /// <summary>
-    /// Provides global timing information for gameplay scripts.
+    /// Provides global timing information for gameplay scripts. The engine sets these values before
+    /// scripts run each frame, and scripts read them. <see cref="timeScale"/> is the one a script sets.
     /// </summary>
     public static class Time
     {
         /// <summary>
         /// Elapsed time in seconds since play began.
         /// </summary>
-        public static float time;
+        public static float time { get; internal set; }
 
         /// <summary>
         /// Seconds since the previous update frame (scaled by <see cref="timeScale"/>).
         /// </summary>
-        public static float deltaTime;
+        public static float deltaTime { get; internal set; }
 
         /// <summary>
         /// Seconds since the previous update frame, not scaled by <see cref="timeScale"/>.
         /// </summary>
-        public static float unscaledDeltaTime;
+        public static float unscaledDeltaTime { get; internal set; }
 
         /// <summary>
         /// Real seconds since the application started, whatever the time scale.
         /// </summary>
-        public static float realtimeSinceStartup;
+        public static float realtimeSinceStartup { get; internal set; }
 
         internal static float _timeScale = 1.0f;
 
         /// <summary>
         /// Seconds for the current fixed update step.
         /// </summary>
-        public static float fixedDeltaTime;
+        public static float fixedDeltaTime { get; internal set; }
 
         /// <summary>
         /// Number of update frames since play began.
         /// </summary>
-        public static long frameCount;
+        public static long frameCount { get; internal set; }
 
         /// <summary>
-        /// Gets or sets the time scale for the application.
+        /// Gets or sets the time scale for the application: 1 is normal speed and 0.5 half speed.
+        /// <see cref="deltaTime"/> follows it. <see cref="unscaledDeltaTime"/> and
+        /// <see cref="realtimeSinceStartup"/> do not.
         /// </summary>
         public static float timeScale
         {
