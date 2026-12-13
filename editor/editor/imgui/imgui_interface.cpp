@@ -1,4 +1,5 @@
 #include "imgui_interface.h"
+#include "failure_page.h"
 #include "imgui/imgui.h"
 #include "integration/imgui_style.h"
 #include "loading_page.h"
@@ -13,9 +14,21 @@
 #include <logging/logging.h>
 
 #include <string>
+#include <thread>
 
 namespace unravel
 {
+namespace
+{
+/// The pause between the frames of the failure page: it waits on the user and changes only when they act.
+constexpr auto FAILURE_PAGE_FRAME_PAUSE = std::chrono::milliseconds(15);
+
+/// Whether an event asks the application to end: the system's quit or the close button of a window.
+auto is_quit_request(const os::event& e) -> bool
+{
+    return e.type == os::events::quit || (e.type == os::events::window && e.window.type == os::window_event_id::close);
+}
+} // namespace
 
 imgui_interface::imgui_interface(rtti::context& ctx)
 {
@@ -89,28 +102,69 @@ void imgui_interface::render_loading_frame(rtti::context& ctx, const loading_scr
         imguiProcessEvent(e);
     }
 
-    // The events above never reach the renderer, so a resize during loading is picked up here.
+    present_screen(ctx,
+                   [this, &ctx, &screen]()
+                   {
+                       loading_page_.draw(ctx, screen);
+                   });
+}
+
+void imgui_interface::show_failure_page(rtti::context& ctx,
+                                        const std::string& module,
+                                        const loading_screen::failure& reason)
+{
+    if(!ctx.get_cached<renderer>().get_main_window())
+    {
+        return;
+    }
+    failure_page page(module, reason);
+    while(!page.is_closed())
+    {
+        os::event e{};
+        while(os::poll_event(e))
+        {
+            if(is_quit_request(e))
+            {
+                page.close();
+            }
+            imguiProcessEvent(e);
+        }
+        present_screen(ctx,
+                       [&page]()
+                       {
+                           page.draw();
+                       });
+        std::this_thread::sleep_for(FAILURE_PAGE_FRAME_PAUSE);
+    }
+}
+
+void imgui_interface::present_screen(rtti::context& ctx, const std::function<void()>& draw_page)
+{
+    auto& rend = ctx.get_cached<renderer>();
+    auto window = rend.get_main_window();
+    if(!window)
+    {
+        return;
+    }
+
+    // The events a page pumps never reach the renderer, so a resize while it shows is picked up here.
     rend.sync_main_surface();
     auto& present_pass = window->begin_present_pass();
     present_pass.clear();
 
-    for(int i = 0; i < 1; ++i)
-    {
-        imguiBeginFrame(1.0f / 60.0f);
-        loading_page_.draw(ctx, screen);
-    
-        auto& main_surface = window->get_surface();
-        gfx::render_pass pass("ImGui/Loading Pass");
-        pass.bind(main_surface.get());
-        imguiEndFrame(pass.id);
-    
-        gfx::render_pass end_pass(gfx::render_pass::get_max_pass_id(), "Backbuffer/Loading Present");
-        end_pass.bind();
-        gfx::frame();
-    }
+    imguiBeginFrame(1.0f / 60.0f);
+    draw_page();
+
+    auto& main_surface = window->get_surface();
+    gfx::render_pass pass("ImGui/Loading Pass");
+    pass.bind(main_surface.get());
+    imguiEndFrame(pass.id);
+
+    gfx::render_pass end_pass(gfx::render_pass::get_max_pass_id(), "Backbuffer/Loading Present");
+    end_pass.bind();
+    gfx::frame();
 
     gfx::render_pass::reset();
-
 }
 
 void imgui_interface::on_os_event(rtti::context& ctx, os::event& e)

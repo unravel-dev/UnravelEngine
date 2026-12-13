@@ -18,8 +18,33 @@ namespace unravel
 struct loading_screen
 {
     using clock = std::chrono::steady_clock;
+
+    /// One thing the user does to get past a failure.
+    struct fix_step
+    {
+        /// What to do, as a sentence.
+        std::string text;
+        /// A command to run in a terminal; empty when the step has none.
+        std::string command;
+        /// A web page the step needs, such as a download; empty when the step has none.
+        std::string link;
+    };
+
+    /// Why loading failed and how the user fixes it.
+    struct failure
+    {
+        /// A heading for the failure; empty for a plain message.
+        std::string title;
+        /// What went wrong, in a sentence or two.
+        std::string message;
+        /// What the module found while it looked, a line each.
+        std::vector<std::string> findings;
+        /// The fix, in order; empty when there is no known fix.
+        std::vector<fix_step> steps;
+    };
+
     using visualizer_fn = std::function<void(const loading_screen&)>;
-    using on_fail_fn = std::function<void(const std::string& module, const std::string& message)>;
+    using on_fail_fn = std::function<void(const std::string& module, const failure& reason)>;
 
     /// A module of the session that has finished, with how long it took.
     struct module_record
@@ -45,13 +70,17 @@ struct loading_screen
     void log(const std::string& message);
     /// Redraws while the module waits on work that reports no progress of its own, e.g. a job.
     void refresh();
+    /// Fails the session with a message alone.
     void fail(const std::string& message);
+    /// Fails the session with what was found and the steps that fix it.
+    void fail(const failure& reason);
 
     /// Convenience: if `result` is false and no error was set, auto-fails with the current module name.
     auto check(bool result) -> bool;
 
     auto has_failed() const -> bool;
     auto error_message() const -> const std::string&;
+    auto get_failure() const -> const failure&;
 
     auto is_session_active() const -> bool;
     auto session_title() const -> const std::string&;
@@ -83,10 +112,14 @@ private:
     std::string item_;
 
     bool failed_{};
-    std::string error_msg_;
+    failure failure_;
 
     visualizer_fn visualizer_;
     on_fail_fn on_fail_;
 };
+
+/// A failure as plain text, for a log line or a message box that shows text alone: the message, the findings
+/// and the numbered steps with their commands and links.
+auto to_text(const loading_screen::failure& reason) -> std::string;
 
 } // namespace unravel

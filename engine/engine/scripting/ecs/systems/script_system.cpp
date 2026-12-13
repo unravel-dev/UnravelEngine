@@ -17,6 +17,7 @@
 #include <engine/scripting/ecs/components/script_component.h>
 #include <engine/scripting/script.h>
 
+#include "dotnet_install_help.h"
 #include "script_value_encoding.h"
 #include "bindings/material_script_helpers.h"
 #include "bindings/script_bindings.h"
@@ -481,12 +482,16 @@ auto script_system::find_dotnet_paths(const rtti::context& ctx) -> dotnet::compi
         }
     }
 
+#if DOTNETPP_BACKEND_MONO
     {
         const auto& names = dotnet::get_common_executable_names();
         const auto& paths = dotnet::get_common_executable_paths();
 
         result.msc_executable = fs::find_program(names, paths).make_preferred().string();
     }
+#endif
+    // CoreCLR compiles with the dotnet of the root the runtime starts from, which init finds: a dotnet from
+    // another folder would run the compiler on that folder's runtimes.
 
     APPLOG_TRACE("DOTNET_PATHS:");
     APPLOG_TRACE("Assembly path - {}", result.assembly_dir);
@@ -570,22 +575,33 @@ script_system::script_system(rtti::context& ctx, cmd_line::parser& parser)
                                      "How the .NET runtime is started (auto|hostfxr|coreclr).");
 }
 
-auto validate_paths(const dotnet::compiler_paths& paths, bool is_deploy_mode) -> bool
-{
 #if DOTNETPP_BACKEND_MONO
-    (void)is_deploy_mode;
+auto validate_paths(const dotnet::compiler_paths& paths) -> bool
+{
     return !paths.assembly_dir.empty() && !paths.config_dir.empty() && !paths.msc_executable.empty();
-#else
-    if(is_deploy_mode)
-    {
-        // Deployed games load precompiled assemblies, so no compiler is
-        // required. The runtime comes from the bundled dotnet root
-        // (config_dir) or, if absent, from the machine install.
-        return true;
-    }
-    return !paths.msc_executable.empty();
-#endif
 }
+#else
+/// Who runs the scripts: a deployed game runs precompiled assemblies, the editor also compiles them.
+auto get_dotnet_user(const rtti::context& ctx) -> dotnet_user
+{
+    return ctx.has<deploy>() ? dotnet_user::game : dotnet_user::editor;
+}
+
+/// Why the runtime did not start: none of the target version is installed, or one is and failed.
+auto make_start_failure(const rtti::context& ctx, const dotnet::compiler_paths& paths) -> loading_screen::failure
+{
+    const auto installs = dotnet::find_dotnet_installs(paths);
+    const auto problem =
+        has_runtime_for(installs, paths.dotnet_version) ? dotnet_problem::start_failed : dotnet_problem::no_runtime;
+    return make_dotnet_failure(problem, get_dotnet_user(ctx), installs, paths.dotnet_version);
+}
+
+/// Whether the editor can compile scripts: an SDK of the target version or newer brings its C# compiler.
+auto has_compiler_sdk() -> bool
+{
+    return !dotnet::get_compiler_sdk_version().empty();
+}
+#endif
 
 auto script_system::init(rtti::context& ctx, const cmd_line::parser& parser) -> bool
 {
@@ -614,17 +630,14 @@ auto script_system::init(rtti::context& ctx, const cmd_line::parser& parser) -> 
 
     auto mono_paths = find_dotnet_paths(ctx);
 
-    if(!validate_paths(mono_paths, ctx.has<deploy>()))
-    {
 #if DOTNETPP_BACKEND_MONO
+    if(!validate_paths(mono_paths))
+    {
         ctx.get_cached<loading_screen>().fail(
             "Failed to locate Mono C#. Please install it from - https://www.mono-project.com/download/stable/");
-#else
-        ctx.get_cached<loading_screen>().fail(
-            "Failed to locate the .NET runtime. Please install it from - https://dotnet.microsoft.com/download");
-#endif
         return false;
     }
+#endif
 
     debug_config_.enable_debugging = true;
 
@@ -660,6 +673,16 @@ auto script_system::init(rtti::context& ctx, const cmd_line::parser& parser) -> 
                     dotnet::get_runtime_version(),
                     get_runtime_host_name(dotnet::get_runtime_host()),
                     dotnet::get_runtime_framework_dir());
+        if(get_dotnet_user(ctx) == dotnet_user::editor && !has_compiler_sdk())
+        {
+            ctx.get_cached<loading_screen>().fail(make_dotnet_failure(dotnet_problem::no_sdk,
+                                                                      dotnet_user::editor,
+                                                                      dotnet::find_dotnet_installs(mono_paths),
+                                                                      mono_paths.dotnet_version,
+                                                                      dotnet::get_runtime_version()));
+            return false;
+        }
+        APPLOG_INFO("Scripts compile with the .NET SDK {}", dotnet::get_compiler_sdk_version());
 #endif
         bind_internal_calls(ctx);
 
@@ -686,8 +709,7 @@ auto script_system::init(rtti::context& ctx, const cmd_line::parser& parser) -> 
         "Failed to initialize Mono C#. Please install it from - https://www.mono-project.com/download/stable/");
     return false;
 #else
-    ctx.get_cached<loading_screen>().fail(
-        "Failed to initialize the .NET runtime. Please install it from - https://dotnet.microsoft.com/download");
+    ctx.get_cached<loading_screen>().fail(make_start_failure(ctx, mono_paths));
     return false;
 #endif
 }

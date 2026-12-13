@@ -81,14 +81,19 @@ void loading_screen::refresh()
 
 void loading_screen::fail(const std::string& message)
 {
-    failed_ = true;
-    error_msg_ = message;
+    fail(failure{.message = message});
+}
 
-    APPLOG_CRITICAL("Loading [{}] {}", module_, message);
+void loading_screen::fail(const failure& reason)
+{
+    failed_ = true;
+    failure_ = reason;
+
+    APPLOG_CRITICAL("Loading [{}] {}", module_, to_text(reason));
 
     if(on_fail_)
     {
-        on_fail_(fmt::format("Loading [{}]", module_), message);
+        on_fail_(fmt::format("Loading [{}]", module_), reason);
     }
 }
 
@@ -108,7 +113,43 @@ auto loading_screen::has_failed() const -> bool
 
 auto loading_screen::error_message() const -> const std::string&
 {
-    return error_msg_;
+    return failure_.message;
+}
+
+auto loading_screen::get_failure() const -> const failure&
+{
+    return failure_;
+}
+
+auto to_text(const loading_screen::failure& reason) -> std::string
+{
+    std::string text = reason.message;
+    if(!reason.findings.empty())
+    {
+        text += "\n\nFound:";
+        for(const auto& finding : reason.findings)
+        {
+            text += "\n  " + finding;
+        }
+    }
+    if(!reason.steps.empty())
+    {
+        text += "\n\nTo fix it:";
+    }
+    for(size_t i = 0; i < reason.steps.size(); ++i)
+    {
+        const auto& step = reason.steps[i];
+        text += fmt::format("\n{}. {}", i + 1, step.text);
+        if(!step.command.empty())
+        {
+            text += "\n   " + step.command;
+        }
+        if(!step.link.empty())
+        {
+            text += "\n   " + step.link;
+        }
+    }
+    return text;
 }
 
 auto loading_screen::is_session_active() const -> bool

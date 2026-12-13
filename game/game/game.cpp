@@ -404,9 +404,9 @@ auto game::init(const cmd_line::parser& parser) -> bool
 {
     auto& ctx = engine::context();
     auto& ls = ctx.get_cached<loading_screen>();
-    ls.set_on_fail([](const std::string&, const std::string& message)
+    ls.set_on_fail([](const std::string&, const loading_screen::failure& reason)
     {
-        show_start_failure(message);
+        show_start_failure(to_text(reason));
     });
 
     ls.begin_module("Game Files");

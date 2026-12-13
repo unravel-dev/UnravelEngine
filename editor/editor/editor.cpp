@@ -127,9 +127,13 @@ auto editor::init(const cmd_line::parser& parser) -> bool
     auto& ls = ctx.get_cached<loading_screen>();
     ls.begin_session("Starting the editor");
 
-    ls.set_on_fail([](const std::string& module, const std::string& message) -> void
+    // Until the editor UI is up, a failure shows in a message box of the system, as text.
+    ls.set_on_fail([](const std::string& module, const loading_screen::failure& reason) -> void
     {
-        native::message_box(message, native::dialog_type::ok, native::icon_type::error, module);
+        native::message_box(to_text(reason),
+                            native::dialog_type::ok,
+                            native::icon_type::error,
+                            reason.title.empty() ? module : reason.title);
     });
 
     // Peek project boot settings (if -p/--project) before cold system init.
@@ -175,6 +179,11 @@ auto editor::init(const cmd_line::parser& parser) -> bool
     ls.set_visualizer([&imgui, &ctx](const loading_screen& screen) -> void
     {
         imgui.render_loading_frame(ctx, screen);
+    });
+    // From here a failure shows on a page of the editor, whose commands copy with a click.
+    ls.set_on_fail([&imgui, &ctx](const std::string& module, const loading_screen::failure& reason) -> void
+    {
+        imgui.show_failure_page(ctx, module, reason);
     });
 
 

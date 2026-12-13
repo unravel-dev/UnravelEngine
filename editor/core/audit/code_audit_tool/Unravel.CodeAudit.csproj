@@ -6,7 +6,7 @@
   <PropertyGroup>
     <!-- Driven by CMake (CLRPP_DOTNET_VERSION) via -p:CodeAuditDotnetVersion; the value here is the fallback for
          standalone builds. -->
-    <CodeAuditDotnetVersion Condition="'$(CodeAuditDotnetVersion)' == ''">9.0</CodeAuditDotnetVersion>
+    <CodeAuditDotnetVersion Condition="'$(CodeAuditDotnetVersion)' == ''">10.0</CodeAuditDotnetVersion>
     <TargetFramework>net$(CodeAuditDotnetVersion)</TargetFramework>
     <OutputType>Exe</OutputType>
     <LangVersion>latest</LangVersion>

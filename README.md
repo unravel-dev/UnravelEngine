@@ -69,8 +69,14 @@ JPG, TGA, DDS, KTX, HDR) and audio (WAV, MP3, OGG Vorbis, FLAC).
 
 1. Download the latest editor for Windows or Linux from
    [Releases](https://github.com/unravel-dev/UnravelEngine/releases) and unzip it.
-2. Install the [.NET SDK](https://dotnet.microsoft.com/download) (10 recommended, 9 at least).
-   Scripts compile with the `dotnet` CLI, so a .NET runtime alone is not enough.
+2. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). Scripts compile with
+   it, so a .NET runtime alone is not enough. On Linux, Microsoft's install script puts it in your home
+   folder on any distribution, Ubuntu 20.04 included; without .NET 10 the editor shows these steps:
+
+   ```bash
+   curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+   bash /tmp/dotnet-install.sh --channel 10.0 --install-dir "$HOME/.dotnet"
+   ```
 3. Run `unravel-editor` (`unravel-editor.exe` on Windows).
 
 Requirements: 64-bit Windows 10 / 11 or Linux (Ubuntu 20.04 or newer), and a GPU with
@@ -117,7 +123,7 @@ when it built that player.
 The setup scripts are in the repository root. Run the `.sh` ones as your own user with
 `bash <script>.sh` (they ask for `sudo` themselves), and the `.ps1` ones with
 `powershell -ExecutionPolicy Bypass -File <script>.ps1`, which allows the script for that run only.
-The editor also builds with the .NET SDK 9; the Android player needs 10. Ubuntu 20.04's CMake is
+Ubuntu 20.04's CMake is
 3.16: take a newer one from [CMake's releases](https://github.com/Kitware/CMake/releases).
 
 **Windows**

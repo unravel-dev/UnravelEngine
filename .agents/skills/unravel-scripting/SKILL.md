@@ -214,8 +214,11 @@ dotnetpp:
 - Expose an engine feature, a component or a value type to C#: [add-script-api.md](add-script-api.md).
 - Domain unload, `[AutoStaticsCleanup]`, leak reports, bridge files: [domain-unload.md](domain-unload.md).
 - Async model, cancellation and the pump: [async-scripts.md](async-scripts.md).
-- Requirements: a .NET SDK at or above `CLRPP_DOTNET_VERSION` (9.0,
-  `deps/dotnetpp/dotnetpp/clrpp/CMakeLists.txt`) on `PATH`; `dotnet --info` lists it.
+- Requirements: a .NET SDK at or above `CLRPP_DOTNET_VERSION` (10.0, forced in
+  `deps/dotnetpp/CMakeLists.txt`) on `PATH`; `dotnet --info` lists it. The editor starts the newest
+  .NET 10 runtime of the roots clrpp searches (`DOTNET_ROOT` alone when set, else the system folders
+  and `~/.dotnet`) and compiles with an SDK of that root; when none will do, script_system fails the
+  start with install steps for the platform (`engine/engine/scripting/ecs/systems/dotnet_install_help.cpp`).
 
 ## Verify
 

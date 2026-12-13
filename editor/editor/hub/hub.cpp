@@ -22,6 +22,7 @@
 #include <imgui/imgui.h>
 #include <imgui_widgets/markdown.h>
 #include <memory>
+#include <utility>
 
 namespace unravel
 {
@@ -59,6 +60,7 @@ auto hub::init(rtti::context& ctx) -> bool
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
 
     panels_.init(ctx);
+    are_panels_initialized_ = true;
 
     return true;
 }
@@ -68,7 +70,10 @@ auto hub::deinit(rtti::context& ctx) -> bool
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
 
     deployment::end_android_game_session();
-    panels_.deinit(ctx);
+    if(std::exchange(are_panels_initialized_, false))
+    {
+        panels_.deinit(ctx);
+    }
     start_page_.release();
 
     return true;

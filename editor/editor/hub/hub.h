@@ -42,6 +42,8 @@ private:
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
 
     imgui_panels panels_{};
+    /// Whether init set the panels up: an editor whose start failed before the hub deinits it all the same.
+    bool are_panels_initialized_{};
 
     /// Shown while no project is open.
     start_page start_page_{};
