@@ -40,7 +40,7 @@ enum class clone_identity
     /// originals exist. The fastest; what scene::clone_entity uses.
     entity_ids,
     /// Entity uuids: the copy loads into any registry at any later time, and a reference to an entity
-    /// outside it finds the entity with that uuid wherever the copy lands. What the editor's clipboard uses.
+    /// outside it finds the entity with that uuid wherever the copy lands. What a clipboard uses.
     uuids,
 };
 

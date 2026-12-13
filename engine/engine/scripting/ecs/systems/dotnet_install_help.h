@@ -19,11 +19,13 @@ enum class dotnet_problem
     no_sdk,
 };
 
-/// Who meets the problem: the editor compiles scripts and needs the SDK, a game runs them on the runtime alone.
-enum class dotnet_user
+/// What scripts need of .NET where they start.
+enum class dotnet_requirement
 {
-    editor,
-    game,
+    /// The SDK, which brings the C# compiler: the scripts are built from their sources.
+    sdk,
+    /// The runtime alone: the scripts run libraries built beforehand.
+    runtime,
 };
 
 #if !DOTNETPP_BACKEND_MONO
@@ -38,7 +40,7 @@ auto has_runtime_for(const dotnet::dotnet_installs& installs, const std::string&
  * @param started_runtime For no_sdk: the version of the runtime that started.
  */
 auto make_dotnet_failure(dotnet_problem problem,
-                         dotnet_user user,
+                         dotnet_requirement requirement,
                          const dotnet::dotnet_installs& installs,
                          const std::string& target_version,
                          const std::string& started_runtime = {}) -> loading_screen::failure;

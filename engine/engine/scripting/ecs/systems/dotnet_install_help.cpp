@@ -48,14 +48,9 @@ auto join_as_list(const std::vector<std::string>& names) -> std::string
 }
 
 /// What the user installs: the SDK compiles scripts, the runtime runs them.
-auto get_product_name(dotnet_user user, int major) -> std::string
+auto get_product_name(dotnet_requirement requirement, int major) -> std::string
 {
-    return fmt::format(".NET {} {}", major, user == dotnet_user::editor ? "SDK" : "Runtime");
-}
-
-auto get_app_name(dotnet_user user) -> const char*
-{
-    return user == dotnet_user::editor ? "editor" : "game";
+    return fmt::format(".NET {} {}", major, requirement == dotnet_requirement::sdk ? "SDK" : "Runtime");
 }
 
 /// The versions of installs in one dotnet root, oldest first.
@@ -109,19 +104,19 @@ auto group_by_root(const dotnet::dotnet_installs& installs) -> std::vector<std::
 }
 
 /// A line per dotnet root that holds anything; one line when none does.
-auto describe_installs(dotnet_user user, const dotnet::dotnet_installs& installs) -> std::vector<std::string>
+auto describe_installs(dotnet_requirement requirement, const dotnet::dotnet_installs& installs)
+    -> std::vector<std::string>
 {
     std::vector<std::string> findings;
     if(!installs.dotnet_root_variable.empty())
     {
-        findings.push_back(fmt::format("DOTNET_ROOT is set to {}, so the {} looks for .NET in that folder alone.",
-                                       installs.dotnet_root_variable,
-                                       get_app_name(user)));
+        findings.push_back(fmt::format("DOTNET_ROOT is set to {}, so the search for .NET looks in that folder alone.",
+                                       installs.dotnet_root_variable));
     }
     bool has_any = false;
     for(const auto& [root, found] : group_by_root(installs))
     {
-        const bool lists_sdks = user == dotnet_user::editor;
+        const bool lists_sdks = requirement == dotnet_requirement::sdk;
         if(found.runtimes.empty() && (!lists_sdks || found.sdks.empty()))
         {
             continue;
@@ -138,7 +133,7 @@ auto describe_installs(dotnet_user user, const dotnet::dotnet_installs& installs
     }
     if(!has_any)
     {
-        findings.push_back(fmt::format("No .NET is installed in the folders the {} looks in.", get_app_name(user)));
+        findings.push_back("No .NET is installed in the folders the search looked in.");
     }
     return findings;
 }
@@ -162,22 +157,22 @@ auto find_usable_runtime(const dotnet::dotnet_installs& installs, int target_maj
     return best;
 }
 
-auto make_title(dotnet_problem problem, dotnet_user user, int major) -> std::string
+auto make_title(dotnet_problem problem, dotnet_requirement requirement, int major) -> std::string
 {
     if(problem == dotnet_problem::start_failed)
     {
         return fmt::format(".NET {} did not start", major);
     }
-    return fmt::format("Scripts need the {}", get_product_name(user, major));
+    return fmt::format("Scripts need the {}", get_product_name(requirement, major));
 }
 
 auto make_message(dotnet_problem problem,
-                  dotnet_user user,
+                  dotnet_requirement requirement,
                   const dotnet::dotnet_installs& installs,
                   int major,
                   const std::string& started_runtime) -> std::string
 {
-    const auto product = get_product_name(user, major);
+    const auto product = get_product_name(requirement, major);
     switch(problem)
     {
         case dotnet_problem::start_failed:
@@ -190,19 +185,20 @@ auto make_message(dotnet_problem problem,
                                product);
         }
         case dotnet_problem::no_sdk:
-            return fmt::format("The editor runs on .NET {}, but it compiles scripts with the {}, and no SDK of version {} "
-                               "or newer is installed. A .NET runtime alone does not compile scripts.",
+            return fmt::format("Scripts run on .NET {}, but they compile with the {}, and no SDK of version {} or "
+                               "newer is installed. A .NET runtime alone does not compile scripts.",
                                started_runtime,
                                product,
                                major);
         case dotnet_problem::no_runtime:
         default:
         {
-            const auto uses = user == dotnet_user::editor ? fmt::format("The editor compiles and runs C# scripts with the {}", product)
-                                                          : fmt::format("The game runs its C# scripts on .NET {}", major);
+            const auto uses = requirement == dotnet_requirement::sdk
+                                  ? fmt::format("C# scripts compile and run with the {}", product)
+                                  : fmt::format("C# scripts run on .NET {}", major);
             if(installs.runtimes.empty())
             {
-                return fmt::format("{}, and no .NET is installed where the {} looks.", uses, get_app_name(user));
+                return fmt::format("{}, and no .NET is installed where the search looked.", uses);
             }
             const bool has_preview = std::any_of(installs.runtimes.begin(),
                                                  installs.runtimes.end(),
@@ -218,14 +214,13 @@ auto make_message(dotnet_problem problem,
                                                });
             if(has_preview)
             {
-                return fmt::format("{}. The .NET installed here is {}, and the {} starts on released versions of .NET {} "
-                                   "or newer only.",
+                return fmt::format("{}. The .NET installed here is {}, and scripts start on released versions of "
+                                   ".NET {} or newer only.",
                                    uses,
                                    has_older ? "older or a preview" : "a preview",
-                                   get_app_name(user),
                                    major);
             }
-            return fmt::format("{}. The .NET installed here is older, and the {} does not start on it.", uses, get_app_name(user));
+            return fmt::format("{}. The .NET installed here is older, and scripts do not start on it.", uses);
         }
     }
 }
@@ -249,15 +244,17 @@ auto make_dotnet_root_step(const std::string& install_dir) -> loading_screen::fi
 }
 #endif
 
-/// Steps that install the SDK (editor) or the runtime (game) of major and make the start find it.
-auto make_steps(dotnet_problem problem, dotnet_user user, const dotnet::dotnet_installs& installs, int major)
-    -> std::vector<loading_screen::fix_step>
+/// Steps that install the SDK or the runtime of major, as @p requirement says, and make the start find it.
+auto make_steps(dotnet_problem problem,
+                dotnet_requirement requirement,
+                const dotnet::dotnet_installs& installs,
+                int major) -> std::vector<loading_screen::fix_step>
 {
-    const auto product = get_product_name(user, major);
+    const auto product = get_product_name(requirement, major);
     const auto channel = fmt::format("{}.0", major);
     const auto download_page = DOTNET_DOWNLOAD_PAGES + channel;
     const bool has_dotnet_root = !installs.dotnet_root_variable.empty();
-    const auto restart = fmt::format("Start the {} again.", get_app_name(user));
+    const std::string restart = "Start this program again.";
     std::vector<loading_screen::fix_step> steps;
 #if UNRAVEL_PLATFORM_ANDROID || UNRAVEL_PLATFORM_IOS || UNRAVEL_PLATFORM_EMSCRIPTEN
     // The build carries its runtime: there is nothing for the player to install.
@@ -268,7 +265,7 @@ auto make_steps(dotnet_problem problem, dotnet_user user, const dotnet::dotnet_i
     (void)has_dotnet_root;
 #elif UNRAVEL_PLATFORM_WINDOWS
     (void)problem;
-    const char* package = user == dotnet_user::editor ? "SDK" : "Runtime";
+    const char* package = requirement == dotnet_requirement::sdk ? "SDK" : "Runtime";
     steps.push_back({.text = fmt::format("Install the {} with winget, in PowerShell or a command prompt.", product),
                      .command = fmt::format("winget install --id Microsoft.DotNet.{}.{} --exact", package, major)});
     steps.push_back({.text = fmt::format("Without winget, download the installer of the {} for Windows x64 and run it.", product),
@@ -293,7 +290,7 @@ auto make_steps(dotnet_problem problem, dotnet_user user, const dotnet::dotnet_i
     // Microsoft's script that installs any .NET version into a folder, without root, on any Linux.
     constexpr const char* DOTNET_INSTALL_SCRIPT_URL = "https://dot.net/v1/dotnet-install.sh";
     (void)download_page;
-    const auto runtime_only = user == dotnet_user::editor ? std::string{} : std::string(" --runtime dotnet");
+    const auto runtime_only = requirement == dotnet_requirement::sdk ? std::string{} : std::string(" --runtime dotnet");
     steps.push_back({.text = fmt::format("Install the {} into your home folder with Microsoft's install script. It "
                                          "needs no administrator rights and works on every distribution, Ubuntu 20.04 "
                                          "included.",
@@ -308,12 +305,12 @@ auto make_steps(dotnet_problem problem, dotnet_user user, const dotnet::dotnet_i
         steps.push_back({.text = "If the log names ICU, install the ICU library. On Debian and Ubuntu:",
                          .command = "sudo apt-get install -y libicu-dev"});
     }
-    if(user == dotnet_user::editor || has_dotnet_root)
+    if(requirement == dotnet_requirement::sdk || has_dotnet_root)
     {
-        steps.push_back({.text = "Make it the .NET of your login, for the editor and every terminal:",
+        steps.push_back({.text = "Make it the .NET of your login, for every program and terminal:",
                          .command = "printf '%s\\n' 'export DOTNET_ROOT=\"$HOME/.dotnet\"' "
                                     "'export PATH=\"$DOTNET_ROOT:$PATH\"' >> ~/.profile"});
-        steps.push_back({.text = fmt::format("Log out and back in, then start the {} again.", get_app_name(user))});
+        steps.push_back({.text = "Log out and back in, then start this program again."});
     }
     else
     {
@@ -332,7 +329,7 @@ auto has_runtime_for(const dotnet::dotnet_installs& installs, const std::string&
 }
 
 auto make_dotnet_failure(dotnet_problem problem,
-                         dotnet_user user,
+                         dotnet_requirement requirement,
                          const dotnet::dotnet_installs& installs,
                          const std::string& target_version,
                          const std::string& started_runtime) -> loading_screen::failure
@@ -340,10 +337,10 @@ auto make_dotnet_failure(dotnet_problem problem,
     using namespace dotnet_install_help_detail;
     const int major = get_major(target_version);
     loading_screen::failure reason;
-    reason.title = make_title(problem, user, major);
-    reason.message = make_message(problem, user, installs, major, started_runtime);
-    reason.findings = describe_installs(user, installs);
-    reason.steps = make_steps(problem, user, installs, major);
+    reason.title = make_title(problem, requirement, major);
+    reason.message = make_message(problem, requirement, installs, major, started_runtime);
+    reason.findings = describe_installs(requirement, installs);
+    reason.steps = make_steps(problem, requirement, installs, major);
     APPLOG_INFO("The .NET start searched: {}", fmt::join(installs.roots, ", "));
     return reason;
 }

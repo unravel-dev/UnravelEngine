@@ -149,7 +149,7 @@ auto surface_cache_system::compute_wanted_mip(const math::bbox& world_bounds) co
     constexpr float k_middle_band = 24.0f;
     if(camera_positions_.empty())
     {
-        // No camera is not "everything is far": an editor frame before any view exists would
+        // No camera is not "everything is far": a host's frame before any view exists would
         // otherwise place the whole scene at its coarsest level and then have to promote all of it.
         return 0;
     }

@@ -16,7 +16,7 @@ namespace Unravel.Samples
     /// UI Document for it when the entity has none; give the entity a UI Document with a copy of that file
     /// to restyle the controls. The stick and the buttons take their fingers through
     /// <see cref="PointerZone"/>s, so dragging the stick neither turns a mouse-look camera nor clicks, and
-    /// the mouse drives them as well: set Show to Always to try them in the editor. A script may change the
+    /// the mouse drives them as well: set Show to Always to try them on a desktop. A script may change the
     /// labels while playing, to name what a button does at the moment; an empty label hides its button.
     /// </remarks>
     public class SampleTouchJoystick : ScriptComponent

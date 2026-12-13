@@ -51,12 +51,12 @@ namespace Unravel.Core
     }
 
     /// <summary>
-    /// Size of the view the game is shown in: the window in the player, the Game panel's
-    /// resolution in the editor. Same pixel space as <see cref="Input.mousePosition"/>.
+    /// Size of the view the game is shown in: the window in the player, or the resolution of the
+    /// Game panel that shows it. Same pixel space as <see cref="Input.mousePosition"/>.
     /// </summary>
     /// <remarks>
     /// Set before the scripts update, to the size the frame renders at; in the player also before
-    /// play begins. In the editor a free-aspect resolution is known once the Game panel has been
+    /// play begins. In the Game panel a free-aspect resolution is known once the panel has been
     /// shown (zero before), and the size keeps its last value while the panel is hidden. A single
     /// camera's size is <see cref="CameraComponent.viewportSize"/>.
     ///
@@ -66,9 +66,9 @@ namespace Unravel.Core
     /// resizes or moves keeps its size and display too. A first start is a
     /// <see cref="FullScreenMode.FullScreenWindow"/> on the main display with vsync on and no frame cap. The command
     /// line changes them for one run: --window-mode windowed|borderless|exclusive, --resolution 1280x720 or
-    /// 1920x1080@144, --display 1, --novsync, --max-fps 60. In the editor the Game panel is part of the editor's
-    /// window: the options read <see cref="FullScreenMode.Windowed"/> and the editor's vsync and Max FPS, and
-    /// changing them does nothing.
+    /// 1920x1080@144, --display 1, --novsync, --max-fps 60. The Game panel is part of the host's window: there
+    /// the options read <see cref="FullScreenMode.Windowed"/> and the host's vsync and Max FPS, and changing them
+    /// does nothing.
     /// </remarks>
     [AutoStaticsCleanup]
     public static class Screen
@@ -114,7 +114,7 @@ namespace Unravel.Core
         /// <summary>
         /// Pixels per inch of the display showing the game, as the system reports it: 96 at 100 % display scaling
         /// on desktops (144 at 150 %), the screen's density on phones (Android's density dpi, 450 on many). In the
-        /// editor a phone or a tablet resolution preset reports that device's density in the Game view's pixels, so
+        /// Game view a phone or a tablet resolution preset reports that device's density in the view's pixels, so
         /// <c>width / dpi</c> is the screen's size in inches everywhere.
         /// </summary>
         public static float dpi
@@ -126,7 +126,7 @@ namespace Unravel.Core
         /// The part of the game view that display cutouts, rounded corners and system bars leave
         /// clear, in the same pixels as <see cref="width"/> and <see cref="height"/>, from the top-left
         /// corner. Keep buttons and text inside it on phones. The whole view where nothing covers it,
-        /// as on desktops and in the editor.
+        /// as on desktops and in the Game view.
         /// </summary>
         public static Rect safeArea
         {

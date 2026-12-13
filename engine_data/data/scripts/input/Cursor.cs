@@ -19,9 +19,9 @@ namespace Unravel.Core
     /// The mouse cursor: lock it for mouse look, keep it inside the game view, or hide it.
     /// </summary>
     /// <remarks>
-    /// The request holds only while the game has input: its window has focus (in the editor, while play
-    /// runs and the Game view has focus). In the editor Escape frees the cursor until the Game view is
-    /// clicked again, and stopping play gives it back; the request itself resets when play stops.
+    /// The request holds only while the game has input: its window has focus (in the Game view, while play
+    /// runs and the view has focus). In the Game view Escape frees the cursor until the view is clicked
+    /// again, and stopping play gives it back; the request itself resets when play stops.
     /// </remarks>
     public static class Cursor
     {

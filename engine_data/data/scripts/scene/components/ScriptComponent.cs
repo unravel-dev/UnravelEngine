@@ -11,8 +11,8 @@ namespace Unravel.Core
 {
 
     /// <summary>
-    /// Records the source file path of a script class for editor and tooling use. Optional: the
-    /// editor finds a script's file from the library's debug symbols, or from a script named after
+    /// Records the source file path of a script class for the authoring tools. Optional: the
+    /// tools find a script's file from the library's debug symbols, or from a script named after
     /// the class; this attribute takes precedence over both.
     /// </summary>
     [AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = false)]
@@ -292,7 +292,7 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Called by the editor in every frame, in edit mode and in play, on the scripts of every active entity: draw
+        /// Called in every frame, in edit mode and in play, on the scripts of every active entity: draw
         /// with <see cref="Gizmos"/> what the script works with (a range, a path, a spawn area), so it shows in the
         /// Scene view without selecting anything. The shapes last one frame, whatever duration they ask for. Only draw
         /// here: what this method changes is not recorded for undo. The Scripts row of the Scene view's Gizmos menu
@@ -309,7 +309,7 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Called by the editor in every frame, in edit mode and in play, on the scripts of the selected entities: draw
+        /// Called in every frame, in edit mode and in play, on the scripts of the selected entities: draw
         /// with <see cref="Gizmos"/> what only matters while the entity is selected (its reach, its targets). The
         /// shapes last one frame, whatever duration they ask for. Only draw here: what this method changes is not
         /// recorded for undo. The Scripts row of the Scene view's Gizmos menu turns these calls on and off, and a
@@ -326,7 +326,7 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Called by the editor after the script's values change: an edit in the Inspector or by a tool, its undo and
+        /// Called after the script's values change: an edit in the Inspector or by a tool, its undo and
         /// redo, a paste or a reset, a scene or prefab with the script opening, and the scripts reloading. Keep values
         /// in range here, derive the values that follow from others, and call <see cref="WarnField"/> on a value that
         /// is allowed but will not do what it asks for. What it changes in this script is part of the edit: an undo
@@ -686,9 +686,9 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Internal method the editor invokes in every frame to draw this script's gizmos: calls
+        /// Internal method the host invokes in every frame to draw this script's gizmos: calls
         /// <see cref="OnDrawGizmosSelected"/> when <paramref name="selected"/> is not 0, else <see cref="OnDrawGizmos"/>.
-        /// An exception reaches the editor, which logs it and skips the hook until a scene is edited, play starts or the
+        /// An exception reaches the host, which logs it and skips the hook until a scene is edited, play starts or the
         /// scripts reload.
         /// </summary>
         private void internal_n2m_draw_gizmos(int selected)
@@ -707,10 +707,10 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Internal method the editor invokes after this script's values change: runs <see cref="OnValidate"/> with the
+        /// Internal method the host invokes after this script's values change: runs <see cref="OnValidate"/> with the
         /// script as the running one and returns the warnings it gave, one per line, "note TAB member TAB message", or
         /// "unknown TAB member TAB message" for a name that is not a public field or property of the script. An
-        /// exception reaches the editor, which logs it.
+        /// exception reaches the host, which logs it.
         /// </summary>
         private string internal_n2m_validate()
         {
@@ -762,7 +762,7 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Internal method invoked by editor tools to call a public instance method of this script by
+        /// Internal method invoked by the authoring tools to call a public instance method of this script by
         /// name. The arguments arrive encoded and separated as UIDataModels encodes values; a number
         /// list ("x,y,z") fills a vector or colour parameter. Missing trailing arguments take their
         /// defaults, and the first overload whose parameters the arguments convert to runs.
@@ -808,8 +808,8 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Internal method the editor invokes to run a <see cref="ContextMenuAttribute"/> command of this script, with
-        /// the script as the running one. An exception the command throws reaches the editor, which reports it with
+        /// Internal method the host invokes to run a <see cref="ContextMenuAttribute"/> command of this script, with
+        /// the script as the running one. An exception the command throws reaches the host, which reports it with
         /// the script line.
         /// </summary>
         /// <returns>"result TAB value as JSON" (null for a void method), or "refused TAB message" when the script has

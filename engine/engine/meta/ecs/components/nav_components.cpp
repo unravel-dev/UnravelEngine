@@ -75,18 +75,19 @@ REFLECT(nav_bake)
             entt::attribute{"name", "nav_bake"},
             entt::attribute{"pretty_name", "Navigation Bake"},
         })
-        .data<nav_bake::in_editor>("in_editor"_hs)
+        .data<nav_bake::ahead_of_time>("ahead_of_time"_hs)
         .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "in_editor"},
-            entt::attribute{"pretty_name", "In Editor"},
-            entt::attribute{"tooltip", "The editor builds the tiles as the scene changes, and a deploy ships them."},
+            entt::attribute{"name", "ahead_of_time"},
+            entt::attribute{"pretty_name", "Ahead of Time"},
+            entt::attribute{"tooltip",
+                            "The tiles are built in edit mode as the scene changes, and a deploy ships them."},
         })
         .data<nav_bake::in_game>("in_game"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "in_game"},
             entt::attribute{"pretty_name", "In Game"},
             entt::attribute{"tooltip", "The game builds the tiles when it asks, for a level it makes as it goes. Nothing "
-                                       "ships, and the editor shows the tiles without saving them."},
+                                       "ships, and edit mode shows the tiles without saving them."},
         });
 }
 
@@ -251,8 +252,8 @@ REFLECT(nav_mesh_volume_component)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "bake"},
             entt::attribute{"pretty_name", "Bake"},
-            entt::attribute{"tooltip", "When its tiles are built: in the editor, shipped with the game, or by the game "
-                                       "when it asks."},
+            entt::attribute{"tooltip", "When its tiles are built: ahead of time and shipped with the game, or by the "
+                                       "game when it asks."},
         })
         .data<&nav_mesh_volume_component::runtime_updates>("runtime_updates"_hs)
         .custom<entt::attributes>(entt::attributes{

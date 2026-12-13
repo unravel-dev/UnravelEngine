@@ -273,7 +273,7 @@ inline auto read_mode_value(const entt::meta_any& value) -> int32_t
 void remember_shared_material_edit(const std::shared_ptr<graph_material>& shared);
 
 /// Called when play stops: the shared materials scripts edited get the values they had by name back, in place. Their
-/// graphs stay as the editor left them.
+/// graphs are not touched.
 void restore_shared_material_edits();
 
 /// Logs, once per material and property, that a script set @p property (a managed MaterialProperty) on @p mat, the

@@ -98,7 +98,7 @@ public:
     /**
      * @brief The rows of @p owner's palettes this frame, reserving them on the first call of the frame. The palettes
      * are read by the next pack_pending(), so they must stay unchanged until then.
-     * @param owner The model's entity. Not the component's address: the editor deletes and creates entities between
+     * @param owner The model's entity. Not the component's address: a host deletes and creates entities between
      *        the runs of a frame, and a new component can take a deleted one's storage. Without one, the palettes
      *        get rows of their own.
      * @param palettes The model's current palettes (model_component::get_skinning_transforms).

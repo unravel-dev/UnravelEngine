@@ -4256,7 +4256,7 @@ void bullet_backend::simulate(delta_t step_dt)
 
     if(ctx.has<settings>())
     {
-        // Cheap enough to re-apply per step, and doing so means the editor slider takes
+        // Cheap enough to re-apply per step, and doing so means a changed slider takes
         // effect without restarting play.
         auto& info = world.dynamics_world->getSolverInfo();
         const int iterations = std::max(1, ctx.get<settings>().physics.solver_iterations);

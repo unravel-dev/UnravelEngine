@@ -27,7 +27,7 @@ enum class cursor_lock_mode : uint8_t
  *
  * A request applies only while the game has input: input is allowed, one of the application's windows
  * has focus, the host has not suspended it and no virtual pointer stands in for the mouse. So a held
- * cursor never keeps the user from the editor or another application. The input manager reports those
+ * cursor never keeps the user from the host or another application. The input manager reports those
  * conditions as they change and calls apply() once per frame, after it read the frame's motion.
  */
 class os_cursor
@@ -40,7 +40,7 @@ public:
     void set_visible(bool visible);
     auto is_visible() const -> bool;
     /**
-     * @brief Frees the cursor without changing what scripts asked for: the editor suspends it between
+     * @brief Frees the cursor without changing what scripts asked for: a host suspends it between
      * plays, while paused, while the game view is not focused and after Escape.
      */
     void set_suspended(bool suspended);

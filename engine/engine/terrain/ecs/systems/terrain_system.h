@@ -28,7 +28,7 @@ struct terrain_layer;
  * @class terrain_system
  * @brief Gives each terrain the baked data its bake key names, and its collision while playing.
  *
- * Baked terrains are found by key: in a cache the editor publishes its bakes to (so a play start's reload finds them at
+ * Baked terrains are found by key: in a cache a host publishes its bakes to (so a play start's reload finds them at
  * once), else in the file the bake was written to (get_bake_path). A scene without a terrain costs one empty-storage
  * test a frame.
  */
@@ -69,7 +69,7 @@ public:
 
     /**
      * @brief The arrays of @p layers' textures, one for each set of textures and shared by every view, the GI's card
-     * captures and the editor: their reads start at the first ask, and arrays nothing asked for in a while are let go.
+     * captures and tools: their reads start at the first ask, and arrays nothing asked for in a while are let go.
      * Call from the main thread.
      */
     auto get_layer_arrays(const std::vector<terrain_layer>& layers) -> std::shared_ptr<terrain_layer_arrays>;

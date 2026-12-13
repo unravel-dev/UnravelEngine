@@ -811,7 +811,7 @@ auto sanitize_material_graph_identifier(hpp::string_view text) -> std::string
 
 namespace
 {
-/// @p graph with only what generates code: no values (parameter defaults, texture nodes' textures) and no editor layout
+/// @p graph with only what generates code: no values (parameter defaults, texture nodes' textures) and no layout
 /// (positions, split pins, folded swatches, comments).
 auto strip_material_graph_to_code(material_graph graph) -> material_graph
 {

@@ -806,7 +806,7 @@ void animation_panel::add_dropped_clip(rtti::context& ctx,
     animation_state_def state;
     state.name = make_unique_state_name(layer, fs::path(key).stem().string());
     state.clip = clip;
-    state.editor_position = position;
+    state.graph_position = position;
     layer.states.push_back(state);
     if(layer.states.size() == 1)
     {

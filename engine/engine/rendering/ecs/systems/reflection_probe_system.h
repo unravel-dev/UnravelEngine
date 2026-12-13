@@ -58,7 +58,7 @@ public:
     /**
      * @brief Flags every reflection probe in the scene for rebuild.
      *
-     * Used by editor tooling and scripted bakes. When force_full_first_frame is true, each probe
+     * Used by authoring tools and scripted bakes. When force_full_first_frame is true, each probe
      * bakes its faces as fast as the frame's face budget allows instead of its own Faces Per Frame
      * at a time - pick true for explicit "Bake now" actions and false for background rebuilds
      * where smooth amortization is preferred.
@@ -96,8 +96,8 @@ public:
     /**
      * @brief Registry hook fired when an entity gains active_component (i.e. becomes active).
      *
-     * Connected permanently in the scene constructor (not play-gated: the editor's active
-     * toggle runs the same transform-flags path). Refreshes the probe's capture, because
+     * Connected permanently in the scene constructor (not play-gated: toggling an entity
+     * active in edit mode runs the same transform-flags path). Refreshes the probe's capture, because
      * on_frame_update released its product cubemaps while the entity was inactive.
      * Exception: on_demand probes are skipped while play mode is active - their owner
      * scripts schedule rebakes explicitly (MarkDirty).

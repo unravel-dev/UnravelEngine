@@ -91,8 +91,8 @@ struct boot_config
     preferred_renderer renderer{preferred_renderer::auto_detect};
     physics_backend_type physics{physics_backend_type::auto_detect};
     /// The graphics APIs a deployed game ships shaders for (settings::build_settings::renderers), in the order it
-    /// tries them. Empty in the editor and in a build that ships every API of its platform. No restart depends on
-    /// it: a running process never gets another build's list.
+    /// tries them. Empty outside a deployed game and in a build that ships every API of its platform. No restart
+    /// depends on it: a running process never gets another build's list.
     std::vector<preferred_renderer> shipped_renderers;
 
     struct cli_overrides

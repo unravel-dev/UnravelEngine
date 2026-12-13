@@ -387,7 +387,7 @@ void nav_bake_service::check(rtti::context& ctx, std::chrono::steady_clock::time
                                          {
                                              return item.owner == it->first;
                                          });
-        if(volume != volumes.end() && volume->bake == nav_bake::in_editor)
+        if(volume != volumes.end() && volume->bake == nav_bake::ahead_of_time)
         {
             ++it;
             continue;
@@ -403,7 +403,7 @@ void nav_bake_service::check(rtti::context& ctx, std::chrono::steady_clock::time
     }
     // With nothing left to save, the keys the volumes hold are the saved scene's: their files stay.
     const bool is_saved = !ctx.get_cached<editing_manager>().has_unsaved_changes();
-    const auto built_here = get_nav_volumes_baked(volumes, nav_bake::in_editor);
+    const auto built_here = get_nav_volumes_baked(volumes, nav_bake::ahead_of_time);
     if(!built_here.empty())
     {
         // Between gathers the plans stand: only an edit, a load or the quiet interval changes what they come from.

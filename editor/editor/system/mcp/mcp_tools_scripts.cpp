@@ -540,17 +540,17 @@ void register_script_tools(mcp_tool_registry& registry)
                      entries.push_back(type.get_fullname());
                      continue;
                  }
-                 const int hooks = scripts.get_editor_hooks(type);
+                 const int hooks = scripts.get_authoring_hooks(type);
                  std::vector<std::string> hook_names;
-                 if((hooks & script_system::editor_hook::draw_gizmos) != 0)
+                 if((hooks & script_system::authoring_hook::draw_gizmos) != 0)
                  {
                      hook_names.emplace_back("OnDrawGizmos");
                  }
-                 if((hooks & script_system::editor_hook::draw_gizmos_selected) != 0)
+                 if((hooks & script_system::authoring_hook::draw_gizmos_selected) != 0)
                  {
                      hook_names.emplace_back("OnDrawGizmosSelected");
                  }
-                 if((hooks & script_system::editor_hook::validate) != 0)
+                 if((hooks & script_system::authoring_hook::validate) != 0)
                  {
                      hook_names.emplace_back("OnValidate");
                  }

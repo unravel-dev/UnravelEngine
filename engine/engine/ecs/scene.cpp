@@ -514,8 +514,8 @@ scene::scene(const std::string& tag_name)
     on_destroy<particle_emitter_component>(*registry).connect<&particle_emitter_component::on_destroy_component>();
 
     // Activation must refresh a probe whose product cubemaps were released while inactive.
-    // Wired here (not play-gated like the script/audio hooks) because the editor's active
-    // toggle drives the same transform-flags path in edit mode.
+    // Wired here (not play-gated like the script/audio hooks) because toggling an entity
+    // active in edit mode drives the same transform-flags path.
     on_construct<active_component>(*registry).connect<&reflection_probe_system::on_create_active_component>();
     
 

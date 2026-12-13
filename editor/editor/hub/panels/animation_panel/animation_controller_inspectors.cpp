@@ -474,7 +474,7 @@ auto inspector_animation_state_def::inspect(rtti::context& ctx,
                 return true;
             }
             // Moved by dragging the node in the graph.
-            return name == "editor_position";
+            return name == "graph_position";
         });
 }
 

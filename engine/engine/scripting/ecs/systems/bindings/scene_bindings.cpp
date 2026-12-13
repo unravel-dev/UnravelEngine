@@ -27,7 +27,7 @@ auto refuse_scene_load_while_recording() -> bool
     }
     dotnet::raise_exception("System",
                             "InvalidOperationException",
-                            "Scenes cannot be loaded or unloaded while the editor records what a command changes.");
+                            "Scenes cannot be loaded or unloaded while a command's changes are recorded.");
     return true;
 }
 
@@ -365,7 +365,8 @@ auto internal_m2n_destroy_entity(entt::entity id, float seconds) -> bool
     {
         if(seconds > 0.0f)
         {
-            APPLOG_WARNING("An entity destroyed with a delay while the editor records a command is destroyed at once.");
+            APPLOG_WARNING(
+                "An entity destroyed with a delay while a command's changes are recorded is destroyed at once.");
         }
         return internal_m2n_destroy_entity_immediate(id);
     }

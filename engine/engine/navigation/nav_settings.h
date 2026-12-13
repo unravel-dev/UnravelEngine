@@ -36,13 +36,14 @@ constexpr uint8_t not_walkable = 1;
 constexpr uint8_t jump = 2;
 } // namespace nav_area
 
-/// A kind of ground of the project's Navigation settings: what walking it costs and how the editor draws it.
+/// A kind of ground of the project's Navigation settings: what walking it costs and how the navigation overlay
+/// draws it.
 struct nav_area_type
 {
     std::string name = "Area";
     /// What a metre of it costs a path, against 1 for plain ground: a path takes the cheapest way.
     float cost = 1.0f;
-    /// The colour of its polygons in the editor's navigation overlay.
+    /// The colour of its polygons in the navigation overlay.
     math::color color{0.2f, 0.6f, 1.0f, 1.0f};
 
     friend auto operator==(const nav_area_type& lhs, const nav_area_type& rhs) -> bool = default;
@@ -117,8 +118,8 @@ struct nav_area_ref
 /// When a volume's tiles are built.
 enum class nav_bake : uint8_t
 {
-    /// In the editor, as the scene changes: the mesh ships in the deploy's compiled cache.
-    in_editor,
+    /// Ahead of time, in edit mode as the scene changes: the mesh ships in the deploy's compiled cache.
+    ahead_of_time,
     /// While the game plays, when it asks (a level it makes as it goes): nothing ships.
     in_game,
 };

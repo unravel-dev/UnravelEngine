@@ -95,7 +95,7 @@ constexpr uint8_t rc_stats_print_stage = 1;
 constexpr uint32_t reflection_text_lines = 4;
 /// The reflection trace: its ray and the three lines of the cross at its hit.
 constexpr uint32_t reflection_trace_lines = 4;
-/// Both texts start in the view's top left, away from the editor's navigation cube in the top right: the reflection
+/// Both texts start in the view's top left, away from a scene view's navigation cube in the top right: the reflection
 /// trace's below the probe counts' three lines and a blank one.
 constexpr uint32_t reflection_text_line_below_probe_counts = 4;
 /// vs_gi_visualize_probe_placement.eshader: four lines per probe atlas tile.

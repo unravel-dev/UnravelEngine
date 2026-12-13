@@ -115,7 +115,7 @@ REFLECT(audio_importer_meta)
             entt::attribute{"pretty_name", "Platforms"},
             entt::attribute{"tooltip",
                             "A platform's own compression, used instead of the compression above while it is "
-                            "overridden. Desktop is also what the editor compiles with."},
+                            "overridden. Desktop is also what is used outside a deploy."},
         });
 }
 

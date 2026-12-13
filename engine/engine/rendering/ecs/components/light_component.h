@@ -61,7 +61,7 @@ public:
      * @brief Where a light whose global transform is @p global sits and how it faces, its scale left out: the light
      *        shines along the frame's +z (z_unit_axis) and a source's length lies along its +y. Every system that places
      *        a light reads it from this frame: direct lighting, shadows, fog, the GPU light list, the sky's sun and the
-     *        editor's gizmo. A scale gives a light no size; a mirrored parent keeps its flip, so the light shines the
+     *        light's gizmo. A scale gives a light no size; a mirrored parent keeps its flip, so the light shines the
      *        way its transform's +z really points.
      */
     static auto get_light_frame(const math::transform& global) -> math::transform;

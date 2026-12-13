@@ -238,12 +238,12 @@ auto is_never_laid_out(const animation_layer_def& layer) -> bool
     {
         return false;
     }
-    const math::vec2 first = layer.states.front().editor_position;
+    const math::vec2 first = layer.states.front().graph_position;
     return std::all_of(layer.states.begin(),
                        layer.states.end(),
                        [&](const animation_state_def& state)
                        {
-                           const math::vec2 d = state.editor_position - first;
+                           const math::vec2 d = state.graph_position - first;
                            return std::fabs(d.x) < OVERLAP_DISTANCE && std::fabs(d.y) < OVERLAP_DISTANCE;
                        });
 }
@@ -254,7 +254,7 @@ void apply_auto_layout(animation_layer_def& layer)
     {
         const float column = float(i % AUTO_LAYOUT_COLUMNS);
         const float row = float(i / AUTO_LAYOUT_COLUMNS);
-        layer.states[i].editor_position = {column * AUTO_LAYOUT_COLUMN, row * AUTO_LAYOUT_ROW};
+        layer.states[i].graph_position = {column * AUTO_LAYOUT_COLUMN, row * AUTO_LAYOUT_ROW};
     }
     layer.entry_position = {-AUTO_LAYOUT_COLUMN, 0.0f};
     layer.any_state_position = {-AUTO_LAYOUT_COLUMN, AUTO_LAYOUT_ROW};
@@ -311,7 +311,7 @@ auto animation_graph_view::get_node_position(const animation_layer_def& layer, c
     {
         return {};
     }
-    return layer.states[size_t(node.index)].editor_position;
+    return layer.states[size_t(node.index)].graph_position;
 }
 
 void animation_graph_view::set_node_position(animation_layer_def& layer,
@@ -331,7 +331,7 @@ void animation_graph_view::set_node_position(animation_layer_def& layer,
     }
     if(node.index >= 0 && size_t(node.index) < layer.states.size())
     {
-        layer.states[size_t(node.index)].editor_position = position;
+        layer.states[size_t(node.index)].graph_position = position;
     }
 }
 
@@ -434,7 +434,7 @@ void animation_graph_view::frame_all(const animation_layer_def& layer)
     include(layer.any_state_position, SPECIAL_NODE_WIDTH * 0.5f, SPECIAL_NODE_HEIGHT * 0.5f);
     for(const auto& state : layer.states)
     {
-        include(state.editor_position, STATE_NODE_WIDTH * 0.5f, STATE_NODE_HEIGHT * 0.5f);
+        include(state.graph_position, STATE_NODE_WIDTH * 0.5f, STATE_NODE_HEIGHT * 0.5f);
     }
     const math::vec2 extent = hi - lo + math::vec2(FRAME_MARGIN * 2.0f);
     if(size_.x <= 1.0f || size_.y <= 1.0f)
@@ -1096,7 +1096,7 @@ void animation_graph_view::draw_context_menus(animation_controller& controller,
         animation_state_def state;
         state.name = make_unique_state_name(layer, base);
         state.motion = motion;
-        state.editor_position = context_position_;
+        state.graph_position = context_position_;
         layer.states.push_back(state);
         if(layer.states.size() == 1)
         {
@@ -1160,7 +1160,7 @@ void animation_graph_view::draw_context_menus(animation_controller& controller,
             {
                 animation_state_def copy = state;
                 copy.name = make_unique_state_name(layer, state.name);
-                copy.editor_position = state.editor_position + math::vec2(DUPLICATE_OFFSET, DUPLICATE_OFFSET);
+                copy.graph_position = state.graph_position + math::vec2(DUPLICATE_OFFSET, DUPLICATE_OFFSET);
                 layer.states.push_back(copy);
                 selection = {animation_graph_selection::kind::state, int(layer.states.size() - 1)};
                 out.set_committed();

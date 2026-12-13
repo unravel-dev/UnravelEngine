@@ -2,7 +2,7 @@
 #define MG_PATH_HIT_SH_HEADER_GUARD
 
 /*
- * The editor's path tracer's hit records (editor/editor/rendering/path_tracer/): what its hit kernel writes of the
+ * The reference path tracer's hit records (path_tracer.h): what its hit kernel writes of the
  * surface at each traced hit, from which a material graph's path hit shader (fs_material_graph_path_hit.sh) evaluates
  * the surface, as the G-buffer's vertex shader hands one to a material. The hits are sorted by material slot: a pixel of
  * the hits' target is a place in that order, MG_PATH_HIT_TARGET_WIDTH places to a row and an even number of rows, so no

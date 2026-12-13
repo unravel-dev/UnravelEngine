@@ -10,8 +10,8 @@ namespace Unravel.Core
 {
     /// <summary>
     /// Searchable index of the public scripting API: the engine's types and the game's, each member
-    /// with its C# signature and the summary of its XML documentation. The editor serves it to tools
-    /// (the scripts_api_search and scripts_api_get MCP tools).
+    /// with its C# signature and the summary of its XML documentation. The scripts_api_search and
+    /// scripts_api_get MCP tools serve it.
     /// </summary>
     /// <remarks>
     /// Built on first use and rebuilt when the set of loaded script assemblies changes. Holds game

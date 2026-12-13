@@ -20,7 +20,7 @@ class transform_component;
  * turn does not turn it. Volumes side by side, in one scene or in several, meet at their tiles' borders and connect
  * there.
  *
- * The editor keeps the tiles built as the scene changes and saves them in the compiled cache under the bake key, which
+ * In edit mode the tiles are kept built as the scene changes and saved in the compiled cache under the bake key, which
  * the component saves; the scene keeps only the key, so the mesh never needs merging. A volume set to Bake In Game
  * keeps no file: the game builds it when it asks.
  */
@@ -36,7 +36,7 @@ public:
     /// Entities on none of these layers are left out of its tiles.
     layer_mask include_layers{layer_reserved::everything_layer};
     /// When its tiles are built.
-    nav_bake bake{nav_bake::in_editor};
+    nav_bake bake{nav_bake::ahead_of_time};
     /// What rebuilds while the game plays.
     nav_runtime_updates runtime_updates{nav_runtime_updates::obstacles};
     /// How finely its tiles sample the ground.

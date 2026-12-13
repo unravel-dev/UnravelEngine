@@ -110,7 +110,7 @@ ENGINE_EXPORT auto keep_run_window_options(display_options& saved,
  * Loaded from the user's folder before the main window is created and saved there when a script changes them, so
  * the game starts the way the player left it; a window the player resizes or moves keeps its size and display. The
  * command line changes them for one run: a mode, size or display it set stays out of the saved options unless a script
- * chooses one. Only the player has one: the editor's window is not the game's to change.
+ * chooses one. Only the player has one: elsewhere the window belongs to the host, not the game.
  */
 class ENGINE_EXPORT display_manager
 {

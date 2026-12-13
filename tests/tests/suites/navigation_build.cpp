@@ -1164,7 +1164,7 @@ void test_volume_file_applies()
     volume.get<nav_mesh_volume_component>().bake = nav_bake::in_game;
     system.sync_volumes(registry, world, true);
     check(world.get_tiles(0).empty(), "a Bake In Game volume starts play without the editor's tiles");
-    volume.get<nav_mesh_volume_component>().bake = nav_bake::in_editor;
+    volume.get<nav_mesh_volume_component>().bake = nav_bake::ahead_of_time;
     system.sync_volumes(registry, world, false);
     check_eq(world.get_tiles(0).size(), 2, "back in the editor its baked tiles return");
 

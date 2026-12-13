@@ -8,7 +8,7 @@
  * skinned variants, skinning_palette.sh; defines evaluate_vertex(MaterialInputs i, inout MaterialVertex s) from the
  * graph; includes this, then the main() of its variant: deferred_geom/vs_deferred_geom.sh for the G-buffer, card
  * capture and shadow caster draws, velocity/vs_velocity.sh for the velocity ones (VELOCITY), and the main below for the
- * position-only ones (POSITION_ONLY), which the editor's picking and selection outline draw with. Every main moves a
+ * position-only ones (POSITION_ONLY), which picking and the selection outline draw with. Every main moves a
  * vertex by the same call, so the velocity pass's EQUAL depth test holds; the velocity one moves the frame before's
  * position by the frame before's offset. A graph without an offset writes a zero offset, which moves nothing.
  */
@@ -78,7 +78,7 @@ vec3 mg_world_position_offset(mat4 model, vec3 world_position, vec4 packed_norma
 }
 
 #if POSITION_ONLY
-// The moved position alone, as the editor's vs_picking_id.eshader and vs_outline_mask.eshader place a vertex.
+// The moved position alone, as vs_picking_id.eshader and vs_outline_mask.eshader place a vertex.
 void main()
 {
 #if SKINNED

@@ -105,7 +105,7 @@ struct render_target_need
  */
 struct render_feature_requirements
 {
-    /// The feature's name in logs and the editor, capitalized.
+    /// The feature's name in logs and in the user interface, capitalized.
     const char* name{};
     /// The name --gfx-disable turns it off by (feature:<key>): its render_feature value's name.
     const char* key{};
@@ -192,7 +192,7 @@ public:
     /// One line per unavailable feature: its name, the reason and its fallback.
     auto describe_unavailable() const -> std::string;
 
-    /// What the editor shows about @p feature on this device: its name, the reason and its fallback as sentences,
+    /// What to show about @p feature on this device: its name, the reason and its fallback as sentences,
     /// or empty when the device runs it.
     auto get_hint(render_feature feature) const -> std::string;
 

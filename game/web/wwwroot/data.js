@@ -1,6 +1,6 @@
 // The game's data as the page downloads it (game/web/wwwroot/main.js).
 //
-// A web deploy cuts every data file into chunks and names each by its content (editor/core/deploy/web_chunks.h). The
+// A web deploy cuts every data file into chunks and names each by its content (the deploy's web_chunks.h). The
 // manifest lists a file's chunks in order, each with its size and a check of its bytes. A chunk is immutable under
 // its name, so the page keeps it for good once it has it: a download that drops costs one chunk, and a later visit
 // downloads only the chunks a new deploy changed. Every chunk is checked before it is used or kept: bytes of another

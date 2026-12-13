@@ -1135,7 +1135,7 @@ vec3 mg_linear_to_srgb(vec3 color)
 	return mix(low, high, step(vec3_splat(0.0031308), c));
 }
 
-// Blend node modes: base under blend, as image editors combine layers.
+// Blend node modes: base under blend, as painting programs combine layers.
 vec3 mg_blend_normal(vec3 base, vec3 blend) { return blend; }
 vec3 mg_blend_multiply(vec3 base, vec3 blend) { return base * blend; }
 vec3 mg_blend_screen(vec3 base, vec3 blend) { return 1.0 - (1.0 - base) * (1.0 - blend); }

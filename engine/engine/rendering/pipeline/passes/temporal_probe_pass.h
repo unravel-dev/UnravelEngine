@@ -24,7 +24,7 @@ class camera;
  * mean and sum of squared deviations (the variance a still camera sees) and the absolute change
  * against the previous frame reprojected through the velocity buffer (flicker that survives
  * camera motion). After the last frame one readback lands the sums and the CPU reduces them to
- * percentiles. Screen captures taken through the editor tooling are many frames apart and
+ * percentiles. Screen captures taken through tools are many frames apart and
  * cannot see per-frame flicker.
  *
  * Nothing is dispatched unless a measurement is armed, so a normal frame pays nothing.

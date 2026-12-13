@@ -27,7 +27,7 @@ struct nav_data_tile
     /// The Detour tile as dtCreateNavMeshData made it: no pointers, so it loads on 64-bit and 32-bit players alike.
     std::vector<uint8_t> data;
     /// The compressed voxel cache (make_nav_voxel_cache), for volumes whose tiles rebuild in play; null otherwise. The
-    /// world's tile and the editor's bake share it.
+    /// world's tile and the bake share it.
     std::shared_ptr<const std::vector<uint8_t>> voxel_cache;
     /// The tile's graph (make_nav_tile_graph), for searches between tiles far apart; null for an empty tile.
     std::shared_ptr<const nav_tile_graph> graph;

@@ -36,14 +36,13 @@ struct recorded_component_kind
     std::string (*save)(entt::handle){};
     bool (*load)(entt::handle, const std::string&){};
     entt::meta_type (*meta)(){};
-    /// The editor keeps this component's content on entities that live on (an instance's overrides and removals) and
-    /// records and restores its own changes to it: a record compares and restores only whether the entity has one,
-    /// and loads the content only into an entity that lacks it.
+    /// The prefab component: its content (an instance's overrides and removals) stays on entities that live on, and
+    /// the edits that change it record and restore it themselves. A record compares and restores only whether the
+    /// entity has one, and loads the content only into an entity that lacks it.
     bool is_content_kept{};
 };
 
-/// The component saved as the editor's prefab_override_context::save_component_state saves it, so the editor can
-/// compare it for overrides.
+/// The component saved in the compact form that prefab overrides compare, so a record's saves compare the same way.
 template<typename T>
 auto save_recorded_component(entt::handle entity) -> std::string
 {
@@ -293,7 +292,8 @@ auto is_same_scripts(const recorded_entity_state& lhs, const recorded_entity_sta
     return true;
 }
 
-/// Whether two saves of one component are the same; one the editor keeps is compared by whether the entity has it.
+/// Whether two saves of one component are the same. One whose content is kept (is_content_kept) is compared by
+/// whether the entity has it.
 auto is_same_component(const recorded_component& lhs, const recorded_component& rhs) -> bool
 {
     if(lhs.type != rhs.type)

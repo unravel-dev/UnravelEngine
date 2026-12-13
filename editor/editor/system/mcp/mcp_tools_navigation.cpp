@@ -177,7 +177,7 @@ auto handle_nav_build(rtti::context& ctx, const simdjson::dom::object& args) -> 
         {
             return {.text = error, .is_error = true};
         }
-        if(volume.get<nav_mesh_volume_component>().bake != nav_bake::in_editor)
+        if(volume.get<nav_mesh_volume_component>().bake != nav_bake::ahead_of_time)
         {
             return {.text = "The volume is set to Bake In Game: the game builds it when its scene loads, and the editor "
                             "builds nothing for it.",

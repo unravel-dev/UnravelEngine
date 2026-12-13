@@ -95,7 +95,7 @@ public:
     void on_os_event(const os::event& e);
 
     void set_window_zone(const zone& window_zone);
-    /// The OS window the window zone is of. A press in another window (the editor's floating panels) is not placed
+    /// The OS window the window zone is of. A press in another window (a host's floating panels) is not placed
     /// by its coordinates, which are that window's; 0, the default, takes presses from any window.
     void set_input_window(uint32_t window_id);
     void set_work_zone(const zone& work_zone);

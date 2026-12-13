@@ -24,7 +24,7 @@ constexpr size_t MAX_TERRAIN_LAYERS = 32;
  */
 struct terrain_layer
 {
-    /// The layer's name, which paint modifiers and the editor show.
+    /// The layer's name, which paint modifiers and layer lists show.
     std::string name;
     /// The layer's color; its alpha is its height for the blend between layers (opaque: no height).
     asset_handle<gfx::texture> albedo;

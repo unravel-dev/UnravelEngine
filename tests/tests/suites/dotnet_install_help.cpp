@@ -10,12 +10,12 @@
  * target. This pins:
  *   - only a released runtime of the target's major or newer lets a start go on: an older one or a preview of a
  *     newer one does not;
- *   - the findings name each folder that holds something, with its runtimes and (for the editor) its SDKs, oldest
- *     first, skip empty folders, and say so when nothing is installed or DOTNET_ROOT narrows the search;
+ *   - the findings name each folder that holds something, with its runtimes and (when scripts need the SDK) its
+ *     SDKs, oldest first, skip empty folders, and say so when nothing is installed or DOTNET_ROOT narrows the search;
  *   - the message tells an older install from a preview and from none, and names the runtime that started when
  *     only the SDK is missing;
  *   - the steps exist on desktop platforms, read as sentences, give something to run or open, and end by
- *     starting again; the game's steps install the runtime, not the SDK;
+ *     starting again; the steps for prebuilt scripts install the runtime, not the SDK;
  *   - the text form carries the numbered steps with their commands.
  */
 
@@ -86,7 +86,8 @@ void test_older_install()
     const auto installs = make_installs({"/opt/dotnet", "/home/user/.dotnet"},
                                         {{"/opt/dotnet", "9.0.5"}, {"/opt/dotnet", "8.0.20"}},
                                         {{"/opt/dotnet", "9.0.300"}});
-    const auto reason = make_dotnet_failure(dotnet_problem::no_runtime, dotnet_user::editor, installs, TARGET_VERSION);
+    const auto reason =
+        make_dotnet_failure(dotnet_problem::no_runtime, dotnet_requirement::sdk, installs, TARGET_VERSION);
     check(contains(reason.title, ".NET 10 SDK"), "the title names what to install: " + reason.title);
     check(contains(reason.message, "older"), "the message tells an older install from none: " + reason.message);
     check(reason.findings.size() == 1, "one finding for the one folder that holds something");
@@ -103,7 +104,8 @@ void test_preview_install()
 {
     std::printf("test_preview_install\n");
     const auto installs = make_installs({"/a"}, {{"/a", "11.0.0-preview.1"}}, {});
-    const auto reason = make_dotnet_failure(dotnet_problem::no_runtime, dotnet_user::editor, installs, TARGET_VERSION);
+    const auto reason =
+        make_dotnet_failure(dotnet_problem::no_runtime, dotnet_requirement::sdk, installs, TARGET_VERSION);
     check(contains(reason.message, "preview") && !contains(reason.message, "older"),
           "a preview of a newer major is not called older: " + reason.message);
 }
@@ -112,7 +114,7 @@ void test_nothing_installed()
 {
     std::printf("test_nothing_installed\n");
     const auto reason = make_dotnet_failure(dotnet_problem::no_runtime,
-                                            dotnet_user::editor,
+                                            dotnet_requirement::sdk,
                                             make_installs({"/usr/share/dotnet"}, {}, {}),
                                             TARGET_VERSION);
     check(reason.findings.size() == 1 && contains(reason.findings.front(), "No .NET is installed"),
@@ -125,7 +127,8 @@ void test_dotnet_root()
     std::printf("test_dotnet_root\n");
     auto installs = make_installs({"/srv/old-dotnet"}, {{"/srv/old-dotnet", "9.0.5"}}, {});
     installs.dotnet_root_variable = "/srv/old-dotnet";
-    const auto reason = make_dotnet_failure(dotnet_problem::no_runtime, dotnet_user::editor, installs, TARGET_VERSION);
+    const auto reason =
+        make_dotnet_failure(dotnet_problem::no_runtime, dotnet_requirement::sdk, installs, TARGET_VERSION);
     check(!reason.findings.empty() && contains(reason.findings.front(), "DOTNET_ROOT") &&
               contains(reason.findings.front(), "/srv/old-dotnet"),
           "the first finding says DOTNET_ROOT narrows the search to its folder");
@@ -139,15 +142,16 @@ void test_dotnet_root()
 #endif
 }
 
-void test_game_installs_runtime()
+void test_prebuilt_scripts_install_runtime()
 {
-    std::printf("test_game_installs_runtime\n");
+    std::printf("test_prebuilt_scripts_install_runtime\n");
     const auto installs = make_installs({"/a"}, {{"/a", "9.0.5"}}, {{"/a", "9.0.300"}});
-    const auto reason = make_dotnet_failure(dotnet_problem::no_runtime, dotnet_user::game, installs, TARGET_VERSION);
-    check(contains(reason.title, ".NET 10 Runtime"), "a game needs the runtime alone: " + reason.title);
+    const auto reason =
+        make_dotnet_failure(dotnet_problem::no_runtime, dotnet_requirement::runtime, installs, TARGET_VERSION);
+    check(contains(reason.title, ".NET 10 Runtime"), "prebuilt scripts need the runtime alone: " + reason.title);
     check(reason.findings.size() == 1 && !contains(reason.findings.front(), "SDK"), "and its findings list no SDK");
 #if UNRAVEL_PLATFORM_WINDOWS || UNRAVEL_PLATFORM_LINUX || UNRAVEL_PLATFORM_OSX
-    check(are_usable_steps(reason.steps), "its steps end by starting the game again");
+    check(are_usable_steps(reason.steps), "its steps end by starting again");
     for(const auto& step : reason.steps)
     {
         check(!contains(step.text, "SDK") && !contains(step.command, "SDK"), "no step installs the SDK: " + step.text);
@@ -160,7 +164,7 @@ void test_missing_sdk()
     std::printf("test_missing_sdk\n");
     const auto installs = make_installs({"/usr/lib/dotnet"}, {{"/usr/lib/dotnet", "10.0.3"}}, {});
     const auto reason =
-        make_dotnet_failure(dotnet_problem::no_sdk, dotnet_user::editor, installs, TARGET_VERSION, "10.0.3");
+        make_dotnet_failure(dotnet_problem::no_sdk, dotnet_requirement::sdk, installs, TARGET_VERSION, "10.0.3");
     check(contains(reason.message, "10.0.3") && contains(reason.message, "SDK"),
           "the message names the runtime that started and the SDK it lacks: " + reason.message);
     check(reason.findings.size() == 1 && contains(reason.findings.front(), "no SDK"),
@@ -189,7 +193,7 @@ void run_dotnet_install_help_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_preview_install());
     RUN_CASE(test_nothing_installed());
     RUN_CASE(test_dotnet_root());
-    RUN_CASE(test_game_installs_runtime());
+    RUN_CASE(test_prebuilt_scripts_install_runtime());
     RUN_CASE(test_missing_sdk());
     RUN_CASE(test_text_form());
 }

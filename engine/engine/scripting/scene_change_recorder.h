@@ -20,7 +20,7 @@
 namespace unravel
 {
 
-/// One component of an entity in a record, saved as the editor's prefab overrides compare it.
+/// One component of an entity in a record, saved in the form prefab overrides compare.
 struct recorded_component
 {
     /// The component's entt::type_hash.
@@ -68,7 +68,7 @@ struct recorded_entity_state
 
     bool has_scripts{};
     bool has_script_component{};
-    /// The script component as a whole, as the editor's prefab overrides compare it; empty without one.
+    /// The script component as a whole, in the form prefab overrides compare; empty without one.
     std::string scripts_state;
     std::vector<recorded_script> scripts;
 

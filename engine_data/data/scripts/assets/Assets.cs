@@ -221,7 +221,7 @@ public enum MaterialCullMode
 /// <remarks>
 /// Setting a property changes every renderer that uses the material, except the values a renderer's
 /// <see cref="MaterialInstance"/> overrides. To change one renderer only, use its material instance
-/// (<see cref="ModelComponent.GetMaterialInstance"/>). In the editor, what a script changes on a shared material
+/// (<see cref="ModelComponent.GetMaterialInstance"/>). In play mode, what a script changes on a shared material
 /// lasts until play stops.
 /// </remarks>
 public class Material : Asset<Material>

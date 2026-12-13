@@ -771,7 +771,7 @@ void deferred::render_overlays(const run_context& run,
     // Whatever shaders printed this frame (nothing to draw unless one did).
     shader_print_.draw(color);
     // The temporal-stability instrument measures the finished image (the lit frame or the active
-    // debug view, before the editor draws its overlays) and must read LAST frame's depth, so it
+    // debug view, before a host draws its overlays) and must read LAST frame's depth, so it
     // runs before the depth snapshot.
     run_temporal_probe_pass(run.cam, run.rview, color);
 }
@@ -783,7 +783,7 @@ void deferred::finish_run_batches()
     source_runs_.clear();
     decal_receiver_batches_.clear();
     decal_receiver_skinned_batches_.clear();
-    // The palettes this run acquired are packed now, while their models certainly hold them: the editor may change or
+    // The palettes this run acquired are packed now, while their models certainly hold them: a host may change or
     // delete entities between this run and the frame's upload.
     engine::context().get_cached<renderer>().get_skinning_palettes().pack_pending();
 }

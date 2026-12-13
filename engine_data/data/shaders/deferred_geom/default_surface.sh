@@ -4,7 +4,7 @@
 /*
  * What a graph material draws while its own shader is not compiled for the renderer: the Standard material's default
  * surface (engine:/data/materials/standard.mat) as a graph's evaluate_material. The raster's stand-in
- * (fs_deferred_geom.eshader) and the editor's path tracer's (path_tracer/fs_pt_default_surface.eshader) include it
+ * (fs_deferred_geom.eshader) and the reference path tracer's (path_tracer/fs_pt_default_surface.eshader) include it
  * before their main. Every material is a graph; this is the stand-in, not a material of its own.
  */
 

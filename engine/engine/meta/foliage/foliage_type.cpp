@@ -357,7 +357,7 @@ REFLECT(foliage_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "use_impostor"},
             entt::attribute{"pretty_name", "Impostor"},
-            entt::attribute{"tooltip", "Far away a plant draws as an impostor: one quad showing the mesh baked from many directions, which costs a fraction of the coarsest LOD and dithers in from it. The editor bakes it when the type is saved. A type that draws an impostor does not thin out and takes no Base Shade, because its impostor is baked from the plain mesh."},
+            entt::attribute{"tooltip", "Far away a plant draws as an impostor: one quad showing the mesh baked from many directions, which costs a fraction of the coarsest LOD and dithers in from it. It is baked when the type is saved. A type that draws an impostor does not thin out and takes no Base Shade, because its impostor is baked from the plain mesh."},
         })
         .data<&foliage_type::impostor_screen_size>("impostor_screen_size"_hs)
         .custom<entt::attributes>(entt::attributes{

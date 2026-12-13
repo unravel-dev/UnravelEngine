@@ -78,7 +78,7 @@ struct strip_samples
     auto get_color(float along) const -> math::vec4;
 };
 
-/// The least width a strip is built with: the editor's picking widens the ones too thin to hit.
+/// The least width a strip is built with: picking widens the ones too thin to hit.
 struct strip_width_floor
 {
     /// Metres, anywhere.

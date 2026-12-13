@@ -57,7 +57,7 @@ public:
      * @brief Adds the trail's triangles to @p out, placed relative to @p origin (a point near the camera).
      * @param world The entity's world transform: the trail's head.
      * @param camera_position Where the camera that draws the trail stands, in the world.
-     * @param width_floor The least width the strip gets: the editor's picking widens a thin trail.
+     * @param width_floor The least width the strip gets: picking widens a thin trail.
      */
     void build(const math::transform& world,
                const math::vec3& camera_position,

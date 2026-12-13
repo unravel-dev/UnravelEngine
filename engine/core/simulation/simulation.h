@@ -146,7 +146,7 @@ struct simulation
     /// <summary>
     /// Returns the real time between the ends of the last two run_one_frame
     /// calls: not scaled, smoothed or clamped to the minimum fps, and not
-    /// restarted by reset_delta_clock, so statistics and the editor UI see
+    /// restarted by reset_delta_clock, so statistics and tool UIs see
     /// every frame as it happened, hitches and paused play included.
     /// </summary>
     //-----------------------------------------------------------------------------

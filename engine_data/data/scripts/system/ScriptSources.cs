@@ -10,8 +10,8 @@ namespace Unravel.Core
 {
     /// <summary>
     /// Reads which source file declares each type of a script library from the portable pdb the
-    /// compiler writes beside it. The editor's Script row and tools open a script's source through
-    /// it, so a script class needs no attribute for that.
+    /// compiler writes beside it. The Inspector's Script row and the MCP tools open a script's source
+    /// through it, so a script class needs no attribute for that.
     /// </summary>
     /// <remarks>
     /// Reads the library files, not the loaded assembly, so it holds no game types.

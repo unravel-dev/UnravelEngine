@@ -48,7 +48,7 @@ struct nav_volume_sync_options
  * commit, which swaps in the tiles that finished building.
  *
  * It runs in edit mode and in play alike. Play starts with the baked tiles of the scenes it starts with in place, read at
- * once when play begins, so their scripts find the mesh when they start, as they do in the editor; a scene loaded later
+ * once when play begins, so their scripts find the mesh when they start; a scene loaded later
  * streams its tiles in over frames. While the game plays, a volume set to Bake In Game has no tiles until the game
  * builds them, and the runtime builder (nav_runtime_builder) rebuilds tiles for obstacles, areas and colliders that
  * change; when play ends, the baked tiles go back in.

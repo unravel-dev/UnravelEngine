@@ -212,7 +212,7 @@ struct scene
      * @struct scoped_destroy_suppression
      * @brief Skips the pre-destroy announcement for bulk teardown.
      *
-     * Scene unload, play end and editor scratch entities all destroy en masse, where
+     * Scene unload, play end and the scratch entities of tools all destroy en masse, where
      * exit callbacks are noise at best and reentrancy hazards at worst. Nested-safe.
      */
     struct scoped_destroy_suppression

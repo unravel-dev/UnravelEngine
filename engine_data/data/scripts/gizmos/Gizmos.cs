@@ -8,14 +8,14 @@ namespace Unravel.Core
 /// Draws lines, wire shapes and labels in the scene to see what a script computes: aims, ranges, paths, states.
 /// </summary>
 /// <remarks>
-/// <para>The shapes show in the editor's Scene view while its gizmos are on and in its Game view while its Gizmos
+/// <para>The shapes show in the Scene view while its gizmos are on and in the Game view while its Gizmos
 /// toggle is on. A deployed game draws none of them, and the calls cost almost nothing there.</para>
 /// <para>A shape drawn without a duration stays until the scripts update again, so draw it in every update that
 /// should show it; a paused game keeps its last frame's shapes. A shape with a duration stays that many seconds of
 /// game time, which stops while the game is paused. Every shape is dropped when play mode ends.</para>
 /// <para>A shape with <c>depthTest</c> hides behind the scene's geometry; without it the shape is drawn on top.
 /// Labels are always drawn on top, at a size that follows the view's height.</para>
-/// <para>The editor's tools list what is drawn, with the entity and script that drew it, so an agent can read the
+/// <para>The MCP tools list what is drawn, with the entity and script that drew it, so an agent can read the
 /// same shapes a person sees.</para>
 /// </remarks>
 public static class Gizmos

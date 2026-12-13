@@ -4862,6 +4862,7 @@ void test_canopy_occlusion()
     const auto include = read_text(shaders + "/foliage/foliage_canopy.sh");
     const auto vertex = read_text(shaders + "/deferred_geom/vs_deferred_geom.sh");
     const auto pixel = read_text(shaders + "/material_graph/fs_material_graph_gbuffer.sh");
+    const auto surface = read_text(shaders + "/material_graph/mg_gbuffer.sh");
     const auto impostor = read_text(shaders + "/foliage/fs_foliage_impostor.eshader");
     const auto forward = read_text(shaders + "/material_graph/fs_material_graph_forward.sh");
     check(include.find("float depth = 1.0 - saturate(length((_point - u_foliage_canopy[0].xyz) * u_foliage_canopy[1].xyz));") !=
@@ -4869,7 +4870,8 @@ void test_canopy_occlusion()
               include.find("return exp2(u_foliage_canopy[0].w * depth);") != std::string::npos,
           "the shaders' canopy light is the mirror's");
     check(vertex.find("foliage_canopy_light(mul(u_foliage_node, vec4(a_position, 1.0)).xyz)") != std::string::npos &&
-              pixel.find("gbuffer.ambient_occlusion = saturate(s.ambient_occlusion) * v_lod_params.w;") != std::string::npos &&
+              surface.find("gbuffer.ambient_occlusion = saturate(s.ambient_occlusion);") != std::string::npos &&
+              pixel.find("gbuffer.ambient_occlusion *= v_lod_params.w;") != std::string::npos &&
               impostor.find("gbuffer.ambient_occlusion = foliage_canopy_light(v_obj_pos + ray * along);") != std::string::npos &&
               forward.find("saturate(s.ambient_occlusion) * v_lod_params.w,") != std::string::npos,
           "a plant's vertices, its impostor's surface and its leaves drawn after the lighting take their light from the "

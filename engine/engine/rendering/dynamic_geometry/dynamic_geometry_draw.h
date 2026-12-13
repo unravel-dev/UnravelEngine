@@ -40,7 +40,7 @@ using dynamic_renderer_draw = std::function<void(const dynamic_geometry& geometr
 /**
  * @brief Builds what the Line and what the Trail of @p entity draw for @p cam, placed relative to @p origin, and
  * hands each that has triangles to @p draw with its own material.
- * @param width_floor The least width of a strip: the editor's picking widens the ones too thin to hit.
+ * @param width_floor The least width of a strip: picking widens the ones too thin to hit.
  * @param scratch The geometry each one is built into: it keeps its memory between calls.
  * @return False when the entity has neither, or they draw nothing.
  */

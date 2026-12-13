@@ -3,7 +3,7 @@
 
 /*
  * main() of a material graph's path hit shader (material_graph_compile_options::is_path_hit): the surface at one hit of
- * the editor's path tracer, evaluated by the graph from the hit's record (mg_path_hit.sh) and written in the G-buffer's
+ * the path tracer, evaluated by the graph from the hit's record (mg_path_hit.sh) and written in the G-buffer's
  * encoding (mg_gbuffer.sh), as fs_material_graph_gbuffer.sh writes a pixel's. A pixel of the target is a hit; the
  * tracer draws each material over the range of its own hits.
  *

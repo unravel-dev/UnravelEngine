@@ -115,7 +115,7 @@ enum class output_format
     readable,
 
     /// No indentation. For documents no human will ever see: clone buffers, undo
-    /// snapshots, editor checkpoints - written and read back within one session, often
+    /// snapshots, scene checkpoints - written and read back within one session, often
     /// many times a second.
     compact,
 

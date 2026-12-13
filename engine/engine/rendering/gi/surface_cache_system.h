@@ -217,8 +217,8 @@ public:
 
     /**
      * @brief Runtime experiment flags the GI passes read on the CPU: two code paths in one build,
-     *        alternated inside ONE editor launch for A/B comparisons - the variance between launches
-     *        hides small effects. Zero in production; set by the editor MCP tool gi_set_experiment_flags.
+     *        alternated inside ONE launch for A/B comparisons - the variance between launches
+     *        hides small effects. Zero in production; set by the gi_set_experiment_flags MCP tool.
      */
     void set_experiment_flags(uint64_t flags)
     {

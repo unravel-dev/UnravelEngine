@@ -45,7 +45,7 @@ public:
      * numbers stay small far from the world's origin).
      * @param world The entity's world transform.
      * @param camera_position Where the camera that draws the line stands, in the world.
-     * @param width_floor The least width the strip gets: the editor's picking widens a thin line.
+     * @param width_floor The least width the strip gets: picking widens a thin line.
      */
     void build(const math::transform& world,
                const math::vec3& camera_position,

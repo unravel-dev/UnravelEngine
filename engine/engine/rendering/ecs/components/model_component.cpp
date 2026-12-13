@@ -1449,7 +1449,7 @@ auto model_component::get_model() const -> const model&
 
 void model_component::set_model(const model& model)
 {
-    // What the new model draws differently. The editor applies a material instance edit by setting a whole copy of
+    // What the new model draws differently. An undoable material instance edit sets a whole copy of
     // the model, whose resolved materials start their revisions over, so the stamps cannot rely on those here.
     const render_change::mask changes = model.get_changes_from(model_);
     const bool is_mesh_changed = model_.get_lod(0).uid() != model.get_lod(0).uid();
@@ -1581,7 +1581,7 @@ void model_component::record_velocity_state(uint32_t frame, const math::mat4& cu
     }
     if(velocity_initialized_ && velocity_state_frame_ == frame)
     {
-        // Editor panels (scene + game + thumbnails) invoke before-render more than once per
+        // A host's views (scene, game, thumbnails) invoke before-render more than once per
         // frame; the promotion must run exactly once or prev state collapses onto current.
         return;
     }

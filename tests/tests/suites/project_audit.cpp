@@ -1938,15 +1938,14 @@ void test_code_tool(const fs::path& folder)
     params.references = {engine_library.filename().string()};
     params.references_locations = {engine_library.parent_path().string()};
     // The runner does not start the script bridge, which names the framework's reference assemblies to the
-    // compiler: the ones it keeps beside itself are passed here.
-    for(const auto& framework : fs::directory_iterator(fs::resolve_protocol("binary:/clrpp/ref"), ec))
+    // compiler: the ones it keeps beside itself for the target framework are passed here. The folder of another
+    // framework holds a second core library, and the compiler then finds no predefined types.
+    const auto framework = fs::resolve_protocol("binary:/clrpp/ref") / ("net" + dotnet::get_dotnet_version());
+    for(const auto& file : fs::directory_iterator(framework, ec))
     {
-        for(const auto& file : fs::directory_iterator(framework.path(), ec))
+        if(file.path().extension() == ".dll")
         {
-            if(file.path().extension() == ".dll")
-            {
-                params.references.push_back(file.path().string());
-            }
+            params.references.push_back(file.path().string());
         }
     }
     params.debug = true;

@@ -223,8 +223,8 @@ void reflection_probe_component::set_probe(const reflection_probe& probe)
     probe_ = probe;
 
     // Edits to the probe data trigger an automatic rebuild, except for "on_demand" probes which
-    // are fully manual: the owner must call mark_dirty() explicitly (e.g. from script or from the
-    // editor Bake button). Switching INTO on_demand leaves the existing bake alone.
+    // are fully manual: the owner must call mark_dirty() explicitly (e.g. from script or from a
+    // Bake button). Switching INTO on_demand leaves the existing bake alone.
     if(update_mode_ != probe_update_mode::on_demand)
     {
         mark_dirty();

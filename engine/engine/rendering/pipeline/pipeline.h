@@ -291,7 +291,7 @@ public:
         /// Deferred pipeline only: bitmask of enabled passes (@c deferred::pipeline_steps).
         pipeline_flags pflags = 0xFFFFFFFFu;
 
-        /// The user is editing the scene in this view (a gizmo or a property being dragged in the editor): GI
+        /// The user is editing the scene in this view (a gizmo or a property being dragged): GI
         /// shortens its histories and traces more of its cache.
         bool is_being_edited = false;
 
@@ -331,7 +331,7 @@ public:
         usize32_t render_resolution{};
         /// Camera runs whose scene renders at another size than the output: also give the output a depth at
         /// its size (the OBUFFER_DEPTH frame buffer), for what draws over the finished image with the scene's
-        /// depth, such as the editor's gizmos and grid. A run at the output's size always has it.
+        /// depth, such as gizmos and a grid. A run at the output's size always has it.
         bool needs_output_depth = false;
 
         /// The features the run may use. apply_feature_limits applies them to the hooks above; the shadow
@@ -442,7 +442,7 @@ public:
 
     /// Readback scale for the radiance-valued debug views: the indirect-diffuse view (tone
     /// mapped) takes it as an exposure factor ahead of the tone map.
-    /// An instrument for the editor's debug-view tooling (viewport_set_debug_view "scale");
+    /// An instrument for debug-view tooling (viewport_set_debug_view "scale");
     /// 1 = the views as shipped. The lit path never reads it.
     virtual void set_debug_view_scale(float scale)
     {

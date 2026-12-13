@@ -13,7 +13,7 @@ namespace Unravel.Core
         /// The folder for the game's saves and settings, which it keeps between runs and updates.
         /// On desktop it is named after the project settings' Company and Product (the project name
         /// when Product is empty), in the user's application data. On Android it is a folder of the
-        /// game's internal storage, the only one its backup keeps. Play mode in the editor uses the
+        /// game's internal storage, the only one its backup keeps. Play mode uses the
         /// same folder as the deployed game. The folder exists; the path has forward slashes and no
         /// trailing separator.
         /// </summary>
@@ -53,7 +53,7 @@ namespace Unravel.Core
         /// </summary>
         /// <remarks>
         /// In the player setting it saves the choice with the display options (see <see cref="Screen"/>),
-        /// and --max-fps 60 (0 for no cap) changes it for one run. In the editor it reads the editor's
+        /// and --max-fps 60 (0 for no cap) changes it for one run. In the Game view it reads the host's
         /// Max FPS, and setting it does nothing.
         /// </remarks>
         public static int targetFrameRate
@@ -70,8 +70,8 @@ namespace Unravel.Core
         /// </summary>
         /// <remarks>
         /// In the player, setting it changes it for this run only; a game that offers it as an option
-        /// saves the choice itself and sets it at start. In the editor it is always true, because the
-        /// editor keeps its frame rate while minimized, and setting it does nothing.
+        /// saves the choice itself and sets it at start. In the Game view it is always true, because the
+        /// host keeps its frame rate while minimized, and setting it does nothing.
         /// </remarks>
         public static bool runInBackground
         {

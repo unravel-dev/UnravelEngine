@@ -4,7 +4,7 @@ using Unravel.Core;
 
 /// <summary>
 /// Circles <see cref="targetEntity"/> at <see cref="minimumDistance"/>, about an axis that drifts to a new random
-/// direction every <see cref="changeInterval"/> seconds, and faces it. It also shows the editor hooks a component
+/// direction every <see cref="changeInterval"/> seconds, and faces it. It also shows the authoring hooks a component
 /// can have: <see cref="OnValidate"/> keeps its values in range and flags a missing target,
 /// <see cref="OnDrawGizmosSelected"/> draws the orbit while the entity is selected, and
 /// <see cref="MoveToOrbitDistance"/> is a command in the script's settings menu and a button in the Inspector.
@@ -81,7 +81,7 @@ public class SampleOrbitComponent : ScriptComponent
     }
 
     /// <summary>
-    /// Keeps the values in range and flags a missing target. The editor calls it after the values change: an
+    /// Keeps the values in range and flags a missing target. It runs after the values change: an
     /// Inspector edit, a tool's write, a paste, an undo, and when the scene opens.
     /// </summary>
     public override void OnValidate()

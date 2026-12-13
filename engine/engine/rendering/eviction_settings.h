@@ -7,8 +7,8 @@ namespace unravel
 {
 
 /// Engine-side policy for the GPU eviction/paging system. Owned by @ref renderer and driven once
-/// per frame from @ref renderer::frame_begin, so paging works in standalone builds without any editor
-/// involvement. The editor surfaces the same struct for inspection/tuning.
+/// per frame from @ref renderer::frame_begin, so paging works in standalone builds without any host
+/// involvement. Tools surface the same struct for inspection and tuning.
 struct eviction_settings
 {
     /// Master toggle: when true the per-frame driver evicts to keep usage under the budget.

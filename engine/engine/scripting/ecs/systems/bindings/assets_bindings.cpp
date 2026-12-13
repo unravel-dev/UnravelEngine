@@ -382,7 +382,7 @@ void warn_script_mode_ignored(int32_t property)
         return;
     }
     APPLOG_WARNING("A script set a material's {}, which only reads: it is the material graph's {}. Edit the graph's "
-                   "Surface Output in the editor instead.",
+                   "Surface Output instead.",
                    is_cull ? "cull mode" : "alpha mode",
                    is_cull ? "Two Sided and Cull Front Faces settings" : "coverage (its Opacity Mask and Translucent setting)");
 }

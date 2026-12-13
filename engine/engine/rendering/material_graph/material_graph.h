@@ -58,7 +58,7 @@ struct material_graph_node
     std::string id;
     /// The node type, a key of the node library ("multiply", "texture_sample", "surface_output").
     std::string type;
-    /// Editor only: the node's top-left corner on the canvas, in graph units.
+    /// Display only: the node's top-left corner on the canvas, in graph units.
     math::vec2 position{};
     /// The inputs that are linked or hold a value of their own. An input not listed reads its pin's default.
     std::vector<material_graph_input> inputs;
@@ -66,16 +66,16 @@ struct material_graph_node
     std::vector<material_graph_setting> settings;
     /// Texture nodes only: the texture read.
     asset_handle<gfx::texture> texture;
-    /// Editor only: vector outputs shown with a pin per component, besides their own.
+    /// Display only: vector outputs shown with a pin per component, besides their own.
     std::vector<std::string> split_outputs;
-    /// Editor only: vector inputs shown as a pin per component, in place of their own.
+    /// Display only: vector inputs shown as a pin per component, in place of their own.
     std::vector<std::string> split_inputs;
-    /// Editor only: the node's swatch of its value is folded away.
+    /// Display only: the node's swatch of its value is folded away.
     bool is_preview_hidden{};
 };
 
 /**
- * @brief A note on the canvas framing a group of nodes. Editor only: it changes no code.
+ * @brief A note on the canvas framing a group of nodes. Display only: it changes no code.
  */
 struct material_graph_comment
 {
@@ -129,7 +129,7 @@ auto get_material_graph_output_type(material_domain domain) -> const char*;
 auto find_material_domain_of_output_type(hpp::string_view type) -> hpp::optional<material_domain>;
 /// Whether @p type is the output node type of a domain.
 auto is_material_graph_output_type(hpp::string_view type) -> bool;
-/// The domain as the editor names it ("Surface", "Decal", "Post Process").
+/// The domain's display name ("Surface", "Decal", "Post Process").
 auto get_material_domain_label(material_domain domain) -> const char*;
 /// The domain as files and tools name it ("surface", "decal", "post_process").
 auto get_material_domain_key(material_domain domain) -> const char*;
@@ -183,7 +183,7 @@ enum class material_post_process_location : uint8_t
 inline constexpr uint32_t MATERIAL_POST_PROCESS_LOCATION_COUNT = 3;
 /// The Location setting's value of @p location ("before_transparent", ...).
 auto get_material_post_process_location_key(material_post_process_location location) -> const char*;
-/// The Location as the editor names it ("Before Transparent", ...).
+/// The Location's display name ("Before Transparent", ...).
 auto get_material_post_process_location_label(material_post_process_location location) -> const char*;
 /// The location a setting value names; empty for an unknown value.
 auto find_material_post_process_location(hpp::string_view key) -> hpp::optional<material_post_process_location>;
@@ -246,7 +246,7 @@ inline constexpr const char* MATERIAL_BLEND_MODE_SETTING = "blend_mode";
 
 /// The Blend Mode as files and tools name it ("opaque", "dithered", ...).
 auto get_material_blend_mode_key(material_blend_mode mode) -> const char*;
-/// The Blend Mode as the editor names it ("Opaque", "Dithered", ...).
+/// The Blend Mode's display name ("Opaque", "Dithered", ...).
 auto get_material_blend_mode_label(material_blend_mode mode) -> const char*;
 /// The Blend Mode a file or tool names; empty for an unknown name.
 auto find_material_blend_mode(hpp::string_view key) -> hpp::optional<material_blend_mode>;
@@ -276,7 +276,7 @@ inline constexpr const char* MATERIAL_SHADING_MODEL_SETTING = "shading_model";
 
 /// The key a Surface Output's MATERIAL_SHADING_MODEL_SETTING stores for @p model ("default_lit", "unlit", "foliage").
 auto get_material_shading_model_key(material_shading_model model) -> const char*;
-/// The name the editor shows for @p model ("Default Lit", "Unlit", "Foliage").
+/// The display name of @p model ("Default Lit", "Unlit", "Foliage").
 auto get_material_shading_model_label(material_shading_model model) -> const char*;
 /// The Shading Model a setting value names; none for an unknown key.
 auto find_material_shading_model(hpp::string_view key) -> hpp::optional<material_shading_model>;
@@ -332,7 +332,7 @@ inline constexpr const char* MATERIAL_OPACITY_MASK_CLIP_PIN = "opacity_mask_clip
 /// The Surface Output's input dithering an Opaque surface out where the camera sees it (MATERIAL_FADE), its shadow and
 /// the GI keeping it whole.
 inline constexpr const char* MATERIAL_FADE_PIN = "fade";
-/// The settings of a scalar parameter naming the range the editor offers its value in.
+/// The settings of a scalar parameter naming the range a slider offers its value in.
 inline constexpr const char* MATERIAL_PARAMETER_SLIDER_MIN_SETTING = "slider_min";
 inline constexpr const char* MATERIAL_PARAMETER_SLIDER_MAX_SETTING = "slider_max";
 
@@ -495,12 +495,12 @@ auto set_material_graph_particle_use(material_graph& graph, bool is_on) -> bool;
 /// the subsurface channels light G-buffer surfaces only.
 auto is_material_output_pin_used(const material_graph_node& output, hpp::string_view pin) -> bool;
 
-/// Whether the editor shows setting @p setting of Surface Output @p output: Preserve Specular for Translucent surfaces,
+/// Whether setting @p setting of Surface Output @p output is shown: Preserve Specular for Translucent surfaces,
 /// Order Independent for Translucent and Premultiplied ones, TAA Response for those of the translucency pass; every
 /// other setting always.
 auto is_material_output_setting_shown(const material_graph_node& output, hpp::string_view setting) -> bool;
 
-/// What the editor names input @p pin of Surface Output @p output: Opacity Mask is Opacity on see-through surfaces, and
+/// The display name of input @p pin of Surface Output @p output: Opacity Mask is Opacity on see-through surfaces, and
 /// Base Color the diffuse color in the specular workflow. Null: the pin's own label.
 auto get_material_output_pin_label(const material_graph_node& output, hpp::string_view pin) -> const char*;
 
@@ -512,7 +512,7 @@ auto get_material_output_pin_label(const material_graph_node& output, hpp::strin
  */
 void upgrade_material_graph(material_graph& graph);
 
-/// The range the editor offers a parameter node's value in, its Slider Min and Slider Max: empty unless the maximum is
+/// The range a slider offers a parameter node's value in, its Slider Min and Slider Max: empty unless the maximum is
 /// the greater. The shader never clamps the value to it.
 auto find_material_parameter_slider(const material_graph_node& node) -> hpp::optional<math::vec2>;
 
@@ -533,7 +533,7 @@ auto set_material_graph_node_texture(material_graph& graph, hpp::string_view nod
 auto set_material_graph_static_switch(material_graph& graph, hpp::string_view node_id, bool value) -> bool;
 
 /// Whether @p a and @p b generate the same code: they differ in values (parameter defaults, texture nodes' textures)
-/// or the editor's layout (positions, split pins, folded swatches, comments) alone, if at all.
+/// or the layout (positions, split pins, folded swatches, comments) alone, if at all.
 auto has_same_material_graph_code(const material_graph& a, const material_graph& b) -> bool;
 
 /// @p id when no node has it, otherwise @p id with the first free number appended. Characters that cannot appear in
@@ -560,10 +560,10 @@ void unlink_material_graph_node_outputs(material_graph& graph, hpp::string_view 
 auto ensure_material_graph_output(material_graph& graph) -> bool;
 
 /// True when every node of the graph sits on one spot: a graph authored without positions (in a file or by a tool),
-/// which the editor lays out when it shows it.
+/// which is laid out when it is shown.
 auto is_material_graph_never_laid_out(const material_graph& graph) -> bool;
 
-/// Whether the editor shows pin @p pin of the node split into components.
+/// Whether pin @p pin of the node is shown split into components.
 auto is_material_graph_input_split(const material_graph_node& node, hpp::string_view pin) -> bool;
 auto is_material_graph_output_split(const material_graph_node& node, hpp::string_view pin) -> bool;
 
@@ -576,7 +576,7 @@ void set_material_graph_pin_split(material_graph_node& node, hpp::string_view pi
 
 /**
  * @brief Marks split every pin a component link reads or feeds, so a graph written by hand or by a tool shows its
- * component links on component pins. Editor display state only.
+ * component links on component pins. Display state only.
  * @return True when a pin was marked.
  */
 auto split_material_graph_component_pins(material_graph& graph) -> bool;

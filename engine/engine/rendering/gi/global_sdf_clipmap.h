@@ -442,7 +442,7 @@ private:
     std::vector<uint8_t> instance_entry_sampleable_;
     uint64_t instance_entry_hash_revision_ = 0;
     /// Edit coalescing (GI_CLIPMAP_EDIT_THROTTLE_FRAMES), LEADING-EDGE: the first edit after
-    /// a quiet stretch recomposes immediately (the pinned editor behaviour), and only a
+    /// a quiet stretch recomposes immediately (the pinned behaviour while editing), and only a
     /// CONTINUOUS stream of edits - a drag re-fingerprinting its levels every frame -
     /// coalesces to one recompose per window. The pending diff persists either way, so the
     /// final state lands within one window of the stream ending; origin re-snaps never

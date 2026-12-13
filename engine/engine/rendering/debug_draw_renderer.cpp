@@ -182,7 +182,7 @@ void debug_draw_renderer::draw(const debug_draw_list& list,
 {
     APP_SCOPE_PERF("Rendering/Debug Draw");
 
-    // The colour with the scene's depth, as the editor's gizmos draw; a view without one draws every shape on top.
+    // The colour with the scene's depth, as the gizmos draw; a view without one draws every shape on top.
     const auto& with_depth = rview.fbo_find("OBUFFER_DEPTH");
     const auto& color_only = rview.fbo_find("OBUFFER");
     const auto& target = with_depth ? with_depth : color_only;

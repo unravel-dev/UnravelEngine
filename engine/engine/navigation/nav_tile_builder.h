@@ -113,7 +113,7 @@ struct nav_tile_input
     std::vector<float> area_costs;
     /// Whether a build from geometry keeps a voxel cache in its output, for later rebuilds.
     bool keep_voxel_cache = false;
-    /// Whether the output keeps what each stage made (nav_tile_stages), for the editor's Tile Stage View.
+    /// Whether the output keeps what each stage made (nav_tile_stages), for a Tile Stage View.
     bool capture_stages = false;
 };
 
@@ -222,7 +222,7 @@ struct nav_tile_output
  * @brief One tile build, run a stage at a time: gather triangles, rasterize, compact (and cache), mark, regions,
  * contours, polygons, detail, Detour data, and the tile's graph.
  *
- * Every kind of build runs it: the editor's bake, a rebuild in play, a procedural level and a deploy's cook. A worker
+ * Every kind of build runs it: a bake in edit mode, a rebuild in play, a procedural level and a deploy's cook. A worker
  * runs it to the end; a single-threaded player runs stages until its frame budget is spent. The stages read only the
  * input, so the same input gives the same bytes on any thread.
  */

@@ -40,8 +40,9 @@ public:
         bool create_called{};
         bool start_called{};
         bool marked_for_destroy{};
-        /// The editor hooks the script's type overrides (script_system::editor_hook bits), or -1 before they are read.
-        int editor_hooks{-1};
+        /// The authoring hooks the script's type overrides (script_system::authoring_hook bits), or -1 before they are
+        /// read.
+        int authoring_hooks{-1};
         /// The gizmo hooks that threw, skipped while the script system's gizmo epoch is still gizmo_failure_epoch.
         int failed_gizmo_hooks{};
         uint64_t gizmo_failure_epoch{};

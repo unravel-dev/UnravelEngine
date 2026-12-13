@@ -385,7 +385,7 @@ auto morph_deformer::create_streams(const std::shared_ptr<mesh>& deformed_mesh,
     {
         for(auto& stream : streams->streams)
         {
-            // Readable too: the editor's selection wireframe pulls the deformed vertices from it as a buffer.
+            // Readable too: the selection wireframe pulls the deformed vertices from it as a buffer.
             stream = bgfx::createDynamicVertexBuffer(vertex_count, deform_layout, BGFX_BUFFER_COMPUTE_READ_WRITE);
         }
         const uint32_t sums = std::max<uint32_t>(1, uint32_t(targets->morphed_vertices.size()) * SLOT_UINTS);

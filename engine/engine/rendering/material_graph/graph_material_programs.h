@@ -46,7 +46,7 @@ auto get_material_graph_time() -> float;
  * skinned_instanced, skinned_baked_instanced, card_capture) every geometry draw of the renderer has, or the material's
  * own for a graph whose World Position Offset moves its vertices, with the same variants; the graph shader's variant is
  * the pass's (default, card_capture, the shadow casters). Passes of their own fragment shader - the velocity pass, the
- * editor's selection outline and picking - draw such a graph with its vertex shader too (begin_moved_vertices).
+ * selection outline and picking - draw such a graph with its vertex shader too (begin_moved_vertices).
  *
  * init() registers every uniform a graph shader can declare before any of these programs exists (the uniforms_cache
  * order contract): the samplers are named by index for that. A graph whose pixels read what only its own vertex shader
@@ -88,7 +88,7 @@ public:
     static auto get_velocity_variant(const std::string& vertex_variant) -> std::string;
 
     /// The variant of a moved-vertices vertex shader that writes the moved position alone, for fragment shaders that
-    /// read nothing (the editor's picking and selection outline): bgfx pairs only stages whose varyings match.
+    /// read nothing (picking and the selection outline): bgfx pairs only stages whose varyings match.
     static auto get_position_only_variant(bool is_skinned) -> const char*;
 
     /// Binds @p mat's textures and parameters, and the time, for the next draw.

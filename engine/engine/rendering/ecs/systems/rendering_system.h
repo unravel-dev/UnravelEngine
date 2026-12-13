@@ -32,7 +32,7 @@ enum class graphics_settings_use : std::uint8_t
 {
     /// The feature limits and the render scale.
     project,
-    /// The engine's defaults: an asset preview (a thumbnail) does not depend on the profile the editor previews.
+    /// The engine's defaults: an asset preview (a thumbnail) does not depend on the profile being previewed.
     none,
 };
 
@@ -56,14 +56,14 @@ struct view_render_params
     bool needs_output_depth = false;
     /// The view runs the post-process materials of its volumes and camera.
     bool post_process_materials = true;
-    /// The view draws the debug shapes of its scene (get_debug_draws) over its image: the editor's Scene view with
-    /// its gizmos on and its Game view with its Gizmos toggle on; thumbnails and previews do not.
+    /// The view draws the debug shapes of its scene (get_debug_draws) over its image: a scene view with
+    /// its gizmos on and a game view with its Gizmos toggle on; thumbnails and previews do not.
     bool draws_debug_shapes = false;
     /// Draws the view's own overlays over its image, after the debug shapes and before the screen-space UI, so the
-    /// game's UI stays on top: the editor's Game view draws the navigation overlay there. Empty: none.
+    /// game's UI stays on top: a game view draws the navigation overlay there. Empty: none.
     std::function<void(const camera& cam, const gfx::render_view& rview)> draw_overlays;
     /// Replaces the lit scene the view's post-processing shows (pipeline::run_params::replace_lit_image): the
-    /// editor's reference path tracer. Empty: the lit scene is shown.
+    /// reference path tracer. Empty: the lit scene is shown.
     std::function<gfx::frame_buffer::ptr(const rendering::lit_image& lit)> replace_lit_image;
 };
 
@@ -161,7 +161,7 @@ public:
 
     /**
      * @brief Sets the size of the view the game is shown in: the main window in the player, the
-     * Game panel's resolution in the editor.
+     * resolution a host gives its game view.
      *
      * The host showing the game sets it whenever it sizes the game cameras; scripts read it as the
      * screen size.
@@ -186,9 +186,9 @@ public:
     auto get_game_view_size() const -> const usize32_t&;
 
     /**
-     * @brief The handheld device a view stands for: the editor's Game panel showing a phone or a tablet preset.
+     * @brief The handheld device a view stands for: a game view showing a phone or a tablet preset.
      *
-     * Scripts then see that device instead of the desktop the editor runs on: a touch screen, its pixel density
+     * Scripts then see that device instead of the desktop the host runs on: a touch screen, its pixel density
      * and the edges its cutout covers, all in the pixels of the game view. Unset in the player, where the window
      * and the platform answer.
      */
@@ -225,8 +225,8 @@ public:
     auto get_instanced_draws() -> instanced_draw_list&;
 
     /**
-     * @brief The shapes and labels scripts draw for debugging (Gizmos.Draw*). Off unless a host turns it on: the
-     * editor does, the player stores nothing. Game shapes are dropped when play mode ends.
+     * @brief The shapes and labels scripts draw for debugging (Gizmos.Draw*). Off unless a host turns it on: a
+     * host that shows gizmos does, the player stores nothing. Game shapes are dropped when play mode ends.
      */
     auto get_debug_draws() -> debug_draw_list&;
 
@@ -245,8 +245,9 @@ public:
 
     /**
      * @brief Shows one of the pipeline's debug views (pipeline::set_debug_pass) in every camera this system renders,
-     * for a player without the editor's debug views: the player's --debug-pass.
-     * @param pass The debug pass, or nothing for the lit image; the editor sets its views on the pipelines itself.
+     * for a player without debug views of its own: the player's --debug-pass.
+     * @param pass The debug pass, or nothing for the lit image; a host with views of its own sets them on the
+     * pipelines itself.
      */
     void set_debug_pass(const hpp::optional<int>& pass);
 
@@ -277,7 +278,7 @@ private:
     uint32_t next_material_instance_id_ = 1;
     /// Size of the view the game is shown in; zero until a host sets it.
     usize32_t game_view_size_{};
-    /// The handheld device the game view stands for, set by the editor for phone and tablet presets.
+    /// The handheld device the game view stands for, set by a host for phone and tablet presets.
     hpp::optional<game_view_device> game_view_device_;
     /// The debug pass of set_debug_pass; nothing leaves the pipelines' own.
     hpp::optional<int> debug_pass_;

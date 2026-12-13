@@ -83,7 +83,7 @@ auto hash_mesh_bytes(uint64_t seed, const hpp::uuid& uid, mesh& mesh_ref) -> uin
     return hash;
 }
 
-/// hash_mesh_bytes of loaded meshes, kept while each mesh lives: an editor gathers its scene often, and the bytes of a
+/// hash_mesh_bytes of loaded meshes, kept while each mesh lives: edit mode gathers the scene often, and the bytes of a
 /// loaded mesh never change.
 struct mesh_hash_cache
 {

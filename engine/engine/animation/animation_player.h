@@ -453,7 +453,7 @@ public:
      * @brief Advances the animation time of every layer and records the events crossed.
      *
      * @param delta_time The time to advance the animation by.
-     * @param force Advance even when not playing or paused (editor frame stepping).
+     * @param force Advance even when not playing or paused (frame stepping by a host).
      * @return True if time advanced and poses should be updated.
      */
     auto update_time(seconds_t delta_time, bool force = false) -> bool;
@@ -628,7 +628,7 @@ public:
      * @brief Requests a one-shot pose refresh: the next update_time behaves as
      * if playing but advances by zero time, so poses are re-sampled and
      * re-applied at the current playback position even while stopped or paused
-     * (editor seeking / stepping).
+     * (seeking or stepping by a host).
      */
     void request_pose_refresh();
 

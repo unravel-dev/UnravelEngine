@@ -53,11 +53,11 @@ auto get_material_value_type(uint32_t width) -> material_value_type;
 /// The type as the shader names it: "float", "vec2", "vec3", "vec4", "sampler2D", "samplerCube", "MaterialSurface".
 auto get_material_value_shader_type(material_value_type type) -> const char*;
 
-/// The type as the editor shows it: "Float", "Vector 2"...
+/// The type's display name: "Float", "Vector 2"...
 auto get_material_value_type_name(material_value_type type) -> const char*;
 
 /**
- * @brief The group a node type is listed in; the editor colours a node's header by it.
+ * @brief The group a node type is listed in; a node's header is coloured by it.
  */
 enum class material_node_category : uint8_t
 {
@@ -198,15 +198,15 @@ struct material_pin_def
     bool is_value_only{};
     /// Edited with a colour picker.
     bool is_color{};
-    /// How the editor drags an unlinked input's value, when it differs from the editor's own: the speed per pixel (0:
-    /// the editor's), and the range the value keeps to while max_value > min_value (a float shows as a slider).
+    /// How an unlinked input's value is dragged, when it differs from the default: the speed per pixel (0: the
+    /// default), and the range the value keeps to while max_value > min_value (a float shows as a slider).
     float drag_speed{};
     float min_value{};
     float max_value{};
     /// Never shown or linked by hand; the compiler fills it (a Named Reroute Usage's declaration, a function call's
     /// results).
     bool is_hidden{};
-    /// Shown by the editor as the pin's tooltip.
+    /// Shown as the pin's tooltip.
     std::string tooltip;
 };
 
@@ -238,13 +238,13 @@ struct material_setting_def
     std::string default_value;
     /// The values a choice takes.
     std::vector<std::string> choices;
-    /// What the editor shows for each of `choices`, in their order; empty shows the values themselves.
+    /// What is shown for each of `choices`, in their order; empty shows the values themselves.
     std::vector<std::string> choice_labels;
     std::string tooltip;
 };
 
 /**
- * @brief A node type of the library. Adding a node to the editor and the compiler is adding one of these.
+ * @brief A node type of the library. Adding a node to the graph and the compiler is adding one of these.
  */
 struct material_node_def
 {
@@ -252,7 +252,7 @@ struct material_node_def
     std::string type;
     std::string label;
     material_node_category category{material_node_category::math};
-    /// What the node does, in one or two sentences: the editor's tooltip and the search's text.
+    /// What the node does, in one or two sentences: the node's tooltip and the search's text.
     std::string description;
     /// More words the node search matches ("mul times *").
     std::string keywords;
@@ -278,7 +278,7 @@ struct material_node_def
     /// The value is cheap (a constant, a built-in input): it is written where it is read instead of into a variable.
     bool is_inline{};
     /// The material domains the node works in, a bit per material_domain (get_material_domain_bit): every one by
-    /// default. The editor lists only the nodes of the graph's domain, and the compiler reports any other.
+    /// default. Node lists show only the nodes of the graph's domain, and the compiler reports any other.
     uint8_t domains{0xFF};
 };
 
@@ -286,7 +286,7 @@ struct material_node_def
 auto get_material_domain_bit(material_domain domain) -> uint8_t;
 /// Whether nodes of type @p def work in @p domain.
 auto is_material_node_in_domain(const material_node_def& def, material_domain domain) -> bool;
-/// The domains @p def works in, as the editor names them ("Surface and Decal"); empty when it works in every one.
+/// The domains @p def works in, as display names ("Surface and Decal"); empty when it works in every one.
 auto get_material_node_domains_text(const material_node_def& def) -> std::string;
 
 /// What a Scene Texture node reads (its Source setting). The keys are saved in graphs; a source is added, never
@@ -336,7 +336,7 @@ inline constexpr const char* MATERIAL_SCENE_TEXTURE_TYPE = "scene_texture";
 inline constexpr const char* MATERIAL_SCENE_TEXTURE_SOURCE_SETTING = "source";
 
 /**
- * @brief Every node type, in the order the editor lists them.
+ * @brief Every node type, in the order node lists show them.
  */
 auto get_material_node_library() -> const std::vector<material_node_def>&;
 
@@ -349,7 +349,7 @@ auto find_material_pin_def(const std::vector<material_pin_def>& pins, hpp::strin
 /// The setting named @p name of @p def, or null.
 auto find_material_setting_def(const material_node_def& def, hpp::string_view name) -> const material_setting_def*;
 
-/// What the editor shows for @p value of the choice @p setting: its entry in choice_labels, else @p value itself.
+/// What is shown for @p value of the choice @p setting: its entry in choice_labels, else @p value itself.
 auto get_material_setting_choice_label(const material_setting_def& setting, const std::string& value) -> const std::string&;
 
 /// True for a node type that holds a texture of its own (material_graph_node::texture): the texture nodes, which read

@@ -111,8 +111,8 @@ struct animation_state_def
     float cycle_offset{};
     /// Free-form label scripts can test with IsInTag.
     std::string tag;
-    /// Node position in the controller graph editor.
-    math::vec2 editor_position{};
+    /// Node position in the controller's graph view.
+    math::vec2 graph_position{};
 };
 
 struct animation_transition_def
@@ -171,7 +171,7 @@ struct animation_layer_def
     std::string default_state;
     std::vector<animation_state_def> states;
     std::vector<animation_transition_def> transitions;
-    /// Node positions of the Entry and Any State nodes in the graph editor.
+    /// Node positions of the Entry and Any State nodes in the graph view.
     math::vec2 entry_position{-260.0f, 0.0f};
     math::vec2 any_state_position{-260.0f, 120.0f};
 };
@@ -188,10 +188,10 @@ struct animation_controller
 
     std::vector<animation_parameter_def> parameters;
     std::vector<animation_layer_def> layers;
-    /// Editor only: the model whose skeleton the graph editor offers for masks and previews.
+    /// For authoring only: the model whose skeleton the graph view offers for masks and previews.
     asset_handle<mesh> preview_model;
 
-    /// Not saved. Bumped by editors after changing the definition in place, so running instances
+    /// Not saved. Bumped by tools after changing the definition in place, so running instances
     /// rebuild their runtime (keeping parameter values and current states by name).
     uint64_t revision{};
 

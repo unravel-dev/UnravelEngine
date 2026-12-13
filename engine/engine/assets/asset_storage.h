@@ -355,7 +355,7 @@ struct audio_importer_meta : crtp_meta_type<audio_importer_meta, asset_importer_
 
 //-----------------------------------------------------------------------------
 // Asset header info -- lightweight per-type metadata readable without full load.
-// Populated during compilation, stored in .meta files (editor only).
+// Populated during compilation, stored in .meta files (never in a deployed game).
 //-----------------------------------------------------------------------------
 
 /// Base class for per-type asset header information.
@@ -428,7 +428,7 @@ struct asset_meta
     std::string type{};
     /// Importer meta
     std::shared_ptr<asset_importer_meta> importer;
-    /// Per-type header info (editor only, populated during compilation).
+    /// Per-type header info (populated during compilation, never in a deployed game).
     std::shared_ptr<asset_header_info> header;
     /// Set when an importer writes this asset as a by-product of another one.
     asset_generated_info generated;
@@ -454,7 +454,7 @@ public:
         /// What a deployed game reads of the import settings, as its asset index carries it.
         std::shared_ptr<asset_shipped_info> shipped;
 
-        /// What the runtime reads of the import settings: from the importer where the .meta is at hand (the editor),
+        /// What the runtime reads of the import settings: from the importer where the .meta is at hand,
         /// else as the asset index carries it (a deployed game, which ships no .meta).
         auto get_shipped_info() const -> std::shared_ptr<asset_shipped_info>
         {

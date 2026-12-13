@@ -786,7 +786,7 @@ auto renderer::init_backend(const cmd_line::parser& parser) -> bool
     // invalidation after a driver update a matter of deleting one folder. Set AFTER init, so
     // the auto-detected backend names the folder; no backend touches the cache before its
     // first pipeline/program creation, which happens well after this point. Resolved once: the
-    // player names cache:/ before this; the editor points it at each project it opens later,
+    // player names cache:/ before this; a host that opens projects points it at each one later,
     // while its own pipelines stay in the folder it started with.
     // The OpenGL backends key a program binary by the shaders bgfx is given, not by the source it
     // links after rewriting them for the shared clip conventions (and, on desktop OpenGL, for clip
@@ -1050,7 +1050,7 @@ void renderer::frame_begin(rtti::context& ctx, const frame_times& /*times*/)
 {
     // Drive GPU eviction at the start of the frame, before this frame's resource creates are
     // submitted, so freed memory precedes new allocations in bgfx's command stream (lowers peak
-    // usage). Runs on the render thread, independently of the editor, using the policy persisted in
+    // usage). Runs on the render thread, independently of any host, using the policy persisted in
     // the project's graphics settings (a no-op until a settings instance exists).
     if(ctx.has<settings>())
     {
@@ -1085,8 +1085,8 @@ void renderer::frame_begin(rtti::context& ctx, const frame_times& /*times*/)
 
     sync_main_surface();
     skinning_palettes_->begin_frame();
-    // No clear of the window here: the pass that first writes it this frame clears it (the player's camera, the
-    // editor's UI). A clear of its own is one more render pass storing the whole window on a tile-based GPU.
+    // No clear of the window here: the pass that first writes it this frame clears it (the player's camera, a
+    // host's UI). A clear of its own is one more render pass storing the whole window on a tile-based GPU.
 }
 
 auto renderer::is_gpu_behind() const -> bool

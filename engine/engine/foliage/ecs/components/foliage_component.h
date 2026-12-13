@@ -16,11 +16,11 @@ namespace unravel
 
 /**
  * @brief Many plants and rocks drawn without an entity each: a palette of Foliage Types and a store of placed
- * instances (cells of 24-byte records) that the editor's foliage tools write.
+ * instances (cells of 24-byte records) that the foliage tools write.
  *
  * Goes on any entity: the instances are in the entity's space, so moving the entity moves them. Its placement rules
  * scatter types over the Terrain of the entity or of its nearest parent with one, by the terrain's painted layers:
- * Generated rules into the store (the editor's Generate), Around Camera rules around each view's camera, never stored.
+ * Generated rules into the store (Generate), Around Camera rules around each view's camera, never stored.
  * Painting edits the store in edit mode only. While playing, the component draws and answers queries, and instances hidden at run time
  * (hide_instance) are kept in a per-play overlay that the end of play drops with the rest of the session.
  */

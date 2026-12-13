@@ -106,7 +106,7 @@ constexpr const char* SHADER_SHADOW_VARIANTS = "// shadow*: the shadow casters, 
 /// (*_material for the batches of instances sharing the draw, which only a graph whose vertex stage computes nothing of
 /// its parameters has), the ones of vs_velocity.eshader as velocity_* (velocity_*morph* for a morphed model, whose last
 /// frame's deformed positions come in as a_texcoord7), and position_only*, which write the moved
-/// position alone for the fragment shaders that read nothing (the editor's picking and selection outline): bgfx makes a
+/// position alone for the fragment shaders that read nothing (picking and the selection outline): bgfx makes a
 /// program only of stages whose varyings match.
 constexpr const char* VERTEX_SHADER_VARIANTS = "[variants]\n"
                                                "default\n"
@@ -352,7 +352,7 @@ constexpr const char* POST_PROCESS_SHADER_INTERFACE = "[variants]\n"
 constexpr const char* POST_PROCESS_HEADER_INCLUDE = "material_graph/mg_post.sh";
 constexpr const char* POST_PROCESS_MAIN_INCLUDE = "material_graph/fs_material_graph_post.sh";
 /// The path tracer's shader of a surface graph (material_graph_compile_options::is_path_hit): one variant, drawn over
-/// the material's range of the hits' target (the editor's path_tracer/vs_pt_slot_rects.eshader), and its main().
+/// the material's range of the hits' target (path_tracer/vs_pt_slot_rects.eshader), and its main().
 constexpr const char* PATH_HIT_SHADER_INTERFACE = "[variants]\n"
                                                   "default\n"
                                                   "\n"
@@ -2697,7 +2697,7 @@ private:
     }
 
     /// A Color Ramp: the first stop's colour, blended stop by stop toward each next one as Value passes between their
-    /// positions. The stops are sorted by position here, so the editor may list them in any order.
+    /// positions. The stops are sorted by position here, so a graph may list them in any order.
     auto make_color_ramp_code(size_t index) -> std::string
     {
         const auto& state = states_[index];
@@ -4337,7 +4337,7 @@ private:
     {
         std::vector<std::string> lines;
         const std::string source = options_.source_name.empty() ? std::string{} : fmt::format(" {}", make_comment_text(options_.source_name));
-        lines.push_back(fmt::format("// Preview of the material graph{}. Generated for the editor's node swatches.", source));
+        lines.push_back(fmt::format("// Preview of the material graph{}. Generated for the node swatches.", source));
         add_lines(lines, PREVIEW_INTERFACE);
         add_defines(lines);
         for(const auto* include : SHADER_HEADER_INCLUDES)

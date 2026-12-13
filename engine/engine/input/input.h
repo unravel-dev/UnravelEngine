@@ -28,8 +28,8 @@ struct input_system
     input::os_input_manager manager;
 
 private:
-    /// A virtual pointer stands in for the editor's mouse too, so it must not outlive the play
-    /// session that set it - the user's mouse would stay dead in the editor.
+    /// A virtual pointer stands in for a host's mouse too, so it must not outlive the play
+    /// session that set it - the user's mouse would stay dead in the host.
     void on_play_end(rtti::context& ctx);
 
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);

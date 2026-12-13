@@ -21,7 +21,7 @@ enum class debug_draw_source : std::uint8_t
 {
     /// Game code: a script's update, a command, a callback.
     game,
-    /// A script's gizmo hook, called again in every editor frame.
+    /// A script's gizmo hook, called again in every frame while gizmos are drawn.
     gizmo,
 };
 
@@ -81,8 +81,8 @@ struct debug_shape
  * Lifetimes: a shape without a duration stays until its source draws again (drop_frame_shapes), so a paused game
  * keeps its last frame's shapes; a shape with a duration ends after that many seconds of the list's clock, which
  * the renderer advances by game time in play and by real time outside it; the shapes the scripts' gizmo hooks draw
- * stay until the gizmos are drawn again (begin_gizmo_pass). The list stores nothing while disabled: the editor
- * enables it, the player leaves it off.
+ * stay until the gizmos are drawn again (begin_gizmo_pass). The list stores nothing while disabled: a host that
+ * shows gizmos enables it, the player leaves it off.
  */
 class debug_draw_list
 {

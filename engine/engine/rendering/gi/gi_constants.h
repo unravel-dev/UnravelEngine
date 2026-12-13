@@ -29,7 +29,7 @@
     /* --- global distance field --- */                                                            \
     X(GI_CLIPMAP_EDIT_THROTTLE_FRAMES, 8,                                                          \
       "frames", "derived: a content change too large for a partial update recomposes the whole"    \
-      " level, a full non-toroidal distance volume, so a continuous stream of them (an editor"     \
+      " level, a full non-toroidal distance volume, so a continuous stream of them (a"             \
       " drag of many instances) coalesces to one per this many frames per level (the pending"     \
       " fingerprint diff persists, so the final state lands within one window of release; origin" \
       " re-snaps and partial updates stay immediate)")                                             \

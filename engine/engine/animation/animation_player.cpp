@@ -1158,9 +1158,9 @@ auto animation_player::update_time(seconds_t delta_time, bool force) -> bool
 
     const bool refresh = pose_refresh_requested_;
     pose_refresh_requested_ = false;
-    // `force` steps time even when stopped or paused (editor frame stepping).
+    // `force` steps time even when stopped or paused (frame stepping by a host).
     // A requested refresh also gets through, but with zero delta: it re-samples
-    // poses at the current position without advancing it (editor seeking).
+    // poses at the current position without advancing it (seeking by a host).
     if(!is_playing() && !force)
     {
         if(!refresh)

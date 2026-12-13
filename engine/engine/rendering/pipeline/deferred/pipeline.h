@@ -1564,7 +1564,7 @@ private:
      *
      * Every variant the limits allow exists whether a light uses it now or not, so a light that switches its shadow
      * filter or contact shadows on during play draws without building a program. A view's limits change when the
-     * project's settings do (an options menu, the editor), and the programs follow then.
+     * project's settings do (an options menu, an authoring tool), and the programs follow then.
      */
     void update_light_programs(const feature_limits& limits);
     /**

@@ -315,7 +315,7 @@ REFLECT(texture_importer_meta)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "platforms"},
             entt::attribute{"pretty_name", "Platforms"},
-            entt::attribute{"tooltip", "A platform's own quality, used instead of the quality above while it is overridden. Desktop is also what the editor compiles with."},
+            entt::attribute{"tooltip", "A platform's own quality, used instead of the quality above while it is overridden. Desktop is also what is used outside a deploy."},
         });
 }
 

@@ -158,7 +158,7 @@ struct terrain_modifier_settings
  * plus Height Scale, over a rectangle of Size metres centred on the entity, the image's top row at the rectangle's far
  * edge (greatest Z). A 16-bit PNG or an EXR keeps the image's full precision.
  *
- * The image is read from its source file when the terrain is baked, in the editor and by a deploy; a deployed game
+ * The image is read from its source file when the terrain is baked, in edit mode and by a deploy; a deployed game
  * ships the baked terrain, not the image.
  */
 class terrain_heightmap_component : public component_crtp<terrain_heightmap_component, owned_component>
@@ -245,7 +245,7 @@ public:
     float falloff = 8.0f;
 };
 
-/// The terrain modifiers: what shapes and paints a terrain in the editor. A deploy ships its terrains baked and cooks
+/// The terrain modifiers: what shapes and paints a terrain in edit mode. A deploy ships its terrains baked and cooks
 /// these out of the scenes and prefabs it ships, so the images only they read stay behind.
 using terrain_modifier_components = std::tuple<terrain_heightmap_component,
                                                terrain_paint_component,

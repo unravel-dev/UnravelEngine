@@ -2,7 +2,7 @@
 /*
  * Screen probe gather debug: the gather's screen probe counts as ShaderPrint text - every probe, the uniform ones and
  * the adaptive ones placed this frame (at most the adaptive capacity). The text starts at (0.1, 0.1) of the view,
- * clear of the editor's navigation cube in the top right.
+ * clear of the navigation cube a view may show in its top right.
  */
 
 #include "bgfx_compute.sh"

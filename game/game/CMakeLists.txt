@@ -29,8 +29,8 @@ unravel_set_default_thread_stack(${target_name})
 unravel_add_windows_manifest(${target_name})
 add_definitions(-DPLAYER_NAME="unravel-player")
 
-# The deploy refuses a player of another engine version than the editor's, which may not read the data the editor
-# deploys. Written when the player links, so building the editor alone leaves the older version here.
+# A deploy refuses a player built from another engine version than its own, as it may not read the data the deploy
+# writes. Written when the player links, so building only the program that deploys leaves the older version here.
 if(NOT ANDROID)
     set(player_stamp ${CMAKE_CURRENT_BINARY_DIR}/player.stamp)
     file(GENERATE OUTPUT ${player_stamp} CONTENT "engine_version=${GIT_VERSION}\n")
@@ -55,7 +55,7 @@ if(UNRAVEL_UNITY_BUILD AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
         )
 endif()
 
-# The deploy ships the player of the editor's own configuration, so every configuration opens the game
+# A deploy ships the player of its own build configuration, so every configuration opens the game
 # without a console window. The log and the crash log are files in the user's data folder.
 if(WIN32)
     set_target_properties(${target_name} PROPERTIES

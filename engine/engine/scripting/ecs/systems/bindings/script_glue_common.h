@@ -96,8 +96,8 @@ struct script_thread_call<R(Args...), func>
 #endif
 
 /**
- * @brief The scene running script code reaches through entity ids and finds: the game scene, or while the editor
- * draws the gizmos of another scene (its open prefab's), that scene (script_system::get_script_scene).
+ * @brief The scene running script code reaches through entity ids and finds: the game scene, or while
+ * draw_gizmos calls the hooks of another scene (an open prefab's), that scene (script_system::get_script_scene).
  */
 auto get_script_scene() -> scene&;
 

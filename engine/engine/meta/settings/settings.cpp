@@ -400,19 +400,19 @@ REFLECT_INLINE(platform_renderer_settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "windows"},
             entt::attribute{"pretty_name", "Windows"},
-            entt::attribute{"tooltip", "Preferred renderer when running on Windows. Requires editor restart."},
+            entt::attribute{"tooltip", "Preferred renderer when running on Windows. Takes effect after a restart."},
         })
         .data<&platform_renderer_settings::linux>("linux"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "linux"},
             entt::attribute{"pretty_name", "Linux"},
-            entt::attribute{"tooltip", "Preferred renderer when running on Linux. Requires editor restart."},
+            entt::attribute{"tooltip", "Preferred renderer when running on Linux. Takes effect after a restart."},
         })
         .data<&platform_renderer_settings::macos>("macos"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "macos"},
             entt::attribute{"pretty_name", "macOS"},
-            entt::attribute{"tooltip", "Preferred renderer when running on macOS. Requires editor restart."},
+            entt::attribute{"tooltip", "Preferred renderer when running on macOS. Takes effect after a restart."},
         })
         .data<&platform_renderer_settings::android>("android"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -1018,7 +1018,7 @@ REFLECT_INLINE(settings::graphics_settings)
             entt::attribute{"tooltip",
                             "The fraction of a game view's size its scene renders at. The finished scene is "
                             "upscaled to the view's size before the screen-space UI, and every scene pass "
-                            "shades fewer pixels. The editor's Game and Scene views can use it, a scale of "
+                            "shades fewer pixels. Game and scene views can also use it, a scale of "
                             "their own or none, from their toolbars."},
             entt::attribute{"min", MIN_RENDER_SCALE},
             entt::attribute{"max", 1.0f},
@@ -1040,7 +1040,7 @@ REFLECT_INLINE(settings::graphics_settings)
             entt::attribute{"tooltip",
                             "The input the materials' Quality Switch nodes take in a build: High, or the cheaper Low "
                             "for phones and the web. A deploy cooks the materials of its profile at this quality. "
-                            "The editor always draws High."},
+                            "Outside a deployed game it is always High."},
         })
         .data<&settings::graphics_settings::eviction>("eviction"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -1546,7 +1546,8 @@ REFLECT_INLINE(settings::physics_settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "backend"},
             entt::attribute{"pretty_name", "Physics Backend"},
-            entt::attribute{"tooltip", "Physics engine adapter. Applied at process start. Requires an editor restart."},
+            entt::attribute{"tooltip", "Physics engine adapter. Applied at process start, so a change takes "
+                                       "effect after a restart."},
         })
         .data<&settings::physics_settings::fixed_timestep>("fixed_timestep"_hs)
         .custom<entt::attributes>(entt::attributes{

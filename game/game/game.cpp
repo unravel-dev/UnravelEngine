@@ -384,7 +384,8 @@ auto game::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     parser.set_optional<int>("",
                              DEBUG_PASS_OPTION,
                              NO_DEBUG_PASS,
-                             "Show one of the renderer's debug views (the editor's view ids), for this run only.");
+                             "Show one of the renderer's debug views by its number (the deferred pipeline's debug "
+                             "pass ids), for this run only.");
     parser.set_optional<std::string>("",
                                      GRAPHICS_OFF_OPTION,
                                      "",

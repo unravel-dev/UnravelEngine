@@ -236,13 +236,13 @@ struct settings
         } terrain;
 
         /// The fraction of a game view's size its scene renders at (MIN_RENDER_SCALE..1). The finished scene
-        /// is upscaled to the view's size before the screen-space UI. The editor's views can use it, a scale
+        /// is upscaled to the view's size before the screen-space UI. A host's views can use it, a scale
         /// of their own or none (view_render_params). The renderer applies it every frame.
         float render_scale{1.0f};
         /// The most expensive rendering features scenes may use. The renderer applies them every frame.
         feature_limits limits;
-        /// The input the graph materials' Quality Switch nodes take in a build: High, as the editor draws them, or the
-        /// cheaper Low. A deploy cooks the materials at the value of its profile; the editor draws High.
+        /// The input the graph materials' Quality Switch nodes take in a build: High, which they draw at outside a
+        /// deployed game, or the cheaper Low. A deploy cooks the materials at the value of its profile.
         material_graph_quality material_quality{material_graph_quality::high};
 
         friend auto operator==(const graphics_settings& lhs, const graphics_settings& rhs) -> bool = default;
@@ -299,11 +299,11 @@ struct settings
             float aspect; // 0 means free aspect
             /// Phones and tablets are listed held upright; the view's orientation turns them.
             device_type device{device_type::desktop};
-            /// Pixels per inch the device reports (Android's density, 450 on many phones); 0 lets the editor assume a
+            /// Pixels per inch the device reports (Android's density, 450 on many phones); 0 assumes a
             /// typical density for a phone or a tablet of this size.
             float dpi{0.0f};
             /// Pixels the device's cutout, rounded corners and system bars cover on each edge, held upright; all zero
-            /// lets the editor assume a typical cutout.
+            /// assumes a typical cutout.
             int safe_left{0};
             int safe_top{0};
             int safe_right{0};
@@ -401,8 +401,8 @@ struct settings
         friend auto operator==(const navigation_settings& lhs, const navigation_settings& rhs) -> bool = default;
     } navigation;
 
-    /// What a deployed game was built as. The deploy writes it into the settings it ships; in the
-    /// editor it names the profile being previewed. Empty in the project's own settings.
+    /// What a deployed game was built as. The deploy writes it into the settings it ships; while a
+    /// profile is previewed, it names that profile. Empty in the project's own settings.
     struct build_settings
     {
         /// The settings profile the build was made from.

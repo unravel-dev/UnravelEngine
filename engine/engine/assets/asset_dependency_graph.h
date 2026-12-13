@@ -70,7 +70,7 @@ ENGINE_EXPORT auto get_referenced_uids(const prefab& p) -> std::vector<hpp::uuid
 //
 // This intentionally inspects only assets that are *already in memory*
 // (`asset_handle::peek()` - no forced loads, no deferred-task submission).
-// Unloaded dependents are correctly handled by the editor's lazy thumbnail
+// Unloaded dependents are correctly handled by a host's lazy thumbnail
 // regeneration: they'll re-render against the new dependency content the next
 // time their thumbnail is requested.
 //

@@ -120,7 +120,7 @@ void model_system::on_frame_update(scene& scn, const frame_times& times)
     process_armatures<model_component, active_component>(scn, recreate_armature);
 
     // A running game records nothing for undo, so a script's mesh change drops the old mesh's
-    // nodes at once. While editing, the editor removes them inside the change's undo step.
+    // nodes at once. In edit mode they are removed inside the change's undo step.
     if(engine::context().get_cached<play_mode>().is_active())
     {
         destroy_stale_armature_entities(scn);

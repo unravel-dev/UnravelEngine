@@ -102,7 +102,7 @@ auto read_pack_layout(const path& pack_file, pack_layout& layout, std::string& e
 
 /**
  * @brief A pack file opened to read its entries by name, without mounting it: what a tool that takes a pack
- * apart (an editor package) reads it with. Every entry is checked against its content hash as it is read.
+ * apart (a content package) reads it with. Every entry is checked against its content hash as it is read.
  */
 class pack_reader
 {

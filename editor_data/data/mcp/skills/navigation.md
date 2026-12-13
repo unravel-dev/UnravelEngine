@@ -51,7 +51,7 @@ few tiles at a time on worker threads.
    level grows (one undo step).
 3. Component fields (scene_set_component_properties_batch, component Nav Mesh
    Volume): size, agent_types (bits), geometry (colliders, render_meshes,
-   both), include_layers, bake (in_editor, in_game), runtime_updates (off,
+   both), include_layers, bake (ahead_of_time, in_game), runtime_updates (off,
    obstacles, geometry) and detail (coarse, standard, fine).
    - colliders is the default and the cheapest: the ground agents stand on
      is what the physics stands on.
@@ -288,7 +288,7 @@ the group.
 
 ## Deploy and audit
 
-- A deploy ships the built file of every In Editor volume of the scenes it
+- A deploy ships the built file of every Ahead of Time volume of the scenes it
   ships, and only those. A volume never built ships no navigation, and the
   deploy log says which.
 - Project audit rules (audit_run): navigation.stale (saved build out of date),

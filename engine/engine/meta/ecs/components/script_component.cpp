@@ -1678,7 +1678,7 @@ LOAD(script_component::script_object)
             }
         });
     LOAD_FUNCTION_NAME(ar, pinned_object);
-    // In the editor, values that were loaded are checked by the script's OnValidate.
+    // Where scripts are validated, values that were loaded are checked by the script's OnValidate.
     script_system::mark_for_validation(obj);
 }
 LOAD_INSTANTIATE(script_component::script_object, ser20::iarchive_associative_t);

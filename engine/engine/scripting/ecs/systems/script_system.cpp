@@ -95,7 +95,7 @@ struct library_registry
 };
 
 /// Whether loading a build of @p library reloads the scenes: the engine's and the game's libraries, which this system
-/// loads itself. Other systems load the other libraries (the editor's).
+/// loads itself. Whoever registers another library (register_library) loads it.
 auto is_scene_script_library(const std::string& library) -> bool
 {
     return library == "engine" || library == "app";
@@ -255,7 +255,7 @@ auto count_sources_in_flight(asset_manager& am, const std::string& library) -> s
 // read the engine library that engine domain loads copy into place.
 std::mutex library_files_mutex;
 
-/// Builds script libraries; installed by the editor through set_library_builder, empty elsewhere.
+/// Builds script libraries; installed through set_library_builder by a host that builds scripts, empty elsewhere.
 script_system::library_builder script_library_builder;
 
 /// Files that belong to one build of a script library dll: its debug symbols (portable pdb
@@ -581,22 +581,23 @@ auto validate_paths(const dotnet::compiler_paths& paths) -> bool
     return !paths.assembly_dir.empty() && !paths.config_dir.empty() && !paths.msc_executable.empty();
 }
 #else
-/// Who runs the scripts: a deployed game runs precompiled assemblies, the editor also compiles them.
-auto get_dotnet_user(const rtti::context& ctx) -> dotnet_user
+/// What scripts need of .NET here: the SDK where a library builder is installed (set_library_builder), which
+/// builds them from their sources; the runtime alone elsewhere, where they run libraries built beforehand.
+auto get_dotnet_requirement() -> dotnet_requirement
 {
-    return ctx.has<deploy>() ? dotnet_user::game : dotnet_user::editor;
+    return script_library_builder ? dotnet_requirement::sdk : dotnet_requirement::runtime;
 }
 
 /// Why the runtime did not start: none of the target version is installed, or one is and failed.
-auto make_start_failure(const rtti::context& ctx, const dotnet::compiler_paths& paths) -> loading_screen::failure
+auto make_start_failure(const dotnet::compiler_paths& paths) -> loading_screen::failure
 {
     const auto installs = dotnet::find_dotnet_installs(paths);
     const auto problem =
         has_runtime_for(installs, paths.dotnet_version) ? dotnet_problem::start_failed : dotnet_problem::no_runtime;
-    return make_dotnet_failure(problem, get_dotnet_user(ctx), installs, paths.dotnet_version);
+    return make_dotnet_failure(problem, get_dotnet_requirement(), installs, paths.dotnet_version);
 }
 
-/// Whether the editor can compile scripts: an SDK of the target version or newer brings its C# compiler.
+/// Whether scripts can be compiled: an SDK of the target version or newer brings its C# compiler.
 auto has_compiler_sdk() -> bool
 {
     return !dotnet::get_compiler_sdk_version().empty();
@@ -673,16 +674,19 @@ auto script_system::init(rtti::context& ctx, const cmd_line::parser& parser) -> 
                     dotnet::get_runtime_version(),
                     get_runtime_host_name(dotnet::get_runtime_host()),
                     dotnet::get_runtime_framework_dir());
-        if(get_dotnet_user(ctx) == dotnet_user::editor && !has_compiler_sdk())
+        if(get_dotnet_requirement() == dotnet_requirement::sdk)
         {
-            ctx.get_cached<loading_screen>().fail(make_dotnet_failure(dotnet_problem::no_sdk,
-                                                                      dotnet_user::editor,
-                                                                      dotnet::find_dotnet_installs(mono_paths),
-                                                                      mono_paths.dotnet_version,
-                                                                      dotnet::get_runtime_version()));
-            return false;
+            if(!has_compiler_sdk())
+            {
+                ctx.get_cached<loading_screen>().fail(make_dotnet_failure(dotnet_problem::no_sdk,
+                                                                          dotnet_requirement::sdk,
+                                                                          dotnet::find_dotnet_installs(mono_paths),
+                                                                          mono_paths.dotnet_version,
+                                                                          dotnet::get_runtime_version()));
+                return false;
+            }
+            APPLOG_INFO("Scripts compile with the .NET SDK {}", dotnet::get_compiler_sdk_version());
         }
-        APPLOG_INFO("Scripts compile with the .NET SDK {}", dotnet::get_compiler_sdk_version());
 #endif
         bind_internal_calls(ctx);
 
@@ -709,7 +713,7 @@ auto script_system::init(rtti::context& ctx, const cmd_line::parser& parser) -> 
         "Failed to initialize Mono C#. Please install it from - https://www.mono-project.com/download/stable/");
     return false;
 #else
-    ctx.get_cached<loading_screen>().fail(make_start_failure(ctx, mono_paths));
+    ctx.get_cached<loading_screen>().fail(make_start_failure(mono_paths));
     return false;
 #endif
 }
@@ -1338,7 +1342,7 @@ void script_system::on_frame_update(rtti::context& ctx, const frame_times& times
     APP_SCOPE_PERF("Script/System Update");
 
     auto& play = ctx.get_cached<play_mode>();
-    // Polls on real time, so a time scale of 0 does not stop it. While playing, only the editor's libraries build:
+    // Polls on real time, so a time scale of 0 does not stop it. While playing, only registered libraries build:
     // loading the engine's or the game's would reload the scenes.
     check_for_recompile(ctx, times.real, true, play.is_active());
 
@@ -1864,7 +1868,7 @@ struct script_gizmo_pass_guard
 /// The C# name of a gizmo hook.
 auto get_gizmo_hook_name(int hook) -> const char*
 {
-    return hook == script_system::editor_hook::draw_gizmos_selected ? "OnDrawGizmosSelected" : "OnDrawGizmos";
+    return hook == script_system::authoring_hook::draw_gizmos_selected ? "OnDrawGizmosSelected" : "OnDrawGizmos";
 }
 } // namespace
 
@@ -1893,12 +1897,12 @@ void script_system::draw_gizmos(scene& scn, const gizmo_draw_request& request)
         {
             gizmo_entities_.push_back(entity);
         }
-        call_gizmo_hook(registry, editor_hook::draw_gizmos);
+        call_gizmo_hook(registry, authoring_hook::draw_gizmos);
     }
     if(request.selected_objects)
     {
         gizmo_entities_.assign(request.selected.begin(), request.selected.end());
-        call_gizmo_hook(registry, editor_hook::draw_gizmos_selected);
+        call_gizmo_hook(registry, authoring_hook::draw_gizmos_selected);
     }
 }
 
@@ -1931,11 +1935,11 @@ void script_system::draw_script_gizmos(const script_component& comp, int hook)
         }
         auto& state = *script.state;
         const auto obj = script.pinned->get_object();
-        if(state.editor_hooks < 0)
+        if(state.authoring_hooks < 0)
         {
-            state.editor_hooks = get_editor_hooks(obj.get_type());
+            state.authoring_hooks = get_authoring_hooks(obj.get_type());
         }
-        if((state.editor_hooks & hook) == 0)
+        if((state.authoring_hooks & hook) == 0)
         {
             continue;
         }
@@ -1949,7 +1953,7 @@ void script_system::draw_script_gizmos(const script_component& comp, int hook)
         }
         try
         {
-            cache_.draw_gizmos_invoker(obj, hook == editor_hook::draw_gizmos_selected ? 1 : 0);
+            cache_.draw_gizmos_invoker(obj, hook == authoring_hook::draw_gizmos_selected ? 1 : 0);
         }
         catch(const dotnet::exception& e)
         {
@@ -1979,15 +1983,15 @@ auto script_system::get_script_scene() const -> scene&
     return script_scene_ != nullptr ? *script_scene_ : engine::context().get_cached<ecs>().get_scene();
 }
 
-auto script_system::get_editor_hooks(const dotnet::type& type) const -> int
+auto script_system::get_authoring_hooks(const dotnet::type& type) const -> int
 {
     if(!type.valid() || !cache_.script_component_type.valid())
     {
         return 0;
     }
     const auto* handle = static_cast<const void*>(type.get_internal_ptr());
-    const auto cached = editor_hooks_by_type_.find(handle);
-    if(cached != editor_hooks_by_type_.end())
+    const auto cached = authoring_hooks_by_type_.find(handle);
+    if(cached != authoring_hooks_by_type_.end())
     {
         return cached->second;
     }
@@ -2008,9 +2012,9 @@ auto script_system::get_editor_hooks(const dotnet::type& type) const -> int
                         continue;
                     }
                     const auto name = method.get_name();
-                    hooks |= name == "OnDrawGizmos" ? editor_hook::draw_gizmos : 0;
-                    hooks |= name == "OnDrawGizmosSelected" ? editor_hook::draw_gizmos_selected : 0;
-                    hooks |= name == "OnValidate" ? editor_hook::validate : 0;
+                    hooks |= name == "OnDrawGizmos" ? authoring_hook::draw_gizmos : 0;
+                    hooks |= name == "OnDrawGizmosSelected" ? authoring_hook::draw_gizmos_selected : 0;
+                    hooks |= name == "OnValidate" ? authoring_hook::validate : 0;
                 }
             }
         }
@@ -2019,7 +2023,7 @@ auto script_system::get_editor_hooks(const dotnet::type& type) const -> int
     {
         log_exception(e);
     }
-    editor_hooks_by_type_.emplace(handle, hooks);
+    authoring_hooks_by_type_.emplace(handle, hooks);
     return hooks;
 }
 
@@ -2358,7 +2362,7 @@ auto script_system::is_scripting_loaded() const -> bool
 
 namespace
 {
-/// Whether the editor validates scripts, so loads mark them; and the marks since validate_marked_scripts last looked.
+/// Whether scripts are validated, so loads mark them; and the marks since validate_marked_scripts last looked.
 std::atomic<bool> script_validation_enabled{false};
 std::atomic<uint64_t> script_validation_marks{0};
 
@@ -2410,11 +2414,11 @@ void script_system::validate_script(entt::handle owner, const script_component::
     {
         return;
     }
-    if(state.editor_hooks < 0)
+    if(state.authoring_hooks < 0)
     {
-        state.editor_hooks = get_editor_hooks(obj.get_type());
+        state.authoring_hooks = get_authoring_hooks(obj.get_type());
     }
-    if((state.editor_hooks & editor_hook::validate) == 0)
+    if((state.authoring_hooks & authoring_hook::validate) == 0)
     {
         return;
     }
@@ -2658,7 +2662,7 @@ void script_system::forget_library_sources(const std::string& protocol)
 {
     library_sources_.erase(protocol);
     source_files_by_type_.clear();
-    editor_hooks_by_type_.clear();
+    authoring_hooks_by_type_.clear();
     logged_gizmo_failures_.clear();
     logged_validation_problems_.clear();
 }

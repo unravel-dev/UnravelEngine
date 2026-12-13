@@ -13,7 +13,7 @@ using Unravel.Core;
 /// draws the flashing members in a call of their own. Other scripts
 /// spawn, find, damage and remove members through its methods; none of them allocates.
 /// Main thread only, except the step it runs on worker threads itself.
-/// In the editor, <see cref="OnValidate"/> keeps the settings in range and flags the ones that leave the horde
+/// <see cref="OnValidate"/> keeps the settings in range and flags the ones that leave the horde
 /// unseen or still, <see cref="OnDrawGizmosSelected"/> draws where members stop and, in play, each member's
 /// radius, and <see cref="SpawnTestRing"/> and <see cref="Clear"/> are commands to test the horde in play.
 /// </summary>
@@ -148,7 +148,7 @@ public class SampleHorde : ScriptComponent
     private const float DEGREES_TO_RADIANS = MathF.PI / 180.0f;
     /// <summary>Fastest the walk clip plays, as a share of its own speed, when a member is pushed faster than it walks.</summary>
     private const float MAX_WALK_RATE = 1.5f;
-    /// <summary>Most members whose radius <see cref="OnDrawGizmosSelected"/> draws, well below the editor's shape cap.</summary>
+    /// <summary>Most members whose radius <see cref="OnDrawGizmosSelected"/> draws, well below the gizmo shape cap.</summary>
     private const int GIZMO_MEMBER_LIMIT = 256;
     private const int TEST_RING_COUNT = 64;
     /// <summary>How far (m) outside the target's edge <see cref="SpawnTestRing"/> puts the members.</summary>
@@ -433,7 +433,7 @@ public class SampleHorde : ScriptComponent
     }
 
     /// <summary>
-    /// Keeps the settings in range and flags the ones that leave the horde unseen or still. The editor calls it
+    /// Keeps the settings in range and flags the ones that leave the horde unseen or still. It runs
     /// after the values change: an Inspector edit, a tool's write, a paste, an undo, and when the scene opens.
     /// </summary>
     public override void OnValidate()

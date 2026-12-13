@@ -76,7 +76,7 @@ auto read_cooked_image(const std::string& key) -> std::shared_ptr<terrain_layer_
     void* data = ::load(bx::FilePath(path.string().c_str()), &size);
     if(data == nullptr)
     {
-        // With its source beside it (in the editor) the texture is still being compiled; without, it is missing.
+        // With its source beside it the texture is still being compiled; without, it is missing.
         fs::error_code ec;
         if(fs::exists(fs::resolve_protocol(key), ec))
         {

@@ -62,7 +62,7 @@ public sealed class Gradient
     }
 
     /// <summary>
-    /// The keys as five numbers each: the time, then the color's red, green, blue and alpha. The editor and saved
+    /// The keys as five numbers each: the time, then the color's red, green, blue and alpha. The Inspector and saved
     /// scenes read a gradient through it.
     /// </summary>
     /// <returns>The numbers of every key, in key order.</returns>
@@ -84,7 +84,7 @@ public sealed class Gradient
 
     /// <summary>
     /// A gradient whose keys are <paramref name="values"/>, five numbers a key as
-    /// <see cref="internal_n2m_get_key_values"/> gives them. The editor and saved scenes write a gradient through
+    /// <see cref="internal_n2m_get_key_values"/> gives them. The Inspector and saved scenes write a gradient through
     /// it.
     /// </summary>
     /// <param name="values">The numbers of every key, in key order.</param>

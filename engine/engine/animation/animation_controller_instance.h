@@ -47,7 +47,7 @@ public:
         bool bool_value{};
     };
 
-    /// Runtime view of a layer, for scripts and the graph editor's live debugging.
+    /// Runtime view of a layer, for scripts and the graph view's live debugging.
     struct layer_status
     {
         /// The state being played - during a transition, the state being left.

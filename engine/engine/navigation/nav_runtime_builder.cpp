@@ -46,7 +46,7 @@ auto get_tile_square_distance(const math::vec2& point, const nav_tile_coord& coo
 auto does_volume_rebuild(const nav_volume_info& volume, const std::set<uint64_t>& built_owners) -> bool
 {
     return volume.runtime_updates != nav_runtime_updates::off &&
-           (volume.bake == nav_bake::in_editor || built_owners.count(volume.owner) != 0);
+           (volume.bake == nav_bake::ahead_of_time || built_owners.count(volume.owner) != 0);
 }
 
 /// Whether @p volume covers the tile at @p coord on tiles of @p tile_size metres.

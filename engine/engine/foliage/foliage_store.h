@@ -114,7 +114,7 @@ struct foliage_cell
 
 /**
  * @class foliage_store
- * @brief The plants of a Foliage component (a .finst asset, written by the editor's foliage tools): cells of
+ * @brief The plants of a Foliage component (a .finst asset, written by the foliage tools): cells of
  * cell_size metres holding 24-byte instances. Positions are in the component's space.
  *
  * Edits go cell by cell: an edit rebuilds the cells it touches and leaves the others' bytes alone, so the renderer

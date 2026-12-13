@@ -178,9 +178,9 @@ assets_get_properties_batch first).
    "states":[
     {"name":"Locomotion","motion":"blend_1d","parameter_x":"Speed","loop":true,
      "points":[{"clip":"<idle>","position":[0,0]},{"clip":"<walk>","position":[1.6,0]},
-               {"clip":"<run>","position":[3.6,0]}],"editor_position":[0,0]},
+               {"clip":"<run>","position":[3.6,0]}],"graph_position":[0,0]},
     {"name":"Attack","motion":"clip","clip":"<attack>","loop":false,"tag":"Busy",
-     "editor_position":[280,0]}],
+     "graph_position":[280,0]}],
    "transitions":[
     {"source":"Locomotion","destination":"Attack","duration":0.1,
      "conditions":[{"parameter":"Attack","mode":"is_true","threshold":0}]},

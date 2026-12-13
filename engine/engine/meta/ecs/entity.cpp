@@ -2480,7 +2480,7 @@ auto read_version_member(Archive& ar) -> uint32_t
 /**
  * @brief The layout of a parsed scene or prefab document, before any of its content is read.
  *
- * What every loader decides by, and read_document_version too, so a file the editor calls readable is one the
+ * What every loader decides by, and read_document_version too, so a file a check calls readable is one the
  * loaders read. Reads the "version" member when the layout is told by it; members are found by name, so a reader
  * of the content after it is not disturbed.
  */
@@ -2949,16 +2949,16 @@ void reconcile_cloned_slots(entt::handle obj, std::vector<hpp::uuid> instance_ch
  * claim itself. The marker records that a bake resolved this asset's nested instances as of
  * when the bake ran, and nothing in the asset invalidates it afterwards. Believing it
  * unconditionally means serving stale content the moment an inner prefab is edited - which
- * is what happened, first in the editor and then in a deployed build.
+ * is what happened, first in edit mode and then in a deployed build.
  *
  * What makes it safe here is that deploying is the only way to produce a deployed build,
  * and only the deploy writes marked documents at all: the cook stages them and overlays the
- * deploy destination, never the editor's compiled cache (editor_actions::deploy_project). So
+ * deploy destination, never the project's compiled cache. So
  * a marker seen at runtime was written by the deploy that produced the build being run,
  * describing that build. The freshness comes from the pipeline's ordering, the same way any
  * build system guarantees it - not from anything the document knows.
  *
- * In the editor, assets change under a marker that was written earlier, so it is ignored
+ * Outside a deployed build, assets change under a marker that was written earlier, so it is ignored
  * and nested instances are refreshed on load. That costs an asset load per instance and is
  * always right.
  *
@@ -3829,7 +3829,7 @@ auto has_prefab_component(const entt::const_handle& obj) -> bool
 namespace
 {
 
-/// The names a copy document gives its clone mode and identity: readable, since the editor's clipboard holds them.
+/// The names a copy document gives its clone mode and identity: readable, since a clipboard holds them.
 constexpr const char* CLONE_OBJECT_NAME = "object";
 constexpr const char* CLONE_PREFAB_INSTANCE_NAME = "prefab_instance";
 constexpr const char* CLONE_ENTITY_IDS_NAME = "entity_ids";

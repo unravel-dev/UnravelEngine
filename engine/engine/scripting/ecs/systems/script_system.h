@@ -34,7 +34,7 @@ struct script_system
 
     /**
      * @brief A script library besides the engine's and the app's, which the script system builds as it builds those:
-     *        the editor's own tools. Whoever registers one loads it.
+     *        a host's own tool scripts. Whoever registers one loads it.
      */
     struct library_desc
     {
@@ -61,13 +61,14 @@ struct script_system
     static auto get_library_scripts(asset_manager& am, const std::string& library) -> std::vector<std::string>;
 
     /**
-     * @brief Installs what builds script libraries. The engine owns no compiler: the editor
-     *        installs its asset compiler's script build before the engine's systems initialize,
-     *        and a host without one (the player) only loads libraries built beforehand.
+     * @brief Installs what builds script libraries. The engine owns no compiler: a host that builds
+     *        scripts from their sources installs its builder before the engine's systems initialize,
+     *        and a host without one (the player) only loads libraries built beforehand. Scripts
+     *        need the .NET SDK where a builder is installed, and the runtime alone elsewhere.
      */
     static void set_library_builder(library_builder builder);
     /**
-     * @brief Builds a protocol's script library into @p output, apart from the library the editor loads and
+     * @brief Builds a protocol's script library into @p output, apart from the library this host loads and
      *        from the mode its scripts run in: a deploy ships a build of its own. Runs on the calling thread.
      * @return False when the build failed or no builder is installed. A protocol without scripts builds
      *         no library and succeeds.
@@ -305,8 +306,9 @@ struct script_system
                               const std::string& method,
                               const std::vector<script_argument>& arguments) const -> std::string;
 
-    /// The editor hooks a script type overrides, as bits (get_editor_hooks).
-    struct editor_hook
+    /// The authoring hooks a script type overrides, as bits (get_authoring_hooks): callbacks called while scenes are
+    /// authored, never in a deployed game.
+    struct authoring_hook
     {
         /// OnDrawGizmos, called on the scripts of every active entity.
         static constexpr int draw_gizmos = 1;
@@ -316,7 +318,7 @@ struct script_system
         static constexpr int validate = 4;
     };
 
-    /// What the editor asks of draw_gizmos in a frame.
+    /// What draw_gizmos is asked to call in a frame.
     struct gizmo_draw_request
     {
         /// Call OnDrawGizmos on the scripts of every active entity.
@@ -330,7 +332,7 @@ struct script_system
     };
 
     /**
-     * @brief Calls the gizmo hooks of @p scn's scripts, for the editor, once a frame. The shapes they draw with Gizmos
+     * @brief Calls the gizmo hooks of @p scn's scripts once a frame. The shapes they draw with Gizmos
      * replace the gizmos of the frame before (debug_draw_list::begin_gizmo_pass); with neither hook asked for, the
      * gizmos are dropped. Only the scripts of active entities whose type overrides a hook are called. A hook that
      * throws is logged once and skipped until the user edits a scene, play starts or the scripts reload. Main thread;
@@ -338,19 +340,19 @@ struct script_system
      */
     void draw_gizmos(scene& scn, const gizmo_draw_request& request);
 
-    /// The editor hooks @p type overrides (editor_hook bits), 0 for a type that is not a script component.
-    auto get_editor_hooks(const dotnet::type& type) const -> int;
+    /// The authoring hooks @p type overrides (authoring_hook bits), 0 for a type that is not a script component.
+    auto get_authoring_hooks(const dotnet::type& type) const -> int;
 
     /**
-     * @brief Turns on the marks validate_marked_scripts reads: the editor validates scripts, and a load of a script's
-     * values marks the script. Off in a deployed game, where nothing is marked.
+     * @brief Turns on the marks validate_marked_scripts reads: where scripts are validated, a load of a script's values
+     * marks the script. Off in a deployed game, where nothing is marked.
      */
     static void set_validation_enabled(bool enabled);
     /// Marks @p script as having had its values loaded, for validate_marked_scripts; nothing while validation is off.
     static void mark_for_validation(const script_component::script_object& script);
 
     /**
-     * @brief Runs OnValidate of @p script, a script of @p owner, for the editor after it changed the script's values:
+     * @brief Runs OnValidate of @p script, a script of @p owner, after the script's values were changed:
      * in the scene @p owner belongs to, which the script's code then reaches. Keeps the warnings it gives in the
      * script's state (field_notes) and logs an exception once. Nothing when the script's type does not override
      * OnValidate or the scripts are not loaded. Main thread.
@@ -360,8 +362,8 @@ struct script_system
     /// The scene whose registry holds @p owner, or null.
     static auto find_owner_scene(const entt::handle& owner) -> scene*;
     /**
-     * @brief Runs @p run with @p scn as the scene script code reaches (get_script_scene): the editor runs a script's
-     * editor code in the scene the script belongs to, an open prefab's say. Main thread.
+     * @brief Runs @p run with @p scn as the scene script code reaches (get_script_scene): a script's authoring code
+     * runs in the scene the script belongs to, an open prefab's say. Main thread.
      */
     void run_in_script_scene(scene& scn, const std::function<void()>& run);
 
@@ -372,7 +374,7 @@ struct script_system
      */
     void validate_marked_scripts();
 
-    /// The two kinds of editor command a script library declares (ContextMenuAttribute, MenuItemAttribute).
+    /// The two kinds of command a script library declares for menus (ContextMenuAttribute, MenuItemAttribute).
     enum class script_command_kind
     {
         /// A method of a script component, run on each target entity's script of that type: a [ContextMenu] method,
@@ -382,7 +384,7 @@ struct script_system
         menu_item
     };
 
-    /// An editor command a script library declares (ScriptCommands.cs).
+    /// A command a script library declares for menus (ScriptCommands.cs).
     struct script_command
     {
         script_command_kind kind{script_command_kind::context_menu};
@@ -460,7 +462,7 @@ struct script_system
 
     /**
      * @brief The scene running script code reaches through entity ids and finds: the game scene, or while
-     * draw_gizmos calls the hooks of another scene (the editor's open prefab), run_script_command runs a command or
+     * draw_gizmos calls the hooks of another scene (an open prefab), run_script_command runs a command or
      * validate_script runs OnValidate there, that scene. Main thread.
      */
     auto get_script_scene() const -> scene&;
@@ -469,7 +471,7 @@ struct script_system
     auto get_type(const std::string& name_space, const std::string& name) const -> dotnet::type;
 
     /**
-     * @brief The source file a script type is declared in, for the editor: the path its
+     * @brief The source file a script type is declared in: the path its
      * ScriptSourceFile attribute records, else the file its library's debug symbols name, else
      * its library's only script named after it. Main thread.
      * @return The path, or empty when no file is known (always in a deployed game).
@@ -481,7 +483,7 @@ struct script_system
     void wait_for_jobs_to_finish(rtti::context& ctx);
     auto has_compilation_errors() const -> bool;
     /// True until a source edit's build is in use: while the build is queued or running, and
-    /// after it succeeds until its library is loaded - the editor reloads it a frame or more
+    /// after it succeeds until its library is loaded - the reload comes a frame or more
     /// later, and the new types are not there before. Main thread.
     auto is_build_pending(const std::string& protocol) const -> bool;
 
@@ -609,7 +611,7 @@ private:
         std::unordered_map<std::string, fs::path> files_by_type;
     };
 
-    /// Records the protocol's loaded library and its script files. Editor only.
+    /// Records the protocol's loaded library and its script files. Only where scripts are built from their sources.
     void gather_library_sources(rtti::context& ctx, const std::string& protocol);
     void forget_library_sources(const std::string& protocol);
     /// The sources of the library @p type comes from, or null when that library is not recorded.
@@ -624,7 +626,7 @@ private:
     /// Lists the commands of the loaded libraries (get_script_commands).
     auto collect_script_commands() const -> script_command_list;
 
-    /// Calls @p hook (an editor_hook gizmo bit) on the scripts of gizmo_entities_ in @p registry that override it.
+    /// Calls @p hook (an authoring_hook gizmo bit) on the scripts of gizmo_entities_ in @p registry that override it.
     void call_gizmo_hook(entt::registry& registry, int hook);
     /// Calls @p hook on @p comp's scripts that override it and did not throw since the gizmo epoch began.
     void draw_script_gizmos(const script_component& comp, int hook);
@@ -703,8 +705,8 @@ private:
     mutable std::map<std::string, library_sources> library_sources_;
     /// get_script_source_file's answers by type handle; a handle is valid while its library is loaded.
     mutable std::unordered_map<const void*, fs::path> source_files_by_type_;
-    /// get_editor_hooks's answers by type handle, kept while the libraries stay loaded.
-    mutable std::unordered_map<const void*, int> editor_hooks_by_type_;
+    /// get_authoring_hooks's answers by type handle, kept while the libraries stay loaded.
+    mutable std::unordered_map<const void*, int> authoring_hooks_by_type_;
     /// Rises when the hooks that threw are called again: after an edit, at play start.
     uint64_t gizmo_epoch_{1};
     /// The edit revision draw_gizmos saw last.

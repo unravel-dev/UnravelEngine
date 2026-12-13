@@ -125,8 +125,8 @@ std::atomic<bool> is_shutting_down{false};
 std::atomic<bool> is_restart_requested{false};
 
 /// Whether the main window shows anything. While it is minimized its frames wait for the simulation's inactive fps,
-/// which the player sets unless the game runs in the background (display_manager::set_run_in_background). The editor
-/// sets none: it keeps working minimized.
+/// which the player sets unless the game runs in the background (display_manager::set_run_in_background). A host
+/// that keeps working minimized sets none.
 auto is_main_window_shown(const renderer& rend) -> bool
 {
     auto* window = rend.get_main_window();
@@ -154,7 +154,7 @@ void update_input_zone(const renderer& rend, input_system& input)
     }
 }
 
-/// Shows or hides the OS cursor as the game asks. A host that draws its own UI (the editor) sets
+/// Shows or hides the OS cursor as the game asks. A host that draws its own UI sets
 /// the cursor every frame and follows the input manager itself.
 void update_cursor_visibility(const renderer& rend, input_system& input)
 {
@@ -623,8 +623,8 @@ auto engine::deinit() -> bool
 
     // The scene's entities hold the script instances and their component wrappers. Release them
     // while every system is still up, so their destroy callbacks run, and before the script domains
-    // unload, so nothing keeps the domains alive. A host that closed its scene already (the editor
-    // closes the project first) makes this a no-op.
+    // unload, so nothing keeps the domains alive. A host that closed its scene already (one that
+    // closes its project first) makes this a no-op.
     ctx.get_cached<ecs>().unload_scene();
 
     if(!ctx.get_cached<ui_system>().deinit(ctx))

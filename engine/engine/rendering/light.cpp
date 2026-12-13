@@ -13,7 +13,7 @@ constexpr float MAX_SPOT_HALF_ANGLE_DEGREES = 89.0f;
 /// Keeps the outer cone strictly wider than the inner one.
 constexpr float MIN_SPOT_CONE_SPREAD_RADIANS = 0.001f;
 /// outer_angle / inner_angle are FULL cone angles (the lighting shaders, the GI light buffer,
-/// the shadow projection and the editor gizmo all halve them).
+/// the shadow projection and the light gizmo all halve them).
 constexpr float SPOT_FULL_TO_HALF_ANGLE = 0.5f;
 /// PCF filter radius in shadow map texels at PCF offset 1, at least one texel.
 constexpr float PCF_RADIUS_TEXELS_PER_OFFSET = 2.0f;

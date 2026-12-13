@@ -289,7 +289,7 @@ void nav_system::on_play_begin(rtti::context& ctx)
         return;
     }
     // The scenes play starts with get their baked tiles whole, read at once: the first frame's scripts start on the
-    // mesh, as in the editor, where it was there before play. The player begins play before its first frame.
+    // mesh, as in edit mode, where it was there before play. The player begins play before its first frame.
     auto& world = ctx.get_cached<nav_world>();
     apply_settings(ctx, world);
     sync_volumes(*scn.registry, world, true);
@@ -595,7 +595,7 @@ void nav_system::sync_volumes(entt::registry& registry,
         auto& state = states_[volume.owner];
         if(is_playing && volume.bake == nav_bake::in_game)
         {
-            // The game builds these when it asks: play starts without the editor's tiles.
+            // The game builds these when it asks: play starts without the tiles built ahead of time.
             if(!state.cleared_for_play)
             {
                 world.remove_owner(volume.owner);
@@ -606,7 +606,7 @@ void nav_system::sync_volumes(entt::registry& registry,
             continue;
         }
         state.cleared_for_play = false;
-        const uint64_t wanted = volume.bake == nav_bake::in_editor ? volume.bake_key : 0;
+        const uint64_t wanted = volume.bake == nav_bake::ahead_of_time ? volume.bake_key : 0;
         if(wanted == 0 && state.key != 0)
         {
             // The volume let go of its file (cleared, or set to bake in game): its tiles go with it.

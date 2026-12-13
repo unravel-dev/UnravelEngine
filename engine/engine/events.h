@@ -28,12 +28,12 @@ struct frame_update_priority
     /// transitions, which settle whether scripts update this frame; before every system that may run scripts.
     static constexpr int64_t script_draws_reset = 5000;
 
-    /// Editor selection / gizmo bookkeeping.
+    /// Selection and gizmo bookkeeping while scenes are edited.
     static constexpr int64_t editing = 1000;
 
     /// The navigation commit point (nav_world::sync): finished tiles are swapped into the meshes here and nowhere
     /// else, because Detour links neighbouring tiles as one goes in and the mesh must not be read while it changes.
-    /// After the editor band, whose bake service queues builds; before every system and script that queries or walks
+    /// After the editing band, whose bake service queues builds; before every system and script that queries or walks
     /// the mesh this frame.
     static constexpr int64_t navigation_sync = 500;
 
@@ -67,7 +67,7 @@ struct frame_update_priority
     /// steps is shown again where its bodies are, so the move does not carry the shown pose along for a frame.
     static constexpr int64_t physics_late = -200000;
 
-    /// The editor calls the scripts' gizmo hooks (OnDrawGizmos, OnDrawGizmosSelected): after every other consumer, so
+    /// A host calls the scripts' gizmo hooks (OnDrawGizmos, OnDrawGizmosSelected): after every other consumer, so
     /// the gizmos show where this frame left each entity.
     static constexpr int64_t script_gizmos = -300000;
 };

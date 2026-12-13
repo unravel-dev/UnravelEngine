@@ -136,8 +136,8 @@ auto internal_m2n_screen_get_safe_area() -> script_rect
     {
         return area;
     }
-    // In the player the game view is the window. The editor's Game panel is a part of its window,
-    // and nothing covers it.
+    // In the player the game view is the window. A game view drawn inside a host's window is a part
+    // of it, and nothing covers it.
     const auto pixel_size = window->get_size_in_pixels();
     if(pixel_size.w != size.width || pixel_size.h != size.height)
     {
@@ -189,15 +189,16 @@ auto to_script_resolution(const os::display::mode& mode) -> script_resolution
     return {int(mode.w), int(mode.h), int(mode.refresh_rate)};
 }
 
-/// The player's display options; null in the editor, whose window is not the game's to change.
+/// The player's display options; null where the window belongs to a host, not to the game.
 auto find_display_manager() -> display_manager*
 {
     auto& ctx = engine::context();
     return ctx.has<display_manager>() ? &ctx.get_cached<display_manager>() : nullptr;
 }
 
-/// Says once, with `is_logged` as the record, why a script's change does nothing in the editor.
-void log_editor_change_once(bool& is_logged, const char* message)
+/// Says once, with `is_logged` as the record, why a script's change does nothing where the game has no window of
+/// its own.
+void log_ignored_change_once(bool& is_logged, const char* message)
 {
     if(!is_logged)
     {
@@ -206,20 +207,20 @@ void log_editor_change_once(bool& is_logged, const char* message)
     }
 }
 
-void log_editor_display_change()
+void log_ignored_display_change()
 {
     static bool is_logged = false;
-    log_editor_change_once(is_logged,
-                           "Display changes from scripts apply in the player. The editor keeps its own window, vsync "
-                           "and frame cap.");
+    log_ignored_change_once(is_logged,
+                           "Display changes from scripts apply only when the game runs in its own window, as in the "
+                           "player.");
 }
 
-void log_editor_background_change()
+void log_ignored_background_change()
 {
     static bool is_logged = false;
-    log_editor_change_once(is_logged,
-                           "Application.runInBackground applies in the player. The editor keeps its frame rate while "
-                           "it is minimized.");
+    log_ignored_change_once(is_logged,
+                           "Application.runInBackground applies only when the game runs in its own window, as in the "
+                           "player.");
 }
 
 /// The window mode of a C# FullScreenMode, whose values are the window_mode's.
@@ -244,7 +245,7 @@ void internal_m2n_screen_set_resolution(int width, int height, int mode, int ref
     auto* display = find_display_manager();
     if(display == nullptr)
     {
-        log_editor_display_change();
+        log_ignored_display_change();
         return;
     }
     window_mode new_mode{};
@@ -261,7 +262,7 @@ void internal_m2n_screen_set_full_screen_mode(int mode)
     auto* display = find_display_manager();
     if(display == nullptr)
     {
-        log_editor_display_change();
+        log_ignored_display_change();
         return;
     }
     window_mode new_mode{};
@@ -284,7 +285,7 @@ void internal_m2n_screen_set_display_index(int display_index)
     auto* display = find_display_manager();
     if(display == nullptr)
     {
-        log_editor_display_change();
+        log_ignored_display_change();
         return;
     }
     display->set_display(engine::context(), display_index);
@@ -339,7 +340,7 @@ void internal_m2n_screen_set_vsync(bool vsync)
     auto* display = find_display_manager();
     if(display == nullptr)
     {
-        log_editor_display_change();
+        log_ignored_display_change();
         return;
     }
     display->set_vsync(engine::context(), vsync);
@@ -355,7 +356,7 @@ void internal_m2n_application_set_target_frame_rate(int frame_rate)
     auto* display = find_display_manager();
     if(display == nullptr)
     {
-        log_editor_display_change();
+        log_ignored_display_change();
         return;
     }
     display->set_max_fps(engine::context(), static_cast<std::uint32_t>(std::max(frame_rate, 0)));
@@ -418,7 +419,7 @@ void internal_m2n_application_set_run_in_background(bool run_in_background)
     auto* display = find_display_manager();
     if(display == nullptr)
     {
-        log_editor_background_change();
+        log_ignored_background_change();
         return;
     }
     display->set_run_in_background(engine::context(), run_in_background);

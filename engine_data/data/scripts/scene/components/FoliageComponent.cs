@@ -46,13 +46,13 @@ namespace Unravel.Core
     }
 
     /// <summary>
-    /// Many plants and rocks drawn without an entity each: the instances of a palette of Foliage Types that the editor's
+    /// Many plants and rocks drawn without an entity each: the instances of a palette of Foliage Types that the
     /// foliage tool paints and its placement rules generate.
     /// </summary>
     /// <remarks>
     /// A game reads the plants it needs (a tree to fell, the rocks near a player) with <see cref="FindInstances"/> and
-    /// hides one with <see cref="HideInstance"/>. The plants themselves are edited in the editor only. A hidden plant
-    /// stays hidden until play stops in the editor, and in a game until the scene loads again.
+    /// hides one with <see cref="HideInstance"/>. The plants themselves are placed in edit mode only. A hidden plant
+    /// stays hidden until play stops, and in a deployed game until the scene loads again.
     /// The grass and other plants an Around Camera rule grows are not instances and are not found.
     /// While the physics runs, the plants of a type whose Collision makes them collide (Auto does for trees, rocks, stumps
     /// and logs, and Trunk and Convex always do) collide near bodies, characters and falling ragdolls, unless
@@ -84,7 +84,7 @@ namespace Unravel.Core
 
         /// <summary>
         /// Hides a plant (a felled tree, a picked flower): it is drawn no more, casts no shadow and is not found, and from the
-        /// next frame it collides no more. It stays hidden until play stops in the editor, and in a game until the scene
+        /// next frame it collides no more. It stays hidden until play stops, and in a deployed game until the scene
         /// loads again.
         /// </summary>
         /// <param name="id">The plant's <see cref="FoliageInstance.id"/>.</param>
@@ -141,7 +141,7 @@ namespace Unravel.Core
         /// <summary>
         /// How many plants the component holds at the foliage Density Scale of the settings the game runs with
         /// (Graphics, Foliage), hidden ones and the ones <see cref="densityScale"/> thins out included: a build holds
-        /// no others. A profile or a phone's browser with a lower density counts fewer than the editor at a higher
+        /// no others. A profile or a phone's browser with a lower density counts fewer than edit mode at a higher
         /// one. At a density below the one the build was made with, the first read after the plants load counts them
         /// one by one. It is 0 until <see cref="isLoaded"/>.
         /// </summary>

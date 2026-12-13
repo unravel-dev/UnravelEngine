@@ -308,7 +308,7 @@ ENGINE_EXPORT auto get_foliage_impostor_layout(const foliage_type& type) -> foli
  * @brief The fingerprint of what @p type's impostor is baked from: its mesh and materials, its frame settings, the
  * bounds of the mesh it draws now (@p mesh_bounds), which place the frames, and how far the mesh's leaf cards were bent
  * toward its canopy (@p mesh_canopy_normals, mesh::get_canopy_normals), which the normals show. The same on every
- * platform (XXH3), so a bake made in one editor is current in every build.
+ * platform (XXH3), so a bake made on one machine is current in every build.
  */
 ENGINE_EXPORT auto get_foliage_impostor_source(const foliage_type& type, const math::bbox& mesh_bounds, float mesh_canopy_normals)
     -> uint64_t;

@@ -464,7 +464,7 @@ void add_nav_problems(rtti::context& ctx, entt::registry& registry, const std::s
         {
             use.geometry_tiles = plan.tiles.size();
         }
-        if(volume.bake != nav_bake::in_editor)
+        if(volume.bake != nav_bake::ahead_of_time)
         {
             if(use.geometry_tiles != 0)
             {

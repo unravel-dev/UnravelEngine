@@ -42,7 +42,7 @@ auto load_from_stream(std::istream& stream, entt::handle e, script_component::sc
 
 /**
  * @brief Writes the public fields and properties of @p object as a script's members are saved, whatever its type: for
- *        objects the editor keeps that are no script, its C# windows. An Entity member is written as a link to
+ *        objects a host keeps that are no script, such as C# windows. An Entity member is written as a link to
  *        nothing, since the object belongs to no scene.
  * @return The saved members; empty when the save failed, as the log says.
  */

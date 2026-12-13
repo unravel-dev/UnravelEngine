@@ -274,7 +274,7 @@ public:
                        uint32_t stencil) -> uint32_t;
 
     /// Draws @p draw's patches with the vertex shader's position-only variant and @p fragment's program, for fragment
-    /// shaders that read nothing (the editor's picking, the terrain sun shadow's height grid). @p set_values binds the
+    /// shaders that read nothing (picking, the terrain sun shadow's height grid). @p set_values binds the
     /// fragment shader's uniforms before each draw. @p is_complete, when given, is set to whether every patch was
     /// drawn: not while the program builds, nor when the frame's instance buffers had no room for some.
     auto submit_position_only(bgfx::ViewId view,

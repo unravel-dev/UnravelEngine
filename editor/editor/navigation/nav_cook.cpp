@@ -48,7 +48,7 @@ void cook_scene_navigation(rtti::context& ctx,
     auto& system = ctx.get_cached<nav_system>();
     for(const auto& [volume, plan, pending] : planned.volumes)
     {
-        if(volume.bake != nav_bake::in_editor)
+        if(volume.bake != nav_bake::ahead_of_time)
         {
             continue;
         }
@@ -145,13 +145,13 @@ auto plan_document_nav_volumes(rtti::context& ctx, entt::registry& registry) -> 
     result.agent_types = std::move(project.agent_types);
     result.tile_size = project.tile_size;
     const auto area_costs = std::move(project.area_costs);
-    const auto built = get_nav_volumes_baked(volumes, nav_bake::in_editor);
+    const auto built = get_nav_volumes_baked(volumes, nav_bake::ahead_of_time);
     nav_scene_sources sources;
     sources.gather(registry, built, result.tile_size);
     for(auto& volume : volumes)
     {
         nav_document_volume entry;
-        if(volume.bake == nav_bake::in_editor)
+        if(volume.bake == nav_bake::ahead_of_time)
         {
             entry.plan = plan_nav_volume(volume, sources, result.agent_types, result.tile_size, area_costs);
             // After the wait, a source left out could not load at all (a terrain without its bake): the whole

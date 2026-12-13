@@ -3,7 +3,7 @@
 
 /*
  * The sky's radiance in a direction: what the environment SH is projected from (cs_irradiance_sh.eshader) and what
- * the editor's path tracer sees where a ray escapes. The uniforms are set from rendering::sky_radiance
+ * the reference path tracer sees where a ray escapes. The uniforms are set from rendering::sky_radiance
  * (engine/engine/rendering/pipeline/sky_radiance.h). The modes (u_mode.x):
  *   0  uniform: the tint at its intensity, in every direction
  *   1  Perez: the clear sky, sky only (the directional light is the sun), black below the horizon, blended toward an

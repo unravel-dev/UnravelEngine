@@ -16,7 +16,7 @@ namespace unravel
 /**
  * @brief Logs the GPU time of every render pass, averaged over a few seconds of frames.
  *
- * The per-pass breakdown for a device without the editor's profiler panel. It reads bgfx's per-view
+ * The per-pass breakdown for a device without a profiler panel. It reads bgfx's per-view
  * statistics, which need the BGFX_DEBUG_PROFILER flag; without it the log holds the frame times and
  * pacing alone. Views of the same name add up. On a tile-based GPU the timestamps are taken at render
  * pass boundaries, and the profiler splits passes bgfx would otherwise merge, so the numbers rank the

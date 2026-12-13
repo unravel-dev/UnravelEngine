@@ -3,7 +3,7 @@
 
 /*
  * main() of a material graph's preview shader (material_graph_compile_options::is_preview): the value of one node over
- * a tile of the editor's swatch atlas, drawn by vs_clip_quad.eshader. evaluate_preview(i, node) computes every node and
+ * a tile of the node swatch atlas, drawn by vs_clip_quad.eshader. evaluate_preview(i, node) computes every node and
  * returns the one u_mg_preview.x names as a colour.
  *
  * The tile stands for a flat patch facing the viewer: its UV is the mesh's, the world position spans -1..1 across it,

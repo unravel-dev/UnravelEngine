@@ -127,9 +127,9 @@ private:
 /**
  * @brief How a value type maps onto the scalar channels a curve keys independently.
  *
- * Specialize this to hold a new value type in a curve; nothing else has to change. The editor
- * reads the channel count, the names and the colors from here, so a new type arrives in the curve
- * editor with no widget code at all.
+ * Specialize this to hold a new value type in a curve; nothing else has to change. A curve view
+ * reads the channel count, the names and the colors from here, so a new type shows in it with no
+ * widget code at all.
  *
  * A specialization provides:
  *   static constexpr size_t channel_count;
@@ -144,8 +144,8 @@ struct curve_traits;
 
 namespace detail
 {
-/// X and R red, Y and G green, Z and B blue, W and A grey: the axis colors the editor plots a
-/// channel in, shared by the vector and color traits so they never drift apart.
+/// X and R red, Y and G green, Z and B blue, W and A grey: the axis colors a channel is
+/// plotted in, shared by the vector and color traits so they never drift apart.
 auto get_curve_channel_color(size_t channel) -> color;
 /// "X", "Y", "Z", "W".
 auto get_vector_channel_name(size_t channel) -> const char*;
@@ -251,7 +251,7 @@ struct curve_traits<color>
 };
 
 /// A range is two independent tracks, which is what a min/max curve means: the two ends move on
-/// their own and the editor plots them as two lines.
+/// their own and plot as two lines.
 template<>
 struct curve_traits<frange_t>
 {

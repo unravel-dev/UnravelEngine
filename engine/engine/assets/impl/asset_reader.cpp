@@ -136,7 +136,7 @@ auto validate(const std::string& key, const std::string& compiled_ext, source_fa
 
     auto compiled_absolute_path = resolve_compiled_path(key).string() + compiled_ext;
 
-    // A deployed game reads its compiled files from mounted packs; the editor from its cache.
+    // A deployed game reads its compiled files from mounted packs; a host that compiles them, from its cache.
     if(!fs::is_readable_file(compiled_absolute_path))
     {
         if(fallback == source_fallback::none)
@@ -331,7 +331,7 @@ void attach_graph_material_shader(tpp::thread_pool& pool, graph_material& mat, c
     if(compiled.variants.empty())
     {
         APPLOG_WARNING("{0}: the shader its graph generates did not compile ({1}); it draws as a default material until "
-                       "a compile succeeds (the editor tries again at its next start, or when the graph changes). The "
+                       "a compile succeeds (it is tried again at the next start, or when the graph changes). The "
                        "compile's errors are in the log and the Material Graph window.",
                        key,
                        renderer);

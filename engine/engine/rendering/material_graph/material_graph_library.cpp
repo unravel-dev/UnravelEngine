@@ -58,7 +58,7 @@ auto in_color(const char* name, const char* label, vt type, const math::vec4& va
     return pin;
 }
 
-/// @p pin with the editor's tooltip @p tooltip.
+/// @p pin with the tooltip @p tooltip.
 auto with_tooltip(material_pin_def pin, const char* tooltip) -> material_pin_def
 {
     pin.tooltip = tooltip;
@@ -1000,7 +1000,7 @@ void add_constant_nodes(std::vector<material_node_def>& nodes)
                                             "colour rgb rgba float4 vec4")));
 }
 
-/// A number setting of a scalar parameter bounding the slider the editor offers its value with.
+/// A number setting of a scalar parameter bounding the slider that offers its value.
 auto make_slider_setting(const char* name, const char* label, const char* tooltip) -> material_setting_def
 {
     material_setting_def setting;
@@ -2443,7 +2443,7 @@ void add_more_vector_nodes(std::vector<material_node_def>& nodes)
                                   "derive z two channel bc5"));
 }
 
-/// The stops of a Color Ramp: hidden inputs the editor's ramp edits.
+/// The stops of a Color Ramp: hidden inputs the ramp widget edits.
 void add_color_ramp_pins(material_node_def& def)
 {
     for(uint32_t stop = 0; stop < MATERIAL_COLOR_RAMP_MAX_STOPS; ++stop)
@@ -2518,7 +2518,8 @@ void add_color_nodes(std::vector<material_node_def>& nodes)
     auto blend = make_fixed("blend",
                             "Blend",
                             category::color,
-                            "Blend laid over Base by Mode, as image editors combine layers, then mixed in by Opacity.",
+                            "Blend laid over Base by Mode, as a painting program combines layers, then mixed in by "
+                            "Opacity.",
                             {in_color("base", "Base", vt::float3, math::vec4(0.5f)),
                              in_color("blend", "Blend", vt::float3, math::vec4(0.5f)),
                              in_unit("opacity", "Opacity", vt::float1, math::vec4(1.0f))},
@@ -2631,7 +2632,7 @@ auto build_library() -> std::vector<material_node_def>
     add_procedural_nodes(nodes);
     add_utility_nodes(nodes);
     add_function_nodes(nodes);
-    // The editor lists the nodes by category, each category's together, in this order.
+    // Node lists show the nodes by category, each category's together, in this order.
     constexpr std::array<category, 12> order = {category::output,
                                                 category::input,
                                                 category::constant,

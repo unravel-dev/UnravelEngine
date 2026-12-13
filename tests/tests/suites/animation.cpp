@@ -3877,7 +3877,7 @@ void test_controller_validation_and_round_trip()
     auto& idle = base.states.emplace_back();
     idle.name = "Idle";
     idle.speed = 1.25f;
-    idle.editor_position = {120.0f, -40.0f};
+    idle.graph_position = {120.0f, -40.0f};
     auto attack = make_transition("", "Idle", {{"Attack", animation_condition_mode::is_true, 0.0f}}, 0.15f);
     attack.interruptible = true;
     base.transitions = {attack};
@@ -3893,8 +3893,22 @@ void test_controller_validation_and_round_trip()
     check(loaded.layers.size() == 1 && loaded.layers[0].blend_mode == animation_layer_blend_mode::additive,
           "blend mode round trips");
     check(loaded.layers.size() == 1 && !loaded.layers[0].states.empty() &&
-              loaded.layers[0].states[0].editor_position == source.layers[0].states[0].editor_position,
+              loaded.layers[0].states[0].graph_position == source.layers[0].states[0].graph_position,
           "graph positions round trip");
+
+    // A controller that holds its node positions under their former key, editor_position, still loads them.
+    const std::string graph_position_key = "\"graph_position\"";
+    auto former_text = save_to_string(source);
+    const auto key_at = former_text.find(graph_position_key);
+    check(key_at != std::string::npos, "the node position is saved as graph_position");
+    if(key_at != std::string::npos)
+    {
+        former_text.replace(key_at, graph_position_key.size(), "\"editor_position\"");
+    }
+    animation_controller former;
+    check(load_from_string(former_text, former) && former.layers.size() == 1 && !former.layers[0].states.empty() &&
+              former.layers[0].states[0].graph_position == source.layers[0].states[0].graph_position,
+          "a node position saved under its former key loads");
 
     animation_layer_def rename_layer = base;
     rename_animation_state(rename_layer, 0, "Rest");

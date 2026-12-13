@@ -282,7 +282,7 @@ private:
     auto acquire_history(gfx::render_view& rview, const gi_run_params& params, const usize32_t& size)
         -> history_targets;
 
-    /// Experiment toggles (surface_cache_system::get_experiment_flags, set by the editor's
+    /// Experiment toggles (surface_cache_system::get_experiment_flags, set by the
     /// gi_set_experiment_flags MCP tool): each bit turns one stage of the gather off for an in-session A/B.
     /// Zero in production.
     enum experiment : uint32_t

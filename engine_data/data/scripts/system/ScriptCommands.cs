@@ -10,9 +10,9 @@ using System.Text;
 namespace Unravel.Core
 {
     /// <summary>
-    /// Finds and runs the editor commands of a script library: the <see cref="ContextMenuAttribute"/> methods of its
+    /// Finds and runs the commands of a script library: the <see cref="ContextMenuAttribute"/> methods of its
     /// script components, the methods the <see cref="ContextMenuItemAttribute"/> items of their members run, and its
-    /// <see cref="MenuItemAttribute"/> methods. The editor lists them after every load of the scripts and runs them from
+    /// <see cref="MenuItemAttribute"/> methods. The host lists them after every load of the scripts and runs them from
     /// its menus, the Inspector and its MCP tools.
     /// </summary>
     /// <remarks>
@@ -137,7 +137,7 @@ namespace Unravel.Core
 
         private static string Invoke(MethodInfo method, object target, object[] arguments)
         {
-            // DoNotWrapExceptions: the method's own exception reaches the editor, with the script line it was thrown at.
+            // DoNotWrapExceptions: the method's own exception reaches the host, with the script line it was thrown at.
             object result = method.Invoke(target, BindingFlags.DoNotWrapExceptions, null, arguments, CultureInfo.InvariantCulture);
             var json = new StringBuilder();
             UIDataModels.AppendJsonValue(json, result, ResultDepth, ResultItems);

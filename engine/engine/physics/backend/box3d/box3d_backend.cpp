@@ -1516,7 +1516,7 @@ auto make_debug_draw(gfx::dd_raii& dd) -> b3DebugDraw
     draw.DrawBoundsFcn = &debug_draw_bounds;
     draw.DrawBoxFcn = &debug_draw_box;
     draw.DrawStringFcn = &debug_draw_string;
-    // Shapes are drawn by the editor gizmos from the components; the world draw only
+    // Shapes are drawn by the gizmos from the components; the world draw only
     // adds what the solver knows: the joints as they hold now.
     draw.drawShapes = false;
     draw.drawJoints = true;

@@ -14,7 +14,7 @@ namespace unravel
 /// Where a placement rule's plants go.
 enum class foliage_placement_mode : uint8_t
 {
-    /// The editor's Generate writes them into the Foliage component's store (foliage_flag_generated), saved with it:
+    /// Generate writes them into the Foliage component's store (foliage_flag_generated), saved with it:
     /// trees, shrubs, rocks.
     generated,
     /// They grow around each view's camera as it moves, out to the type's Max Distance, and are never stored: grass,

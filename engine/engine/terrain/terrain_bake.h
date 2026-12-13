@@ -172,7 +172,7 @@ public:
     /// does not decode.
     auto get(const fs::path& path) -> std::shared_ptr<const terrain_image>;
 
-    /// Gives bakes @p image in place of the file at @p path until it is unpinned: an image the editor's brushes change
+    /// Gives bakes @p image in place of the file at @p path until it is unpinned: an image the brushes change
     /// faster than its file is written.
     void pin(const fs::path& path, std::shared_ptr<const terrain_image> image);
     void unpin(const fs::path& path);

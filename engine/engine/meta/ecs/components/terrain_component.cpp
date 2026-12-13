@@ -233,7 +233,7 @@ REFLECT(terrain_layer)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "name"},
             entt::attribute{"pretty_name", "Name"},
-            entt::attribute{"tooltip", "What the layer is called where paint modifiers and the editor list it."},
+            entt::attribute{"tooltip", "What the layer is called where paint modifiers and layer lists show it."},
         })
         .data<&terrain_layer::albedo>("albedo"_hs)
         .custom<entt::attributes>(entt::attributes{

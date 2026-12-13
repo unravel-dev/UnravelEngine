@@ -9,7 +9,7 @@ namespace Unravel.Core
 {
     /// <summary>
     /// Describes how the Inspector shows the members of a type: the <see cref="PropertyAttribute"/> attributes of its
-    /// fields and properties, read once for the editor, which keeps the answer while the scripts stay loaded.
+    /// fields and properties, read once for the host, which keeps the answer while the scripts stay loaded.
     /// </summary>
     /// <remarks>
     /// Keeps nothing between calls, so it holds no game types when a library unloads.
@@ -30,7 +30,7 @@ namespace Unravel.Core
         /// "condition, show|hide|enable|disable, member, field|property, the type the member is read as (Boolean or the
         /// integer type of the member or of its enum: SByte to UInt64), flags enum (0 or 1), values as integers,
         /// ','-separated".
-        /// A line "warning, message" names an attribute the editor cannot follow. A line break in a text is the unit
+        /// A line "warning, message" names an attribute the Inspector cannot follow. A line break in a text is the unit
         /// separator character.
         /// </summary>
         /// <param name="type">The type whose members are described.</param>
@@ -212,7 +212,9 @@ namespace Unravel.Core
                    type == typeof(long) || type == typeof(ulong);
         }
 
-        /// <summary>A condition's value as the editor compares it: bools as 0 and 1, enums by their number.</summary>
+        /// <summary>
+        /// A condition's value as the Inspector compares it: bools as 0 and 1, enums by their number.
+        /// </summary>
         private static bool TryConvert(object value, out long converted)
         {
             converted = 0;
@@ -253,7 +255,7 @@ namespace Unravel.Core
 
         /// <summary>
         /// Appends one line of fields. A line break inside a field (a tooltip's paragraphs) becomes the unit separator
-        /// character, which the editor turns back into a line break.
+        /// character, which the host turns back into a line break.
         /// </summary>
         private static void AppendLine(StringBuilder text, params string[] fields)
         {

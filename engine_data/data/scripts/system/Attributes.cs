@@ -337,7 +337,7 @@ namespace Unravel.Core
     /// <remarks>
     /// The member is a field or property of the object whose type is a bool, an enum or an integer. Without values, the
     /// condition holds while the member is true or not zero. With values, it holds while the member equals one of
-    /// them; for an enum marked <see cref="FlagsAttribute"/>, while it has all the flags of one of them. The editor
+    /// them; for an enum marked <see cref="FlagsAttribute"/>, while it has all the flags of one of them. The Inspector
     /// reads the member as it reads the row's own value and calls no method of the script.
     /// </remarks>
     public abstract class ConditionAttribute : PropertyAttribute
@@ -546,14 +546,14 @@ namespace Unravel.Core
     }
 
     /// <summary>
-    /// Makes a method of a script component an editor command: the script's settings menu in the Inspector lists it,
+    /// Makes a method of a script component a command: the script's settings menu in the Inspector lists it,
     /// and the scripts_run_command MCP tool runs it.
     /// </summary>
     /// <remarks>
     /// The method is a public instance method without parameters that returns no task, awaitable or coroutine. It runs
     /// on each selected entity that carries the script. In edit mode what it changes in the scene is one undo step,
-    /// named after the label; in play it changes the running game until play ends. The editor alone runs commands: a
-    /// deployed game never shows them.
+    /// named after the label; in play it changes the running game until play ends. Only the authoring tools run
+    /// commands: a deployed game never shows them.
     /// </remarks>
     [AttributeUsage(AttributeTargets.Method, Inherited = true, AllowMultiple = false)]
     public sealed class ContextMenuAttribute : Attribute
@@ -579,13 +579,13 @@ namespace Unravel.Core
     }
 
     /// <summary>
-    /// Makes a static method an editor command in the editor's menu bar: the scripts_run_command MCP tool runs it too.
+    /// Makes a static method a command in the main menu bar: the scripts_run_command MCP tool runs it too.
     /// </summary>
     /// <remarks>
     /// The method is public and static, takes no parameters or one <c>Entity[] selection</c>, which holds the selected
     /// entities, and returns no task, awaitable or coroutine. In edit mode what it changes in the scene is one undo
-    /// step, named after the last segment of the path; in play it changes the running game until play ends. The editor
-    /// alone runs commands: a deployed game never shows them.
+    /// step, named after the last segment of the path; in play it changes the running game until play ends. Only the
+    /// authoring tools run commands: a deployed game never shows them.
     /// </remarks>
     [AttributeUsage(AttributeTargets.Method, Inherited = false, AllowMultiple = false)]
     public sealed class MenuItemAttribute : Attribute

@@ -7,8 +7,8 @@ namespace unravel
 {
 
 /**
- * @brief Told what script code reaches in its scene while a host records it (scene_change_recorder, which the
- *        editor runs around a script command for its undo step).
+ * @brief Told what script code reaches in its scene while a host records it (scene_change_recorder, which a host
+ *        runs around a script command for its undo step).
  *
  * The bindings report each entity and component before they read or write it, and hand an entity they are asked to
  * destroy to the observer. While no observer is installed a report costs one pointer check.

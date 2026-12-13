@@ -332,7 +332,7 @@ public:
      * current mesh no longer binds. A subtree that also holds anything else, such as a child
      * added under a node, is not among them.
      *
-     * The caller removes them: the editor through an undoable delete, play mode directly.
+     * The caller removes them: edit mode through an undoable delete, play mode directly.
      * @return The valid stale roots; the list is empty afterwards.
      */
     auto take_stale_armature_entities() -> std::vector<entt::handle>;
@@ -405,7 +405,7 @@ public:
      * @brief Gets the bind-pose local bounding box of the mesh asset for a given LOD.
      *
      * NEVER use this for culling: it does not track node or bone animation. It is only
-     * meaningful for editor tooling (placement helpers, bounds gizmos).
+     * meaningful for authoring tools (placement helpers, bounds gizmos).
      */
     auto get_local_bounds(uint32_t lod_index) const -> const math::bbox&;
 
@@ -438,7 +438,7 @@ public:
      * @brief Promotes the previous-frame motion state (world matrix, submesh pose, skinning
      * palettes) exactly once per render frame. Must run BEFORE update_armature refreshes the
      * pose caches (the caches still hold last frame's values at that point). Guarded against
-     * the editor's multiple before-render invocations per frame (scene + game panels,
+     * a host's multiple before-render invocations per frame (scene and game views,
      * thumbnails) by a render-frame stamp.
      * @param transform_moved The consumed transform_component velocity dirty bit.
      */

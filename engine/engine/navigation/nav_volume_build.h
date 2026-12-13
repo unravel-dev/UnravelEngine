@@ -35,7 +35,7 @@ struct nav_volume_info
     math::bbox bounds;
     nav_gather_settings gather;
     nav_detail detail = nav_detail::standard;
-    nav_bake bake = nav_bake::in_editor;
+    nav_bake bake = nav_bake::ahead_of_time;
     nav_runtime_updates runtime_updates = nav_runtime_updates::obstacles;
     nav_agent_type_mask agent_types;
     /// The bake key its component holds.

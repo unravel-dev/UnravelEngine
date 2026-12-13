@@ -31,7 +31,7 @@ LOAD_EXTERN(foliage_cell);
 SAVE_EXTERN(foliage_store);
 LOAD_EXTERN(foliage_store);
 
-/// The .finst source and its compiled copy are both binary documents of the store: what the editor's tools write.
+/// The .finst source and its compiled copy are both binary documents of the store: what the foliage tools write.
 void save_to_file(const std::string& absolute_path, const foliage_store::sptr& obj);
 void save_to_file_bin(const std::string& absolute_path, const foliage_store::sptr& obj);
 /// Loads the store; false when there is no such file or it does not load (logged).

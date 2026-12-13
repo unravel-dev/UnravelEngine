@@ -302,13 +302,13 @@ struct material_graph_compile_options
     /// Finds the material functions the graph calls; empty: their files (load_material_function).
     material_function_resolver resolve_function;
     /**
-     * Writes the preview shader of the editor's node swatches in place of the G-buffer shader: every node is computed,
+     * Writes the preview shader of the node swatches in place of the G-buffer shader: every node is computed,
      * whether it feeds the output or not, and evaluate_preview(i, node) returns the value of node index `node` (the
      * graph's order) for the swatch (fs_material_graph_preview.sh).
      */
     bool is_preview{};
     /**
-     * Writes the shader the editor's path tracer shades the graph's hits with in place of the G-buffer shader: the
+     * Writes the shader the reference path tracer shades the graph's hits with in place of the G-buffer shader: the
      * surface at each traced hit, read from the hit records rather than from varyings, written in the G-buffer's
      * encoding (fs_material_graph_path_hit.sh). A surface graph's only; the parameters and textures are laid out as
      * the G-buffer shader's, so the material's own binding draws it.

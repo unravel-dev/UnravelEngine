@@ -389,9 +389,9 @@ REFLECT(animation_state_def)
             entt::attribute{"tooltip", "Scripts ask whether a layer is in a tagged state (IsInTag)."},
             entt::attribute{"group", "Playback"},
         })
-        .data<&animation_state_def::editor_position>("editor_position"_hs)
+        .data<&animation_state_def::graph_position>("graph_position"_hs)
         .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "editor_position"},
+            entt::attribute{"name", "graph_position"},
             entt::attribute{"pretty_name", "Graph Position"},
         });
 }
@@ -409,7 +409,7 @@ SAVE(animation_state_def)
     try_save(ar, ser20::make_nvp("loop", obj.loop));
     try_save(ar, ser20::make_nvp("cycle_offset", obj.cycle_offset));
     try_save(ar, ser20::make_nvp("tag", obj.tag));
-    try_save(ar, ser20::make_nvp("editor_position", obj.editor_position));
+    try_save(ar, ser20::make_nvp("graph_position", obj.graph_position));
 }
 SAVE_INSTANTIATE(animation_state_def, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(animation_state_def, ser20::oarchive_binary_t);
@@ -427,7 +427,9 @@ LOAD(animation_state_def)
     try_load(ar, ser20::make_nvp("loop", obj.loop));
     try_load(ar, ser20::make_nvp("cycle_offset", obj.cycle_offset));
     try_load(ar, ser20::make_nvp("tag", obj.tag));
-    try_load(ar, ser20::make_nvp("editor_position", obj.editor_position));
+    // Documents that hold the node position under the key it had before.
+    try_load_former(ar, "graph_position", ser20::make_nvp("editor_position", obj.graph_position));
+    try_load(ar, ser20::make_nvp("graph_position", obj.graph_position));
 }
 LOAD_INSTANTIATE(animation_state_def, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(animation_state_def, ser20::iarchive_binary_t);
@@ -698,7 +700,7 @@ REFLECT(animation_controller)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "preview_model"},
             entt::attribute{"pretty_name", "Preview Model"},
-            entt::attribute{"tooltip", "Editor only: the model whose skeleton masks are authored against."},
+            entt::attribute{"tooltip", "For authoring only: the model whose skeleton masks are authored against."},
         });
 }
 

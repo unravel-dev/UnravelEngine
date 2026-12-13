@@ -19,7 +19,7 @@ struct frame_times
     /// The same game time without the time scale: zero when scaled is zero for the first frame
     /// or a pause, but still advancing at time scale 0. What scripts read as unscaled time.
     delta_t unscaled{};
-    /// Real time the frame took: not smoothed, scaled, clamped or paused. For the editor UI and
+    /// Real time the frame took: not smoothed, scaled, clamped or paused. For tool UIs and
     /// frame statistics.
     delta_t real{};
 

@@ -8,7 +8,7 @@ namespace Unravel.Core
     /// </summary>
     /// <remarks>
     /// The height queries read the same baked samples the terrain is drawn and collides with, on the same triangles.
-    /// A terrain is baked in the editor and by a deploy; a game reads the bake, so it cannot be reshaped while
+    /// A terrain is baked in edit mode and by a deploy; a game reads the bake, so it cannot be reshaped while
     /// playing.
     /// </remarks>
     public class TerrainComponent : Component

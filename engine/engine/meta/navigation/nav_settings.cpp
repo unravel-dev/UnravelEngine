@@ -147,7 +147,7 @@ REFLECT(nav_area_type)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "color"},
             entt::attribute{"pretty_name", "Color"},
-            entt::attribute{"tooltip", "The colour of this ground in the editor's navigation overlay."},
+            entt::attribute{"tooltip", "The colour of this ground in the navigation overlay."},
         });
 }
 

@@ -160,7 +160,7 @@ inline auto get_suported_formats<unravel::foliage_type>() -> const std::vector<s
     return formats;
 }
 
-/// A Foliage component's placed instances, written by the editor's foliage tools.
+/// A Foliage component's placed instances, written by the foliage tools.
 template<>
 inline auto get_suported_formats<unravel::foliage_store>() -> const std::vector<std::string>&
 {

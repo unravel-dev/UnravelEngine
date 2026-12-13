@@ -77,11 +77,11 @@ inline auto create_oarchive_associative(std::ostream& stream)
 
     // Indented by default: these are the source files, they live in the project under
     // version control, and people read and diff them. The copies the runtime reads are
-    // compiled to binary documents (binary_archive.h), so that whitespace costs editor
-    // save time and repository size, not load time.
+    // compiled to binary documents (binary_archive.h), so that whitespace costs save time
+    // and repository size, not load time.
     //
     // A serialization::scoped_output_format(compact) - or (binary), whose documents nobody
-    // reads either - around the save opts out, for clone buffers, undo snapshots and editor
+    // reads either - around the save opts out, for clone buffers, undo snapshots and scene
     // checkpoints. NoIndent still emits one token per line, so even those stay greppable.
     const bool compact = serialization::get_output_format() != serialization::output_format::readable;
     return oarchive_associative_t(stream, compact ? options_t::NoIndent() : options_t::SmallIndent());
