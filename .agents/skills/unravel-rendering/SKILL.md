@@ -203,7 +203,8 @@ Pipeline, targets and draws:
   matrix or caster culling (casters kept up
   to the shadow distance along the light) changes that reach; a probe capture's cascades hold no terrain, so its sun
   counts the map at any distance. The GI cards' sunlight multiplies in ground past the distance field's stretch of its
-  shadow ray (200 m, less where the ray leaves the field's outermost level; the field holds every terrain), finding
+  shadow ray (200 m, less where the ray leaves the field's outermost level; the field holds every terrain; with
+  Detail Sun Shadows the meshes' own fields over 200 m, [gi.md](gi.md)), finding
   the sun by its record in the GPU light buffer; a new map relights the cards like a new cloud shadow. Forward
   materials and lit particles have no stage left for the map (the user kept them on cascades), and the directional
   PCF-compare light programs now use all 16 sampler stages. The map's size and the passes a frame builds of it are

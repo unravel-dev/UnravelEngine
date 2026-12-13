@@ -25,6 +25,7 @@ namespace unravel
 
 class camera;
 class gi_object_grid;
+class gpu_light_buffer;
 class surface_cache_system;
 class surface_cache_view;
 
@@ -114,11 +115,14 @@ public:
         uint64_t serial = 0;
     };
 
-    /// The sun's shadows the card direct lighting reads beside its rays.
+    /// The sun's shadows the card direct lighting reads beside its rays, and the sun whose card shadows trace the placed
+    /// meshes' own distance fields (Detail Sun Shadows, cs_gi_card_sun_shadow.eshader): null to trace the global
+    /// distance field for it as for every other light.
     struct sun_shadows
     {
         cloud_shadow clouds;
         terrain_shadow terrain;
+        entt::entity detail_sun{entt::null};
     };
 
     /// This camera's sun shadows, before update() and light(): its light() reads them, and the updating camera's are
@@ -127,6 +131,7 @@ public:
     {
         cloud_shadow_ = shadows.clouds;
         terrain_shadow_ = shadows.terrain;
+        detail_sun_ = shadows.detail_sun;
     }
 
     struct lighting_inputs
@@ -376,7 +381,7 @@ private:
         gfx::program::uniform_ptr s_sdf_clipmap_mip;
         gfx::program::uniform_ptr u_terrain_sun_shadow;
         gfx::program::uniform_ptr s_terrain_sun_shadow;
-        gfx::program::uniform_ptr u_gi_terrain_sun;
+        gfx::program::uniform_ptr u_gi_card_sun;
         gfx::program::uniform_ptr s_gi_card_indirect;
         gfx::program::uniform_ptr s_gi_radiosity_frames;
         gfx::program::uniform_ptr s_gi_resample_direct;
@@ -446,7 +451,24 @@ private:
     void build_light_tiles();
     /// The texture a debug mode reads per card sample at stage 13 (fs_gi_scene_debug.eshader s_gi_debug_values).
     auto get_debug_values(debug_mode mode) const -> const gfx::texture::ptr&;
-    void dispatch_direct(const lighting_inputs& inputs, uint32_t first, uint32_t count);
+    /// The sun the sun shadow mask serves: detail_sun_ while @p lights hold its record and both of the mask's programs
+    /// begin, else null (the sun traces the global distance field).
+    auto get_mask_sun(const gpu_light_buffer& lights) -> entt::entity;
+    /// The light records cs_gi_card_lighting.eshader's u_gi_card_sun takes: x the sun that reads the terrains' sun shadow
+    /// map, y the sun of the sun shadow mask (get_mask_sun), each -1 without one.
+    auto get_card_sun_records(const lighting_inputs& inputs) -> math::vec4;
+    /// Whether this frame's direct lighting takes the sun's shadow from the sun shadow mask (a mask sun in @p card_sun
+    /// and direct tiles to light); grows the mask's buffer to the frame's direct tiles.
+    auto prepare_sun_shadow_mask(const math::vec4& card_sun) -> bool;
+    /// The sun shadow mask of direct lighting tiles [@p first, @p first + @p count) (cs_gi_card_sun_shadow.eshader).
+    void dispatch_sun_shadow(const lighting_inputs& inputs, const math::vec4& card_sun, uint32_t first, uint32_t count);
+    /// The direct lighting and final combine of tiles [@p first, @p first + @p count), the sun's shadow from the sun
+    /// shadow mask when @p reads_sun_shadow_mask.
+    void dispatch_direct(const lighting_inputs& inputs,
+                         const math::vec4& card_sun,
+                         bool reads_sun_shadow_mask,
+                         uint32_t first,
+                         uint32_t count);
     void dispatch_radiosity(const lighting_inputs& inputs, uint32_t first, uint32_t count);
     /// The radiosity's trace and SH atlases for @p layout: (atlas / spacing) x the rays per axis, atlas / spacing.
     void ensure_radiosity_targets(const gi_pass::radiosity_layout& layout);
@@ -472,6 +494,10 @@ private:
     gpu_program::ptr copy_program_;
     gpu_program::ptr resample_program_;
     gpu_program::ptr lighting_program_;
+    /// The card lighting's detail_sun variant and the sun shadow mask it reads (Detail Sun Shadows). Neither gates the
+    /// cache: without them the sun traces the global distance field.
+    gpu_program::ptr lighting_detail_sun_program_;
+    gpu_program::ptr sun_shadow_program_;
     gpu_program::ptr radiosity_trace_program_;
     gpu_program::ptr radiosity_sh_program_;
     gpu_program::ptr radiosity_integrate_program_;
@@ -518,6 +544,8 @@ private:
     std::unordered_map<const void*, std::array<uint64_t, global_sdf_clipmap::level_count>> previous_compose_serials_;
     uint64_t previous_cloud_signature_ = 0;
     uint64_t previous_terrain_shadow_serial_ = 0;
+    /// The sun the mask served at the last update (get_mask_sun): a change relights every page.
+    entt::entity previous_mask_sun_{entt::null};
     bool has_previous_lighting_inputs_ = false;
     /// The boxes of the canopies the viewers changed since the last update, which collect_direct_lighting_changes takes
     /// as moved occluders (note_canopy).
@@ -525,6 +553,7 @@ private:
     /// The sun shadows of the camera that set them last (set_sun_shadows).
     cloud_shadow cloud_shadow_{};
     terrain_shadow terrain_shadow_{};
+    entt::entity detail_sun_{entt::null};
     /// The cameras running the GI with this cache (add_user / remove_user).
     uint32_t user_count_ = 0;
     /// The frame the last claim_update() succeeded in.
@@ -542,6 +571,11 @@ private:
     bgfx::DynamicVertexBufferHandle page_ages_buffer_{bgfx::kInvalidHandle};
     std::vector<math::vec4> page_ages_;
     bgfx::DynamicVertexBufferHandle light_tile_buffer_{bgfx::kInvalidHandle};
+    ///< The sun shadow mask, gi_card_sun_shadow.sh's words per direct lighting tile, and the tiles it holds.
+    bgfx::DynamicIndexBufferHandle sun_shadow_buffer_{bgfx::kInvalidHandle};
+    uint32_t sun_shadow_buffer_tiles_ = 0;
+    ///< This frame's direct lighting tiles over every viewer: the light tile words' first ones.
+    uint32_t direct_tile_count_ = 0;
     uint32_t page_table_base_ = 0;
     ///< The scene tables' revision (gi_scene::get_tables_revision) scene_buffer_ holds.
     uint64_t uploaded_tables_revision_ = 0;

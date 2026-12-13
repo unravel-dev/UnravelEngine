@@ -77,6 +77,12 @@ struct gi_settings
         float lighting_update_speed = 1.0f;
         /// Scale of the cards' texel density and resolution limits.
         float surface_cache_resolution = 1.0f;
+        /// The scene's sun lights the cards through shadow rays traced through the placed meshes' own distance
+        /// fields (cs_gi_card_sun_shadow.eshader), each as fine as its mesh was baked, instead of the global distance
+        /// field, whose voxels close openings narrower than about two of them and let rays past walls thinner than
+        /// one. Costs a trace through the meshes for every card texel the sun relights. The cards are shared by every
+        /// view: each camera lights the pages nearest to it with its own value.
+        bool detail_sun_shadows = false;
 
         auto operator==(const scene_settings&) const -> bool = default;
     };

@@ -263,6 +263,18 @@ REFLECT_INLINE(gi_settings::scene_settings)
             entt::attribute{"tooltip",
                             "Scale of the texel density and resolution of the cached surfaces. Lower values save GPU "
                             "memory and capture time at the cost of coarser cached lighting."},
+        })
+        .data<&settings::detail_sun_shadows>("detail_sun_shadows"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "detail_sun_shadows"},
+            entt::attribute{"pretty_name", "Detail Sun Shadows"},
+            entt::attribute{"tooltip",
+                            "The sunlight on the cached surfaces is shadowed by each mesh's own distance field, as "
+                            "finely as the mesh was baked, so it passes through gaps the global distance field "
+                            "closes (between columns, through windows) and stays out of rooms behind walls thinner "
+                            "than the global distance field resolves. It costs a trace through the meshes for every "
+                            "cached texel the sun relights. When it is off, the sun's shadows on the cached surfaces "
+                            "come from the global distance field, as every other light's do."},
         });
 }
 
@@ -409,6 +421,7 @@ SAVE_INLINE(gi_settings::scene_settings)
     try_save(ar, ser20::make_nvp("view_distance", obj.view_distance));
     try_save(ar, ser20::make_nvp("lighting_update_speed", obj.lighting_update_speed));
     try_save(ar, ser20::make_nvp("surface_cache_resolution", obj.surface_cache_resolution));
+    try_save(ar, ser20::make_nvp("detail_sun_shadows", obj.detail_sun_shadows));
 }
 SAVE_INSTANTIATE(gi_settings::scene_settings, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(gi_settings::scene_settings, ser20::oarchive_binary_t);
@@ -420,6 +433,7 @@ LOAD_INLINE(gi_settings::scene_settings)
     try_load(ar, ser20::make_nvp("view_distance", obj.view_distance));
     try_load(ar, ser20::make_nvp("lighting_update_speed", obj.lighting_update_speed));
     try_load(ar, ser20::make_nvp("surface_cache_resolution", obj.surface_cache_resolution));
+    try_load(ar, ser20::make_nvp("detail_sun_shadows", obj.detail_sun_shadows));
 }
 LOAD_INSTANTIATE(gi_settings::scene_settings, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(gi_settings::scene_settings, ser20::iarchive_binary_t);

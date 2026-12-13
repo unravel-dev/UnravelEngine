@@ -1,3 +1,9 @@
+[variants]
+// detail_sun: the scene's sun takes its shadow from the sun shadow mask (cs_gi_card_sun_shadow.eshader) in place of its
+// global distance field ray and the terrains' map (Detail Sun Shadows).
+default
+detail_sun GI_CARD_DETAIL_SUN_SHADOW
+
 [code]
 /*
  * Surface cache direct lighting and final combine, one 8x8 group per card tile the lighting scheduler picked for
@@ -9,7 +15,9 @@
  * light). Directional lights take the cloud layer's shadow as the deferred light does (cloud_shadow.sh), the scene's
  * sun the shadow of the terrains past the distance field's stretch of the shadow ray from their sun shadow map
  * (terrain_sun_shadow.sh), and every shadowed light the plants' canopy on the way (gi_canopy.sh), which the distance
- * field leaves out. With more than GI_CARD_CULL_MIN_LIGHTS lights a tile culls them first: its texels' world bounds, then a bit per light
+ * field leaves out. The detail_sun variant takes the scene's sun's shadow from the sun shadow mask instead
+ * (gi/gi_card_sun_shadow.sh: the placed meshes' own fields and the terrains' map past them), the cloud and canopy on top.
+ * With more than GI_CARD_CULL_MIN_LIGHTS lights a tile culls them first: its texels' world bounds, then a bit per light
  * whose range reaches them; the texels add the marked lights in index order - a culled light adds exactly 0, so the
  * sum is the full loop's. Direct lighting keeps no history: every texel of a
  * scheduled tile is rewritten, and its final lighting is combined with the indirect lighting it holds (the radiosity
@@ -45,9 +53,15 @@ SAMPLER2D(s_gi_card_indirect, 13);
 /// The sun's cloud transmittance map (cloud_shadow.sh).
 SAMPLER2D(s_cloudShadow, 2);
 #include "../cloud_shadow.sh"
+#include "gi/gi_card_sun_shadow.sh"
+#if GI_CARD_DETAIL_SUN_SHADOW
+/// The sun shadow mask of this dispatch's tiles (gi/gi_card_sun_shadow.sh).
+BUFFER_RO(b_gi_sun_shadow, uint, 15);
+#else
 /// The terrains' sun shadow map (terrain_sun_shadow.sh): white, with zero rows, without one.
 SAMPLER2D(s_terrain_sun_shadow, 15);
 #include "../terrain_sun_shadow.sh"
+#endif
 
 #define GI_SURFACE_CACHE_TABLES_ONLY
 #include "gi/gi_surface_cache.sh"
@@ -55,8 +69,9 @@ SAMPLER2D(s_terrain_sun_shadow, 15);
 
 /// x = first tile of this dispatch, y = tile count, z = the float4 the tile words start at, w = the frame index.
 uniform vec4 u_gi_card_lighting;
-/// x = the light record of the scene's sun, which reads the terrains' sun shadow map; -1 without a map.
-uniform vec4 u_gi_terrain_sun;
+/// x = the light record of the scene's sun when it reads the terrains' sun shadow map, -1 without a map; y = the light
+/// record of the sun the sun shadow mask is of (detail_sun).
+uniform vec4 u_gi_card_sun;
 
 /// Lights at or below which a tile skips the culling (its cost is not repaid).
 #define GI_CARD_CULL_MIN_LIGHTS 4
@@ -71,8 +86,6 @@ SHARED uint s_tile_lights[GI_CARD_CULL_WORDS];
 
 /// The global SDF shadow ray bias in voxel extents: scales the start offset and is a local light's end offset.
 #define GI_GLOBAL_SDF_SHADOW_RAY_BIAS 1.0
-/// The shadow ray length of directional lights (the GI's max trace distance, 200 m).
-#define GI_DIRECTIONAL_SHADOW_DISTANCE 200.0
 
 /// How far along @p to_light from @p position the distance field answers a directional light's shadow ray: its whole
 /// length, less where the ray leaves the field's outermost level (around the camera); nothing from outside it, or
@@ -114,8 +127,9 @@ float GiShadowVisibility(vec3 position, vec3 normal, vec3 to_light, float light_
 }
 
 /// The shadowed Lambert irradiance of light @p light_index (@p light) at a card texel: a local light's capsule gives
-/// the inverse-squared falloff and the diffuse cosine, as in the direct pass.
-vec3 GiCardLightIrradiance(GpuLight light, int light_index, vec3 position, vec3 normal)
+/// the inverse-squared falloff and the diffuse cosine, as in the direct pass. @p sun_shadow is the texel's sun shadow
+/// mask (detail_sun).
+vec3 GiCardLightIrradiance(GpuLight light, int light_index, vec3 position, vec3 normal, float sun_shadow)
 {
 	vec3 to_light = -light.direction;
 	float attenuation = 1.0;
@@ -142,12 +156,27 @@ vec3 GiCardLightIrradiance(GpuLight light, int light_index, vec3 position, vec3 
 		return vec3_splat(0.0);
 	}
 	float visibility = is_local ? 1.0 : CloudShadow(position, to_light);
+#if GI_CARD_DETAIL_SUN_SHADOW
+	// The sun of the mask: the meshes and the terrains past them shadow it there, the canopy on the way.
+	BRANCH
+	if(light_index == int(u_gi_card_sun.y))
+	{
+		visibility *= sun_shadow;
+		BRANCH
+		if(visibility > 0.0)
+		{
+			visibility *= GiCanopyTransmittance(position, to_light, 0.0, GI_DIRECTIONAL_SHADOW_DISTANCE, 0.5);
+		}
+		return light.color * (light.intensity * attenuation * n_dot_l * visibility);
+	}
+#else
 	// The scene's sun: the terrains past the distance field's stretch of the shadow ray, across the ground, shadow it
 	// from their map; the field, which holds every terrain, shadows it from the nearer ones.
-	if(light_index == int(u_gi_terrain_sun.x))
+	if(light_index == int(u_gi_card_sun.x))
 	{
 		visibility *= TerrainSunShadow(position, GiShadowRayFieldReach(position, to_light) * length(to_light.xz));
 	}
+#endif
 	BRANCH
 	if(light.casts_shadows && visibility > 0.0)
 	{
@@ -231,6 +260,13 @@ void main()
 		return;
 	}
 	vec3 normal = GiDecodeCardNormal(texelFetch(s_gi_card_normal, texel, 0).xy, card.axis_x, card.axis_y, card.axis_z);
+#if GI_CARD_DETAIL_SUN_SHADOW
+	int texel_index = int(gl_LocalInvocationID.y) * 8 + int(gl_LocalInvocationID.x);
+	uint sun_shadow_word = b_gi_sun_shadow[GiSunShadowWord(tile_index, texel_index)];
+	float sun_shadow = float((sun_shadow_word >> GiSunShadowShift(texel_index)) & 255u) / 255.0;
+#else
+	float sun_shadow = 1.0;
+#endif
 	vec3 direct = vec3_splat(0.0);
 	LOOP
 	for(int i = 0; i < u_gpu_light_count; ++i)
@@ -238,7 +274,7 @@ void main()
 		BRANCH
 		if(!culls || ((s_tile_lights[i / 32] >> uint(i - (i / 32) * 32)) & 1u) != 0u)
 		{
-			direct += GiCardLightIrradiance(GpuLoadLight(i), i, position, normal);
+			direct += GiCardLightIrradiance(GpuLoadLight(i), i, position, normal, sun_shadow);
 		}
 	}
 	imageStore(s_gi_direct_out, texel, vec4(GiQuantizeBounceLighting(direct, texel, u_gi_card_lighting.w), 0.0));

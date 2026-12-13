@@ -1,0 +1,120 @@
+[code]
+/*
+ * The cards' sun shadow mask (gi/gi_card_sun_shadow.sh), one 8x8 group per tile of a card direct lighting dispatch,
+ * before it. Per covered texel facing the scene's sun: a shadow ray through the placed meshes' own distance fields
+ * (gi/sdf_common.sh, the instance grid's walk), each as fine as its mesh was baked, so an opening narrower than the
+ * global distance field resolves stays open. The ray starts GI_CARD_SUN_SHADOW_RAY_BIAS toward the sun, up to three
+ * times that at grazing angles, and a mesh stops it within GI_CARD_SUN_SHADOW_SURFACE_BIAS of its voxels; a march that
+ * runs out of steps counts as shadowed. The terrains past the ray's stretch shadow it from their sun shadow map
+ * (terrain_sun_shadow.sh) when the map is of this sun. A texel the sun cannot reach keeps 1: the lighting adds
+ * nothing for it.
+ */
+
+#include "bgfx_compute.sh"
+#include "../common.sh"
+#include "gi/gi_pass_constants.sh"
+#include "gi/sdf_common.sh"
+#include "gi/gpu_lights.sh"
+#include "gi/gi_card_sun_shadow.sh"
+
+SAMPLER2D(s_gi_card_normal, 4);
+BUFFER_WO(b_gi_sun_shadow_out, uint, 6);
+SAMPLER2D(s_gi_card_depth, 7);
+/// Per tile, 3 vec4: (top-left atlas texel xy, card index, the page's update count), the page's card UV rectangle,
+/// (the page's atlas origin xy, the page size in texels xy).
+BUFFER_RO(b_gi_light_tiles, vec4, 8);
+#define GI_TILE_RECORDS_LIGHT_TILES
+#include "gi/gi_tile_records.sh"
+BUFFER_RO(b_gi_scene, vec4, 9);
+/// The terrains' sun shadow map (terrain_sun_shadow.sh): white, with zero rows, without one.
+SAMPLER2D(s_terrain_sun_shadow, 15);
+#include "../terrain_sun_shadow.sh"
+
+#define GI_SURFACE_CACHE_TABLES_ONLY
+#include "gi/gi_surface_cache.sh"
+#include "gi/gi_surface_cache_lighting.sh"
+
+/// x = first tile of this dispatch, y = tile count, z = the float4 the tile words start at, w = the frame index.
+uniform vec4 u_gi_card_lighting;
+/// x = the light record of the scene's sun when it reads the terrains' sun shadow map, -1 without a map; y = the light
+/// record of the sun this mask is of.
+uniform vec4 u_gi_card_sun;
+
+/// The shadow ray's start offset toward the sun in metres: 1x facing it, up to 3x at grazing angles.
+#define GI_CARD_SUN_SHADOW_RAY_BIAS 0.02
+/// A mesh's field stops the ray within this share of its voxels, so a ray passing close by fine detail such as a
+/// capital stays lit.
+#define GI_CARD_SUN_SHADOW_SURFACE_BIAS 0.25
+/// The march's steps per mesh and grid cell.
+#define GI_CARD_SUN_SHADOW_MAX_STEPS 64
+#define GI_CARD_TILE_TEXELS 64
+
+SHARED uint s_sun_shadow[GI_SUN_SHADOW_TILE_WORDS];
+
+/// How much of the sun along @p to_sun reaches the card texel at @p position with normal @p normal.
+float GiCardSunVisibility(vec3 position, vec3 normal, vec3 to_sun, bool reads_terrain)
+{
+	float n_dot_l = dot(normal, to_sun);
+	BRANCH
+	if(n_dot_l <= 0.0)
+	{
+		return 1.0;
+	}
+	float bias = GI_CARD_SUN_SHADOW_RAY_BIAS * (1.0 + 2.0 * saturate(1.0 - n_dot_l));
+	SdfRayHit hit = SdfTraceInstances(position + to_sun * bias,
+	                                  to_sun,
+	                                  0.0,
+	                                  GI_DIRECTIONAL_SHADOW_DISTANCE,
+	                                  GI_CARD_SUN_SHADOW_MAX_STEPS,
+	                                  GI_CARD_SUN_SHADOW_SURFACE_BIAS,
+	                                  0.0,
+	                                  false);
+	BRANCH
+	if(hit.hit || hit.exhausted)
+	{
+		return 0.0;
+	}
+	return reads_terrain ? TerrainSunShadow(position, GI_DIRECTIONAL_SHADOW_DISTANCE * length(to_sun.xz)) : 1.0;
+}
+
+NUM_THREADS(8, 8, 1)
+void main()
+{
+	if(float(gl_WorkGroupID.x) >= u_gi_card_lighting.y)
+	{
+		return;
+	}
+	int tile_index = int(u_gi_card_lighting.x) + int(gl_WorkGroupID.x);
+	int local_index = int(gl_LocalInvocationID.y) * 8 + int(gl_LocalInvocationID.x);
+	if(local_index < GI_SUN_SHADOW_TILE_WORDS)
+	{
+		s_sun_shadow[local_index] = 0u;
+	}
+	barrier();
+	GiLightTile light_tile = GiLoadLightTile(tile_index, int(u_gi_card_lighting.z));
+	vec4 t0 = light_tile.t0;
+	vec4 uv_rect = light_tile.uv_rect;
+	vec4 page = light_tile.page;
+	ivec2 texel = ivec2(t0.xy) + ivec2(gl_LocalInvocationID.xy);
+	float depth = texelFetch(s_gi_card_depth, texel, 0).x;
+	float visibility = 1.0;
+	BRANCH
+	if(depth < 1.0)
+	{
+		GiCard card = GiLoadCard(int(t0.z));
+		vec2 card_uv = mix(uv_rect.xy, uv_rect.zw, (vec2(texel) - page.xy + 0.5) / page.zw);
+		vec3 position = GiCardWorldPosition(card, GiCardLocalPosition(card, card_uv, depth));
+		vec3 normal =
+			GiDecodeCardNormal(texelFetch(s_gi_card_normal, texel, 0).xy, card.axis_x, card.axis_y, card.axis_z);
+		int sun = int(u_gi_card_sun.y);
+		bool reads_terrain = int(u_gi_card_sun.x) == sun;
+		visibility = GiCardSunVisibility(position, normal, -GpuLoadLight(sun).direction, reads_terrain);
+	}
+	uint value = uint(saturate(visibility) * 255.0 + 0.5);
+	atomicOr(s_sun_shadow[local_index / 4], value << GiSunShadowShift(local_index));
+	barrier();
+	if(local_index < GI_SUN_SHADOW_TILE_WORDS)
+	{
+		b_gi_sun_shadow_out[tile_index * GI_SUN_SHADOW_TILE_WORDS + local_index] = s_sun_shadow[local_index];
+	}
+}

@@ -32,7 +32,7 @@ public:
         merge_diffuse(result.diffuse, from.diffuse, contribution, dominant);
         merge_reflections(result.reflections, from.reflections, contribution, dominant);
         merge_ambient_occlusion(result.ambient_occlusion, from.ambient_occlusion, contribution, dominant);
-        merge_scene(result.scene, from.scene, contribution);
+        merge_scene(result.scene, from.scene, contribution, dominant);
         merge_distance_field(result.distance_field, from.distance_field, contribution, dominant);
     }
 
@@ -72,7 +72,8 @@ private:
 
     static void merge_scene(gi_settings::scene_settings& result,
                             const gi_settings::scene_settings& from,
-                            float contribution)
+                            float contribution,
+                            bool dominant)
     {
         result.lighting_quality = std::lerp(result.lighting_quality, from.lighting_quality, contribution);
         result.detail = std::lerp(result.detail, from.detail, contribution);
@@ -81,6 +82,7 @@ private:
             std::lerp(result.lighting_update_speed, from.lighting_update_speed, contribution);
         result.surface_cache_resolution =
             std::lerp(result.surface_cache_resolution, from.surface_cache_resolution, contribution);
+        result.detail_sun_shadows = dominant ? from.detail_sun_shadows : result.detail_sun_shadows;
     }
 
     static void merge_distance_field(gi_settings::distance_field_settings& result,

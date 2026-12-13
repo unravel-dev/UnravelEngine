@@ -21,6 +21,7 @@
 #include <logging/logging.h>
 
 #include <algorithm>
+#include <bit>
 
 namespace unravel
 {
@@ -46,6 +47,10 @@ constexpr float radiosity_max_ray_intensity = 40.0f;
 constexpr uint32_t radiosity_group_threads = 64;
 /// bgfx's per-dimension dispatch limit: larger tile lists go out in several dispatches.
 constexpr uint32_t max_groups_per_dispatch = 65535;
+/// The sun shadow mask's words per tile: a byte per texel (gi_card_sun_shadow.sh GI_SUN_SHADOW_TILE_WORDS).
+constexpr uint32_t sun_shadow_tile_words = 16;
+/// The fewest tiles the mask's buffer holds; it grows by doubling.
+constexpr uint32_t sun_shadow_min_buffer_tiles = 1024;
 /// The variants of fs_gi_scene_debug.eshader, in the order of gi_surface_cache::debug_view.
 constexpr std::array<const char*, 4> gi_scene_debug_variants = {"default", "atlas", "coverage", "object_grid"};
 /// Mixes a material's address into its card capture key (gi_scene::source::material_key) before its revisions.
@@ -206,7 +211,7 @@ void bind_atlas_image(uint8_t stage, const gfx::texture::ptr& tex, bgfx::Access:
     bgfx::setImage(stage, tex->native_handle(), 0, access, format);
 }
 
-/// The record of @p light in @p lights as cs_gi_card_lighting.eshader's u_gi_terrain_sun takes it: -1 without one.
+/// The record of @p light in @p lights as cs_gi_card_lighting.eshader's u_gi_card_sun takes it: -1 without one.
 auto get_light_record(const gpu_light_buffer& lights, entt::entity light) -> float
 {
     const auto& entities = lights.get_light_entities();
@@ -270,7 +275,7 @@ void gi_surface_cache::uniforms::cache_uniforms()
     cache_uniform(nullptr, s_sdf_clipmap_mip, "s_sdf_clipmap_mip", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, u_terrain_sun_shadow, "u_terrain_sun_shadow", bgfx::UniformType::Vec4, 3);
     cache_uniform(nullptr, s_terrain_sun_shadow, "s_terrain_sun_shadow", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, u_gi_terrain_sun, "u_gi_terrain_sun", bgfx::UniformType::Vec4);
+    cache_uniform(nullptr, u_gi_card_sun, "u_gi_card_sun", bgfx::UniformType::Vec4);
 }
 
 gi_surface_cache::~gi_surface_cache()
@@ -280,6 +285,7 @@ gi_surface_cache::~gi_surface_cache()
     gi_pass::destroy_handle(resample_table_buffer_);
     gi_pass::destroy_handle(page_ages_buffer_);
     gi_pass::destroy_handle(light_tile_buffer_);
+    gi_pass::destroy_handle(sun_shadow_buffer_);
 }
 
 auto gi_surface_cache::init(rtti::context& ctx) -> bool
@@ -287,14 +293,16 @@ auto gi_surface_cache::init(rtti::context& ctx) -> bool
     auto& am = ctx.get_cached<asset_manager>();
     // Uniforms before programs: the OpenGL renderer wires a program's uniforms at link time.
     uniforms_.cache_uniforms();
-    const auto load = [&](const char* name) -> gpu_program::ptr
+    const auto load = [&](const char* name, const char* variant = gfx::shader::DEFAULT_VARIANT) -> gpu_program::ptr
     {
         auto shader = am.get_asset<gfx::shader>(std::string("engine:/data/shaders/gi/") + name + ".eshader");
-        return std::make_shared<gpu_program>(shader);
+        return std::make_shared<gpu_program>(shader, variant);
     };
     copy_program_ = load("cs_gi_card_copy");
     resample_program_ = load("cs_gi_card_resample");
     lighting_program_ = load("cs_gi_card_lighting");
+    lighting_detail_sun_program_ = load("cs_gi_card_lighting", "detail_sun");
+    sun_shadow_program_ = load("cs_gi_card_sun_shadow");
     radiosity_trace_program_ = load("cs_gi_radiosity_trace");
     radiosity_sh_program_ = load("cs_gi_radiosity_sh");
     radiosity_integrate_program_ = load("cs_gi_radiosity_integrate");
@@ -504,6 +512,10 @@ void gi_surface_cache::release_targets()
     // The maps the last camera lit with go with it.
     cloud_shadow_ = {};
     terrain_shadow_ = {};
+    detail_sun_ = entt::null;
+    previous_mask_sun_ = entt::null;
+    gi_pass::destroy_handle(sun_shadow_buffer_);
+    sun_shadow_buffer_tiles_ = 0;
     scene_.init(scene_.get_settings());
     is_lit_ = false;
     has_previous_lighting_inputs_ = false;
@@ -669,6 +681,11 @@ auto gi_surface_cache::collect_direct_lighting_changes(const surface_cache_syste
     // map's grid pace (TERRAIN_SUN_SHADOW_GRID_FRAMES).
     changes.all = changes.all || (has_directional && terrain_shadow_.serial != previous_terrain_shadow_serial_);
     previous_terrain_shadow_serial_ = terrain_shadow_.serial;
+    // The sun's card shadows from the meshes' own fields or from the global one: a switch relights every page, also
+    // when the mask's programs or the sun's record become ready after pages were lit without them.
+    const entt::entity mask_sun = get_mask_sun(light_buffer);
+    changes.all = changes.all || mask_sun != previous_mask_sun_;
+    previous_mask_sun_ = mask_sun;
     // The distance fields the viewers light with: what each level recomposed since the last update. A partial
     // recompose rewrote its boxes (each changed instance's reach), a full one or a moved level every voxel. A field
     // first seen (a new camera, or a camera whose field started over) relights everything; the fields of cameras gone
@@ -968,6 +985,7 @@ void gi_surface_cache::build_light_tiles()
     };
     append_context(gi_scene::lighting_direct, direct_ranges_);
     const auto direct_tiles = uint32_t(words.size());
+    direct_tile_count_ = direct_tiles;
     append_context(gi_scene::lighting_radiosity, radiosity_ranges_);
     const uint32_t radiosity_tiles = uint32_t(words.size()) - direct_tiles;
     light_tile_words_base_ = append_tile_words_table(table, words);
@@ -1101,10 +1119,80 @@ void gi_surface_cache::resample_lighting()
     resample_program_->end();
 }
 
-void gi_surface_cache::dispatch_direct(const lighting_inputs& inputs, uint32_t first, uint32_t count)
+auto gi_surface_cache::get_mask_sun(const gpu_light_buffer& lights) -> entt::entity
+{
+    const bool can_mask = detail_sun_ != entt::null && lights.is_valid() && get_light_record(lights, detail_sun_) >= 0.0f &&
+                          begin_program(sun_shadow_program_) && begin_program(lighting_detail_sun_program_);
+    return can_mask ? detail_sun_ : entt::null;
+}
+
+auto gi_surface_cache::get_card_sun_records(const lighting_inputs& inputs) -> math::vec4
+{
+    const auto& light_buffer = inputs.gi_scene->get_light_buffer();
+    if(!light_buffer.is_valid())
+    {
+        return math::vec4(-1.0f, -1.0f, 0.0f, 0.0f);
+    }
+    const float terrain_sun = terrain_shadow_.map ? get_light_record(light_buffer, terrain_shadow_.sun) : -1.0f;
+    const entt::entity mask_sun = get_mask_sun(light_buffer);
+    const float detail_sun = mask_sun != entt::null ? get_light_record(light_buffer, mask_sun) : -1.0f;
+    return math::vec4(terrain_sun, detail_sun, 0.0f, 0.0f);
+}
+
+auto gi_surface_cache::prepare_sun_shadow_mask(const math::vec4& card_sun) -> bool
+{
+    if(card_sun.y < 0.0f || direct_tile_count_ == 0u)
+    {
+        return false;
+    }
+    if(direct_tile_count_ > sun_shadow_buffer_tiles_)
+    {
+        gi_pass::destroy_handle(sun_shadow_buffer_);
+        sun_shadow_buffer_tiles_ = std::max(std::bit_ceil(direct_tile_count_), sun_shadow_min_buffer_tiles);
+        sun_shadow_buffer_ = gi_pass::make_uint_buffer(sun_shadow_buffer_tiles_ * sun_shadow_tile_words);
+    }
+    return bgfx::isValid(sun_shadow_buffer_);
+}
+
+void gi_surface_cache::dispatch_sun_shadow(const lighting_inputs& inputs,
+                                           const math::vec4& card_sun,
+                                           uint32_t first,
+                                           uint32_t count)
+{
+    const auto& light_buffer = inputs.gi_scene->get_light_buffer();
+    gfx::render_pass pass("GI/Card Sun Shadow");
+    // cs_gi_card_sun_shadow.eshader's stages: the placed fields at 0-3 and 12 (surface_cache_system::bind_sdf_instances).
+    inputs.gi_scene->bind_sdf_instances(uniforms_.s_sdf_atlas, uniforms_.u_sdf_grid_params, uniforms_.u_sdf_params);
+    gfx::set_texture(uniforms_.s_gi_card_normal, 4, normal_atlas_);
+    bgfx::setBuffer(5, light_buffer.get_buffer(), bgfx::Access::Read);
+    gfx::set_uniform(uniforms_.u_gpu_light_params, math::vec4(float(light_buffer.get_light_count()), 0.0f, 0.0f, 0.0f));
+    bgfx::setBuffer(6, sun_shadow_buffer_, bgfx::Access::Write);
+    gfx::set_texture(uniforms_.s_gi_card_depth, 7, depth_atlas_);
+    bgfx::setBuffer(8, light_tile_buffer_, bgfx::Access::Read);
+    bgfx::setBuffer(9, scene_buffer_, bgfx::Access::Read);
+    // The terrains' map, when it is of this sun.
+    constexpr uint8_t terrain_shadow_stage = 15;
+    gfx::set_uniform(uniforms_.u_terrain_sun_shadow, terrain_shadow_.params.data(), uint16_t(terrain_shadow_.params.size()));
+    gfx::set_texture(uniforms_.s_terrain_sun_shadow,
+                     terrain_shadow_stage,
+                     card_sun.x >= 0.0f ? terrain_shadow_.map : default_textures::get().white_texture());
+    gfx::set_uniform(uniforms_.u_gi_card_sun, card_sun);
+    gfx::set_uniform(uniforms_.u_gi_surface_cache, get_surface_cache_params());
+    const math::vec4 lighting(float(first), float(count), float(light_tile_words_base_), get_store_frame_index());
+    gfx::set_uniform(uniforms_.u_gi_card_lighting, lighting);
+    gfx::dispatch(pass.id, sun_shadow_program_->native_handle(), count, 1, 1);
+    sun_shadow_program_->end();
+}
+
+void gi_surface_cache::dispatch_direct(const lighting_inputs& inputs,
+                                       const math::vec4& card_sun,
+                                       bool reads_sun_shadow_mask,
+                                       uint32_t first,
+                                       uint32_t count)
 {
     const auto& clipmap_gpu = inputs.view_cache->get_clipmap_gpu();
     const auto& light_buffer = inputs.gi_scene->get_light_buffer();
+    const auto& program = reads_sun_shadow_mask ? lighting_detail_sun_program_ : lighting_program_;
     gfx::render_pass pass("GI/Card Direct Lighting");
     bind_atlas_image(0, direct_atlas_, bgfx::Access::Write, get_bounce_atlas_format());
     bind_atlas_image(1, final_atlas_, bgfx::Access::Write, final_atlas_format);
@@ -1133,16 +1221,23 @@ void gi_surface_cache::dispatch_direct(const lighting_inputs& inputs, uint32_t f
     // cs_gi_card_lighting.eshader's GI_CANOPY_STAGE.
     constexpr uint8_t canopy_stage = 6;
     uniforms_.canopy.bind(canopy_stage, inputs.canopy, experiment_flags_);
-    // The scene's sun, by its record, reads the terrains' sun shadow map, on the last of the 16 compute binding stages:
-    // the card lighting binds every one.
-    constexpr uint8_t terrain_shadow_stage = 15;
-    const bool has_terrain_shadow = terrain_shadow_.map && light_buffer.is_valid();
-    const float terrain_sun = has_terrain_shadow ? get_light_record(light_buffer, terrain_shadow_.sun) : -1.0f;
-    gfx::set_uniform(uniforms_.u_gi_terrain_sun, math::vec4(terrain_sun, 0.0f, 0.0f, 0.0f));
-    gfx::set_uniform(uniforms_.u_terrain_sun_shadow, terrain_shadow_.params.data(), uint16_t(terrain_shadow_.params.size()));
-    gfx::set_texture(uniforms_.s_terrain_sun_shadow,
-                     terrain_shadow_stage,
-                     has_terrain_shadow ? terrain_shadow_.map : default_textures::get().white_texture());
+    // The scene's sun, by its record, reads the terrains' sun shadow map, or in the detail_sun variant the sun shadow
+    // mask, on the last of the 16 compute binding stages: the card lighting binds every one.
+    constexpr uint8_t sun_shadow_stage = 15;
+    gfx::set_uniform(uniforms_.u_gi_card_sun, card_sun);
+    if(reads_sun_shadow_mask)
+    {
+        bgfx::setBuffer(sun_shadow_stage, sun_shadow_buffer_, bgfx::Access::Read);
+    }
+    else
+    {
+        gfx::set_uniform(uniforms_.u_terrain_sun_shadow,
+                         terrain_shadow_.params.data(),
+                         uint16_t(terrain_shadow_.params.size()));
+        gfx::set_texture(uniforms_.s_terrain_sun_shadow,
+                         sun_shadow_stage,
+                         card_sun.x >= 0.0f ? terrain_shadow_.map : default_textures::get().white_texture());
+    }
     bgfx::setBuffer(8, light_tile_buffer_, bgfx::Access::Read);
     bgfx::setBuffer(9, scene_buffer_, bgfx::Access::Read);
     gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
@@ -1150,8 +1245,8 @@ void gi_surface_cache::dispatch_direct(const lighting_inputs& inputs, uint32_t f
     gfx::set_uniform(uniforms_.u_gi_surface_cache, get_surface_cache_params());
     const math::vec4 lighting(float(first), float(count), float(light_tile_words_base_), get_store_frame_index());
     gfx::set_uniform(uniforms_.u_gi_card_lighting, lighting);
-    gfx::dispatch(pass.id, lighting_program_->native_handle(), count, 1, 1);
-    lighting_program_->end();
+    gfx::dispatch(pass.id, program->native_handle(), count, 1, 1);
+    program->end();
 }
 
 void gi_surface_cache::dispatch_radiosity(const lighting_inputs& inputs, uint32_t first, uint32_t count)
@@ -1288,11 +1383,19 @@ void gi_surface_cache::light(const lighting_inputs& inputs, const void* viewer_k
     {
         return;
     }
-    // Direct lighting and its combine first: the radiosity rays see this frame's direct updates.
+    // Direct lighting and its combine first: the radiosity rays see this frame's direct updates. The sun shadow mask
+    // of each dispatch's tiles before it.
+    const math::vec4 card_sun = get_card_sun_records(inputs);
+    const bool reads_sun_shadow_mask = prepare_sun_shadow_mask(card_sun);
     const uint32_t direct_end = direct.first + direct.count;
     for(uint32_t first = direct.first; first < direct_end; first += max_groups_per_dispatch)
     {
-        dispatch_direct(inputs, first, std::min(max_groups_per_dispatch, direct_end - first));
+        const uint32_t count = std::min(max_groups_per_dispatch, direct_end - first);
+        if(reads_sun_shadow_mask)
+        {
+            dispatch_sun_shadow(inputs, card_sun, first, count);
+        }
+        dispatch_direct(inputs, card_sun, reads_sun_shadow_mask, first, count);
     }
     const uint32_t radiosity_end = radiosity.first + radiosity.count;
     for(uint32_t first = radiosity.first; first < radiosity_end; first += max_groups_per_dispatch)

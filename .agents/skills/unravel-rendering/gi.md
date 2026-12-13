@@ -135,6 +135,21 @@ Update gates (what refreshes each store):
   the probe's normal. Check a radiosity change in a closed grey room lit only through an opening, against the path
   tracer (`viewport_set_path_tracer`), where the floor holds bounced light alone, and in the test-suite scene's
   sealed rooms.
+- Card sun shadows: with Detail Sun Shadows (the GI volume's Scene group, `scene_settings::detail_sun_shadows`, off by
+  default) the scene sun's shadow on the cards is a pass of its own before each direct lighting dispatch
+  (`cs_gi_card_sun_shadow`, GI/Card Sun Shadow): per relit texel facing the sun one ray through the meshes' own
+  distance fields (`SdfTraceInstances`, the instance grid, 200 m, a mesh stops it within a quarter of its voxels),
+  ground beyond that from the terrain sun shadow map, a byte per texel in a mask (`gi_card_sun_shadow.sh`, 16 words
+  per 8 x 8 tile). The card lighting's `detail_sun` variant reads the mask on stage 15 in place of the terrain map,
+  times the canopy, and traces no global SDF ray for the sun. At 19.8 cm voxels expanded by half a voxel that ray
+  closes the openings between columns and loses the sunlight coming through them, and along a room's inner edges it
+  slips past walls thinner than a voxel: the radiosity spreads that light through a sealed room (the test suite's
+  5 cm room). Off, the sun traces the global SDF as the other lights do. Only relights pay (one ray per relit texel;
+  a sun that moves every frame relights every page every frame); switching it relights every page. The cards are
+  shared: each camera lights the pages nearest to it with its own volume's value. Without a sun that casts shadows
+  the card lighting runs its default variant. Card texels are coarser than the screen: the mask's edges blur by a
+  texel against the raster's shadow, and the GI Scene Direct view shows grazing floors' texels shifted toward the
+  camera.
 - Radiance cache: this frame's screen probes mark the probes they read; a new probe traces the frame it appears;
   150 more (High 100, x update speed in [0.5, 4], x10 while editing) re-trace oldest first; an unused probe keeps
   its slot 8 frames. A global lighting change (sun or sky brightness 4x either way, `has_global_lighting_change`)

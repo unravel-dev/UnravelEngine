@@ -553,6 +553,13 @@ void deferred::run_gi_surface_cache(const camera& camera,
     card_shadows.clouds.layer = cloud_uniforms.layer;
     card_shadows.clouds.signature = cloud_uniforms.is_applied ? cloud_shadow_.signature : 0u;
     card_shadows.terrain = make_card_terrain_shadow();
+    // Detail Sun Shadows (the view's GI volume): the scene's sun, when it casts shadows in this run, traces the
+    // meshes' own fields.
+    if(scene_settings.detail_sun_shadows)
+    {
+        const auto sun = pipeline::find_scene_sun(current_run_->scn, current_run_->params.limits);
+        card_shadows.detail_sun = sun && sun->settings.casts_shadows ? sun->entity : entt::null;
+    }
     gi_surface_cache_pass_.set_sun_shadows(card_shadows);
     // The surface cache is shared by every camera: the frame's first one updates it and captures the cards; each one
     // keeps its object grid on its own distance field and lights the pages nearest to it.
