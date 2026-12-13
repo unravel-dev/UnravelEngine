@@ -322,17 +322,17 @@ GiFieldSurface GiMarchDistanceField(vec3 position, vec3 normal, vec3 direction, 
 
 /// The surface cache at a distance-field hit, faded against self-lighting; a hit no card covers is black. The march
 /// stops short of the surface by its expansion and the surface cache is a surface store, so the hit moves onto the
-/// surface; its normal is the field's gradient where the march stopped (GiTraceGlobalSdfDithered's). The canopy on the
-/// way is the caller's (GiFarFieldTrace's hit_transmittance).
+/// surface; the lookup faces the field's gradient where the march stopped (GiTraceGlobalSdfDithered's), also when the
+/// ray meets the surface from inside its expansion: turned toward the ray, it would take a thin wall's far face. The
+/// canopy on the way is the caller's (GiFarFieldTrace's hit_transmittance).
 vec3 GiShadeFieldSurface(GiFieldSurface surface)
 {
 	vec3 radiance = vec3_splat(0.0);
 	BRANCH
 	if(u_gi_hits_read_surface_cache)
 	{
-		vec3 gradient = GiGlobalSdfNormal(surface.origin + surface.direction * surface.t, surface.voxel,
-		                                     -surface.direction);
-		vec3 normal = dot(gradient, surface.direction) > 0.0 ? -gradient : gradient;
+		vec3 normal = GiGlobalSdfNormal(surface.origin + surface.direction * surface.t, surface.voxel,
+		                                   -surface.direction);
 		vec3 position = surface.origin + surface.direction * (surface.t + surface.hit_field);
 		vec4 cards = GiSampleGlobalSdfHit(position, normal, 0.5 * surface.voxel, s_gi_card_final);
 		if(cards.w > 0.0)

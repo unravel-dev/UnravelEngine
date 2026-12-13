@@ -202,4 +202,14 @@ vec4 GiSH2DiffuseTransfer(vec3 n)
 	return GiSH2Basis(n) * vec4(3.14159265, 2.09439510, 2.09439510, 2.09439510);
 }
 
+/// What a radiosity ray along @p d adds to the two SH bands of its probe, whose normal is @p n: the second band's
+/// basis, and in the first the cosine at the probe's normal over 2 pi Y0. GiSH2DiffuseTransfer then reads the probe's
+/// normal back as the cosine-weighted irradiance exactly, half from each band: the plain first band would count light
+/// from straight above the surface three quarters and light along it a quarter. Light from every direction alike fills
+/// the first band as the plain basis does.
+vec4 GiRadiosityProbeBasis(vec3 d, vec3 n)
+{
+	return vec4(max(dot(d, n), 0.0) * 0.564189584, GiSH2Basis(d).yzw);
+}
+
 #endif // __GI_RADIOSITY_COMMON_SH__

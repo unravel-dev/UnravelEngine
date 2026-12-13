@@ -13,8 +13,9 @@ front               GI_REFLECTION_FRONT_LAYER
  * voxel extents (of the clipmap level where the screen trace ended) before the distance the screen vouched for,
  * so the field's surface expansion starts outside the surface. The expansion grows with the largest distance the
  * ray keeps from any surface, not with its travel, and near-mirror rays dither their step length against
- * stepping artefacts. A hit reads the surface cache (black where no card covers it), then last frame's scene
- * colour instead when the hit is the surface the depth buffer shows (GiReflectionSceneColorAtHit). A miss traces
+ * stepping artefacts. A hit reads the surface cache facing the field's normal (black where no card covers it), then
+ * last frame's scene colour instead when the hit is the surface the depth buffer shows
+ * (GiReflectionSceneColorAtHit). A miss traces
  * the screen once more from where the distance field ends (GiReflectionDistantScreenTrace: content beyond its
  * reach, on screen), then reads the sky (GiReflectionSkyRadiance). Radiance is pre-exposed and clamped to
  * GI_REFLECTION_MAX_RAY_INTENSITY; its alpha is 1 where the ray hit the distance field (the surface cache feedback's
@@ -271,17 +272,16 @@ void main()
 	if(hit.hit)
 	{
 		hit_distance = hit.t;
-		vec3 surface_normal = dot(hit.normal, direction) > 0.0 ? -hit.normal : hit.normal;
 		// The on-screen colour answers the hit when it can be trusted; only then are the cards, the expensive lookup,
 		// skipped (the order changes no result).
-		vec4 scene_color = GiReflectionSceneColorAtHit(pixel, origin + direction * hit.t, surface_normal);
+		vec4 scene_color = GiReflectionSceneColorAtHit(pixel, origin + direction * hit.t, hit.normal);
 		radiance = scene_color.xyz;
 		BRANCH
 		if(scene_color.w <= 0.5 && u_gi_hit_lighting.x > 0.5)
 		{
 			// The march stops short of the surface by its expansion; the cards are a surface store.
 			vec3 surface = origin + direction * (hit.t + hit.hit_field);
-			vec4 cards = GiSampleGlobalSdfHit(surface, surface_normal, 0.5 * hit.voxel, s_gi_card_final);
+			vec4 cards = GiSampleGlobalSdfHit(surface, hit.normal, 0.5 * hit.voxel, s_gi_card_final);
 			radiance = cards.w > 0.0 ? GiCachedToView(cards.xyz / cards.w) : vec3_splat(0.0);
 		}
 		if(u_gi_reflection_show_trace_types)

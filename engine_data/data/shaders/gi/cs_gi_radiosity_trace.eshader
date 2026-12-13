@@ -4,8 +4,11 @@
  * rays (gi_radiosity_common.sh), one thread per ray, the group's y the block of the tile's rays. Each ray leaves
  * its probe 5 cm off the surface and along the ray, marches the global SDF from 10 cm to 200 m, and takes the cards'
  * final lighting at the hit through the object grid - faded to zero within two voxel extents of the start (the
- * self-lighting guard) - or the sky on a miss. Rays brighter than the max ray intensity are scaled down. That reads
- * the cache as earlier updates left it: each update adds one more bounce.
+ * self-lighting guard: that close, the lookup also finds the outward faces of walls meeting at a corner) - or the sky
+ * on a miss. The lookup faces the field's normal even when the ray meets the surface from inside its expansion (the
+ * normal along the ray): turned toward the ray, it would take a thin wall's far face, its outside. Rays brighter than
+ * the max ray intensity are scaled down. That reads the cache as earlier updates left it: each update adds one more
+ * bounce.
  */
 
 #include "bgfx_compute.sh"
@@ -90,9 +93,8 @@ void main()
 	if(hit.hit)
 	{
 		vec3 surface = origin + direction * (hit.t + hit.hit_field);
-		vec3 surface_normal = dot(hit.normal, direction) > 0.0 ? -hit.normal : hit.normal;
 		float voxel_extent = 0.5 * hit.voxel;
-		vec4 cards = GiSampleGlobalSdfHit(surface, surface_normal, voxel_extent, s_gi_card_final);
+		vec4 cards = GiSampleGlobalSdfHit(surface, hit.normal, voxel_extent, s_gi_card_final);
 		if(cards.w > 0.0)
 		{
 			radiance = cards.xyz / cards.w * smoothstep(1.5 * voxel_extent, 2.0 * voxel_extent, hit.t) *

@@ -140,17 +140,16 @@ void main()
 	vec3 surface = origin + direction * hit_t;
 	float voxel = SdfSampleClipmapLevels(surface).voxel_size;
 	vec3 normal = GiGlobalSdfNormal(surface, voxel, -direction);
-	vec3 surface_normal = dot(normal, direction) > 0.0 ? -normal : normal;
-	// The cards the hit samples (GiSampleGlobalSdfHit), the one of largest weight kept.
+	// The cards the hit samples (GiSampleGlobalSdfHit, facing the field's normal), the one of largest weight kept.
 	float voxel_extent = 0.5 * voxel;
-	vec4 ids = GiObjectGridInstances(surface + surface_normal * voxel_extent);
+	vec4 ids = GiObjectGridInstances(surface + normal * voxel_extent);
 	float bias = GI_GLOBAL_SDF_SURFACE_CACHE_BIAS * u_gi_object_grid_params.y * voxel_extent;
 	vec4 best = vec4_splat(0.0);
 	float best_extent = 0.0;
-	best = GiFeedbackInstance(best, best_extent, ids.x, surface, surface_normal, bias);
-	best = GiFeedbackInstance(best, best_extent, ids.y, surface, surface_normal, bias);
-	best = GiFeedbackInstance(best, best_extent, ids.z, surface, surface_normal, bias);
-	best = GiFeedbackInstance(best, best_extent, ids.w, surface, surface_normal, bias);
+	best = GiFeedbackInstance(best, best_extent, ids.x, surface, normal, bias);
+	best = GiFeedbackInstance(best, best_extent, ids.y, surface, normal, bias);
+	best = GiFeedbackInstance(best, best_extent, ids.z, surface, normal, bias);
+	best = GiFeedbackInstance(best, best_extent, ids.w, surface, normal, bias);
 	if(best.x < 0.5 || best.x > float(GI_FEEDBACK_MAX_CARDS))
 	{
 		return;

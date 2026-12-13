@@ -122,6 +122,19 @@ Update gates (what refreshes each store):
   and after any byte of its record changes; a directional light, the cloud shadow map, a global lighting change,
   a scrolled or fully recomposed SDF level, or more than 256 moved occluders relight every page. Radiosity
   accumulates up to 4 updates per tile.
+- Every card lookup at a distance-field hit (the radiosity, screen probe far-field, radiance cache and reflection
+  rays, and the reflection feedback) faces the field's normal, also for a ray that meets a surface from inside its
+  expansion: turned toward the ray, it takes a thin wall's far face, its outside, and lights a sealed room. Only
+  the debug views turn it toward the camera.
+- Radiosity rays (`cs_gi_radiosity_trace`) fade hits within two voxel extents of the start to zero: that close, the
+  object grid lookup also finds the outward faces of walls meeting at a corner, and a sealed room fills with light
+  along its edges. The SH pass projects a probe's rays with the first band from the cosine at the probe's normal
+  (`GiRadiosityProbeBasis`), so `GiSH2DiffuseTransfer` at that normal is the exact irradiance: the plain basis
+  counts light from straight above a surface at three quarters, and a floor lit from a vault loses that share at
+  every bounce. The radiosity probe view (`fs_gi_visualize_probe`) is that irradiance only where its sphere faces
+  the probe's normal. Check a radiosity change in a closed grey room lit only through an opening, against the path
+  tracer (`viewport_set_path_tracer`), where the floor holds bounced light alone, and in the test-suite scene's
+  sealed rooms.
 - Radiance cache: this frame's screen probes mark the probes they read; a new probe traces the frame it appears;
   150 more (High 100, x update speed in [0.5, 4], x10 while editing) re-trace oldest first; an unused probe keeps
   its slot 8 frames. A global lighting change (sun or sky brightness 4x either way, `has_global_lighting_change`)

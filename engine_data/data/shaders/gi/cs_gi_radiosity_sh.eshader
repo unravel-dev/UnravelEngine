@@ -7,7 +7,8 @@
  * Filter: each trace is averaged with the same trace of the four neighbouring probes of the card (centre
  * weight 2; past a page edge in the card's neighbouring page, GiResolveRadiosityCell), a neighbour counting only
  * when its probe is a valid texel within ~15 degrees of this probe's tangent plane. SH: each probe projects its filtered traces onto two SH bands (the uniform hemisphere pdf
- * folded in) and stores them per colour channel at its probe cell.
+ * folded in, the first band from the cosine at the probe's normal: GiRadiosityProbeBasis) and stores them per colour
+ * channel at its probe cell.
  */
 
 #include "bgfx_compute.sh"
@@ -135,7 +136,7 @@ void main()
 		{
 			ivec2 texel = GiRadiosityGridCoord(t, resolution);
 			vec3 direction = GiRadiosityRayDirection(self_probe.normal, cell_origin / spacing, texel, t0.w);
-			vec4 basis = GiSH2Basis(direction) * weight;
+			vec4 basis = GiRadiosityProbeBasis(direction, self_probe.normal) * weight;
 			vec3 radiance = s_filtered[probe_slot * rays_per_probe + t];
 			sh_r += basis * radiance.x;
 			sh_g += basis * radiance.y;

@@ -24,6 +24,10 @@ Reproducing
   screenshot is a state), their settings read back - and replay the engine's own code path
   against that state before choosing a cause. An effect found under other conditions is a
   different bug.
+- A screenshot also names a camera: measure at that view (the scene's Game camera when the
+  screenshot shows its view), not where the effect is easiest to measure. A fix judged in
+  another part of the scene is judged on another bug until it moves the numbers at the
+  user's view.
 - Change the user's scene with reversible operations only. A reference frame comes from
   moving the object far away and back, never from deactivating or deleting it: a full atlas
   or pool can refuse it on its return.
