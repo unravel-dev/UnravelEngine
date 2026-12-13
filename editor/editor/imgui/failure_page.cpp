@@ -82,6 +82,41 @@ auto calc_button_width(const char* label) -> float
     return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
 }
 
+/// The lines a word-wrapped text field breaks @p text into at @p wrap_width, counted as the field counts them: it
+/// keeps the blanks at a break on the line before.
+auto count_wrapped_lines(const std::string& text, float wrap_width) -> int
+{
+    const char* end = text.c_str() + text.size();
+    int lines = 0;
+    for(const char* s = text.c_str(); s < end; s = *s == '\n' ? s + 1 : s)
+    {
+        ++lines;
+        s = ImFontCalcWordWrapPositionEx(ImGui::GetFont(),
+                                         ImGui::GetFontSize(),
+                                         s,
+                                         end,
+                                         wrap_width,
+                                         ImDrawTextFlags_WrapKeepBlanks);
+    }
+    // A text that ends with a line break ends with an empty line.
+    if(!text.empty() && text.back() == '\n')
+    {
+        ++lines;
+    }
+    return ImMax(lines, 1);
+}
+
+/// The height that shows all of @p text in a word-wrapped text field @p width wide, in the current font and frame
+/// style, without a scrollbar. The field wraps its text inside its left padding and the room it keeps for a
+/// scrollbar.
+auto calc_text_field_height(const std::string& text, float width) -> float
+{
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float wrap_width = ImMax(1.0f, width - style.FramePadding.x - style.ScrollbarSize);
+    const auto lines = static_cast<float>(count_wrapped_lines(text, wrap_width));
+    return lines * ImGui::GetFontSize() + style.FramePadding.y * 2.0f + style.FrameBorderSize * 2.0f;
+}
+
 /// The failure as text for the clipboard, its title first.
 auto make_copy_text(const loading_screen::failure& reason) -> std::string
 {
@@ -223,7 +258,6 @@ auto failure_page::draw_text_box(const char* id, const std::string& text, const 
     namespace detail = failure_page_detail;
     ImGui::PushID(id);
     const ImGuiStyle& style = ImGui::GetStyle();
-    ImDrawList* draw_list = ImGui::GetWindowDrawList();
     const ImVec2 padding(detail::to_pixels(detail::FAILURE_PAGE_BOX_PADDING_X),
                          detail::to_pixels(detail::FAILURE_PAGE_BOX_PADDING_Y));
     // Wide enough for either label of a copy button, so the box keeps its width when it says "Copied".
@@ -233,21 +267,23 @@ auto failure_page::draw_text_box(const char* id, const std::string& text, const 
                                   4.0f * padding.x);
     const ImVec2 box_min = ImGui::GetCursorScreenPos();
 
-    // The text first, on top, so the box behind it can take the height the text wraps to.
-    draw_list->ChannelsSplit(2);
-    draw_list->ChannelsSetCurrent(1);
-    ImGui::SetCursorScreenPos(ImVec2(box_min.x + padding.x, box_min.y + padding.y));
+    // A read-only field, so the text can be selected and copied by hand as well as by the button.
     ImGui::PushFont(ImGui::Font::Mono);
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + box_width - 2.0f * padding.x);
-    ImGui::TextUnformatted(text.c_str());
-    ImGui::PopTextWrapPos();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, padding);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, detail::to_pixels(detail::FAILURE_PAGE_BOX_ROUNDING));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImGui::ColorConvertU32ToFloat4(detail::FAILURE_PAGE_BOX_COLOR));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(detail::FAILURE_PAGE_BOX_BORDER_COLOR));
+    std::string field_text = text;
+    ImGui::InputTextMultiline("##text",
+                              field_text.data(),
+                              field_text.size() + 1,
+                              ImVec2(box_width, detail::calc_text_field_height(text, box_width)),
+                              ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
     ImGui::PopFont();
-    const ImVec2 box_max(box_min.x + box_width, ImGui::GetItemRectMax().y + padding.y);
-    draw_list->ChannelsSetCurrent(0);
-    const float rounding = detail::to_pixels(detail::FAILURE_PAGE_BOX_ROUNDING);
-    draw_list->AddRectFilled(box_min, box_max, detail::FAILURE_PAGE_BOX_COLOR, rounding);
-    draw_list->AddRect(box_min, box_max, detail::FAILURE_PAGE_BOX_BORDER_COLOR, rounding);
-    draw_list->ChannelsMerge();
+    const ImVec2 box_max = ImGui::GetItemRectMax();
 
     ImGui::SetCursorScreenPos(ImVec2(box_max.x + style.ItemSpacing.x, box_min.y));
     const bool is_pressed = ImGui::Button(button_label, ImVec2(button_width, 0.0f));

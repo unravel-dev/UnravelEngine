@@ -11,8 +11,8 @@ namespace unravel
  * @brief The screen the editor shows when its start fails: what went wrong, what the failed module found,
  *        and the numbered steps of the fix.
  *
- * Each command sits in a box with a button that copies it, each web page has a button that opens it, and
- * the footer copies the whole failure as text or quits.
+ * Each command and web page sits in a read-only field whose text can be selected and copied, beside a button
+ * that copies the command or opens the page, and the footer copies the whole failure as text or quits.
  */
 class failure_page
 {
@@ -30,7 +30,7 @@ private:
     void draw_findings();
     void draw_steps();
     void draw_step(size_t index, const loading_screen::fix_step& step);
-    /// A box of mono text with a button beside it; true when the button is pressed.
+    /// A read-only field of mono text with a button beside it; true when the button is pressed.
     auto draw_text_box(const char* id, const std::string& text, const char* button_label) -> bool;
     void draw_footer();
     /// The label of a copy button: "Copied" for a moment after it copied.
