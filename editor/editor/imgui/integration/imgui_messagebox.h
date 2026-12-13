@@ -30,7 +30,9 @@ enum ModalResult
     Save = 1 << 14,
     Delete = 1 << 15,
     DontSave = 1 << 16,
-    CancelDelete = 1 << 17
+    CancelDelete = 1 << 17,
+    MoveToTrash = 1 << 18,
+    DeletePermanently = 1 << 19
 };
 
 inline auto IsConfirmation(ModalResult result) -> bool
@@ -215,8 +217,12 @@ auto ShowSaveConfirmation(const std::string& title, const std::string& message,
                           std::function<void(ModalResult)> callback = nullptr) -> std::shared_ptr<MsgBox>;
 
 /// @brief Show a delete confirmation dialog with Delete/Cancel buttons
-auto ShowDeleteConfirmation(const std::string& title, const std::string& message, 
+auto ShowDeleteConfirmation(const std::string& title, const std::string& message,
                             std::function<void(ModalResult)> callback = nullptr) -> std::shared_ptr<MsgBox>;
+
+/// @brief Show a delete dialog with Move to Trash (the default, Enter), Delete Permanently and Cancel buttons
+auto ShowTrashConfirmation(const std::string& title, const std::string& message,
+                           std::function<void(ModalResult)> callback = nullptr) -> std::shared_ptr<MsgBox>;
 
 /// @brief Render all message boxes (call this in your main render loop)
 auto RenderMessageBoxes() -> void;

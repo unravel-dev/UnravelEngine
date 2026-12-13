@@ -156,6 +156,8 @@ auto MsgBox::CalculateButtonLayout() -> void
     std::vector<std::pair<ModalResult, std::string>> button_definitions = {
         {ModalResult::Save, "Save"},
         {ModalResult::DontSave, "Don't Save"},
+        {ModalResult::MoveToTrash, "Move to Trash"},
+        {ModalResult::DeletePermanently, "Delete Permanently"},
         {ModalResult::Delete, "Delete"},
         {ModalResult::CancelDelete, "Cancel"},
         {ModalResult::Yes, "Yes"},
@@ -237,6 +239,11 @@ auto MsgBox::RequestAnswer(ModalResult result) -> bool
 
 auto MsgBox::Answer(ModalResult result) -> void
 {
+    // One answer per box: a click and a shortcut in the same frame, or two shortcuts, report the first.
+    if (!IsWaiting())
+    {
+        return;
+    }
     animation_state_ = AnimationState::Closing;
     animation_start_ = std::chrono::steady_clock::now();
     if (callback_)
@@ -255,14 +262,24 @@ auto MsgBox::DrawButtons() -> void
         return;
     }
     
-    const float button_width = 100.0f;
+    const float min_button_width = 100.0f;
     const float button_height = 30.0f;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
-    
-    // Calculate total width needed
-    float total_width = button_layout_.size() * button_width + (button_layout_.size() - 1) * spacing;
+
+    // A label wider than the usual button widens its own button only.
+    const auto get_button_width = [&](const std::string& label)
+    {
+        return std::max(min_button_width,
+                        ImGui::CalcTextSize(label.c_str()).x + ImGui::GetStyle().FramePadding.x * 4.0f);
+    };
+    float total_width = (button_layout_.size() - 1) * spacing;
+    for (const auto& button : button_layout_)
+    {
+        total_width += get_button_width(button.second);
+    }
     float available_width = ImGui::GetContentRegionAvail().x;
-    
+    const bool is_enter_pressed = ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter);
+
     // Center the buttons
     if (total_width < available_width)
     {
@@ -283,9 +300,11 @@ auto MsgBox::DrawButtons() -> void
         }
         
         // Apply button styling based on type
-        bool is_primary = (result == ModalResult::Ok || result == ModalResult::Yes || result == ModalResult::Save);
+        bool is_primary = (result == ModalResult::Ok || result == ModalResult::Yes || result == ModalResult::Save ||
+                           result == ModalResult::MoveToTrash);
         bool is_destructive = (result == ModalResult::No || result == ModalResult::Cancel || result == ModalResult::Delete ||
-                             result == ModalResult::Abort || result == ModalResult::Discard);
+                             result == ModalResult::Abort || result == ModalResult::Discard ||
+                             result == ModalResult::DeletePermanently);
                              
         
         if (is_primary)
@@ -301,7 +320,7 @@ auto MsgBox::DrawButtons() -> void
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.5f, 0.1f, 0.1f, 1.0f));
         }
         
-        bool clicked = ImGui::Button(label.c_str(), {button_width, button_height});
+        bool clicked = ImGui::Button(label.c_str(), {get_button_width(label), button_height});
         
         if (is_primary || is_destructive)
         {
@@ -320,9 +339,10 @@ auto MsgBox::DrawButtons() -> void
             (result == ModalResult::Cancel && ImGui::IsKeyPressed(ImGuiKey_C)) ||
             (result == ModalResult::CancelDelete && ImGui::IsKeyPressed(ImGuiKey_Escape)) ||
             (result == ModalResult::CancelDelete && ImGui::IsKeyPressed(ImGuiKey_C)) ||
-            (result == ModalResult::Ok && ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) ||
-            (result == ModalResult::Save && ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) ||
-            (result == ModalResult::Delete && ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) ||
+            (result == ModalResult::Ok && is_enter_pressed) ||
+            (result == ModalResult::Save && is_enter_pressed) ||
+            (result == ModalResult::Delete && is_enter_pressed) ||
+            (result == ModalResult::MoveToTrash && is_enter_pressed) ||
             (result == ModalResult::Yes && ImGui::IsKeyPressed(ImGuiKey_Y)) ||
             (result == ModalResult::No && ImGui::IsKeyPressed(ImGuiKey_N)))
         {
@@ -524,6 +544,17 @@ auto ShowDeleteConfirmation(const std::string& title, const std::string& message
     config.type = MessageType::Question;
     return MsgBoxManager::GetInstance().ShowMessageBox(title, message, 
                                                         ModalResult::Delete | ModalResult::CancelDelete, config, callback);
+}
+
+auto ShowTrashConfirmation(const std::string& title, const std::string& message,
+                           std::function<void(ModalResult)> callback) -> std::shared_ptr<MsgBox>
+{
+    MsgBoxConfig config;
+    config.type = MessageType::Question;
+    return MsgBoxManager::GetInstance().ShowMessageBox(title, message,
+                                                        ModalResult::MoveToTrash | ModalResult::DeletePermanently |
+                                                            ModalResult::CancelDelete,
+                                                        config, callback);
 }
 
 auto RenderMessageBoxes() -> void

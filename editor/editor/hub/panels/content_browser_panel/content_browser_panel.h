@@ -7,6 +7,9 @@
 #include <base/basetypes.hpp>
 #include <context/context.hpp>
 
+#include <functional>
+#include <vector>
+
 namespace unravel
 {
 class imgui_panels;
@@ -80,13 +83,15 @@ private:
     template<typename AssetType>
     void setup_asset_item(rtti::context& ctx, content_browser_item& item);
 
-    /// Deleting asks for confirmation and unselects entry; canceling a just created entry
-    /// removes it without asking.
+    /// Deleting asks, in one dialog for every entry deleted in the same frame, whether to move to the
+    /// trash or delete for good, and unselects entry. Canceling a just created entry removes it without
+    /// asking.
     template<typename EntryType>
     void setup_delete_handler(content_browser_item& item, const EntryType& entry, rtti::context& ctx);
     /// Renaming keeps the extension, and the class name of a C# script in step with its file.
     void setup_rename_handler(content_browser_item& item);
-    void prompt_delete_asset(const std::string& name, const std::function<void()>& on_delete);
+    /// Opens the delete dialog for the entries deleted while the grid was drawn.
+    void prompt_delete_requests();
 
     fs::directory_cache cache_;
 
@@ -99,6 +104,14 @@ private:
 
     /// The entry a focus request asked to show, scrolled to the next time its folder is drawn.
     fs::path reveal_path_;
+
+    /// An entry the user deleted, waiting for the dialog that answers for it.
+    struct delete_request
+    {
+        fs::path absolute_path;
+        std::function<void()> unselect;
+    };
+    std::vector<delete_request> delete_requests_;
 
     imgui_panels* parent_{};
 

@@ -260,7 +260,7 @@ auto get_trash_directory() -> fs::path;
  *
  * To the asset database the move is a delete. restore_from_trash puts a batch back with the same
  * ids, so references to the assets work again.
- * @param paths Absolute paths inside app:/data.
+ * @param paths Absolute paths inside app:/data. A path outside it moves nothing and fails the call.
  * @param batch Receives the batch's name, which restore_from_trash takes.
  */
 auto move_to_trash(const std::vector<fs::path>& paths, std::string& batch, std::string* error = nullptr) -> bool;
@@ -276,5 +276,15 @@ auto restore_from_trash(const std::string& batch, std::vector<fs::path>& restore
 
 /// The trash's batches, newest first.
 auto list_trash_batches() -> std::vector<std::string>;
+
+/**
+ * @brief What a trash batch holds: its files, .meta files left out, and its empty folders.
+ * @return Paths relative to the data folder, as restore_from_trash puts them back; empty for a
+ *         name the trash does not list.
+ */
+auto list_trash_batch_entries(const std::string& batch) -> std::vector<fs::path>;
+
+/// Deletes every trash batch for good.
+auto empty_trash(std::string* error = nullptr) -> bool;
 
 } // namespace unravel::asset_actions

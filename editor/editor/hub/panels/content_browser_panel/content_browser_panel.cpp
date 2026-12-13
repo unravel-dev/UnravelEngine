@@ -14,6 +14,7 @@
 #include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
 #include <editor/imgui/integration/imgui_context_menu_style.h>
 #include <editor/imgui/integration/imgui_messagebox.h>
+#include <editor/imgui/integration/imgui_notify.h>
 #include <editor/system/project_manager.h>
 #include <editor/shortcuts.h>
 #include <engine/animation/animation.h>
@@ -49,11 +50,13 @@
 #include <filedialog/filedialog.h>
 #include <filesystem/watcher.h>
 #include <algorithm>
+#include <cctype>
 #include <hpp/filesystem.hpp>
 #include <fstream>
 #include <regex>
 #include <sstream>
 #include <string_utils/utils.h>
+#include <utility>
 #include <hpp/utility.hpp>
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
@@ -497,6 +500,202 @@ auto draw_item(const content_browser_item& item) -> bool
 }
 } // namespace browser_entry
 
+// The delete dialog and the trash menu, in a namespace of their own for the unity build.
+namespace browser_trash
+{
+/// How many entries the delete dialog and a trash batch's tooltip list before "And N more.".
+constexpr size_t LISTED_ENTRIES = 8;
+/// How many of the newest trash batches Restore From Trash offers.
+constexpr size_t LISTED_BATCHES = 20;
+constexpr int ERROR_TOAST_MS = 6000;
+constexpr int DONE_TOAST_MS = 2000;
+
+void show_error(const std::string& error)
+{
+    APPLOG_ERROR("{}", error);
+    ImGui::PushNotification(ImGuiToast(ImGuiToastType_Error, ERROR_TOAST_MS, "%s", error.c_str()));
+}
+
+/// The lines of a list, at most LISTED_ENTRIES of them, then how many more there are.
+auto make_listing(const std::vector<std::string>& lines) -> std::string
+{
+    std::string listing;
+    for(size_t i = 0; i < lines.size() && i < LISTED_ENTRIES; ++i)
+    {
+        listing += lines[i] + "\n";
+    }
+    if(lines.size() > LISTED_ENTRIES)
+    {
+        listing += fmt::format("And {} more.\n", lines.size() - LISTED_ENTRIES);
+    }
+    return listing;
+}
+
+auto make_delete_title(const std::vector<fs::path>& paths) -> std::string
+{
+    return paths.size() == 1 ? fmt::format("Delete {}?", paths.front().filename().string())
+                             : fmt::format("Delete {} entries?", paths.size());
+}
+
+auto make_delete_message(const std::vector<fs::path>& paths) -> std::string
+{
+    std::vector<std::string> lines;
+    for(const auto& path : paths)
+    {
+        lines.push_back(fs::convert_to_protocol(path).generic_string());
+    }
+    const char* pronoun = paths.size() == 1 ? "it" : "them";
+    return make_listing(lines) +
+           fmt::format("\nMove to Trash keeps {0} in the project's trash, and Restore From Trash in the Content "
+                       "Browser's right-click menu brings {0} back. Delete Permanently cannot be undone.",
+                       pronoun);
+}
+
+void move_entries_to_trash(const std::vector<fs::path>& paths)
+{
+    std::string batch;
+    std::string error;
+    if(!asset_actions::move_to_trash(paths, batch, &error))
+    {
+        show_error(error);
+    }
+}
+
+void delete_entries_permanently(const std::vector<fs::path>& paths)
+{
+    for(const auto& path : paths)
+    {
+        fs::error_code err;
+        fs::remove_all(path, err);
+        if(err)
+        {
+            show_error(fmt::format("Could not delete {}: {}.", fs::convert_to_protocol(path).generic_string(),
+                                   err.message()));
+        }
+    }
+}
+
+/// "2026-12-13 14:03:22" of a batch move_to_trash named yyyymmdd-hhmmss-mmm; any other name as it is.
+auto get_batch_time(const std::string& batch) -> std::string
+{
+    const auto is_digits = [&](size_t from, size_t count)
+    {
+        return std::all_of(batch.begin() + std::ptrdiff_t(from),
+                           batch.begin() + std::ptrdiff_t(from + count),
+                           [](char c)
+                           {
+                               return std::isdigit(static_cast<unsigned char>(c)) != 0;
+                           });
+    };
+    const bool is_timed = batch.size() >= 15 && batch[8] == '-' && is_digits(0, 8) && is_digits(9, 6);
+    if(!is_timed)
+    {
+        return batch;
+    }
+    return fmt::format("{}-{}-{} {}:{}:{}",
+                       batch.substr(0, 4),
+                       batch.substr(4, 2),
+                       batch.substr(6, 2),
+                       batch.substr(9, 2),
+                       batch.substr(11, 2),
+                       batch.substr(13, 2));
+}
+
+/// "rock.mat and 2 more" of what a trash batch holds.
+auto get_batch_summary(const std::vector<fs::path>& entries) -> std::string
+{
+    if(entries.empty())
+    {
+        return "nothing";
+    }
+    const auto first = entries.front().filename().string();
+    return entries.size() == 1 ? first : fmt::format("{} and {} more", first, entries.size() - 1);
+}
+
+auto make_batch_tooltip(const std::vector<fs::path>& entries) -> std::string
+{
+    std::vector<std::string> lines;
+    for(const auto& entry : entries)
+    {
+        lines.push_back("app:/data/" + entry.generic_string());
+    }
+    return "Moves these back into the data folder with their ids, so references to them work again.\n\n" +
+           make_listing(lines);
+}
+
+void restore_batch(const std::string& batch, const std::string& summary)
+{
+    std::vector<fs::path> restored;
+    std::string error;
+    if(!asset_actions::restore_from_trash(batch, restored, &error))
+    {
+        show_error(error);
+        return;
+    }
+    const auto done = fmt::format("Restored {} from the trash.", summary);
+    ImGui::PushNotification(ImGuiToast(ImGuiToastType_Success, DONE_TOAST_MS, "%s", done.c_str()));
+}
+
+/// The newest batches, each named for when it was deleted and what it holds; a click restores it.
+void draw_batches(const std::vector<std::string>& batches)
+{
+    for(size_t i = 0; i < batches.size() && i < LISTED_BATCHES; ++i)
+    {
+        const auto& batch = batches[i];
+        const auto entries = asset_actions::list_trash_batch_entries(batch);
+        const auto summary = get_batch_summary(entries);
+        const auto label = fmt::format("{} - {}##{}", get_batch_time(batch), summary, batch);
+        if(ImGui::MenuItem(label.c_str()))
+        {
+            restore_batch(batch, summary);
+        }
+        ImGui::SetItemTooltipEx("%s", make_batch_tooltip(entries).c_str());
+    }
+    if(batches.size() > LISTED_BATCHES)
+    {
+        const auto older = fmt::format("{} older batches are not listed.", batches.size() - LISTED_BATCHES);
+        ImGui::TextDisabled("%s", older.c_str());
+    }
+}
+
+void prompt_empty_trash(size_t batch_count)
+{
+    const auto message =
+        batch_count == 1
+            ? std::string("The trash holds one batch of deleted entries. Emptying it deletes them permanently, "
+                          "which cannot be undone.")
+            : fmt::format("The trash holds {} batches of deleted entries. Emptying it deletes them permanently, "
+                          "which cannot be undone.",
+                          batch_count);
+    ImBox::ShowDeleteConfirmation("Empty the trash?",
+                                  message,
+                                  [](ImBox::ModalResult result)
+                                  {
+                                      std::string error;
+                                      if(result == ImBox::ModalResult::Delete && !asset_actions::empty_trash(&error))
+                                      {
+                                          show_error(error);
+                                      }
+                                  });
+}
+
+/// Restore From Trash, with the trash's newest batches, and Empty Trash.
+void draw_trash_menu()
+{
+    const auto batches = asset_actions::list_trash_batches();
+    const bool has_batches = !batches.empty();
+    if(ImGui::BeginMenuIcon(ICON_MDI_DELETE_RESTORE, "Restore From Trash", has_batches))
+    {
+        draw_batches(batches);
+        ImGui::EndMenu();
+    }
+    if(ImGui::MenuItemIcon(ICON_MDI_DELETE_FOREVER, "Empty Trash...", nullptr, has_batches))
+    {
+        prompt_empty_trash(batches.size());
+    }
+}
+} // namespace browser_trash
+
 } // namespace
 content_browser_panel::content_browser_panel(imgui_panels* parent, const char* name) : panel_base(name), parent_(parent)
 {
@@ -912,6 +1111,7 @@ auto content_browser_panel::draw_assets(rtti::context& ctx, const ImVec2& size) 
                 is_popup_opened |= draw_cache_entry(ctx, cache_entry, item_size, current_path);
             },
             reveal_index);
+        prompt_delete_requests();
         if(!is_popup_opened)
         {
             context_menu(ctx, false, cache_.get_path());
@@ -1054,6 +1254,9 @@ void content_browser_panel::context_menu(rtti::context& ctx, bool use_context_it
 
 
         draw_import_menu_item(ctx, target_path);
+
+        ImGui::Separator();
+        browser_trash::draw_trash_menu();
     }
     ImGui::EndPopup();
 }
@@ -1304,34 +1507,63 @@ void content_browser_panel::on_import(rtti::context& ctx, const std::vector<std:
     }
 }
 
-void content_browser_panel::prompt_delete_asset(const std::string& name, const std::function<void()>& on_delete)
+void content_browser_panel::prompt_delete_requests()
 {
-    ImBox::ShowDeleteConfirmation("Delete selected asset?",
-        fmt::format("{}\n\nYou cannot undo the delete asset action.", name),
-        [on_delete](ImBox::ModalResult result)
-        {
-            if(result == ImBox::ModalResult::Delete)
-            {
-                on_delete();
-            }
-        });
+    if(delete_requests_.empty())
+    {
+        return;
+    }
+    std::vector<fs::path> paths;
+    std::vector<std::function<void()>> unselects;
+    for(auto& request : std::exchange(delete_requests_, {}))
+    {
+        paths.push_back(std::move(request.absolute_path));
+        unselects.push_back(std::move(request.unselect));
+    }
+    ImBox::ShowTrashConfirmation(browser_trash::make_delete_title(paths),
+                                 browser_trash::make_delete_message(paths),
+                                 [paths, unselects](ImBox::ModalResult result)
+                                 {
+                                     if(result == ImBox::ModalResult::MoveToTrash)
+                                     {
+                                         browser_trash::move_entries_to_trash(paths);
+                                     }
+                                     else if(result == ImBox::ModalResult::DeletePermanently)
+                                     {
+                                         browser_trash::delete_entries_permanently(paths);
+                                     }
+                                     else
+                                     {
+                                         return;
+                                     }
+                                     for(const auto& unselect : unselects)
+                                     {
+                                         unselect();
+                                     }
+                                 });
 }
 
 template<typename EntryType>
 void content_browser_panel::setup_delete_handler(content_browser_item& item, const EntryType& entry, rtti::context& ctx)
 {
     auto& em = ctx.get_cached<editing_manager>();
-    const std::string& relative = item.entry.protocol_path;
     const fs::path& absolute_path = item.entry.entry.path();
-    item.on_delete = [this, relative, absolute_path, &em, entry]()
+    item.on_delete = [this, absolute_path, &em, entry]()
     {
-        auto delete_impl = [&em, absolute_path, entry]()
+        const bool is_requested = std::any_of(delete_requests_.begin(),
+                                              delete_requests_.end(),
+                                              [&](const delete_request& request)
+                                              {
+                                                  return request.absolute_path == absolute_path;
+                                              });
+        if(!is_requested)
         {
-            fs::error_code err;
-            fs::remove_all(absolute_path, err);
-            em.unselect(entry);  // Works for both asset handles and fs::path
-        };
-        this->prompt_delete_asset(relative, delete_impl);
+            delete_requests_.push_back({absolute_path,
+                                        [&em, entry]()
+                                        {
+                                            em.unselect(entry); // Works for both asset handles and fs::path
+                                        }});
+        }
     };
     item.on_cancel = [absolute_path, &em, entry]()
     {

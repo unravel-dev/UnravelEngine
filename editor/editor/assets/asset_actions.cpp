@@ -872,6 +872,24 @@ auto make_trash_batch_name() -> std::string
     name << std::put_time(&local_tm, "%Y%m%d-%H%M%S") << "-" << std::setw(3) << std::setfill('0') << milliseconds;
     return name.str();
 }
+
+/// Whether path lies below the data folder, not at it or outside it.
+auto is_inside_data_folder(const fs::path& path, const fs::path& data_root) -> bool
+{
+    const auto relative = path.lexically_normal().lexically_relative(data_root.lexically_normal());
+    return !relative.empty() && relative != "." && *relative.begin() != "..";
+}
+
+/// Whether batch names a folder right inside the trash, as list_trash_batches lists them: a name such as
+/// ".", "a/b" or a drive ("C:") would reach elsewhere.
+auto is_listed_trash_batch(const std::string& batch) -> bool
+{
+    const fs::path name(batch);
+    const bool is_plain_name = !batch.empty() && !name.has_root_path() && name.filename() == name &&
+                               name != "." && name != "..";
+    fs::error_code ec;
+    return is_plain_name && fs::is_directory(get_trash_directory() / name, ec);
+}
 } // namespace
 
 auto get_trash_directory() -> fs::path
@@ -884,6 +902,15 @@ auto move_to_trash(const std::vector<fs::path>& paths, std::string& batch, std::
     batch = make_trash_batch_name();
     const auto batch_root = get_trash_directory() / batch;
     const auto data_root = get_data_directory();
+    for(const auto& path : paths)
+    {
+        if(!is_inside_data_folder(path, data_root))
+        {
+            return report_error(error,
+                                "Only entries inside the data folder go to the trash, and " + path.generic_string() +
+                                    " is not one of them.");
+        }
+    }
     // Paused, the watcher never meets an asset whose .meta has already left.
     fs::watcher::scoped_pause pause;
     for(const auto& path : paths)
@@ -898,11 +925,9 @@ auto move_to_trash(const std::vector<fs::path>& paths, std::string& batch, std::
 
 auto restore_from_trash(const std::string& batch, std::vector<fs::path>& restored, std::string* error) -> bool
 {
-    // Only a batch the trash lists: a name such as "." or a drive ("C:") would reach outside it.
-    const auto batches = list_trash_batches();
     const auto batch_root = get_trash_directory() / batch;
     fs::error_code ec;
-    if(std::find(batches.begin(), batches.end(), batch) == batches.end() || !fs::is_directory(batch_root, ec))
+    if(!is_listed_trash_batch(batch))
     {
         return report_error(error, "No trash batch " + batch);
     }
@@ -963,6 +988,47 @@ auto list_trash_batches() -> std::vector<std::string>
     }
     std::sort(batches.rbegin(), batches.rend());
     return batches;
+}
+
+auto list_trash_batch_entries(const std::string& batch) -> std::vector<fs::path>
+{
+    std::vector<fs::path> entries;
+    if(!is_listed_trash_batch(batch))
+    {
+        return entries;
+    }
+    const auto batch_root = get_trash_directory() / batch;
+    const auto meta_format = ex::get_meta_format();
+    fs::error_code ec;
+    for(fs::recursive_directory_iterator it(batch_root, ec), end; it != end && !ec; it.increment(ec))
+    {
+        fs::error_code entry_ec;
+        const bool is_folder = it->is_directory(entry_ec);
+        const bool is_entry = is_folder ? fs::is_empty(it->path(), entry_ec)
+                                        : it->path().extension().generic_string() != meta_format;
+        if(is_entry)
+        {
+            entries.push_back(it->path().lexically_relative(batch_root));
+        }
+    }
+    std::sort(entries.begin(), entries.end());
+    return entries;
+}
+
+auto empty_trash(std::string* error) -> bool
+{
+    std::vector<std::string> kept;
+    for(const auto& batch : list_trash_batches())
+    {
+        fs::error_code ec;
+        fs::remove_all(get_trash_directory() / batch, ec);
+        if(ec)
+        {
+            kept.push_back(batch);
+        }
+    }
+    return kept.empty() ||
+           report_error(error, fmt::format("Could not delete the trash batches {}.", fmt::join(kept, ", ")));
 }
 
 namespace
