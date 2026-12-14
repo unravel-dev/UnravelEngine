@@ -10,7 +10,7 @@
 #include <engine/ui/ecs/systems/ui_system.h>
 
 #include <engine/ecs/ecs.h>
-#include <engine/ecs/scene_load.h>
+#include <engine/assets/asset_load.h>
 
 #include "events.h"
 #include <engine/settings/boot_config.h>
@@ -345,7 +345,7 @@ auto engine::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     ctx.add<audio_system>(parser);
     ctx.add<asset_manager>(ctx);
     ctx.add<ecs>();
-    ctx.add<scene_loader>();
+    ctx.add<asset_loader>();
     ctx.add<rendering_system>();
     ctx.add<surface_cache_system>();
     ctx.add<transform_system>();
@@ -484,7 +484,7 @@ auto engine::init_systems(const cmd_line::parser& parser) -> bool
     {
         return false;
     }
-    if(!ls.check(ctx.get_cached<scene_loader>().init(ctx)))
+    if(!ls.check(ctx.get_cached<asset_loader>().init(ctx)))
     {
         return false;
     }
@@ -698,7 +698,7 @@ auto engine::deinit() -> bool
         return false;
     }
     
-    if(!ctx.get_cached<scene_loader>().deinit(ctx))
+    if(!ctx.get_cached<asset_loader>().deinit(ctx))
     {
         return false;
     }
@@ -783,7 +783,7 @@ auto engine::destroy() -> bool
     ctx.remove<transform_system>();
     ctx.remove<surface_cache_system>();
     ctx.remove<rendering_system>();
-    ctx.remove<scene_loader>();
+    ctx.remove<asset_loader>();
     ctx.remove<ecs>();
 
     ctx.remove<asset_manager>();

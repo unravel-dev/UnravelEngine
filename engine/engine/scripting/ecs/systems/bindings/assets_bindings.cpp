@@ -1,5 +1,6 @@
 #include "script_glue_common.h"
 #include "script_bindings.h"
+#include "asset_load_script_helpers.h"
 #include "material_script_helpers.h"
 
 #include "../script_interop.h"
@@ -32,11 +33,21 @@ struct dotnet_asset
 {
     virtual auto get_asset_uuid(const hpp::uuid& uid) const -> hpp::uuid = 0;
     virtual auto get_asset_uuid(const std::string& key) const -> hpp::uuid = 0;
+    /// Starts a load of the asset for a script, kept until it is done, and returns its id.
+    virtual auto load_async(const hpp::uuid& uid, asset_load_strategy strategy) const -> uint32_t = 0;
 };
 
 template<typename T>
 struct dotnet_asset_impl : dotnet_asset
 {
+    auto load_async(const hpp::uuid& uid, asset_load_strategy strategy) const -> uint32_t override
+    {
+        auto& ctx = engine::context();
+        auto& loader = ctx.get_cached<asset_loader>();
+        auto load = loader.prepare(ctx.get_cached<asset_manager>().get_asset<T>(uid), uid, strategy);
+        return loader.keep(std::move(load), asset_loader::keep_until::done);
+    }
+
     auto get_asset_uuid(const hpp::uuid& uid) const -> hpp::uuid override
     {
         auto& ctx = engine::context();
@@ -104,6 +115,43 @@ auto internal_m2n_get_asset_by_key(const std::string& key, const dotnet::type& t
     }
 
     return {};
+}
+
+/// The id of a failed load, for a script that asked to load a type no asset of the engine has.
+auto keep_unknown_asset_type_load(const dotnet::type& type) -> uint32_t
+{
+    return engine::context().get_cached<asset_loader>().keep_failed(
+        fmt::format("{} is not an asset type the engine loads, so nothing was loaded.", type.get_name()));
+}
+
+/// Assets.GetAssetAsync: starts the load of the asset GetAsset resolved and returns the id its AssetLoad holds.
+auto internal_m2n_load_asset_async_uid(const hpp::uuid& uid, const dotnet::type& type, uint8_t strategy) -> uint32_t
+{
+    if(const auto* asset = get_dotnet_asset(type.get_hash()))
+    {
+        return asset->load_async(uid, to_asset_load_strategy(strategy));
+    }
+    return keep_unknown_asset_type_load(type);
+}
+
+void internal_m2n_asset_load_cancel(uint32_t id)
+{
+    engine::context().get_cached<asset_loader>().cancel_kept(id);
+}
+
+auto internal_m2n_asset_load_get_state(uint32_t id) -> uint8_t
+{
+    return uint8_t(engine::context().get_cached<asset_loader>().get_kept_state(id));
+}
+
+auto internal_m2n_asset_load_get_progress(uint32_t id) -> float
+{
+    return engine::context().get_cached<asset_loader>().get_kept_progress(id);
+}
+
+auto internal_m2n_asset_load_get_error(uint32_t id) -> std::string
+{
+    return engine::context().get_cached<asset_loader>().get_kept_error(id);
 }
 
 /// A shared material scripts edited, with its values from before the first edit.
@@ -408,6 +456,18 @@ void register_assets_script_bindings()
         auto reg = dotnet::internal_call_registry("Unravel.Core.Assets");
         reg.add_internal_call("internal_m2n_get_asset_by_uuid", script_internal_call(internal_m2n_get_asset_by_uuid));
         reg.add_internal_call("internal_m2n_get_asset_by_key", script_internal_call(internal_m2n_get_asset_by_key));
+        reg.add_internal_call("internal_m2n_load_asset_async_uid",
+                              script_internal_call(internal_m2n_load_asset_async_uid));
+    }
+    {
+        auto reg = dotnet::internal_call_registry("Unravel.Core.AssetLoad");
+        reg.add_internal_call("internal_m2n_asset_load_cancel", script_internal_call(internal_m2n_asset_load_cancel));
+        reg.add_internal_call("internal_m2n_asset_load_get_state",
+                              script_internal_call(internal_m2n_asset_load_get_state));
+        reg.add_internal_call("internal_m2n_asset_load_get_progress",
+                              script_internal_call(internal_m2n_asset_load_get_progress));
+        reg.add_internal_call("internal_m2n_asset_load_get_error",
+                              script_internal_call(internal_m2n_asset_load_get_error));
     }
     {
         auto reg = dotnet::internal_call_registry("Unravel.Core.Material");

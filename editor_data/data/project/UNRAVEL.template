@@ -45,7 +45,11 @@ each time it opens the project, so this project's own rules belong in `AGENTS.md
   `[HideIf]` / `[EnableIf]` / `[DisableIf]` (by another member's value), `[HelpBox]`,
   `[ContextMenuItem]` (a method in the row's menu) and `[Order]`.
 - Load assets with `Assets.GetAsset<T>("app:/data/...")` (or by `Guid`), not a Unity-style Load API.
-- Prefabs: `Scene.Instantiate("app:/data/....pfb")`. Scenes: `Scene.LoadScene(...)`.
+  It returns at once; what the asset uses loads where it is first used. To load a large prefab or a
+  level's assets without a stall there, `var load = Assets.GetAssetAsync<T>(...)`, then
+  `await load.WaitAsync(destroyCancellationToken)` and use `load.asset`. Load once and keep the asset.
+- Prefabs: `Scene.Instantiate("app:/data/....pfb")`. Scenes: `Scene.LoadScene(...)`, or
+  `Scene.LoadSceneAsync(...)` to load one in the background.
 - Hot-reload: avoid static caches of `Type`, delegates, or script instances across recompile;
   use `[AutoStaticsCleanup]` when statics must be cleared.
 

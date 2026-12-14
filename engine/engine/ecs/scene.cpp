@@ -1,6 +1,6 @@
 #include <engine/animation/ecs/components/ik_components.h>
 #include "scene.h"
-#include "scene_load.h"
+#include <engine/assets/asset_load.h>
 
 #include <functional>
 #include "uuid/uuid.h"
@@ -635,7 +635,7 @@ auto scene::load_additive(const asset_handle<scene_prefab>& pfb, scene_group_id 
     return result;
 }
 
-auto scene::commit(scene_load& load, bool call_callbacks) -> bool
+auto scene::commit(asset_load& load, bool call_callbacks) -> bool
 {
     return load.commit(
         [&](const asset_handle<scene_prefab>& pfb)
@@ -644,9 +644,10 @@ auto scene::commit(scene_load& load, bool call_callbacks) -> bool
         });
 }
 
-auto scene::commit_additive(scene_load& load, scene_group_id group, bool call_callbacks) -> bool
+auto scene::commit_additive(asset_load& load, scene_group_id group, bool call_callbacks) -> bool
 {
-    if(is_unloaded_group(group))
+    // A load of another asset than a scene is left as it is: the commit below refuses it.
+    if(load.find_root<scene_prefab>() != nullptr && is_unloaded_group(group))
     {
         load.cancel();
         return false;

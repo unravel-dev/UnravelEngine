@@ -1,30 +1,37 @@
 /*
- * Validation suite for prepared scene loads: scene_loader::prepare, then scene::commit or scene::commit_additive.
+ * Validation suite for prepared loads: asset_loader::prepare of a scene, a prefab or any other asset, then for a scene
+ * scene::commit or scene::commit_additive.
  *
  * Runs inside the unravel-tests runner, and again single-threaded, as the browser runs:
  *   cmake --build <build-dir> --target tests
- *   <build-dir>/bin/unravel-tests --suite "scene load"
- *   <build-dir>/bin/unravel-tests --suite "scene load" --single-threaded
+ *   <build-dir>/bin/unravel-tests --suite "asset load"
+ *   <build-dir>/bin/unravel-tests --suite "asset load" --single-threaded
  *
  * These pin the rules a load follows:
- *   - preparing reads the file and, past the document strategy, starts every asset the file names, except a
- *     prefab instance's own source, which a scene read never opens;
+ *   - preparing reads the root's file and, past the file strategy, starts every asset a scene's or a prefab's file
+ *     names, except a prefab instance's own source, which a read never opens; any other root starts what it names
+ *     (a controller's clips);
  *   - a uid that is one of the file's own entities' ids starts no asset: a link to an entity is written as a uid,
  *     as an asset is, and a scene file lists its records in its roots, a prefab file at its top;
- *   - a file that cannot be read, or whose asset is unloaded while it prepares, fails the load with the reason, and
- *     a commit of it changes nothing;
+ *   - a root that cannot be loaded or read, or whose asset is unloaded while it prepares, fails the load with the
+ *     reason, and a commit of it changes nothing; an asset it names that fails does not fail it;
  *   - the loader's frame update carries a load to ready without anyone waiting, as a running game does;
  *   - the all strategy follows what the started assets name (a prefab's content, a UI document's style sheets, a
  *     controller's clips), starts from UI links only what the UI loads as assets, and is ready once all finished,
  *     its progress never moving back;
- *   - a commit switches as load_from does (persistent roots stay) or adds as load_additive does;
- *   - a load is committed once, a cancelled one never, and one whose last owner lets go is cancelled.
+ *   - a commit switches as load_from does (persistent roots stay) or adds as load_additive does, and refuses a load
+ *     whose root is not a scene;
+ *   - a load is committed once, a cancelled one never, and one whose last owner lets go is cancelled;
+ *   - a kept load ends when it is done, or for a scene when it is committed, and then stays as it ended; the end of
+ *     play cancels the loads kept during it and forgets their ids, and leaves those kept outside play;
+ *   - a load of an id no asset has fails at once and names the id.
  */
 
 #include "../tests.h"
 
 #include <engine/animation/animation.h>
 #include <engine/animation/animation_controller.h>
+#include <engine/assets/asset_load.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/components/prefab_component.h>
@@ -33,13 +40,14 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/prefab.h>
 #include <engine/ecs/scene.h>
-#include <engine/ecs/scene_load.h>
 #include <engine/engine.h>
 #include <engine/frame_times.h>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/threading/threader.h>
 #include <engine/ui/style_sheet.h>
 #include <engine/ui/ui_tree.h>
+
+#include <uuid/uuid.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -56,9 +64,9 @@ using namespace unravel;
 namespace
 {
 
-auto get_loader() -> scene_loader&
+auto get_loader() -> asset_loader&
 {
-    return engine::context().get_cached<scene_loader>();
+    return engine::context().get_cached<asset_loader>();
 }
 
 /// Publishes @p data as the asset @p id, in place of what was there, so handles to it resolve. Assets published
@@ -135,24 +143,26 @@ auto count_named(scene& scn, const std::string& name) -> size_t
     return count;
 }
 
-auto holds(const scene_load& load, const hpp::uuid& uid) -> bool
+auto holds(const asset_load& load, const hpp::uuid& uid) -> bool
 {
     const auto uids = load.get_held_uids();
     return std::find(uids.begin(), uids.end(), uid) != uids.end();
 }
 
-void test_document_strategy_reads_only_the_file()
+void test_file_strategy_reads_only_the_file()
 {
-    std::printf("[the document strategy reads only the file]\n");
+    std::printf("[the file strategy reads only the file]\n");
     auto file = make_scene_file("test:/scene_load_document.spfb", "level");
-    auto load = get_loader().prepare(file, scene_load_strategy::document);
+    auto load = get_loader().prepare(file, asset_load_strategy::file);
     load->wait();
-    check(load->get_state() == scene_load_state::ready, "the load is ready once the file is read");
+    check(load->get_state() == asset_load_state::ready, "the load is ready once the file is read");
     check(load->get_held_uids().empty(), "no asset is started");
+    check(load->find_root<scene_prefab>() != nullptr, "the load's root is the scene");
+    check(load->find_root<prefab>() == nullptr, "the root is found only as its own type");
     scene world("scene_load");
     check(world.commit(*load, false), "the commit reads the scene");
     check_eq(count_named(world, "level"), 1, "the scene's root is there");
-    check(load->get_state() == scene_load_state::committed, "the load is committed");
+    check(load->get_state() == asset_load_state::committed, "the load is committed");
 }
 
 void test_start_strategy_starts_what_the_file_names()
@@ -174,9 +184,9 @@ void test_start_strategy_starts_what_the_file_names()
     instance.emplace<prefab_component>().source = instance_source;
     auto file = make_scene_asset(source, "test:/scene_load_start.spfb");
 
-    auto load = get_loader().prepare(file, scene_load_strategy::start);
+    auto load = get_loader().prepare(file, asset_load_strategy::start);
     load->wait();
-    require(load->get_state() == scene_load_state::ready, "the load is ready once the file is read");
+    require(load->get_state() == asset_load_state::ready, "the load is ready once the file is read");
     check(holds(*load, walk.uid()), "an asset a field names is started and held");
     check(holds(*load, run.uid()), "an asset in a list is started and held");
     check(holds(*load, named_by_key.uid()), "an asset a text names by its key is started and held");
@@ -207,9 +217,9 @@ void test_links_to_entities_start_no_asset()
     fields.sequential = {linked.id()};
     auto file = make_scene_asset(source, "test:/scene_load_links.spfb");
 
-    auto load = get_loader().prepare(file, scene_load_strategy::all);
+    auto load = get_loader().prepare(file, asset_load_strategy::all);
     load->wait();
-    require(load->get_state() == scene_load_state::ready, "the load is ready");
+    require(load->get_state() == asset_load_state::ready, "the load is ready");
     check(holds(*load, field.uid()) && holds(*load, linked.uid()), "the assets the scene names are started and held");
     check(!holds(*load, same_as_child.uid()), "the scene's link to its child starts no asset");
     check(!holds(*load, same_as_prefab_child.uid()), "the prefab's link to its child starts no asset");
@@ -224,20 +234,20 @@ void test_unreadable_file_fails()
     auto broken = publish_scene_buffer("test:/scene_load_broken.spfb", "{ this is not a scene");
     for(const auto& file : {empty, broken})
     {
-        auto load = get_loader().prepare(file, scene_load_strategy::start);
+        auto load = get_loader().prepare(file, asset_load_strategy::start);
         load->wait();
-        check(load->get_state() == scene_load_state::failed, "the load fails: " + file.id());
+        check(load->get_state() == asset_load_state::failed, "the load fails: " + file.id());
         check(!load->get_error().empty(), "the failure says why: " + file.id());
         scene world("scene_load");
         world.create_entity("kept");
         check(!world.commit(*load, false), "the commit is refused: " + file.id());
         check_eq(count_named(world, "kept"), 1, "what is open stays: " + file.id());
     }
-    scene_load missing({},
-                       scene_load_strategy::start,
+    asset_load missing(asset_handle<scene_prefab>{},
+                       asset_load_strategy::start,
                        engine::context().get_cached<asset_manager>(),
                        *engine::context().get_cached<threader>().pool);
-    check(missing.get_state() == scene_load_state::failed, "a load of no asset fails at once");
+    check(missing.get_state() == asset_load_state::failed, "a load of no asset fails at once");
 }
 
 void test_switch_keeps_persistent_roots()
@@ -249,7 +259,7 @@ void test_switch_keeps_persistent_roots()
     world.load_from(first, false);
     auto keeper = world.create_entity("keeper");
     scene::make_persistent(keeper);
-    auto load = get_loader().prepare(next, scene_load_strategy::start);
+    auto load = get_loader().prepare(next, asset_load_strategy::start);
     check(world.commit(*load, false), "the switch succeeds");
     check_eq(count_named(world, "first"), 0, "the scene before is gone");
     check_eq(count_named(world, "next"), 1, "the next scene is there");
@@ -261,8 +271,8 @@ void test_additive_commits_give_instances()
     std::printf("[two prepared additive loads of one scene give two instances]\n");
     auto level = make_scene_file("test:/scene_load_level.spfb", "level");
     scene world("scene_load");
-    auto first = get_loader().prepare(level, scene_load_strategy::start);
-    auto second = get_loader().prepare(level, scene_load_strategy::start);
+    auto first = get_loader().prepare(level, asset_load_strategy::start);
+    auto second = get_loader().prepare(level, asset_load_strategy::start);
     check(world.commit_additive(*first, world.reserve_scene_group(), false), "the first add succeeds");
     check(world.commit_additive(*second, world.reserve_scene_group(), false), "the second add succeeds");
     check_eq(count_named(world, "level"), 2, "the scene is there twice");
@@ -274,10 +284,10 @@ void test_unloaded_group_stays_empty()
     auto level = make_scene_file("test:/scene_load_unloaded_group.spfb", "level");
     scene world("scene_load");
     const auto group = world.reserve_scene_group();
-    auto load = get_loader().prepare(level, scene_load_strategy::start);
+    auto load = get_loader().prepare(level, asset_load_strategy::start);
     world.unload_group(group);
     check(!world.commit_additive(*load, group, false), "the add into an unloaded group is refused");
-    check(load->get_state() == scene_load_state::cancelled, "its load is cancelled");
+    check(load->get_state() == asset_load_state::cancelled, "its load is cancelled");
     check_eq(count_named(world, "level"), 0, "nothing was added");
 }
 
@@ -286,7 +296,7 @@ void test_a_load_commits_once()
     std::printf("[a load is committed once]\n");
     auto level = make_scene_file("test:/scene_load_once.spfb", "level");
     scene world("scene_load");
-    auto load = get_loader().prepare(level, scene_load_strategy::start);
+    auto load = get_loader().prepare(level, asset_load_strategy::start);
     check(world.commit_additive(*load, world.reserve_scene_group(), false), "the first commit succeeds");
     check(!world.commit_additive(*load, world.reserve_scene_group(), false), "a second commit is refused");
     check_eq(count_named(world, "level"), 1, "the scene is there once");
@@ -297,19 +307,19 @@ void test_cancelled_loads_do_not_commit()
     std::printf("[a cancelled load is not committed]\n");
     auto level = make_scene_file("test:/scene_load_cancel.spfb", "level");
     scene world("scene_load");
-    auto cancelled_early = get_loader().prepare(level, scene_load_strategy::start);
+    auto cancelled_early = get_loader().prepare(level, asset_load_strategy::start);
     cancelled_early->cancel();
-    check(cancelled_early->get_state() == scene_load_state::cancelled, "a load cancelled at once is cancelled");
-    auto cancelled_ready = get_loader().prepare(level, scene_load_strategy::start);
+    check(cancelled_early->get_state() == asset_load_state::cancelled, "a load cancelled at once is cancelled");
+    auto cancelled_ready = get_loader().prepare(level, asset_load_strategy::start);
     cancelled_ready->wait();
     cancelled_ready->cancel();
-    check(cancelled_ready->get_state() == scene_load_state::cancelled, "a ready load cancelled is cancelled");
+    check(cancelled_ready->get_state() == asset_load_state::cancelled, "a ready load cancelled is cancelled");
     check(cancelled_ready->get_held_uids().empty(), "a cancelled load holds nothing");
     check(!world.commit(*cancelled_early, false), "the commit of the load cancelled at once is refused");
     check(!world.commit(*cancelled_ready, false), "the commit of the load cancelled when ready is refused");
     check_eq(count_named(world, "level"), 0, "nothing was read");
 
-    std::weak_ptr<scene_load> dropped = get_loader().prepare(level, scene_load_strategy::start);
+    std::weak_ptr<asset_load> dropped = get_loader().prepare(level, asset_load_strategy::start);
     check(dropped.expired(), "the loader does not own the loads it polls");
 }
 
@@ -320,13 +330,13 @@ void test_unloaded_file_fails()
     const std::string id = "test:/scene_load_unloaded.spfb";
     auto level = make_scene_file(id, "level");
     // Made directly, without the poll prepare() runs, so the file's job has not started when the asset goes.
-    scene_load load(level, scene_load_strategy::document, am, *engine::context().get_cached<threader>().pool);
+    asset_load load(level, asset_load_strategy::file, am, *engine::context().get_cached<threader>().pool);
     am.unload_asset<scene_prefab>(id);
     load.wait();
-    check(load.get_state() == scene_load_state::failed, "the wait returns, and the load fails");
+    check(load.get_state() == asset_load_state::failed, "the wait returns, and the load fails");
     check(load.get_error().find(id) != std::string::npos, "the failure names the scene");
-    scene_load after(level, scene_load_strategy::document, am, *engine::context().get_cached<threader>().pool);
-    check(after.get_state() == scene_load_state::failed, "a load of a scene unloaded before it starts fails at once");
+    asset_load after(level, asset_load_strategy::file, am, *engine::context().get_cached<threader>().pool);
+    check(after.get_state() == asset_load_state::failed, "a load of a scene unloaded before it starts fails at once");
 }
 
 /// Publishes an entity whose test component @p fill fills as a prefab asset.
@@ -346,6 +356,20 @@ auto publish_text_asset(const std::string& id, const std::string& content) -> as
     return publish_asset(id, data);
 }
 
+/// Publishes a controller whose one state plays @p clip.
+auto publish_controller(const std::string& id, const asset_handle<animation_clip>& clip)
+    -> asset_handle<animation_controller>
+{
+    auto data = std::make_shared<animation_controller>();
+    animation_layer_def layer;
+    animation_state_def state;
+    state.name = "Idle";
+    state.clip = clip;
+    layer.states.push_back(state);
+    data->layers.push_back(layer);
+    return publish_asset(id, data);
+}
+
 /// Runs the loader's update of one frame.
 void run_loader_frame()
 {
@@ -354,7 +378,7 @@ void run_loader_frame()
 
 /// Prepares @p load through the loader's frame updates, as a running game does, and returns the progress read
 /// after each frame.
-auto prepare_by_frames(scene_load& load) -> std::vector<float>
+auto prepare_by_frames(asset_load& load) -> std::vector<float>
 {
     bool is_below_one_while_preparing = true;
     auto& pump = engine::context().get_cached<threader>();
@@ -387,9 +411,9 @@ void test_frame_updates_prepare_without_waiting()
     source.create_entity("holder").emplace<test_component>().anim = walk;
     auto file = make_scene_asset(source, "test:/scene_load_frames.spfb");
 
-    auto load = get_loader().prepare(file, scene_load_strategy::start);
+    auto load = get_loader().prepare(file, asset_load_strategy::start);
     prepare_by_frames(*load);
-    require(load->get_state() == scene_load_state::ready, "the load is ready");
+    require(load->get_state() == asset_load_state::ready, "the load is ready");
     check(holds(*load, walk.uid()), "the asset the file names is held");
 }
 
@@ -403,14 +427,7 @@ void test_all_strategy_follows_references()
                                            {
                                                fields.anim = clip_in_prefab;
                                            });
-    auto controller_data = std::make_shared<animation_controller>();
-    animation_layer_def layer;
-    animation_state_def state;
-    state.name = "Idle";
-    state.clip = clip_in_controller;
-    layer.states.push_back(state);
-    controller_data->layers.push_back(layer);
-    const auto controller = publish_asset("test:/scene_load_all.actrl", controller_data);
+    const auto controller = publish_controller("test:/scene_load_all.actrl", clip_in_controller);
     const auto sheet = publish_text_asset<style_sheet>("test:/ui/scene_load_all.rcss", "body { color: #fff; }");
     const auto linked_prefab = make_prefab_asset("test:/ui/scene_load_linked.pfb",
                                                  [](test_component&)
@@ -427,9 +444,9 @@ void test_all_strategy_follows_references()
     fields.sequential = {spawned.id(), controller.id(), document.id()};
     auto file = make_scene_asset(source, "test:/scene_load_all.spfb");
 
-    auto load = get_loader().prepare(file, scene_load_strategy::all);
+    auto load = get_loader().prepare(file, asset_load_strategy::all);
     const auto progress = prepare_by_frames(*load);
-    require(load->get_state() == scene_load_state::ready, "the load is ready");
+    require(load->get_state() == asset_load_state::ready, "the load is ready");
     check(holds(*load, spawned.uid()) && holds(*load, clip_in_prefab.uid()),
           "a prefab the scene names is held, and so is what its content names");
     check(holds(*load, controller.uid()) && holds(*load, clip_in_controller.uid()),
@@ -457,10 +474,10 @@ void test_all_strategy_cancel()
     scene source("scene_load_source");
     source.create_entity("holder").emplace<test_component>().str = spawned.id();
     auto file = make_scene_asset(source, "test:/scene_load_all_cancel.spfb");
-    scene_load load(file, scene_load_strategy::all, am, *engine::context().get_cached<threader>().pool);
+    asset_load load(file, asset_load_strategy::all, am, *engine::context().get_cached<threader>().pool);
     load.poll();
     load.cancel();
-    check(load.get_state() == scene_load_state::cancelled, "the load is cancelled");
+    check(load.get_state() == asset_load_state::cancelled, "the load is cancelled");
     check(load.get_held_uids().empty(), "a cancelled load holds nothing");
     check(load.get_progress() == 1.0f, "a load that ended reports its progress as done");
 }
@@ -473,7 +490,7 @@ void test_kept_loads_run_their_action_once_done()
     auto level = make_scene_file("test:/scene_load_kept.spfb", "level");
     scene world("scene_load");
 
-    const auto id = loader.keep(loader.prepare(level, scene_load_strategy::start));
+    const auto id = loader.keep(loader.prepare(level, asset_load_strategy::start), asset_loader::keep_until::committed);
     check(id != 0, "a kept load has an id");
     auto load = loader.find_kept(id);
     require(load != nullptr, "the kept load is found by its id");
@@ -500,7 +517,7 @@ void test_kept_loads_run_their_action_once_done()
     check_eq(runs, 1, "the action runs once");
     check_eq(count_named(world, "level"), 1, "the action's commit added the scene");
     check(loader.find_kept(id) == nullptr, "the loader lets go of a load once it ended");
-    check(loader.get_kept_state(id) == scene_load_state::committed, "the state it ended with stays readable");
+    check(loader.get_kept_state(id) == asset_load_state::committed, "the state it ended with stays readable");
     check(loader.get_kept_progress(id) == 1.0f, "an ended load reports its progress as done");
     check(!loader.when_done(id,
                             []()
@@ -508,11 +525,13 @@ void test_kept_loads_run_their_action_once_done()
                             }),
           "an action for an ended load is refused");
     loader.cancel_kept(id);
-    check(loader.get_kept_state(id) == scene_load_state::committed, "a cancel after the commit changes nothing");
+    check(loader.get_kept_state(id) == asset_load_state::committed, "a cancel after the commit changes nothing");
 
-    const auto done_id = loader.keep(loader.prepare(level, scene_load_strategy::start));
+    const auto done_id = loader.keep(loader.prepare(level, asset_load_strategy::start), asset_loader::keep_until::committed);
     check(done_id > id, "ids are not reused");
     loader.find_kept(done_id)->wait();
+    run_loader_frame();
+    check(loader.find_kept(done_id) != nullptr, "a scene's ready load stays kept until it is committed");
     int at_once = 0;
     check(loader.when_done(done_id,
                            [&]()
@@ -522,9 +541,9 @@ void test_kept_loads_run_their_action_once_done()
           "an action for a done load is taken");
     check_eq(at_once, 1, "an action for a done load runs at once");
     loader.cancel_kept(done_id);
-    check(loader.get_kept_state(done_id) == scene_load_state::cancelled, "a ready load can be cancelled");
+    check(loader.get_kept_state(done_id) == asset_load_state::cancelled, "a ready load can be cancelled");
 
-    const auto cancelled_id = loader.keep(loader.prepare(level, scene_load_strategy::start));
+    const auto cancelled_id = loader.keep(loader.prepare(level, asset_load_strategy::start), asset_loader::keep_until::committed);
     int cancelled_runs = 0;
     loader.when_done(cancelled_id,
                      [&]()
@@ -534,18 +553,18 @@ void test_kept_loads_run_their_action_once_done()
     loader.cancel_kept(cancelled_id);
     run_loader_frame();
     check_eq(cancelled_runs, 0, "a cancel drops the action of a load still preparing");
-    check(loader.get_kept_state(cancelled_id) == scene_load_state::cancelled, "the cancelled state stays readable");
+    check(loader.get_kept_state(cancelled_id) == asset_load_state::cancelled, "the cancelled state stays readable");
 
     auto broken = publish_scene_buffer("test:/scene_load_kept_broken.spfb", "not a scene");
-    const auto failed_id = loader.keep(loader.prepare(broken, scene_load_strategy::document));
+    const auto failed_id = loader.keep(loader.prepare(broken, asset_load_strategy::file), asset_loader::keep_until::committed);
     loader.find_kept(failed_id)->wait();
     run_loader_frame();
-    check(loader.get_kept_state(failed_id) == scene_load_state::failed, "a failed load ends failed");
+    check(loader.get_kept_state(failed_id) == asset_load_state::failed, "a failed load ends failed");
     check(loader.get_kept_error(failed_id).find("scene_load_kept_broken") != std::string::npos,
           "the error of a failed load stays readable");
-    check(loader.get_kept_state(0) == scene_load_state::cancelled, "an id that names no load reads as cancelled");
+    check(loader.get_kept_state(0) == asset_load_state::cancelled, "an id that names no load reads as cancelled");
 
-    const auto ended_id = loader.keep(loader.prepare(level, scene_load_strategy::start));
+    const auto ended_id = loader.keep(loader.prepare(level, asset_load_strategy::start), asset_loader::keep_until::committed);
     const auto ended = loader.find_kept(ended_id);
     int ended_runs = 0;
     loader.when_done(ended_id,
@@ -554,9 +573,9 @@ void test_kept_loads_run_their_action_once_done()
                          ++ended_runs;
                      });
     loader.on_play_end(ctx);
-    check(ended->get_state() == scene_load_state::cancelled, "the end of play cancels a kept load");
+    check(ended->get_state() == asset_load_state::cancelled, "the end of play cancels a kept load");
     check(loader.find_kept(ended_id) == nullptr, "the end of play lets go of the kept loads");
-    check(loader.get_kept_state(failed_id) == scene_load_state::cancelled, "the end of play forgets ended loads");
+    check(loader.get_kept_state(failed_id) == asset_load_state::cancelled, "the end of play forgets ended loads");
     run_loader_frame();
     check_eq(ended_runs, 0, "the action of a load that ended with play never runs");
 }
@@ -580,11 +599,257 @@ void test_immediate_request_starts_deferred_handle()
     am.unload_asset<style_sheet>(key);
 }
 
+void test_prefab_root_holds_what_its_content_names()
+{
+    std::printf("[a prefab's load holds what its content names]\n");
+    const auto clip = publish_clip("test:/asset_load_prefab_clip.anim");
+    const auto same_as_child = publish_clip("test:/asset_load_prefab_child.anim");
+    const auto nested_clip = publish_clip("test:/asset_load_nested_clip.anim");
+    const auto nested = make_prefab_asset("test:/asset_load_nested.pfb",
+                                          [&](test_component& fields)
+                                          {
+                                              fields.anim = nested_clip;
+                                          });
+    require(clip && same_as_child && nested_clip && nested, "the test assets are published");
+    scene source("asset_load_prefab_source");
+    auto parent = make_parent_and_child(source, same_as_child.uid());
+    auto& fields = parent.emplace<test_component>();
+    fields.anim = clip;
+    fields.sequential = {nested.id()};
+    const auto boss = publish_prefab_of("test:/asset_load_boss.pfb", parent);
+    require(boss, "the prefab is published");
+
+    auto file_load = get_loader().prepare(boss, asset_load_strategy::file);
+    file_load->wait();
+    check(file_load->get_state() == asset_load_state::ready, "the file strategy is ready once the file is read");
+    check(file_load->get_held_uids().empty(), "the file strategy starts nothing the prefab names");
+
+    auto load = get_loader().prepare(boss, asset_load_strategy::all);
+    const auto progress = prepare_by_frames(*load);
+    require(load->get_state() == asset_load_state::ready, "the all strategy is ready");
+    check(holds(*load, clip.uid()) && holds(*load, nested.uid()), "the assets the prefab names are held");
+    check(holds(*load, nested_clip.uid()), "what a prefab it names names is held too");
+    check(!holds(*load, same_as_child.uid()), "the prefab's link to its child starts no asset");
+    check_eq(load->get_held_uids().size(), 3, "each asset is held once, and nothing else is");
+    check(std::is_sorted(progress.begin(), progress.end()), "the progress never moves back");
+    const auto* root = load->find_root<prefab>();
+    check(root != nullptr && root->uid() == boss.uid(), "the load's root is the prefab");
+}
+
+void test_other_roots_start_what_they_name()
+{
+    std::printf("[a root other than a document starts what it names, as the strategy says]\n");
+    const auto clip = publish_clip("test:/asset_load_state.anim");
+    const auto controller = publish_controller("test:/asset_load.actrl", clip);
+    require(clip && controller, "the test assets are published");
+    // A published asset arrives through a pool job: wait for both, so the loads below start from loaded assets.
+    (void)clip.get();
+    (void)controller.get();
+
+    auto file_load = get_loader().prepare(controller, asset_load_strategy::file);
+    check(file_load->get_state() == asset_load_state::ready, "a loaded root is ready when its load starts");
+    check(file_load->get_held_uids().empty(), "the file strategy starts nothing the controller names");
+
+    auto start_load = get_loader().prepare(controller, asset_load_strategy::start);
+    check(start_load->get_state() == asset_load_state::ready, "the start strategy is ready once the root is loaded");
+    check(holds(*start_load, clip.uid()), "the start strategy starts the controller's clip");
+
+    auto all_load = get_loader().prepare(controller, asset_load_strategy::all);
+    check(all_load->is_done(), "a load whose root and names are loaded already is done when it starts");
+    check(all_load->get_state() == asset_load_state::ready, "the all strategy is ready");
+    check(holds(*all_load, clip.uid()), "the all strategy holds the controller's clip");
+    check_eq(all_load->get_held_uids().size(), 1, "the root is not among the held assets");
+
+    for(const auto strategy : {asset_load_strategy::file, asset_load_strategy::start, asset_load_strategy::all})
+    {
+        auto leaf = get_loader().prepare(clip, strategy);
+        check(leaf->get_state() == asset_load_state::ready, "a clip's load is ready once the clip is loaded");
+        check(leaf->get_held_uids().empty(), "a clip names nothing");
+        check(leaf->get_progress() == 1.0f, "a done load reports its progress as done");
+    }
+}
+
+void test_start_does_not_wait_for_what_it_names()
+{
+    std::printf("[the start strategy is ready before what the root names loads; the all strategy waits for it]\n");
+    // A style sheet the engine ships: its load reads the file in a pool job and needs no renderer.
+    const std::string sheet_key = "engine:/data/ui/rml.rcss";
+    auto& am = engine::context().get_cached<asset_manager>();
+    const auto document = publish_text_asset<ui_tree>(
+        "test:/ui/asset_load_engine_sheet.rhtml",
+        R"(<rml><head><link type="text/rcss" href="engine:/data/ui/rml.rcss"/></head><body/></rml>)");
+    require(document && document.get() != nullptr, "the document is published");
+    am.unload_asset<style_sheet>(sheet_key);
+
+    auto start_load = get_loader().prepare(document, asset_load_strategy::start);
+    const auto sheet = am.get_asset<style_sheet>(sheet_key, load_flags::standard, load_mode::deferred);
+    check(start_load->get_state() == asset_load_state::ready,
+          "the start strategy is ready once the root is loaded, whether or not the sheet is");
+    check(holds(*start_load, sheet.uid()), "the start strategy starts the sheet the document links");
+    start_load.reset();
+    am.unload_asset<style_sheet>(sheet_key);
+
+    auto all_load = get_loader().prepare(document, asset_load_strategy::all);
+    const auto reloaded = am.get_asset<style_sheet>(sheet_key, load_flags::standard, load_mode::deferred);
+    // A load changes state only when the main thread polls it: a sheet still loading now was loading at that poll.
+    if(!reloaded.is_ready())
+    {
+        check(all_load->get_state() == asset_load_state::preparing, "the all strategy waits while the sheet loads");
+    }
+    prepare_by_frames(*all_load);
+    check(all_load->get_state() == asset_load_state::ready, "the all strategy is ready");
+    check(reloaded.is_ready(), "the all strategy is ready only once the sheet is loaded");
+    check(holds(*all_load, reloaded.uid()), "the all strategy holds the sheet");
+    all_load.reset();
+    am.unload_asset<style_sheet>(sheet_key);
+}
+
+void test_roots_that_cannot_load_fail()
+{
+    std::printf("[a root that cannot be loaded or read fails the load]\n");
+    auto& am = engine::context().get_cached<asset_manager>();
+    const std::string missing_key = "test:/asset_load_missing.anim";
+    auto missing = get_loader().prepare(am.get_asset<animation_clip>(missing_key), asset_load_strategy::all);
+    missing->wait();
+    check(missing->get_state() == asset_load_state::failed, "a load of a missing asset fails");
+    check(missing->get_error().find(missing_key) != std::string::npos, "the failure names the asset");
+    am.unload_asset<animation_clip>(missing_key);
+
+    auto data = std::make_shared<prefab>();
+    const std::string text = "{ this is not a prefab";
+    data->buffer.data.assign(text.begin(), text.end());
+    const auto broken = publish_asset("test:/asset_load_broken.pfb", data);
+    auto broken_load = get_loader().prepare(broken, asset_load_strategy::all);
+    broken_load->wait();
+    check(broken_load->get_state() == asset_load_state::failed, "a load of a prefab file that cannot be read fails");
+    check(!broken_load->get_error().empty(), "the failure says why");
+
+    const auto names_missing = make_prefab_asset("test:/asset_load_names_missing.pfb",
+                                                 [](test_component& fields)
+                                                 {
+                                                     fields.str = "test:/asset_load_missing_dependency.anim";
+                                                 });
+    auto dependency_load = get_loader().prepare(names_missing, asset_load_strategy::all);
+    dependency_load->wait();
+    check(dependency_load->get_state() == asset_load_state::ready, "an asset the root names that fails does not fail it");
+    am.unload_asset<animation_clip>("test:/asset_load_missing_dependency.anim");
+}
+
+void test_commit_refuses_other_roots()
+{
+    std::printf("[a commit refuses a load whose root is not a scene]\n");
+    const auto pfb = make_prefab_asset("test:/asset_load_not_a_scene.pfb",
+                                       [](test_component&)
+                                       {
+                                       });
+    auto load = get_loader().prepare(pfb, asset_load_strategy::file);
+    load->wait();
+    scene world("asset_load");
+    check(!world.commit(*load, false), "a prefab's load is not switched to");
+    check(!world.commit_additive(*load, world.reserve_scene_group(), false), "a prefab's load is not added");
+    check(load->get_state() == asset_load_state::ready, "the refused load stays as it was");
+}
+
+void test_loads_kept_until_done()
+{
+    std::printf("[a load kept until it is done ends there]\n");
+    auto& loader = get_loader();
+    const auto clip = publish_clip("test:/asset_load_kept.anim");
+    const auto pfb = make_prefab_asset("test:/asset_load_kept.pfb",
+                                       [&](test_component& fields)
+                                       {
+                                           fields.anim = clip;
+                                       });
+    const auto id = loader.keep(loader.prepare(pfb, asset_load_strategy::all), asset_loader::keep_until::done);
+    auto load = loader.find_kept(id);
+    require(load != nullptr, "the kept load is found by its id");
+    prepare_by_frames(*load);
+    check(load->get_state() == asset_load_state::ready, "the load is ready");
+    check(loader.find_kept(id) == nullptr, "the loader lets go of the load once it is done");
+    check(loader.get_kept_state(id) == asset_load_state::ready, "the state it ended with stays readable");
+    check(loader.get_kept_progress(id) == 1.0f, "an ended load reports its progress as done");
+
+    const auto preparing_id =
+        loader.keep(loader.prepare(pfb, asset_load_strategy::all), asset_loader::keep_until::done);
+    const auto preparing = loader.find_kept(preparing_id);
+    require(preparing != nullptr && !preparing->is_done(), "the second load still prepares");
+    loader.on_play_end(engine::context());
+    check(preparing->get_state() == asset_load_state::cancelled, "the end of play cancels an asset's kept load");
+    check(loader.find_kept(preparing_id) == nullptr, "the end of play lets go of it");
+}
+
+void test_play_end_forgets_only_its_loads()
+{
+    std::printf("[the end of play forgets only the loads kept during it, and ended loads stay as they ended]\n");
+    auto& ctx = engine::context();
+    auto& loader = get_loader();
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto clip = publish_clip("test:/asset_load_outside_play.anim");
+    (void)clip.get();
+    const auto pfb = make_prefab_asset("test:/asset_load_outside_play.pfb",
+                                       [&](test_component& fields)
+                                       {
+                                           fields.anim = clip;
+                                       });
+
+    const auto done_id = loader.keep(loader.prepare(clip, asset_load_strategy::file), asset_loader::keep_until::done);
+    loader.find_kept(done_id)->wait();
+    require(loader.find_kept(done_id) != nullptr, "a done load stays kept until the next frame update");
+    loader.cancel_kept(done_id);
+    check(loader.get_kept_state(done_id) == asset_load_state::ready, "a cancel of an asset's done load leaves it ready");
+    run_loader_frame();
+    check(loader.get_kept_state(done_id) == asset_load_state::ready, "it ends ready");
+
+    const auto failed_id = loader.keep_failed("The test names no asset.");
+    check(loader.get_kept_state(failed_id) == asset_load_state::failed, "a load that could not start reads failed");
+    check(loader.get_kept_error(failed_id) == "The test names no asset.", "it reads the error it was given");
+    check(loader.get_kept_progress(failed_id) == 1.0f, "it reports its progress as done");
+    loader.cancel_kept(failed_id);
+    check(loader.get_kept_state(failed_id) == asset_load_state::failed, "a cancel leaves it failed");
+
+    const auto unknown = generate_uuid();
+    auto unknown_load = loader.prepare(am.get_asset<animation_clip>(unknown), unknown, asset_load_strategy::all);
+    check(unknown_load->get_state() == asset_load_state::failed, "a load of an id no asset has fails at once");
+    check(unknown_load->get_error().find(hpp::to_string(unknown)) != std::string::npos, "its error names the id");
+    auto nothing = loader.prepare(asset_handle<animation_clip>{}, hpp::uuid{}, asset_load_strategy::all);
+    check(nothing->get_state() == asset_load_state::failed, "a load of no id fails at once");
+    check(nothing->get_error().find("was given") != std::string::npos, "its error says no asset was given");
+
+    const auto edit_id = loader.keep(loader.prepare(pfb, asset_load_strategy::all), asset_loader::keep_until::done);
+    require(!loader.find_kept(edit_id)->is_done(), "a load kept outside play still prepares");
+
+    loader.on_play_begin(ctx);
+    const auto play_done_id =
+        loader.keep(loader.prepare(clip, asset_load_strategy::file), asset_loader::keep_until::done);
+    loader.find_kept(play_done_id)->wait();
+    run_loader_frame();
+    const auto play_failed_id = loader.keep_failed("The test names no asset.");
+    const auto play_preparing_id =
+        loader.keep(loader.prepare(pfb, asset_load_strategy::all), asset_loader::keep_until::done);
+    const auto play_preparing = loader.find_kept(play_preparing_id);
+    loader.on_play_end(ctx);
+
+    check(loader.get_kept_state(done_id) == asset_load_state::ready, "a load that ended before play stays ready");
+    check(loader.get_kept_state(failed_id) == asset_load_state::failed, "a load that failed before play stays failed");
+    check(loader.get_kept_error(failed_id) == "The test names no asset.", "and keeps its error");
+    check(loader.find_kept(edit_id) != nullptr, "the end of play keeps a load kept before it");
+    check(loader.get_kept_state(edit_id) != asset_load_state::cancelled, "and does not cancel it");
+    check(loader.get_kept_state(play_done_id) == asset_load_state::cancelled, "a load of the play is forgotten");
+    check(loader.get_kept_error(play_done_id) == "The load ended with the play that started it.",
+          "its error says it ended with the play");
+    check(loader.get_kept_state(play_failed_id) == asset_load_state::cancelled, "a failed load of the play too");
+    check(play_preparing->get_state() == asset_load_state::cancelled, "a load of the play still preparing is cancelled");
+
+    loader.find_kept(edit_id)->wait();
+    run_loader_frame();
+    check(loader.get_kept_state(edit_id) == asset_load_state::ready, "the load kept before play ends ready after it");
+}
+
 } // namespace
 
-void run_scene_load_suite(rtti::context& /*ctx*/)
+void run_asset_load_suite(rtti::context& /*ctx*/)
 {
-    RUN_CASE(test_document_strategy_reads_only_the_file());
+    RUN_CASE(test_file_strategy_reads_only_the_file());
     RUN_CASE(test_start_strategy_starts_what_the_file_names());
     RUN_CASE(test_links_to_entities_start_no_asset());
     RUN_CASE(test_unreadable_file_fails());
@@ -599,6 +864,13 @@ void run_scene_load_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_all_strategy_cancel());
     RUN_CASE(test_immediate_request_starts_deferred_handle());
     RUN_CASE(test_kept_loads_run_their_action_once_done());
+    RUN_CASE(test_prefab_root_holds_what_its_content_names());
+    RUN_CASE(test_other_roots_start_what_they_name());
+    RUN_CASE(test_start_does_not_wait_for_what_it_names());
+    RUN_CASE(test_roots_that_cannot_load_fail());
+    RUN_CASE(test_commit_refuses_other_roots());
+    RUN_CASE(test_loads_kept_until_done());
+    RUN_CASE(test_play_end_forgets_only_its_loads());
 }
 
-REGISTER_TEST_SUITE("scene load", run_scene_load_suite)
+REGISTER_TEST_SUITE("asset load", run_asset_load_suite)

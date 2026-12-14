@@ -10,9 +10,9 @@ public class SampleSceneLoad : ScriptComponent
     /// <summary>The scene to load.</summary>
     public Scene scene;
 
-    /// <summary>What loads before the load is done. <see cref="SceneLoadStrategy.All"/> loads every asset the scene
+    /// <summary>What loads before the load is done. <see cref="LoadStrategy.All"/> loads every asset the scene
     /// names, so the switch waits for none.</summary>
-    public SceneLoadStrategy strategy = SceneLoadStrategy.All;
+    public LoadStrategy strategy = LoadStrategy.All;
 
     /// <summary>Whether the scene is added next to the current one instead of replacing it.</summary>
     public bool additive;
@@ -43,7 +43,7 @@ public class SampleSceneLoad : ScriptComponent
                 await Awaitable.NextFrameAsync(destroyCancellationToken);
             }
             var seconds = Time.realtimeSinceStartup - started;
-            if (load.state != SceneLoadState.Ready)
+            if (load.state != LoadState.Ready)
             {
                 Log.Warning($"The scene did not load: {load.error}");
                 return;

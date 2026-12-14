@@ -42,11 +42,59 @@ public class Assets
         return asset;
     }
 
+    /// <summary>
+    /// Starts loading an asset of type <typeparamref name="T"/> by asset key and returns at once. Await
+    /// <see cref="AssetLoad.WaitAsync"/>, or read <see cref="AssetLoad.progress"/>, then use
+    /// <see cref="AssetLoad{T}.asset"/>: with <see cref="LoadStrategy.All"/> nothing it uses is waited for then, so
+    /// instantiating a large prefab waits for no file. Making its entities still takes the frame that instantiates it.
+    /// <see cref="GetAsset{T}(string)"/> starts the same load of the asset's own file and returns too; what it uses is
+    /// waited for where it is first used.
+    /// </summary>
+    /// <typeparam name="T">The asset type to load.</typeparam>
+    /// <param name="key">The asset key, as <see cref="GetAsset{T}(string)"/> takes it.</param>
+    /// <param name="strategy">What loads before the load is done: by default the asset and everything it names, and
+    /// what those name in turn.</param>
+    /// <returns>The load; <see cref="AssetLoad.error"/> says why when it fails.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="strategy"/> is not a strategy.</exception>
+    /// <example><code>
+    /// AssetLoad&lt;Prefab&gt; load = Assets.GetAssetAsync&lt;Prefab&gt;("app:/data/boss.pfb");
+    /// await load.WaitAsync(destroyCancellationToken);
+    /// Scene.Instantiate(load.asset);
+    /// </code></example>
+    public static AssetLoad<T> GetAssetAsync<T>(string key, LoadStrategy strategy = LoadStrategy.All)
+        where T : Asset<T>, new()
+    {
+        byte checkedStrategy = AssetLoad.CheckStrategy(strategy);
+        // The load starts from the id GetAsset resolved the key to, so a key with no asset is reported once.
+        T asset = GetAsset<T>(key);
+        return new AssetLoad<T>(internal_m2n_load_asset_async_uid(asset.uid, typeof(T), checkedStrategy), strategy, asset);
+    }
+
+    /// <summary>
+    /// Starts loading an asset of type <typeparamref name="T"/> by unique identifier and returns at once. See
+    /// <see cref="GetAssetAsync{T}(string, LoadStrategy)"/>.
+    /// </summary>
+    /// <typeparam name="T">The asset type to load.</typeparam>
+    /// <param name="uid">The asset unique identifier.</param>
+    /// <param name="strategy">What loads before the load is done.</param>
+    /// <returns>The load; <see cref="AssetLoad.error"/> says why when it fails.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="strategy"/> is not a strategy.</exception>
+    public static AssetLoad<T> GetAssetAsync<T>(Guid uid, LoadStrategy strategy = LoadStrategy.All)
+        where T : Asset<T>, new()
+    {
+        byte checkedStrategy = AssetLoad.CheckStrategy(strategy);
+        T asset = GetAsset<T>(uid);
+        return new AssetLoad<T>(internal_m2n_load_asset_async_uid(uid, typeof(T), checkedStrategy), strategy, asset);
+    }
+
     [MethodImpl(MethodImplOptions.InternalCall)]
     private static extern Guid internal_m2n_get_asset_by_uuid(Guid uid, Type obj);
 
     [MethodImpl(MethodImplOptions.InternalCall)]
     private static extern Guid internal_m2n_get_asset_by_key(string key, Type obj);
+
+    [MethodImpl(MethodImplOptions.InternalCall)]
+    private static extern uint internal_m2n_load_asset_async_uid(Guid uid, Type obj, byte strategy);
 }
 
 /// <summary>
