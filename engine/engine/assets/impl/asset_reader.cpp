@@ -386,9 +386,16 @@ auto load_texture_from_file(tpp::thread_pool& pool,
                             bool is_normal_map) -> bool
 {
     return detail::schedule_load<gfx::texture>(pool, output, key, {}, source_fallback::allowed,
-        [is_normal_map](const std::string& path)
+        [key, is_normal_map](const std::string& path) -> std::shared_ptr<gfx::texture>
         {
             auto texture = std::make_shared<gfx::texture>(path.c_str());
+            // A file that holds no image fails the load, so whoever uses the texture gets the empty one and
+            // a load that waits for it fails with it.
+            if(!texture->get_load_error().empty())
+            {
+                APPLOG_ERROR("The texture {} was not loaded from {}. {}", key, path, texture->get_load_error());
+                return nullptr;
+            }
             texture->set_normal_map(is_normal_map);
             return texture;
         }, mode);

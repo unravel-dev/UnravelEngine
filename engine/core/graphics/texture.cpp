@@ -174,6 +174,10 @@ texture::texture(const char* _path,
         load_image(data, size, _flags, _skip, _path);
         unload(data);
     }
+    else
+    {
+        load_error_ = "The file could not be opened.";
+    }
 
     if(_info != nullptr)
     {
@@ -328,11 +332,15 @@ void texture::load_image(const void* data,
     ImagePtr image = imageParseShared(data, size, &err);
     if(!image)
     {
+        const bx::StringView message = err.getMessage();
+        load_error_ = message.isEmpty() ? std::string("The bytes are not an image this build reads.")
+                                        : std::string(message.getPtr(), message.getLength());
         return;
     }
     const auto base_skip = std::min<std::uint8_t>(skip, static_cast<std::uint8_t>(image->m_numMips - 1));
     if(!imageGetTextureInfo(*image, base_skip, info))
     {
+        load_error_ = "The image holds no mip level to create the texture from.";
         return;
     }
     const std::uint64_t create_flags = imageGetTextureFlags(*image, load_flags);
@@ -483,6 +491,11 @@ auto texture::get_tail_level(std::uint32_t tail_size) const -> std::uint8_t
 auto texture::get_desc() const -> const texture_desc&
 {
     return desc_;
+}
+
+auto texture::get_load_error() const -> const std::string&
+{
+    return load_error_;
 }
 
 auto texture::get_size() const -> usize32_t

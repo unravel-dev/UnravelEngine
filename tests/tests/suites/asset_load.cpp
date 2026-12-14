@@ -14,7 +14,8 @@
  *   - a uid that is one of the file's own entities' ids starts no asset: a link to an entity is written as a uid,
  *     as an asset is, and a scene file lists its records in its roots, a prefab file at its top;
  *   - a root that cannot be loaded or read, or whose asset is unloaded while it prepares, fails the load with the
- *     reason, and a commit of it changes nothing; an asset it names that fails does not fail it;
+ *     reason, and a commit of it changes nothing; an asset it names that fails does not fail it; a texture whose
+ *     file holds no image is one that cannot be loaded;
  *   - the loader's frame update carries a load to ready without anyone waiting, as a running game does;
  *   - the all strategy follows what the started assets name (a prefab's content, a UI document's style sheets, a
  *     controller's clips), starts from UI links only what the UI loads as assets, and is ready once all finished,
@@ -47,10 +48,13 @@
 #include <engine/ui/style_sheet.h>
 #include <engine/ui/ui_tree.h>
 
+#include <filesystem/filesystem.h>
+#include <graphics/texture.h>
 #include <uuid/uuid.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <sstream>
@@ -733,6 +737,23 @@ void test_roots_that_cannot_load_fail()
     dependency_load->wait();
     check(dependency_load->get_state() == asset_load_state::ready, "an asset the root names that fails does not fail it");
     am.unload_asset<animation_clip>("test:/asset_load_missing_dependency.anim");
+
+    // The suite has no renderer: only a texture whose file holds no image loads here, as it never reaches the GPU.
+    const std::string not_an_image_key = "app:/data/asset_load_not_an_image.png";
+    const fs::path not_an_image = fs::resolve_protocol(not_an_image_key);
+    fs::error_code err;
+    fs::create_directories(not_an_image.parent_path(), err);
+    {
+        std::ofstream file(not_an_image, std::ios::binary);
+        file << "this file is not an image";
+    }
+    const auto texture = am.get_asset<gfx::texture>(not_an_image_key);
+    auto texture_load = get_loader().prepare(texture, asset_load_strategy::all);
+    texture_load->wait();
+    check(texture_load->get_state() == asset_load_state::failed, "a load of a texture whose file is no image fails");
+    check(texture_load->get_error().find(not_an_image_key) != std::string::npos, "the failure names the texture");
+    check(asset_handle<gfx::texture>::is_empty(texture.get()), "the texture's users get the empty texture");
+    am.unload_asset<gfx::texture>(not_an_image_key);
 }
 
 void test_commit_refuses_other_roots()

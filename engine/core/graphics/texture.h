@@ -136,6 +136,13 @@ struct texture : public handle_impl<texture, bgfx::TextureHandle>
      */
     [[nodiscard]] auto get_desc() const -> const texture_desc&;
 
+    /**
+     * @brief Why a texture loaded from a file or from memory holds no image: the file could not be opened, or its
+     * bytes are not an image this build reads. Empty when the image loaded, and for a texture made from a size or a
+     * desc.
+     */
+    [[nodiscard]] auto get_load_error() const -> const std::string&;
+
     //-----------------------------------------------------------------------------
     //  Name : get_size ()
     /// <summary>
@@ -215,7 +222,8 @@ private:
         std::uint64_t reserved_bytes{0};
     };
 
-    /// Parses @p data and creates the texture, keeping the parsed image when eviction is supported.
+    /// Parses @p data and creates the texture, keeping the parsed image when eviction is supported. Sets the load
+    /// error when the bytes are not an image this build reads.
     void load_image(const void* data, std::uint32_t size, std::uint64_t load_flags, std::uint8_t skip, const char* name);
     /// Creates a texture loaded from an image: a GPU-written one whole and untracked, any other at the
     /// level @ref admit_load_start picks, registered with the eviction system.
@@ -246,6 +254,8 @@ private:
     bool can_reduce_{false};
     /// Whether the texture's import settings call it a normal map.
     bool is_normal_map_{false};
+    /// Why a texture loaded from a file or from memory holds no image; empty when it loaded.
+    std::string load_error_;
 };
 
 
