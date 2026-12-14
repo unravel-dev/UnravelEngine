@@ -207,7 +207,9 @@ public:
             auto it = storage.container_by_uid.find(uid);
             if(it != storage.container_by_uid.end())
             {
-                return it->second;
+                asset_handle<T> found = it->second;
+                lock.unlock();
+                return as_requested(std::move(found), mode);
             }
         }
 
@@ -572,7 +574,7 @@ private:
             auto inst = find_asset_impl<T>(key, container_mutex, container);
             if(inst)
             {
-                return inst;
+                return as_requested(std::move(inst), mode);
             }
         }
 
@@ -675,6 +677,20 @@ private:
             load_func(get_pool(), handle, entry);
         }
 
+        return handle;
+    }
+
+    /**
+     * @brief A handle found for a request, as the request's mode asks: an immediate request starts the load an
+     * earlier deferred request left waiting, so an immediate request always has its asset on the way.
+     */
+    template<typename T>
+    static auto as_requested(asset_handle<T> handle, load_mode mode) -> asset_handle<T>
+    {
+        if(mode == load_mode::immediate)
+        {
+            handle.submit();
+        }
         return handle;
     }
 

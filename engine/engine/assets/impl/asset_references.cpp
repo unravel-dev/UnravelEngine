@@ -1,5 +1,7 @@
 #include "asset_references.h"
 
+#include <filesystem/filesystem.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -243,6 +245,38 @@ auto find_ui_linked_paths(hpp::string_view text) -> std::vector<std::string>
         add_values_after(text, marker, paths);
     }
     return paths.take();
+}
+
+auto resolve_linked_path(const std::string& from_key, const std::string& link) -> std::string
+{
+    if(link.find(":/") != std::string::npos)
+    {
+        return link;
+    }
+    const auto separator = from_key.find(":/");
+    if(separator == std::string::npos || separator == 0)
+    {
+        return {};
+    }
+    const auto folder = fs::path(from_key.substr(separator + 2)).parent_path();
+    const auto relative = (folder / link).lexically_normal().generic_string();
+    // A first element of "..", not a name that starts with two dots.
+    const bool leaves_protocol = relative.empty() || relative == ".." || relative.compare(0, 3, "../") == 0;
+    return leaves_protocol ? std::string{} : from_key.substr(0, separator + 2) + relative;
+}
+
+auto find_ui_linked_keys(const std::string& from_key, hpp::string_view text) -> std::vector<std::string>
+{
+    std::vector<std::string> keys;
+    for(const auto& link : find_ui_linked_paths(text))
+    {
+        auto key = resolve_linked_path(from_key, link);
+        if(!key.empty())
+        {
+            keys.push_back(std::move(key));
+        }
+    }
+    return keys;
 }
 
 } // namespace asset_references

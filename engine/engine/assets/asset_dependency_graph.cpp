@@ -2,7 +2,9 @@
 
 #include "asset_manager.h"
 
+#include <engine/animation/animation_controller.h>
 #include <engine/ecs/prefab.h>
+#include <engine/foliage/foliage_type.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
@@ -92,8 +94,8 @@ auto is_prefab_source_uid(const std::vector<hpp::string_view>& path,
                           size_t depth,
                           const serialization::tagged::reader::entry& value) -> bool
 {
-    return depth >= 2 && value.type == serialization::tagged::value_type::string && path[depth] == "uid" &&
-           path[depth - 1] == "source" && path[depth - 2] == "prefab_component";
+    return value.type == serialization::tagged::value_type::string && path[depth] == "uid" &&
+           is_in_prefab_source(path, depth);
 }
 
 void collect_prefab_sources(const std::vector<uint8_t>& buffer, std::vector<hpp::uuid>& out)
@@ -121,6 +123,42 @@ void collect_prefab_sources(const std::vector<uint8_t>& buffer, std::vector<hpp:
 }
 
 } // namespace
+
+auto get_referenced_uids(const animation_controller& c) -> std::vector<hpp::uuid>
+{
+    std::vector<hpp::uuid> result;
+    for(const auto& layer : c.layers)
+    {
+        for(const auto& state : layer.states)
+        {
+            push_if_set(result, state.clip);
+            for(const auto& point : state.points)
+            {
+                push_if_set(result, point.clip);
+            }
+        }
+    }
+    return result;
+}
+
+auto get_referenced_uids(const foliage_type& f) -> std::vector<hpp::uuid>
+{
+    std::vector<hpp::uuid> result;
+    push_if_set(result, f.mesh_asset);
+    for(const auto& slot : f.materials)
+    {
+        push_if_set(result, slot);
+    }
+    push_if_set(result, f.impostor_color);
+    push_if_set(result, f.impostor_normal);
+    push_if_set(result, f.impostor_subsurface);
+    return result;
+}
+
+auto is_in_prefab_source(const std::vector<hpp::string_view>& path, size_t depth) -> bool
+{
+    return depth >= 2 && path[depth - 1] == "source" && path[depth - 2] == "prefab_component";
+}
 
 //------------------------------------------------------------------------------
 // prefab -> the prefabs instanced inside it. See the header for why this reads

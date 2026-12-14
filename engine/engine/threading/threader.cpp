@@ -14,6 +14,8 @@ namespace
 /// How long each frame runs the queued jobs no one waits for, in the single-threaded mode. Loads that the
 /// frame waits for run in that wait instead; this only moves the rest along without stalling the frame.
 constexpr auto PENDING_JOBS_FRAME_BUDGET = std::chrono::milliseconds(4);
+/// The same while a load the game waits on is in work: most of a 60 Hz frame, leaving the rest for drawing it.
+constexpr auto LOADING_JOBS_FRAME_BUDGET = std::chrono::milliseconds(12);
 /// Runs the queue until it is empty, the jobs the queued ones add included.
 constexpr auto UNLIMITED_BUDGET = std::chrono::steady_clock::duration::max();
 } // namespace
@@ -94,12 +96,18 @@ void threader::run_queued_jobs()
     }
 }
 
+void threader::request_loading_frame()
+{
+    is_loading_frame_ = true;
+}
+
 void threader::process()
 {
     if(pool && pool->get_workers_count() == 0)
     {
-        pool->run_pending(PENDING_JOBS_FRAME_BUDGET);
+        pool->run_pending(is_loading_frame_ ? LOADING_JOBS_FRAME_BUDGET : PENDING_JOBS_FRAME_BUDGET);
     }
+    is_loading_frame_ = false;
     tpp::this_thread::process();
 }
 

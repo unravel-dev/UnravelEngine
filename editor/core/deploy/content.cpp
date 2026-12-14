@@ -459,10 +459,9 @@ public:
                 }
                 if(is_ui_file(key))
                 {
-                    for(const auto& link : asset_references::find_ui_linked_paths(text))
+                    for(const auto& linked_key : asset_references::find_ui_linked_keys(key, text))
                     {
-                        const auto linked_key = resolve_link(key, link);
-                        record_index(linked_key.empty() ? nullptr : content_.find(linked_key), referenced_elsewhere_);
+                        record_index(content_.find(linked_key), referenced_elsewhere_);
                     }
                 }
             }
@@ -733,28 +732,12 @@ private:
         return ex::is_format<ui_tree>(extension) || ex::is_format<style_sheet>(extension);
     }
 
-    /// A link relative to the document's folder, or a protocol path, as a key; empty when it leaves the
-    /// document's protocol.
-    static auto resolve_link(const std::string& from_key, const std::string& link) -> std::string
-    {
-        if(link.find(":/") != std::string::npos)
-        {
-            return link;
-        }
-        const auto relative = (fs::path(get_protocol_relative(from_key)).parent_path() / link).lexically_normal().generic_string();
-        const bool leaves_protocol = relative.empty() || relative.compare(0, 2, "..") == 0;
-        return leaves_protocol ? std::string{} : get_key_protocol(from_key) + ":/" + relative;
-    }
-
+    /// Reaches the files the UI document or style sheet at @p key links, each as a reference of the document.
     void reach_ui_links(const std::string& key, const std::string& text)
     {
-        for(const auto& link : asset_references::find_ui_linked_paths(text))
+        for(const auto& linked_key : asset_references::find_ui_linked_keys(key, text))
         {
-            const auto linked_key = resolve_link(key, link);
-            if(!linked_key.empty())
-            {
-                reach_path(linked_key, content_reason::referenced, key);
-            }
+            reach_path(linked_key, content_reason::referenced, key);
         }
     }
 

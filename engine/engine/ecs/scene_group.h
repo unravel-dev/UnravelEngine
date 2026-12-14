@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_set>
 
 namespace unravel
 {
@@ -25,6 +26,9 @@ struct scene_group_context
     scene_group_id new_root_group{MAIN_SCENE_GROUP};
     /// The id the next additive load reserves.
     scene_group_id next_additive_group{FIRST_ADDITIVE_SCENE_GROUP};
+    /// Additive groups unloaded already. Ids are never reused, so a group unloaded before its scene was added
+    /// stays empty.
+    std::unordered_set<scene_group_id> unloaded_groups;
 };
 
 } // namespace unravel

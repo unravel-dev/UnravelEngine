@@ -1,5 +1,6 @@
 #include <engine/animation/ecs/components/ik_components.h>
 #include "scene.h"
+#include "scene_load.h"
 
 #include <functional>
 #include "uuid/uuid.h"
@@ -600,8 +601,18 @@ auto scene::reserve_scene_group() -> scene_group_id
     return registry->ctx().emplace<scene_group_context>().next_additive_group++;
 }
 
+auto scene::is_unloaded_group(scene_group_id group) const -> bool
+{
+    const auto* groups = registry->ctx().find<scene_group_context>();
+    return groups != nullptr && groups->unloaded_groups.count(group) != 0;
+}
+
 auto scene::load_additive(const asset_handle<scene_prefab>& pfb, scene_group_id group, bool call_callbacks) -> bool
 {
+    if(is_unloaded_group(group))
+    {
+        return false;
+    }
     APP_SCOPE_PERF("Scene/Load Additive");
     push_on_load_callbacks({[call_callbacks](hpp::span<const entt::handle> entities)
                             {
@@ -624,9 +635,36 @@ auto scene::load_additive(const asset_handle<scene_prefab>& pfb, scene_group_id 
     return result;
 }
 
+auto scene::commit(scene_load& load, bool call_callbacks) -> bool
+{
+    return load.commit(
+        [&](const asset_handle<scene_prefab>& pfb)
+        {
+            return load_from(pfb, call_callbacks);
+        });
+}
+
+auto scene::commit_additive(scene_load& load, scene_group_id group, bool call_callbacks) -> bool
+{
+    if(is_unloaded_group(group))
+    {
+        load.cancel();
+        return false;
+    }
+    return load.commit(
+        [&](const asset_handle<scene_prefab>& pfb)
+        {
+            return load_additive(pfb, group, call_callbacks);
+        });
+}
+
 void scene::unload_group(scene_group_id group)
 {
     APP_SCOPE_PERF("Scene/Unload Group");
+    if(group >= FIRST_ADDITIVE_SCENE_GROUP)
+    {
+        registry->ctx().emplace<scene_group_context>().unloaded_groups.insert(group);
+    }
     // Roots the departing scripts create meanwhile join the group, so they go with it.
     scoped_new_root_group joins_group(*registry, group);
     destroy_announced(collect_group_roots(*registry, group),

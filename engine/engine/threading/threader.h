@@ -29,11 +29,18 @@ struct threader
     /// the engine shuts down, while the systems the jobs use are still up. Nothing with workers.
     void run_queued_jobs();
 
+    /// Asks the next process() to give the queued jobs a larger share of the frame in the single-threaded mode, for
+    /// a load that the frames wait on without waiting themselves. Each request lasts one frame; asked again each
+    /// frame while it lasts. Nothing with workers.
+    void request_loading_frame();
+
     /// Null until init.
     std::unique_ptr<tpp::thread_pool> pool{};
 
 private:
     /// Whether tpp::init ran and deinit still has to shut tpp down; tpp counts its inits.
     bool is_tpp_initialized_{false};
+    /// Whether request_loading_frame asked since the last process().
+    bool is_loading_frame_{false};
 };
 } // namespace unravel

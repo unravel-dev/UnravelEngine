@@ -9,6 +9,7 @@
 
 #include <engine/assets/asset_manager.h>
 #include <engine/ecs/prefab.h>
+#include <engine/ecs/scene_load.h>
 #include <engine/meta/ecs/components/all_components.h>
 #include <seq/seq.h>
 
@@ -31,44 +32,64 @@ auto refuse_scene_load_while_recording() -> bool
     return true;
 }
 
-void internal_m2n_load_scene(const std::string& key)
+/// The strategy a script passed. The C# side checks the value; a number past the last strategy reads the file only.
+auto to_scene_load_strategy(uint8_t value) -> scene_load_strategy
 {
-    if(refuse_scene_load_while_recording())
-    {
-        return;
-    }
+    return value <= uint8_t(scene_load_strategy::all) ? scene_load_strategy(value) : scene_load_strategy::document;
+}
+
+/// Runs @p call on the scene from the script queue, behind any load or unload called before it: loads and unloads
+/// apply in the order scripts call them.
+void queue_scene_call(std::function<void(scene&)> call)
+{
     auto delay = seq::delay(0ms);
     delay.on_end.connect(
-        [key]()
+        [call = std::move(call)]()
         {
-            auto& ctx = engine::context();
-            auto& ec = ctx.get_cached<ecs>();
-            auto& am = ctx.get_cached<asset_manager>();
-        
-            ec.get_scene().load_from(am.get_asset<scene_prefab>(key));
+            call(engine::context().get_cached<ecs>().get_scene());
         });
-
     seq::queue(delay, "script");
 }
 
-void internal_m2n_load_scene_uid(const hpp::uuid& uid)
+/// Starts preparing the scene a script names by key or by uid. A queued switch or add reads it once prepared, and
+/// waits for what is still preparing then.
+template<typename Id>
+auto prepare_script_scene_load(const Id& id, uint8_t strategy) -> std::shared_ptr<scene_load>
+{
+    auto& ctx = engine::context();
+    return ctx.get_cached<scene_loader>().prepare(ctx.get_cached<asset_manager>().get_asset<scene_prefab>(id),
+                                                  to_scene_load_strategy(strategy));
+}
+
+/// Switches to the prepared scene on the script queue.
+void queue_commit(const std::shared_ptr<scene_load>& load)
+{
+    queue_scene_call(
+        [load](scene& target)
+        {
+            target.commit(*load);
+        });
+}
+
+/// Loads the prepared scene into @p group on the script queue.
+void queue_commit_additive(const std::shared_ptr<scene_load>& load, scene_group_id group)
+{
+    queue_scene_call(
+        [load, group](scene& target)
+        {
+            target.commit_additive(*load, group);
+        });
+}
+
+/// Scene.LoadScene: prepares the scene now and switches to it on the script queue.
+template<typename Id>
+void load_scene(const Id& id, uint8_t strategy)
 {
     if(refuse_scene_load_while_recording())
     {
         return;
     }
-    auto delay = seq::delay(0ms);
-    delay.on_end.connect(
-        [uid]()
-        {
-            auto& ctx = engine::context();
-            auto& ec = ctx.get_cached<ecs>();
-            auto& am = ctx.get_cached<asset_manager>();
-        
-            ec.get_scene().load_from(am.get_asset<scene_prefab>(uid));
-        });
-
-    seq::queue(delay, "script");
+    queue_commit(prepare_script_scene_load(id, strategy));
 }
 
 void internal_m2n_reload_scene()
@@ -77,50 +98,131 @@ void internal_m2n_reload_scene()
     {
         return;
     }
-    auto delay = seq::delay(0ms);
-    delay.on_end.connect(
-        []()
+    queue_scene_call(
+        [](scene& target)
         {
-            auto& ctx = engine::context();
-            auto& ec = ctx.get_cached<ecs>();
-        
-            ec.get_scene().reload();
+            target.reload();
         });
-
-    seq::queue(delay, "script");
 }
 
-/// Reserves the group now and loads into it on the script queue, behind any LoadScene called
-/// before it: loads and unloads apply in the order scripts call them.
-auto queue_load_scene_additive(const asset_handle<scene_prefab>& pfb) -> scene_group_id
+/// Scene.LoadSceneAdditive: reserves the group and prepares the scene now, and loads it into the group on the script
+/// queue.
+template<typename Id>
+auto load_scene_additive(const Id& id, uint8_t strategy) -> scene_group_id
 {
     if(refuse_scene_load_while_recording())
     {
         return MAIN_SCENE_GROUP;
     }
-    auto& ec = engine::context().get_cached<ecs>();
-    const scene_group_id group = ec.get_scene().reserve_scene_group();
-    auto delay = seq::delay(0ms);
-    delay.on_end.connect(
-        [pfb, group]()
-        {
-            auto& ec = engine::context().get_cached<ecs>();
-            ec.get_scene().load_additive(pfb, group);
-        });
-    seq::queue(delay, "script");
+    const scene_group_id group = engine::context().get_cached<ecs>().get_scene().reserve_scene_group();
+    queue_commit_additive(prepare_script_scene_load(id, strategy), group);
     return group;
 }
 
-auto internal_m2n_load_scene_additive(const std::string& key) -> scene_group_id
+//------------------------------
+// Scene Load
+//------------------------------
+
+/// Scene.LoadSceneAsync: prepares the scene and keeps the load for the script under the id the SceneLoad holds.
+template<typename Id>
+auto load_scene_async(const Id& id, uint8_t strategy) -> uint32_t
 {
-    auto& am = engine::context().get_cached<asset_manager>();
-    return queue_load_scene_additive(am.get_asset<scene_prefab>(key));
+    return engine::context().get_cached<scene_loader>().keep(prepare_script_scene_load(id, strategy));
 }
 
-auto internal_m2n_load_scene_additive_uid(const hpp::uuid& uid) -> scene_group_id
+void warn_scene_load_committed_already()
 {
-    auto& am = engine::context().get_cached<asset_manager>();
-    return queue_load_scene_additive(am.get_asset<scene_prefab>(uid));
+    APPLOG_WARNING("This scene load was already switched to or added. Start a new load to load the scene once more.");
+}
+
+/// The load a SceneLoad names, when it can still be switched to or added; otherwise null, logged with the reason.
+auto find_script_scene_load_to_commit(uint32_t id) -> std::shared_ptr<scene_load>
+{
+    auto& loader = engine::context().get_cached<scene_loader>();
+    switch(loader.get_kept_state(id))
+    {
+        case scene_load_state::failed:
+            APPLOG_ERROR("{}", loader.get_kept_error(id));
+            return nullptr;
+        case scene_load_state::committed:
+            warn_scene_load_committed_already();
+            return nullptr;
+        case scene_load_state::cancelled:
+            APPLOG_WARNING("The scene load was cancelled, or ended with the play that started it, so it cannot be "
+                           "loaded.");
+            return nullptr;
+        default:
+            return loader.find_kept(id);
+    }
+}
+
+/// Runs @p action once the load is done; warns when the load has a switch or an add already. True when it runs.
+auto when_done_or_warn(uint32_t id, std::function<void()> action) -> bool
+{
+    if(engine::context().get_cached<scene_loader>().when_done(id, std::move(action)))
+    {
+        return true;
+    }
+    warn_scene_load_committed_already();
+    return false;
+}
+
+void internal_m2n_scene_load_switch(uint32_t id)
+{
+    if(refuse_scene_load_while_recording())
+    {
+        return;
+    }
+    auto load = find_script_scene_load_to_commit(id);
+    if(load == nullptr)
+    {
+        return;
+    }
+    when_done_or_warn(id,
+                      [load]()
+                      {
+                          queue_commit(load);
+                      });
+}
+
+auto internal_m2n_scene_load_add(uint32_t id) -> scene_group_id
+{
+    if(refuse_scene_load_while_recording())
+    {
+        return MAIN_SCENE_GROUP;
+    }
+    auto load = find_script_scene_load_to_commit(id);
+    if(load == nullptr)
+    {
+        return MAIN_SCENE_GROUP;
+    }
+    const scene_group_id group = engine::context().get_cached<ecs>().get_scene().reserve_scene_group();
+    const bool is_queued = when_done_or_warn(id,
+                                             [load, group]()
+                                             {
+                                                 queue_commit_additive(load, group);
+                                             });
+    return is_queued ? group : MAIN_SCENE_GROUP;
+}
+
+void internal_m2n_scene_load_cancel(uint32_t id)
+{
+    engine::context().get_cached<scene_loader>().cancel_kept(id);
+}
+
+auto internal_m2n_scene_load_get_state(uint32_t id) -> uint8_t
+{
+    return uint8_t(engine::context().get_cached<scene_loader>().get_kept_state(id));
+}
+
+auto internal_m2n_scene_load_get_progress(uint32_t id) -> float
+{
+    return engine::context().get_cached<scene_loader>().get_kept_progress(id);
+}
+
+auto internal_m2n_scene_load_get_error(uint32_t id) -> std::string
+{
+    return engine::context().get_cached<scene_loader>().get_kept_error(id);
 }
 
 void internal_m2n_unload_scene(scene_group_id group)
@@ -134,14 +236,11 @@ void internal_m2n_unload_scene(scene_group_id group)
         APPLOG_WARNING("Only a scene loaded with Scene.LoadSceneAdditive can be unloaded.");
         return;
     }
-    auto delay = seq::delay(0ms);
-    delay.on_end.connect(
-        [group]()
+    queue_scene_call(
+        [group](scene& target)
         {
-            auto& ec = engine::context().get_cached<ecs>();
-            ec.get_scene().unload_group(group);
+            target.unload_group(group);
         });
-    seq::queue(delay, "script");
 }
 
 auto internal_m2n_dont_destroy_on_load(entt::entity id) -> bool
@@ -1083,13 +1182,15 @@ void register_scene_script_bindings()
     APPLOG_TRACE("{}", __func__);
 
     auto reg = dotnet::internal_call_registry("Unravel.Core.Scene");
-    reg.add_internal_call("internal_m2n_load_scene", script_internal_call(internal_m2n_load_scene));
-    reg.add_internal_call("internal_m2n_load_scene_uid", script_internal_call(internal_m2n_load_scene_uid));
+    reg.add_internal_call("internal_m2n_load_scene", script_internal_call(load_scene<std::string>));
+    reg.add_internal_call("internal_m2n_load_scene_uid", script_internal_call(load_scene<hpp::uuid>));
     reg.add_internal_call("internal_m2n_reload_scene", script_internal_call(internal_m2n_reload_scene));
-    reg.add_internal_call("internal_m2n_load_scene_additive", script_internal_call(internal_m2n_load_scene_additive));
+    reg.add_internal_call("internal_m2n_load_scene_additive", script_internal_call(load_scene_additive<std::string>));
     reg.add_internal_call("internal_m2n_load_scene_additive_uid",
-                            script_internal_call(internal_m2n_load_scene_additive_uid));
+                            script_internal_call(load_scene_additive<hpp::uuid>));
     reg.add_internal_call("internal_m2n_unload_scene", script_internal_call(internal_m2n_unload_scene));
+    reg.add_internal_call("internal_m2n_load_scene_async", script_internal_call(load_scene_async<std::string>));
+    reg.add_internal_call("internal_m2n_load_scene_async_uid", script_internal_call(load_scene_async<hpp::uuid>));
     reg.add_internal_call("internal_m2n_dont_destroy_on_load", script_internal_call(internal_m2n_dont_destroy_on_load));
     reg.add_internal_call("internal_m2n_create_scene", script_internal_call(internal_m2n_create_scene));
     reg.add_internal_call("internal_m2n_destroy_scene", script_internal_call(internal_m2n_destroy_scene));
@@ -1126,6 +1227,17 @@ void register_scene_script_bindings()
     reg.add_internal_call("internal_m2n_find_entities_by_tag", script_internal_call(internal_m2n_find_entities_by_tag));
     reg.add_internal_call("internal_m2n_find_entities_with_component", script_internal_call(internal_m2n_find_entities_with_component));
     reg.add_internal_call("internal_m2n_find_entities_with_components", script_internal_call(internal_m2n_find_entities_with_components));
+
+    auto load_reg = dotnet::internal_call_registry("Unravel.Core.SceneLoad");
+    load_reg.add_internal_call("internal_m2n_scene_load_switch", script_internal_call(internal_m2n_scene_load_switch));
+    load_reg.add_internal_call("internal_m2n_scene_load_add", script_internal_call(internal_m2n_scene_load_add));
+    load_reg.add_internal_call("internal_m2n_scene_load_cancel", script_internal_call(internal_m2n_scene_load_cancel));
+    load_reg.add_internal_call("internal_m2n_scene_load_get_state",
+                               script_internal_call(internal_m2n_scene_load_get_state));
+    load_reg.add_internal_call("internal_m2n_scene_load_get_progress",
+                               script_internal_call(internal_m2n_scene_load_get_progress));
+    load_reg.add_internal_call("internal_m2n_scene_load_get_error",
+                               script_internal_call(internal_m2n_scene_load_get_error));
 }
 
 void register_entity_script_bindings()

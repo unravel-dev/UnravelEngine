@@ -9,21 +9,66 @@ namespace Unravel.Core
     public class Scene : Asset<Scene>
     {
         /// <summary>
-        /// Loads a scene by its unique key.
+        /// Switches to a scene by its key. The file starts reading at once, and the switch happens on the next
+        /// script update, behind any scene load or unload called before it; a file still being read then is waited
+        /// for.
         /// </summary>
         /// <param name="key">The key identifying the scene to load.</param>
-        public static void LoadScene(string key)
+        /// <param name="strategy">What loads before the switch. <see cref="SceneLoadStrategy.Document"/> reads the
+        /// file only, and each asset loads when the scene first uses it.</param>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="strategy"/> is not a strategy.</exception>
+        public static void LoadScene(string key, SceneLoadStrategy strategy = SceneLoadStrategy.Document)
         {
-            internal_m2n_load_scene(key);
+            internal_m2n_load_scene(key, CheckStrategy(strategy));
         }
 
         /// <summary>
-        /// Loads a scene using a Scene asset.
+        /// Switches to a Scene asset. See <see cref="LoadScene(string, SceneLoadStrategy)"/>.
         /// </summary>
         /// <param name="scene">The Scene asset to load.</param>
-        public static void LoadScene(Scene scene)
+        /// <param name="strategy">What loads before the switch.</param>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="strategy"/> is not a strategy.</exception>
+        public static void LoadScene(Scene scene, SceneLoadStrategy strategy = SceneLoadStrategy.Document)
         {
-            internal_m2n_load_scene_uid(scene.uid);
+            internal_m2n_load_scene_uid(scene.uid, CheckStrategy(strategy));
+        }
+
+        /// <summary>
+        /// Starts loading a scene by its key and returns at once, without switching to it or adding it. Read the
+        /// load's <see cref="SceneLoad.progress"/>, or await <see cref="SceneLoad.WaitAsync"/>, then call
+        /// <see cref="SceneLoad.Switch"/> or <see cref="SceneLoad.Add"/>. The load lasts until it is loaded,
+        /// <see cref="SceneLoad.Cancel"/> is called or play stops, whatever happens to the script that started it;
+        /// a ready load holds the assets it loaded until then.
+        /// </summary>
+        /// <param name="key">The key identifying the scene to load.</param>
+        /// <param name="strategy">What loads before the load is done. <see cref="SceneLoadStrategy.All"/> loads
+        /// every asset the scene names and what those name in turn, so the switch waits for none.</param>
+        /// <returns>The load.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="strategy"/> is not a strategy.</exception>
+        /// <example><code>
+        /// var load = Scene.LoadSceneAsync("app:/data/levels/level2.spfb");
+        /// while (!load.isDone)
+        /// {
+        ///     Log.Info($"Loading: {load.progress:P0}");
+        ///     await Awaitable.NextFrameAsync(destroyCancellationToken);
+        /// }
+        /// load.Switch();
+        /// </code></example>
+        public static SceneLoad LoadSceneAsync(string key, SceneLoadStrategy strategy = SceneLoadStrategy.All)
+        {
+            return new SceneLoad(internal_m2n_load_scene_async(key, CheckStrategy(strategy)), strategy);
+        }
+
+        /// <summary>
+        /// Starts loading a Scene asset and returns at once. See <see cref="LoadSceneAsync(string, SceneLoadStrategy)"/>.
+        /// </summary>
+        /// <param name="scene">The Scene asset to load.</param>
+        /// <param name="strategy">What loads before the load is done.</param>
+        /// <returns>The load.</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="strategy"/> is not a strategy.</exception>
+        public static SceneLoad LoadSceneAsync(Scene scene, SceneLoadStrategy strategy = SceneLoadStrategy.All)
+        {
+            return new SceneLoad(internal_m2n_load_scene_async_uid(scene.uid, CheckStrategy(strategy)), strategy);
         }
 
         /// <summary>
@@ -35,31 +80,36 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Loads a scene next to the current one, at the same point <see cref="LoadScene(string)"/> would,
+        /// Loads a scene next to the current one, at the same point <see cref="LoadScene(string, SceneLoadStrategy)"/> would,
         /// so calls apply in the order they were made. Its entities stay until
-        /// <see cref="UnloadScene(SceneInstance)"/>, <see cref="LoadScene(string)"/> or <see cref="ReloadScene"/>
+        /// <see cref="UnloadScene(SceneInstance)"/>, <see cref="LoadScene(string, SceneLoadStrategy)"/> or <see cref="ReloadScene"/>
         /// removes them. Entities its scripts create while it starts belong to it; entities created later
         /// belong to it only when they are parented under one of its entities.
         /// </summary>
         /// <param name="key">The key identifying the scene to load.</param>
+        /// <param name="strategy">What loads before the scene is added. <see cref="SceneLoadStrategy.Document"/>
+        /// reads the file only, and each asset loads when the scene first uses it.</param>
         /// <returns>The loaded scene, for <see cref="UnloadScene(SceneInstance)"/>.</returns>
-        public static SceneInstance LoadSceneAdditive(string key)
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="strategy"/> is not a strategy.</exception>
+        public static SceneInstance LoadSceneAdditive(string key, SceneLoadStrategy strategy = SceneLoadStrategy.Document)
         {
-            return new SceneInstance(internal_m2n_load_scene_additive(key));
+            return new SceneInstance(internal_m2n_load_scene_additive(key, CheckStrategy(strategy)));
         }
 
         /// <summary>
-        /// Loads a Scene asset next to the current one. See <see cref="LoadSceneAdditive(string)"/>.
+        /// Loads a Scene asset next to the current one. See <see cref="LoadSceneAdditive(string, SceneLoadStrategy)"/>.
         /// </summary>
         /// <param name="scene">The Scene asset to load.</param>
+        /// <param name="strategy">What loads before the scene is added.</param>
         /// <returns>The loaded scene, for <see cref="UnloadScene(SceneInstance)"/>.</returns>
-        public static SceneInstance LoadSceneAdditive(Scene scene)
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="strategy"/> is not a strategy.</exception>
+        public static SceneInstance LoadSceneAdditive(Scene scene, SceneLoadStrategy strategy = SceneLoadStrategy.Document)
         {
-            return new SceneInstance(internal_m2n_load_scene_additive_uid(scene.uid));
+            return new SceneInstance(internal_m2n_load_scene_additive_uid(scene.uid, CheckStrategy(strategy)));
         }
 
         /// <summary>
-        /// Removes the entities of a scene loaded with <see cref="LoadSceneAdditive(string)"/>, with
+        /// Removes the entities of a scene loaded with <see cref="LoadSceneAdditive(string, SceneLoadStrategy)"/>, with
         /// everything parented under them, at the same point <see cref="DestroyEntity"/> would.
         /// Entities made persistent with <see cref="DontDestroyOnLoad"/> stay.
         /// </summary>
@@ -70,7 +120,7 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Keeps a root entity, with everything parented under it, through <see cref="LoadScene(string)"/>,
+        /// Keeps a root entity, with everything parented under it, through <see cref="LoadScene(string, SceneLoadStrategy)"/>,
         /// <see cref="ReloadScene"/> and <see cref="UnloadScene(SceneInstance)"/>.
         /// </summary>
         /// <param name="entity">The entity to keep. It must have no parent.</param>
@@ -306,20 +356,35 @@ namespace Unravel.Core
             return rawEntities.ToStructArray<Entity>();
         }
 
-        [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern void internal_m2n_load_scene(string key);
+        private static byte CheckStrategy(SceneLoadStrategy strategy)
+        {
+            if (strategy > SceneLoadStrategy.All)
+            {
+                throw new ArgumentOutOfRangeException(nameof(strategy), "The strategy is not a SceneLoadStrategy value.");
+            }
+            return (byte)strategy;
+        }
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern void internal_m2n_load_scene_uid(Guid uid);
+        private static extern void internal_m2n_load_scene(string key, byte strategy);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_load_scene_uid(Guid uid, byte strategy);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern uint internal_m2n_load_scene_async(string key, byte strategy);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern uint internal_m2n_load_scene_async_uid(Guid uid, byte strategy);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_reload_scene();
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern uint internal_m2n_load_scene_additive(string key);
+        private static extern uint internal_m2n_load_scene_additive(string key, byte strategy);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern uint internal_m2n_load_scene_additive_uid(Guid uid);
+        private static extern uint internal_m2n_load_scene_additive_uid(Guid uid, byte strategy);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_unload_scene(uint group);
@@ -398,7 +463,7 @@ namespace Unravel.Core
     }
 
     /// <summary>
-    /// A scene loaded next to the current one with <see cref="Scene.LoadSceneAdditive(string)"/>.
+    /// A scene loaded next to the current one with <see cref="Scene.LoadSceneAdditive(string, SceneLoadStrategy)"/>.
     /// </summary>
     public readonly struct SceneInstance
     {
@@ -410,7 +475,7 @@ namespace Unravel.Core
         internal uint Group { get; }
 
         /// <summary>
-        /// Whether this came from <see cref="Scene.LoadSceneAdditive(string)"/>. A default value is not valid.
+        /// Whether this came from <see cref="Scene.LoadSceneAdditive(string, SceneLoadStrategy)"/>. A default value is not valid.
         /// </summary>
         public bool IsValid => Group != 0;
     }

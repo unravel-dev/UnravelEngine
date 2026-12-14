@@ -18,6 +18,7 @@ using namespace entt::literals;
 
 namespace unravel
 {
+class scene_load;
 
 template<class T>
 struct on_load_bus
@@ -157,7 +158,8 @@ struct scene
      *
      * Every root created during the load joins `group`, including the roots the loaded
      * scene's own scripts create while it starts. The loaded entities get fresh ids, as a
-     * prefab instance does, so the same scene can be loaded twice.
+     * prefab instance does, so the same scene can be loaded twice. A group unloaded already stays
+     * empty: nothing loads.
      * @param pfb The scene to load.
      * @param group A group from reserve_scene_group.
      * @param call_callbacks Whether to call the load callbacks.
@@ -165,6 +167,31 @@ struct scene
      */
     auto load_additive(const asset_handle<scene_prefab>& pfb, scene_group_id group, bool call_callbacks = true)
         -> bool;
+
+    /// Whether @p group was unloaded already. Group ids are never reused, so such a group stays empty.
+    auto is_unloaded_group(scene_group_id group) const -> bool;
+
+    /**
+     * @brief Switches to a prepared scene, as load_from does: the persistent roots stay.
+     *
+     * A load still preparing is waited for. A failed, cancelled or committed load is refused with the reason
+     * logged, and nothing here changes. A load is committed once; to load a scene again, prepare it again.
+     * @param load A load from scene_loader::prepare.
+     * @param call_callbacks Whether to call the load callbacks.
+     * @return True if the scene was loaded.
+     */
+    auto commit(scene_load& load, bool call_callbacks = true) -> bool;
+
+    /**
+     * @brief Loads a prepared scene next to the entities already here, as load_additive does.
+     *
+     * Waits for and refuses loads as commit does. A group unloaded already stays empty: the load is cancelled.
+     * @param load A load from scene_loader::prepare.
+     * @param group A group from reserve_scene_group.
+     * @param call_callbacks Whether to call the load callbacks.
+     * @return True if the scene was loaded.
+     */
+    auto commit_additive(scene_load& load, scene_group_id group, bool call_callbacks = true) -> bool;
 
     /**
      * @brief Destroys the roots of a group with their subtrees.

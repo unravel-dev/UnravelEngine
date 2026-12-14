@@ -138,12 +138,28 @@ void test_scan_edge_cases()
           "a style property with a space before ':' is found");
 }
 
+void test_resolve_linked_path()
+{
+    using unravel::asset_references::resolve_linked_path;
+    check_eq(resolve_linked_path("app:/data/ui/menu.rhtml", "Common.rcss"), "app:/data/ui/Common.rcss",
+             "a relative link reads from the document's folder");
+    check_eq(resolve_linked_path("app:/data/ui/menu.rhtml", "../images/a.png"), "app:/data/images/a.png",
+             "a link may climb folders inside its protocol");
+    check_eq(resolve_linked_path("app:/data/ui/menu.rhtml", "engine:/data/ui/rml.rcss"), "engine:/data/ui/rml.rcss",
+             "a protocol link is kept as written");
+    check(resolve_linked_path("app:/menu.rhtml", "../outside.rcss").empty(), "a link out of the protocol's root is none");
+    check_eq(resolve_linked_path("app:/menu.rhtml", "..icons.png"), "app:/..icons.png",
+             "a name that starts with two dots stays inside");
+    check(resolve_linked_path("menu.rhtml", "Common.rcss").empty(), "a document without a protocol links nothing");
+}
+
 void run_asset_references_suite(rtti::context&)
 {
     RUN_CASE(test_quoted_uids());
     RUN_CASE(test_quoted_protocol_paths());
     RUN_CASE(test_ui_linked_paths());
     RUN_CASE(test_scan_edge_cases());
+    RUN_CASE(test_resolve_linked_path());
 }
 
 } // namespace

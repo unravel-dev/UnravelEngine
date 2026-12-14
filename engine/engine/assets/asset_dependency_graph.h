@@ -1,6 +1,7 @@
 #pragma once
 #include <engine/engine_export.h>
 
+#include <hpp/string_view.hpp>
 #include <uuid/uuid.h>
 
 #include <functional>
@@ -11,6 +12,8 @@ namespace unravel
 class asset_manager;
 class material;
 class mesh;
+struct animation_controller;
+struct foliage_type;
 struct prefab;
 
 namespace asset_deps
@@ -34,6 +37,11 @@ namespace asset_deps
 //------------------------------------------------------------------------------
 ENGINE_EXPORT auto get_referenced_uids(const material& m) -> std::vector<hpp::uuid>;
 ENGINE_EXPORT auto get_referenced_uids(const mesh& m) -> std::vector<hpp::uuid>;
+/// The clips the controller's states and blend points play. The preview model is for authoring only: a running
+/// controller never reads it.
+ENGINE_EXPORT auto get_referenced_uids(const animation_controller& c) -> std::vector<hpp::uuid>;
+/// The plant's mesh, its material slots and its impostor textures.
+ENGINE_EXPORT auto get_referenced_uids(const foliage_type& f) -> std::vector<hpp::uuid>;
 
 //------------------------------------------------------------------------------
 // prefab -> the prefabs instanced inside it.
@@ -53,6 +61,10 @@ ENGINE_EXPORT auto get_referenced_uids(const mesh& m) -> std::vector<hpp::uuid>;
 // rather than throwing.
 //------------------------------------------------------------------------------
 ENGINE_EXPORT auto get_referenced_uids(const prefab& p) -> std::vector<hpp::uuid>;
+
+/// Whether the value at path[depth] of a document walk (the names from the root down to it) sits directly in a
+/// `prefab_component`'s `source`: the reference of a nested instance to the prefab it instances.
+ENGINE_EXPORT auto is_in_prefab_source(const std::vector<hpp::string_view>& path, size_t depth) -> bool;
 
 //------------------------------------------------------------------------------
 // Reverse-dependency lookup over the currently-loaded asset set.
