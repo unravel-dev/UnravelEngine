@@ -7,10 +7,12 @@
 #include <hpp/concepts.hpp>
 #include <hpp/string_view.hpp>
 
+#include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include <stack>
 #include <unordered_map>
@@ -402,6 +404,20 @@ inline auto try_serialize_direct(Archive& ar,
         if(!ar.hasNextName(t.name))
         {
             serialization::note_failed_lookup();
+            return false;
+        }
+    }
+
+    if constexpr(!is_loading_archive<Archive>() && ser20::traits::is_text_archive_v<Archive> &&
+                 std::is_floating_point_v<std::remove_cvref_t<T>>)
+    {
+        // A text document has no number for NaN or infinity, and writing one would leave the whole document
+        // unreadable. The value is left out instead, so a load keeps the field's default.
+        if(!std::isfinite(t.value))
+        {
+            serialization::log_warning(std::string("The value '") + (t.name != nullptr ? t.name : "") +
+                                           "' is not a number or is infinite, so it was left out of the document.",
+                                       loc);
             return false;
         }
     }

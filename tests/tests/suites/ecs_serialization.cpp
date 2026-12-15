@@ -77,6 +77,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -8429,6 +8430,55 @@ void test_converted_document_loads_the_same()
     check_eq(save_scene_json(dst), json, "the scene loaded from it saves to the same JSON");
 }
 
+void test_non_finite_component_floats_left_out_of_text()
+{
+    begin_test("a component float that is NaN or infinite is left out of a text document, and a binary one keeps it");
+
+    const float infinity = std::numeric_limits<float>::infinity();
+    scene src("src");
+    auto sky = src.create_entity("sky");
+    sky.emplace<skylight_component>().set_irradiance_tint(
+        math::color(std::numeric_limits<float>::quiet_NaN(), infinity, -infinity, 0.5f));
+    const auto json = save_scene_json(src);
+    simdjson::dom::parser parser;
+    simdjson::dom::element root;
+    check(parser.parse(json.data(), json.size()).get(root) == simdjson::SUCCESS && json.find("irradiance_tint") != std::string::npos,
+          "the scene's JSON stays valid, with the tint's values that are numbers");
+
+    std::string error;
+    const auto converted = serialization::json_to_binary_document(json, error);
+    const auto binary = save_scene_binary(src);
+    struct document
+    {
+        const char* format;
+        hpp::string_view bytes;
+        bool keeps_non_finite;
+    };
+    const document documents[] = {
+        {"JSON: ", hpp::string_view(json), false},
+        {"converted: ", hpp::string_view(reinterpret_cast<const char*>(converted.data()), converted.size()), false},
+        {"binary: ", hpp::string_view(binary), true},
+    };
+    for(const auto& doc : documents)
+    {
+        scene dst("dst");
+        const bool is_loaded = load_from_view(doc.bytes, dst);
+        bool is_expected = false;
+        dst.registry->view<skylight_component>().each(
+            [&](auto, auto&& loaded)
+            {
+                const auto& tint = loaded.get_irradiance_tint().value;
+                const bool is_kept = std::isnan(tint.r) && tint.g == infinity && tint.b == -infinity;
+                const bool is_default = tint.r == 1.0f && tint.g == 1.0f && tint.b == 1.0f;
+                is_expected = (doc.keeps_non_finite ? is_kept : is_default) && tint.a == 0.5f;
+            });
+        check(is_loaded && is_expected,
+              std::string(doc.format) +
+                  (doc.keeps_non_finite ? "the scene loads with the tint's NaN and infinities"
+                                        : "the scene loads, the tint's other values keep their defaults and alpha reads"));
+    }
+}
+
 void test_broken_binary_documents_are_refused()
 {
     begin_test("a broken binary document fails its load without reading past its end");
@@ -9068,6 +9118,7 @@ void run_ecs_serialization_cases()
     {
         RUN_CASE(test_binary_document_round_trip());
         RUN_CASE(test_converted_document_loads_the_same());
+        RUN_CASE(test_non_finite_component_floats_left_out_of_text());
         RUN_CASE(test_broken_binary_documents_are_refused());
         RUN_CASE(test_scene_roundtrip_preserves_hierarchy());
         RUN_CASE(test_scene_roundtrip_preserves_uids());

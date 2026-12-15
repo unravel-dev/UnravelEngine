@@ -4,6 +4,7 @@
 #include <engine/events.h>
 #include <engine/rendering/renderer.h>
 
+#include <filesystem/atomic_file.h>
 #include <logging/logging.h>
 #include <ospp/window.h>
 #include <serialization/associative_archive.h>
@@ -15,6 +16,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <tuple>
 
 namespace unravel
@@ -205,18 +207,15 @@ auto parse_resolution(const std::string& text, usize32_t& size, std::uint32_t& r
 
 auto save_display_options(const fs::path& file, const display_options& options) -> bool
 {
-    fs::error_code err;
-    fs::create_directories(file.parent_path(), err);
-    std::ofstream stream(file);
-    if(!stream.good())
-    {
-        return false;
-    }
+    std::ostringstream stream;
     {
         auto ar = ser20::create_oarchive_associative(stream);
         try_save(ar, ser20::make_nvp("display_options", options));
     }
-    return stream.good();
+    fs::error_code err;
+    fs::create_directories(file.parent_path(), err);
+    fs::write_file_atomically(file, stream.str(), err);
+    return !err;
 }
 
 auto load_display_options(const fs::path& file, display_options& options) -> bool

@@ -11,6 +11,9 @@
 
 #include <engine/ecs/ecs.h>
 #include <engine/assets/asset_load.h>
+#include <engine/saves/preferences.h>
+#include <engine/saves/save_slots.h>
+#include <engine/saves/user_file_queue.h>
 
 #include "events.h"
 #include <engine/settings/boot_config.h>
@@ -346,6 +349,9 @@ auto engine::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     ctx.add<asset_manager>(ctx);
     ctx.add<ecs>();
     ctx.add<asset_loader>();
+    ctx.add<user_file_queue>();
+    ctx.add<preferences>();
+    ctx.add<save_slots>();
     ctx.add<rendering_system>();
     ctx.add<surface_cache_system>();
     ctx.add<transform_system>();
@@ -485,6 +491,20 @@ auto engine::init_systems(const cmd_line::parser& parser) -> bool
         return false;
     }
     if(!ls.check(ctx.get_cached<asset_loader>().init(ctx)))
+    {
+        return false;
+    }
+
+    ls.begin_module("Saves");
+    if(!ls.check(ctx.get_cached<user_file_queue>().init(ctx)))
+    {
+        return false;
+    }
+    if(!ls.check(ctx.get_cached<preferences>().init(ctx)))
+    {
+        return false;
+    }
+    if(!ls.check(ctx.get_cached<save_slots>().init(ctx)))
     {
         return false;
     }
@@ -643,6 +663,20 @@ auto engine::deinit() -> bool
         return false;
     }
 
+    // After the scripts, whose last saves and preferences are queued by now: every queued write ends before quitting.
+    if(!ctx.get_cached<save_slots>().deinit(ctx))
+    {
+        return false;
+    }
+    if(!ctx.get_cached<preferences>().deinit(ctx))
+    {
+        return false;
+    }
+    if(!ctx.get_cached<user_file_queue>().deinit(ctx))
+    {
+        return false;
+    }
+
 
     if(!ctx.get_cached<input_system>().deinit(ctx))
     {
@@ -783,6 +817,9 @@ auto engine::destroy() -> bool
     ctx.remove<transform_system>();
     ctx.remove<surface_cache_system>();
     ctx.remove<rendering_system>();
+    ctx.remove<save_slots>();
+    ctx.remove<preferences>();
+    ctx.remove<user_file_queue>();
     ctx.remove<asset_loader>();
     ctx.remove<ecs>();
 
