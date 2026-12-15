@@ -1,6 +1,7 @@
 #pragma once
 #include <engine/scripting/ecs/components/script_component.h>
 #include <reflection/reflection.h>
+#include <serialization/associative_archive.h>
 #include <serialization/serialization.h>
 
 #include <hpp/optional.hpp>
@@ -39,6 +40,21 @@ SAVE_EXTERN(script_component::script_object);
 
 auto save_to_stream(std::ostream& stream, entt::const_handle e, const script_component::script_object& obj) -> bool;
 auto load_from_stream(std::istream& stream, entt::handle e, script_component::script_object& obj) -> bool;
+
+/**
+ * @brief Writes the public fields and properties of @p object into @p ar under @p name, as a script's members are
+ *        saved, whatever its type: for objects a host keeps that are no script, such as C# windows and a game's saves.
+ *        An Entity member is written as a link to nothing, since the object belongs to no scene.
+ * @return False when the save failed, as the log says.
+ */
+auto save_members(ser20::oarchive_associative_t& ar, const char* name, const dotnet::object& object) -> bool;
+
+/**
+ * @brief Loads into @p object the members @p ar holds under @p name, as save_members wrote them. A member that does
+ *        not load keeps its value, and an Entity member loads as no entity.
+ * @return False when the object does not read.
+ */
+auto load_members(ser20::iarchive_associative_t& ar, const char* name, dotnet::object& object) -> bool;
 
 /**
  * @brief Writes the public fields and properties of @p object as a script's members are saved, whatever its type: for

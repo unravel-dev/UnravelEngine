@@ -31,6 +31,7 @@
 #include <engine/meta/layers/layer_mask.hpp>
 #include <graphics/texture.h>
 #include <hpp/finally.hpp>
+#include <hpp/optional.hpp>
 #include <uuid/uuid.h>
 
 #include <map>
@@ -114,6 +115,89 @@ namespace
     {
         return std::exchange(is_member_owner_pending, false);
     }
+
+    /// The key the member being loaded reads from when it is not the member's name: the former name its
+    /// [FormerName] gives, for a document written before the rename. The first read of a key takes it, so what the
+    /// member holds reads under its own names.
+    thread_local const char* member_load_key{};
+
+    /// The key to read the member @p name from: its former name while a former_key_scope points there, else @p name.
+    auto take_member_load_key(const std::string& name) -> const char*
+    {
+        const char* key = std::exchange(member_load_key, nullptr);
+        return key != nullptr ? key : name.c_str();
+    }
+
+    /// The name a member's [FormerName] gives; empty without one.
+    template<typename Member>
+    auto get_former_name(const Member& member) -> std::string
+    {
+        if(!member.has_attribute("FormerNameAttribute"))
+        {
+            return {};
+        }
+        const auto attribute = member.get_attribute("FormerNameAttribute");
+        if(!attribute.valid())
+        {
+            return {};
+        }
+        const auto name = attribute.get_type().get_property("name");
+        if(!name.is_valid())
+        {
+            return {};
+        }
+        return dotnet::make_property_invoker<std::string>(name).get_value(attribute);
+    }
+
+    /**
+     * @brief Points the load of one member at the key its [FormerName] gives, when the document has that key and not
+     *        the member's own: a document written before the member was renamed. The path filter is asked about the
+     *        member's own name, as try_load_former does.
+     */
+    class former_key_scope
+    {
+    public:
+        template<typename Archive, typename Member>
+        former_key_scope(const Archive& ar, const Member& member)
+        {
+            // The attribute names are cached per member: most members have none and never ask the archive.
+            former_ = get_former_name(member);
+            if(former_.empty())
+            {
+                return;
+            }
+            const std::string name = member.get_name();
+            if(ar.hasNextName(name.c_str()) || !ar.hasNextName(former_.c_str()))
+            {
+                former_.clear();
+                return;
+            }
+            property_.emplace(name);
+            // The former key takes no segment of its own: the member's is already there.
+            skip_.emplace(true);
+            member_load_key = former_.c_str();
+        }
+
+        ~former_key_scope()
+        {
+            member_load_key = nullptr;
+            // A member whose loader read no key leaves the skip set: the next member's segment must not be the one
+            // skipped.
+            auto* path_ctx = serialization::get_path_context();
+            if(skip_ && path_ctx != nullptr)
+            {
+                path_ctx->ignore_next_push = false;
+            }
+        }
+
+        former_key_scope(const former_key_scope&) = delete;
+        auto operator=(const former_key_scope&) -> former_key_scope& = delete;
+
+    private:
+        std::string former_;
+        hpp::optional<serialization::path_segment_guard> property_;
+        hpp::optional<serialization::path_skip_segment_guard> skip_;
+    };
 }
 
 REFLECT(script_component)
@@ -328,7 +412,7 @@ struct mono_loader
         if(is_supported_type<T>(invoker.get_type()))
         {
             T val{};
-            if(try_load(ar, ser20::make_nvp(invoker.get_name(), val)))
+            if(try_load(ar, ser20::make_nvp(take_member_load_key(invoker.get_name()), val)))
             {
                 invoker.set_value(obj, val);
             }
@@ -389,7 +473,7 @@ struct mono_loader<Archive, script_gradient_member>
         }
         auto& ar = static_cast<Archive&>(arbase);
         math::gradient<math::color> value;
-        if(!try_load(ar, ser20::make_nvp(invoker.get_name(), value)))
+        if(!try_load(ar, ser20::make_nvp(take_member_load_key(invoker.get_name()), value)))
         {
             return false;
         }
@@ -445,7 +529,7 @@ struct mono_loader<Archive, std::string>
         if(is_supported_type<std::string>(invoker.get_type()))
         {
             std::string val{};
-            if(try_load(ar, ser20::make_nvp(invoker.get_name(), val)))
+            if(try_load(ar, ser20::make_nvp(take_member_load_key(invoker.get_name()), val)))
             {
                 invoker.set_value(obj, val);
             }
@@ -511,7 +595,7 @@ struct mono_loader<Archive, entt::entity>
         if(is_supported_type<entt::entity>(invoker.get_type()))
         {
             ser20::entity_handle_link val{};
-            if(try_load(ar, ser20::make_nvp(invoker.get_name(), val)))
+            if(try_load(ar, ser20::make_nvp(take_member_load_key(invoker.get_name()), val)))
             {
                 invoker.set_value(obj, val.handle.entity());
             }
@@ -623,7 +707,7 @@ struct mono_loader<Archive, asset_handle<T>>
         if(is_supported_type<asset_handle<T>>(invoker.get_type()))
         {
             asset_handle<T> val{};
-            if(try_load(ar, ser20::make_nvp(invoker.get_name(), val)))
+            if(try_load(ar, ser20::make_nvp(take_member_load_key(invoker.get_name()), val)))
             {
                 set_script_asset(obj, invoker, val);
                 return true;
@@ -825,7 +909,7 @@ void try_load_mono_collection(Archive& ar, dotnet::object& obj, const Invoker& i
         elements.container = get_mono_collection_elements(obj, invoker);
     }
     auto current_pins = dotnet::pin_vector_elements(elements.container);
-    if(!try_load(ar, ser20::make_nvp(invoker.get_name(), elements)))
+    if(!try_load(ar, ser20::make_nvp(unravel::take_member_load_key(invoker.get_name()), elements)))
     {
         return;
     }
@@ -902,7 +986,7 @@ void try_load_mono_dictionary(Archive& ar, dotnet::object& obj, const Invoker& i
         return;
     }
     mono_dictionary_entries entries{{arguments[0], {}}, {arguments[1], {}}};
-    if(!try_load(ar, ser20::make_nvp(invoker.get_name(), entries)))
+    if(!try_load(ar, ser20::make_nvp(unravel::take_member_load_key(invoker.get_name()), entries)))
     {
         return;
     }
@@ -1499,6 +1583,7 @@ LOAD(dotnet::object)
         }
         load_mono_member(type, field.get_name(), [&]()
         {
+            const former_key_scope former(ar, field);
             const auto& field_type = field.get_type();
             auto field_serilizer = get_field_serilizer(field_type.get_name());
             if(field_serilizer)
@@ -1527,10 +1612,17 @@ LOAD(dotnet::object)
                 // Recursively handle serializable nested objects
                 auto invoker = dotnet::make_field_invoker<dotnet::object>(field);
                 auto nested_obj = invoker.get_value(obj);
+                const std::string name = field.get_name();
+                const char* key = take_member_load_key(name);
+                if(!nested_obj.valid() && ar.hasNextName(key))
+                {
+                    // A member that holds null loads as a new object of its declared type when the document has it.
+                    nested_obj = field_type.new_instance();
+                }
                 if(nested_obj.valid())
                 {
                     auto pinned_nested = dotnet::make_object_pinned(nested_obj);
-                    try_load(ar, ser20::make_nvp(field.get_name(), nested_obj));
+                    try_load(ar, ser20::make_nvp(key, nested_obj));
                     invoker.set_value(obj, nested_obj);
                 }
             }
@@ -1545,6 +1637,7 @@ LOAD(dotnet::object)
         }
         load_mono_member(type, prop.get_name(), [&]()
         {
+            const former_key_scope former(ar, prop);
             const auto& prop_type = prop.get_type();
             auto prop_serilizer = get_property_serilizer(prop_type.get_name());
             if(prop_serilizer)
@@ -1573,10 +1666,17 @@ LOAD(dotnet::object)
                 // Recursively handle serializable nested objects
                 auto invoker = dotnet::make_property_invoker<dotnet::object>(prop);
                 auto nested_obj = invoker.get_value(obj);
+                const std::string name = prop.get_name();
+                const char* key = take_member_load_key(name);
+                if(!nested_obj.valid() && ar.hasNextName(key))
+                {
+                    // A member that holds null loads as a new object of its declared type when the document has it.
+                    nested_obj = prop_type.new_instance();
+                }
                 if(nested_obj.valid())
                 {
                     auto pinned_nested = dotnet::make_object_pinned(nested_obj);
-                    try_load(ar, ser20::make_nvp(prop.get_name(), nested_obj));
+                    try_load(ar, ser20::make_nvp(key, nested_obj));
                     invoker.set_value(obj, nested_obj);
                 }
             }
@@ -1853,31 +1953,27 @@ auto load_from_stream(std::istream& stream, entt::handle e, script_component::sc
     return was_successful;
 }
 
-auto save_members_to_string(const dotnet::object& object) -> std::string
+auto save_members(ser20::oarchive_associative_t& ar, const char* name, const dotnet::object& object) -> bool
 {
     // The save names no registry, so Entity members are written as links to nothing.
     const bool pushed = push_save_context();
-    std::ostringstream stream;
     bool is_saved = false;
     try
     {
-        {
-            ser20::oarchive_associative_t ar(stream);
-            is_member_owner_pending = true;
-            ar(ser20::make_nvp("members", object));
-        }
+        is_member_owner_pending = true;
+        ar(ser20::make_nvp(name, object));
         is_saved = true;
     }
     catch(const std::exception& e)
     {
-        APPLOG_WARNING("The members of {} were not saved: {}", object.get_type().get_fullname(), e.what());
+        APPLOG_WARNING("The members of {} were not saved. {}", object.get_type().get_fullname(), e.what());
     }
     is_member_owner_pending = false;
     pop_save_context(pushed);
-    return is_saved ? stream.str() : std::string{};
+    return is_saved;
 }
 
-auto load_members_from_string(const std::string& saved, dotnet::object& object) -> bool
+auto load_members(ser20::iarchive_associative_t& ar, const char* name, dotnet::object& object) -> bool
 {
     // The links of Entity members point at nothing, as they were saved: a registry of no scene reads them.
     entt::registry no_scene;
@@ -1885,19 +1981,43 @@ auto load_members_from_string(const std::string& saved, dotnet::object& object) 
     bool is_loaded = false;
     try
     {
-        std::istringstream stream(saved);
-        ser20::iarchive_associative_t ar(stream);
         is_member_owner_pending = true;
-        ar(ser20::make_nvp("members", object));
+        ar(ser20::make_nvp(name, object));
         is_loaded = true;
     }
     catch(const std::exception& e)
     {
-        APPLOG_WARNING("The saved members of {} did not load: {}", object.get_type().get_fullname(), e.what());
+        APPLOG_WARNING("The saved members of {} did not load. {}", object.get_type().get_fullname(), e.what());
     }
     is_member_owner_pending = false;
     pop_load_context(pushed);
     return is_loaded;
+}
+
+auto save_members_to_string(const dotnet::object& object) -> std::string
+{
+    std::ostringstream stream;
+    bool is_saved = false;
+    {
+        ser20::oarchive_associative_t ar(stream);
+        is_saved = save_members(ar, "members", object);
+    }
+    return is_saved ? stream.str() : std::string{};
+}
+
+auto load_members_from_string(const std::string& saved, dotnet::object& object) -> bool
+{
+    try
+    {
+        std::istringstream stream(saved);
+        ser20::iarchive_associative_t ar(stream);
+        return load_members(ar, "members", object);
+    }
+    catch(const std::exception& e)
+    {
+        APPLOG_WARNING("The saved members of {} did not load. {}", object.get_type().get_fullname(), e.what());
+        return false;
+    }
 }
 
 auto replace_script(entt::handle e,

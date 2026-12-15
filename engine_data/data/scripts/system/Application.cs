@@ -15,7 +15,8 @@ namespace Unravel.Core
         /// when Product is empty), in the user's application data. On Android it is a folder of the
         /// game's internal storage, the only one its backup keeps. Play mode uses the
         /// same folder as the deployed game. The folder exists; the path has forward slashes and no
-        /// trailing separator.
+        /// trailing separator. Keep settings in <see cref="Preferences"/> and progress in
+        /// <see cref="Saves"/>, which write their files here safely; files of your own belong here too.
         /// </summary>
         public static string persistentDataPath
         {

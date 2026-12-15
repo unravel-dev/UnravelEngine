@@ -160,6 +160,31 @@ namespace Unravel.Core
     }
 
     /// <summary>
+    /// Keeps the value of a renamed field or property: scenes, prefabs and saves written before the rename hold it
+    /// under the former name, and it loads from there while the file has no value under the new one. Saving writes
+    /// the new name.
+    /// </summary>
+    /// <example><code>
+    /// [FormerName("hp")]
+    /// public int health;
+    /// </code></example>
+    [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property, Inherited = true, AllowMultiple = false)]
+    public sealed class FormerNameAttribute : Attribute
+    {
+        /// <summary>
+        /// Initializes a new instance of the <see cref="FormerNameAttribute"/> class.
+        /// </summary>
+        /// <param name="name">The member's name before the rename.</param>
+        public FormerNameAttribute(string name)
+        {
+            this.name = name;
+        }
+
+        /// <summary>The member's name before the rename.</summary>
+        public string name { get; }
+    }
+
+    /// <summary>
     /// Hides a field or property from the Inspector and from saving: the member keeps the value its code gives it.
     /// </summary>
     [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property, Inherited = true, AllowMultiple = false)]

@@ -44,6 +44,7 @@ auto script_system::bind_internal_calls(rtti::context& ctx) -> bool
     register_post_process_material_script_bindings();
     register_assets_script_bindings();
     register_gizmos_script_bindings();
+    register_saves_script_bindings();
     register_input_script_bindings();
     register_physics_script_bindings();
     register_navigation_script_bindings();

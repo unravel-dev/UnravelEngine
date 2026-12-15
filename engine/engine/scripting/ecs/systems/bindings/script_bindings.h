@@ -51,5 +51,6 @@ void forget_navigation_script_requests();
 void register_ik_script_bindings();
 void register_ik_component_script_bindings();
 void register_gizmos_script_bindings();
+void register_saves_script_bindings();
 
 } // namespace unravel
