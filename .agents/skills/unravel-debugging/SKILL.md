@@ -98,8 +98,8 @@ Performance
   frame snapshots while recording (stopped, recording, paused).
 - MCP: `profiler_get_cpu_scopes` (wall ms per scope name, averaged over frames, prefix filter)
   starts a stopped profiler, so its first call returns no frames; `profiler_get_gpu_passes`
-  reads bgfx's per-view GPU times; `stats_get` returns what the overlay shows, bgfx texture and
-  render-target memory included.
+  reads bgfx's per-view GPU times; `stats_get` returns what the overlay shows, with GPU memory by
+  type (`memory.by_type`).
 - Players: `--gfx-profile` logs every render pass's GPU time every few seconds,
   `--gfx-frame-log` the frame and GPU frame times without per-pass timers, `--gfx-stats` draws
   bgfx's statistics over the frame (`--gfx-stats-gesture`: a four-finger tap toggles them), and
@@ -118,9 +118,14 @@ Performance
   test suites cannot see a budget: suite "texture residency" drives a registry of its own.
 - Check paging under real pressure, not only under a manual budget: a manual budget counts the
   engine's own bytes exactly, while the automatic one judges bgfx's memory stats, which lag a few
-  frames, move with the OS budget, and on Vulkan keep up to 128 MiB of freed allocations for reuse.
+  frames and move with the OS budget. bgfx keeps freed memory in its pools (Vulkan also caches up
+  to 128 MiB of freed allocations), so a drop seldom lowers `gpuMemoryUsed`: drops, rises and loads
+  count `memoryPoolFree` as room (`gfx::eviction::judge_device_usage`) until the device with the
+  safety margin is past its hard limit, where they count it as used.
   In an editor on Vulkan or D3D12, MCP `gpu_eviction_test` `simulate_gpu` (or the profiler's
-  simulated GPU sizes) reserves real GPU memory. The drop goes from the soft budget down to the
+  simulated GPU sizes) reserves real GPU memory. The reserve counts the device's whole usage, while
+  paging judges it less `memory.pool_free_bytes`: to start drops, leave the pool free space less
+  room than the soft budget asks. The drop goes from the soft budget down to the
   target (85% and 75% of the GPU by default, 2.3 GB on a 24 GB card): a scene with less to evict
   never reaches it, so narrow `graphics.eviction.target_fraction` to also test a target it reaches.
 - Windows drivers page GPU memory out when it runs short; the Linux and Android drivers do not, so there a

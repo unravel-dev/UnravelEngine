@@ -587,8 +587,10 @@ void draw_paging_rows()
                               format_bytes(static_cast<std::uint64_t>(evict_stats.budget_used_bytes)),
                               format_bytes(static_cast<std::uint64_t>(evict_stats.budget_bytes)),
                               is_over_budget ? " over" : ""),
-                  "GPU memory used against the eviction budget. Past the budget, resources are\n"
-                  "evicted down to the target, the mark on the bar. Red while over budget.",
+                  "Memory that paging compares against the eviction budget: the GPU's usage\n"
+                  "without the space the renderer's pools hold free, or the engine's own resources\n"
+                  "under a manual budget. Past the budget, resources are evicted down to the\n"
+                  "target, the mark on the bar. Red while over budget.",
                   ImGui::GetColorU32(is_over_budget ? COLOR_BAD : get_memory_color(percent))});
         const float target_fraction = static_cast<float>(static_cast<double>(evict_stats.target_bytes) /
                                                          static_cast<double>(evict_stats.budget_bytes));

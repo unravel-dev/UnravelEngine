@@ -591,6 +591,36 @@ auto get_frame_gpu_ms(const bgfx::Stats& stats) -> double
     return static_cast<double>(stats.gpuTimeEnd - stats.gpuTimeBegin) * 1000.0 / static_cast<double>(stats.gpuTimerFreq);
 }
 
+auto is_memory_measured_by_type(const bgfx::Stats& stats) -> bool
+{
+    // A renderer that measures its memory reports every type; bgfx alone fills only its texture and render target
+    // estimates and marks the rest unreported, Internal among them.
+    return get_memory_used(stats, bgfx::MemoryType::Internal).has_value();
+}
+
+namespace
+{
+/// A memory number of bgfx's stats in bytes, or nothing for the -INT64_MAX bgfx marks an unreported number with.
+auto get_reported_memory(std::int64_t bytes) -> hpp::optional<std::uint64_t>
+{
+    if(bytes == -INT64_MAX)
+    {
+        return hpp::nullopt;
+    }
+    return static_cast<std::uint64_t>(std::max<std::int64_t>(0, bytes));
+}
+} // namespace
+
+auto get_memory_used(const bgfx::Stats& stats, bgfx::MemoryType::Enum type) -> hpp::optional<std::uint64_t>
+{
+    return get_reported_memory(stats.memoryUsed[type]);
+}
+
+auto get_memory_pool_free(const bgfx::Stats& stats) -> hpp::optional<std::uint64_t>
+{
+    return get_reported_memory(stats.memoryPoolFree);
+}
+
 auto screen_quad(float dest_width, float dest_height, float depth, float width, float height) -> uint64_t
 {
     float texture_half = get_half_texel();

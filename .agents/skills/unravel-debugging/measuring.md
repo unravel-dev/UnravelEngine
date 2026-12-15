@@ -105,7 +105,12 @@ to measure, and the timing setups. GI and shader measuring add their own traps
 
 ## Memory
 
-- GPU memory bgfx tracks: MCP `stats_get` (texture and render-target memory).
+- GPU memory bgfx tracks: MCP `stats_get` `memory.by_type` or the profiler's GPU Resources
+  section. Vulkan, Direct3D 12 and Metal measure each type (`measured_by_type`); elsewhere
+  textures and render targets are bgfx's estimates. Pool free space (`memory.pool_free_bytes`,
+  the profiler's Pool Free row) is Internal on Vulkan and part of Texture and Buffer on
+  Direct3D 12. bgfx releases a pool block only when its allocator is over half free, so an
+  eviction can free textures without lowering the total; the pool free space grows instead.
 - What the driver commits for a process (Windows):
   `Get-Counter '\GPU Process Memory(pid_<PID>_*)\Dedicated Usage'` summed over its instances,
   median of 5 samples, about 10 s after a toggle. Toggle the feature within one session and

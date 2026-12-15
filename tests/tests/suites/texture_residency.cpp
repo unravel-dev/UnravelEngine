@@ -34,12 +34,18 @@
  *     fits, its tail at least, and keeps the copy it has when nothing sharper fits; anything else is
  *     created whole;
  *   - the margin under the hard limit is 2% (64 MiB at least), and 256 MiB plus 4% for a device budget
- *     on a driver that does not page GPU memory.
+ *     on a driver that does not page GPU memory;
+ *   - GPU memory by type reads bgfx's tracker: a type the backend does not report is empty, and the
+ *     backend measures by type when it reports Internal;
+ *   - the device's usage counts the memory bgfx's pools hold free as room, for drops, rises and loads,
+ *     until the device's usage with the queued creates is past the hard limit; drops credit the recent
+ *     releases, rises add the recent creates, and neither goes below zero.
  */
 
 #include "../tests.h"
 
 #include <graphics/eviction_registry.h>
+#include <graphics/graphics.h>
 #include <graphics/residency_planner.h>
 
 #include <bx/platform.h>
@@ -726,15 +732,24 @@ void test_recent_traffic_spans_the_frames_in_flight()
     check_eq(registry.peek_recent_created_bytes(), full, "the load path reads the same");
     registry.on_frame_submitted();
     check_eq(registry.get_recent_traffic().created, full, "it stays counted after the frame is submitted");
-    registry.on_frame_submitted();
-    registry.on_frame_submitted();
-    check_eq(registry.get_recent_traffic().created, full, "and while the frame may still be in flight");
+    for(std::size_t frame = 1; frame < gfx::eviction_registry::k_traffic_frames; ++frame)
+    {
+        registry.on_frame_submitted();
+    }
+    check_eq(registry.get_recent_traffic().created, full, "and while bgfx's stats may not show it");
     check_eq(registry.peek_recent_created_bytes(), full, "the load path still counts it");
     registry.on_frame_submitted();
-    check_eq(registry.get_recent_traffic().created, 0, "three frames after its own, bgfx's stats show it");
+    check_eq(registry.get_recent_traffic().created, 0, "once bgfx's stats show it, it is no longer counted");
     check_eq(registry.peek_recent_created_bytes(), 0, "and the load path stops counting it");
     texture.reset();
     check_eq(registry.get_recent_traffic().released, full, "an unregister counts as released");
+    for(std::size_t frame = 0; frame < gfx::eviction_registry::k_traffic_frames; ++frame)
+    {
+        registry.on_frame_submitted();
+    }
+    check_eq(registry.get_recent_traffic().released, full, "a release stays credited as long as a create counts");
+    registry.on_frame_submitted();
+    check_eq(registry.get_recent_traffic().released, 0, "and is no longer credited once bgfx's stats show it");
 }
 
 void test_restore_all_is_no_read()
@@ -893,6 +908,79 @@ void test_safety_margins()
           "the Linux and Android drivers do not page GPU memory, the others do");
 }
 
+void test_memory_by_type_reads_the_tracker()
+{
+    bgfx::Stats stats{};
+    for(auto& used : stats.memoryUsed)
+    {
+        used = -INT64_MAX;
+    }
+    stats.memoryUsed[bgfx::MemoryType::Texture] = 300;
+    stats.memoryUsed[bgfx::MemoryType::RenderTarget] = 0;
+    check(!gfx::is_memory_measured_by_type(stats), "bgfx's own estimates alone are not a measurement");
+    check(gfx::get_memory_used(stats, bgfx::MemoryType::Texture) == hpp::optional<std::uint64_t>(300),
+          "an estimate reads as it is");
+    check(gfx::get_memory_used(stats, bgfx::MemoryType::RenderTarget) == hpp::optional<std::uint64_t>(0),
+          "zero bytes is a value, not a missing type");
+    check(!gfx::get_memory_used(stats, bgfx::MemoryType::Buffer), "a type the backend does not report is empty");
+
+    stats.memoryUsed[bgfx::MemoryType::Internal] = 64;
+    stats.memoryUsed[bgfx::MemoryType::Buffer] = -16;
+    check(gfx::is_memory_measured_by_type(stats), "a reported Internal means the backend measures every type");
+    check(gfx::get_memory_used(stats, bgfx::MemoryType::Buffer) == hpp::optional<std::uint64_t>(0),
+          "a count that ran below zero reads as zero");
+
+    stats.memoryPoolFree = -INT64_MAX;
+    check(!gfx::get_memory_pool_free(stats), "pool space the backend does not report is empty");
+    stats.memoryPoolFree = 48;
+    check(gfx::get_memory_pool_free(stats) == hpp::optional<std::uint64_t>(48), "pool space reads as reported");
+}
+
+void test_device_usage_counts_pool_free_as_room()
+{
+    constexpr std::uint64_t k_mib = 1024 * 1024;
+    namespace ev = gfx::eviction;
+
+    ev::device_usage usage;
+    usage.used = 900 * k_mib;
+    usage.queued = 20 * k_mib;
+    usage.recent_created = 50 * k_mib;
+    usage.recent_released = 30 * k_mib;
+    ev::budget_state budget;
+    budget.hard_limit_bytes = 1000 * k_mib;
+    auto judged = ev::judge_device_usage(usage, budget);
+    check_eq(judged.for_drops, 890 * k_mib, "without pool space, drops judge the used and queued bytes less the releases");
+    check_eq(judged.for_rises, 950 * k_mib, "without pool space, rises judge the used bytes and the recent creates");
+
+    usage.pool_free = 200 * k_mib;
+    judged = ev::judge_device_usage(usage, budget);
+    check_eq(judged.for_drops, 690 * k_mib, "drops count the free pool space as room");
+    check_eq(judged.for_rises, 750 * k_mib, "rises count the free pool space as room");
+
+    usage.queued = 101 * k_mib;
+    judged = ev::judge_device_usage(usage, budget);
+    check_eq(judged.for_drops, 971 * k_mib, "past the hard limit, pool space is no room for drops");
+    check_eq(judged.for_rises, 950 * k_mib, "past the hard limit, pool space is no room for rises");
+
+    usage.queued = 100 * k_mib;
+    judged = ev::judge_device_usage(usage, budget);
+    check_eq(judged.for_drops, 770 * k_mib, "at the hard limit, pool space is still room");
+
+    budget.safety_margin_bytes = 1 * k_mib;
+    judged = ev::judge_device_usage(usage, budget);
+    check_eq(judged.for_drops, 970 * k_mib, "past the hard limit's safety margin, pool space is no room for drops");
+    check_eq(judged.for_rises, 950 * k_mib, "past the hard limit's safety margin, pool space is no room for rises");
+
+    budget.hard_limit_bytes = 0;
+    judged = ev::judge_device_usage(usage, budget);
+    check_eq(judged.for_rises, 750 * k_mib, "without a hard limit, pool space is room");
+
+    usage.pool_free = 2000 * k_mib;
+    judged = ev::judge_device_usage(usage, budget);
+    check_eq(judged.for_drops, std::uint64_t(0), "drops judge no less than nothing");
+    check_eq(judged.for_rises, std::uint64_t(0), "rises judge no less than nothing");
+}
+
 void test_admissions_hold_to_the_limit()
 {
     constexpr std::uint64_t k_mib = 1024 * 1024;
@@ -972,6 +1060,8 @@ void run_texture_residency_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_budgets_read_whole_while_published());
     RUN_CASE(test_draw_creates_fit_under_the_hard_limit());
     RUN_CASE(test_safety_margins());
+    RUN_CASE(test_memory_by_type_reads_the_tracker());
+    RUN_CASE(test_device_usage_counts_pool_free_as_room());
     gfx::detail::g_eviction_frame.store(frame);
 }
 

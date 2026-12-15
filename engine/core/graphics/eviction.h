@@ -172,14 +172,52 @@ struct recent_traffic
     std::uint64_t released = 0;
 };
 
+/// The device's GPU memory and the engine's recent traffic, as the residency pass and the loads judge them.
+struct device_usage
+{
+    /// GPU memory in use on the device (bgfx::Stats::gpuMemoryUsed).
+    std::uint64_t used = 0;
+    /// The part of @ref used that bgfx keeps free in its pools for new resources (bgfx::Stats::memoryPoolFree); 0
+    /// where the backend does not report it. It holds buffer pools too and, on Vulkan, freed allocations reused only
+    /// for a create of a near size, so a texture may still take new device memory while this shows room; the hard
+    /// limit, which counts the device's whole usage, bounds that.
+    std::uint64_t pool_free = 0;
+    /// GPU bytes of creates queued in bgfx since the last frame or flush.
+    std::uint64_t queued = 0;
+    /// GPU bytes created over the frames the stats may not show yet, @ref queued included.
+    std::uint64_t recent_created = 0;
+    /// GPU bytes released over the frames the stats may not show yet.
+    std::uint64_t recent_released = 0;
+};
+
+/// Usage as the drops and the rises of a residency pass judge it.
+struct judged_usage
+{
+    /// Recent releases credited, so drops never take more than the pressure asks.
+    std::uint64_t for_drops = 0;
+    /// Recent creates added and no release credited, so rises never overshoot the target. Loads that can start
+    /// smaller judge the soft budget by it too.
+    std::uint64_t for_rises = 0;
+};
+
+/// Judge @p usage for the drops and the rises. bgfx shows a create or a destroy in its stats only a few frames
+/// later, which the recent traffic covers. Memory bgfx keeps free in its pools counts as room: the engine's own
+/// creates take it before the device gives more, and a drop of a pooled texture returns its memory there, not to
+/// the device. Once the device's usage with the queued creates and the safety margin is past the hard limit of
+/// @p budget, where creates that need the hard limit are refused, pool space does not relieve the pressure and
+/// both judgments count it as used. A zero hard limit is no limit.
+auto judge_device_usage(const device_usage& usage, const budget_state& budget) -> judged_usage;
+
+/// The device's usage now, from bgfx's stats and the registry's queued and recent bytes. Must run on the graphics
+/// API thread.
+auto read_device_usage() -> device_usage;
+
 /// One frame's residency pass, filled by the per-frame driver.
 struct frame_request
 {
-    /// Usage with recent releases credited: what drops are judged by, so they never take more than
-    /// the pressure asks while released memory has not shown in the stats yet.
+    /// What drops are judged by (@ref judged_usage::for_drops).
     std::uint64_t used_for_drops = 0;
-    /// Usage with recent creates added and releases not credited: what rises are judged by, so they
-    /// never overshoot the target while new memory has not shown in the stats yet.
+    /// What rises are judged by (@ref judged_usage::for_rises).
     std::uint64_t used_for_rises = 0;
     /// Drops start above this.
     std::uint64_t soft_budget_bytes = 0;
@@ -221,7 +259,7 @@ struct stats
     std::uint64_t thrash_events = 0;         ///< Copies created on demand within min_age_frames of a drop.
     std::uint64_t budget_bytes = 0;          ///< Active budget reported by the driver (0 = none).
     std::uint64_t target_bytes = 0;          ///< Watermark the driver evicts down to.
-    std::uint64_t budget_used_bytes = 0;     ///< Metric compared against the budget (e.g. GPU mem used).
+    std::uint64_t budget_used_bytes = 0;     ///< Usage the drops compare against the budget.
     std::uint64_t last_pass_scanned = 0;     ///< Candidates considered by the most recent sweep.
     std::uint64_t last_pass_evicted = 0;     ///< Drops (whole or to a level) of the most recent sweep.
     std::uint64_t last_pass_freed_bytes = 0; ///< GPU bytes those drops freed.
@@ -331,7 +369,7 @@ auto restore_all() -> stats;
 
 /// Publish the active memory budget for this frame so @ref reclaim_for and tooling see the same
 /// numbers. Pure bookkeeping - it does not trigger eviction itself. @p used_bytes is the metric
-/// the driver compares against the budget (e.g. gpuMemoryUsed + queued for auto budget, or
+/// the driver compares against the budget (@ref judged_usage::for_drops for an automatic budget,
 /// evictable held bytes for a manual budget); it is recorded only for diagnostics.
 void set_budget(const budget_state& budget, std::uint64_t used_bytes);
 

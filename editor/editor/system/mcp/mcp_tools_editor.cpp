@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <limits>
 #include <array>
+#include <utility>
 #include <engine/foliage/foliage_gpu_cull.h>
 #include <logging/logging.h>
 
@@ -243,6 +244,32 @@ auto paging_stats_json() -> std::string
         ev::debug_consumed_bytes());
 }
 
+/// A byte count bgfx may not report: the number, or null.
+auto optional_bytes_json(const hpp::optional<std::uint64_t>& bytes) -> std::string
+{
+    return bytes ? std::to_string(*bytes) : std::string("null");
+}
+
+/// GPU memory by bgfx::MemoryType, keyed in snake_case; a type the backend does not report is null.
+auto gpu_memory_by_type_json(const bgfx::Stats& stats) -> std::string
+{
+    static constexpr std::array<std::pair<bgfx::MemoryType::Enum, const char*>, bgfx::MemoryType::Count> keys{{
+        {bgfx::MemoryType::Texture, "texture"},
+        {bgfx::MemoryType::RenderTarget, "render_target"},
+        {bgfx::MemoryType::Buffer, "buffer"},
+        {bgfx::MemoryType::UniformBuffer, "uniform_buffer"},
+        {bgfx::MemoryType::Staging, "staging"},
+        {bgfx::MemoryType::SwapChain, "swap_chain"},
+        {bgfx::MemoryType::Internal, "internal"},
+    }};
+    std::string json;
+    for(const auto& [type, key] : keys)
+    {
+        json += fmt::format(R"({}"{}":{})", json.empty() ? "" : ",", key, optional_bytes_json(gfx::get_memory_used(stats, type)));
+    }
+    return "{" + json + "}";
+}
+
 auto frame_stats_json(rtti::context& ctx) -> std::string
 {
     const auto* stats = bgfx::getStats();
@@ -262,7 +289,8 @@ auto frame_stats_json(rtti::context& ctx) -> std::string
     return fmt::format(
         R"({{"frame":{{"fps":{:.1f},"frame_ms":{:.2f},"cpu_submit_ms":{:.2f},"gpu_ms":{:.2f},"gpu_latency_frames":{}}},)"
         R"("draw":{{"triangles":{},"draw_calls":{},"compute_calls":{},"blit_calls":{},"render_passes":{}}},)"
-        R"("memory":{{"gpu_used_bytes":{},"gpu_max_bytes":{},"texture_bytes":{},"render_target_bytes":{}}},)"
+        R"("memory":{{"gpu_used_bytes":{},"gpu_max_bytes":{},"texture_bytes":{},"render_target_bytes":{},)"
+        R"("measured_by_type":{},"by_type":{},"pool_free_bytes":{}}},)"
         R"("resources":{{"shaders":{},"programs":{},"max_programs":{},"textures":{},"max_textures":{}}},)"
         R"("paging":{},"particle_collision":{{"casts":{},"hits":{},"waiting":{}}},"entities":{},"play_phase":{},)"
         R"("scene_view":{},"game":{}}})",
@@ -280,6 +308,9 @@ auto frame_stats_json(rtti::context& ctx) -> std::string
         stats->gpuMemoryMax,
         stats->textureMemoryUsed,
         stats->rtMemoryUsed,
+        bool_to_json(gfx::is_memory_measured_by_type(*stats)),
+        gpu_memory_by_type_json(*stats),
+        optional_bytes_json(gfx::get_memory_pool_free(*stats)),
         stats->numShaders,
         stats->numPrograms,
         bgfx::getCaps()->limits.maxPrograms,
@@ -1278,7 +1309,11 @@ void register_editor_tools(mcp_tool_registry& registry)
         {.name = "stats_get",
          .description =
              "Frame statistics, as the viewport statistics overlay shows them: fps, CPU and GPU ms, triangles and "
-             "draw calls without the editor UI, GPU memory, the shaders, programs and textures alive (bgfx holds at "
+             "draw calls without the editor UI, GPU memory (the total against the budget, and by_type: texture, "
+             "render_target, buffer, uniform_buffer, staging, swap_chain and internal, measured on Vulkan, Direct3D 12 "
+             "and Metal as measured_by_type says, elsewhere estimates for textures and render targets and null for the "
+             "rest, and pool_free_bytes: the part bgfx's pools hold free for new resources, which paging counts as "
+             "room, on Vulkan and Direct3D 12, null elsewhere), the shaders, programs and textures alive (bgfx holds at "
              "most max_programs and max_textures), GPU paging (budget, resources resident, reduced to their mip "
              "tails or evicted, and the textures waiting to sharpen), live entities, and per view (scene_view, game) the "
              "models, lights, shadow casters, particles, decals, lines_trails and foliage (the ones in view and the draws "

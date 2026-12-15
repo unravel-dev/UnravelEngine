@@ -14,6 +14,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 
 namespace unravel
 {
@@ -161,6 +162,69 @@ void draw_resource_row(const char* name,
 
     ImGui::PopID();
 }
+
+/// A GPU memory type's row in the GPU Resources section.
+struct gpu_memory_type_row
+{
+    bgfx::MemoryType::Enum type;
+    const char* name;
+    const char* description;
+};
+
+constexpr std::array<gpu_memory_type_row, bgfx::MemoryType::Count> gpu_memory_type_rows{{
+    {bgfx::MemoryType::Texture, "Textures", "GPU memory of textures, not counting render targets."},
+    {bgfx::MemoryType::RenderTarget,
+     "Render Targets",
+     "GPU memory of render target and depth textures, with their samples and resolved copies."},
+    {bgfx::MemoryType::Buffer,
+     "Buffers",
+     "GPU memory of vertex, index, dynamic, compute, indirect and transient buffers."},
+    {bgfx::MemoryType::UniformBuffer, "Uniform Buffers", "GPU memory of uniform buffers."},
+    {bgfx::MemoryType::Staging, "Staging", "Memory that uploads data to the GPU and reads it back."},
+    {bgfx::MemoryType::SwapChain, "Swap Chains", "GPU memory of the windows' back buffers."},
+    {bgfx::MemoryType::Internal,
+     "Internal",
+     "GPU memory the renderer keeps for itself: descriptor and query heaps, scratch memory, and the free or cached "
+     "space of its memory pools. Vulkan counts that free space here, Direct3D 12 with the textures and buffers "
+     "placed in each pool."},
+}};
+
+/// GPU memory: the total against the device budget, then each type the backend reports.
+void draw_gpu_memory_rows(const bgfx::Stats& stats)
+{
+    const bool measured = gfx::is_memory_measured_by_type(stats);
+    draw_category_row(ICON_MDI_MEMORY, "Memory");
+    if(stats.gpuMemoryUsed > 0)
+    {
+        draw_resource_row("Total",
+                          "GPU memory the application uses, against the budget the device gives it.",
+                          static_cast<uint64_t>(stats.gpuMemoryUsed),
+                          static_cast<uint64_t>(std::max<int64_t>(0, stats.gpuMemoryMax)),
+                          resource_unit::bytes);
+    }
+    if(const auto pool_free = gfx::get_memory_pool_free(stats))
+    {
+        draw_resource_row("Pool Free",
+                          "GPU memory the renderer's pools hold free for new resources. It is part of the total and "
+                          "of the types below, and paging counts it as room while the device is under its limit.",
+                          *pool_free,
+                          0,
+                          resource_unit::bytes);
+    }
+    for(const auto& row : gpu_memory_type_rows)
+    {
+        const auto used = gfx::get_memory_used(stats, row.type);
+        if(!used)
+        {
+            continue;
+        }
+        const std::string description =
+            measured ? std::string(row.description)
+                     : std::string(row.description) + " This backend does not measure it, so the number is an estimate.";
+        draw_resource_row(row.name, description.c_str(), *used, 0, resource_unit::bytes);
+    }
+}
+
 /// The device the editor renders on, and each rendering feature it does not run with the reason and the fallback.
 void draw_device_summary()
 {
@@ -282,17 +346,7 @@ void profiler_draw_gpu_resources_section()
                       caps->limits.maxOcclusionQueries,
                       resource_unit::count);
 
-    draw_category_row(ICON_MDI_MEMORY, "Estimated Memory");
-    draw_resource_row("Texture Memory",
-                      "Estimated GPU memory used by textures.",
-                      static_cast<uint64_t>(std::max<int64_t>(0, stats->textureMemoryUsed)),
-                      0,
-                      resource_unit::bytes);
-    draw_resource_row("Render Target Memory",
-                      "Estimated GPU memory used by render targets.",
-                      static_cast<uint64_t>(std::max<int64_t>(0, stats->rtMemoryUsed)),
-                      0,
-                      resource_unit::bytes);
+    draw_gpu_memory_rows(*stats);
 
     ImGui::EndTable();
 }

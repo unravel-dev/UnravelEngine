@@ -134,10 +134,13 @@ public:
     /// Resets the per-frame peaks the profiler reads.
     void on_frame_advanced();
 
+    /// Frames after its own that bgfx's stats may still show the old memory use for after a create or
+    /// destroy. bgfx frees a destroyed resource once the GPU is done with its frames in flight (4,
+    /// BGFX_CONFIG_MAX_FRAME_LATENCY in deps/3rdparty/bgfx/CMakeLists.txt), its render thread runs a frame
+    /// behind the API thread, and the stats the API thread reads come from the last frame rendered.
+    static constexpr std::size_t k_traffic_frames = 6;
+
 private:
-    /// Frames bgfx may still show the old memory use for after a create or destroy: its frames in
-    /// flight, whose destroyed resources it frees only once the GPU is done with them.
-    static constexpr std::size_t k_traffic_frames = 3;
     /// Longest gap between reads, in minimum ages, a resource keeps after a read needed what a drop
     /// took. A resource read less often than this drops again once the minimum age passes.
     static constexpr std::uint64_t k_reuse_ages = 16;

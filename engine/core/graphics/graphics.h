@@ -7,6 +7,7 @@
 #include <bx/allocator.h>
 #include <bx/bounds.h>
 #include <bx/string.h>
+#include <hpp/optional.hpp>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -127,6 +128,17 @@ auto get_view_stats(const bgfx::Stats& stats) -> std::vector<view_stats>;
 
 /// The GPU time of the frame @p stats describe, in milliseconds; 0 where bgfx reports no GPU timer frequency.
 auto get_frame_gpu_ms(const bgfx::Stats& stats) -> double;
+
+/// True when the backend measures its GPU memory by type (bgfx::MemoryType): Direct3D 12, Vulkan and Metal do.
+/// Elsewhere the texture and render target numbers are bgfx's estimates and the other types are not reported.
+auto is_memory_measured_by_type(const bgfx::Stats& stats) -> bool;
+
+/// The GPU memory of one type in @p stats, in bytes, or nothing when the backend does not report that type.
+auto get_memory_used(const bgfx::Stats& stats, bgfx::MemoryType::Enum type) -> hpp::optional<std::uint64_t>;
+
+/// The GPU memory bgfx keeps free in its pools for new resources, in bytes, or nothing when the backend does not
+/// report it: Direct3D 12 and Vulkan do. It is part of gpuMemoryUsed and of the by-type numbers.
+auto get_memory_pool_free(const bgfx::Stats& stats) -> hpp::optional<std::uint64_t>;
 
 /// Camera views store reversed depth: the near plane at device depth 1, the far plane at 0, cleared to 0 and
 /// tested nearer-is-greater. Shadow maps and GI card captures keep standard depth. Mirrored by DEPTH_NEAR / DEPTH_FAR

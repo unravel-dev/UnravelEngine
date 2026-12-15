@@ -152,6 +152,20 @@ auto get_safety_margin(std::uint64_t hard_limit_bytes, bool without_driver_pagin
     return std::max(64 * k_mib, hard_limit_bytes / 50);
 }
 
+auto judge_device_usage(const device_usage& usage, const budget_state& budget) -> judged_usage
+{
+    const std::uint64_t with_queued = usage.used + usage.queued;
+    const bool past_hard_limit =
+        budget.hard_limit_bytes != 0 && with_queued + budget.safety_margin_bytes > budget.hard_limit_bytes;
+    const std::uint64_t pool_room = past_hard_limit ? 0 : usage.pool_free;
+    const std::uint64_t drop_credit = usage.recent_released + pool_room;
+    const std::uint64_t with_created = usage.used + usage.recent_created;
+    judged_usage judged;
+    judged.for_drops = with_queued > drop_credit ? with_queued - drop_credit : 0;
+    judged.for_rises = with_created > pool_room ? with_created - pool_room : 0;
+    return judged;
+}
+
 namespace
 {
 auto live_gpu_used() -> std::uint64_t
@@ -162,6 +176,21 @@ auto live_gpu_used() -> std::uint64_t
         return 0;
     }
     return static_cast<std::uint64_t>(std::max<std::int64_t>(0, gpu_stats->gpuMemoryUsed));
+}
+
+/// The device's usage without the recent releases, whose sum takes the registry's lock: what a load judges.
+auto read_usage_without_releases() -> device_usage
+{
+    device_usage usage;
+    if(const auto* gpu_stats = bgfx::getStats(); gpu_stats != nullptr)
+    {
+        usage.used = static_cast<std::uint64_t>(std::max<std::int64_t>(0, gpu_stats->gpuMemoryUsed));
+        usage.pool_free = get_memory_pool_free(*gpu_stats).value_or(0);
+    }
+    auto& registry = active_registry();
+    usage.queued = registry.peek_queued_bytes();
+    usage.recent_created = registry.peek_recent_created_bytes();
+    return usage;
 }
 
 auto credit_pending_release(std::uint64_t gross) -> std::uint64_t
@@ -190,16 +219,17 @@ auto hard_limit_usage(const budget_state& budget) -> std::uint64_t
 }
 
 /// GPU bytes in use as a load that can start smaller judges them, without the bytes admitted for
-/// loads: the device's usage with every create bgfx's stats may not show yet, no release credited,
-/// so a burst of loads never looks lighter than it is. A manual budget counts as the hard limit does.
+/// loads: as the rises judge them, with every create bgfx's stats may not show yet and no release
+/// credited, so a burst of loads never looks lighter than it is. A manual budget counts as the hard
+/// limit does.
 auto soft_budget_usage(const budget_state& budget) -> std::uint64_t
 {
-    auto& registry = active_registry();
     if(budget.counts_engine_bytes)
     {
+        auto& registry = active_registry();
         return registry.peek_held_bytes() + registry.peek_external_queued_bytes();
     }
-    return live_gpu_used() + registry.peek_recent_created_bytes();
+    return judge_device_usage(read_usage_without_releases(), budget).for_rises;
 }
 
 /// GPU bytes a create may take now and keep the hard limit, its margin and the admitted loads; the
@@ -225,6 +255,16 @@ auto projected_allocation_bytes(std::uint64_t bytes) -> std::uint64_t
     return hard_limit_usage(budget) + active_registry().peek_admitted_bytes() + bytes;
 }
 } // namespace
+
+auto read_device_usage() -> device_usage
+{
+    device_usage usage = read_usage_without_releases();
+    // One snapshot of the recent frames for both sums, as the drops and the rises of a pass compare them.
+    const recent_traffic traffic = active_registry().get_recent_traffic();
+    usage.recent_created = traffic.created;
+    usage.recent_released = traffic.released;
+    return usage;
+}
 
 auto admit_allocation(std::uint64_t bytes, admit_limit limit) -> admission
 {

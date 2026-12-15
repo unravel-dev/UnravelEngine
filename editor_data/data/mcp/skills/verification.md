@@ -169,8 +169,14 @@ silently reads zero.
   after_id to the next to read only what was logged since (has_more says
   another page waits).
 - stats_get: the frame as the statistics overlay shows it - fps, CPU submit
-  and GPU ms, triangles and draw calls without the editor UI, GPU memory, GPU
-  paging, particle_collision (the casts particles made against physics
+  and GPU ms, triangles and draw calls without the editor UI, GPU memory (the
+  total against the budget, and memory.by_type: textures, render targets,
+  buffers, uniform buffers, staging, swap chains and the renderer's internal
+  memory, measured on Vulkan, Direct3D 12 and Metal; elsewhere textures and
+  render targets are estimates and the other types are null; and
+  memory.pool_free_bytes, the part of the total the renderer's pools hold
+  free for new resources, which paging counts as room, on Vulkan and
+  Direct3D 12), GPU paging, particle_collision (the casts particles made against physics
   colliders this frame, how many touched one, and the particles still waiting
   because graphics.particles.max_collision_casts ran out), and per view
   (scene_view, game) models, lights, shadow casters, particle_emitters (with
@@ -184,7 +190,9 @@ silently reads zero.
 - gpu_eviction_test (developer profile) drives GPU paging on Vulkan, Direct3D 12
   and Metal: simulate_gpu leaves only gpu_mib of GPU memory free, evict_all takes
   textures down to their smallest mips, restore_all brings everything back and
-  release frees the simulated reserve. Read stats_get's paging block between
+  release frees the simulated reserve. The reserve counts the GPU's whole usage,
+  while paging counts memory.pool_free_bytes as room: leave less free memory by
+  that much to make textures drop. Read stats_get's paging block between
   frames to watch textures sharpen again; its short_reads counts the draws that
   got fewer mips than they read because GPU memory had no room.
 - profiler_get_gpu_passes returns per-render-pass CPU/GPU milliseconds. Pass

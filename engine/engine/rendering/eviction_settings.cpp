@@ -91,17 +91,11 @@ auto make_residency_options(const eviction_settings& settings) -> gfx::eviction:
     return options;
 }
 
-/// Usage as the drops and the rises judge it. bgfx shows a create or a destroy in gpuMemoryUsed only
-/// a few frames later. Drops credit the recent releases, so they never take more than the pressure
-/// asks; rises add the recent creates and credit no release, so they never overshoot the target.
-/// A manual budget counts the engine's own bytes, which are exact at once.
-struct judged_usage
-{
-    std::uint64_t for_drops = 0;
-    std::uint64_t for_rises = 0;
-};
-
-auto judge_usage(const eviction_settings& settings, std::uint64_t gpu_max, std::uint64_t gpu_used) -> judged_usage
+/// Usage as the drops and the rises judge it: the device's, with the memory bgfx keeps free in its
+/// pools counted as room (gfx::eviction::judge_device_usage). A manual budget counts the engine's own
+/// bytes, which are exact at once.
+auto judge_usage(const eviction_settings& settings, std::uint64_t gpu_max, const gfx::eviction::budget_state& budget)
+    -> gfx::eviction::judged_usage
 {
     namespace ev = gfx::eviction;
     if(!settings.auto_budget || gpu_max == 0)
@@ -110,12 +104,7 @@ auto judge_usage(const eviction_settings& settings, std::uint64_t gpu_max, std::
         const std::uint64_t own = stats.resident_bytes + stats.reduced_bytes + ev::peek_external_queued_bytes();
         return {own, own};
     }
-    const ev::recent_traffic traffic = ev::get_recent_traffic();
-    const std::uint64_t with_queued = gpu_used + ev::peek_queued_bytes();
-    judged_usage usage;
-    usage.for_drops = with_queued > traffic.released ? with_queued - traffic.released : 0;
-    usage.for_rises = gpu_used + traffic.created;
-    return usage;
+    return ev::judge_device_usage(ev::read_device_usage(), budget);
 }
 } // namespace
 
@@ -131,10 +120,9 @@ void update_eviction(const eviction_settings& settings)
 
     const auto* bx = bgfx::getStats();
     const std::uint64_t gpu_max = (bx != nullptr) ? clamp_u64(bx->gpuMemoryMax) : 0;
-    const std::uint64_t gpu_used = (bx != nullptr) ? clamp_u64(bx->gpuMemoryUsed) : 0;
 
     const ev::budget_state budget = build_budget(settings, gpu_max);
-    const judged_usage usage = judge_usage(settings, gpu_max, gpu_used);
+    const ev::judged_usage usage = judge_usage(settings, gpu_max, budget);
 
     // Publish the budget so reclaim_for and tooling see the same numbers.
     ev::set_budget(budget, usage.for_drops);
