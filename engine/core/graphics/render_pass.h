@@ -23,6 +23,31 @@ struct render_pass
         }
     };
 
+    /**
+     * @brief Records one run (gfx::begin_run_recording) for as long as it lives.
+     *
+     * A frame that runs out of render pass ids is submitted part-way. The outermost run submits it first when
+     * fewer ids are left than the largest run of this frame and the last took (512 at least), so the split falls
+     * between two runs, not inside one. It then counts the ids the run takes. Nested runs do neither.
+     */
+    class run_scope
+    {
+    public:
+        run_scope();
+        ~run_scope();
+        run_scope(const run_scope&) = delete;
+        auto operator=(const run_scope&) -> run_scope& = delete;
+        run_scope(run_scope&&) = delete;
+        auto operator=(run_scope&&) -> run_scope& = delete;
+
+    private:
+        /// Whether no other run was recording when this one started.
+        bool outermost_{false};
+        /// The pass count and the frame when the run started.
+        bgfx::ViewId first_pass_{0};
+        uint32_t first_frame_{0};
+    };
+
     //-----------------------------------------------------------------------------
     //  Name : render_pass ()
     /// <summary>
@@ -88,14 +113,8 @@ struct render_pass
     //-----------------------------------------------------------------------------
     void set_view_scissor(uint16_t _x, uint16_t _y, uint16_t _width, uint16_t _height);
     void set_view_rect(uint16_t _x, uint16_t _y, uint16_t _width, uint16_t _height);
-    //-----------------------------------------------------------------------------
-    //  Name : reset ()
-    /// <summary>
-    ///
-    ///
-    ///
-    /// </summary>
-    //-----------------------------------------------------------------------------
+    /// Starts the next frame: ids are handed out from the first again, and the run sizes of the frame that
+    /// ended become the last frame's.
     static void reset();
 
     //-----------------------------------------------------------------------------

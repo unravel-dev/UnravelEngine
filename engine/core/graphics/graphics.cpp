@@ -9,6 +9,7 @@
 #include <concurrency/threading_mode.h>
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstdarg>
 #include <mutex>
 #include <cstdio>
@@ -47,6 +48,8 @@ struct context_data
 {
     bool initted = false;
     uint32_t frame{};
+    /// Runs recording now, nested ones included.
+    int run_recording_depth{0};
 
     bgfx::UniformHandle u_world{bgfx::kInvalidHandle};
     bgfx::UniformHandle u_prev_world{bgfx::kInvalidHandle};
@@ -539,11 +542,34 @@ bool init(bgfx::Init init_data)
 
 uint32_t frame(uint8_t _flags)
 {
+    if(is_recording_run())
+    {
+        log("error",
+            "A frame was submitted while a camera run was recording, so the run is split across two frames.",
+            __FILE__,
+            __LINE__);
+    }
     s_context.frame = bgfx::frame(_flags);
     eviction::set_frame(s_context.frame);
     eviction::clear_queued_allocations();
     deliverLandedReadbacks(s_context.frame);
     return s_context.frame;
+}
+
+void begin_run_recording()
+{
+    ++s_context.run_recording_depth;
+}
+
+void end_run_recording()
+{
+    assert(s_context.run_recording_depth > 0 && "end_run_recording without a begin");
+    --s_context.run_recording_depth;
+}
+
+auto is_recording_run() -> bool
+{
+    return s_context.run_recording_depth > 0;
 }
 
 void frames(int _count, int32_t _flags)

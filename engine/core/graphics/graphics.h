@@ -38,8 +38,25 @@ auto get_allocation_failure_policy() -> allocation_failure_policy;
 auto fallback_texture() -> bgfx::TextureHandle;
 
 /// Submits the frame (bgfx::frame) and returns its number, then does the graphics layer's per-frame
-/// work: eviction bookkeeping and delivering the texture readbacks that have landed.
+/// work: eviction bookkeeping and delivering the texture readbacks that have landed. Logs an error when
+/// a run is recording (@ref is_recording_run).
 uint32_t frame(uint8_t _flags = BGFX_FRAME_NONE);
+
+/**
+ * @brief Marks the start of a run: one camera's render passes, with the probe faces it renders, its debug
+ * shapes and its UI.
+ *
+ * Resources bgfx allocates for one frame (transient buffers and textures) end at the next frame, so nothing
+ * submits a frame while a run records. Runs nest; each begin has one @ref end_run_recording. Use
+ * render_pass::run_scope, which also keeps a run from running out of render pass ids.
+ */
+void begin_run_recording();
+
+/// Marks the end of the run @ref begin_run_recording started.
+void end_run_recording();
+
+/// Whether a run is recording render passes now.
+auto is_recording_run() -> bool;
 
 /**
  * Directory for the renderer's binary cache (driver-compiled pipeline state, Vulkan pipeline

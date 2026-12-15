@@ -19,12 +19,17 @@
  *   - a texture stored in a slot is found and kept by an equal desc; framebuffers are found, and
  *     their attachment check catches a texture rebuilt at the same size;
  *   - a transient texture is lent to one borrower at a time and handed back out once dropped;
- *   - free transient textures expire after the idle window, held ones never do.
+ *   - free transient textures expire after the idle window, held ones never do;
+ *   - a run scope marks a run as recording while it lives, nested scopes included;
+ *   - a run starts with the frame submitted first when fewer render pass ids are left than the
+ *     largest run of this frame and the last took, and with the frame as it is when enough are
+ *     left; a nested run never submits it, and a large run stops counting two frames later.
  */
 
 #include "../tests.h"
 
 #include <graphics/graphics.h>
+#include <graphics/render_pass.h>
 #include <graphics/render_view.h>
 #include <graphics/texture_pool.h>
 
@@ -191,6 +196,75 @@ void test_transient_textures_expire_when_free()
     check(dropped.expired(), "render_view: release_unused drops expired transient textures");
 }
 
+/// The ids a run takes in the run scope cases: more than half the frame's, so two cannot share a frame.
+constexpr std::uint32_t LARGE_RUN_PASSES = 2200;
+
+/// Hands out @p count render pass ids.
+void take_render_pass_ids(std::uint32_t count)
+{
+    for(std::uint32_t i = 0; i < count; ++i)
+    {
+        const gfx::render_pass pass("Run Scope Test");
+    }
+}
+
+void test_run_scope_marks_recording()
+{
+    gfx::render_pass::reset();
+    check(!gfx::is_recording_run(), "run scope: nothing records before a run");
+    {
+        const gfx::render_pass::run_scope outer;
+        check(gfx::is_recording_run(), "run scope: a run records");
+        {
+            const gfx::render_pass::run_scope inner;
+            check(gfx::is_recording_run(), "run scope: a nested run records");
+        }
+        check(gfx::is_recording_run(), "run scope: the outer run still records after a nested one");
+    }
+    check(!gfx::is_recording_run(), "run scope: nothing records after the run");
+}
+
+void test_run_scope_submits_between_runs()
+{
+    gfx::render_pass::reset();
+    {
+        const gfx::render_pass::run_scope large;
+        take_render_pass_ids(LARGE_RUN_PASSES);
+    }
+    const std::uint32_t frame_after_large = gfx::get_render_frame();
+    {
+        const gfx::render_pass::run_scope second;
+        check(gfx::get_render_frame() != frame_after_large,
+              "run scope: a run with fewer ids left than the largest run submits the frame first");
+        check_eq(gfx::render_pass::get_pass_count(), 0, "run scope: the run starts from the first id");
+        take_render_pass_ids(LARGE_RUN_PASSES);
+        const std::uint32_t frame_before_nested = gfx::get_render_frame();
+        {
+            const gfx::render_pass::run_scope nested;
+            check(gfx::get_render_frame() == frame_before_nested, "run scope: a nested run never submits the frame");
+        }
+    }
+
+    gfx::render_pass::reset();
+    const std::uint32_t frame_with_room = gfx::get_render_frame();
+    {
+        const gfx::render_pass::run_scope roomy;
+        check(gfx::get_render_frame() == frame_with_room, "run scope: a run with ids enough leaves the frame");
+    }
+
+    // Two frames later the large runs no longer count: the estimate is back to its floor.
+    gfx::render_pass::reset();
+    gfx::render_pass::reset();
+    take_render_pass_ids(LARGE_RUN_PASSES);
+    const std::uint32_t frame_after_decay = gfx::get_render_frame();
+    {
+        const gfx::render_pass::run_scope after_decay;
+        check(gfx::get_render_frame() == frame_after_decay,
+              "run scope: a large run two frames back no longer makes a run submit the frame");
+    }
+    gfx::render_pass::reset();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------
@@ -212,6 +286,8 @@ void run_render_view_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_slots_and_lookups());
     RUN_CASE(test_transient_textures_lend_one_borrower_at_a_time());
     RUN_CASE(test_transient_textures_expire_when_free());
+    RUN_CASE(test_run_scope_marks_recording());
+    RUN_CASE(test_run_scope_submits_between_runs());
     gfx::shutdown();
 }
 

@@ -10,6 +10,7 @@
 #include <engine/rendering/pipeline/pipeline.h>
 #include <engine/rendering/render_feature_support.h>
 #include <engine/profiler/profiler.h>
+#include <graphics/render_pass.h>
 
 #include <engine/animation/ecs/systems/animation_system.h>
 #include <engine/animation/ecs/systems/rig_system.h>
@@ -344,6 +345,8 @@ auto rendering_system::render_camera(const gfx::frame_buffer::ptr& output,
                                      const frame_times& times,
                                      const view_render_params& view) -> gfx::frame_buffer::ptr
 {
+    // The camera's render passes, its probe faces and UI included, record as one run.
+    const gfx::render_pass::run_scope run;
     auto& ctx = engine::context();
     auto& pipeline_data = camera_comp.get_pipeline_data();
     auto& camera = pipeline_data.get_camera();

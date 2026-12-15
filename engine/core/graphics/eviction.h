@@ -81,8 +81,9 @@ enum class reclaim_kind : std::uint8_t
     /// CPU-backed resources (file/memory textures). Check-only via @ref would_allocation_fit;
     /// never runs an eviction sweep from the load path.
     evictable,
-    /// Non-evictable, synchronously allocated GPU resources (render targets). Evict and flush so
-    /// destroyed handles release VRAM before the imminent create on the API thread.
+    /// Non-evictable, synchronously allocated GPU resources (render targets). Evict and, outside a
+    /// run (gfx::is_recording_run), flush so destroyed handles release VRAM before the imminent create
+    /// on the API thread.
     immediate,
 };
 
@@ -351,6 +352,8 @@ auto get_recent_traffic() -> recent_traffic;
 ///   - If projected occupancy stays under the soft budget, returns @ref reclaim_result::headroom.
 ///   - Otherwise evicts resident victims (using @ref config::strat and @ref config::min_age_frames from
 ///     @ref init) down toward @ref budget_state::target_bytes, then flushes so VRAM is free before create.
+///   - While a run records (gfx::is_recording_run) it never flushes: the destroys land when the frame ends,
+///     and the result counts the bytes they free.
 ///   - Called off the graphics API thread it only projects, as @ref reclaim_kind::evictable does.
 /// @ref reclaim_kind::evictable is projection-only; prefer @ref would_allocation_fit at load sites.
 /// Restore-on-bind must not call this; frame_begin eviction already shaped the pool.

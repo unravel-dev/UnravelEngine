@@ -335,6 +335,16 @@ auto reclaim_for(std::uint64_t bytes, reclaim_kind kind) -> reclaim_result
 
     std::uint64_t occupancy = projected_allocation_bytes(bytes);
 
+    // A run's frame-long resources end at the next frame, so a run is never flushed: its destroys land when
+    // the frame ends, and for that one frame the create overlaps the memory they free.
+    if(gfx::is_recording_run())
+    {
+        // The engine's own bytes drop with the sweep; the device's only once the destroys land.
+        const std::uint64_t landing = budget.counts_engine_bytes ? 0 : freed;
+        const std::uint64_t after_destroys = occupancy > landing ? occupancy - landing : 0;
+        return after_destroys > budget.hard_limit_bytes ? reclaim_result::insufficient : reclaim_result::reclaimed;
+    }
+
     // immediate: evicted destroys must land on the GPU before the imminent allocation.
     if(freed > 0)
     {
