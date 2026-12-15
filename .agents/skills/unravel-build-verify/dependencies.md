@@ -39,6 +39,9 @@ How it is wired:
   and declares both first, each with a patch step (`unravel_declare_patched_dependency`); the
   fork's own declares then do nothing. bgfx build options (`BGFX_CONFIG_*`) are
   `add_definitions` there, never patches.
+- bimg has no patch step. A bimg build fix is a definition on its target after
+  `add_subdirectory(bgfx)` in that file, as `NOMINMAX` on `bimg_encode` (etcpak's amalgamated
+  source includes `<Windows.h>` under clang for the MSVC target); drop one upstream took.
 - The checkouts are `<FETCHCONTENT_BASE_DIR>/bgfx-src` and `bx-src`; the tree's
   `CMakeCache.txt` names the base folder (default `<tree>/_deps`; the player sub-builds have
   their own).

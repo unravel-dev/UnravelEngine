@@ -132,6 +132,13 @@ unravel_declare_patched_dependency(bx https://github.com/bkaradzic/bx.git ${CMAK
 
 add_subdirectory(bgfx)
 
+# bimg's etcpak includes <Windows.h> when SSE4.1 is on and the compiler defines _MSC_VER (clang for the MSVC
+# target does both), and bimg builds etcpak as one amalgamated source: its std::min and std::max then expand the
+# Windows macros. NOMINMAX keeps the macros out.
+if(WIN32 AND TARGET bimg_encode)
+    target_compile_definitions(bimg_encode PRIVATE NOMINMAX)
+endif()
+
 # bgfx.cmake builds bgfx from the folder its own BGFX_DIR names: the commit it pins, fetched into the build
 # tree (FetchContent), unless BGFX_DIR is set to a checkout. That variable stays in bgfx.cmake's scope; the
 # engine reads bgfx's 3rdparty headers (stb, meshoptimizer) and its shader headers from UNRAVEL_BGFX_DIR.
