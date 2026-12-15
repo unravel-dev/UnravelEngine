@@ -597,10 +597,11 @@ inline auto project_info_json(const project_manager& pm) -> std::string
         return R"({"open":false})";
     }
     const auto& info = pm.get_project_info();
-    return fmt::format(R"({{"open":true,"name":{},"path":{},"guid":{}}})",
+    return fmt::format(R"({{"open":true,"name":{},"path":{},"guid":{},"game_data":{}}})",
                        make_json_string(pm.get_name()),
                        make_json_string(fs::resolve_protocol("app:/").generic_string()),
-                       make_json_string(info.project_guid));
+                       make_json_string(info.project_guid),
+                       make_json_string(editor_actions::get_game_data_folder().generic_string()));
 }
 
 inline auto project_info_json(rtti::context& ctx) -> std::string

@@ -196,6 +196,22 @@ struct editor_actions
     static auto reload_project(rtti::context& ctx) -> bool;
     static auto restart_editor(rtti::context& ctx) -> bool;
 
+    /// The folder the game keeps its preferences and saves in (user:/). The game deployed for this computer uses the
+    /// same folder.
+    static auto get_game_data_folder() -> fs::path;
+    /// Shows the game data folder in the system's file browser, making it first when the game has written nothing
+    /// yet. False with @p error set when no project is open or the folder cannot be made.
+    static auto open_game_data_folder(rtti::context& ctx, std::string* error = nullptr) -> bool;
+    /**
+     * @brief Forgets every preference the game keeps and queues the delete of their file. Edit mode only.
+     * @param job Receives the delete's user_file_queue id, whose outcome is kept until the caller forgets it; 0 when
+     *        nothing was queued.
+     * @return False with @p error set while playing or with no project open.
+     */
+    static auto delete_game_preferences(rtti::context& ctx, uint32_t& job, std::string* error = nullptr) -> bool;
+    /// Queues the delete of every save slot of the game. Edit mode only, as delete_game_preferences.
+    static auto delete_game_saves(rtti::context& ctx, uint32_t& job, std::string* error = nullptr) -> bool;
+
     static void recompile_shaders(const std::string& group = "");
     static void recompile_textures(const std::string& group = "");
     /// Recompiles the textures in @p group whose manifest records other compile parameters than they resolve to now:

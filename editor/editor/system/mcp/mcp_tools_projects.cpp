@@ -6,9 +6,11 @@
 #include <editor/system/project_manager.h>
 #include <engine/defaults/defaults.h>
 #include <engine/ecs/ecs.h>
+#include <engine/saves/user_file_queue.h>
 #include <filesystem/filesystem.h>
 
 #include <chrono>
+#include <thread>
 
 namespace unravel::mcp
 {
@@ -55,6 +57,65 @@ auto compat_refusal(const fs::path& project_path, const project_manager::project
                    "downgrade:true.";
     }
     return {};
+}
+
+/// How long game_data_delete waits for its deletes by default, and at most.
+constexpr int64_t GAME_DATA_DELETE_DEFAULT_WAIT_MS = 10000;
+constexpr int64_t GAME_DATA_DELETE_MAX_WAIT_MS = 60000;
+constexpr auto GAME_DATA_DELETE_POLL_INTERVAL = std::chrono::milliseconds(16);
+
+/// The deletes game_data_delete queued: user_file_queue ids, 0 for one not asked for.
+struct game_data_delete_jobs
+{
+    uint32_t preferences{};
+    uint32_t saves{};
+    std::string error;
+};
+
+/// The name game_data_delete reports for @p state.
+auto game_data_state_name(user_file_state state) -> const char*
+{
+    switch(state)
+    {
+        case user_file_state::queued:
+            return "queued";
+        case user_file_state::working:
+            return "working";
+        case user_file_state::done:
+            return "done";
+        case user_file_state::not_found:
+            return "not_found";
+        case user_file_state::failed:
+            return "failed";
+        case user_file_state::cancelled:
+            return "cancelled";
+    }
+    return "cancelled";
+}
+
+/// Whether the delete @p job ended; true for 0, a delete not asked for.
+auto is_game_data_delete_ended(const user_file_queue& queue, uint32_t job) -> bool
+{
+    return job == 0 || queue.is_ended(job);
+}
+
+/// The JSON field game_data_delete reports for the delete @p job (its state and, when it failed, why), and forgets
+/// the job: one still running ends on its own, and the queue logs it if it fails.
+auto take_game_data_delete_json(user_file_queue& queue, uint32_t job) -> std::string
+{
+    if(job == 0)
+    {
+        // Nothing was queued: there was no file to delete.
+        return R"({"state":"not_found"})";
+    }
+    const auto state = queue.get_state(job);
+    const auto error = queue.get_error(job);
+    queue.forget(job);
+    if(error.empty())
+    {
+        return fmt::format(R"({{"state":"{}"}})", game_data_state_name(state));
+    }
+    return fmt::format(R"({{"state":"{}","error":{}}})", game_data_state_name(state), make_json_string(error));
 }
 
 /// Why each scene the open project had open, or starts with, was refused when it opened, as a JSON array.
@@ -384,6 +445,112 @@ void register_project_tools(mcp_tool_registry& registry)
              return {.text = R"({"ok":true,"was_open":true})", .is_error = false};
          },
          .mutates_scene = true,
+         .effect = tool_effect::destructive,
+         .idempotent = true});
+
+    registry.add(
+        {.name = "game_data_delete",
+         .description =
+             "Delete the data the game keeps while it runs, as Edit > Game Data does, so a play test starts as a "
+             "first run: preferences:true forgets every value scripts keep with Preferences and deletes their file, "
+             "saves:true deletes every save slot scripts wrote with Saves. The folder is the one the game deployed "
+             "for this computer uses (editor_get_status project.game_data). Edit mode only. Waits up to wait_ms for "
+             "the deletes and returns each one's state: done, not_found when there was nothing to delete, failed "
+             "with the reason, or queued / working when the wait ended first (the delete still runs).",
+         .input_schema_json =
+             R"({"type":"object","properties":{"preferences":{"type":"boolean","default":false,"description":"Delete the preferences scripts keep"},"saves":{"type":"boolean","default":false,"description":"Delete every save slot"},"wait_ms":{"type":"integer","minimum":0,"maximum":60000,"default":10000,"description":"How long to wait for the deletes"}}})",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             auto& mcp = ctx.get_cached<mcp_manager>();
+             bool delete_preferences = false;
+             read_bool(args, "preferences", delete_preferences);
+             bool delete_saves = false;
+             read_bool(args, "saves", delete_saves);
+             if(!delete_preferences && !delete_saves)
+             {
+                 return {.text = "Pass preferences:true, saves:true or both. Nothing was deleted.", .is_error = true};
+             }
+             const auto timeout =
+                 read_timeout_ms(args, GAME_DATA_DELETE_DEFAULT_WAIT_MS, GAME_DATA_DELETE_MAX_WAIT_MS, "wait_ms");
+
+             auto jobs = mcp.invoke_on_main(
+                 [&]() -> game_data_delete_jobs
+                 {
+                     game_data_delete_jobs queued;
+                     if(delete_preferences &&
+                        !editor_actions::delete_game_preferences(ctx, queued.preferences, &queued.error))
+                     {
+                         return queued;
+                     }
+                     if(delete_saves)
+                     {
+                         editor_actions::delete_game_saves(ctx, queued.saves, &queued.error);
+                     }
+                     return queued;
+                 });
+             if(!jobs)
+             {
+                 return {.text = "The main thread did not take the call; nothing was deleted.", .is_error = true};
+             }
+             if(!jobs->error.empty())
+             {
+                 return {.text = jobs->error, .is_error = true};
+             }
+
+             const auto deadline = std::chrono::steady_clock::now() + timeout;
+             while(std::chrono::steady_clock::now() < deadline)
+             {
+                 auto ended = mcp.invoke_on_main(
+                     [&ctx, queued = *jobs]() -> bool
+                     {
+                         const auto& queue = ctx.get_cached<user_file_queue>();
+                         return is_game_data_delete_ended(queue, queued.preferences) &&
+                                is_game_data_delete_ended(queue, queued.saves);
+                     });
+                 // A poll the main thread did not take is asked again until the deadline.
+                 if(ended && *ended)
+                 {
+                     break;
+                 }
+                 std::this_thread::sleep_for(GAME_DATA_DELETE_POLL_INTERVAL);
+             }
+
+             auto report = mcp.invoke_on_main(
+                 [&ctx, queued = *jobs, delete_preferences, delete_saves]() -> std::string
+                 {
+                     auto& queue = ctx.get_cached<user_file_queue>();
+                     std::string fields;
+                     if(delete_preferences)
+                     {
+                         fields += ",\"preferences\":" + take_game_data_delete_json(queue, queued.preferences);
+                     }
+                     if(delete_saves)
+                     {
+                         fields += ",\"saves\":" + take_game_data_delete_json(queue, queued.saves);
+                     }
+                     return fmt::format(R"({{"ok":true,"folder":{}{}}})",
+                                        make_json_string(editor_actions::get_game_data_folder().generic_string()),
+                                        fields);
+                 });
+             if(!report)
+             {
+                 // The queue keeps the outcomes until they are forgotten.
+                 mcp.post_on_main(
+                     [&ctx, queued = *jobs]()
+                     {
+                         auto& queue = ctx.get_cached<user_file_queue>();
+                         queue.forget(queued.preferences);
+                         queue.forget(queued.saves);
+                     });
+                 return {.text = "The deletes were queued, but the main thread did not take the call that reads "
+                                 "how they ended.",
+                         .is_error = true};
+             }
+             return {.text = *report, .is_error = false};
+         },
+         .mutates_scene = false,
+         .requires_main_thread = false,
          .effect = tool_effect::destructive,
          .idempotent = true});
 }

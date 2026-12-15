@@ -63,6 +63,8 @@
 #include <engine/rendering/ecs/components/reflection_probe_component.h>
 #include <engine/rendering/renderer.h>
 #include <engine/ecs/scene.h>
+#include <engine/saves/preferences.h>
+#include <engine/saves/save_slots.h>
 #include <filedialog/filedialog.h>
 #include <filesystem/filesystem.h>
 #include <filesystem/watcher.h>
@@ -1161,6 +1163,89 @@ auto editor_actions::restart_editor(rtti::context& ctx) -> bool
     (void)ctx;
     APPLOG_INFO("Editor restart requested from menu (reason=user_menu)");
     return engine::request_restart();
+}
+
+// Named, not anonymous: the unity build joins sources and their anonymous namespaces.
+namespace game_data_detail
+{
+/// Why the game data cannot be deleted now, or empty when it can.
+auto find_delete_problem(rtti::context& ctx) -> std::string
+{
+    if(!ctx.has<project_manager>() || !ctx.get_cached<project_manager>().has_open_project())
+    {
+        return "No project is open, so there is no game data to delete.";
+    }
+    if(ctx.get_cached<play_mode>().is_active())
+    {
+        return "The game data can be deleted in edit mode only: stop play first.";
+    }
+    return {};
+}
+
+/// Whether @p problem is empty; otherwise passes it to @p error, for the caller to report.
+auto accept_problem(const std::string& problem, std::string* error) -> bool
+{
+    if(problem.empty())
+    {
+        return true;
+    }
+    if(error != nullptr)
+    {
+        *error = problem;
+    }
+    return false;
+}
+} // namespace game_data_detail
+
+auto editor_actions::get_game_data_folder() -> fs::path
+{
+    return fs::resolve_protocol("user:/");
+}
+
+auto editor_actions::open_game_data_folder(rtti::context& ctx, std::string* error) -> bool
+{
+    if(!ctx.has<project_manager>() || !ctx.get_cached<project_manager>().has_open_project())
+    {
+        return game_data_detail::accept_problem("No project is open, so there is no game data folder.", error);
+    }
+    const auto folder = get_game_data_folder();
+    fs::error_code ec;
+    fs::create_directories(folder, ec);
+    if(ec)
+    {
+        return game_data_detail::accept_problem("The game data folder " + fs::to_utf8_string(folder) +
+                                                    " could not be made. " + make_reason_sentence(ec.message()),
+                                                error);
+    }
+    fs::show_in_graphical_env(folder);
+    return true;
+}
+
+auto editor_actions::delete_game_preferences(rtti::context& ctx, uint32_t& job, std::string* error) -> bool
+{
+    job = 0;
+    if(!game_data_detail::accept_problem(game_data_detail::find_delete_problem(ctx), error))
+    {
+        return false;
+    }
+    job = ctx.get_cached<preferences>().delete_file();
+    if(job != 0)
+    {
+        APPLOG_INFO("Deleting the game's preferences.");
+    }
+    return true;
+}
+
+auto editor_actions::delete_game_saves(rtti::context& ctx, uint32_t& job, std::string* error) -> bool
+{
+    job = 0;
+    if(!game_data_detail::accept_problem(game_data_detail::find_delete_problem(ctx), error))
+    {
+        return false;
+    }
+    job = ctx.get_cached<save_slots>().remove_all();
+    APPLOG_INFO("Deleting the game's saves in {}.", fs::to_utf8_string(save_slots::get_folder()));
+    return true;
 }
 
 void editor_actions::generate_script_workspace()

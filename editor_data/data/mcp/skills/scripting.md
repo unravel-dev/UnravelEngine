@@ -325,6 +325,10 @@ window need not be open.
 - Recompile once per batch of source edits (the default), not per file.
 - Test behavior in play mode (verification skill); script update logic does
   not run in edit mode.
+- Start a play test of a game that keeps Preferences or Saves from a first run
+  with game_data_delete {"preferences":true,"saves":true} in edit mode, as
+  Edit > Game Data does. The folder they live in is editor_get_status
+  project.game_data; the game deployed for this computer uses it too.
 - In async script code, pass destroyCancellationToken to every awaited call
   (Awaitable waits, Task.Delay, Task.Run). When the script is destroyed or play
   stops, its pending awaits end cancelled and their catch and finally blocks

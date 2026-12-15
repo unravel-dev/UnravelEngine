@@ -25,6 +25,8 @@
 #include <engine/play_mode.h>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/rendering/renderer.h>
+#include <engine/saves/preferences.h>
+#include <engine/saves/save_slots.h>
 #include <engine/settings/boot_config.h>
 #include <editor/hub/panels/profile_labels.h>
 #include <editor/hub/panels/project_settings_panel/project_settings_panel.h>
@@ -354,6 +356,89 @@ void draw_frame_pacing_popup(renderer& rend, simulation& sim, bool is_vsync_on, 
         }
     }
 }
+
+/// An editor action that deletes game data: the game data delete actions of editor_actions.
+using game_data_delete_action = auto (*)(rtti::context&, uint32_t&, std::string*) -> bool;
+
+/// Asks before @p remove deletes game data, with @p title and @p message.
+void confirm_game_data_delete(const char* title, const std::string& message, game_data_delete_action remove)
+{
+    ImBox::ShowDeleteConfirmation(title,
+                                  message,
+                                  [remove](ImBox::ModalResult result)
+                                  {
+                                      if(result != ImBox::ModalResult::Delete)
+                                      {
+                                          return;
+                                      }
+                                      auto& ctx = engine::context();
+                                      uint32_t job{};
+                                      std::string error;
+                                      if(!remove(ctx, job, &error))
+                                      {
+                                          ImBox::ShowError("Game data not deleted", error);
+                                          return;
+                                      }
+                                      // Nobody waits for the delete here, so the queue logs it if it fails.
+                                      if(job != 0)
+                                      {
+                                          ctx.get_cached<user_file_queue>().forget(job);
+                                      }
+                                  });
+}
+
+/// Edit > Game Data: the folder the game keeps its preferences and saves in, and their deletes, which wait for edit
+/// mode.
+void draw_header_game_data_menu(rtti::context& ctx)
+{
+    if(!ImGui::BeginMenu("Game Data"))
+    {
+        return;
+    }
+    const bool has_project = ctx.get_cached<project_manager>().has_open_project();
+    const bool is_playing = ctx.get_cached<play_mode>().is_active();
+    if(ImGui::MenuItem("Open Folder", nullptr, false, has_project))
+    {
+        std::string error;
+        if(!editor_actions::open_game_data_folder(ctx, &error))
+        {
+            ImBox::ShowError("Folder not opened", error);
+        }
+    }
+    ImGui::SetItemTooltipEx("%s",
+                            "Shows the folder the game keeps its preferences and saves in. The game deployed for "
+                            "this computer uses the same folder.");
+    ImGui::Separator();
+    const bool can_delete = has_project && !is_playing;
+    const char* stop_play_tooltip = "Stop play to delete the game data.";
+    if(ImGui::MenuItem("Delete Preferences...", nullptr, false, can_delete))
+    {
+        confirm_game_data_delete(
+            "Delete the game's preferences?",
+            fmt::format("Delete the preferences the game keeps in {}? Scripts read their defaults again, also in the "
+                        "game deployed for this computer, which uses the same file.\n\nThis cannot be undone.",
+                        fs::to_utf8_string(ctx.get_cached<preferences>().get_file())),
+            &editor_actions::delete_game_preferences);
+    }
+    ImGui::SetItemTooltipEx("%s",
+                            is_playing ? stop_play_tooltip
+                                       : "Deletes the values scripts keep with Preferences, so the game starts with "
+                                         "its defaults.");
+    if(ImGui::MenuItem("Delete Saves...", nullptr, false, can_delete))
+    {
+        confirm_game_data_delete(
+            "Delete the game's saves?",
+            fmt::format("Delete every save slot in {}? The game deployed for this computer uses the same folder."
+                        "\n\nThis cannot be undone.",
+                        fs::to_utf8_string(save_slots::get_folder())),
+            &editor_actions::delete_game_saves);
+    }
+    ImGui::SetItemTooltipEx("%s",
+                            is_playing ? stop_play_tooltip
+                                       : "Deletes every save slot scripts wrote with Saves, so the game starts as on "
+                                         "its first run.");
+    ImGui::EndMenu();
+}
 } // namespace
 
 header_panel::header_panel(imgui_panels* parent) : parent_(parent)
@@ -449,6 +534,8 @@ void header_panel::draw_menubar_child(rtti::context& ctx)
             {
                 parent_->get_project_settings_panel().show(true, "{}");
             }
+            ImGui::Separator();
+            draw_header_game_data_menu(ctx);
 
             draw_header_script_menu_end(ctx, "Edit");
             ImGui::EndMenu();
