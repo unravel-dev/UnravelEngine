@@ -132,6 +132,14 @@ Async script code:
 - Awaitables are not pooled: a kept one can be cancelled or awaited again, and token callbacks arrive
   from other threads after the wait ended. Model and rules: [async-scripts.md](async-scripts.md).
 
+Saves and preferences:
+
+- In the web player a save or a preference written as a tab closes is lost, by the user's choice: the
+  game hears `OnApplicationPause` and writes, but IndexedDB cannot commit while the page unloads, as in
+  other engines' web players. The limit is documented in `Saves`, `Preferences`, `OnApplicationPause`
+  and `UNRAVEL.template` (save when the progress changes); a hidden tab keeps its writes. Keeping
+  close-time writes would need a synchronous store (localStorage), a design the user has to ask for.
+
 dotnetpp:
 
 - The icall weaver (`deps/dotnetpp/dotnetpp/clrpp/managed/Weaver.cs`, Mono.Cecil) rewrites the dll and

@@ -12,6 +12,8 @@ namespace Unravel.Core
     /// default. The values are written when one changed: on <see cref="Save"/>, when the app goes to the background,
     /// when play ends and when the game quits. The write runs in the background and keeps the previous file as a copy,
     /// which is read when the file is damaged. Keep a player's progress in <see cref="Saves"/>, not here.
+    /// <para>In the browser a tab that closes or reloads can end the page before the browser stores the values, so a
+    /// change not written before is lost: call <see cref="Save"/> after a change the player expects to keep.</para>
     /// </remarks>
     /// <example><code>
     /// float volume = Preferences.GetFloat("volume", 0.8f);

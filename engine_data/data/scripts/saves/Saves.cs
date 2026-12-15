@@ -90,6 +90,10 @@ namespace Unravel.Core
     /// a write reads what it wrote. A write keeps the previous file as a copy, which a read loads when the file is
     /// damaged. A save written by a newer version of the game is refused, never replaced by its older copy.</para>
     /// <para>A slot name is 1 to 64 letters, digits, '-' and '_'; names that differ only by case are the same slot.</para>
+    /// <para>In the browser a write is kept once the browser stores it, moments after the task completes, and a hidden
+    /// tab still stores it. A tab that closes or reloads can end the page first, so a save made then, in
+    /// <see cref="ScriptComponent.OnApplicationPause"/> included, can be lost. Write a save when the progress changes
+    /// (a level done, a checkpoint), not only when the game goes to the background.</para>
     /// </remarks>
     /// <example><code>
     /// [SaveVersion(2)]
@@ -126,7 +130,7 @@ namespace Unravel.Core
         /// <remarks>
         /// The data is read when this is called: changes made afterwards are not in the save. The task completes once
         /// the file is on the disk; in the browser, once it is in the page's storage, which the browser keeps moments
-        /// later. A write still finishes when play ends, but the wait is cancelled then. A float or double member
+        /// later unless the tab closes first. A write still finishes when play ends, but the wait is cancelled then. A float or double member
         /// that is NaN or infinite is left out with a warning, and reads back as the value the class starts with.
         /// </remarks>
         /// <exception cref="ArgumentException">The slot name is not one a save can have, or the data is a script

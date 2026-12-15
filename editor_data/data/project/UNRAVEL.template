@@ -92,7 +92,9 @@ each time it opens the project, so this project's own rules belong in `AGENTS.md
 - Keep a game's settings in `Preferences` (`SetFloat("volume", v)`) and a player's progress in
   `Saves` (`await Saves.WriteAsync("slot1", progress)`, `ReadAsync<Progress>`), a data class of
   the game's own with `[SaveVersion(n)]` and `ISaveUpgrade` for changes; not in files of the
-  game's own. A renamed member keeps its saved value with `[FormerName("old")]`.
+  game's own. A renamed member keeps its saved value with `[FormerName("old")]`. In the browser
+  a save made as the tab closes is lost: write saves when the progress changes and call
+  `Preferences.Save()` after a settings change, not only in `OnApplicationPause`.
 
 ## RCSS / RmlUi
 
