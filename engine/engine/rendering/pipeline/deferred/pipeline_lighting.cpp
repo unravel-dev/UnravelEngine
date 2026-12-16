@@ -160,18 +160,6 @@ void note_probe_face_passes(bgfx::ViewId before, bgfx::ViewId after)
     largest = std::max<bgfx::ViewId>(largest.value_or(0), bgfx::ViewId(after - before));
 }
 
-/// Before a probe's first face in a view: a bake cycle that has not started clears its six faces.
-void begin_probe_bake(reflection_probe_component& probe_comp)
-{
-    gfx::render_pass::push_scope("Build Reflections");
-    if(probe_comp.is_bake_cycle_unstarted())
-    {
-        for(std::uint32_t face = 0; face < 6; ++face)
-        {
-            clear_reflection_probe_face(probe_comp.get_cubemap_fbo(face));
-        }
-    }
-}
 } // namespace
 
 auto deferred::get_light_program(const light& l) const -> const color_lighting&
@@ -230,9 +218,9 @@ void deferred::build_reflections(scene& scn,
         return camera.test_obb(candidate.probe->get_bounds(), world_transform);
     };
     steps.has_room_for_face = &has_room_for_probe_face;
-    steps.begin_probe = [](const probe_bake_candidate& candidate)
+    steps.begin_probe = [](const probe_bake_candidate& /*candidate*/)
     {
-        begin_probe_bake(*candidate.probe);
+        gfx::render_pass::push_scope("Build Reflections");
     };
     steps.render_face = [&](const probe_bake_candidate& candidate, std::uint32_t face)
     {
@@ -265,9 +253,10 @@ void deferred::render_reflection_probe_face(scene& scn,
     // A flat or zero-size probe still needs a far plane past the near one for a valid projection.
     face_camera.set_far_clip(math::max(probe.get_face_extents(face, world_transform), face_camera.get_near_clip() * 2.0f));
     auto& rview = probe_comp.get_render_view(face);
-    const auto& cubemap_fbo = probe_comp.get_cubemap_fbo(face);
+    // Held past the run, which gives its view's targets back: the copy into the capture cube reads it after.
+    const gfx::frame_buffer::ptr face_target = probe_comp.acquire_face_target(face);
 
-    face_camera.set_viewport_size(usize32_t(cubemap_fbo->get_size()));
+    face_camera.set_viewport_size(usize32_t(face_target->get_size()));
 
     bool not_environment = probe.method != reflect_method::environment;
 
@@ -299,23 +288,25 @@ void deferred::render_reflection_probe_face(scene& scn,
     apply_feature_limits(params, limits);
     strip_post_effects_for_reflection_probe_capture(params);
 
-    clear_reflection_probe_face(cubemap_fbo);
+    clear_reflection_probe_face(face_target);
 
-    run_pipeline_impl(cubemap_fbo, scn, face_camera, rview, dt, params);
+    run_pipeline_impl(face_target, scn, face_camera, rview, dt, params);
+
+    // The capture cube first: in Debug its borrow records clears, which must come before the copy's pass.
+    const auto& capture_cube = probe_comp.acquire_capture_cube();
+    prefilter_pass_.copy_face(face_target->get_texture(), std::uint8_t(face), capture_cube);
 }
 
 void deferred::prefilter_reflection_probe(reflection_probe_component& probe_comp)
 {
     prefilter_pass::run_params prefilter_params;
     prefilter_params.apply_prefilter = probe_comp.get_apply_prefilter();
-    for(std::uint32_t face = 0; face < 6; ++face)
-    {
-        prefilter_params.input_faces[face] = probe_comp.get_cubemap_fbo(face)->get_texture();
-    }
-    prefilter_params.output_cube = probe_comp.get_cubemap();
+    prefilter_params.capture_cube = probe_comp.acquire_capture_cube();
+    prefilter_params.faces_have_mips = reflection_probe_component::faces_have_mips();
     prefilter_params.output_cube_prefiltered = probe_comp.get_cubemap_prefiltered();
 
     prefilter_pass_.run(prefilter_params);
+    probe_comp.release_capture_cube();
     probe_comp.mark_capture_ready();
 }
 
@@ -340,7 +331,6 @@ void deferred::run_assao_pass(const camera& camera,
 {
     if(!reflection_screen_stack_enabled(rparams) || !rparams.fill_assao_params)
     {
-        assao_pass_.release_resources(rview);
         return;
     }
     APP_SCOPE_PERF("Rendering/ASSAO Pass");
@@ -1027,13 +1017,9 @@ auto deferred::run_indirect_lighting_pass(const camera& camera,
     return lbuffer;
 }
 
-void deferred::clear_traced_reflections(gfx::render_view& rview)
+void deferred::clear_traced_reflections()
 {
-    const auto& rbuffer = rview.fbo_find("RBUFFER");
-    if(!rbuffer)
-    {
-        return;
-    }
+    const auto& rbuffer = acquire_reflection_buffer("RBUFFER");
     // The traced layers composite into RBUFFER from (0, 0, 0, 1): no traced radiance yet, and
     // the whole pixel left to the probe layer.
     gfx::render_pass traced_clear_pass("Reflections/Traced Clear");
@@ -1152,7 +1138,7 @@ void deferred::run_reflection_probe_pass(scene& scn,
     const auto& camera_pos = camera.get_position();
 
     const auto& gbuffer = rview.fbo_get("GBUFFER");
-    const auto& pbuffer = rview.fbo_get("PBUFFER");
+    const auto& pbuffer = acquire_reflection_buffer("PBUFFER");
 
     const auto buffer_size = pbuffer->get_size();
     const auto pre_exposure = get_pre_exposure(rview);
@@ -1589,7 +1575,7 @@ void deferred::run_ssr_pass(const camera& camera,
 
     ssr_pass::run_params ssr_params;
 
-    ssr_params.output = rview.fbo_get("RBUFFER");
+    ssr_params.output = acquire_reflection_buffer("RBUFFER");
     ssr_params.g_buffer = rview.fbo_get("GBUFFER");
 
     // Last frame's post-TAA linear scene color. Before the first snapshot exists the
@@ -1628,14 +1614,11 @@ void deferred::run_screen_ao_pass(const camera& camera, gfx::render_view& rview,
     if(gi_short_range_ao_owns_view(rparams))
     {
         gtao_pass_.release_resources(rview);
-        rview.tex_remove("GTAO");
-        assao_pass_.release_resources(rview);
         return;
     }
     // GTAO takes precedence: with both volumes enabled only GTAO runs.
     if(run_gtao_pass(camera, rview, rparams))
     {
-        assao_pass_.release_resources(rview);
         return;
     }
     run_assao_pass(camera, rview, dt, rparams);
@@ -1646,7 +1629,6 @@ auto deferred::run_gtao_pass(const camera& camera, gfx::render_view& rview, cons
     if(!reflection_screen_stack_enabled(rparams) || !rparams.fill_gtao_params)
     {
         gtao_pass_.release_resources(rview);
-        rview.tex_remove("GTAO");
         return false;
     }
     gtao_pass::run_params gtao_params;
@@ -1660,10 +1642,9 @@ auto deferred::run_gtao_pass(const camera& camera, gfx::render_view& rview, cons
     auto result = gtao_pass_.run(rview, gtao_params);
     if(!result)
     {
-        rview.tex_remove("GTAO");
         return false;
     }
-    rview.tex_acquire("GTAO") = result;
+    rview.tex_publish("GTAO", result);
     rview.data().get_or_emplace<gtao_pass::settings>("GTAO_SETTINGS") = gtao_params.config;
     return true;
 }
@@ -1730,7 +1711,6 @@ void deferred::run_ssil_pass(const camera& camera,
     if(gi_active || !reflection_screen_stack_enabled(rparams) || !rparams.fill_ssil_params)
     {
         ssil_pass_.release_resources(rview);
-        rview.tex_remove("SSIL");
         rview.tex_remove("PREV_SSIL");
         return;
     }
@@ -1753,7 +1733,7 @@ void deferred::run_ssil_pass(const camera& camera,
     ssil_params.pre_exposure = get_pre_exposure(rview);
 
     auto result = ssil_pass_.run(rview, ssil_params);
-    rview.tex_acquire("SSIL") = result;
+    rview.tex_publish("SSIL", result);
 
     if(ssil_params.settings.enable_multi_bounce && result)
     {

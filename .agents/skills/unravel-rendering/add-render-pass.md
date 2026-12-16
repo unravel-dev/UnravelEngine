@@ -35,10 +35,14 @@ requirements, its debug view and its stats.
 - Uniforms first (`uniforms_cache::cache_uniforms`), then the `gpu_program`s (the OpenGL order contract).
   Programs a setting may turn off are created unwanted (`gpu_program(..., false)`) and follow the setting through
   `set_wanted`. Each frame's work starts with `program->begin()` and is skipped when it returns false.
-- Targets come from the camera's `gfx::render_view`: `tex_acquire(key, desc, on_create)` with one description per
-  key, `fbo_acquire(key)` rebuilt when `gfx::needs_recreate(fbo, {textures})`, temporaries from
-  `tex_acquire_transient(desc)`. A pass that stops running removes its targets (`tex_remove`) when a stale one
-  would still be read; otherwise `release_unused` drops them after the idle window.
+- Targets come from the camera's `gfx::render_view`. What the pass writes and reads within the run is transient:
+  `tex_acquire_transient(key, desc)` and `fbo_acquire_transient(key, attachments)`, gone when the run ends, so a
+  pass that stops running leaves nothing behind. A borrowed target holds another view's image until the pass
+  writes or clears every texel it reads. A result
+  other passes find by name is published with `tex_publish(key, tex)`. Only what a later frame reads (a history)
+  is kept: `tex_acquire(key, desc, on_create)` with one description per key, `fbo_acquire(key)` rebuilt when
+  `gfx::needs_recreate(fbo, {textures})`, removed (`tex_remove`) when the pass stops and a stale one would still
+  be read; otherwise `release_unused` drops it after the idle window.
 - Views: one `gfx::render_pass` per bgfx view, the same set every frame (touch an idle one). Bind or clear the
   view, then set uniforms, textures and state; within a view, compute runs before draws.
 - Compute goes through `gfx::dispatch` / `gfx::dispatch_indirect`; draws through `bgfx::submit` (indirect:

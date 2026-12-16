@@ -28,7 +28,6 @@ public:
     // Run the pass on the given input frame buffer.
     auto run(gfx::render_view& rview, const run_params& params) -> gfx::frame_buffer::ptr;
 
-    void release_resources(gfx::render_view& rview);
 
 private:
     // Encapsulate the GPU program + any uniforms we might need.

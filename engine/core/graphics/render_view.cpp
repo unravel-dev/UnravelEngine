@@ -8,6 +8,7 @@ namespace gfx
 
 auto render_view::tex_acquire(const hpp::string_view& id, bool auto_collect) -> texture::ptr&
 {
+    assert(transient_textures_.find(id) == transient_textures_.end() && "A transient and a kept texture share a name");
     auto it = textures_.find(id);
     if(it == textures_.end())
     {
@@ -39,13 +40,44 @@ auto render_view::tex_acquire(const hpp::string_view& id,
     return tex;
 }
 
-auto render_view::tex_acquire_transient(const texture_desc& desc) -> texture::ptr
+auto render_view::tex_acquire_transient(const hpp::string_view& id, const texture_desc& desc) -> const texture::ptr&
 {
-    return transient_textures_.acquire(desc);
+    assert(textures_.find(id) == textures_.end() && "A transient and a kept texture share a name");
+    auto it = transient_textures_.find(id);
+    if(it == transient_textures_.end())
+    {
+        it = transient_textures_.emplace(std::string(id), texture::ptr{}).first;
+    }
+    auto& tex = it->second;
+    if(tex && tex->get_desc() == desc)
+    {
+        return tex;
+    }
+    if(tex)
+    {
+        retired_textures_.push_back(std::move(tex));
+    }
+    tex = get_transient_pool().acquire(desc);
+    return tex;
+}
+
+void render_view::tex_publish(const hpp::string_view& id, const texture::ptr& tex)
+{
+    assert(textures_.find(id) == textures_.end() && "A transient and a kept texture share a name");
+    retire_transient_texture(id);
+    if(tex)
+    {
+        transient_textures_.emplace(std::string(id), tex);
+    }
 }
 
 auto render_view::tex_find(const hpp::string_view& id) const -> const texture::ptr&
 {
+    const auto transient = transient_textures_.find(id);
+    if(transient != transient_textures_.end())
+    {
+        return transient->second;
+    }
     auto it = textures_.find(id);
     if(it != textures_.end())
     {
@@ -63,8 +95,19 @@ auto render_view::tex_get(const hpp::string_view& id) const -> const texture::pt
     return tex;
 }
 
+void render_view::retire_transient_texture(const hpp::string_view& id)
+{
+    auto it = transient_textures_.find(id);
+    if(it != transient_textures_.end())
+    {
+        retired_textures_.push_back(std::move(it->second));
+        transient_textures_.erase(it);
+    }
+}
+
 void render_view::tex_remove(const hpp::string_view& id)
 {
+    retire_transient_texture(id);
     auto it = textures_.find(id);
     if(it != textures_.end())
     {
@@ -74,6 +117,7 @@ void render_view::tex_remove(const hpp::string_view& id)
 
 auto render_view::fbo_acquire(const hpp::string_view& id, bool auto_collect) -> frame_buffer::ptr&
 {
+    assert(transient_fbos_.find(id) == transient_fbos_.end() && "A transient and a kept frame buffer share a name");
     auto it = fbos_.find(id);
     if(it == fbos_.end())
     {
@@ -84,8 +128,58 @@ auto render_view::fbo_acquire(const hpp::string_view& id, bool auto_collect) -> 
     return it->second.ptr;
 }
 
+auto render_view::fbo_acquire_transient(const hpp::string_view& id, const std::vector<texture::ptr>& attachments)
+    -> const frame_buffer::ptr&
+{
+    std::vector<fbo_attachment> full;
+    full.reserve(attachments.size());
+    for(const auto& tex : attachments)
+    {
+        // As frame_buffer::populate attaches a list of textures: mips are generated for color targets.
+        full.push_back({.texture = tex, .generate_mips = tex && tex->info.format < bgfx::TextureFormat::UnknownDepth});
+    }
+    return fbo_acquire_transient(id, full);
+}
+
+auto render_view::fbo_acquire_transient(const hpp::string_view& id, const std::vector<fbo_attachment>& attachments)
+    -> const frame_buffer::ptr&
+{
+    assert(fbos_.find(id) == fbos_.end() && "A transient and a kept frame buffer share a name");
+    auto it = transient_fbos_.find(id);
+    if(it == transient_fbos_.end())
+    {
+        it = transient_fbos_.emplace(std::string(id), frame_buffer::ptr{}).first;
+    }
+    auto& fbo = it->second;
+    if(fbo)
+    {
+        const auto& own = fbo->get_attachments();
+        const bool same = std::equal(own.begin(),
+                                     own.end(),
+                                     attachments.begin(),
+                                     attachments.end(),
+                                     [](const fbo_attachment& lhs, const fbo_attachment& rhs)
+                                     {
+                                         return lhs.texture == rhs.texture && lhs.mip == rhs.mip &&
+                                                lhs.layer == rhs.layer && lhs.generate_mips == rhs.generate_mips;
+                                     });
+        if(same)
+        {
+            return fbo;
+        }
+        retired_fbos_.push_back(std::move(fbo));
+    }
+    fbo = get_transient_pool().acquire_frame_buffer(attachments);
+    return fbo;
+}
+
 auto render_view::fbo_find(const hpp::string_view& id) const -> const frame_buffer::ptr&
 {
+    const auto transient = transient_fbos_.find(id);
+    if(transient != transient_fbos_.end())
+    {
+        return transient->second;
+    }
     auto it = fbos_.find(id);
     if(it != fbos_.end())
     {
@@ -105,11 +199,26 @@ auto render_view::fbo_get(const hpp::string_view& id) const -> const frame_buffe
 
 void render_view::fbo_remove(const hpp::string_view& id)
 {
+    const auto transient = transient_fbos_.find(id);
+    if(transient != transient_fbos_.end())
+    {
+        retired_fbos_.push_back(std::move(transient->second));
+        transient_fbos_.erase(transient);
+    }
     auto it = fbos_.find(id);
     if(it != fbos_.end())
     {
         fbos_.erase(it);
     }
+}
+
+void render_view::end_run()
+{
+    // Frame buffers first, so the pool sees their attachments free once the textures go too.
+    transient_fbos_.clear();
+    retired_fbos_.clear();
+    transient_textures_.clear();
+    retired_textures_.clear();
 }
 
 void render_view::touch_prefixed(const hpp::string_view& prefix)
@@ -129,7 +238,7 @@ void render_view::touch_prefixed(const hpp::string_view& prefix)
     stamp(fbos_);
 }
 
-void render_view::release_unused(uint32_t current_frame, uint32_t max_idle_frames, uint32_t max_transient_idle_frames)
+void render_view::release_unused(uint32_t current_frame, uint32_t max_idle_frames)
 {
     // Framebuffers first, so an expired fbo+texture pair cascades in one call: the fbo
     // entry goes, its strong attachment references drop, and the texture entry below no
@@ -186,7 +295,6 @@ void render_view::release_unused(uint32_t current_frame, uint32_t max_idle_frame
             ++it;
         }
     }
-    transient_textures_.release_unused(current_frame, max_transient_idle_frames);
 }
 
 } // namespace gfx

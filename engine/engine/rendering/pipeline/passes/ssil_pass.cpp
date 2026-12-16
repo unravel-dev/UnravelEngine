@@ -63,13 +63,13 @@ auto ssil_pass::create_or_update_ssil_fb(gfx::render_view& rview,
                                          trace_resolution res,
                                          uint64_t extra_flags) -> gfx::frame_buffer::ptr
 {
-    const auto& tex = rview.tex_acquire(name,
-                                        {.size = compute_trace_size(reference->get_size(), res),
-                                         .format = bgfx::TextureFormat::RGBA16F,
-                                         .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP |
-                                                  extra_flags});
+    const auto& tex = rview.tex_acquire_transient(name,
+                                                  {.size = compute_trace_size(reference->get_size(), res),
+                                                   .format = bgfx::TextureFormat::RGBA16F,
+                                                   .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP |
+                                                            BGFX_SAMPLER_V_CLAMP | extra_flags});
 
-    return acquire_frame_buffer(rview, name, {tex});
+    return rview.fbo_acquire_transient(name, {tex});
 }
 
 auto ssil_pass::create_or_update_ssil_tex(gfx::render_view& rview,
@@ -147,10 +147,6 @@ auto ssil_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::t
         auto moments_tex = moments_valid ? moments_tex_for_denoise : gfx::texture::ptr{};
         result_fb = run_spatial_denoise(rview, result_fb, params.g_buffer, moments_tex, params.cam, params.settings);
     }
-    else
-    {
-        release_denoise_resources(rview);
-    }
 
     // Joint-bilateral upsample to full res when the trace ran below full res so the
     // indirect-lighting consumer samples a 1:1 full-res buffer instead of bleeding a
@@ -162,11 +158,6 @@ auto ssil_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::t
     if(reduced_res && begin_program(upsample_program_.program))
     {
         result_fb = run_upsample(rview, result_fb, params.g_buffer, params.cam, params.settings);
-    }
-    else
-    {
-        rview.fbo_remove("SSIL_UPSAMPLED");
-        rview.tex_remove("SSIL_UPSAMPLED");
     }
     gfx::render_pass::pop_scope();
 
@@ -305,10 +296,11 @@ auto ssil_pass::run_spatial_denoise(gfx::render_view& rview,
     // pass's variance with the kernel weights squared, so the luminance sigma converges.
     auto make_variance_tex = [&](const std::string& name, const usize32_t& size) -> gfx::texture::ptr
     {
-        return rview.tex_acquire(name,
-                                 {.size = size,
-                                  .format = bgfx::TextureFormat::R16F,
-                                  .flags = BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP});
+        return rview.tex_acquire_transient(
+            name,
+            {.size = size,
+             .format = bgfx::TextureFormat::R16F,
+             .flags = BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP});
     };
     auto var_a = make_variance_tex("SSIL_VARIANCE_A", sz);
     auto var_b = make_variance_tex("SSIL_VARIANCE_B", sz);
@@ -690,30 +682,9 @@ void ssil_pass::release_history_resources(gfx::render_view& rview)
     rview.tex_remove("SSIL_HISTORY_B_MOMENTS");
 }
 
-void ssil_pass::release_denoise_resources(gfx::render_view& rview)
-{
-    rview.fbo_remove("SSIL_DENOISED_A");
-    rview.tex_remove("SSIL_DENOISED_A");
-    rview.fbo_remove("SSIL_DENOISED_B");
-    rview.tex_remove("SSIL_DENOISED_B");
-    rview.tex_remove("SSIL_VARIANCE_A");
-    rview.tex_remove("SSIL_VARIANCE_B");
-    rview.fbo_remove("SSIL_DENOISED_HALF_A");
-    rview.tex_remove("SSIL_DENOISED_HALF_A");
-    rview.fbo_remove("SSIL_DENOISED_HALF_B");
-    rview.tex_remove("SSIL_DENOISED_HALF_B");
-    rview.tex_remove("SSIL_VARIANCE_HALF_A");
-    rview.tex_remove("SSIL_VARIANCE_HALF_B");
-}
-
 void ssil_pass::release_resources(gfx::render_view& rview)
 {
-    rview.fbo_remove("SSIL_CURR");
-    rview.tex_remove("SSIL_CURR");
-    release_denoise_resources(rview);
     release_history_resources(rview);
-    rview.fbo_remove("SSIL_UPSAMPLED");
-    rview.tex_remove("SSIL_UPSAMPLED");
 }
 
 } // namespace unravel

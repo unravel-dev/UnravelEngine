@@ -49,9 +49,9 @@ auto taa_pass::create_or_update_temp_fb(gfx::render_view& rview,
     // Attachment 0 is the displayed resolve (sharpened), attachment 1 the history resolve (never
     // sharpened): the sharpen must stay out of the history feedback loop (fs_taa.eshader). The history's
     // alpha is the mover memory that keeps pixels a moving object touched out of the still path.
-    const auto& resolve = rview.tex_acquire("TAA_TEMP", desc);
-    const auto& history = rview.tex_acquire("TAA_TEMP_HISTORY", desc);
-    return acquire_frame_buffer(rview, "TAA_TEMP", {resolve, history});
+    const auto& resolve = rview.tex_acquire_transient("TAA_TEMP", desc);
+    const auto& history = rview.tex_acquire_transient("TAA_TEMP_HISTORY", desc);
+    return rview.fbo_acquire_transient("TAA_TEMP", {resolve, history});
 }
 
 auto taa_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::frame_buffer::ptr
@@ -144,9 +144,6 @@ auto taa_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::fr
 void taa_pass::release_resources(gfx::render_view& rview)
 {
     rview.tex_remove("TAA_HISTORY");
-    rview.fbo_remove("TAA_TEMP");
-    rview.tex_remove("TAA_TEMP");
-    rview.tex_remove("TAA_TEMP_HISTORY");
 }
 
 } // namespace unravel

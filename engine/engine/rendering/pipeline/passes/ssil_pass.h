@@ -127,7 +127,7 @@ public:
     /// evidence when temporal is enabled (mix(irradiance, ssil.rgb*PI, a)).
     auto run(gfx::render_view& rview, const run_params& params) -> gfx::texture::ptr;
 
-    /// Releases all GPU resources owned by this pass from the render_view.
+    /// Releases the history this pass keeps in the render view; its other targets last for the run only.
     void release_resources(gfx::render_view& rview);
 
 private:
@@ -191,11 +191,6 @@ private:
     /// Releases the temporal-history ping-pong textures and framebuffers. Called when
     /// temporal accumulation is toggled off so the next enable starts from a clean init.
     void release_history_resources(gfx::render_view& rview);
-
-    /// Releases the spatial-denoise scratch textures and framebuffers (both full-res and
-    /// mixed half-res tiers, plus the variance ping-pong). Called when the denoiser is
-    /// toggled off so the textures don't keep occupying VRAM.
-    void release_denoise_resources(gfx::render_view& rview);
 
     // Trace program (fullscreen fragment shader)
     struct trace_program : uniforms_cache

@@ -800,7 +800,7 @@ void gi_gather_pass::publish_short_range_ao(gfx::render_view& rview,
                                             const gi_run_params& params,
                                             const gi_short_range_ao_pass::frame_targets& short_range_ao)
 {
-    rview.tex_acquire(screen_ao_texture) = short_range_ao.screen;
+    rview.tex_publish(screen_ao_texture, short_range_ao.screen);
     auto& state = rview.data().get_or_emplace<screen_ao_state>(screen_ao_state::view_key);
     state.frame = uint32_t(gfx::get_render_frame());
     state.intensity = std::clamp(params.settings.ambient_occlusion.intensity, 0.0f, 1.0f);
@@ -809,7 +809,6 @@ void gi_gather_pass::publish_short_range_ao(gfx::render_view& rview,
 auto gi_gather_pass::run(gfx::render_view& rview, const gi_run_params& params) -> gfx::texture::ptr
 {
     APP_SCOPE_PERF("Rendering/GI/Gather");
-    rview.tex_remove("GI_ROUGH_SPECULAR");
     if(!has_programs() || !params.g_buffer || !params.cam || !params.view_cache)
     {
         return {};
@@ -905,7 +904,7 @@ auto gi_gather_pass::run(gfx::render_view& rview, const gi_run_params& params) -
         publish_short_range_ao(rview, params, short_range_ao);
     }
     // The reflections read the gather's rough specular history.
-    rview.tex_acquire("GI_ROUGH_SPECULAR") = history.rough_write;
+    rview.tex_publish("GI_ROUGH_SPECULAR", history.rough_write);
     bgfx::discard();
     return history.write;
 }

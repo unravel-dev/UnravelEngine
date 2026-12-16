@@ -43,20 +43,9 @@ auto bloom_pass::create_or_resize_mip_chain(gfx::render_view& rview,
             h = 1;
 
         auto tex_name = "BLOOM_MIP_" + std::to_string(i);
-        const auto& tex =
-            rview.tex_acquire(tex_name, {.size = {w, h}, .format = format, .flags = flags});
-
-        auto fbo_name = "BLOOM_MIP_FBO_" + std::to_string(i);
-        auto& fbo = rview.fbo_acquire(fbo_name);
-        if(gfx::needs_recreate(fbo, {tex}))
-        {
-            fbo.reset();
-            fbo = std::make_shared<gfx::frame_buffer>();
-            gfx::fbo_attachment att;
-            att.texture = tex;
-            att.generate_mips = false;
-            fbo->populate({att});
-        }
+        const auto& tex = rview.tex_acquire_transient(tex_name, {.size = {w, h}, .format = format, .flags = flags});
+        rview.fbo_acquire_transient("BLOOM_MIP_FBO_" + std::to_string(i),
+                                    std::vector<gfx::fbo_attachment>{{.texture = tex, .generate_mips = false}});
     }
 }
 
@@ -257,15 +246,6 @@ auto bloom_pass::run(gfx::render_view& rview, const run_params& params) -> compo
     result.dirt = dirt_ok ? dirt_tex : default_textures::get().black_texture();
     result.dirt_intensity = dirt_ok ? config.dirt_intensity : 0.0f;
     return result;
-}
-
-void bloom_pass::release_resources(gfx::render_view& rview)
-{
-    for(int i = 0; i < max_mip_count; ++i)
-    {
-        rview.fbo_remove("BLOOM_MIP_FBO_" + std::to_string(i));
-        rview.tex_remove("BLOOM_MIP_" + std::to_string(i));
-    }
 }
 
 } // namespace unravel

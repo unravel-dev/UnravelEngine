@@ -18,7 +18,7 @@ constexpr const char* TEX_DENOISE_A = "GTAO_DENOISE_A";
 constexpr const char* TEX_DENOISE_B = "GTAO_DENOISE_B";
 constexpr const char* TEX_HISTORY_0 = "GTAO_HISTORY_0";
 constexpr const char* TEX_HISTORY_1 = "GTAO_HISTORY_1";
-constexpr const char* TEX_OUTPUT = "GTAO";
+constexpr const char* TEX_OUTPUT = "GTAO_OUTPUT";
 constexpr const char* DATA_STATE = "GTAO_STATE";
 
 /// Mips of view depth the main pass may read (gtao_common.sh GTAO_DEPTH_MIP_LEVELS).
@@ -118,6 +118,18 @@ auto gtao_pass::create_or_update_texture(gfx::render_view& rview,
         {.size = size, .format = format, .flags = BGFX_TEXTURE_COMPUTE_WRITE | flags, .has_mips = has_mips});
 }
 
+auto gtao_pass::acquire_scratch_texture(gfx::render_view& rview,
+                                        const std::string& name,
+                                        const usize32_t& size,
+                                        bgfx::TextureFormat::Enum format,
+                                        bool has_mips,
+                                        uint64_t flags) -> gfx::texture::ptr
+{
+    return rview.tex_acquire_transient(
+        name,
+        {.size = size, .format = format, .flags = BGFX_TEXTURE_COMPUTE_WRITE | flags, .has_mips = has_mips});
+}
+
 void gtao_pass::set_common_uniforms(const frame_context& ctx, float denoise_axis) const
 {
     const float size[4] = {float(ctx.ao_size.width),
@@ -195,7 +207,7 @@ auto gtao_pass::run_main(gfx::render_view& rview,
                          const run_params& params,
                          const gfx::texture::ptr& depth_mips) -> gfx::texture::ptr
 {
-    auto raw = create_or_update_texture(rview, TEX_RAW, ctx.ao_size, bgfx::TextureFormat::RGBA8, false, clamp_flags);
+    auto raw = acquire_scratch_texture(rview, TEX_RAW, ctx.ao_size, bgfx::TextureFormat::RGBA8, false, clamp_flags);
     gfx::render_pass pass("GTAO/Main");
     pass.set_view_proj(ctx.cam->get_view(), ctx.cam->get_projection());
     set_common_uniforms(ctx);
@@ -219,12 +231,10 @@ auto gtao_pass::run_denoise(gfx::render_view& rview,
     const int32_t passes = std::clamp(ctx.config.denoise_passes, 0, 3);
     if(passes == 0 || !begin_program(denoise_program_.program))
     {
-        rview.tex_remove(TEX_DENOISE_A);
-        rview.tex_remove(TEX_DENOISE_B);
         return input;
     }
-    auto tex_a = create_or_update_texture(rview, TEX_DENOISE_A, ctx.ao_size, bgfx::TextureFormat::RGBA8, false, clamp_flags);
-    auto tex_b = create_or_update_texture(rview, TEX_DENOISE_B, ctx.ao_size, bgfx::TextureFormat::RGBA8, false, clamp_flags);
+    auto tex_a = acquire_scratch_texture(rview, TEX_DENOISE_A, ctx.ao_size, bgfx::TextureFormat::RGBA8, false, clamp_flags);
+    auto tex_b = acquire_scratch_texture(rview, TEX_DENOISE_B, ctx.ao_size, bgfx::TextureFormat::RGBA8, false, clamp_flags);
     for(int32_t i = 0; i < passes; ++i)
     {
         auto output = (i % 2 == 0) ? tex_a : tex_b;
@@ -303,7 +313,7 @@ auto gtao_pass::run_upsample(gfx::render_view& rview,
                              const gfx::texture::ptr& depth_mips,
                              const gfx::texture::ptr& input) -> gfx::texture::ptr
 {
-    auto output = create_or_update_texture(rview, TEX_OUTPUT, ctx.full_size, bgfx::TextureFormat::RGBA8, false, clamp_flags);
+    auto output = acquire_scratch_texture(rview, TEX_OUTPUT, ctx.full_size, bgfx::TextureFormat::RGBA8, false, clamp_flags);
     gfx::render_pass pass("GTAO/Upsample");
     pass.set_view_proj(ctx.cam->get_view(), ctx.cam->get_projection());
     set_common_uniforms(ctx);
@@ -339,7 +349,7 @@ auto gtao_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::t
     ctx.cam = params.cam;
     ctx.config = params.config;
     gfx::render_pass::push_scope("GTAO");
-    auto depth_mips = create_or_update_texture(rview, TEX_DEPTH_MIPS, ctx.ao_size, bgfx::TextureFormat::R32F, true, clamp_flags | point_flags);
+    auto depth_mips = acquire_scratch_texture(rview, TEX_DEPTH_MIPS, ctx.ao_size, bgfx::TextureFormat::R32F, true, clamp_flags | point_flags);
     run_prefilter(rview, ctx, params, depth_mips);
     auto result = run_main(rview, ctx, params, depth_mips);
     result = run_denoise(rview, ctx, params, depth_mips, result);
@@ -360,11 +370,6 @@ void gtao_pass::release_history(gfx::render_view& rview)
 void gtao_pass::release_resources(gfx::render_view& rview)
 {
     release_history(rview);
-    rview.tex_remove(TEX_DEPTH_MIPS);
-    rview.tex_remove(TEX_RAW);
-    rview.tex_remove(TEX_DENOISE_A);
-    rview.tex_remove(TEX_DENOISE_B);
-    rview.tex_remove(TEX_OUTPUT);
 }
 
 } // namespace unravel

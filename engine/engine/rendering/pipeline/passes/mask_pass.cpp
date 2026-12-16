@@ -57,20 +57,16 @@ auto mask_pass::run(gfx::render_view& rview,
 {
     const auto* sizing = params.visible_depth ? params.visible_depth.get() : nullptr;
     const auto size = sizing != nullptr ? sizing->get_size() : rview.fbo_get("GBUFFER")->get_size();
-    const auto& mask = rview.tex_acquire(params.name, {.size = size, .format = params.format, .flags = BGFX_TEXTURE_RT});
+    const auto& mask = rview.tex_acquire_transient(params.name, {.size = size, .format = params.format, .flags = BGFX_TEXTURE_RT});
     const bool has_own_depth = !params.visible_depth;
     std::vector<gfx::texture::ptr> attachments{mask};
     if(has_own_depth)
     {
         const std::string depth_name = std::string(params.name) + "_DEPTH";
-        attachments.push_back(rview.tex_acquire(depth_name, {.size = size, .format = bgfx::TextureFormat::D32F, .flags = BGFX_TEXTURE_RT}));
+        attachments.push_back(
+            rview.tex_acquire_transient(depth_name, {.size = size, .format = bgfx::TextureFormat::D32F, .flags = BGFX_TEXTURE_RT}));
     }
-    auto& fbo = rview.fbo_acquire(params.name);
-    if(gfx::needs_recreate(fbo, attachments))
-    {
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate(attachments);
-    }
+    const auto& fbo = rview.fbo_acquire_transient(params.name, attachments);
 
     gfx::render_pass pass(params.pass_name);
     pass.bind(fbo.get());

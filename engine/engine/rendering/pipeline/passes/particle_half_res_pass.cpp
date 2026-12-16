@@ -47,16 +47,16 @@ auto particle_half_res_pass::acquire_targets(gfx::render_view& rview, const usiz
 {
     const auto size = get_half_size(full_size);
     const auto& color =
-        rview.tex_acquire("PARTICLE_HALF", {.size = size, .format = bgfx::TextureFormat::RGBA16F, .flags = BGFX_TEXTURE_RT});
-    const auto& depth = rview.tex_acquire("PARTICLE_HALF_DEPTH",
-                                          {.size = size, .format = bgfx::TextureFormat::D32F, .flags = BGFX_TEXTURE_RT});
+        rview.tex_acquire_transient("PARTICLE_HALF", {.size = size, .format = bgfx::TextureFormat::RGBA16F, .flags = BGFX_TEXTURE_RT});
+    const auto& depth = rview.tex_acquire_transient("PARTICLE_HALF_DEPTH",
+                                                    {.size = size, .format = bgfx::TextureFormat::D32F, .flags = BGFX_TEXTURE_RT});
     if(!has_reactive)
     {
-        return acquire_frame_buffer(rview, "PARTICLE_HALF_LIGHT", {color, depth});
+        return rview.fbo_acquire_transient("PARTICLE_HALF_LIGHT", {color, depth});
     }
-    const auto& reactive = rview.tex_acquire("PARTICLE_HALF_REACTIVE",
-                                             {.size = size, .format = bgfx::TextureFormat::R8, .flags = BGFX_TEXTURE_RT});
-    return acquire_frame_buffer(rview, "PARTICLE_HALF", {color, reactive, depth});
+    const auto& reactive = rview.tex_acquire_transient("PARTICLE_HALF_REACTIVE",
+                                                       {.size = size, .format = bgfx::TextureFormat::R8, .flags = BGFX_TEXTURE_RT});
+    return rview.fbo_acquire_transient("PARTICLE_HALF", {color, reactive, depth});
 }
 
 auto particle_half_res_pass::acquire_composite_target(gfx::render_view& rview, const run_params& params)
@@ -65,9 +65,9 @@ auto particle_half_res_pass::acquire_composite_target(gfx::render_view& rview, c
     const auto& light = params.lbuffer_depth->get_texture(0);
     if(!params.reactive)
     {
-        return acquire_frame_buffer(rview, "PARTICLE_HALF_COMPOSITE_LIGHT", {light});
+        return rview.fbo_acquire_transient("PARTICLE_HALF_COMPOSITE_LIGHT", {light});
     }
-    return acquire_frame_buffer(rview, "PARTICLE_HALF_COMPOSITE", {light, params.reactive});
+    return rview.fbo_acquire_transient("PARTICLE_HALF_COMPOSITE", {light, params.reactive});
 }
 
 void particle_half_res_pass::downsample_depth(const gfx::frame_buffer::ptr& targets, const gfx::texture::ptr& scene_depth)

@@ -35,10 +35,35 @@ auto prefilter_pass::init(rtti::context& ctx) -> bool
     return cs_.program->is_valid();
 }
 
+void prefilter_pass::copy_face(const gfx::texture::ptr& face_texture, std::uint8_t face, const gfx::texture::ptr& cube)
+{
+    APP_SCOPE_PERF("Rendering/Env Blit Pass");
+    const auto& ti = cube->info;
+    const uint8_t mips = std::min(face_texture->info.numMips, ti.numMips);
+    gfx::render_pass pass("Prefilter/Copy Face to Cubemap Pass");
+    pass.touch();
+    for(uint8_t mip = 0; mip < mips; ++mip)
+    {
+        const uint16_t dim = std::max<uint16_t>(ti.width >> mip, 1);
+        bgfx::blit(pass.id,
+                   bgfx::TextureRegion{.handle = cube->native_handle(),
+                                       .mip = mip,
+                                       .z = face,
+                                       .width = dim,
+                                       .height = dim,
+                                       .depth = 1},
+                   bgfx::TextureRegion{.handle = face_texture->native_handle(),
+                                       .mip = mip,
+                                       .width = dim,
+                                       .height = dim,
+                                       .depth = 1});
+    }
+}
+
 auto prefilter_pass::run(const run_params& params) -> gfx::texture::ptr
 {
     // The filter needs its compute program and a device that writes RGBA16F cube faces; without either the
-    // probe keeps its blitted, unfiltered faces instead of a cubemap nothing wrote.
+    // probe keeps its copied, unfiltered faces instead of a cubemap nothing wrote.
     const bool can_prefilter = get_render_feature_support().is_available(render_feature::reflection_probe_prefilter) &&
                                cs_.program && cs_.program->begin();
     if(params.apply_prefilter && !can_prefilter)
@@ -52,20 +77,23 @@ auto prefilter_pass::run(const run_params& params) -> gfx::texture::ptr
 
 auto prefilter_pass::run_compute(const run_params& params) -> gfx::texture::ptr
 {
-    const auto& ti = params.output_cube->info;
+    const auto& ti = params.capture_cube->info;
     uint8_t max_mips = ti.numMips;
+    if(!params.faces_have_mips)
+    {
+        generate_cube_mips(params.capture_cube, 1);
+    }
     if(!params.apply_prefilter)
     {
-        copy_faces(params, params.output_cube_prefiltered);
+        copy_cube(params.capture_cube, params.output_cube_prefiltered);
         return params.output_cube_prefiltered;
     }
-    copy_faces(params, params.output_cube);
 
     // Compute shader prefiltering
     {
         APP_SCOPE_PERF("Rendering/Env Compute Prefilter Pass");
 
-        const auto& input_cube = params.output_cube;
+        const auto& input_cube = params.capture_cube;
         const auto& output_cube = params.output_cube_prefiltered;
         uint16_t cube_size = ti.width;
 
@@ -107,33 +135,32 @@ auto prefilter_pass::run_compute(const run_params& params) -> gfx::texture::ptr
     return params.output_cube_prefiltered;
 }
 
-void prefilter_pass::copy_faces(const run_params& params, const gfx::texture::ptr& output_cube)
+void prefilter_pass::copy_cube(const gfx::texture::ptr& source, const gfx::texture::ptr& target)
 {
     APP_SCOPE_PERF("Rendering/Env Blit Pass");
-    const auto& ti = output_cube->info;
-    // The faces carry the cube's box mips where the device generates them as the faces resolve, else the first only.
-    const uint8_t face_mips = std::min(params.input_faces[0]->info.numMips, ti.numMips);
-    gfx::render_pass pass("Prefilter/Blit Faces to Cubemap Pass");
+    const auto& ti = target->info;
+    const uint8_t mips = std::min(source->info.numMips, ti.numMips);
+    gfx::render_pass pass("Prefilter/Copy Cubemap Pass");
     pass.touch();
     for(uint8_t face = 0; face < CUBE_FACES; ++face)
     {
-        auto src = params.input_faces[face]->native_handle();
-        for(uint8_t mip = 0; mip < face_mips; ++mip)
+        for(uint8_t mip = 0; mip < mips; ++mip)
         {
-            uint16_t dim = ti.width >> mip;
+            const uint16_t dim = std::max<uint16_t>(ti.width >> mip, 1);
             bgfx::blit(pass.id,
-                       bgfx::TextureRegion{.handle = output_cube->native_handle(),
+                       bgfx::TextureRegion{.handle = target->native_handle(),
                                            .mip = mip,
                                            .z = face,
                                            .width = dim,
                                            .height = dim,
                                            .depth = 1},
-                       bgfx::TextureRegion{.handle = src, .mip = mip, .width = dim, .height = dim, .depth = 1});
+                       bgfx::TextureRegion{.handle = source->native_handle(),
+                                           .mip = mip,
+                                           .z = face,
+                                           .width = dim,
+                                           .height = dim,
+                                           .depth = 1});
         }
-    }
-    if(face_mips < ti.numMips)
-    {
-        generate_cube_mips(output_cube, face_mips);
     }
 }
 

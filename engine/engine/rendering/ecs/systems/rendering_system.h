@@ -51,8 +51,8 @@ struct view_render_params
     /// The size the scene renders at before the render scale; empty: the view's size
     /// (pipeline::run_params::render_resolution).
     usize32_t render_resolution{};
-    /// A view whose scene renders at another size than its output also gives the output a depth at its size,
-    /// for overlays drawn over it with the scene's depth (pipeline::run_params::needs_output_depth).
+    /// The view keeps a depth at its output's size after the run, for overlays drawn over its image with the
+    /// scene's depth (pipeline::run_params::needs_output_depth). Without it they draw over everything.
     bool needs_output_depth = false;
     /// The view runs the post-process materials of its volumes and camera.
     bool post_process_materials = true;

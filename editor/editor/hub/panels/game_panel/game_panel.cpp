@@ -428,8 +428,11 @@ void game_panel::draw_camera_image(rtti::context& ctx, entt::handle camera, cons
     ImVec2 min = ImGui::GetItemRectMin();
     ImVec2 max = ImGui::GetItemRectMax();
     // The scene renders at the render size, which the GI visualization's pixels are in.
-    const auto& scene_depth = camera_comp.get_render_view().tex_find("DEPTH");
-    const auto render_size = scene_depth ? scene_depth->get_size() : camera_comp.get_camera().get_viewport_size();
+    const auto& pipeline = camera_comp.get_pipeline_data().get_pipeline();
+    const usize32_t& last_render_size = pipeline->get_render_size();
+    const auto render_size = last_render_size.width > 0 && last_render_size.height > 0
+                                 ? last_render_size
+                                 : camera_comp.get_camera().get_viewport_size();
     const auto gi_visualize = visualization_menu::make_gi_visualize(visualization_menu_state_, min, max, render_size);
 
     input::zone work_zone{};
@@ -455,7 +458,6 @@ void game_panel::draw_camera_image(rtti::context& ctx, entt::handle camera, cons
         }
     }
 
-    const auto& pipeline = camera_comp.get_pipeline_data().get_pipeline();
     pipeline->set_debug_pass(visualize_passes_);
     pipeline->set_gi_visualize_settings(gi_visualize);
     visualization_menu::draw_view_labels(visualize_passes_,

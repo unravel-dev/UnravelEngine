@@ -30,6 +30,8 @@ public:
         std::uint64_t sampler_flags{};
         /// The copy's pass name in captures and the profiler.
         const char* pass_name{"Depth Copy/Pass"};
+        /// Whether the copy is kept for later runs (a history). Otherwise it lasts for the run.
+        bool is_history{false};
     };
 
     /// Loads the program; called once, after bgfx and the asset manager are up.

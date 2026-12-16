@@ -50,122 +50,77 @@ void apply_pipeline_taa_jitter_to_camera(const camera& view_camera,
     cam.record_current_matrices();
 }
 
-auto create_or_resize_d_buffer(gfx::render_view& rview,
-                               const usize32_t& render_size,
-                               const pipeline::run_params& params) -> const gfx::texture::ptr&
+/**
+ * @brief Whether the scene's depth outlasts the run: a camera run at its output's size that keeps a depth for its
+ * output (run_params::needs_output_depth) gives it the scene's own, in OBUFFER_DEPTH, which what draws over the
+ * finished image after the run reads.
+ */
+auto scene_depth_outlasts_run(const pipeline::run_params& params, const usize32_t& viewport_size, const usize32_t& render_size)
+    -> bool
 {
-    return rview.tex_acquire("DEPTH",
-                             {.size = render_size, .format = bgfx::TextureFormat::D32F, .flags = BGFX_TEXTURE_RT});
+    return is_camera_run(params) && params.needs_output_depth && render_size == viewport_size;
+}
+
+/// The scene's depth, which the G-buffer, the light buffer and the output's depth attach. It lasts for the run
+/// unless it outlasts it (scene_depth_outlasts_run).
+auto acquire_scene_depth(gfx::render_view& rview, const usize32_t& render_size, bool outlasts_run) -> const gfx::texture::ptr&
+{
+    const gfx::texture_desc desc{.size = render_size, .format = bgfx::TextureFormat::D32F, .flags = BGFX_TEXTURE_RT};
+    if(outlasts_run)
+    {
+        return rview.tex_acquire("DEPTH", desc);
+    }
+    rview.tex_remove("DEPTH");
+    return rview.tex_acquire_transient("DEPTH", desc);
 }
 
 auto create_or_resize_g_buffer(gfx::render_view& rview,
                                const usize32_t& render_size,
-                               const pipeline::run_params& params) -> const gfx::frame_buffer::ptr&
+                               const pipeline::run_params& params,
+                               const gfx::texture::ptr& depth) -> const gfx::frame_buffer::ptr&
 {
-    const auto& depth = create_or_resize_d_buffer(rview, render_size, params);
     const auto format = wants_hdr_buffers(params) ? get_default_hdr_format() : get_default_format();
     // sRGB: the base colour is stored encoded and every reader gets it decoded by the texture unit (EncodeGBuffer).
-    const auto& tex0 = rview.tex_acquire(
+    const auto& tex0 = rview.tex_acquire_transient(
         "GBUFFER_0",
         {.size = render_size, .format = get_default_format(), .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_SRGB});
-    const auto& tex1 = rview.tex_acquire("GBUFFER_1", {.size = render_size, .format = format, .flags = BGFX_TEXTURE_RT});
-    const auto& tex2 =
-        rview.tex_acquire("GBUFFER_2", {.size = render_size, .format = get_light_target_format(params), .flags = BGFX_TEXTURE_RT});
-    const auto& tex3 = rview.tex_acquire(
+    const auto& tex1 =
+        rview.tex_acquire_transient("GBUFFER_1", {.size = render_size, .format = format, .flags = BGFX_TEXTURE_RT});
+    const auto& tex2 = rview.tex_acquire_transient(
+        "GBUFFER_2",
+        {.size = render_size, .format = get_light_target_format(params), .flags = BGFX_TEXTURE_RT});
+    const auto& tex3 = rview.tex_acquire_transient(
         "GBUFFER_3",
         {.size = render_size, .format = get_default_format(), .flags = BGFX_TEXTURE_RT});
 
-    auto& fbo = rview.fbo_acquire("GBUFFER");
-    if(gfx::needs_recreate(fbo, {tex0, tex1, tex2, tex3, depth}))
-    {
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({tex0, tex1, tex2, tex3, depth});
-    }
+    const auto& fbo = rview.fbo_acquire_transient("GBUFFER", {tex0, tex1, tex2, tex3, depth});
 
     if(params.limits.subsurface)
     {
-        rview.fbo_remove("GBUFFER_NO_SUBSURFACE");
         return fbo;
     }
     // Without subsurface the G-buffer pass leaves the fourth target out: one less to write per pixel. Whatever samples
-    // it still reads black, so it is cleared once, when it is new.
-    auto& draw_fbo = rview.fbo_acquire("GBUFFER_NO_SUBSURFACE");
-    if(gfx::needs_recreate(draw_fbo, {tex0, tex1, tex2, depth}))
-    {
-        draw_fbo.reset();
-        draw_fbo = std::make_shared<gfx::frame_buffer>();
-        draw_fbo->populate({tex0, tex1, tex2, depth});
-        auto subsurface_fbo = std::make_shared<gfx::frame_buffer>();
-        subsurface_fbo->populate({tex3});
-        gfx::render_pass clear_pass("G-Buffer/Clear Subsurface");
-        clear_pass.bind(subsurface_fbo.get());
-        clear_pass.clear(BGFX_CLEAR_COLOR, 0, 1.0f, 0);
-    }
+    // it still reads black, which this clear gives it.
+    rview.fbo_acquire_transient("GBUFFER_NO_SUBSURFACE", {tex0, tex1, tex2, depth});
+    gfx::render_pass clear_pass("G-Buffer/Clear Subsurface");
+    clear_pass.bind(rview.fbo_acquire_transient("GBUFFER_3_CLEAR", {tex3}).get());
+    clear_pass.clear(BGFX_CLEAR_COLOR, 0, 1.0f, 0);
 
     return fbo;
 }
 
 auto create_or_resize_l_buffer(gfx::render_view& rview,
                                const usize32_t& render_size,
-                               const pipeline::run_params& params) -> const gfx::frame_buffer::ptr&
+                               const pipeline::run_params& params,
+                               const gfx::texture::ptr& depth) -> const gfx::frame_buffer::ptr&
 {
-    const auto& depth = create_or_resize_d_buffer(rview, render_size, params);
-    const auto& tex = rview.tex_acquire("LBUFFER",
-                                        {.size = render_size, .format = get_light_target_format(params), .flags = BGFX_TEXTURE_RT});
-
-    auto& fbo_depth = rview.fbo_acquire("LBUFFER_DEPTH");
-    if(gfx::needs_recreate(fbo_depth, {tex, depth}))
-    {
-        fbo_depth.reset();
-        fbo_depth = std::make_shared<gfx::frame_buffer>();
-        fbo_depth->populate({tex, depth});
-    }
-
-    auto& fbo = rview.fbo_acquire("LBUFFER");
-    if(gfx::needs_recreate(fbo, {tex}))
-    {
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({tex});
-    }
-
-    return fbo;
+    const auto& tex = rview.tex_acquire_transient(
+        "LBUFFER",
+        {.size = render_size, .format = get_light_target_format(params), .flags = BGFX_TEXTURE_RT});
+    rview.fbo_acquire_transient("LBUFFER_DEPTH", {tex, depth});
+    return rview.fbo_acquire_transient("LBUFFER", {tex});
 }
 
-/// A reflection target at the render size, rebuilt when its size, format or flags change.
-auto create_or_resize_reflection_buffer(gfx::render_view& rview,
-                                        const std::string& name,
-                                        const usize32_t& render_size,
-                                        const pipeline::run_params& params,
-                                        uint64_t texture_flags) -> const gfx::frame_buffer::ptr&
-{
-    const auto format = wants_hdr_buffers(params) ? get_default_hdr_format() : get_default_format();
-    const auto& tex = rview.tex_acquire(name, {.size = render_size, .format = format, .flags = texture_flags});
-
-    auto& fbo = rview.fbo_acquire(name);
-    if(gfx::needs_recreate(fbo, {tex}))
-    {
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({tex});
-    }
-
-    return fbo;
-}
-
-/// The reflection buffers. RBUFFER holds the traced layers (GI reflections, then SSR),
-/// premultiplied in rgb, with the share they leave uncovered in alpha; PBUFFER holds the
-/// untraced layer (reflection probes, sky, the GI rough tier). The indirect pass occludes the
-/// two differently (ComposeIndirectSpecular in lighting.sh). The GI reflections write both
-/// from compute.
-void create_or_resize_reflection_buffers(gfx::render_view& rview,
-                                         const usize32_t& render_size,
-                                         const pipeline::run_params& params)
-{
-    create_or_resize_reflection_buffer(rview, "RBUFFER", render_size, params, BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE);
-    create_or_resize_reflection_buffer(rview, "PBUFFER", render_size, params, BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE);
-}
 /// The size a run renders its scene at: a camera run's render resolution (its viewport's size unless set) at its
 /// render scale (get_view_render_size); every other run renders at its viewport's size.
 auto get_run_render_size(const usize32_t& viewport_size, const pipeline::run_params& params) -> usize32_t
@@ -224,9 +179,11 @@ auto acquire_output_depth(gfx::render_view& rview, const gfx::frame_buffer::ptr&
  * @brief The scene output of a camera run rendering at `render_size` into `output`.
  *
  * At the output's size the run finishes in the output itself. A scaled run finishes in SCALED_OBUFFER, at the
- * render size like the rest of its targets, which the pipeline resamples into the output last; its targets are
- * released while the run is not scaled.
- * @param needs_output_depth A scaled run also gives the output a depth at its size (run_params::needs_output_depth).
+ * render size like the rest of its targets, which the pipeline resamples into the output last; its targets last
+ * for the run only.
+ * @param needs_output_depth The output keeps a depth at its size after the run, OBUFFER_DEPTH: the scene's own at
+ * the output's size, one the upscale fills otherwise (run_params::needs_output_depth). Without it the output's depth
+ * at its size lasts for the run, and a scaled run's output has none.
  */
 auto acquire_scene_output(gfx::render_view& rview,
                           const gfx::frame_buffer::ptr& output,
@@ -237,10 +194,13 @@ auto acquire_scene_output(gfx::render_view& rview,
     const auto& depth = rview.tex_get("DEPTH");
     if(render_size == viewport_size)
     {
-        rview.fbo_remove("SCALED_OBUFFER_DEPTH");
-        rview.fbo_remove("SCALED_OBUFFER");
-        rview.tex_remove("SCALED_OBUFFER");
         rview.tex_remove("OUTPUT_DEPTH");
+        if(!needs_output_depth)
+        {
+            // Nothing draws over the output after the run: its depth lasts for the run, as the scene's does.
+            rview.fbo_remove("OBUFFER_DEPTH");
+            return {output, rview.fbo_acquire_transient("OBUFFER_DEPTH", {output->get_texture(), depth})};
+        }
         auto& output_depth = rview.fbo_acquire("OBUFFER_DEPTH");
         if(gfx::needs_recreate(output_depth, {output->get_texture(), depth}))
         {
@@ -251,23 +211,11 @@ auto acquire_scene_output(gfx::render_view& rview,
         return {output, output_depth};
     }
     // Clamped: the upscale filters across the edge texels.
-    const auto& tex = rview.tex_acquire(
+    const auto& tex = rview.tex_acquire_transient(
         "SCALED_OBUFFER",
         {.size = render_size, .format = get_default_format(), .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP});
-    auto& color = rview.fbo_acquire("SCALED_OBUFFER");
-    if(gfx::needs_recreate(color, {tex}))
-    {
-        color.reset();
-        color = std::make_shared<gfx::frame_buffer>();
-        color->populate({tex});
-    }
-    auto& color_depth = rview.fbo_acquire("SCALED_OBUFFER_DEPTH");
-    if(gfx::needs_recreate(color_depth, {tex, depth}))
-    {
-        color_depth.reset();
-        color_depth = std::make_shared<gfx::frame_buffer>();
-        color_depth->populate({tex, depth});
-    }
+    const auto& color = rview.fbo_acquire_transient("SCALED_OBUFFER", {tex});
+    const auto& color_depth = rview.fbo_acquire_transient("SCALED_OBUFFER_DEPTH", {tex, depth});
     if(needs_output_depth)
     {
         return {color, color_depth, acquire_output_depth(rview, output, viewport_size)};
@@ -280,13 +228,14 @@ auto acquire_scene_output(gfx::render_view& rview,
 
 /// The targets a run's passes share, at the size it renders at.
 void create_or_resize_render_targets(gfx::render_view& rview,
+                                     const usize32_t& viewport_size,
                                      const usize32_t& render_size,
                                      const pipeline::run_params& params)
 {
-    create_or_resize_d_buffer(rview, render_size, params);
-    create_or_resize_g_buffer(rview, render_size, params);
-    create_or_resize_l_buffer(rview, render_size, params);
-    create_or_resize_reflection_buffers(rview, render_size, params);
+    const auto& depth =
+        acquire_scene_depth(rview, render_size, scene_depth_outlasts_run(params, viewport_size, render_size));
+    create_or_resize_g_buffer(rview, render_size, params, depth);
+    create_or_resize_l_buffer(rview, render_size, params, depth);
 }
 
 /// What resamples a scaled run's finished scene into its output.
@@ -371,8 +320,23 @@ void deferred::set_debug_view_scale(float scale)
     debug_view_scale_ = scale > 0.0f ? scale : 1.0f;
 }
 
+auto deferred::acquire_reflection_buffer(const hpp::string_view& name) -> const gfx::frame_buffer::ptr&
+{
+    auto& rview = current_run_->rview;
+    if(const auto& fbo = rview.fbo_find(name))
+    {
+        return fbo;
+    }
+    const auto format = wants_hdr_buffers(current_run_->params) ? get_default_hdr_format() : get_default_format();
+    const auto& tex = rview.tex_acquire_transient(
+        name,
+        {.size = current_run_->render_size, .format = format, .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE});
+    return rview.fbo_acquire_transient(name, {tex});
+}
+
 /// Makes a run the current one for as long as it lasts. A probe capture is a run nested in the camera's, so the
-/// camera's becomes current again when the capture ends.
+/// camera's becomes current again when the capture ends. When the run ends, so does its view's: the transient
+/// targets go back to the shared pool.
 struct deferred::run_scope
 {
     run_scope(deferred& owner, const run_context& run)
@@ -383,6 +347,7 @@ struct deferred::run_scope
     }
     ~run_scope()
     {
+        pipeline.current_run_->rview.end_run();
         pipeline.current_run_ = outer_run;
         pipeline.camera_cut_ = hpp::nullopt;
     }
@@ -440,6 +405,7 @@ void deferred::begin_camera_frame(const run_context& run)
         return;
     }
     stats_ = {};
+    render_size_ = run.render_size;
     // The terrains' sun shadow map first: before the passes that read it, and before the frame's draws take the
     // instance buffers its height grid draws from.
     update_terrain_sun_shadow(run);
@@ -474,7 +440,7 @@ void deferred::prepare_passes(const run_context& run)
     update_pre_exposure(run.rview, run.params);
     // The GI scene: instance residency and this view's global distance field (gating rationale at the definition).
     run_gi_scene_passes(run.scn, run.cam, run.rview, run.params);
-    create_or_resize_render_targets(run.rview, run.render_size, run.params);
+    create_or_resize_render_targets(run.rview, run.cam.get_viewport_size(), run.render_size, run.params);
     apply_pipeline_taa_jitter_to_camera(run.cam, run.render_size, run.params);
 }
 
@@ -626,7 +592,7 @@ void deferred::begin_traced_reflections(gfx::render_view& rview, const run_param
     // constant texture (get_traced_reflection_layer), so only SSR needs the clear.
     if(is_ssr_wanted(params))
     {
-        clear_traced_reflections(rview);
+        clear_traced_reflections();
     }
 }
 

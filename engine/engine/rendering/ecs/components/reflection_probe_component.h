@@ -59,17 +59,40 @@ public:
     auto get_render_view(size_t idx) -> gfx::render_view&;
 
     /**
-     * @brief Gets the cubemap texture.
-     * @return A shared pointer to the cubemap texture.
+     * @brief Returns the probe's product: the filtered cubemap shading samples. Kept, never auto-collected.
      */
     auto get_cubemap_prefiltered() -> const gfx::texture::ptr&;
-    auto get_cubemap() -> const gfx::texture::ptr&;
 
     /**
-     * @brief Gets the cubemap frame buffer object (FBO).
-     * @return A shared pointer to the cubemap frame buffer object.
+     * @brief Returns the target face @p face renders into, borrowed from the shared transient pool for the face's
+     * run (in the face's render view).
+     *
+     * The caller holds the returned frame buffer past the run, until the copy into the capture cube is recorded:
+     * the pool lends it again only once nothing holds it.
      */
-    auto get_cubemap_fbo(size_t face) -> const gfx::frame_buffer::ptr&;
+    auto acquire_face_target(size_t face) -> gfx::frame_buffer::ptr;
+
+    /**
+     * @brief Returns the cube the bake cycle's faces are copied into, the prefilter's input, borrowed from the
+     * shared transient pool for the cycle.
+     *
+     * The probe holds it from the cycle's first face until release_capture_cube(), across frames when the cycle is
+     * spread over them, so the faces captured so far wait in it. A cycle that renders its six faces in one frame
+     * gives it back that frame, and the next probe's cycle borrows it.
+     */
+    auto acquire_capture_cube() -> const gfx::texture::ptr&;
+
+    /**
+     * @brief Gives the capture cube back to the shared pool. Called once the prefilter has recorded its reads, and
+     * when the cycle is dropped.
+     */
+    void release_capture_cube();
+
+    /**
+     * @brief Returns true when a face target carries the cube's box mips, which the device generates as the face
+     * resolves (not WebGPU's RGBA16F); otherwise it has the first mip only, and the prefilter pass makes the rest.
+     */
+    static auto faces_have_mips() -> bool;
 
     /**
      * @brief Advances the probe's update bookkeeping. Called once per frame by reflection_probe_system.
@@ -120,11 +143,6 @@ public:
      * @brief Returns true if the probe has pending or in-flight cubemap generation work.
      */
     auto is_dirty() const -> bool;
-
-    /**
-     * @brief Returns true when a bake has been requested but no cubemap face has been emitted yet.
-     */
-    auto is_bake_cycle_unstarted() const -> bool;
 
     /**
      * @brief Returns true when all six cubemap faces have been rendered in the current bake cycle.

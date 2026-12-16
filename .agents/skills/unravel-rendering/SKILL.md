@@ -126,10 +126,24 @@ Pipeline, targets and draws:
 
 - Feature code decides from `gfx::get_device_caps()`, never `bgfx::getCaps()`: a `--gfx-disable` mask reaches only
   the snapshot. Details: [gpu-features.md](gpu-features.md).
-- Every caller of a `render_view` key passes the same `texture_desc` and `auto_collect`, or the texture is rebuilt
-  on every call. Owners purge their views (`camera_component`, `reflection_probe_component` call
-  `release_unused`); a target whose absence its reader cannot detect takes `auto_collect = false`. A render view
-  is one camera's isolation boundary: no global render target pool.
+- A target that lives for one run is transient (`tex_acquire_transient`, `fbo_acquire_transient`): it is borrowed
+  from the pool every view shares (`gfx::get_transient_pool()`) and goes back when the run ends
+  (`render_view::end_run`, called by the deferred `run_scope`). Nothing is read from it after the run, and its
+  contents start undefined, often another view's image that looks almost right: the pass that borrows it writes
+  or clears every texel it later reads. Only what a later frame or the editor reads is kept (`tex_acquire`):
+  histories, the output, a probe's prefiltered cubemap, and the output's depth when the view asks for one
+  (`run_params::needs_output_depth`: at the output's size that is the scene's `DEPTH`). What draws over a view's
+  image after its run (gizmos, the grid, debug shapes, overlays) asks for it; a size read after the run comes from
+  `pipeline::get_render_size`, not from a target.
+- Work that spans runs borrows for its own span. A probe face renders into a target borrowed for the face's run
+  and held until its copy into the capture cube is recorded; the capture cube is the probe's own view's transient,
+  and that view's run is the bake cycle (`release_capture_cube` ends it after the prefilter), one frame or several.
+  Probes that bake whole in one frame share one capture cube.
+- A transient result another pass looks up by name is published for the run (`tex_publish`); its absence in a
+  later run is the signal, so it needs no `tex_remove`. A transient and a kept entry never share a name.
+- Every caller of a kept `render_view` key passes the same `texture_desc` and `auto_collect`, or the texture is
+  rebuilt on every call. Owners purge their views (`camera_component`, `reflection_probe_component` call
+  `release_unused`); a kept target whose absence its reader cannot detect takes `auto_collect = false`.
 - G-buffer reads go through the `DecodeGBuffer*` functions and structs of `lighting.sh` (Texel / Lod variants,
   `ConstructGBuffer`), never raw fetches of the G-buffer targets.
 - The velocity buffer is the layout `velocity_encoding.sh` states (RG total uv motion, B object-only motion in
@@ -301,9 +315,10 @@ Pipeline, targets and draws:
   `build_dynamic_renderer_geometry` and `bind_dynamic_geometry`
   (`engine/engine/rendering/dynamic_geometry/dynamic_geometry_draw.h`), as the editor's picking and selection
   outline do, with a state that culls nothing: a strip is a sheet.
-- A transient vertex or index buffer lives for one `gfx::frame`, and a run can submit a frame part-way
-  (`render_pass` flushes when views run out): a copy kept for several draws records `gfx::get_render_frame()` and is
-  made again when the number moved (`deferred::dynamic_shadow_caster::bind_shadow_geometry`).
+- A transient vertex or index buffer lives for one `gfx::frame`. No frame is submitted while a run records
+  (`gfx::render_pass::run_scope`), but one can be between runs (`render_pass` flushes when views run out): a copy
+  kept across runs records `gfx::get_render_frame()` and is made again when the number moved
+  (`deferred::dynamic_shadow_caster::bind_shadow_geometry`).
 - Foliage (`engine/engine/foliage/`, `pipeline_foliage.cpp`): plants drawn from a store's records, their wind and
   bends, impostors, GPU cull and occlusion, GI canopy and far canopy. Their contracts (the record layout, the C++
   and shader mirrors that change together, the A/B switches) are in [foliage.md](foliage.md).
@@ -378,9 +393,10 @@ finish_run_batches            packs the skinning palette rows the run reserved
 - The passes are members of `pipeline` (`engine/engine/rendering/pipeline/passes/`), loaded in `pipeline::init`
   and reported per `render_feature`. Each `gfx::render_pass` is one bgfx view; views run in id order.
 - Render targets live in the camera's `gfx::render_view`: `tex_acquire(key, desc, on_create)` builds and
-  rebuilds by description, `tex_find` / `fbo_find` return null when missing, `tex_get` / `fbo_get` assert,
-  `tex_acquire_transient(desc)` lends a pooled texture with undefined contents, and
-  `gfx::needs_recreate(fbo, {textures})` rebuilds a frame buffer when an attachment's identity changed.
+  rebuilds by description, `tex_acquire_transient(key, desc)` and `fbo_acquire_transient(key, attachments)` borrow
+  for the run, `tex_find` / `fbo_find` return null when missing (transient entries first), `tex_get` / `fbo_get`
+  assert, and `gfx::needs_recreate(fbo, {textures})` rebuilds a kept frame buffer when an attachment's identity
+  changed.
 - Calls into bgfx go to bgfx directly (`bgfx::setState`, `bgfx::setTexture`, `bgfx::setImage`, bgfx types too);
   `gfx::` free functions exist only where the engine adds behavior: `gfx::frame` / `gfx::frames` (eviction sees
   every frame), `gfx::dispatch`, `gfx::dispatch_indirect` and `gfx::submit_indirect` (skip what the device

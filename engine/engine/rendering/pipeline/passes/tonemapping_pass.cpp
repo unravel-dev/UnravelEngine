@@ -220,8 +220,6 @@ auto tonemapping_pass::run(gfx::render_view& rview, const run_params& params) ->
 
 void tonemapping_pass::release_resources(gfx::render_view& rview)
 {
-    rview.fbo_remove("TONEMAPPING_OUTPUT");
-    rview.tex_remove("TONEMAPPING_OUTPUT");
     rview.fbo_remove(lut_key);
     rview.tex_remove(lut_key);
     rview.data().get_or_emplace<lut_state>(lut_state::view_key) = {};

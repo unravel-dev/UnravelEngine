@@ -9,30 +9,39 @@
 
 namespace unravel
 {
-/// Performs GGX prefiltering on six 2D face textures to produce a filtered cubemap.
+/// Copies a probe's captured faces into a cubemap and performs GGX prefiltering on it to produce a filtered cubemap.
 class prefilter_pass
 {
 public:
     struct run_params
     {
-        std::array<gfx::texture::ptr, 6> input_faces;
-        gfx::texture::ptr output_cube;   ///< Cubemap the faces are copied into: the prefilter's input.
-        gfx::texture::ptr output_cube_prefiltered;   ///< Destination cubemap, filtered or a plain copy of the faces.
-        bool              apply_prefilter = true; ///< If false, copies the faces' mips to output_cube_prefiltered.
+        gfx::texture::ptr capture_cube; ///< The six captured faces (copy_face): the prefilter's input.
+        bool faces_have_mips = true;    ///< Whether the faces brought their mips; when not, the pass makes them.
+        gfx::texture::ptr output_cube_prefiltered; ///< Destination cubemap, filtered or a plain copy of the capture.
+        bool apply_prefilter = true;    ///< If false, copies capture_cube's mips to output_cube_prefiltered.
     };
 
     /// Initialize shaders. Call once after bgfx::init() and asset registration.
     auto init(rtti::context& ctx) -> bool;
 
-    /// Execute prefilter, or copy the faces when the device cannot run it. Returns output_cube_prefiltered.
+    /**
+     * @brief Copies @p face_texture's mips into face @p face of @p cube, as many as both have, in a render pass of
+     * its own.
+     *
+     * Record it after the last pass that writes @p face_texture: the device makes the texture's generated mips when
+     * a later pass starts, before that pass's copies.
+     */
+    void copy_face(const gfx::texture::ptr& face_texture, std::uint8_t face, const gfx::texture::ptr& cube);
+
+    /// Execute prefilter, or copy the capture when the device cannot run it. Returns output_cube_prefiltered.
     auto run(const run_params& params) -> gfx::texture::ptr;
 
     /// Execute prefilter using compute shader. Returns output_cube_prefiltered.
     auto run_compute(const run_params& params) -> gfx::texture::ptr;
 
 private:
-    /// Copies the faces' mips into @p output_cube; mips the faces lack are made from the ones above them.
-    void copy_faces(const run_params& params, const gfx::texture::ptr& output_cube);
+    /// Copies every mip of every face of @p source into @p target, a cubemap of the same size.
+    void copy_cube(const gfx::texture::ptr& source, const gfx::texture::ptr& target);
     /// Makes mips @p first_mip and below of @p cube, each the box average of the mip above it.
     void generate_cube_mips(const gfx::texture::ptr& cube, std::uint8_t first_mip);
 

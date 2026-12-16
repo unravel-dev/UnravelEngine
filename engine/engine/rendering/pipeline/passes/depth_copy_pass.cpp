@@ -1,4 +1,5 @@
 #include "depth_copy_pass.h"
+#include "pass_helpers.h"
 
 #include <engine/assets/asset_manager.h>
 #include <graphics/device_caps.h>
@@ -28,10 +29,11 @@ auto depth_copy_pass::run(gfx::render_view& rview, const run_params& params) -> 
     }
     const bool has_depth_blit = gfx::get_device_caps().has_depth_blit;
     const std::uint64_t copy_flags = has_depth_blit ? BGFX_TEXTURE_BLIT_DST : BGFX_TEXTURE_RT;
-    const auto& copy = rview.tex_acquire(params.name,
-                                         {.size = params.source->get_size(),
-                                          .format = bgfx::TextureFormat::Enum(params.source->info.format),
-                                          .flags = copy_flags | params.sampler_flags});
+    const gfx::texture_desc desc{.size = params.source->get_size(),
+                                 .format = bgfx::TextureFormat::Enum(params.source->info.format),
+                                 .flags = copy_flags | params.sampler_flags};
+    const auto& copy =
+        params.is_history ? rview.tex_acquire(params.name, desc) : rview.tex_acquire_transient(params.name, desc);
     if(!has_depth_blit)
     {
         return draw_copy(rview, params, copy) ? copy : nullptr;
@@ -50,13 +52,8 @@ auto depth_copy_pass::draw_copy(gfx::render_view& rview, const run_params& param
     {
         return false;
     }
-    auto& fbo = rview.fbo_acquire(params.name);
-    if(gfx::needs_recreate(fbo, {copy}))
-    {
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({copy});
-    }
+    const auto fbo = params.is_history ? acquire_frame_buffer(rview, params.name, {copy})
+                                       : rview.fbo_acquire_transient(params.name, {copy});
     gfx::render_pass pass(params.pass_name);
     pass.bind(fbo.get());
     gfx::set_texture(depth_program_.s_depth, 0, params.source, BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);

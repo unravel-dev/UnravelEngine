@@ -37,14 +37,8 @@ constexpr uint32_t POST_COLOR_SAMPLER = BGFX_SAMPLER_UVW_CLAMP;
 auto acquire_post_target(gfx::render_view& rview, const std::string& name, const usize32_t& size, bgfx::TextureFormat::Enum format)
     -> const gfx::frame_buffer::ptr&
 {
-    const auto& texture = rview.tex_acquire(name, {.size = size, .format = format, .flags = BGFX_TEXTURE_RT});
-    auto& fbo = rview.fbo_acquire(name);
-    if(gfx::needs_recreate(fbo, {texture}))
-    {
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({texture});
-    }
-    return fbo;
+    const auto& texture = rview.tex_acquire_transient(name, {.size = size, .format = format, .flags = BGFX_TEXTURE_RT});
+    return rview.fbo_acquire_transient(name, {texture});
 }
 } // namespace
 
@@ -96,12 +90,7 @@ auto post_material_pass::run(gfx::render_view& rview,
     const std::string suffix = get_material_post_process_location_key(params.location);
     // The last material writes the location's colour itself, through a frame buffer of that texture alone: a depth the
     // location's frame buffer holds is one the materials read.
-    auto& output = rview.fbo_acquire("POST_MATERIAL_OUT_" + suffix);
-    if(gfx::needs_recreate(output, {color}))
-    {
-        output = std::make_shared<gfx::frame_buffer>();
-        output->populate({color});
-    }
+    const auto& output = rview.fbo_acquire_transient("POST_MATERIAL_OUT_" + suffix, {color});
     blit.run(rview, {.input = params.color, .output = ping});
 
     const math::mat4 inverse_view_proj = cam.get_inverse_view_projection_relative();

@@ -43,7 +43,7 @@ inline auto acquire_frame_buffer(gfx::render_view& rview,
     return frame_buffer;
 }
 
-/// @p output when the caller gave one, otherwise the view's target @p name in @p format, the size of @p input.
+/// @p output when the caller gave one, otherwise the run's target @p name in @p format, the size of @p input.
 inline auto get_output_frame_buffer(gfx::render_view& rview,
                                     const hpp::string_view& name,
                                     const gfx::frame_buffer::ptr& input,
@@ -54,8 +54,9 @@ inline auto get_output_frame_buffer(gfx::render_view& rview,
     {
         return output;
     }
-    const auto& texture = rview.tex_acquire(name, {.size = input->get_size(), .format = format, .flags = BGFX_TEXTURE_RT});
-    return acquire_frame_buffer(rview, name, {texture});
+    const auto& texture =
+        rview.tex_acquire_transient(name, {.size = input->get_size(), .format = format, .flags = BGFX_TEXTURE_RT});
+    return rview.fbo_acquire_transient(name, {texture});
 }
 
 /// The compute groups of @p group_size threads that cover @p items.

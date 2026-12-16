@@ -2,6 +2,7 @@
 #include "bgfx/bgfx.h"
 #include "device_caps.h"
 #include "eviction.h"
+#include "texture_pool.h"
 #include "uniform.h"
 #include "utils/bgfx_utils.h"
 #include <bimg/bimg.h>
@@ -362,6 +363,7 @@ void shutdown()
     if(s_context.initted)
     {
         finishReadbacks();
+        get_transient_pool().clear();
         eviction::shutdown();
         if(bgfx::isValid(s_context.fallback_texture))
         {
@@ -550,6 +552,7 @@ uint32_t frame(uint8_t _flags)
             __LINE__);
     }
     s_context.frame = bgfx::frame(_flags);
+    get_transient_pool().release_unused(s_context.frame);
     eviction::set_frame(s_context.frame);
     eviction::clear_queued_allocations();
     deliverLandedReadbacks(s_context.frame);

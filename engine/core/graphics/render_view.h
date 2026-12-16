@@ -8,6 +8,7 @@
 #include <functional>
 #include <hpp/string_view.hpp>
 #include <map>
+#include <vector>
 
 namespace gfx
 {
@@ -20,8 +21,6 @@ public:
     /// purpose: a feature in use touches its entries every frame, so only targets of a
     /// disabled or idle feature ever reach the window.
     static constexpr uint32_t default_max_idle_frames = 240;
-    /// Frames a free transient texture may go unacquired before release_unused() drops it.
-    static constexpr uint32_t default_max_transient_idle_frames = texture_pool::default_max_idle_frames;
 
     /// Runs right after tex_acquire(id, desc, ...) (re)builds a texture.
     using texture_created_callback = std::function<void(const texture::ptr&)>;
@@ -58,14 +57,24 @@ public:
                      bool auto_collect = true) -> const texture::ptr&;
 
     /**
-     * @brief Lends a texture equal to @p desc from the view's pool of transient textures.
+     * @brief Returns the texture named @p id for the current run of this view, borrowed from the shared
+     * transient pool (get_transient_pool()).
      *
-     * For textures that live within one pass or one frame. The texture is the caller's for as
-     * long as it holds the returned pointer; once every copy is dropped a later acquire of an
-     * equal desc may get it. Contents are undefined: write every texel that is read. See
-     * texture_pool for the ordering rules.
+     * For targets written and read within one run. The entry ends with the run (end_run()) and its texture
+     * goes back to the pool, where the next run of any view may borrow it. A repeat call in the run returns
+     * the same texture; a call with another desc borrows another, and the first stays the run's until the run
+     * ends. Contents are undefined, often another view's image: write or clear every texel that is read.
+     * A transient and a kept entry never share a name (asserted).
      */
-    auto tex_acquire_transient(const texture_desc& desc) -> texture::ptr;
+    auto tex_acquire_transient(const hpp::string_view& id, const texture_desc& desc) -> const texture::ptr&;
+
+    /**
+     * @brief Names @p tex @p id for the current run: lookups find it until the run ends.
+     *
+     * For a result a later pass picks up by name: its presence then means it was made this run. @p tex may be
+     * any texture, kept or transient. A null @p tex drops the name.
+     */
+    void tex_publish(const hpp::string_view& id, const texture::ptr& tex);
 
     /// Returns the texture named @p id, or null when there is none. Counts as an access.
     auto tex_find(const hpp::string_view& id) const -> const texture::ptr&;
@@ -80,17 +89,37 @@ public:
      */
     auto fbo_acquire(const hpp::string_view& id, bool auto_collect = true) -> frame_buffer::ptr&;
 
+    /**
+     * @brief Returns the framebuffer named @p id for the current run, attached to exactly @p attachments.
+     *
+     * The frame buffer comes from the shared transient pool's cache, so a run that attaches the same textures
+     * each frame gets the same frame buffer. Attachments may mix transient and kept textures. The entry ends
+     * with the run like a transient texture.
+     */
+    auto fbo_acquire_transient(const hpp::string_view& id, const std::vector<texture::ptr>& attachments)
+        -> const frame_buffer::ptr&;
+    auto fbo_acquire_transient(const hpp::string_view& id, const std::vector<fbo_attachment>& attachments)
+        -> const frame_buffer::ptr&;
+
     /// Returns the framebuffer named @p id, or null when there is none. Counts as an access.
     auto fbo_find(const hpp::string_view& id) const -> const frame_buffer::ptr&;
 
     /// Returns the framebuffer named @p id, which must exist (asserted). Counts as an access.
     auto fbo_get(const hpp::string_view& id) const -> const frame_buffer::ptr&;
 
-    /// Drops the framebuffer named @p id, if any.
+    /// Drops the framebuffer named @p id, if any. A transient one stays the run's until the run ends.
     void fbo_remove(const hpp::string_view& id);
 
-    /// Drops the texture named @p id, if any.
+    /// Drops the texture named @p id, if any. A transient one stays the run's until the run ends.
     void tex_remove(const hpp::string_view& id);
+
+    /**
+     * @brief Ends the current run of this view: every transient entry and publication goes, and their
+     * textures and frame buffers return to the shared pool.
+     *
+     * The owner of the run calls it once the run's last pass has recorded.
+     */
+    void end_run();
 
     /**
      * @brief Drops every texture/framebuffer entry that has not been accessed for
@@ -110,14 +139,9 @@ public:
      * Entries created with auto_collect = false are never dropped here, and their fbo
      * attachments stay permanently refreshed. The OWNER of the view decides whether
      * and when to call this (typically its component's per-frame update): lifetime is
-     * a per-view concern.
-     *
-     * Transient textures (tex_acquire_transient()) that are free and have not been acquired for
-     * @p max_transient_idle_frames are dropped as well.
+     * a per-view concern. Transient entries end with their run instead (end_run()).
      */
-    void release_unused(uint32_t current_frame,
-                        uint32_t max_idle_frames = default_max_idle_frames,
-                        uint32_t max_transient_idle_frames = default_max_transient_idle_frames);
+    void release_unused(uint32_t current_frame, uint32_t max_idle_frames = default_max_idle_frames);
 
     /**
      * @brief Counts every texture and framebuffer entry whose id starts with @p prefix as
@@ -152,6 +176,9 @@ public:
     }
 
 private:
+    /// Moves the run's transient texture named @p id, if any, to the retired ones.
+    void retire_transient_texture(const hpp::string_view& id);
+
     template<typename T>
     struct slot
     {
@@ -165,7 +192,12 @@ private:
 
     std::map<std::string, slot<texture::ptr>, std::less<>> textures_;
     std::map<std::string, slot<frame_buffer::ptr>, std::less<>> fbos_;
-    texture_pool transient_textures_;
+    /// Entries of the current run (tex_acquire_transient, tex_publish, fbo_acquire_transient).
+    std::map<std::string, texture::ptr, std::less<>> transient_textures_;
+    std::map<std::string, frame_buffer::ptr, std::less<>> transient_fbos_;
+    /// What the run replaced or removed: held until the run ends, so nothing it recorded is lent again within it.
+    std::vector<texture::ptr> retired_textures_;
+    std::vector<frame_buffer::ptr> retired_fbos_;
     rtti::named_context data_;
 };
 

@@ -972,16 +972,11 @@ void gi_visualize_pass::draw_lines(const overlay_params& params,
 auto gi_visualize_pass::acquire_world_target(const world_params& params) -> gfx::frame_buffer::ptr
 {
     auto& rview = *params.rview;
-    const auto& depth = rview.tex_acquire("GI_VISUALIZE_DEPTH",
-                                          {.size = params.scene_depth->get_size(),
-                                           .format = params.scene_depth->info.format,
-                                           .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_BLIT_DST});
-    auto& target = rview.fbo_acquire("GI_VISUALIZE_TARGET");
-    if(gfx::needs_recreate(target, {params.scene_color, depth}))
-    {
-        target = std::make_shared<gfx::frame_buffer>();
-        target->populate({params.scene_color, depth});
-    }
+    const auto& depth = rview.tex_acquire_transient("GI_VISUALIZE_DEPTH",
+                                                    {.size = params.scene_depth->get_size(),
+                                                     .format = params.scene_depth->info.format,
+                                                     .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_BLIT_DST});
+    const auto& target = rview.fbo_acquire_transient("GI_VISUALIZE_TARGET", {params.scene_color, depth});
     gfx::render_pass copy_pass("GI/Visualize Depth Copy");
     bgfx::blit(copy_pass.id,
                bgfx::TextureRegion{.handle = depth->native_handle()},
@@ -1185,7 +1180,7 @@ void gi_visualize_pass::draw_primitives(const world_params& params,
 auto gi_visualize_pass::copy_output(const run_params& params) -> gfx::texture::ptr
 {
     const auto& source = params.output->get_texture(0);
-    const auto& copy = params.rview->tex_acquire(
+    const auto& copy = params.rview->tex_acquire_transient(
         "GI_VISUALIZE_SCENE_COLOR",
         {.size = params.output->get_size(),
          .format = source->info.format,

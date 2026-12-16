@@ -118,7 +118,7 @@ public:
     /// output framebuffer.
     auto run(gfx::render_view& rview, const run_params& params) -> gfx::frame_buffer::ptr;
 
-    /// Releases all GPU resources owned by this pass from the render_view.
+    /// Releases the history this pass keeps in the render view; its other targets last for the run only.
     void release_resources(gfx::render_view& rview);
 
     /// Executes the SSR trace pass only. Returns SSR current frame buffer.

@@ -146,7 +146,6 @@ public:
     /// releases its targets instead, so the lighting reads no AO rather than a map nothing wrote or a wrong one.
     void run(const camera& camera, gfx::render_view& rview, const run_params& params);
     auto shutdown() -> int32_t;
-    void release_resources(gfx::render_view& rview);
     /// Whether every compute program of the pass was built, as of the last run.
     auto has_programs() const -> bool;
 

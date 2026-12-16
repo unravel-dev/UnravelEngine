@@ -337,27 +337,14 @@ auto acquire_particle_targets(gfx::render_view& rview, const gfx::frame_buffer::
 {
     const auto& color = lbuffer_depth->get_texture(0);
     const auto& depth = lbuffer_depth->get_texture(1);
-    const auto& reactive = rview.tex_acquire(
+    const auto& reactive = rview.tex_acquire_transient(
         "PARTICLE_REACTIVE",
         {.size = lbuffer_depth->get_size(), .format = bgfx::TextureFormat::R8, .flags = BGFX_TEXTURE_RT});
-    auto& reactive_fbo = rview.fbo_acquire("PARTICLE_REACTIVE");
-    if(gfx::needs_recreate(reactive_fbo, {reactive}))
-    {
-        reactive_fbo.reset();
-        reactive_fbo = std::make_shared<gfx::frame_buffer>();
-        reactive_fbo->populate({reactive});
-    }
+    const auto& reactive_fbo = rview.fbo_acquire_transient("PARTICLE_REACTIVE", {reactive});
     gfx::render_pass clear_pass("Particles/Reactive Clear");
     clear_pass.bind(reactive_fbo.get());
     clear_pass.clear(BGFX_CLEAR_COLOR, 0x00000000);
-    auto& fbo = rview.fbo_acquire("LBUFFER_PARTICLES");
-    if(gfx::needs_recreate(fbo, {color, reactive, depth}))
-    {
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({color, reactive, depth});
-    }
-    return fbo;
+    return rview.fbo_acquire_transient("LBUFFER_PARTICLES", {color, reactive, depth});
 }
 
 /// The overdraw debug view's target: the particle layers per pixel (R16F, cleared for this frame) over the scene's
@@ -366,16 +353,10 @@ auto acquire_particle_overdraw_target(gfx::render_view& rview, const gfx::frame_
     -> gfx::frame_buffer::ptr
 {
     const auto& depth = lbuffer_depth->get_texture(1);
-    const auto& overdraw = rview.tex_acquire(
+    const auto& overdraw = rview.tex_acquire_transient(
         "PARTICLE_OVERDRAW",
         {.size = lbuffer_depth->get_size(), .format = bgfx::TextureFormat::R16F, .flags = BGFX_TEXTURE_RT});
-    auto& fbo = rview.fbo_acquire("PARTICLE_OVERDRAW");
-    if(gfx::needs_recreate(fbo, {overdraw, depth}))
-    {
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({overdraw, depth});
-    }
+    const auto& fbo = rview.fbo_acquire_transient("PARTICLE_OVERDRAW", {overdraw, depth});
     gfx::render_pass clear_pass("Particles/Overdraw Clear");
     clear_pass.bind(fbo.get());
     clear_pass.clear(BGFX_CLEAR_COLOR, 0x00000000);
@@ -1977,17 +1958,11 @@ void pipeline::prepare_forward_scene_reads(gfx::render_view& rview,
     }
     APP_SCOPE_PERF("Rendering/Translucency/Scene Color Copy");
     const auto& source = lbuffer->get_texture(0);
-    const auto& copy = rview.tex_acquire("TRANSLUCENT_SCENE_COLOR",
-                                         {.size = lbuffer_depth->get_size(),
-                                          .format = source->info.format,
-                                          .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_UVW_CLAMP});
-    auto& fbo = rview.fbo_acquire("TRANSLUCENT_SCENE_COLOR");
-    if(gfx::needs_recreate(fbo, {copy}))
-    {
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({copy});
-    }
+    const auto& copy = rview.tex_acquire_transient("TRANSLUCENT_SCENE_COLOR",
+                                                   {.size = lbuffer_depth->get_size(),
+                                                    .format = source->info.format,
+                                                    .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_UVW_CLAMP});
+    const auto& fbo = rview.fbo_acquire_transient("TRANSLUCENT_SCENE_COLOR", {copy});
     blit_pass_.run(rview, {.input = lbuffer, .output = fbo});
     forward_scene_color_ = copy->native_handle();
     if((scene_textures & material_scene_texture_blurred_color) != 0 && scene_downsample_program_)
@@ -2005,14 +1980,10 @@ auto pipeline::downsample_scene_copy(gfx::render_view& rview, const gfx::texture
 {
     const auto source_size = source->get_size();
     const usize32_t size{std::max(source_size.width / 2u, 1u), std::max(source_size.height / 2u, 1u)};
-    const auto& half = rview.tex_acquire(name, {.size = size, .format = source->info.format, .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_UVW_CLAMP});
-    auto& fbo = rview.fbo_acquire(name);
-    if(gfx::needs_recreate(fbo, {half}))
-    {
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({half});
-    }
+    const auto& half = rview.tex_acquire_transient(
+        name,
+        {.size = size, .format = source->info.format, .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_UVW_CLAMP});
+    const auto& fbo = rview.fbo_acquire_transient(name, {half});
     if(!scene_downsample_program_->begin())
     {
         return nullptr;
@@ -2041,16 +2012,12 @@ auto pipeline::run_order_independent_pass(gfx::render_view& rview,
     APP_SCOPE_PERF("Rendering/Translucency/Order Independent");
     const auto size = lbuffer_depth->get_size();
     const uint64_t target_flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP;
-    const auto& accum = rview.tex_acquire("OIT_ACCUM", {.size = size, .format = bgfx::TextureFormat::RGBA16F, .flags = target_flags});
-    const auto& weight = rview.tex_acquire("OIT_WEIGHT", {.size = size, .format = bgfx::TextureFormat::R16F, .flags = target_flags});
+    const auto& accum =
+        rview.tex_acquire_transient("OIT_ACCUM", {.size = size, .format = bgfx::TextureFormat::RGBA16F, .flags = target_flags});
+    const auto& weight =
+        rview.tex_acquire_transient("OIT_WEIGHT", {.size = size, .format = bgfx::TextureFormat::R16F, .flags = target_flags});
     const auto& depth = lbuffer_depth->get_texture(1);
-    auto& fbo = rview.fbo_acquire("OIT");
-    if(gfx::needs_recreate(fbo, {accum, weight, depth}))
-    {
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({accum, weight, depth});
-    }
+    const auto& fbo = rview.fbo_acquire_transient("OIT", {accum, weight, depth});
     {
         // The light sums start at 0 and what the layers let through at 1; the weights' target clears to 0 with them.
         gfx::render_pass pass("Translucency/Order Independent");

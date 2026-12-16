@@ -105,7 +105,7 @@ public:
     auto init(rtti::context& ctx) -> bool;
     /// Runs the chain; returns the full-resolution "GTAO" texture (null when unavailable).
     auto run(gfx::render_view& rview, const run_params& params) -> gfx::texture::ptr;
-    /// Releases every GPU resource this pass owns in the render view.
+    /// Releases the history this pass keeps in the render view; its other targets last for the run only.
     void release_resources(gfx::render_view& rview);
 
 private:
@@ -117,12 +117,20 @@ private:
         settings config{};
     };
 
+    /// A history target, kept across runs.
     auto create_or_update_texture(gfx::render_view& rview,
                                   const std::string& name,
                                   const usize32_t& size,
                                   bgfx::TextureFormat::Enum format,
                                   bool has_mips,
                                   uint64_t flags) -> gfx::texture::ptr;
+    /// A target written and read within the run.
+    auto acquire_scratch_texture(gfx::render_view& rview,
+                                 const std::string& name,
+                                 const usize32_t& size,
+                                 bgfx::TextureFormat::Enum format,
+                                 bool has_mips,
+                                 uint64_t flags) -> gfx::texture::ptr;
     /// denoise_axis selects the separable denoise pass's axis (0 = x, 1 = y); the other
     /// passes ignore it.
     void set_common_uniforms(const frame_context& ctx, float denoise_axis = 0.0f) const;

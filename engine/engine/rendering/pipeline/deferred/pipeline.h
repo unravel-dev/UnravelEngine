@@ -244,7 +244,17 @@ public:
 
     /// Clears RBUFFER to no traced radiance (the whole pixel left to the probe layer), for a view whose traced
     /// reflections do not write every pixel this frame.
-    void clear_traced_reflections(gfx::render_view& rview);
+    void clear_traced_reflections();
+
+    /**
+     * @brief The current run's reflection buffer @p name, borrowed at the render size when a layer first writes it.
+     *
+     * RBUFFER holds the traced layers (GI reflections, then SSR), premultiplied in rgb, with the share they leave
+     * uncovered in alpha; PBUFFER holds the untraced layer (reflection probes, sky, the GI rough tier). The indirect
+     * pass occludes the two differently (ComposeIndirectSpecular in lighting.sh). A run no layer writes reads neither
+     * (get_traced_reflection_layer, get_probe_reflection_layer).
+     */
+    auto acquire_reflection_buffer(const hpp::string_view& name) -> const gfx::frame_buffer::ptr&;
 
     /// RBUFFER and PBUFFER as this run's indirect pass reads them: the buffer when this run wrote it, otherwise
     /// the constant texture holding the value it would have been cleared to.
@@ -513,14 +523,16 @@ public:
                            probe_face_budget& budget,
                            bool gi_reflections_own_view);
 
-    /// Renders face @p face (0-5) of @p candidate's cubemap: a nested run of the pipeline from the probe's position.
+    /// Renders face @p face (0-5) of @p candidate's cubemap: a nested run of the pipeline from the probe's position,
+    /// into a face target borrowed for it, then copied into the probe's capture cube.
     void render_reflection_probe_face(scene& scn,
                                       const probe_bake_candidate& candidate,
                                       std::uint32_t face,
                                       delta_t dt,
                                       const feature_limits& limits);
 
-    /// Prefilters @p probe_comp's six rendered faces into its product cubemaps and marks its capture ready.
+    /// Prefilters @p probe_comp's capture cube into its product cubemap, gives the capture cube back to the shared
+    /// pool and marks the capture ready.
     void prefilter_reflection_probe(reflection_probe_component& probe_comp);
 
     /// Reserves the shadow atlas tiles of the local lights @p camera sees, before any of them renders.

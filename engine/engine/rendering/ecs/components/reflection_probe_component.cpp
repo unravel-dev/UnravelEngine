@@ -68,24 +68,33 @@ auto reflection_probe_component::get_render_view(size_t idx) -> gfx::render_view
     return face_rviews_[idx];
 }
 
-auto reflection_probe_component::get_cubemap() -> const  gfx::texture::ptr&
+auto reflection_probe_component::acquire_capture_cube() -> const gfx::texture::ptr&
 {
-    // Product of the bake, not auto-collected: it goes unaccessed for as long as the
-    // probe is frustum-culled, and already_generated() would not know to rebuild it.
+    // The probe's own view runs for a bake cycle: the cube is its one transient entry, and
+    // release_capture_cube() ends the run.
     const uint16_t size = probe_resolution_to_size(resolution_);
-    return rview_.tex_acquire("CUBEMAP",
-                              {.size = {size, size},
-                               .format = bgfx::TextureFormat::RGBA16F,
-                               .flags = BGFX_TEXTURE_COMPUTE_WRITE | BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_RT,
-                               .has_mips = true,
-                               .kind = gfx::texture_kind::tex_cube},
-                               {},
-                              false);
+    return rview_.tex_acquire_transient("CUBEMAP",
+                                        {.size = {size, size},
+                                         .format = bgfx::TextureFormat::RGBA16F,
+                                         .flags = BGFX_TEXTURE_COMPUTE_WRITE | BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_RT,
+                                         .has_mips = true,
+                                         .kind = gfx::texture_kind::tex_cube});
+}
+
+void reflection_probe_component::release_capture_cube()
+{
+    rview_.end_run();
+}
+
+auto reflection_probe_component::faces_have_mips() -> bool
+{
+    return gfx::get_device_caps().can_generate_mips(bgfx::TextureFormat::RGBA16F);
 }
 
 auto reflection_probe_component::get_cubemap_prefiltered() -> const  gfx::texture::ptr&
 {
-    // Product of the bake, not auto-collected (see get_cubemap).
+    // Product of the bake, not auto-collected: it goes unaccessed for as long as the
+    // probe is frustum-culled, and already_generated() would not know to rebuild it.
     const uint16_t size = probe_resolution_to_size(resolution_);
     return rview_.tex_acquire("CUBEMAP_PREFILTERED",
                               {.size = {size, size},
@@ -100,36 +109,20 @@ auto reflection_probe_component::get_cubemap_prefiltered() -> const  gfx::textur
                               false);
 }
 
-auto reflection_probe_component::get_cubemap_fbo(size_t face) -> const gfx::frame_buffer::ptr&
+auto reflection_probe_component::acquire_face_target(size_t face) -> gfx::frame_buffer::ptr
 {
-    // Bake scratch, auto-collected (the default), unlike the product cubemaps in
-    // rview_: every cycle starts by recreating and clearing the faces here, and only
-    // the prefilter reads them, at cycle end. The dormant-only purge in update()
-    // keeps a stalled mid-cycle bake's captured faces intact.
-    auto& fbo = face_rviews_[face].fbo_acquire("CUBEMAP");
+    auto& rview = face_rviews_[face];
     const uint16_t size = probe_resolution_to_size(resolution_);
-    // A face carries the cube's box mips where the device generates them as the face resolves (not WebGPU's
-    // RGBA16F); elsewhere it has the first mip only, and the prefilter pass makes the rest.
-    const bool generates_mips = gfx::get_device_caps().can_generate_mips(bgfx::TextureFormat::RGBA16F);
-    const auto& tex = face_rviews_[face].tex_acquire(
-        "CUBEMAP_FACE",
-        {.size = {size, size},
-         .format = bgfx::TextureFormat::RGBA16F,
-         .flags = BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE,
-         .has_mips = generates_mips});
-    // The fbo gets its own guard, never keyed on the texture's rebuild alone: a collected
-    // fbo entry must rebuild around a still-valid texture instead of coming back null.
-    if(gfx::needs_recreate(fbo, {tex}))
-    {
-        gfx::fbo_attachment att;
-        att.layer = 0;
-        att.texture = tex;
-        att.generate_mips = generates_mips;
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({att});
-    }
-    return fbo;
+    const bool has_mips = faces_have_mips();
+    const auto& tex = rview.tex_acquire_transient("CUBEMAP_FACE",
+                                                  {.size = {size, size},
+                                                   .format = bgfx::TextureFormat::RGBA16F,
+                                                   .flags = BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE,
+                                                   .has_mips = has_mips});
+    gfx::fbo_attachment attachment;
+    attachment.texture = tex;
+    attachment.generate_mips = has_mips;
+    return rview.fbo_acquire_transient("CUBEMAP_FACE", std::vector<gfx::fbo_attachment>{attachment});
 }
 
 void reflection_probe_component::update(float dt)
@@ -142,7 +135,7 @@ void reflection_probe_component::update(float dt)
         return;
     }
 
-    // Dormant path: no active bake. Drive the realtime refresh timer and release transient resources.
+    // Dormant path: no active bake. Drive the realtime refresh timer and let idle targets age out.
     if(!has_pending_bake_)
     {
         if(update_mode_ == probe_update_mode::realtime)
@@ -156,12 +149,10 @@ void reflection_probe_component::update(float dt)
             }
 
         }
-        // The face views hold a full pipeline scratch set each (G-buffer, lighting
-        // targets) from the last bake; nothing touches them between bakes, so they age
-        // out here. Dormant-only on purpose: a bake stalled mid-cycle (probe culled
-        // with faces half-emitted) must keep its captured faces for the prefilter.
-        // The product cubemaps in rview_ opt out of collection at their creation
-        // sites, so purging the view is safe.
+        // The face views keep what a face's capture carries to its next one (the clouds'
+        // history); nothing touches it between bakes, so it ages out here. The product
+        // cubemap in rview_ opts out of collection at its creation site, so purging the
+        // view is safe.
         for(auto& face_rview : face_rviews_)
         {
             face_rview.release_unused(gfx::get_render_frame());
@@ -364,6 +355,7 @@ void reflection_probe_component::drop_pending_bake()
     }
     generated_faces_count_ = 0;
     has_pending_bake_ = false;
+    release_capture_cube();
 }
 
 auto reflection_probe_component::is_whole_bake() const -> bool
@@ -374,24 +366,6 @@ auto reflection_probe_component::is_whole_bake() const -> bool
 auto reflection_probe_component::is_dirty() const -> bool
 {
     return has_pending_bake_;
-}
-
-auto reflection_probe_component::is_bake_cycle_unstarted() const -> bool
-{
-    if(!has_pending_bake_)
-    {
-        return false;
-    }
-
-    for(const auto frame : generated_frame_)
-    {
-        if(frame != uint64_t(-1))
-        {
-            return false;
-        }
-    }
-
-    return true;
 }
 
 auto reflection_probe_component::is_bake_complete() const -> bool

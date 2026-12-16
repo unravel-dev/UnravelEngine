@@ -73,7 +73,7 @@ auto ssr_pass::create_or_update_ssr_curr_fb(gfx::render_view& rview,
     const gfx::texture_desc color_desc{.size = compute_trace_size(reference->get_size(), res),
                                        .format = bgfx::TextureFormat::RGBA16F,
                                        .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP};
-    const auto& ssr_curr_tex = rview.tex_acquire("SSR_CURR", color_desc);
+    const auto& ssr_curr_tex = rview.tex_acquire_transient("SSR_CURR", color_desc);
 
     // Attachment 1: confidence-weighted mean hit distance (view-space metres). The
     // temporal's per-pixel content validation - hit-point velocity read + hit-distance
@@ -81,9 +81,9 @@ auto ssr_pass::create_or_update_ssr_curr_fb(gfx::render_view& rview,
     // relative, plenty for a compare threshold.
     auto distance_desc = color_desc;
     distance_desc.format = bgfx::TextureFormat::R16F;
-    const auto& ssr_curr_t_tex = rview.tex_acquire("SSR_CURR_T", distance_desc);
+    const auto& ssr_curr_t_tex = rview.tex_acquire_transient("SSR_CURR_T", distance_desc);
 
-    return acquire_frame_buffer(rview, "SSR_CURR", {ssr_curr_tex, ssr_curr_t_tex});
+    return rview.fbo_acquire_transient("SSR_CURR", {ssr_curr_tex, ssr_curr_t_tex});
 }
 
 auto ssr_pass::create_or_update_ssr_history_tex(gfx::render_view& rview,
@@ -112,14 +112,14 @@ auto ssr_pass::create_or_update_ssr_history_temp_fb(gfx::render_view& rview,
                                        .format = bgfx::TextureFormat::RGBA16F,
                                        .flags = BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP |
                                                 BGFX_SAMPLER_V_CLAMP};
-    const auto& temp_tex = rview.tex_acquire("SSR_HISTORY_TEMP", color_desc);
+    const auto& temp_tex = rview.tex_acquire_transient("SSR_HISTORY_TEMP", color_desc);
 
     // MRT lane for the resolved hit-distance history (blitted into SSR_HISTORY_T).
     auto distance_desc = color_desc;
     distance_desc.format = bgfx::TextureFormat::R16F;
-    const auto& temp_t_tex = rview.tex_acquire("SSR_HISTORY_T_TEMP", distance_desc);
+    const auto& temp_t_tex = rview.tex_acquire_transient("SSR_HISTORY_T_TEMP", distance_desc);
 
-    return acquire_frame_buffer(rview, "SSR_HISTORY_TEMP", {temp_tex, temp_t_tex});
+    return rview.fbo_acquire_transient("SSR_HISTORY_TEMP", {temp_tex, temp_t_tex});
 }
 
 auto ssr_pass::create_or_update_ssr_denoise_fb(gfx::render_view& rview,
@@ -127,13 +127,13 @@ auto ssr_pass::create_or_update_ssr_denoise_fb(gfx::render_view& rview,
                                                const gfx::frame_buffer::ptr& reference,
                                                trace_resolution res) -> gfx::frame_buffer::ptr
 {
-    const auto& denoised_tex = rview.tex_acquire(name,
-                                                 {.size = compute_trace_size(reference->get_size(), res),
-                                                  .format = bgfx::TextureFormat::RGBA16F,
-                                                  .flags = BGFX_TEXTURE_COMPUTE_WRITE | BGFX_TEXTURE_RT |
-                                                           BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP});
+    const auto& denoised_tex = rview.tex_acquire_transient(name,
+                                                           {.size = compute_trace_size(reference->get_size(), res),
+                                                            .format = bgfx::TextureFormat::RGBA16F,
+                                                            .flags = BGFX_TEXTURE_COMPUTE_WRITE | BGFX_TEXTURE_RT |
+                                                                     BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP});
 
-    return acquire_frame_buffer(rview, name, {denoised_tex});
+    return rview.fbo_acquire_transient(name, {denoised_tex});
 }
 
 auto ssr_pass::run_spatial_denoise(gfx::render_view& rview,
@@ -215,13 +215,6 @@ auto ssr_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::fr
     if(params.settings.fidelityfx.enable_spatial_denoise)
     {
         temporal_input_fb = run_spatial_denoise(rview, ssr_curr_fb, params.g_buffer, params.settings.fidelityfx);
-    }
-    else
-    {
-        rview.fbo_remove("SSR_DENOISED_A");
-        rview.tex_remove("SSR_DENOISED_A");
-        rview.fbo_remove("SSR_DENOISED_B");
-        rview.tex_remove("SSR_DENOISED_B");
     }
 
     // Pass 2: Temporal Resolve - reads (denoised) SSR_CURR + SSR_HIST, writes new SSR_HIST.
@@ -487,15 +480,8 @@ auto ssr_pass::run_composite(const gfx::frame_buffer::ptr& ssr_history,
 
 void ssr_pass::release_resources(gfx::render_view& rview)
 {
-    rview.fbo_remove("SSR_CURR");
-    rview.tex_remove("SSR_CURR");
     rview.tex_remove("SSR_HISTORY");
-    rview.fbo_remove("SSR_HISTORY_TEMP");
-    rview.tex_remove("SSR_HISTORY_TEMP");
-    rview.fbo_remove("SSR_DENOISED_A");
-    rview.tex_remove("SSR_DENOISED_A");
-    rview.fbo_remove("SSR_DENOISED_B");
-    rview.tex_remove("SSR_DENOISED_B");
+    rview.tex_remove("SSR_HISTORY_T");
 }
 
 } // namespace unravel

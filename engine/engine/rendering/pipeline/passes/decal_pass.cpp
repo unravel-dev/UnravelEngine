@@ -347,37 +347,22 @@ void decal_pass::run(gfx::render_view& rview,
     stats_.is_full_path = is_full_path;
     if(!is_full_path)
     {
-        auto& fbo = rview.fbo_acquire("DECAL_COLOR");
-        if(gfx::needs_recreate(fbo, {base_color, emissive, depth}))
-        {
-            fbo = std::make_shared<gfx::frame_buffer>();
-            fbo->populate({base_color, emissive, depth});
-        }
+        const auto& fbo = rview.fbo_acquire_transient("DECAL_COLOR", {base_color, emissive, depth});
         draw_decals(rview, cam, fbo.get(), false, depth_copy_texture, nullptr, normal, layers);
         return;
     }
     const auto size = base_color->get_size();
-    const auto& buffer_a = rview.tex_acquire("DBUFFER_A",
+    const auto& buffer_a = rview.tex_acquire_transient("DBUFFER_A",
                                              {.size = size, .format = bgfx::TextureFormat::RGBA8, .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_SRGB});
-    const auto& buffer_b = rview.tex_acquire("DBUFFER_B", {.size = size, .format = bgfx::TextureFormat::RGBA8, .flags = BGFX_TEXTURE_RT});
-    const auto& buffer_c = rview.tex_acquire("DBUFFER_C", {.size = size, .format = bgfx::TextureFormat::RGBA8, .flags = BGFX_TEXTURE_RT});
-    auto& clear_fbo = rview.fbo_acquire("DBUFFER_CLEAR");
-    if(gfx::needs_recreate(clear_fbo, {buffer_a, buffer_b, buffer_c}))
-    {
-        clear_fbo = std::make_shared<gfx::frame_buffer>();
-        clear_fbo->populate({buffer_a, buffer_b, buffer_c});
-    }
+    const auto& buffer_b = rview.tex_acquire_transient("DBUFFER_B", {.size = size, .format = bgfx::TextureFormat::RGBA8, .flags = BGFX_TEXTURE_RT});
+    const auto& buffer_c = rview.tex_acquire_transient("DBUFFER_C", {.size = size, .format = bgfx::TextureFormat::RGBA8, .flags = BGFX_TEXTURE_RT});
+    const auto& clear_fbo = rview.fbo_acquire_transient("DBUFFER_CLEAR", {buffer_a, buffer_b, buffer_c});
     // Nothing yet: no colour, the whole surface left.
     gfx::render_pass clear_pass("Decals/Clear");
     clear_pass.bind(clear_fbo.get());
     clear_pass.clear(BGFX_CLEAR_COLOR, 0x000000ff, 1.0f, 0);
 
-    auto& draw_fbo = rview.fbo_acquire("DBUFFER");
-    if(gfx::needs_recreate(draw_fbo, {buffer_a, buffer_b, buffer_c, emissive, depth}))
-    {
-        draw_fbo = std::make_shared<gfx::frame_buffer>();
-        draw_fbo->populate({buffer_a, buffer_b, buffer_c, emissive, depth});
-    }
+    const auto& draw_fbo = rview.fbo_acquire_transient("DBUFFER", {buffer_a, buffer_b, buffer_c, emissive, depth});
     draw_decals(rview, cam, draw_fbo.get(), true, depth_copy_texture, base_color, normal, layers);
     resolve(rview, gbuffer);
 }
@@ -454,14 +439,9 @@ void decal_pass::draw_decals(gfx::render_view& rview,
     {
         overdraw_program_->end();
         const auto& scene_depth = rview.fbo_get("GBUFFER")->get_texture(4);
-        const auto& overdraw = rview.tex_acquire("DECAL_OVERDRAW",
+        const auto& overdraw = rview.tex_acquire_transient("DECAL_OVERDRAW",
                                                  {.size = scene_depth->get_size(), .format = bgfx::TextureFormat::R16F, .flags = BGFX_TEXTURE_RT});
-        auto& overdraw_fbo = rview.fbo_acquire("DECAL_OVERDRAW");
-        if(gfx::needs_recreate(overdraw_fbo, {overdraw, scene_depth}))
-        {
-            overdraw_fbo = std::make_shared<gfx::frame_buffer>();
-            overdraw_fbo->populate({overdraw, scene_depth});
-        }
+        const auto& overdraw_fbo = rview.fbo_acquire_transient("DECAL_OVERDRAW", {overdraw, scene_depth});
         overdraw_pass.emplace("Decals/Overdraw");
         overdraw_pass->bind(overdraw_fbo.get());
         overdraw_pass->clear(BGFX_CLEAR_COLOR, 0x00000000, 1.0f, 0);
@@ -556,14 +536,9 @@ void decal_pass::resolve(gfx::render_view& rview, const gfx::frame_buffer::ptr& 
     };
 
     // The G-buffer's normal, metallic and roughness, which the surface resolve reads while it writes them.
-    const auto& surface_copy = rview.tex_acquire("DECAL_SURFACE_COPY",
+    const auto& surface_copy = rview.tex_acquire_transient("DECAL_SURFACE_COPY",
                                                  {.size = size, .format = bgfx::TextureFormat::Enum(normal->info.format), .flags = BGFX_TEXTURE_RT});
-    auto& copy_fbo = rview.fbo_acquire("DECAL_SURFACE_COPY");
-    if(gfx::needs_recreate(copy_fbo, {surface_copy}))
-    {
-        copy_fbo = std::make_shared<gfx::frame_buffer>();
-        copy_fbo->populate({surface_copy});
-    }
+    const auto& copy_fbo = rview.fbo_acquire_transient("DECAL_SURFACE_COPY", {surface_copy});
     if(copy_program_.program->begin())
     {
         gfx::render_pass pass("Decals/Copy Surface");
@@ -575,12 +550,7 @@ void decal_pass::resolve(gfx::render_view& rview, const gfx::frame_buffer::ptr& 
         copy_program_.program->end();
     }
 
-    auto& color_fbo = rview.fbo_acquire("DECAL_RESOLVE_COLOR");
-    if(gfx::needs_recreate(color_fbo, {base_color}))
-    {
-        color_fbo = std::make_shared<gfx::frame_buffer>();
-        color_fbo->populate({base_color});
-    }
+    const auto& color_fbo = rview.fbo_acquire_transient("DECAL_RESOLVE_COLOR", {base_color});
     if(color_program_.program->begin())
     {
         gfx::render_pass pass("Decals/Resolve Color");
@@ -593,12 +563,7 @@ void decal_pass::resolve(gfx::render_view& rview, const gfx::frame_buffer::ptr& 
         color_program_.program->end();
     }
 
-    auto& surface_fbo = rview.fbo_acquire("DECAL_RESOLVE_SURFACE");
-    if(gfx::needs_recreate(surface_fbo, {normal}))
-    {
-        surface_fbo = std::make_shared<gfx::frame_buffer>();
-        surface_fbo->populate({normal});
-    }
+    const auto& surface_fbo = rview.fbo_acquire_transient("DECAL_RESOLVE_SURFACE", {normal});
     if(surface_program_.program->begin())
     {
         gfx::render_pass pass("Decals/Resolve Surface");

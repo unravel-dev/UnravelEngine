@@ -18,13 +18,13 @@ namespace
 auto create_or_resize_hiz_buffer(gfx::render_view& rview, const usize32_t& render_size) -> const gfx::texture::ptr&
 {
     // R32F for precision, a full mip chain, compute-written and point-sampled with clamped UVs.
-    return rview.tex_acquire("HIZBUFFER",
-                             {.size = render_size,
-                              .format = bgfx::TextureFormat::R32F,
-                              .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_MIN_POINT |
-                                       BGFX_SAMPLER_MAG_POINT | BGFX_SAMPLER_MIP_POINT | BGFX_SAMPLER_U_CLAMP |
-                                       BGFX_SAMPLER_V_CLAMP,
-                              .has_mips = true});
+    return rview.tex_acquire_transient("HIZBUFFER",
+                                       {.size = render_size,
+                                        .format = bgfx::TextureFormat::R32F,
+                                        .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_MIN_POINT |
+                                                 BGFX_SAMPLER_MAG_POINT | BGFX_SAMPLER_MIP_POINT | BGFX_SAMPLER_U_CLAMP |
+                                                 BGFX_SAMPLER_V_CLAMP,
+                                        .has_mips = true});
 }
 
 // Velocity (motion vector) target, at the render size of the G-buffer it pairs with. RGBA16F: RG = total uv-delta
@@ -45,28 +45,12 @@ auto create_or_resize_v_buffer(gfx::render_view& rview, const usize32_t& render_
 {
     const auto& depth = rview.tex_find("DEPTH");
 
-    const auto& tex = rview.tex_acquire("VELOCITY",
-                                        {.size = render_size,
-                                         .format = bgfx::TextureFormat::RGBA16F,
-                                         .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP});
-
-    auto& camera_fbo = rview.fbo_acquire("VELOCITY_FBO_CAMERA");
-    if(gfx::needs_recreate(camera_fbo, {tex}))
-    {
-        camera_fbo.reset();
-        camera_fbo = std::make_shared<gfx::frame_buffer>();
-        camera_fbo->populate({tex});
-    }
-
-    auto& fbo = rview.fbo_acquire("VELOCITY_FBO");
-    if(gfx::needs_recreate(fbo, {tex, depth}))
-    {
-        fbo.reset();
-        fbo = std::make_shared<gfx::frame_buffer>();
-        fbo->populate({tex, depth});
-    }
-
-    return fbo;
+    const auto& tex = rview.tex_acquire_transient("VELOCITY",
+                                                  {.size = render_size,
+                                                   .format = bgfx::TextureFormat::RGBA16F,
+                                                   .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP});
+    rview.fbo_acquire_transient("VELOCITY_FBO_CAMERA", {tex});
+    return rview.fbo_acquire_transient("VELOCITY_FBO", {tex, depth});
 }
 } // namespace
 
@@ -817,11 +801,6 @@ void deferred::run_velocity_pass(const visibility_set_models_t& visibility_set,
 {
     if(!velocity_run_active_)
     {
-        // Sole owner of the buffer's lifetime (the PREV_DEPTH convention): drop it as soon as
-        // no consumer wants it instead of waiting for the idle collector.
-        rview.fbo_remove("VELOCITY_FBO");
-        rview.fbo_remove("VELOCITY_FBO_CAMERA");
-        rview.tex_remove("VELOCITY");
         return;
     }
     if(!velocity_camera_program_.program || !velocity_camera_program_.program->is_valid())
@@ -1160,10 +1139,10 @@ void deferred::run_hiz_pass(gfx::render_view& rview, const run_params& params, c
         get_render_feature_support().is_available(render_feature::hiz);
     const auto& gbuffer = rview.fbo_find("GBUFFER");
 
-    // The texture existing is what the run's readers take as built, so no pyramid means no texture.
+    // The texture existing is what the run's readers take as built: it lasts for the run, so no pyramid means no
+    // texture.
     if(!want_hiz || !gbuffer)
     {
-        rview.tex_remove("HIZBUFFER");
         // PREV_DEPTH deliberately survives. It is a SHARED history resource with more than one
         // consumer -- the GI validates reprojected history against it -- and this pass
         // runs before them, so dropping it here would destroy the next consumer's input before

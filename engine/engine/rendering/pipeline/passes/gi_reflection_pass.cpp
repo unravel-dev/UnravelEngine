@@ -517,7 +517,7 @@ void gi_reflection_pass::run_layer(gfx::render_view& rview, const layer_run& lay
     const auto targets = acquire_targets(rview, layer, view_size_, trace_size_, layer.gather->camera_cut);
     if(!layer.is_front)
     {
-        rview.tex_acquire(tiles_texture) = targets.tiles_write;
+        rview.tex_publish(tiles_texture, targets.tiles_write);
     }
     run_screen(layer, targets);
     run_world(layer, targets);

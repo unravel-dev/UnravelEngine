@@ -113,7 +113,8 @@ void deferred::snapshot_prev_depth(gfx::render_view& rview, bool has_consumer)
     // The opaque depth: where Depth Prepass surfaces wrote theirs this frame, the copy taken before them.
     const auto source = opaque_depth_before_translucency_ ? opaque_depth_before_translucency_ : rview.fbo_get("GBUFFER")->get_texture(4);
     opaque_depth_before_translucency_.reset();
-    depth_copy_pass_.run(rview, {.name = "PREV_DEPTH", .source = source, .pass_name = "History/Prev Depth Copy Pass"});
+    depth_copy_pass_.run(rview,
+                         {.name = "PREV_DEPTH", .source = source, .pass_name = "History/Prev Depth Copy Pass", .is_history = true});
 }
 
 void deferred::run_velocity_debug_pass(const camera& camera,
@@ -377,7 +378,6 @@ auto deferred::run_fxaa_pass(gfx::render_view& rview,
 {
     if(!rparams.fill_fxaa_params || rparams.fill_taa_params)
     {
-        fxaa_pass_.release_resources(rview);
         return input;
     }
 
@@ -465,7 +465,6 @@ auto deferred::run_bloom_pass(gfx::render_view& rview,
 {
     if(!reflection_screen_stack_enabled(rparams) || !rparams.fill_bloom_params || !rparams.fill_hdr_params)
     {
-        bloom_pass_.release_resources(rview);
         return {};
     }
     bloom_pass::run_params params;

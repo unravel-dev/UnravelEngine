@@ -1,6 +1,6 @@
 /*
- * Validation suite for texture descs, gfx::render_view's texture access and its transient
- * texture pool.
+ * Validation suite for texture descs, gfx::render_view's texture access, its transient entries
+ * and the shared transient pool.
  *
  * Runs inside the unravel-tests runner:
  *   cmake --build <build-dir> --target tests
@@ -18,8 +18,17 @@
  *     creation callback only on a (re)build; tex_find() sees what it built;
  *   - a texture stored in a slot is found and kept by an equal desc; framebuffers are found, and
  *     their attachment check catches a texture rebuilt at the same size;
- *   - a transient texture is lent to one borrower at a time and handed back out once dropped;
- *   - free transient textures expire after the idle window, held ones never do;
+ *   - a transient entry is found by name until its view's run ends, a repeat acquire returns the
+ *     same texture, and a desc change borrows another without lending the first again in the run;
+ *   - a texture another view's run holds is not lent; once that run ends any view gets it back;
+ *   - a publication is found by name until the run ends and leaves the published texture alone;
+ *   - a transient frame buffer comes back from the cache for the same attachments, and the cache
+ *     does not keep its textures from being lent;
+ *   - a transient frame buffer held past its run keeps its texture from being lent until dropped;
+ *   - a reflection probe's capture cube stays its own for the bake cycle and is lent to the next
+ *     probe once the cycle ends;
+ *   - free pool textures and frame buffers expire after the idle window, held ones never do, and
+ *     an expiring frame buffer lets its textures expire in the same call;
  *   - a run scope marks a run as recording while it lives, nested scopes included;
  *   - a run starts with the frame submitted first when fewer render pass ids are left than the
  *     largest run of this frame and the last took, and with the frame as it is when enough are
@@ -32,6 +41,8 @@
 #include <graphics/render_pass.h>
 #include <graphics/render_view.h>
 #include <graphics/texture_pool.h>
+
+#include <engine/rendering/ecs/components/reflection_probe_component.h>
 
 #include <cstdio>
 #include <memory>
@@ -155,45 +166,187 @@ void test_slots_and_lookups()
     check(gfx::needs_recreate(nullptr, {rebuilt}), "fbo attachments: missing fbo");
 }
 
-void test_transient_textures_lend_one_borrower_at_a_time()
+/// A render target.
+auto make_target_desc() -> gfx::texture_desc
 {
-    gfx::render_view rview;
-    const auto desc = make_compute_desc();
-    gfx::texture::ptr first = rview.tex_acquire_transient(desc);
-    const gfx::texture::ptr second = rview.tex_acquire_transient(desc);
-    check(first && second && first != second, "transient: a held texture is not lent twice");
-    check(first->get_desc() == desc, "transient: built from the desc");
-    const gfx::texture* first_raw = first.get();
-    first.reset();
-    const gfx::texture::ptr reused = rview.tex_acquire_transient(desc);
-    check(reused.get() == first_raw, "transient: a dropped texture is lent again");
-    auto other = desc;
-    other.format = bgfx::TextureFormat::R32F;
-    const gfx::texture::ptr different = rview.tex_acquire_transient(other);
-    check(different != reused && different != second, "transient: another desc gets another texture");
+    return gfx::texture_desc{.size = {TEST_TEXTURE_SIZE, TEST_TEXTURE_SIZE},
+                             .format = bgfx::TextureFormat::RGBA8,
+                             .flags = BGFX_TEXTURE_RT};
 }
 
-void test_transient_textures_expire_when_free()
+void test_transient_entries_end_with_the_run()
+{
+    // Identity is checked through raw pointers: a texture::ptr kept here would itself keep the pool from lending.
+    gfx::render_view rview;
+    const auto desc = make_compute_desc();
+    const gfx::texture* first = rview.tex_acquire_transient("SCRATCH", desc).get();
+    check(first && first->get_desc() == desc, "transient: built from the desc");
+    check(rview.tex_acquire_transient("SCRATCH", desc).get() == first, "transient: a repeat acquire returns the same texture");
+    check(rview.tex_find("SCRATCH").get() == first, "transient: found by name within the run");
+    const gfx::texture* other = rview.tex_acquire_transient("OTHER", desc).get();
+    check(other && other != first, "transient: two names in one run hold two textures");
+
+    auto changed = desc;
+    changed.format = bgfx::TextureFormat::R32F;
+    const gfx::texture* replaced = rview.tex_acquire_transient("SCRATCH", changed).get();
+    check(replaced != first && rview.tex_find("SCRATCH").get() == replaced,
+          "transient: a desc change borrows another texture");
+    check(rview.tex_acquire_transient("THIRD", desc).get() != first,
+          "transient: a replaced texture is not lent again within the run");
+    rview.tex_remove("OTHER");
+    check(!rview.tex_find("OTHER"), "transient: a removed entry is not found");
+    check(rview.tex_acquire_transient("FOURTH", desc).get() != other,
+          "transient: a removed texture is not lent again within the run");
+
+    const auto passes_before_target = gfx::render_pass::get_passes_left();
+    const gfx::texture::ptr& target = rview.tex_acquire_transient("TARGET", make_target_desc());
+    check(target && target->is_valid(), "transient: a borrowed render target is valid");
+    check(gfx::render_pass::get_passes_left() == passes_before_target,
+          "transient: borrowing a render target records no pass");
+
+    rview.end_run();
+    check(!rview.tex_find("SCRATCH") && !rview.tex_find("THIRD") && !rview.tex_find("TARGET"),
+          "transient: entries end with the run");
+}
+
+void test_transient_textures_shared_across_views()
+{
+    const auto desc = make_compute_desc();
+    gfx::render_view first_view;
+    gfx::render_view second_view;
+    const gfx::texture* lent = first_view.tex_acquire_transient("SCRATCH", desc).get();
+    check(second_view.tex_acquire_transient("SCRATCH", desc).get() != lent,
+          "shared pool: a texture another view's run holds is not lent");
+    second_view.end_run();
+    first_view.end_run();
+
+    const gfx::texture* again = second_view.tex_acquire_transient("ELSEWHERE", desc).get();
+    check(again == lent, "shared pool: once the run ends, another view gets the texture back");
+    second_view.end_run();
+}
+
+void test_name_switches_between_kept_and_transient()
+{
+    // A target kept while a later reader asks for it (the scene's depth with an output depth) and transient otherwise.
+    const auto desc = make_compute_desc();
+    gfx::render_view rview;
+    const gfx::texture* kept = rview.tex_acquire("SWITCH", desc).get();
+    rview.end_run();
+    check(rview.tex_find("SWITCH").get() == kept, "switch: a kept texture outlasts the run");
+
+    rview.tex_remove("SWITCH");
+    const gfx::texture* borrowed = rview.tex_acquire_transient("SWITCH", desc).get();
+    check(borrowed && rview.tex_find("SWITCH").get() == borrowed, "switch: removed, the name is borrowed for the run");
+    rview.end_run();
+    check(!rview.tex_find("SWITCH"), "switch: the borrowed texture ends with the run");
+
+    const gfx::texture* kept_again = rview.tex_acquire("SWITCH", desc).get();
+    check(kept_again && rview.tex_find("SWITCH").get() == kept_again, "switch: the next run keeps the name again");
+    rview.end_run();
+    check(rview.tex_find("SWITCH").get() == kept_again, "switch: kept again, it outlasts the run");
+}
+
+void test_transient_publication()
+{
+    gfx::render_view rview;
+    const gfx::texture::ptr& history = rview.tex_acquire("HISTORY", make_compute_desc());
+    check(!rview.tex_find("RESULT"), "publish: nothing is found before a publication");
+    rview.tex_publish("RESULT", history);
+    check(rview.tex_find("RESULT") == history, "publish: the published texture is found by name");
+    rview.tex_publish("RESULT", nullptr);
+    check(!rview.tex_find("RESULT"), "publish: a null publication drops the name");
+    rview.tex_publish("RESULT", history);
+    rview.end_run();
+    check(!rview.tex_find("RESULT"), "publish: a publication ends with the run");
+    check(rview.tex_find("HISTORY") == history, "publish: the published kept texture stays");
+}
+
+void test_transient_frame_buffer_cache()
+{
+    const auto desc = make_target_desc();
+    gfx::render_view rview;
+    const gfx::texture* color = nullptr;
+    const gfx::frame_buffer* fbo = nullptr;
+    {
+        const gfx::texture::ptr& tex = rview.tex_acquire_transient("COLOR", desc);
+        const gfx::frame_buffer::ptr& made = rview.fbo_acquire_transient("COLOR", {tex});
+        color = tex.get();
+        fbo = made.get();
+        check(made && made->is_valid() && made->get_texture() == tex, "transient fbo: attached to the textures");
+        check(rview.fbo_find("COLOR").get() == fbo, "transient fbo: found by name within the run");
+        check(rview.fbo_acquire_transient("COLOR", {tex}).get() == fbo, "transient fbo: a repeat acquire returns it");
+    }
+    rview.end_run();
+    check(!rview.fbo_find("COLOR"), "transient fbo: ends with the run");
+
+    gfx::render_view other_view;
+    check(other_view.tex_acquire_transient("ELSEWHERE", desc).get() == color,
+          "transient fbo: a cached frame buffer does not keep its texture from being lent");
+    other_view.end_run();
+
+    const gfx::texture::ptr& again = rview.tex_acquire_transient("COLOR", desc);
+    check(rview.fbo_acquire_transient("COLOR", {again}).get() == fbo,
+          "transient fbo: the next run gets the cached frame buffer back");
+    rview.end_run();
+}
+
+void test_transient_held_past_the_run()
+{
+    // A probe face: its target outlives the face's run until the copy out of it is recorded.
+    const auto desc = make_target_desc();
+    gfx::render_view face_view;
+    gfx::render_view other_view;
+    const gfx::texture* face = nullptr;
+    {
+        const gfx::frame_buffer::ptr held =
+            face_view.fbo_acquire_transient("FACE", {face_view.tex_acquire_transient("FACE", desc)});
+        face = held->get_texture().get();
+        face_view.end_run();
+        check(!face_view.fbo_find("FACE") && !face_view.tex_find("FACE"), "held: the entries end with the run");
+        check(other_view.tex_acquire_transient("NEXT", desc).get() != face,
+              "held: a frame buffer held past the run keeps its texture from being lent");
+        other_view.end_run();
+    }
+    check(other_view.tex_acquire_transient("NEXT", desc).get() == face, "held: once dropped, the texture is lent again");
+    other_view.end_run();
+}
+
+void test_probe_capture_cube_lent_for_the_cycle()
+{
+    reflection_probe_component first;
+    reflection_probe_component second;
+    const gfx::texture* cube = first.acquire_capture_cube().get();
+    check(cube && cube->get_desc().kind == gfx::texture_kind::tex_cube, "capture cube: borrowed as a cube");
+    check(first.acquire_capture_cube().get() == cube, "capture cube: the same cube for the whole cycle");
+    check(second.acquire_capture_cube().get() != cube, "capture cube: another probe's cycle does not get it");
+    second.release_capture_cube();
+    first.release_capture_cube();
+    check(second.acquire_capture_cube().get() == cube, "capture cube: once the cycle ends, the next probe gets it");
+    second.release_capture_cube();
+}
+
+void test_pool_expires_free_entries()
 {
     gfx::texture_pool pool;
-    const auto desc = make_compute_desc();
+    const auto desc = make_target_desc();
     const std::uint32_t frame = gfx::get_render_frame();
     const auto window = gfx::texture_pool::default_max_idle_frames;
-    const gfx::texture::ptr held = pool.acquire(desc);
-    pool.acquire(desc);
+    gfx::texture::ptr held = pool.acquire(desc);
+    gfx::texture::ptr attached = pool.acquire(desc);
     check(pool.get_entry_count() == 2, "pool: two entries");
+    pool.acquire_frame_buffer({{.texture = attached}});
+    check(pool.get_frame_buffer_count() == 1, "pool: the frame buffer is cached");
+    attached.reset();
     pool.release_unused(frame + window);
-    check(pool.get_entry_count() == 2, "pool: free entry survives the window");
+    check(pool.get_entry_count() == 2 && pool.get_frame_buffer_count() == 1, "pool: free entries survive the window");
     pool.release_unused(frame + window + 1);
-    check(pool.get_entry_count() == 1, "pool: free entry expires past the window");
+    check(pool.get_frame_buffer_count() == 0, "pool: a free frame buffer expires past the window");
+    check(pool.get_entry_count() == 1, "pool: its texture expires in the same call");
     pool.release_unused(frame + window * 100);
-    check(pool.get_entry_count() == 1, "pool: held entry never expires");
-    gfx::render_view rview;
-    const std::weak_ptr<gfx::texture> dropped = rview.tex_acquire_transient(desc);
-    rview.release_unused(frame + window);
-    check(!dropped.expired(), "render_view: free transient texture survives the window");
-    rview.release_unused(frame + window + 1);
-    check(dropped.expired(), "render_view: release_unused drops expired transient textures");
+    check(pool.get_entry_count() == 1, "pool: a held texture never expires");
+    held.reset();
+    pool.clear();
+    check(pool.get_entry_count() == 0, "pool: clear drops every entry");
 }
 
 /// The ids a run takes in the run scope cases: more than half the frame's, so two cannot share a frame.
@@ -284,8 +437,14 @@ void run_render_view_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_desc_comparison_is_exact());
     RUN_CASE(test_acquire_rebuilds_only_on_desc_change());
     RUN_CASE(test_slots_and_lookups());
-    RUN_CASE(test_transient_textures_lend_one_borrower_at_a_time());
-    RUN_CASE(test_transient_textures_expire_when_free());
+    RUN_CASE(test_transient_entries_end_with_the_run());
+    RUN_CASE(test_transient_textures_shared_across_views());
+    RUN_CASE(test_name_switches_between_kept_and_transient());
+    RUN_CASE(test_transient_publication());
+    RUN_CASE(test_transient_frame_buffer_cache());
+    RUN_CASE(test_transient_held_past_the_run());
+    RUN_CASE(test_probe_capture_cube_lent_for_the_cycle());
+    RUN_CASE(test_pool_expires_free_entries());
     RUN_CASE(test_run_scope_marks_recording());
     RUN_CASE(test_run_scope_submits_between_runs());
     gfx::shutdown();

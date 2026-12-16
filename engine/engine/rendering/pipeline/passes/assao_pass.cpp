@@ -158,7 +158,6 @@ void assao_pass::run(const camera& cam, gfx::render_view& rview, const run_param
     // The depth constants and the view-space reconstruction of the shaders assume a perspective projection.
     if(!begin_programs() || cam.get_projection_mode() != projection_mode::perspective)
     {
-        release_resources(rview);
         return;
     }
     m_settings = params.params;
@@ -576,7 +575,7 @@ void assao_pass::create_or_update_frame_buffers(gfx::render_view& rview, const d
 
     for(int32_t i = 0; i < 4; i++)
     {
-        rview.tex_acquire(
+        rview.tex_acquire_transient(
             "ASSAO_HALF_DEPTH_" + std::to_string(i),
             {.size = halfSz, .format = bgfx::TextureFormat::R16F, .flags = halfDepthFlags, .has_mips = true});
     }
@@ -585,27 +584,27 @@ void assao_pass::create_or_update_frame_buffers(gfx::render_view& rview, const d
                                          .format = bgfx::TextureFormat::RG8,
                                          .flags = BGFX_TEXTURE_COMPUTE_WRITE,
                                          .layers = 2};
-    rview.tex_acquire("ASSAO_PING_PONG_A", pingPongDesc);
-    rview.tex_acquire("ASSAO_PING_PONG_B", pingPongDesc);
+    rview.tex_acquire_transient("ASSAO_PING_PONG_A", pingPongDesc);
+    rview.tex_acquire_transient("ASSAO_PING_PONG_B", pingPongDesc);
 
-    rview.tex_acquire("ASSAO_FINAL_RESULTS",
+    rview.tex_acquire_transient("ASSAO_FINAL_RESULTS",
                       {.size = halfSz,
                        .format = bgfx::TextureFormat::RG8,
                        .flags = BGFX_TEXTURE_COMPUTE_WRITE | SAMPLER_LINEAR_CLAMP,
                        .layers = 4});
 
-    rview.tex_acquire("ASSAO_NORMALS",
+    rview.tex_acquire_transient("ASSAO_NORMALS",
                       {.size = fullSz, .format = bgfx::TextureFormat::RGBA8, .flags = BGFX_TEXTURE_COMPUTE_WRITE});
 
     const gfx::texture_desc importanceDesc{.size = quarterSz,
                                            .format = bgfx::TextureFormat::R8,
                                            .flags = BGFX_TEXTURE_COMPUTE_WRITE | SAMPLER_LINEAR_CLAMP};
-    rview.tex_acquire("ASSAO_IMPORTANCE_MAP", importanceDesc);
-    rview.tex_acquire("ASSAO_IMPORTANCE_MAP_PONG", importanceDesc);
+    rview.tex_acquire_transient("ASSAO_IMPORTANCE_MAP", importanceDesc);
+    rview.tex_acquire_transient("ASSAO_IMPORTANCE_MAP_PONG", importanceDesc);
 
     // RGBA8 with the AO in every channel: the lighting reads the screen-space AO from alpha,
     // the layout GTAO's output has.
-    rview.tex_acquire("ASSAO_AO_MAP",
+    rview.tex_acquire_transient("ASSAO_AO_MAP",
                       {.size = fullSz,
                        .format = bgfx::TextureFormat::RGBA8,
                        .flags = BGFX_TEXTURE_COMPUTE_WRITE | SAMPLER_POINT_CLAMP});
@@ -731,21 +730,6 @@ void assao_pass::update_uniforms(int32_t _pass, const float* view, const float* 
     {
         bx::mtxTranspose(m_uniforms.m_normalsWorldToViewspaceMatrix, view);
     }
-}
-
-void assao_pass::release_resources(gfx::render_view& rview)
-{
-    for(int i = 0; i < 4; ++i)
-    {
-        rview.tex_remove("ASSAO_HALF_DEPTH_" + std::to_string(i));
-    }
-    rview.tex_remove("ASSAO_PING_PONG_A");
-    rview.tex_remove("ASSAO_PING_PONG_B");
-    rview.tex_remove("ASSAO_FINAL_RESULTS");
-    rview.tex_remove("ASSAO_NORMALS");
-    rview.tex_remove("ASSAO_IMPORTANCE_MAP");
-    rview.tex_remove("ASSAO_IMPORTANCE_MAP_PONG");
-    rview.tex_remove("ASSAO_AO_MAP");
 }
 
 } // namespace unravel

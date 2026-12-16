@@ -329,9 +329,10 @@ public:
         /// size. A view can render a resolution of its own this way while its viewport keeps the size it is
         /// shown at, which the screen helpers and the picking work in.
         usize32_t render_resolution{};
-        /// Camera runs whose scene renders at another size than the output: also give the output a depth at
-        /// its size (the OBUFFER_DEPTH frame buffer), for what draws over the finished image with the scene's
-        /// depth, such as gizmos and a grid. A run at the output's size always has it.
+        /// Camera runs: give the output a depth at its size that outlasts the run (the OBUFFER_DEPTH frame
+        /// buffer), for what draws over the finished image with the scene's depth after the run, such as gizmos
+        /// and a grid. At the output's size it is the scene's depth itself, which then outlasts the run too;
+        /// otherwise the upscale fills a depth of the output's own. Off, the scene's depth lasts for the run.
         bool needs_output_depth = false;
 
         /// The features the run may use. apply_feature_limits applies them to the hooks above; the shadow
@@ -651,6 +652,13 @@ public:
         return debug_view_labels_;
     }
 
+    /// The size the last camera run rendered its scene at: its render resolution at its render scale. Empty before
+    /// the first. A view reads it after the run, when the run's own targets have gone back to the shared pool.
+    auto get_render_size() const -> const usize32_t&
+    {
+        return render_size_;
+    }
+
 protected:
     prefilter_pass prefilter_pass_{};
     blit_pass blit_pass_{};
@@ -798,6 +806,8 @@ protected:
     pipeline_stats stats_{};
     ///< See get_debug_view_labels.
     std::vector<debug_view_label> debug_view_labels_;
+    ///< See get_render_size.
+    usize32_t render_size_{};
     ///< See set_gi_visualize_settings.
     gi_visualize_pass::world_settings gi_visualize_settings_{};
 

@@ -152,12 +152,8 @@ auto deferred::gi_reflections_own_view(const run_params& rparams) -> bool
 
 auto deferred::run_gi_reflection_pass(gfx::render_view& rview, const gi_run_params& gather_params) -> bool
 {
-    const auto rbuffer = rview.fbo_find("RBUFFER");
-    const auto pbuffer = rview.fbo_find("PBUFFER");
-    if(!rbuffer || !pbuffer)
-    {
-        return false;
-    }
+    const auto rbuffer = acquire_reflection_buffer("RBUFFER");
+    const auto pbuffer = acquire_reflection_buffer("PBUFFER");
     gi_reflection_pass::run_params params;
     params.gather = &gather_params;
     params.rough_specular = rview.tex_find("GI_ROUGH_SPECULAR");
@@ -448,7 +444,7 @@ auto deferred::run_gi_pass(const camera& camera, gfx::render_view& rview, const 
         // SSR stepped aside for them, so RBUFFER falls back to the traced clear.
         if(params.has_traced_reflections && !gi_reflections_written_)
         {
-            clear_traced_reflections(rview);
+            clear_traced_reflections();
         }
     }
     else
@@ -462,17 +458,13 @@ auto deferred::run_gi_pass(const camera& camera, gfx::render_view& rview, const 
     }
     if(result)
     {
-        // The accumulated result ping-pongs between two targets, so it is published under a
-        // stable name for the indirect consumer rather than being looked up by its own.
-        rview.tex_acquire("GI_RESOLVE") = result;
+        // The accumulated result ping-pongs between two targets, so it is published under a stable name for the
+        // indirect consumer, which picks it over SSIL by its presence in the run.
+        rview.tex_publish("GI_RESOLVE", result);
         return true;
     }
-    // The consumer picks GI_RESOLVE over SSIL purely by presence, so a buffer left behind from when
-    // the pass last ran would keep overriding SSIL with a frozen image.
-    rview.tex_remove("GI_RESOLVE");
-    rview.fbo_remove("GI_RESOLVE");
     // The rough specular goes with it: the reflections read neither without the other.
-    rview.tex_remove("GI_ROUGH_SPECULAR");
+    rview.tex_publish("GI_ROUGH_SPECULAR", nullptr);
     return false;
 }
 
