@@ -35,6 +35,8 @@ Reproducing
   profiler records nothing until recording starts, and a debug view or a log needs its switch.
 - List an engine bug only after an isolated repro (one test entity or emitter, its state
   queried, a before and after capture); otherwise report it as unverified.
+- A search hit is not a use: read the matched line before saying code calls something. It can
+  be commented out, in another platform's `#if` branch, or built only into a tool.
 - A fix adds no persistent state (settings, caches, remembered values) the user did not ask
   for; ask first when it seems to need some.
 

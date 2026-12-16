@@ -12,8 +12,6 @@
 #include "bimg/bimg.h"
 #include "importers/mesh_importer.h"
 
-#include <bx/error.h>
-#include <bx/process.h>
 #include <bx/string.h>
 
 #include <graphics/shader.h>
@@ -432,71 +430,6 @@ auto create_default_texture_importer_meta(const fs::path& input_path) -> std::sh
     }
     return importer;
 }
-
-// auto run_process(const std::string& process, const std::vector<std::string>& args_array, bool check_retcode, std::string& err) -> bool
-// {
-//     auto now = std::chrono::high_resolution_clock::now();
-
-//     std::string args;
-//     size_t i = 0;
-//     for(const auto& arg : args_array)
-//     {
-//         if(arg.front() == '-')
-//         {
-//             args += arg;
-//         }
-//         else
-//         {
-//             args += escape_str(arg);
-//         }
-
-//         if(i++ != args_array.size() - 1)
-//             args += " ";
-//     }
-
-//     bx::Error error;
-//     bx::ProcessReader process_reader;
-
-// #if UNRAVEL_PLATFORM_WINDOWS
-//     process_reader.open((process + " " + args).c_str(), "", &error);
-// #else
-//     process_reader.open(process.c_str(), args.c_str(), &error);
-// #endif
-
-//     bool ok = true;
-//     if(!error.isOk())
-//     {
-//         err = std::string(error.getMessage().getCPtr());
-//         ok = false;
-//     }
-//     else
-//     {
-//         std::array<char, 2048 * 32> buffer;
-//         buffer.fill(0);
-//         int32_t sz = process_reader.read(buffer.data(), static_cast<std::int32_t>(buffer.size()), &error);
-
-//         process_reader.close();
-//         int32_t result = process_reader.getExitCode();
-
-        
-//         if(0 != result)
-//         {
-//             err = std::string(error.getMessage().getCPtr());
-//             if(sz > 0)
-//             {
-//                 err += " " + std::string(buffer.data());
-//             }
-//             ok = false;
-//         }
-
-//     }
-
-    
-//     auto end = std::chrono::high_resolution_clock::now();
-//     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - now);
-//     APPLOG_TRACE("Process {} took {} ", process, duration);
-//     return ok;
-// }
 
 bool copy_compiled_file(const fs::path& from, const fs::path& to)
 {
