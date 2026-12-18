@@ -24,6 +24,7 @@
 #include <engine/meta/assets/asset_importer_meta.hpp>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/physics/physics_material.hpp>
+#include <engine/meta/rendering/render_texture.hpp>
 #include <engine/foliage/ecs/systems/foliage_system.h>
 #include <engine/foliage/foliage_collision.h>
 #include <engine/foliage/foliage_renderer.h>
@@ -869,6 +870,50 @@ void inspector_asset_handle_texture::draw_image(const asset_handle<gfx::texture>
     ImGui::RenderFrameBorder(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 }
 
+auto inspector_asset_handle_texture::inspect_render_texture(rtti::context& ctx,
+                                                            const asset_handle<gfx::texture>& data,
+                                                            ImVec2 size) -> inspect_result
+{
+    inspect_result result{};
+    // The image is what the cameras whose Target it is rendered last; a new texture holds none yet.
+    ImGui::TextWrapped("%s",
+                       "A texture cameras render into. Set it as a camera's Target, then show it with a material, a "
+                       "UI image or a script.");
+    ImGui::Spacing();
+    const float preview_side = std::min(size.x, 256.0f);
+    draw_image(data, ImVec2(preview_side, preview_side));
+    ImGui::Spacing();
+    const bool is_project_texture = asset_actions::is_project_asset(data.id());
+    fs::error_code ec;
+    if(!is_project_texture && !fs::exists(fs::resolve_protocol(data.id()), ec))
+    {
+        ImGui::TextWrapped("%s",
+                           "A script made this texture. It has no file to edit, and it lives until the script "
+                           "releases it or play ends.");
+        return result;
+    }
+    const auto write_time = fs::last_write_time(fs::resolve_protocol(data.id()), ec);
+    if(!render_texture_ || write_time != render_texture_time_)
+    {
+        render_texture_ = asset_actions::read_render_texture(data.id());
+        render_texture_time_ = write_time;
+    }
+    if(!render_texture_)
+    {
+        ImGui::TextDisabled("%s", "The file could not be read.");
+        return result;
+    }
+    // Edited as a copy: the file is the asset's source, and the asset compiler builds the texture from it.
+    ImGui::PushReadonly(!is_project_texture);
+    result |= ::unravel::inspect(ctx, *render_texture_);
+    ImGui::PopReadonly();
+    if(result.edit_finished && is_project_texture)
+    {
+        asset_actions::save_render_texture(data.id(), *render_texture_);
+    }
+    return result;
+}
+
 auto inspector_asset_handle_texture::inspect_as_property(rtti::context& ctx, asset_handle<gfx::texture>& data)
     -> inspect_result
 {
@@ -902,12 +947,17 @@ auto inspector_asset_handle_texture::inspect(rtti::context& ctx,
         inspected_version_ = data.version();
         importer_ = nullptr;
         inspected_mip_ = 0;
+        render_texture_.reset();
     }
 
     auto& am = ctx.get_cached<unravel::asset_manager>();
     inspect_result result{};
 
     auto available = ImGui::GetContentRegionAvail();
+    if(is_render_texture_key(data.id()))
+    {
+        return inspect_render_texture(ctx, data, available);
+    }
 
     if(ImGui::BeginTabBar("asset_handle_texture",
                           ImGuiTabBarFlags_NoCloseWithMiddleMouseButton | ImGuiTabBarFlags_FittingPolicyScroll))

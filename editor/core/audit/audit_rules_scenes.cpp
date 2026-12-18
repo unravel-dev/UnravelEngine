@@ -5,6 +5,7 @@
 #include <deploy/shader_cook.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/physics/physics_types.h>
+#include <engine/rendering/render_feature_support.h>
 #include <graphics/graphics.h>
 #include <hpp/uuid.hpp>
 #include <logging/logging.h>
@@ -929,6 +930,87 @@ auto find_script_named_assets(const input& in) -> std::unordered_set<std::string
     return named;
 }
 
+/**
+ * Reports @p camera, which renders every frame beside the screen's main camera, under @p rule_id for each profile that
+ * ships its document and lets it render Global Illumination or Screen Space Reflections: the camera may render them,
+ * and neither the profile's limits nor the camera's own turn them off. @p what says how it renders; the message adds
+ * the passes.
+ */
+void report_camera_heavy_passes(rule_context& context,
+                                const char* rule_id,
+                                const camera_use& camera,
+                                const char* what)
+{
+    for(const auto& profile : context.get_input().profiles)
+    {
+        if(!is_shipped_by(profile, camera.document))
+        {
+            continue;
+        }
+        // The camera's own Allowed Features only lower the profile's, as when it renders.
+        const auto& profile_limits = profile.resolved.graphics.limits;
+        const auto limits = camera.limits ? intersect_feature_limits(*camera.limits, profile_limits) : profile_limits;
+        const bool has_gi = camera.global_illumination && is_feature_allowed(limits, limited_feature::global_illumination);
+        const bool has_ssr = camera.screen_space_reflections && is_feature_allowed(limits, limited_feature::screen_space_reflections);
+        if(!has_gi && !has_ssr)
+        {
+            continue;
+        }
+        const char* passes = has_gi && has_ssr ? "Global Illumination and Screen Space Reflections"
+                             : has_gi          ? "Global Illumination"
+                                               : "Screen Space Reflections";
+        auto item = context.make(rule_id,
+                                 make_document_subject(camera.document, camera.entity_id, camera.entity_path),
+                                 fmt::format("{} every frame, with {}.", what, passes));
+        item.discriminator = camera.entity_id;
+        item.profiles.push_back(profile.name);
+        context.add(std::move(item));
+    }
+}
+
+/// The cameras with a Target that render every frame with Global Illumination or Screen Space Reflections.
+void check_target_cameras(rule_context& context, const document_scan& scan)
+{
+    for(const auto& camera : scan.target_cameras)
+    {
+        if(camera.render_every == 1)
+        {
+            report_camera_heavy_passes(context,
+                                       rules::CAMERA_TARGET_EVERY_FRAME,
+                                       camera,
+                                       "The camera renders into its Render Texture");
+        }
+    }
+}
+
+/// The cameras with a Transparent background whose Target is a Scene Light texture, which keeps no alpha.
+void check_transparent_scene_light_cameras(rule_context& context, const document_scan& scan)
+{
+    for(const auto& camera : scan.target_cameras)
+    {
+        if(!camera.transparent_into_scene_light)
+        {
+            continue;
+        }
+        auto item = context.make(rules::CAMERA_TRANSPARENT_SCENE_LIGHT,
+                                 make_document_subject(camera.document, camera.entity_id, camera.entity_path),
+                                 "The camera's Background is Transparent, and its Render Texture keeps Scene Light, "
+                                 "which has no alpha: the background shows black.");
+        item.discriminator = camera.entity_id;
+        context.add(std::move(item));
+    }
+}
+
+/// The cameras on the screen that draw over part of another camera with Global Illumination or Screen Space
+/// Reflections.
+void check_overlay_cameras(rule_context& context, const document_scan& scan)
+{
+    for(const auto& camera : scan.overlay_cameras)
+    {
+        report_camera_heavy_passes(context, rules::CAMERA_OVERLAY_EVERY_FRAME, camera, "The camera draws over another camera");
+    }
+}
+
 void check_camera_depth_ranges(rule_context& context, const document_scan& scan)
 {
     for(const auto& range : scan.cameras)
@@ -1071,6 +1153,9 @@ check_features(context, scan);
     check_strip_materials(context, scan);
     check_stereo_spatial(context, scan);
     check_camera_depth_ranges(context, scan);
+    check_target_cameras(context, scan);
+    check_transparent_scene_light_cameras(context, scan);
+    check_overlay_cameras(context, scan);
     check_far_content(context, scan);
 }
 

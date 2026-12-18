@@ -3,7 +3,10 @@
 
 SAMPLER2D(s_tex, 0);
 
-uniform vec4 u_tex_requires_premultiplication;
+// x: 1 when the texture stores straight alpha, which the draw premultiplies; y: 1 when its reads return linear light
+// (an sRGB texture, which the GPU decodes, or a Scene Light render texture): the draw encodes it, so the UI shows
+// display values as it does from any other texture.
+uniform vec4 u_texture_read;
 // x, y = the bound texture's size in texels; z = 1 when the draw filters its minified footprint itself.
 uniform vec4 u_texture_size;
 
@@ -13,7 +16,11 @@ uniform vec4 u_texture_size;
 
 vec4 premultiply(vec4 texColor)
 {
-    if(u_tex_requires_premultiplication.x > 0.5)
+    if(u_texture_read.y > 0.5)
+    {
+        texColor.rgb = toGammaAccurate(saturate(texColor.rgb));
+    }
+    if(u_texture_read.x > 0.5)
     {
         texColor.rgb *= texColor.a;
     }

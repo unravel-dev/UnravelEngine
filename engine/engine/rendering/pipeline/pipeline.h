@@ -12,6 +12,8 @@
 #include <engine/rendering/particles/ps/particle_types.h>
 #include <graphics/frame_buffer.h>
 #include <graphics/render_view.h>
+#include <hpp/optional.hpp>
+#include <math/color.h>
 
 #include <cstdint>
 #include <functional>
@@ -46,6 +48,7 @@
 #include "passes/bloom_pass.h"
 #include "passes/tonemapping_pass.h"
 #include "passes/upscale_pass.h"
+#include "passes/coverage_alpha_pass.h"
 #include "passes/taa_pass.h"
 #include "lit_image.h"
 #include "pre_exposure.h"
@@ -349,6 +352,21 @@ public:
         /// size and pre-exposed alike, is what those show; null keeps the lit scene. What it draws runs in views
         /// begun inside the call. Empty: the lit scene is shown.
         std::function<gfx::frame_buffer::ptr(const lit_image& lit)> replace_lit_image;
+
+        /// Camera runs: the color shown where nothing was drawn, as the eye picks it (sRGB), in place of the sky; it
+        /// is drawn as linear light. The scene is still lit by its sky. Empty: the sky.
+        hpp::optional<math::color> background_color;
+
+        /// Camera runs: the run finishes with the light the camera sees, for a Scene Light render texture. After
+        /// temporal AA and the scene history the next frame's reflections read, the lit scene goes into the output
+        /// as it is: no exposure, bloom, tone curve, post-process materials, FXAA or overlays. The output holds a
+        /// float format. apply_scene_light_finish sets it with the hooks that go with it.
+        bool finishes_with_scene_light = false;
+
+        /// Camera runs: the image's alpha is the share of each pixel the scene covers (coverage_alpha_pass), written
+        /// after every pass that writes the image, for a camera's Transparent background. A Scene Light run, whose
+        /// output has no alpha, leaves it out. apply_transparent_background sets it with the settings that go with it.
+        bool transparent_background = false;
     };
 
     pipeline() = default;
@@ -367,6 +385,20 @@ public:
      * takes over when the device runs it), ASSAO and auto exposure (the camera keeps its fixed exposure).
      */
     static void apply_feature_support(run_params& params, const render_feature_support& support);
+
+    /**
+     * @brief Makes `params` a run that finishes with the light the camera sees (run_params::finishes_with_scene_light):
+     * the hooks of the passes it leaves out are cleared, so the run renders unexposed (a pre-exposure of 1) and the
+     * lit scene is linear light as the output keeps it, and its buffers stay float.
+     */
+    static void apply_scene_light_finish(run_params& params);
+
+    /**
+     * @brief Makes `params` a run with nothing behind its scene (run_params::transparent_background): black where the
+     * scene is empty, so the image holds premultiplied alpha, and no fog over the empty background, which has nothing
+     * to fog.
+     */
+    static void apply_transparent_background(run_params& params);
 
     /**
      * @brief Gathers visible models from the scene based on the given query.
@@ -659,6 +691,29 @@ public:
         return render_size_;
     }
 
+    /**
+     * @brief Copies @p image, a camera run's output, into @p target, the frame buffer over a Final Render Texture of
+     * the same size (is_render_texture). The run's output holds display values; the texture stores them as sRGB, so a
+     * material reads linear light and the UI and the editor show what the camera saw. Its own render pass, outside
+     * the run that wrote @p image.
+     */
+    void copy_to_render_texture(gfx::render_view& rview,
+                                const gfx::frame_buffer::ptr& image,
+                                const gfx::frame_buffer::ptr& target);
+
+    /**
+     * @brief Copies @p image, a camera run's output, into the pixels @p rect of @p screen, which hold display values
+     * as the output does; the rest of the screen keeps what it holds. The image is the rect's size. Its own render
+     * pass, outside the run that wrote @p image.
+     * @param blends The image holds premultiplied alpha (run_params::transparent_background) and blends over what the
+     * rect holds.
+     */
+    void copy_to_screen(gfx::render_view& rview,
+                        const gfx::frame_buffer::ptr& image,
+                        const gfx::frame_buffer::ptr& screen,
+                        const urect32_t& rect,
+                        bool blends);
+
 protected:
     prefilter_pass prefilter_pass_{};
     blit_pass blit_pass_{};
@@ -667,6 +722,7 @@ protected:
     post_material_pass post_material_pass_{};
     mask_pass mask_pass_{};
     upscale_pass upscale_pass_{};
+    coverage_alpha_pass coverage_alpha_pass_{};
     atmospheric_pass_perez atmospheric_pass_perez_{};
     atmospheric_pass_skybox atmospheric_pass_skybox_{};
     assao_pass assao_pass_{};

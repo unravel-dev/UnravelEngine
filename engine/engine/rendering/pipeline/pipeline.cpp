@@ -27,6 +27,7 @@
 #include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/shadow.h>
 #include <engine/rendering/pipeline/passes/gi_radiance_cache.h>
+#include <engine/rendering/pipeline/passes/pass_helpers.h>
 #include <engine/rendering/gi/surface_cache_view.h>
 #include <engine/rendering/ecs/systems/particle_system.h>
 #include <engine/rendering/particles/ps/particle_gpu.h>
@@ -869,6 +870,7 @@ auto pipeline::init(rtti::context& ctx) -> bool
     report_pass("post-process materials", post_material_pass_.init(ctx));
     report_pass("masks", mask_pass_.init(ctx));
     report_pass("upscale", upscale_pass_.init(ctx));
+    report_pass("coverage alpha", coverage_alpha_pass_.init(ctx));
     report_pass("Perez sky", atmospheric_pass_perez_.init(ctx));
     report_pass("skybox", atmospheric_pass_skybox_.init(ctx));
     report_feature_pass("auto exposure", render_feature::auto_exposure, auto_exposure_pass_.init(ctx));
@@ -1433,6 +1435,33 @@ void pipeline::apply_feature_support(run_params& params, const render_feature_su
     if(!support.is_available(render_feature::auto_exposure))
     {
         params.fill_auto_exposure_params = {};
+    }
+}
+
+void pipeline::apply_scene_light_finish(run_params& params)
+{
+    params.finishes_with_scene_light = true;
+    params.force_hdr_buffers = true;
+    // Without the tone curve's hook the run's pre-exposure is 1 (update_pre_exposure).
+    params.fill_hdr_params = {};
+    params.fill_auto_exposure_params = {};
+    params.fill_bloom_params = {};
+    params.fill_fxaa_params = {};
+    params.post_process_materials.clear();
+}
+
+void pipeline::apply_transparent_background(run_params& params)
+{
+    params.transparent_background = true;
+    // Black under the alpha: what the scene leaves empty adds nothing to what lies behind it.
+    params.background_color = math::color::black();
+    if(params.fill_fog_params)
+    {
+        params.fill_fog_params = [fill = std::move(params.fill_fog_params)](fog_pass::run_params& fog)
+        {
+            fill(fog);
+            fog.config.sky_affect = 0.0f;
+        };
     }
 }
 
@@ -2364,11 +2393,40 @@ auto pipeline::bind_particle_lighting(const particle_scene_lighting& lighting, c
     return reads_gi;
 }
 
+void pipeline::copy_to_render_texture(gfx::render_view& rview,
+                                      const gfx::frame_buffer::ptr& image,
+                                      const gfx::frame_buffer::ptr& target)
+{
+    if(!image || !target)
+    {
+        return;
+    }
+    APP_SCOPE_PERF("Rendering/Render Texture Copy");
+    blit_pass_.run(rview, {.input = image, .output = target, .decode_srgb = true});
+}
+
+void pipeline::copy_to_screen(gfx::render_view& rview,
+                              const gfx::frame_buffer::ptr& image,
+                              const gfx::frame_buffer::ptr& screen,
+                              const urect32_t& rect,
+                              bool blends)
+{
+    if(!image || !screen)
+    {
+        return;
+    }
+    APP_SCOPE_PERF("Rendering/Screen Copy");
+    blit_pass_.run(rview,
+                   {.input = image,
+                    .output = screen,
+                    .alpha = blends ? blit_pass::alpha_mode::premultiplied_over : blit_pass::alpha_mode::copy,
+                    .output_rect = rect});
+}
+
 auto pipeline::get_material_clip_planes(const camera& view_camera) -> math::vec4
 {
     constexpr float taa_mip_bias = -0.3f;
-    const bool is_jittered = view_camera.get_aa_data().y > 1.0f;
-    return {view_camera.get_near_clip(), view_camera.get_far_clip(), is_jittered ? taa_mip_bias : 0.0f, 0.0f};
+    return {view_camera.get_near_clip(), view_camera.get_far_clip(), view_camera.is_jittered() ? taa_mip_bias : 0.0f, 0.0f};
 }
 
 auto pipeline::begin_particle_material(const ps_soa::render_batch& batch, const ps_soa::material_draw& draw, const camera& view_camera)

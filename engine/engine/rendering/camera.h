@@ -325,6 +325,12 @@ public:
     auto get_aa_data() const -> const math::vec4&;
 
     /**
+     * @brief Whether temporal AA moves the projection by a sub-pixel jitter each frame: the sample count in
+     * get_aa_data().y is above 1, and get_aa_data().zw hold this frame's jitter in NDC.
+     */
+    auto is_jittered() const -> bool;
+
+    /**
      * @brief Determines if the specified AABB falls within the frustum.
      *
      * @param bounds The AABB to test.

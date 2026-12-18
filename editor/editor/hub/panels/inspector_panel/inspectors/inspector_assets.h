@@ -1,6 +1,7 @@
 #pragma once
 
 #include "animation_clip_timeline.h"
+#include <engine/rendering/render_texture.h>
 #include "inspector.h"
 #include "material_graph_edit.h"
 #include <engine/assets/asset_handle.h>
@@ -49,6 +50,15 @@ struct inspector_asset_handle_texture : public crtp_meta_type<inspector_asset_ha
     int inspected_mip_{};
     uintptr_t inspected_version_{};
 
+private:
+    /// A Render Texture: what its cameras rendered into it last, and its description, read from its file and
+    /// written back when an edit finishes.
+    auto inspect_render_texture(rtti::context& ctx, const asset_handle<gfx::texture>& data, ImVec2 size) -> inspect_result;
+
+    /// The description of the inspected Render Texture as its file holds it, empty until it is read, and the file's
+    /// write time when it was: a file written since (a tool, another editor) is read again.
+    hpp::optional<render_texture_desc> render_texture_;
+    fs::file_time_type render_texture_time_{};
 };
 REFLECT_INSPECTOR_INLINE(inspector_asset_handle_texture, asset_handle<gfx::texture>)
 

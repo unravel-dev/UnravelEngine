@@ -1,3 +1,9 @@
+[variants]
+// default: the sky's cubemap.
+// color: one color, a camera's Background Color, in place of the sky.
+default
+color SKYBOX_COLOR
+
 [inputs]
 vec3 v_direction
 
@@ -5,14 +11,23 @@ vec3 v_direction
 #include "../common.sh"
 #include "../pre_exposure.sh"
 
+#if SKYBOX_COLOR
+// rgb: the color as linear light, pre-exposed by the CPU's share of the pre-exposure.
+uniform vec4 u_background_color;
+#else
 SAMPLERCUBE(s_texCube, 0);
 uniform vec4 u_sky_brightness;
+#endif
 
 void main()
 {
+#if SKYBOX_COLOR
+    gl_FragColor = vec4(u_background_color.rgb * u_pre_exposure_gpu_scale, 1.0);
+#else
     vec3 dir = normalize(v_direction);
     vec4 color = textureCube(s_texCube, dir);
     // u_sky_brightness carries the CPU's share of the pre-exposure; the GPU's share joins it here.
     color.rgb *= u_sky_brightness.x * u_pre_exposure_gpu_scale;
     gl_FragColor = color;
+#endif
 }

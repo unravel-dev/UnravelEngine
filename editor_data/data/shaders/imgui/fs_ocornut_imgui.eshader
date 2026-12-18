@@ -1,14 +1,27 @@
+[variants]
+// default: the texel as stored.
+// srgb: a texture whose reads return linear light (an sRGB one, which the GPU decodes, or a Scene Light render
+// texture), encoded to display values.
+default
+srgb IMGUI_SRGB
+
 [inputs]
 vec4 v_color0
 vec2 v_texcoord0
 
 [code]
 #include <bgfx_shader.sh>
+#if IMGUI_SRGB
+#include "shaderlib.sh"
+#endif
 
 SAMPLER2D(s_tex, 0);
 
 void main()
 {
 	vec4 texel = texture2D(s_tex, v_texcoord0);
-	gl_FragColor = texel * v_color0; 
+#if IMGUI_SRGB
+	texel.rgb = toGammaAccurate(texel.rgb);
+#endif
+	gl_FragColor = texel * v_color0;
 }

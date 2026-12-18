@@ -227,7 +227,7 @@ enum class RmlUi_UniformId : uint8_t
     // Creation shader uniforms
     Value,              // Time/animation value
     Dimensions,         // Shader dimensions
-    TexRequiresPremultiplication, // 1 when texture RGB must be premultiplied by alpha before blending
+    TextureRead, // x: 1 when texture RGB must be premultiplied by alpha; y: 1 when reads return linear light (is_read_as_light), encoded for display
     // Document-space clipping
     ElementTransform,   // The element's transform alone: geometry to document pixels
     ClipRect,           // Kept region in document pixels: left, top, right, bottom
@@ -426,7 +426,9 @@ private:
         Rml::String source;
         gfx::texture::ptr generated_texture_ptr; // For textures created directly (like SaveLayerAsTexture)
         gfx::frame_buffer::ptr generated_framebuffer_ptr; // Keep framebuffer alive when texture is render target
-        bool requires_premultiplication = false; // Asset textures store straight alpha; generated RmlUi textures do not
+        /// Asset textures store straight alpha, but a render texture (holds_premultiplied_alpha); generated RmlUi
+        /// textures do not.
+        bool requires_premultiplication = false;
     };
 
     enum class FilterType { Invalid = 0, Passthrough, Blur, DropShadow, ColorMatrix, MaskImage };
@@ -484,6 +486,8 @@ private:
         // Texture draws
         bgfx::TextureHandle texture = BGFX_INVALID_HANDLE;
         bool requires_premultiplication = false;
+        /// Reads of the texture return linear light (is_read_as_light), which the draw encodes for display.
+        bool is_read_as_light = false;
         usize32_t texture_size;
         // Shader draws
         uint16_t shader_index = 0;
@@ -507,7 +511,12 @@ private:
     /// The texture a draw with RmlUi's @p texture samples: the loaded asset, a generated texture, or a
     /// transparent one while an image is missing; null for an invalid handle.
     auto get_sampled_texture(Rml::TextureHandle texture, bool& requires_premultiplication) -> gfx::texture::ptr;
-    void set_premultiplication_uniform(bool requires_premultiplication);
+    /**
+     * @brief Says how the draw reads its texture: premultiplied by its alpha when it stores straight alpha, and
+     * encoded to display values when its reads return linear light (is_read_as_light: an sRGB texture, which the GPU
+     * decodes, or a Scene Light render texture), so the UI shows a Final Render Texture as its camera saw it.
+     */
+    void set_texture_read_uniform(bool requires_premultiplication, bool is_read_as_light);
 
     // Draws into a world target's 3D view
     auto make_pending_world_draw(RmlUi_ProgramId program_id, uint16_t geometry_index, Rml::Vector2f translation) -> PendingWorldDraw;

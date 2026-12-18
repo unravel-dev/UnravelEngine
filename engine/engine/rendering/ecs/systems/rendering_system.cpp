@@ -8,6 +8,9 @@
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
 #include <engine/rendering/pipeline/pipeline.h>
+#include <engine/rendering/pipeline/passes/pass_helpers.h>
+#include <engine/rendering/render_texture.h>
+#include <engine/assets/asset_manager.h>
 #include <engine/rendering/render_feature_support.h>
 #include <engine/profiler/profiler.h>
 #include <graphics/render_pass.h>
@@ -41,7 +44,10 @@ namespace
  * limits bound the effects the camera and its volumes ask for, the scene renders at the render scale) unless
  * the view asks for the engine's defaults, and with the view's own choices over them.
  */
-void apply_view_params(rtti::context& ctx, rendering::pipeline::run_params& params, const view_render_params& view)
+void apply_view_params(rtti::context& ctx,
+                       rendering::pipeline::run_params& params,
+                       const view_render_params& view,
+                       const camera_component& camera_comp)
 {
     params.is_being_edited = view.is_being_edited;
     params.render_resolution = view.render_resolution;
@@ -50,18 +56,31 @@ void apply_view_params(rtti::context& ctx, rendering::pipeline::run_params& para
     params.shares_probe_face_budget = view.settings_use == graphics_settings_use::project;
     // What the device cannot run stays off in every view, the engine's defaults included.
     const auto& support = get_render_feature_support();
-    const auto device_limits = support.get_device_limits();
+    auto limits = support.get_device_limits();
     if(view.settings_use == graphics_settings_use::project && ctx.has<settings>())
     {
         const auto& graphics = ctx.get<settings>().graphics;
-        rendering::pipeline::apply_feature_limits(params, intersect_feature_limits(graphics.limits, device_limits));
+        limits = intersect_feature_limits(graphics.limits, limits);
         params.render_scale = graphics.render_scale;
     }
-    else
+    // A camera's own Allowed Features only lower what the project and the device allow.
+    if(camera_comp.get_limits_features())
     {
-        rendering::pipeline::apply_feature_limits(params, device_limits);
+        limits = intersect_feature_limits(camera_comp.get_feature_limits(), limits);
     }
+    rendering::pipeline::apply_feature_limits(params, limits);
     rendering::pipeline::apply_feature_support(params, support);
+    switch(camera_comp.get_background())
+    {
+        case camera_background::color:
+            params.background_color = camera_comp.get_background_color();
+            break;
+        case camera_background::transparent:
+            rendering::pipeline::apply_transparent_background(params);
+            break;
+        case camera_background::sky:
+            break;
+    }
     if(view.render_scale)
     {
         params.render_scale = *view.render_scale;
@@ -71,6 +90,10 @@ void apply_view_params(rtti::context& ctx, rendering::pipeline::run_params& para
         params.post_process_materials.clear();
     }
     params.replace_lit_image = view.replace_lit_image;
+    if(view.finishes_with_scene_light)
+    {
+        rendering::pipeline::apply_scene_light_finish(params);
+    }
 }
 } // namespace
 
@@ -100,6 +123,7 @@ auto rendering_system::deinit(rtti::context& ctx) -> bool
     baked_animations_.destroy();
     morph_deformer_.reset();
     material_instances_.clear();
+    render_textures_.clear();
     debug_draws_.clear();
     debug_draw_renderer_.release();
     return true;
@@ -123,6 +147,7 @@ void rendering_system::on_play_end(rtti::context& ctx)
     debug_draws_.end_play();
     baked_animations_.clear();
     material_instances_.clear();
+    release_render_textures();
     decal_component::max_transient_decals = decal_component::DEFAULT_MAX_TRANSIENT_DECALS;
 }
 
@@ -185,6 +210,46 @@ auto rendering_system::find_material_instance(uint32_t id) const -> std::shared_
 void rendering_system::release_material_instance(uint32_t id)
 {
     material_instances_.erase(id);
+}
+
+auto rendering_system::create_render_texture(const render_texture_desc& desc) -> asset_handle<gfx::texture>
+{
+    auto texture = make_render_texture(desc);
+    if(!texture)
+    {
+        return {};
+    }
+    // Under a key no file has: the asset lives in memory alone.
+    const auto key = fmt::format("runtime:/render_textures/{}{}", next_render_texture_id_++, ex::get_render_texture_format());
+    auto handle = engine::context().get_cached<asset_manager>().get_asset_from_instance<gfx::texture>(key, std::move(texture));
+    render_textures_.push_back(handle);
+    return handle;
+}
+
+void rendering_system::release_render_texture(const hpp::uuid& uid)
+{
+    const auto found = std::find_if(render_textures_.begin(),
+                                    render_textures_.end(),
+                                    [&](const asset_handle<gfx::texture>& texture)
+                                    {
+                                        return texture.uid() == uid;
+                                    });
+    if(found == render_textures_.end())
+    {
+        return;
+    }
+    engine::context().get_cached<asset_manager>().unload_asset<gfx::texture>(found->id());
+    render_textures_.erase(found);
+}
+
+void rendering_system::release_render_textures()
+{
+    auto& am = engine::context().get_cached<asset_manager>();
+    for(const auto& texture : render_textures_)
+    {
+        am.unload_asset<gfx::texture>(texture.id());
+    }
+    render_textures_.clear();
 }
 
 void rendering_system::set_debug_pass(const hpp::optional<int>& pass)
@@ -324,18 +389,116 @@ void rendering_system::on_play_begin(hpp::span<const entt::handle> entities, del
 auto rendering_system::release_pipeline_resources(scene& scn) -> bool
 {
     APP_SCOPE_PERF("Rendering/Release Pipeline Resources");
-    auto& ctx = engine::context();
     scn.registry->view<camera_component>().each(
-        [&](auto e, auto&& camera_comp)
+        [](auto e, auto&& camera_comp)
         {
-            auto& pipeline_data = camera_comp.get_pipeline_data();
-            auto& camera = pipeline_data.get_camera();
-            auto& pipeline = pipeline_data.get_pipeline();
-            auto& rview = camera_comp.get_render_view();
-            rview = {};
-            return;
+            camera_comp.release_resources();
         });
     return true;
+}
+
+void rendering_system::release_screen_resources(scene& scn)
+{
+    scn.registry->view<camera_component>().each(
+        [](auto /*entity*/, camera_component& camera_comp)
+        {
+            if(!camera_comp.has_target())
+            {
+                camera_comp.release_resources();
+            }
+        });
+    screen_view_ = {};
+}
+
+namespace
+{
+/// How a camera with a Target renders for a host's view: with the view's graphics settings and none of what the
+/// host draws over its own image.
+auto make_target_view(const view_render_params& view, render_texture_image image) -> view_render_params
+{
+    view_render_params target_view{};
+    target_view.render_screen_space = false;
+    target_view.is_being_edited = view.is_being_edited;
+    target_view.settings_use = view.settings_use;
+    target_view.post_process_materials = view.post_process_materials;
+    target_view.debug_pass = -1;
+    target_view.finishes_with_scene_light = image == render_texture_image::scene_light;
+    return target_view;
+}
+} // namespace
+
+void rendering_system::update_ui(scene& scn,
+                                 const screen_layout& screen,
+                                 const usize32_t& screen_size,
+                                 const frame_times& times,
+                                 const view_render_params& view)
+{
+    auto& ctx = engine::context();
+    auto& ui = ctx.get_cached<ui_system>();
+    const gfx::render_pass::run_scope run;
+    bool process_input = view.render_screen_space;
+    ui.update_screen_space(ctx, screen_size, scn, process_input);
+    ui.update_world_space(ctx, screen, scn, process_input);
+    ui.render_world_space(ctx, scn, times.scaled);
+}
+
+void rendering_system::update_view_ui(entt::handle camera_ent, scene& scn, const frame_times& times, const view_render_params& view)
+{
+    // The view shows the camera alone, over all of it.
+    const auto& size = camera_ent.get<camera_component>().get_viewport_size();
+    screen_layout screen;
+    screen.base = {camera_ent, urect32_t(0, 0, size.width, size.height)};
+    update_ui(scn, screen, size, times, view);
+}
+
+auto rendering_system::run_camera_pipeline(const gfx::frame_buffer::ptr& output,
+                                           entt::handle camera_ent,
+                                           camera_component& camera_comp,
+                                           scene& scn,
+                                           const frame_times& times,
+                                           const view_render_params& view) -> gfx::frame_buffer::ptr
+{
+    auto& ctx = engine::context();
+    auto& pipeline_data = camera_comp.get_pipeline_data();
+    auto& camera = pipeline_data.get_camera();
+    auto& pipeline = pipeline_data.get_pipeline();
+    auto& rview = camera_comp.get_render_view();
+    if(const auto debug_pass = debug_pass_ ? debug_pass_ : view.debug_pass)
+    {
+        pipeline->set_debug_pass(*debug_pass);
+    }
+    auto params = pipeline->create_run_params(camera_ent, &scn, &camera);
+    apply_view_params(ctx, params, view, camera_comp);
+    if(output)
+    {
+        pipeline->run_pipeline(output, scn, camera, rview, times.scaled, params, camera_comp.get_render_mask());
+        return output;
+    }
+    return pipeline->run_pipeline(scn, camera, rview, times.scaled, params, camera_comp.get_render_mask());
+}
+
+void rendering_system::draw_over_camera_image(entt::handle camera_ent,
+                                              camera_component& camera_comp,
+                                              scene& scn,
+                                              const view_render_params& view)
+{
+    render_debug(camera_ent, scn, view);
+    if(view.draw_overlays)
+    {
+        view.draw_overlays(camera_comp.get_camera(), camera_comp.get_render_view());
+    }
+}
+
+void rendering_system::draw_screen_ui(const gfx::frame_buffer::ptr& screen,
+                                      scene& scn,
+                                      const frame_times& times,
+                                      const view_render_params& view)
+{
+    if(view.render_screen_space)
+    {
+        auto& ctx = engine::context();
+        ctx.get_cached<ui_system>().render_screen_space(ctx, screen, scn, times.scaled);
+    }
 }
 
 auto rendering_system::render_camera(const gfx::frame_buffer::ptr& output,
@@ -347,41 +510,69 @@ auto rendering_system::render_camera(const gfx::frame_buffer::ptr& output,
 {
     // The camera's render passes, its probe faces and UI included, record as one run.
     const gfx::render_pass::run_scope run;
-    auto& ctx = engine::context();
-    auto& pipeline_data = camera_comp.get_pipeline_data();
-    auto& camera = pipeline_data.get_camera();
-    auto& pipeline = pipeline_data.get_pipeline();
-    auto& rview = camera_comp.get_render_view();
-    auto& ui = ctx.get_cached<ui_system>();
-    if(debug_pass_)
+    update_view_ui(camera_ent, scn, times, view);
+    auto image = render_camera_image(output, camera_ent, camera_comp, scn, times, view);
+    draw_screen_ui(image, scn, times, view);
+    return image;
+}
+
+auto rendering_system::render_camera_image(const gfx::frame_buffer::ptr& output,
+                                           entt::handle camera_ent,
+                                           camera_component& camera_comp,
+                                           scene& scn,
+                                           const frame_times& times,
+                                           const view_render_params& view) -> gfx::frame_buffer::ptr
+{
+    const gfx::render_pass::run_scope run;
+    auto result = run_camera_pipeline(output, camera_ent, camera_comp, scn, times, view);
+    draw_over_camera_image(camera_ent, camera_comp, scn, view);
+    return result;
+}
+
+void rendering_system::render_target_camera(entt::handle camera_ent,
+                                            camera_component& camera_comp,
+                                            scene& scn,
+                                            const frame_times& times,
+                                            const view_render_params& view)
+{
+    const auto texture = camera_comp.get_target_texture();
+    if(!texture)
     {
-        pipeline->set_debug_pass(*debug_pass_);
+        return;
     }
-    bool process_input = view.render_screen_space;
-    ui.update_screen_space(ctx, camera_ent, scn, process_input);
-    ui.update_world_space(ctx, camera_ent, scn, process_input);
-    ui.render_world_space(ctx, camera_ent, scn, times.scaled);
-    auto params = pipeline->create_run_params(camera_ent, &scn, &camera);
-    apply_view_params(ctx, params, view);
-    gfx::frame_buffer::ptr result = output;
-    if(output)
+    APP_SCOPE_PERF("Rendering/Render Target Camera");
+    const gfx::render_pass::run_scope run;
+    camera_comp.set_viewport_size(texture->get_size());
+    auto& rview = camera_comp.get_render_view();
+    // Kept between frames, and made again when the texture is another: the texture lives while its asset does.
+    const auto output = acquire_frame_buffer(rview, "RENDER_TEXTURE_TARGET", {texture});
+    const auto image = get_render_texture_image(*texture);
+    const auto target_view = make_target_view(view, image);
+    if(image == render_texture_image::scene_light)
     {
-        pipeline->run_pipeline(output, scn, camera, rview, times.scaled, params, camera_comp.get_render_mask());
+        // The run writes its float light into the texture itself, in its last pass.
+        run_camera_pipeline(output, camera_ent, camera_comp, scn, times, target_view);
     }
     else
     {
-        result = pipeline->run_pipeline(scn, camera, rview, times.scaled, params, camera_comp.get_render_mask());
+        const auto picture = run_camera_pipeline({}, camera_ent, camera_comp, scn, times, target_view);
+        camera_comp.get_pipeline_data().get_pipeline()->copy_to_render_texture(rview, picture, output);
     }
-    render_debug(camera_ent, scn, view);
-    if(view.draw_overlays)
+    camera_comp.mark_target_rendered(gfx::get_render_frame());
+}
+
+void rendering_system::render_target_cameras(scene& scn, const frame_times& times, const view_render_params& view)
+{
+    APP_SCOPE_PERF("Rendering/Render Target Cameras");
+    const auto frame = gfx::get_render_frame();
+    for(const auto camera_ent : collect_ordered_cameras(scn, camera_kind::target))
     {
-        view.draw_overlays(camera, rview);
+        auto& camera_comp = camera_ent.get<camera_component>();
+        if(camera_comp.is_target_render_due(frame))
+        {
+            render_target_camera(camera_ent, camera_comp, scn, times, view);
+        }
     }
-    if(view.render_screen_space)
-    {
-        ui.render_screen_space(ctx, result, camera_ent, scn, times.scaled);
-    }
-    return result;
 }
 
 auto rendering_system::render_scene(entt::handle camera_ent,
@@ -394,20 +585,98 @@ auto rendering_system::render_scene(entt::handle camera_ent,
     return render_camera({}, camera_ent, camera_comp, scn, times, view);
 }
 
+auto rendering_system::acquire_screen(const usize32_t& size) -> gfx::frame_buffer::ptr
+{
+    const auto& texture = screen_view_.tex_acquire("SCREEN",
+                                                   {.size = size, .format = bgfx::TextureFormat::RGBA8, .flags = BGFX_TEXTURE_RT});
+    return acquire_frame_buffer(screen_view_, "SCREEN", {texture});
+}
+
+void rendering_system::clear_screen(const gfx::frame_buffer::ptr& screen)
+{
+    gfx::render_pass pass("Screen Clear");
+    pass.bind(screen.get());
+    pass.clear(BGFX_CLEAR_COLOR, 0x000000ff, 1.0f, 0);
+}
+
+auto rendering_system::render_screen_base(const gfx::frame_buffer::ptr& output,
+                                          const screen_layout& layout,
+                                          const usize32_t& screen_size,
+                                          scene& scn,
+                                          const frame_times& times,
+                                          const view_render_params& view) -> gfx::frame_buffer::ptr
+{
+    if(const entt::handle base = layout.base.entity)
+    {
+        auto& camera_comp = base.get<camera_component>();
+        camera_comp.set_viewport_size(layout.base.rect.size());
+        const auto image = render_camera_image(output, base, camera_comp, scn, times, view);
+        if(output || layout.overlays.empty())
+        {
+            return image;
+        }
+        // The cameras over it draw into a copy: its output stays its own image, which the editor previews.
+        const auto screen = acquire_screen(screen_size);
+        camera_comp.get_pipeline_data().get_pipeline()->copy_to_screen(camera_comp.get_render_view(),
+                                                                       image,
+                                                                       screen,
+                                                                       layout.base.rect,
+                                                                       false);
+        return screen;
+    }
+    const auto screen = output ? output : acquire_screen(screen_size);
+    clear_screen(screen);
+    return screen;
+}
+
+void rendering_system::render_screen_overlay(const gfx::frame_buffer::ptr& screen,
+                                             const placed_camera& overlay,
+                                             scene& scn,
+                                             const frame_times& times,
+                                             const view_render_params& view)
+{
+    APP_SCOPE_PERF("Rendering/Render Screen Overlay Camera");
+    auto& camera_comp = overlay.entity.get<camera_component>();
+    // The image fills the rect it is copied into.
+    camera_comp.set_viewport_size(overlay.rect.size());
+    const auto image = render_camera_image({}, overlay.entity, camera_comp, scn, times, view);
+    camera_comp.get_pipeline_data().get_pipeline()->copy_to_screen(camera_comp.get_render_view(),
+                                                                   image,
+                                                                   screen,
+                                                                   overlay.rect,
+                                                                   overlay.see_through);
+}
+
+auto rendering_system::render_screen(const gfx::frame_buffer::ptr& output,
+                                     scene& scn,
+                                     const frame_times& times,
+                                     const view_render_params& view) -> gfx::frame_buffer::ptr
+{
+    const auto screen_size = output ? output->get_size() : game_view_size_;
+    const auto layout = make_screen_layout(scn, screen_size);
+    // The UI takes its input first, so what renders this frame shows the frame's hover and clicks.
+    update_ui(scn, layout, screen_size, times, view);
+    // Cameras with a Target render before the screen's, which then show their images of this frame.
+    render_target_cameras(scn, times, view);
+    // The screen image is kept while no camera covers the whole screen, and aged out otherwise.
+    screen_view_.release_unused(gfx::get_render_frame());
+    if(layout.empty())
+    {
+        return {};
+    }
+    const auto screen = render_screen_base(output, layout, screen_size, scn, times, view);
+    for(const auto& overlay : layout.overlays)
+    {
+        render_screen_overlay(screen, overlay, scn, times, view);
+    }
+    draw_screen_ui(screen, scn, times, view);
+    return screen;
+}
+
 auto rendering_system::render_scene(scene& scn, const frame_times& times, const view_render_params& view) -> gfx::frame_buffer::ptr
 {
     APP_SCOPE_PERF("Rendering/Render Scene");
-    auto& ctx = engine::context();
-    gfx::frame_buffer::ptr output{};
-    // Active cameras only: an inactive camera entity renders nothing (each camera runs a whole pipeline).
-    scn.registry->view<camera_component, active_component>().each(
-        [&](auto e, auto&& camera_comp, auto&& /*active*/)
-        {
-            auto handle = scn.create_handle(e);
-            output = render_scene(handle, camera_comp, scn, times, view);
-            return;
-        });
-    return output;
+    return render_screen({}, scn, times, view);
 }
 
 void rendering_system::render_scene(const gfx::frame_buffer::ptr& output,
@@ -424,15 +693,7 @@ void rendering_system::render_scene(const gfx::frame_buffer::ptr& output,
 auto rendering_system::render_scene(const gfx::frame_buffer::ptr& output, scene& scn, const frame_times& times) -> bool
 {
     APP_SCOPE_PERF("Rendering/Render Scene");
-    bool has_rendered = false;
-    scn.registry->view<camera_component, active_component>().each(
-        [&](auto e, auto&& camera_comp, auto&& /*active*/)
-        {
-            auto handle = scn.create_handle(e);
-            render_scene(output, handle, camera_comp, scn, times);
-            has_rendered = true;
-        });
-    return has_rendered;
+    return render_screen(output, scn, times, {}) != nullptr;
 }
 
 void rendering_system::render_debug(entt::handle camera_entity, const scene& scn, const view_render_params& view)
@@ -456,8 +717,21 @@ void rendering_system::apply_game_view_size(scene& scn, const usize32_t& size)
     scn.registry->view<camera_component>().each(
         [&](auto e, auto&& camera_comp)
         {
-            camera_comp.set_viewport_size(size);
+            camera_comp.set_viewport_size(get_camera_view_size(camera_comp, size));
         });
+}
+
+auto get_camera_view_size(const camera_component& camera_comp, const usize32_t& screen_size) -> usize32_t
+{
+    // A camera with a Target sees at its texture's size; until the texture loads, at the screen's.
+    if(camera_comp.has_target())
+    {
+        const auto texture = camera_comp.get_target_texture();
+        return texture ? texture->get_size() : screen_size;
+    }
+    // A rect without pixels draws nothing; its camera keeps a pixel so its projection stays whole.
+    const auto rect = camera_comp.get_screen_rect(screen_size);
+    return {std::max(rect.width(), 1u), std::max(rect.height(), 1u)};
 }
 
 auto rendering_system::get_game_view_size() const -> const usize32_t&

@@ -1,3 +1,9 @@
+[variants]
+// default: a plain copy.
+// srgb_decode: display values decoded to linear light, for an sRGB target whose writes encode them back.
+default
+srgb_decode BLIT_SRGB_DECODE
+
 [inputs]
 vec2 v_texcoord0
 
@@ -8,5 +14,9 @@ SAMPLER2D(s_input, 0);
 
 void main()
 {
-	gl_FragColor = texture2D(s_input, v_texcoord0.xy);
+	vec4 color = texture2D(s_input, v_texcoord0.xy);
+#if BLIT_SRGB_DECODE
+	color.rgb = toLinearAccurate(saturate(color.rgb));
+#endif
+	gl_FragColor = color;
 }

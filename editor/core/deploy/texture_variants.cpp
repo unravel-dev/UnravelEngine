@@ -119,7 +119,8 @@ auto make_texture_cook_plan(const fs::path& project_root,
                             const asset_compiler::texture_target& editor_target) -> texture_cook_plan
 {
     texture_cook_plan plan;
-    plan.textures = split_assets(database, is_asset_key<gfx::texture>, left_out);
+    // A Render Texture ships its compiled description as the editor compiles it.
+    plan.textures = split_assets(database, is_image_texture_key, left_out);
     plan.profile = params.profile;
     plan.target = get_profile_texture_target(params, runtime_settings);
     if(protocol != CONTENT_PROTOCOL)

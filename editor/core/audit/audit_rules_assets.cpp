@@ -573,9 +573,42 @@ void check_duplicates(rule_context& context)
 
 } // namespace
 
+/// The Render Textures whose largest side is over the guideline of a platform that ships them.
+void check_render_textures(rule_context& context)
+{
+    const auto& in = context.get_input();
+    for(const auto& asset : in.assets)
+    {
+        if(!asset.facts.render_texture)
+        {
+            continue;
+        }
+        const auto& facts = *asset.facts.render_texture;
+        const auto side = std::max(facts.width, facts.height);
+        for(const auto& profile : in.profiles)
+        {
+            const auto limit = context.get_threshold(rules::RENDER_TEXTURE_OVERSIZED, thresholds::MAX_SIDE, profile.platform);
+            if(limit <= 0 || static_cast<std::int64_t>(side) <= limit || !is_shipped_by(profile, asset.key))
+            {
+                continue;
+            }
+            auto item = context.make(rules::RENDER_TEXTURE_OVERSIZED,
+                                     make_asset_subject(asset),
+                                     fmt::format("Its cameras render it at {} x {} pixels, over this platform's "
+                                                 "{}-pixel guideline.",
+                                                 facts.width,
+                                                 facts.height,
+                                                 limit));
+            item.profiles.push_back(profile.name);
+            context.add(std::move(item));
+        }
+    }
+}
+
 void check_assets(rule_context& context)
 {
     check_textures(context);
+    check_render_textures(context);
     check_audio(context);
     check_meshes(context);
     check_heavy_morphs(context);

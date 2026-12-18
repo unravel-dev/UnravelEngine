@@ -518,6 +518,11 @@ auto texture::is_render_target() const -> bool
     return 0 != (flags & BGFX_TEXTURE_RT_MASK);
 }
 
+auto texture::is_srgb() const -> bool
+{
+    return 0 != (flags & BGFX_TEXTURE_SRGB);
+}
+
 auto texture::is_gpu_generated() const -> bool
 {
     return is_gpu_generated_flags(flags);

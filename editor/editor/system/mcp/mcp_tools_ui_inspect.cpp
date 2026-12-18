@@ -11,6 +11,8 @@
 #include <editor/hub/panels/panel.h>
 #include <editor/system/mcp_manager.h>
 #include <engine/rendering/ecs/components/camera_component.h>
+#include <engine/rendering/ecs/systems/camera_system.h>
+#include <engine/rendering/ecs/systems/rendering_system.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/ui/ecs/components/ui_document_component.h>
 #include <engine/ui/ecs/systems/ui_system.h>
@@ -23,6 +25,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <memory>
 #include <hpp/optional.hpp>
 #include <string>
 #include <vector>
@@ -54,10 +57,11 @@ struct document_view
     /// Active and enabled with a context: the pointer reaches it (find_input_document).
     bool takes_input{false};
     math::transform quad;
-    const camera* view_camera{};
+    /// The cameras the game view shows, which the pointer reaches a world-space document through.
+    std::shared_ptr<const screen_layout> screen;
 };
 
-/// A document pixel in game pixels; false when a world-space document's point is behind the camera.
+/// A document pixel in game pixels; false when no camera the game view shows sees a world-space document's point.
 auto to_game_point(const document_view& view, const math::vec2& document_point, math::vec2& out) -> bool
 {
     if(!view.is_world_space)
@@ -65,7 +69,7 @@ auto to_game_point(const document_view& view, const math::vec2& document_point, 
         out = document_point;
         return true;
     }
-    if(view.view_camera == nullptr || view.component->size.width == 0 || view.component->size.height == 0)
+    if(view.component->size.width == 0 || view.component->size.height == 0)
     {
         return false;
     }
@@ -73,14 +77,7 @@ auto to_game_point(const document_view& view, const math::vec2& document_point, 
     const math::vec3 local{document_point.x / static_cast<float>(view.component->size.width) - 0.5f,
                            0.5f - document_point.y / static_cast<float>(view.component->size.height),
                            0.0f};
-    const auto world = view.quad.transform_coord(local);
-    if(view.view_camera->world_to_view_depth(world) <= 0.0f)
-    {
-        return false;
-    }
-    const auto screen = view.view_camera->world_to_viewport(world);
-    out = {screen.x, screen.y};
-    return true;
+    return view.screen->world_to_screen(view.quad.transform_coord(local), out);
 }
 
 /// A game pixel in the document's pixels; false when it misses a world-space document's quad.
@@ -91,11 +88,8 @@ auto to_document_point(const document_view& view, const math::vec2& game_point, 
         out = game_point;
         return true;
     }
-    return view.view_camera != nullptr && view.view_camera->project_to_quad(game_point,
-                                                                             view.quad,
-                                                                             view.component->size.width,
-                                                                             view.component->size.height,
-                                                                             out);
+    return ui_system::make_world_pointer(*view.screen, game_point)
+        .project_to_quad(view.quad, view.component->size.width, view.component->size.height, out);
 }
 
 /// The loaded documents of the active scene, or the one on @p entity_id, the topmost first - the order and the camera
@@ -108,11 +102,8 @@ auto collect_document_views(rtti::context& ctx, const std::string& entity_id, st
     {
         return false;
     }
-    const camera* view_camera = nullptr;
-    if(auto camera_entity = ui_system::find_pointer_camera(*scn))
-    {
-        view_camera = &camera_entity.get<camera_component>().get_camera();
-    }
+    const auto& screen_size = ctx.get_cached<rendering_system>().get_game_view_size();
+    const auto screen = std::make_shared<const screen_layout>(make_screen_layout(*scn, screen_size));
     auto add = [&](entt::handle entity)
     {
         auto* comp = entity.try_get<ui_document_component>();
@@ -125,7 +116,7 @@ auto collect_document_views(rtti::context& ctx, const std::string& entity_id, st
         view.component = comp;
         view.is_world_space = comp->render_mode == ui_render_mode::world_space;
         view.takes_input = find_input_document(*entity.registry(), entity.entity()) != nullptr;
-        view.view_camera = view_camera;
+        view.screen = screen;
         if(view.is_world_space)
         {
             view.quad = comp->get_world_space_quad(entity.get<transform_component>().get_transform_global());

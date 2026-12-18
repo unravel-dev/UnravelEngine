@@ -262,6 +262,9 @@ public:
     auto get_probe_reflection_layer(gfx::render_view& rview) const -> gfx::texture::ptr;
 
     /// Renders the sky and its clouds into @p target, in the cloud mode @p limits allow (as run_cloud_shadow_pass).
+    /// Fills the light buffer's far pixels with a camera's Background Color (run_params::background_color), in place
+    /// of the sky.
+    void run_background_color_pass(const camera& camera, gfx::render_view& rview, const math::color& color);
     void run_atmospherics_pass(const gfx::frame_buffer::ptr& target,
                                scene& scn,
                                const camera& camera,
@@ -935,16 +938,25 @@ private:
     void submit_foliage_velocity(gfx::render_pass& pass, const math::transform& prev_vp, const math::vec3& camera_position);
     /// Adds @p draw of @p component as a shadow caster when any of its types casts shadows.
     void add_foliage_shadow_caster(const foliage_component& component, foliage_view_draw& draw, const math::vec3& camera_position, float focal);
-    /// A camera run's lit scene into its output: post-processing, overlays, the upscale of a scaled run, and the depth
-    /// next frame reads.
+    /// A camera run's lit scene into its output: the light it shows (resolve_lit_image), then the display image of
+    /// finish_display_image, or for a Scene Light run (run_params::finishes_with_scene_light) the light as it is,
+    /// resampled to the output's size; and the depth next frame reads.
     void finish_camera_image(const run_context& run, const lit_scene& lit);
+    /// The light a camera run shows: the lit scene after temporal AA, with the scene history next frame reads taken
+    /// from it, or what the run's replace_lit_image returns (get_shown_lit_image).
+    auto resolve_lit_image(const run_context& run, const lit_scene& lit) -> gfx::frame_buffer::ptr;
+    /// The display image of @p resolved into the run's output: post-processing, overlays, the upscale of a scaled
+    /// run, and for a Transparent background the alpha (run_coverage_alpha_pass).
+    void finish_display_image(const run_context& run, const gfx::frame_buffer::ptr& resolved);
+    /// The share of each pixel the scene covers, as the alpha of the run's output (run_params::transparent_background).
+    void run_coverage_alpha_pass(const run_context& run);
     /// The image the exposure, bloom and tone curve show for the lit scene @p resolved: what the run's
     /// replace_lit_image returns, else @p resolved.
     auto get_shown_lit_image(const run_context& run, const gfx::frame_buffer::ptr& resolved) -> gfx::frame_buffer::ptr;
-    /// TAA, the scene history next frame reads, auto exposure, bloom, the tone curve and FXAA, into @p output.
+    /// Auto exposure, bloom, the tone curve and FXAA of the light @p resolved, into @p output.
     /// @param is_upscaled The output is upscaled afterwards, which adds the film grain and dither instead.
     void render_post_processing(const run_context& run,
-                                const lit_scene& lit,
+                                const gfx::frame_buffer::ptr& resolved,
                                 const gfx::frame_buffer::ptr& output,
                                 bool is_upscaled);
     /// What draws over the finished image: the world-space UI, the debug views and the shaders' printed text; then the

@@ -1,0 +1,134 @@
+[variants]
+// default: the share of each pixel the scene covers, from its depth, blended into last frame's share.
+// apply: the output's colour with that share as its alpha, premultiplied in display values.
+// apply_depth: the same for a camera without temporal AA, the share read from the depth alone.
+default
+apply COVERAGE_APPLY
+apply_depth COVERAGE_APPLY_DEPTH
+
+[inputs]
+vec2 v_texcoord0
+
+[code]
+/*
+ * The alpha of a camera with a Transparent background. Temporal AA moves the depth by under a pixel each frame; each
+ * frame's share is rebuilt around the pixel's unjittered centre from its 3x3 neighbourhood's covered or empty texels,
+ * with temporal AA's own filter, and averaged over frames, so the alpha's edge is the one temporal AA gives the
+ * colour. The average stays within what the neighbourhood covers this frame, so it lags only next to an edge. Without
+ * the jitter the share is the pixel's own texel, read straight from the depth.
+ *
+ * The colour was antialiased in linear light over black and then encoded for display, while a screen or a UI blends
+ * display values: the colour the share covers is premultiplied again in display values, so an edge blends as a
+ * display blends any image. Light beyond what the share covers (bloom, glow and particles over the empty background)
+ * keeps its display value and adds to what lies behind.
+ */
+
+#include "common.sh"
+
+#if COVERAGE_APPLY
+
+// The share of each pixel the scene covers, at the render size.
+SAMPLER2D(s_coverage, 0);
+
+#else
+
+// The scene's device depth at the render size.
+SAMPLER2D(s_depth, 0);
+
+// Whether the scene covers the depth texel at @p texel (clamped to the texture): 1 covered, 0 empty.
+float coveredAt(ivec2 texel, ivec2 size)
+{
+	ivec2 clamped = clamp(texel, ivec2(0, 0), size - ivec2(1, 1));
+	return isFarDepth(texelFetch(s_depth, clamped, 0).x) ? 0.0 : 1.0;
+}
+
+#endif // COVERAGE_APPLY
+
+#if COVERAGE_APPLY || COVERAGE_APPLY_DEPTH
+
+// The output's colour as the passes before wrote it: display values at the output size.
+SAMPLER2D(s_color, 1);
+
+// The output's colour at @p uv with @p alpha, the share of the pixel the scene covers: the light the share can hold, at
+// most alpha of each channel, is a surface premultiplied by alpha in display values; the rest keeps its display value.
+// Where alpha is 1 the colour is as it was.
+vec4 premultipliedOutput(vec2 uv, float alpha)
+{
+	ivec2 size = textureSize(s_color, 0);
+	ivec2 texel = clamp(ivec2(uv * vec2(size)), ivec2(0, 0), size - ivec2(1, 1));
+	vec3 display = texelFetch(s_color, texel, 0).rgb;
+	vec3 light = toLinearAccurate(display);
+	vec3 covered = min(light, vec3_splat(alpha));
+	vec3 surface = covered / max(alpha, 1e-4);
+	vec3 premultiplied = alpha * toGammaAccurate(surface) + (display - toGammaAccurate(covered));
+	return vec4(premultiplied, alpha);
+}
+
+#endif // COVERAGE_APPLY || COVERAGE_APPLY_DEPTH
+
+#if COVERAGE_APPLY
+
+void main()
+{
+	gl_FragColor = premultipliedOutput(v_texcoord0, texture2D(s_coverage, v_texcoord0).x);
+}
+
+#elif COVERAGE_APPLY_DEPTH
+
+void main()
+{
+	// The four depth texels around the output pixel, weighed as a bilinear read of the share would weigh them: at the
+	// render size the pixel's own texel alone.
+	ivec2 size = textureSize(s_depth, 0);
+	vec2 position = v_texcoord0 * vec2(size) - vec2_splat(0.5);
+	ivec2 corner = ivec2(floor(position));
+	vec2 blend = position - floor(position);
+	float top = mix(coveredAt(corner, size), coveredAt(corner + ivec2(1, 0), size), blend.x);
+	float bottom = mix(coveredAt(corner + ivec2(0, 1), size), coveredAt(corner + ivec2(1, 1), size), blend.x);
+	gl_FragColor = premultipliedOutput(v_texcoord0, mix(top, bottom, blend.y));
+}
+
+#else
+
+// Last frame's share, at the render size.
+SAMPLER2D(s_coverage_history, 1);
+// x: the weight of this frame's share; yz: this frame's jitter as the NDC offset the projection carries.
+uniform vec4 u_coverage_params;
+
+// The weight of a texel at squared distance dist2 (pixels) from the pixel's unjittered centre: temporal AA's
+// reconstruction filter (TAA_FilterWeight in fs_taa.eshader), 1 - 1.9 x^2 + 0.905 x^4 within a pixel.
+float coverageFilterWeight(float dist2)
+{
+	float x2 = saturate(dist2);
+	return (0.905 * x2 - 1.9) * x2 + 1.0;
+}
+
+void main()
+{
+	ivec2 size = textureSize(s_depth, 0);
+	ivec2 texel = clamp(ivec2(v_texcoord0 * vec2(size)), ivec2(0, 0), size - ivec2(1, 1));
+	// The texel at q holds the unjittered scene at q - jitter, as fs_taa.eshader reads it.
+	vec2 jitter_px = vec2(u_coverage_params.y, -u_coverage_params.z) * 0.5 * vec2(size);
+	float lowest = 1.0;
+	float highest = 0.0;
+	float weighted = 0.0;
+	float weight_sum = 0.0;
+	for(int y = -1; y <= 1; ++y)
+	{
+		for(int x = -1; x <= 1; ++x)
+		{
+			float covered = coveredAt(texel + ivec2(x, y), size);
+			lowest = min(lowest, covered);
+			highest = max(highest, covered);
+			vec2 to_centre = vec2(float(x), float(y)) - jitter_px;
+			float weight = coverageFilterWeight(dot(to_centre, to_centre));
+			weighted += covered * weight;
+			weight_sum += weight;
+		}
+	}
+	float current = weighted / max(weight_sum, 1e-6);
+	float history = clamp(texelFetch(s_coverage_history, texel, 0).x, lowest, highest);
+	gl_FragColor = vec4(mix(history, current, u_coverage_params.x), 0.0, 0.0, 1.0);
+}
+
+#endif

@@ -80,10 +80,18 @@ struct mesh_facts
     bool has_hull{};
 };
 
+/// A Render Texture's size, as its compiled file describes it.
+struct render_texture_facts
+{
+    std::uint32_t width{};
+    std::uint32_t height{};
+};
+
 /// What the run read from an asset's compiled file.
 struct asset_facts
 {
     hpp::optional<texture_facts> texture;
+    hpp::optional<render_texture_facts> render_texture;
     hpp::optional<audio_facts> audio;
     hpp::optional<mesh_facts> mesh;
 };
@@ -278,6 +286,28 @@ struct camera_depth_range
     float far_clip{};
 };
 
+/// A camera of a scene or prefab that renders beside the screen's main camera: into its Target, or over part of
+/// another camera on the screen.
+struct camera_use
+{
+    std::string document;
+    std::string entity_id;
+    std::string entity_path;
+    /// Frames between its renders: 1 renders every frame, as every camera on the screen does; 0 only when a script
+    /// asks.
+    int render_every{1};
+    /// Its Allowed Features, when its Limit Features is on.
+    hpp::optional<feature_limits> limits;
+    /// Whether it may render Global Illumination: its own component is on, or a post-process volume of its document
+    /// holds one that is.
+    bool global_illumination{};
+    /// Whether it may render Screen Space Reflections, as for Global Illumination.
+    bool screen_space_reflections{};
+    /// Whether its Background is Transparent and its Target a Render Texture whose Image is Scene Light, which keeps
+    /// no alpha.
+    bool transparent_into_scene_light{};
+};
+
 /// The entity of a scene or prefab with the largest coordinate.
 struct far_content
 {
@@ -369,6 +399,10 @@ struct document_scan
     std::vector<feature_use> features;
     std::vector<audio_source_use> audio_sources;
     std::vector<camera_depth_range> cameras;
+    /// The cameras with a Target.
+    std::vector<camera_use> target_cameras;
+    /// The cameras without a Target that draw over part of another camera.
+    std::vector<camera_use> overlay_cameras;
     /// Each scene's and prefab's entity with the largest coordinate.
     std::vector<far_content> far_entities;
     std::vector<document_problem> unreadable;

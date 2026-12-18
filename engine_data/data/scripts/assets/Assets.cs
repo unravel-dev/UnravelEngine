@@ -105,6 +105,81 @@ public class Texture : Asset<Texture>
 }
 
 /// <summary>
+/// What a camera writes into a <see cref="RenderTexture"/>.
+/// </summary>
+public enum RenderTextureImage : byte
+{
+    /// <summary>
+    /// The camera's finished picture, as the screen would show it: a UI image shows it as it is, and a material reads
+    /// it as light.
+    /// </summary>
+    Final = 0,
+    /// <summary>
+    /// The light the camera sees, before exposure, bloom, tone mapping and post-process materials: put it in a
+    /// material's emissive for a monitor or a mirror, and the camera looking at it exposes and tone maps it once, with
+    /// the rest of its scene. It holds no world-space UI or 3D text, which draw as display values. A UI image shows
+    /// it unexposed.
+    /// </summary>
+    SceneLight = 1,
+}
+
+/// <summary>
+/// A texture a camera renders into (<see cref="CameraComponent.targetTexture"/>), made by a script. A Render Texture
+/// asset (.rtex) of the project does the same without a script; a field of type <see cref="Texture"/> takes either.
+/// </summary>
+public sealed class RenderTexture : Texture
+{
+    /// <summary>
+    /// Makes a render texture of <paramref name="width"/> x <paramref name="height"/> pixels, within the largest
+    /// texture the device makes, that holds the <see cref="RenderTextureImage.Final"/> image. It lives until
+    /// <see cref="Release"/>, or until play mode ends.
+    /// </summary>
+    /// <returns>The texture; null when the device cannot make it.</returns>
+    /// <exception cref="ArgumentException">The width or the height is less than 1.</exception>
+    public static RenderTexture Create(int width, int height)
+    {
+        return Create(width, height, RenderTextureImage.Final);
+    }
+
+    /// <summary>
+    /// Makes a render texture of <paramref name="width"/> x <paramref name="height"/> pixels, within the largest
+    /// texture the device makes, that holds <paramref name="image"/>. It lives until <see cref="Release"/>, or until
+    /// play mode ends.
+    /// </summary>
+    /// <returns>The texture; null when the device cannot make it.</returns>
+    /// <exception cref="ArgumentException">The width or the height is less than 1, or the image is not one of
+    /// <see cref="RenderTextureImage"/>.</exception>
+    public static RenderTexture Create(int width, int height, RenderTextureImage image)
+    {
+        Guid uid = internal_m2n_render_texture_create(width, height, (byte)image);
+        return uid == Guid.Empty ? null : new RenderTexture { uid = uid };
+    }
+
+    /// <summary>The texture's width in pixels; 0 once released.</summary>
+    public int width => (int)internal_m2n_render_texture_get_size(uid).x;
+
+    /// <summary>The texture's height in pixels; 0 once released.</summary>
+    public int height => (int)internal_m2n_render_texture_get_size(uid).y;
+
+    /// <summary>
+    /// Releases the texture: a camera whose target it is renders nothing, and what reads it shows nothing.
+    /// </summary>
+    public void Release()
+    {
+        internal_m2n_render_texture_release(uid);
+    }
+
+    [MethodImpl(MethodImplOptions.InternalCall)]
+    private static extern Guid internal_m2n_render_texture_create(int width, int height, byte image);
+
+    [MethodImpl(MethodImplOptions.InternalCall)]
+    private static extern void internal_m2n_render_texture_release(Guid uid);
+
+    [MethodImpl(MethodImplOptions.InternalCall)]
+    private static extern Vector2 internal_m2n_render_texture_get_size(Guid uid);
+}
+
+/// <summary>
 /// A property of a material, as the typed getters and setters of <see cref="Material"/> and
 /// <see cref="MaterialInstance"/> (<see cref="Material.SetColor"/>, <see cref="Material.SetFloat"/>,
 /// <see cref="Material.SetVector"/>, <see cref="Material.SetTexture"/>),

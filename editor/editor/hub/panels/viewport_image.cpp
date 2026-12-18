@@ -6,8 +6,13 @@ namespace unravel
 {
 
 viewport_image::viewport_image(const camera& cam, const ImRect& rect)
+    : viewport_image(cam.get_viewport_size(), rect)
+{
+}
+
+viewport_image::viewport_image(const usize32_t& view_size, const ImRect& rect)
     : rect_(rect)
-    , view_size_(float(cam.get_viewport_size().width), float(cam.get_viewport_size().height))
+    , view_size_(float(view_size.width), float(view_size.height))
 {
 }
 

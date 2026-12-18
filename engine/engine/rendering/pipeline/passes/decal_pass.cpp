@@ -422,7 +422,7 @@ void decal_pass::draw_decals(gfx::render_view& rview,
     // Offsets from the camera (camera::set_pass_view_proj), as the G-buffer was drawn.
     cam.set_pass_view_proj(pass, cam.get_projection());
 
-    const bool is_jittered = cam.get_aa_data().y > 1.0f;
+    const bool is_jittered = cam.is_jittered();
     const math::vec4 view_params(is_jittered ? DECAL_TAA_MIP_BIAS : 0.0f, gbuffer0 ? 1.0f : 0.0f, layers ? 1.0f : 0.0f, 0.0f);
     const auto& layer_texture = layers ? layers : default_textures::get().black_texture();
     const math::mat4 inverse_view_proj = cam.get_inverse_view_projection_relative();

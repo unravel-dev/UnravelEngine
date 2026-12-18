@@ -20,6 +20,7 @@
 #include <engine/engine.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/default_textures.h>
+#include <engine/rendering/render_texture.h>
 #include <engine/rendering/render_window.h>
 #include <engine/rendering/renderer.h>
 
@@ -621,6 +622,7 @@ void RmlUi_RenderInterface::RenderGeometry(Rml::CompiledGeometryHandle handle,
         if(sampled_texture)
         {
             draw.requires_premultiplication = requires_premultiplication;
+            draw.is_read_as_light = unravel::is_read_as_light(*sampled_texture);
             draw.texture = sampled_texture->native_handle();
             draw.texture_size = sampled_texture->get_size();
         }
@@ -648,7 +650,7 @@ void RmlUi_RenderInterface::RenderGeometry(Rml::CompiledGeometryHandle handle,
 
         if(sampled_texture)
         {
-            set_premultiplication_uniform(requires_premultiplication);
+            set_texture_read_uniform(requires_premultiplication, unravel::is_read_as_light(*sampled_texture));
             bgfx::setTexture(0, get_uniform_handle(RmlUi_UniformId::Tex), sampled_texture->native_handle());
             set_texture_sampling(geometry.tex_coord_min, geometry.tex_coord_max, sampled_texture->get_size(), false);
         }
@@ -736,7 +738,7 @@ auto RmlUi_RenderInterface::LoadTexture(Rml::Vector2i& texture_dimensions,
     compiled_texture.asset = texture;
     compiled_texture.loaded = loaded;
     compiled_texture.source = source;
-    compiled_texture.requires_premultiplication = true;
+    compiled_texture.requires_premultiplication = !(loaded && unravel::holds_premultiplied_alpha(*loaded));
 
     // Convert internal handle to RmlUi handle
     compiled_texture_handle internal_handle;
@@ -1800,13 +1802,13 @@ auto RmlUi_RenderInterface::get_sampled_texture(Rml::TextureHandle texture, bool
     return nullptr;
 }
 
-void RmlUi_RenderInterface::set_premultiplication_uniform(bool requires_premultiplication)
+void RmlUi_RenderInterface::set_texture_read_uniform(bool requires_premultiplication, bool is_read_as_light)
 {
-    auto requires_premultiplication_uniform = get_uniform_handle(RmlUi_UniformId::TexRequiresPremultiplication);
-    if(bgfx::isValid(requires_premultiplication_uniform))
+    auto texture_read_uniform = get_uniform_handle(RmlUi_UniformId::TextureRead);
+    if(bgfx::isValid(texture_read_uniform))
     {
-        const std::array<float, 4> requires_premultiplication_data = {requires_premultiplication ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f};
-        bgfx::setUniform(requires_premultiplication_uniform, requires_premultiplication_data.data());
+        const std::array<float, 4> texture_read_data = {requires_premultiplication ? 1.0f : 0.0f, is_read_as_light ? 1.0f : 0.0f, 0.0f, 0.0f};
+        bgfx::setUniform(texture_read_uniform, texture_read_data.data());
     }
 }
 
@@ -1909,7 +1911,7 @@ void RmlUi_RenderInterface::submit_world_draw(const PendingWorldDraw& draw, Rml:
     set_clip_rect_uniform(draw.clip_region);
     if(bgfx::isValid(draw.texture))
     {
-        set_premultiplication_uniform(draw.requires_premultiplication);
+        set_texture_read_uniform(draw.requires_premultiplication, draw.is_read_as_light);
         bgfx::setTexture(0, get_uniform_handle(RmlUi_UniformId::Tex), draw.texture);
         set_texture_sampling(geometry.tex_coord_min, geometry.tex_coord_max, draw.texture_size, true);
     }
@@ -2048,8 +2050,8 @@ auto RmlUi_RenderInterface::init_shaders() -> bool
 
     // Creation shader uniforms
     uniforms_[static_cast<size_t>(RmlUi_UniformId::Value)] = bgfx::createUniform("u_value", bgfx::UniformType::Vec4);
-    uniforms_[static_cast<size_t>(RmlUi_UniformId::TexRequiresPremultiplication)] =
-        bgfx::createUniform("u_tex_requires_premultiplication", bgfx::UniformType::Vec4);
+    uniforms_[static_cast<size_t>(RmlUi_UniformId::TextureRead)] =
+        bgfx::createUniform("u_texture_read", bgfx::UniformType::Vec4);
     uniforms_[static_cast<size_t>(RmlUi_UniformId::Dimensions)] =
         bgfx::createUniform("u_dimensions", bgfx::UniformType::Vec4);
 
@@ -2327,7 +2329,7 @@ void RmlUi_RenderInterface::composite_to_world_target(Rml::LayerHandle destinati
     const bgfx::ViewId view_id = get_layer_view(destination);
     const auto& layer_texture = mipped_fb.get_color_texture();
     bgfx::setTexture(0, get_uniform_handle(RmlUi_UniformId::Tex), layer_texture->native_handle());
-    set_premultiplication_uniform(false);
+    set_texture_read_uniform(false, false);
     set_texture_sampling(Rml::Vector2f(0.0f), Rml::Vector2f(1.0f), layer_texture->get_size(), true);
     set_clip_rect_uniform(Rml::Rectanglef::FromSize(Rml::Vector2f(get_viewport_size())));
     // The world has no layer to replace into: every composite blends.

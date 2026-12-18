@@ -82,7 +82,10 @@ documents and style sheets (dp, media queries, data models, controls) is the MCP
   and keyboard input first; equal orders keep no particular order.
 - `ui_system` takes OS events on `on_os_event` at priority 100. Keys reach a document only
   while one of its text fields has focus; world-space documents take the pointer through the
-  scene's first active camera (`find_pointer_camera`, `project_to_quad`).
+  cameras the screen shows under it, each in its own pixels (`ui_system::make_world_pointer` over
+  `screen_layout::find_all_at`: every Transparent overlay there, top down, then the first opaque camera;
+  `world_pointer::project_to_quad` takes the first that hits the document); where no camera draws they get none.
+  `screen_layout::world_to_screen` is the inverse, for tools that place a document point on the screen.
 - Scripts reach documents through `engine/engine/scripting/ecs/systems/bindings/ui_bindings.cpp`;
   data models are created per context, and script bindings into them are made again when
   `context_generation` changes. Element queries shared by scripts and MCP live in

@@ -169,6 +169,11 @@ struct texture : public handle_impl<texture, bgfx::TextureHandle>
     //-----------------------------------------------------------------------------
     auto is_render_target() const -> bool;
 
+    /// Whether the texture was made with an sRGB view (BGFX_TEXTURE_SRGB among its creation flags), so reads decode its
+    /// values to linear light: a render target such as a Render Texture. A loaded image's container format does not
+    /// count.
+    [[nodiscard]] auto is_srgb() const -> bool;
+
     //-----------------------------------------------------------------------------
     //  Name : is_gpu_generated ()
     /// <summary>

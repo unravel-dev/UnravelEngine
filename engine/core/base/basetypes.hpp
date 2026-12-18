@@ -186,6 +186,18 @@ struct rect
         return (p.x >= left && p.x <= right && p.y >= top && p.y <= bottom);
     }
 
+    /// Whether @p r lies wholly inside this rect.
+    inline bool contains(const rect& r) const
+    {
+        return (r.left >= left && r.right <= right && r.top >= top && r.bottom <= bottom);
+    }
+
+    /// Whether this rect and @p r share an area; rects that only touch at an edge do not.
+    inline bool overlaps(const rect& r) const
+    {
+        return (left < r.right && r.left < right && top < r.bottom && r.top < bottom);
+    }
+
     inline static rect intersect(const rect& a, const rect& b)
     {
         rect c(std::max(a.left, b.left),

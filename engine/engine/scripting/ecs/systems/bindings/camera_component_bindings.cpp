@@ -3,8 +3,13 @@
 
 #include "../script_interop.h"
 
+#include <engine/assets/asset_manager.h>
+#include <engine/engine.h>
 #include <engine/layers/layer_mask.h>
 #include <engine/rendering/ecs/components/camera_component.h>
+#include <engine/rendering/ecs/systems/camera_system.h>
+#include <engine/rendering/ecs/systems/rendering_system.h>
+#include <engine/rendering/render_texture.h>
 
 namespace unravel
 {
@@ -259,6 +264,182 @@ auto internal_m2n_camera_screen_point_to_world(entt::entity id, const math::vec3
     return world;
 }
 
+auto internal_m2n_camera_get_target(entt::entity id) -> hpp::uuid
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        return comp->get_target().uid();
+    }
+    return {};
+}
+
+void internal_m2n_camera_set_target(entt::entity id, const hpp::uuid& texture)
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        asset_handle<gfx::texture> target;
+        if(!texture.is_nil())
+        {
+            target = engine::context().get_cached<asset_manager>().get_asset<gfx::texture>(texture);
+        }
+        comp->set_target(target);
+    }
+}
+
+auto internal_m2n_camera_get_rect(entt::entity id) -> script_rect
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        const auto& rect = comp->get_viewport_rect();
+        return {rect.x, rect.y, rect.width, rect.height};
+    }
+    return {0.0f, 0.0f, 1.0f, 1.0f};
+}
+
+void internal_m2n_camera_set_rect(entt::entity id, const script_rect& rect)
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        comp->set_viewport_rect({rect.x, rect.y, rect.width, rect.height});
+    }
+}
+
+/// The pixels the camera draws: its rect of the screen, or the whole of its Target.
+auto internal_m2n_camera_get_pixel_rect(entt::entity id) -> script_rect
+{
+    auto comp = safe_get_component<camera_component>(id);
+    if(!comp)
+    {
+        return {};
+    }
+    if(comp->has_target())
+    {
+        const auto& size = comp->get_viewport_size();
+        return {0.0f, 0.0f, float(size.width), float(size.height)};
+    }
+    const auto& screen_size = engine::context().get_cached<rendering_system>().get_game_view_size();
+    const auto rect = comp->get_screen_rect(screen_size);
+    return {float(rect.left), float(rect.top), float(rect.width()), float(rect.height())};
+}
+
+auto internal_m2n_camera_get_order(entt::entity id) -> int32_t
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        return comp->get_order();
+    }
+    return 0;
+}
+
+void internal_m2n_camera_set_order(entt::entity id, int32_t order)
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        comp->set_order(order);
+    }
+}
+
+auto internal_m2n_camera_get_background(entt::entity id) -> uint8_t
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        return static_cast<uint8_t>(comp->get_background());
+    }
+    return 0;
+}
+
+void internal_m2n_camera_set_background(entt::entity id, uint8_t background)
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        const bool is_known = background <= static_cast<uint8_t>(camera_background::transparent);
+        comp->set_background(is_known ? camera_background(background) : camera_background::sky);
+    }
+}
+
+auto internal_m2n_camera_get_background_color(entt::entity id) -> math::color
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        return comp->get_background_color();
+    }
+    return math::color::black();
+}
+
+void internal_m2n_camera_set_background_color(entt::entity id, const math::color& color)
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        comp->set_background_color(color);
+    }
+}
+
+auto internal_m2n_camera_get_render_every(entt::entity id) -> int32_t
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        return comp->get_render_every();
+    }
+    return 1;
+}
+
+void internal_m2n_camera_set_render_every(entt::entity id, int32_t frames)
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        comp->set_render_every(frames);
+    }
+}
+
+void internal_m2n_camera_render(entt::entity id)
+{
+    if(auto comp = safe_get_component<camera_component>(id))
+    {
+        comp->request_render();
+    }
+}
+
+auto internal_m2n_camera_get_main() -> entt::entity
+{
+    const auto camera = find_main_camera(get_script_scene());
+    return camera ? camera.entity() : entt::entity(0);
+}
+
+auto internal_m2n_render_texture_create(int32_t width, int32_t height, uint8_t image) -> hpp::uuid
+{
+    if(width < 1 || height < 1)
+    {
+        dotnet::raise_exception("System", "ArgumentException", "A render texture's width and height are 1 or more.");
+        return {};
+    }
+    if(image > static_cast<uint8_t>(render_texture_image::scene_light))
+    {
+        dotnet::raise_exception("System", "ArgumentException", "A render texture's image is Final or SceneLight.");
+        return {};
+    }
+    render_texture_desc desc{};
+    desc.width = static_cast<uint32_t>(width);
+    desc.height = static_cast<uint32_t>(height);
+    desc.image = render_texture_image(image);
+    return engine::context().get_cached<rendering_system>().create_render_texture(desc).uid();
+}
+
+void internal_m2n_render_texture_release(const hpp::uuid& uid)
+{
+    engine::context().get_cached<rendering_system>().release_render_texture(uid);
+}
+
+auto internal_m2n_render_texture_get_size(const hpp::uuid& uid) -> math::vec2
+{
+    const auto texture = engine::context().get_cached<asset_manager>().get_asset<gfx::texture>(uid).try_get();
+    if(!texture || asset_handle<gfx::texture>::is_empty(texture))
+    {
+        return {};
+    }
+    const auto size = texture->get_size();
+    return {float(size.width), float(size.height)};
+}
+
 } // namespace
 
 void register_camera_component_script_bindings()
@@ -298,6 +479,33 @@ void register_camera_component_script_bindings()
                           script_internal_call(internal_m2n_camera_screen_point_to_world));
     reg.add_internal_call("internal_m2n_camera_viewport_point_to_ray",
                           script_internal_call(internal_m2n_camera_viewport_point_to_ray));
+    reg.add_internal_call("internal_m2n_camera_get_target", script_internal_call(internal_m2n_camera_get_target));
+    reg.add_internal_call("internal_m2n_camera_set_target", script_internal_call(internal_m2n_camera_set_target));
+    reg.add_internal_call("internal_m2n_camera_get_rect", script_internal_call(internal_m2n_camera_get_rect));
+    reg.add_internal_call("internal_m2n_camera_set_rect", script_internal_call(internal_m2n_camera_set_rect));
+    reg.add_internal_call("internal_m2n_camera_get_pixel_rect", script_internal_call(internal_m2n_camera_get_pixel_rect));
+    reg.add_internal_call("internal_m2n_camera_get_order", script_internal_call(internal_m2n_camera_get_order));
+    reg.add_internal_call("internal_m2n_camera_set_order", script_internal_call(internal_m2n_camera_set_order));
+    reg.add_internal_call("internal_m2n_camera_get_background", script_internal_call(internal_m2n_camera_get_background));
+    reg.add_internal_call("internal_m2n_camera_set_background", script_internal_call(internal_m2n_camera_set_background));
+    reg.add_internal_call("internal_m2n_camera_get_background_color",
+                          script_internal_call(internal_m2n_camera_get_background_color));
+    reg.add_internal_call("internal_m2n_camera_set_background_color",
+                          script_internal_call(internal_m2n_camera_set_background_color));
+    reg.add_internal_call("internal_m2n_camera_get_render_every",
+                          script_internal_call(internal_m2n_camera_get_render_every));
+    reg.add_internal_call("internal_m2n_camera_set_render_every",
+                          script_internal_call(internal_m2n_camera_set_render_every));
+    reg.add_internal_call("internal_m2n_camera_render", script_internal_call(internal_m2n_camera_render));
+    reg.add_internal_call("internal_m2n_camera_get_main", script_internal_call(internal_m2n_camera_get_main));
+
+    auto render_texture_reg = dotnet::internal_call_registry("Unravel.Core.RenderTexture");
+    render_texture_reg.add_internal_call("internal_m2n_render_texture_create",
+                                         script_internal_call(internal_m2n_render_texture_create));
+    render_texture_reg.add_internal_call("internal_m2n_render_texture_release",
+                                         script_internal_call(internal_m2n_render_texture_release));
+    render_texture_reg.add_internal_call("internal_m2n_render_texture_get_size",
+                                         script_internal_call(internal_m2n_render_texture_get_size));
     reg.add_internal_call("internal_m2n_camera_world_to_screen_point",
                           script_internal_call(internal_m2n_camera_world_to_screen_point));
     reg.add_internal_call("internal_m2n_camera_world_to_viewport_point",

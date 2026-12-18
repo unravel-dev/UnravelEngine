@@ -24,6 +24,8 @@ public:
     viewport_image() = default;
     /// The image @p rect, in window pixels, showing @p cam's viewport.
     viewport_image(const camera& cam, const ImRect& rect);
+    /// The image @p rect, in window pixels, showing a view of @p view_size pixels: a game's screen of several cameras.
+    viewport_image(const usize32_t& view_size, const ImRect& rect);
 
     /// The image's rectangle in the editor window.
     auto get_rect() const -> const ImRect&;

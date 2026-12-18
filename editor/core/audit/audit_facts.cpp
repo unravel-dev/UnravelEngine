@@ -5,6 +5,8 @@
 #include <engine/audio/audio_clip.h>
 #include <engine/meta/audio/audio_clip.hpp>
 #include <engine/meta/rendering/mesh.hpp>
+#include <engine/meta/rendering/render_texture.hpp>
+#include <engine/rendering/render_texture.h>
 #include <graphics/utils/bgfx_utils.h>
 #include <logging/logging.h>
 
@@ -146,9 +148,25 @@ auto read_mesh_facts(const fs::path& file) -> hpp::optional<mesh_facts>
     return facts;
 }
 
+auto read_render_texture_facts(const fs::path& file) -> hpp::optional<render_texture_facts>
+{
+    render_texture_desc desc;
+    if(!load_from_file_bin(file.string(), desc))
+    {
+        return hpp::nullopt;
+    }
+    return render_texture_facts{desc.width, desc.height};
+}
+
 auto read_facts_of(const asset_record& asset, const fs::path& file) -> asset_facts
 {
     asset_facts facts;
+    // A Render Texture has nothing to import: its compiled file is its description.
+    if(is_render_texture_key(asset.key))
+    {
+        facts.render_texture = read_render_texture_facts(file);
+        return facts;
+    }
     if(!asset.importer)
     {
         return facts;

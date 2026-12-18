@@ -1957,6 +1957,9 @@ void scene_panel::draw_scene(rtti::context& ctx, const frame_times& times)
                 return path_tracer_->render(ctx, lit);
             };
         }
+        // The scene's monitors show what their cameras see: cameras with a Target render first, once a frame
+        // whichever view renders the scene.
+        path.render_target_cameras(*target_scene, times, view);
         path.render_scene(handle, camera_comp, *target_scene, times, view);
         gizmos_.on_frame_render(ctx, *target_scene, handle, dd_2d_);
     }
@@ -3135,14 +3138,14 @@ void scene_panel::draw_selected_camera(rtti::context& ctx, entt::handle editor_c
     const auto& selected_camera = selected.get<camera_component>();
     const auto& camera = selected_camera.get_camera();
     const auto& viewport_size = camera.get_viewport_size();
-    const auto& obuffer = selected_camera.get_render_view().fbo_find("OBUFFER");
+    const auto image = selected_camera.get_output_texture();
     const std::string name = make_camera_preview_name(selected);
     const std::string projection = make_camera_preview_projection(camera);
     camera_preview_overlay::preview_desc desc{};
     desc.name = name.c_str();
-    if(obuffer && obuffer->get_attachment_count() > 0)
+    if(image)
     {
-        desc.texture = ImGui::ToId(obuffer->get_texture(0));
+        desc.texture = ImGui::ToId(image);
     }
     desc.resolution = ImVec2(static_cast<float>(viewport_size.width), static_cast<float>(viewport_size.height));
     desc.projection = projection.c_str();

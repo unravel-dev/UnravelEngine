@@ -1,6 +1,8 @@
 #include "format.h"
 #include "device_caps.h"
 
+#include <bimg/bimg.h>
+
 namespace gfx
 {
 
@@ -412,6 +414,11 @@ auto get_format_info(bgfx::TextureFormat::Enum fmt) -> format_details
 auto is_compressed_format(bgfx::TextureFormat::Enum fmt) -> bool
 {
     return fmt < bgfx::TextureFormat::Unknown;
+}
+
+auto is_float_format(bgfx::TextureFormat::Enum fmt) -> bool
+{
+    return fmt == bgfx::TextureFormat::RG11B10F || bimg::isFloat(static_cast<bimg::TextureFormat::Enum>(fmt));
 }
 
 auto normal_map_needs_z_reconstruction(bgfx::TextureFormat::Enum fmt) -> bool

@@ -252,7 +252,7 @@ void project_thumbnail::on_frame_end(rtti::context& ctx, const frame_times& /*ti
 auto project_thumbnail::capture(rtti::context& ctx) -> bool
 {
     auto& panels = ctx.get_cached<hub>().get_panels();
-    gfx::frame_buffer::ptr output = panels.get_game_panel().get_output(ctx);
+    gfx::frame_buffer::ptr output = panels.get_game_panel().get_output();
     if(!output || !output->is_valid())
     {
         output = panels.get_scene_panel().get_output();

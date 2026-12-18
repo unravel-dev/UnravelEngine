@@ -55,6 +55,9 @@ enum class normal_map_channels : std::uint8_t
 
 auto get_format_info(bgfx::TextureFormat::Enum fmt) -> format_details;
 auto is_compressed_format(bgfx::TextureFormat::Enum fmt) -> bool;
+/// Whether the texels of @p fmt hold floating-point values: the 16- and 32-bit float formats and RG11B10F, which
+/// bimg's format table counts as unorm.
+auto is_float_format(bgfx::TextureFormat::Enum fmt) -> bool;
 auto normal_map_needs_z_reconstruction(bgfx::TextureFormat::Enum fmt) -> bool;
 /**
  * @brief Where a normal map in `fmt` keeps its vector. `is_normal_map`: its import settings call it a normal map, which

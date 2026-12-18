@@ -16,6 +16,8 @@
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/physics/physics_material.h>
+#include <engine/meta/rendering/render_texture.hpp>
+#include <engine/rendering/render_texture.h>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_instance.h>
@@ -266,12 +268,118 @@ struct animation_controller_kind
     }
 };
 
+/// Render Textures: a texture asset whose file holds its description (size, filter), not pixels. The description is
+/// read from the file and written back whole once checked; the asset compiler then builds the texture again.
+struct render_texture_kind
+{
+    using asset_type = gfx::texture;
+    static constexpr const char* type = "render_texture";
+
+    static auto get_formats() -> const std::vector<std::string>&
+    {
+        static const std::vector<std::string> formats{ex::get_render_texture_format()};
+        return formats;
+    }
+
+    static auto schema() -> std::string
+    {
+        return "{" + meta_object_schema(entt::resolve<render_texture_desc>()) + "}";
+    }
+
+    /// The description the file of @p handle holds. A texture a script made has no file: its size and image are the
+    /// texture's.
+    static auto read_desc(const asset_handle<gfx::texture>& handle) -> render_texture_desc
+    {
+        if(!handle)
+        {
+            return {};
+        }
+        if(auto desc = asset_actions::read_render_texture(handle.id()))
+        {
+            return *desc;
+        }
+        render_texture_desc desc{};
+        if(const auto texture = handle.get(false))
+        {
+            const auto size = texture->get_size();
+            desc.width = size.width;
+            desc.height = size.height;
+            desc.image = get_render_texture_image(*texture);
+        }
+        return desc;
+    }
+
+    static auto read(rtti::context& ctx, const asset_handle<gfx::texture>& handle) -> std::string
+    {
+        auto desc = read_desc(handle);
+        auto object = entt::forward_as_meta(desc);
+        return meta_properties_to_json(ctx, object);
+    }
+
+    static void check(rtti::context& ctx,
+                      const asset_handle<gfx::texture>& handle,
+                      const simdjson::dom::object& properties,
+                      component_apply_result& result)
+    {
+        auto candidate = read_desc(handle);
+        auto object = entt::forward_as_meta(candidate);
+        apply_meta_properties(ctx, object, properties, result);
+    }
+
+    static void write(rtti::context& ctx,
+                      const asset_handle<gfx::texture>& handle,
+                      const simdjson::dom::object& properties,
+                      bool save,
+                      component_apply_result& result)
+    {
+        auto candidate = read_desc(handle);
+        auto object = entt::forward_as_meta(candidate);
+        apply_meta_properties(ctx, object, properties, result);
+        if(!result.ok)
+        {
+            return;
+        }
+        // The texture is built from its file alone: an edit that is not saved would change nothing.
+        if(!save)
+        {
+            result.ok = false;
+            result.errors.push_back("A Render Texture changes only through its file, so pass save true.");
+            return;
+        }
+        if(!asset_actions::save_render_texture(handle.id(), candidate))
+        {
+            result.ok = false;
+            result.errors.push_back("Failed to save " + handle.id());
+        }
+    }
+
+    static auto create(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<gfx::texture>
+    {
+        return asset_actions::create_render_texture(ctx, absolute_path);
+    }
+};
+
 template<typename... Kinds>
 struct kind_list
 {
 };
 
-using editable_kinds = kind_list<material_kind, physics_material_kind, foliage_type_kind, animation_controller_kind>;
+using editable_kinds =
+    kind_list<material_kind, physics_material_kind, foliage_type_kind, animation_controller_kind, render_texture_kind>;
+
+/// The extensions of @p Kind's files: its own list when it narrows its asset type's, else its asset type's.
+template<typename Kind>
+auto get_kind_formats() -> const std::vector<std::string>&
+{
+    if constexpr(requires { Kind::get_formats(); })
+    {
+        return Kind::get_formats();
+    }
+    else
+    {
+        return ex::get_suported_formats<typename Kind::asset_type>();
+    }
+}
 
 /// Whether the asset at @p key is of @p Kind: by its extension, or - for a key without one, such as an
 /// embedded asset - by whether the database knows it as that type.
@@ -282,10 +390,16 @@ auto is_kind_of(rtti::context& ctx, const std::string& key) -> bool
     const auto extension = fs::path(key).extension().generic_string();
     if(!extension.empty())
     {
-        return matches_asset_extension<asset_type>(extension);
+        return matches_extension(extension, get_kind_formats<Kind>());
     }
     std::string ignored;
-    return static_cast<bool>(find_existing_asset<asset_type>(ctx, key, ignored));
+    const auto handle = find_existing_asset<asset_type>(ctx, key, ignored);
+    // A uid names a texture of either kind: its key's extension tells a Render Texture from an image.
+    if constexpr(std::is_same_v<Kind, render_texture_kind>)
+    {
+        return handle && is_render_texture_key(handle.id());
+    }
+    return static_cast<bool>(handle);
 }
 
 /// Calls @p visit with the first kind @p is_match accepts; false when none does.
@@ -333,7 +447,7 @@ auto visit_kind_of(rtti::context& ctx, const std::string& key, Visitor&& visit) 
 auto kind_names() -> std::string
 {
     return std::string(material_kind::type) + ", " + physics_material_kind::type + ", " + foliage_type_kind::type + ", " +
-           animation_controller_kind::type;
+           animation_controller_kind::type + ", " + render_texture_kind::type;
 }
 
 /// The asset key an argument names: a uid is looked up, a key or relative path is spelled as a key.
@@ -370,10 +484,10 @@ void register_asset_property_tools(mcp_tool_registry& registry)
         {.name = "assets_list_properties",
          .description =
              "The asset types whose properties assets_get/set_properties_batch read and write (material, "
-             "physics_material, animation_controller), or with type, that type's properties from its reflection: names, types, "
+             "physics_material, foliage_type, animation_controller, render_texture), or with type, that type's properties from its reflection: names, types, "
              "enum values, ranges.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","foliage_type","animation_controller"]}}})json",
+             R"json({"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","foliage_type","animation_controller","render_texture"]}}})json",
          .handler =
              [](rtti::context&, const simdjson::dom::object& args) -> tool_result
          {
@@ -381,7 +495,7 @@ void register_asset_property_tools(mcp_tool_registry& registry)
              read_string(args, "type", type);
              if(type.empty())
              {
-                 return {.text = R"({"types":["material","physics_material","foliage_type","animation_controller"]})", .is_error = false};
+                 return {.text = R"({"types":["material","physics_material","foliage_type","animation_controller","render_texture"]})", .is_error = false};
              }
              std::string schema;
              if(!visit_kind_named(type,
@@ -561,13 +675,13 @@ void register_asset_property_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "assets_create_batch",
          .description =
-             "Create material, physics material, foliage type or animation controller assets in the project's data folder. Each item: type, path (the "
+             "Create material, physics material, foliage type, animation controller or render texture assets in the project's data folder. Each item: type, path (the "
              "extension is added) or folder + name, optional properties - checked first: a rejected value "
              "creates nothing. Waits up to wait_ms (default 15000; 0: no wait) for them to load, each with a "
              "state. Assign a material with scene_set_model_materials_batch, a physics material with the Physics "
              "property material, a foliage type to a Foliage component's types.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","foliage_type","animation_controller"]},"path":{"type":"string"},"folder":{"type":"string"},"name":{"type":"string"},"properties":{"type":"object"}},"required":["type"]}},"wait_ms":{"type":"integer","minimum":0,"maximum":15000}},"required":["items"]})json",
+             R"json({"type":"object","properties":{"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","foliage_type","animation_controller","render_texture"]},"path":{"type":"string"},"folder":{"type":"string"},"name":{"type":"string"},"properties":{"type":"object"}},"required":["type"]}},"wait_ms":{"type":"integer","minimum":0,"maximum":15000}},"required":["items"]})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -635,7 +749,7 @@ void register_asset_property_tools(mcp_tool_registry& registry)
                                         }
                                         if(!to_project_data_file_key(ctx,
                                                                      item.requested,
-                                                                     ex::get_suported_formats<asset_type>(),
+                                                                     get_kind_formats<Kind>(),
                                                                      outcome.key,
                                                                      outcome.error))
                                         {

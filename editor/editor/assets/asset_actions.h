@@ -3,7 +3,9 @@
 #include <context/context.hpp>
 #include <engine/assets/asset_handle.h>
 #include <engine/assets/asset_storage.h>
+#include <engine/rendering/render_texture.h>
 #include <filesystem/filesystem.h>
+#include <hpp/optional.hpp>
 
 #include <string>
 #include <vector>
@@ -19,6 +21,11 @@ struct material_graph;
 enum class material_domain : uint8_t;
 class material;
 class asset_manager;
+}
+
+namespace gfx
+{
+struct texture;
 }
 
 namespace unravel::asset_actions
@@ -202,6 +209,17 @@ auto read_text_file(const fs::path& path, std::string& out, std::string* error =
 /// Writes `content` to `dst` atomically (temp file then rename), creating parent folders. Every
 /// editor-side source write (scripts, UI documents, style sheets) goes through this.
 auto write_text_file(const fs::path& dst, const std::string& content, std::string* error = nullptr) -> bool;
+
+/// Creates a Render Texture (.rtex) at `absolute_path`: a texture of the default size that a camera renders into,
+/// loaded at once; the asset compiler then builds it as the project's other assets. Empty when it could not be made.
+auto create_render_texture(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<gfx::texture>;
+
+/// The description the Render Texture at `key` holds in its file; empty when the file cannot be read.
+auto read_render_texture(const std::string& key) -> hpp::optional<render_texture_desc>;
+
+/// Writes `desc` as the Render Texture at `key`, which the asset compiler then builds again. False when the file
+/// could not be written.
+auto save_render_texture(const std::string& key, const render_texture_desc& desc) -> bool;
 
 /// Creates a UI document (.rhtml) at `dst` from the engine's template.
 auto create_ui_document(const fs::path& dst, std::string* error = nullptr) -> bool;

@@ -17,14 +17,19 @@ namespace unravel::mcp
 {
 
 /**
- * @brief True when @p ext is exactly one of T's extensions. ex::is_format matches part of an extension (".ma" is in
+ * @brief True when @p ext is exactly one of @p formats. ex::is_format matches part of an extension (".ma" is in
  *        ".mat"), so a file of another kind could pass it and then be loaded, or saved over, as a T.
  */
+inline auto matches_extension(const std::string& ext, const std::vector<std::string>& formats) -> bool
+{
+    return !ext.empty() && std::find(formats.begin(), formats.end(), ext) != formats.end();
+}
+
+/// True when @p ext is exactly one of T's extensions (matches_extension over ex::get_suported_formats<T>()).
 template<typename T>
 auto matches_asset_extension(const std::string& ext) -> bool
 {
-    const auto& formats = ex::get_suported_formats<T>();
-    return !ext.empty() && std::find(formats.begin(), formats.end(), ext) != formats.end();
+    return matches_extension(ext, ex::get_suported_formats<T>());
 }
 
 /**

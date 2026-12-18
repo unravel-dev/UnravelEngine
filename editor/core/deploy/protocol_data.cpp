@@ -11,10 +11,11 @@ namespace unravel::deployment
 {
 namespace
 {
-/// Whether the compiled file at `relative` in the protocol's compiled folder is a texture's.
+/// Whether the compiled file at `relative` in the protocol's compiled folder is an image texture's, which each texture
+/// set compiles in its own formats. A Render Texture's description is the same in every set.
 auto is_texture_file(const std::string& protocol, const fs::path& relative) -> bool
 {
-    return is_asset_key<gfx::texture>(get_source_key(protocol, relative));
+    return is_image_texture_key(get_source_key(protocol, relative));
 }
 
 /// Whether `file` is a compiled shader of one of `job`'s shader sets.

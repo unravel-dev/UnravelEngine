@@ -231,6 +231,47 @@ auto make_rules() -> std::vector<rule>
                       "Cameras whose far clip divided by their near clip is over this are reported.",
                       {100000, 100000, 100000}}},
                     true});
+    list.push_back({rules::CAMERA_TARGET_EVERY_FRAME,
+                    "Render Texture Camera Renders Every Frame With GI or SSR",
+                    severity::info,
+                    to_mask(area::gpu),
+                    rule_source::scenes,
+                    "A camera with a Target renders into its Render Texture every frame, and its scene has Global "
+                    "Illumination or Screen Space Reflections, which the profile and the camera allow. Each such "
+                    "camera runs the whole pipeline once more each frame, with those passes, beside the screen's "
+                    "camera.",
+                    "Raise the camera's Render Every, so it renders every few frames, or turn on its Limit Features "
+                    "and leave Global Illumination and Screen Space Reflections out of its Allowed Features. A "
+                    "picture that changes only on events can use Render Every 0 and a script's Render() call.",
+                    {},
+                    true});
+    list.push_back({rules::CAMERA_TRANSPARENT_SCENE_LIGHT,
+                    "Transparent Camera Into a Scene Light Texture",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "A camera's Background is Transparent and its Target is a Render Texture whose Image is Scene "
+                    "Light. A Scene Light texture keeps no alpha, so what lies behind the scene never shows and the "
+                    "background is black.",
+                    "Set the Render Texture's Image to Final to keep the background transparent, or set the camera's "
+                    "Background to Color when a material reads the texture as light.",
+                    {},
+                    false});
+    list.push_back({rules::CAMERA_OVERLAY_EVERY_FRAME,
+                    "Screen Camera Over Another Renders With GI or SSR",
+                    severity::info,
+                    to_mask(area::gpu),
+                    rule_source::scenes,
+                    "A camera without a Target draws over part of another camera's image on the screen, as a minimap, "
+                    "a mirror or a picture in picture does, and its scene has Global Illumination or Screen Space "
+                    "Reflections, which the profile and the camera allow. Each camera on the screen runs the whole "
+                    "pipeline every frame, with those passes. Cameras that split the screen without overlapping are "
+                    "not reported.",
+                    "Turn on the camera's Limit Features and leave Global Illumination and Screen Space Reflections "
+                    "out of its Allowed Features. A view that may change less often than every frame can render into "
+                    "a Render Texture with Render Every above 1, shown through the UI.",
+                    {},
+                    true});
     list.push_back({rules::FAR_FROM_ORIGIN,
                     "Content Far from the World Origin",
                     severity::warning,
@@ -361,6 +402,22 @@ auto make_rules() -> std::vector<rule>
                       "pixels",
                       "Textures whose largest side in the build is over this are reported.",
                       {4096, 2048, 2048}}},
+                    true});
+    list.push_back({rules::RENDER_TEXTURE_OVERSIZED,
+                    "Render Texture Larger Than the Platform Guideline",
+                    severity::info,
+                    area::memory | area::gpu,
+                    rule_source::assets,
+                    "A Render Texture whose largest side is over the platform's guideline. Each camera that renders "
+                    "into it runs the whole pipeline at its size, and keeps targets of that size in memory, so its "
+                    "cost grows with the square of the side.",
+                    "Lower the Render Texture's Width and Height: a minimap or a monitor rarely needs more pixels than "
+                    "it covers on the screen.",
+                    {{thresholds::MAX_SIDE,
+                      "Largest side",
+                      "pixels",
+                      "Render Textures whose largest side is over this are reported.",
+                      {2048, 1024, 1024}}},
                     true});
     list.push_back({rules::TEXTURE_NO_MIPS,
                     "Material Texture Without Mipmaps",

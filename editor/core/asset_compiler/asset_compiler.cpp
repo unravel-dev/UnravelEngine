@@ -43,6 +43,7 @@
 #include <engine/meta/rendering/graph_material.hpp>
 #include <engine/meta/rendering/material.hpp>
 #include <engine/meta/rendering/mesh.hpp>
+#include <engine/meta/rendering/render_texture.hpp>
 #include <engine/meta/rendering/shader_variants.hpp>
 
 #include <engine/meta/scripting/script.hpp>
@@ -151,8 +152,7 @@ auto is_texture_file_name(const std::string& name) -> bool
     {
         return false;
     }
-    const auto& formats = ex::get_suported_formats<gfx::texture>();
-    return std::find(formats.begin(), formats.end(), string_utils::to_lower(name.substr(dot))) != formats.end();
+    return ex::is_image_texture_format(string_utils::to_lower(name.substr(dot)));
 }
 
 /// Whether @p name is how an import of the model @p model_stem names a texture it extracts or converts from the
@@ -1630,7 +1630,8 @@ auto read_or_create_importer(asset_manager& am, const fs::path& key) -> std::sha
 auto create_default_importer(const fs::path& source_path) -> std::shared_ptr<asset_importer_meta>
 {
     const auto extension = source_path.extension().string();
-    if(ex::is_format<gfx::texture>(extension))
+    // A Render Texture is a description the user writes, with nothing to import.
+    if(ex::is_image_texture_format(string_utils::to_lower(extension)))
     {
         return create_default_texture_importer_meta(source_path);
     }
@@ -2057,9 +2058,52 @@ auto read_importer<gfx::texture>(asset_manager& am, const fs::path& key) -> std:
     return read_or_create_importer(am, key);
 }
 
+namespace
+{
+/// Whether @p key names a Render Texture: a source key or path, or its .meta, as the asset watcher passes it.
+auto is_render_texture_source(const fs::path& key) -> bool
+{
+    return is_render_texture_key(resolve_input_file(key).generic_string());
+}
+
+/// Compiles the Render Texture at @p key: its description, read from the text the user writes, saved as the compiled
+/// file the loader makes the texture from.
+auto compile_render_texture(const fs::path& key, const fs::path& output) -> bool
+{
+    APP_SCOPE_PERF("Compile Render Texture");
+    const auto input = resolve_input_file(key);
+    // Before the description is read, so a change made while it compiles compiles again.
+    auto manifest = make_manifest<gfx::texture>(input);
+    render_texture_desc desc;
+    if(!load_from_file(input.string(), desc))
+    {
+        APPLOG_ERROR("The render texture {0} did not load from {1}.", key.generic_string(), input.string());
+        return false;
+    }
+    fs::error_code err;
+    asset_writer::atomic_write_file(output,
+                                    [&](const fs::path& temp) -> void
+                                    {
+                                        save_to_file_bin(temp.string(), desc);
+                                    },
+                                    err);
+    if(err)
+    {
+        APPLOG_ERROR("Failed compilation of {0} -> {1} with error: {2}", input.string(), output.filename().string(),
+                     err.message());
+        return false;
+    }
+    return write_manifest(output, manifest);
+}
+} // namespace
+
 template<>
 auto compile<gfx::texture>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
 {
+    if(is_render_texture_source(key))
+    {
+        return compile_render_texture(key, output);
+    }
     APP_SCOPE_PERF("Compile Texture");
     // Before the importer settings are read (compile_texture_with_importer).
     auto manifest = make_manifest<gfx::texture>(resolve_input_file(key));
@@ -2089,6 +2133,11 @@ auto get_texture_parameters(const fs::path& key, const texture_target& target) -
 
 auto get_editor_texture_compile_parameters(const fs::path& key) -> std::string
 {
+    // A Render Texture compiles from its description alone.
+    if(is_render_texture_source(key))
+    {
+        return {};
+    }
     return to_string(get_texture_parameters(key, get_editor_texture_target_for(key)));
 }
 

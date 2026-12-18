@@ -12,6 +12,7 @@
 #include <engine/meta/rendering/font.hpp>
 #include <engine/meta/rendering/shader_variants.hpp>
 #include <engine/meta/rendering/graph_material.hpp>
+#include <engine/meta/rendering/render_texture.hpp>
 #include <engine/meta/rendering/standard_material.hpp>
 #include <engine/meta/scripting/script.hpp>
 #include <engine/meta/ui/ui_tree.hpp>
@@ -379,12 +380,46 @@ auto create_detached_shader(tpp::thread_pool& pool, const std::vector<compiled_s
     return make_detached_shader_handle(pool, create_shader_from_variants(variants, key, key), key);
 }
 
+namespace
+{
+/// Loads the Render Texture at @p key: its compiled description, and the empty texture a camera renders into made
+/// from it.
+auto load_render_texture_from_file(tpp::thread_pool& pool,
+                                   asset_handle<gfx::texture>& output,
+                                   const std::string& key,
+                                   load_mode mode) -> bool
+{
+    return detail::schedule_load<gfx::texture>(pool, output, key, {}, source_fallback::none,
+        [key](const std::string& path) -> std::shared_ptr<gfx::texture>
+        {
+            // A file that does not load is a failed load, never a texture of the default size.
+            render_texture_desc desc;
+            if(!load_from_file_bin(path, desc))
+            {
+                APPLOG_ERROR("The compiled render texture {} did not load.", path);
+                return nullptr;
+            }
+            auto texture = make_render_texture(desc);
+            if(!texture)
+            {
+                APPLOG_ERROR("The render texture {} ({} x {}) could not be made on this device.", key, desc.width,
+                             desc.height);
+            }
+            return texture;
+        }, mode);
+}
+} // namespace
+
 auto load_texture_from_file(tpp::thread_pool& pool,
                             asset_handle<gfx::texture>& output,
                             const std::string& key,
                             load_mode mode,
                             bool is_normal_map) -> bool
 {
+    if(is_render_texture_key(key))
+    {
+        return load_render_texture_from_file(pool, output, key, mode);
+    }
     return detail::schedule_load<gfx::texture>(pool, output, key, {}, source_fallback::allowed,
         [key, is_normal_map](const std::string& path) -> std::shared_ptr<gfx::texture>
         {

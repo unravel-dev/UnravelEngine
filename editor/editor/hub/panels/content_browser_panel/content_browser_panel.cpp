@@ -1,4 +1,5 @@
 #include "content_browser_panel.h"
+#include <engine/rendering/render_texture.h>
 #include <editor/events.h>
 #include <editor/system/project_manager.h>
 #include "../panel.h"
@@ -1381,6 +1382,17 @@ void content_browser_panel::context_create_menu(rtti::context& ctx, const fs::pa
         }
         ImGui::SetItemTooltipEx("A kind of plant or rock that a Foliage component places many of: its mesh, materials, "
                                 "draw distances and how the foliage tool places it.");
+
+        if(ImGui::MenuItem("Render Texture"))
+        {
+            const auto available = asset_actions::get_free_copy_path(target_path, "New Render Texture", ex::get_render_texture_format());
+            if(asset_actions::create_render_texture(ctx, available))
+            {
+                pending_rename = available;
+            }
+        }
+        ImGui::SetItemTooltipEx("A texture a camera renders into: set it as a camera's Target, then show it with a "
+                                "material, a UI image or a script, for a minimap, a monitor or a character in a menu.");
 
         if(ImGui::MenuItem(ex::get_type<physics_material>().c_str()))
         {

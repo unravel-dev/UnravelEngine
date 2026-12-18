@@ -117,10 +117,10 @@ auto resolve_scene_obuffer(rtti::context& ctx) -> gfx::frame_buffer::ptr
     return ctx.get_cached<hub>().get_panels().get_scene_panel().get_output();
 }
 
-/// The output of the camera the Game panel shows.
+/// The game's screen as the Game panel shows it: every camera that draws to it, and the screen-space UI.
 auto resolve_game_obuffer(rtti::context& ctx) -> gfx::frame_buffer::ptr
 {
-    return ctx.get_cached<hub>().get_panels().get_game_panel().get_output(ctx);
+    return ctx.get_cached<hub>().get_panels().get_game_panel().get_output();
 }
 
 auto camera_to_json(entt::handle camera) -> std::string
@@ -519,7 +519,7 @@ void register_viewport_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "viewport_capture_game",
          .description =
-             "Capture the Game panel (the active camera) as PNG, a frame rendered after the call, also while the "
+             "Capture the Game panel (the game's screen: every camera that draws to it, in its Viewport Rect) as PNG, a frame rendered after the call, also while the "
              "Game tab is hidden. settle_frames renders that many frames first; scale 0.5 saves tokens. width + "
              "height render the game at exactly that size for this capture (e.g. 1280 x 720, for layouts at a "
              "known resolution, at most 4096 x 4096), then restore the previous size.",
@@ -563,6 +563,75 @@ void register_viewport_tools(mcp_tool_registry& registry)
              const game_size_restore restore{mcp, ctx, *previous_size};
              wait_input_frames(ctx, RESIZE_APPLY_FRAMES);
              return capture_fbo_screenshot(mcp, ctx, resolve_game_obuffer, "game", options);
+         },
+         .mutates_scene = false,
+         .requires_main_thread = false,
+         .effect = tool_effect::read_only});
+
+    registry.add(
+        {.name = "viewport_capture_camera",
+         .description =
+             "Capture one camera's last image as PNG, a frame rendered after the call: a camera with a Target, what "
+             "it rendered into its Render Texture (a minimap, a monitor), a Scene Light one unexposed with light "
+             "above 1 clipped; a screen camera, its output. The game "
+             "renders the scene while it captures, also with its tab hidden. A camera with Render Every 0 shows the "
+             "image of its last render. settle_frames renders that many frames first; scale 0.5 saves tokens.",
+         .input_schema_json =
+             R"({"type":"object","properties":{"entity_id":{"type":"string"},"settle_frames":{"type":"integer","minimum":0,"maximum":120},"scale":{"type":"number","minimum":0.05,"maximum":1}},"required":["entity_id"]})",
+         .handler =
+             [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
+         {
+             auto& mcp = ctx.get_cached<mcp_manager>();
+             std::string entity_id;
+             if(!read_string(args, "entity_id", entity_id) || entity_id.empty())
+             {
+                 return {.text = "entity_id is required: the camera to capture", .is_error = true};
+             }
+             // The camera is checked on the main thread, where the scene lives.
+             const auto checked = mcp.invoke_on_main(
+                 [&ctx, &entity_id]() -> std::string
+                 {
+                     std::string error;
+                     auto& scn = ctx.get_cached<ecs>().get_scene();
+                     const auto entity = resolve_entity(scn, entity_id, error);
+                     if(!entity)
+                     {
+                         return error;
+                     }
+                     return entity.all_of<camera_component>() ? std::string{} : "The entity has no Camera component: " + entity_id;
+                 });
+             if(!checked)
+             {
+                 return {.text = "Timed out finding the camera on the main thread", .is_error = true};
+             }
+             if(!checked->empty())
+             {
+                 return {.text = *checked, .is_error = true};
+             }
+             auto options = read_capture_options(args);
+             // The Game view renders the game's cameras, those with a Target among them.
+             options.resolve_panel = [](rtti::context& ctx) -> panel_base&
+             {
+                 return ctx.get_cached<hub>().get_panels().get_game_panel();
+             };
+             const auto resolve_camera_obuffer = [entity_id](rtti::context& ctx) -> gfx::frame_buffer::ptr
+             {
+                 std::string error;
+                 const auto entity = resolve_entity(ctx.get_cached<ecs>().get_scene(), entity_id, error);
+                 if(!entity || !entity.all_of<camera_component>())
+                 {
+                     return {};
+                 }
+                 const auto image = entity.get<camera_component>().get_output_texture();
+                 if(!image)
+                 {
+                     return {};
+                 }
+                 auto frame_buffer = std::make_shared<gfx::frame_buffer>();
+                 frame_buffer->populate({image});
+                 return frame_buffer;
+             };
+             return capture_fbo_screenshot(mcp, ctx, resolve_camera_obuffer, "camera", options);
          },
          .mutates_scene = false,
          .requires_main_thread = false,

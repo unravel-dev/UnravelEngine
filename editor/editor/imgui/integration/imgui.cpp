@@ -242,6 +242,13 @@ struct OcornutImguiContext
                             program = m_imageProgram;
                         }
 
+                        // A texture of linear light holds one level (a Render Texture): its texels encode for display,
+                        // with the vertex color as any image takes it.
+                        if(0 != (IMGUI_FLAGS_LINEAR_LIGHT & texture.s.flags) && m_srgbImageProgram.idx != bgfx::kInvalidHandle)
+                        {
+                            program = m_srgbImageProgram;
+                        }
+
                         if(0 != (IMGUI_FLAGS_CUBEMAP & texture.s.flags))
                         {
                             const float lodEnabled[4] = {float(texture.s.mip), 1.0f, 0.0f, 0.0f};
@@ -364,6 +371,7 @@ struct OcornutImguiContext
                                              bgfx::createEmbeddedShader(s_embeddedShaders, type, "fs_imgui_image"),
                                              true);
         m_cubemapImageProgram = {bgfx::kInvalidHandle};
+        m_srgbImageProgram = {bgfx::kInvalidHandle};
 
         m_layout.begin()
             .add(bgfx::Attrib::Position, 2, bgfx::AttribType::Float)
@@ -556,6 +564,13 @@ struct OcornutImguiContext
         m_cubemapImageProgram = bgfx::createProgram(vs_imgui_cubemap_image.get()->native_handle(),
                                                     fs_imgui_cubemap_image.get()->native_handle(),
                                                     false);
+        auto vs_imgui = am.get_asset<gfx::shader>("editor:/data/shaders/imgui/vs_ocornut_imgui.eshader");
+        auto fs_imgui = am.get_asset<gfx::shader>("editor:/data/shaders/imgui/fs_ocornut_imgui.eshader");
+        const gfx::shader* fs_imgui_srgb = fs_imgui.get()->find_variant("srgb");
+        if(fs_imgui_srgb != nullptr)
+        {
+            m_srgbImageProgram = bgfx::createProgram(vs_imgui.get()->native_handle(), fs_imgui_srgb->native_handle(), false);
+        }
     }
 
     void destroy()
@@ -574,6 +589,10 @@ struct OcornutImguiContext
 
         bgfx::destroy(u_imageLodEnabled);
         bgfx::destroy(m_imageProgram);
+        if(m_srgbImageProgram.idx != bgfx::kInvalidHandle)
+        {
+            bgfx::destroy(m_srgbImageProgram);
+        }
         if(m_cubemapImageProgram.idx != bgfx::kInvalidHandle)
         {
             bgfx::destroy(m_cubemapImageProgram);
@@ -608,6 +627,8 @@ struct OcornutImguiContext
     bgfx::ProgramHandle m_program;
     bgfx::ProgramHandle m_imageProgram;
     bgfx::ProgramHandle m_cubemapImageProgram;
+    /// fs_ocornut_imgui.eshader#srgb, for IMGUI_FLAGS_LINEAR_LIGHT textures.
+    bgfx::ProgramHandle m_srgbImageProgram;
     // bgfx::TextureHandle m_texture;
     bgfx::UniformHandle s_tex;
     bgfx::UniformHandle u_imageLodEnabled;

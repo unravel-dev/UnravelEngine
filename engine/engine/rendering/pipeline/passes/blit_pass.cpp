@@ -16,8 +16,9 @@ auto blit_pass::init(rtti::context& ctx) -> bool
 
     blit_program_.cache_uniforms();
     blit_program_.program = std::make_unique<gpu_program>(vs_fullscreen, "window", fs_blit);
+    blit_program_.decode_program = std::make_unique<gpu_program>(vs_fullscreen, "window", fs_blit, "srgb_decode");
 
-    return blit_program_.program->is_valid();
+    return blit_program_.program->is_valid() && blit_program_.decode_program->is_valid();
 }
 
 auto blit_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::frame_buffer::ptr
@@ -32,14 +33,24 @@ auto blit_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::f
 
     gfx::render_pass pass("Blit/Pass");
     pass.bind(actual_output.get());
-    // Without blending every pixel is drawn below: a clear instead of a load spares a tile-based GPU
-    // reading the old contents.
-    if(!params.alpha_blend)
+    const auto output_size = actual_output->get_size();
+    const bool fills_output =
+        !params.output_rect || *params.output_rect == urect32_t(0, 0, output_size.width, output_size.height);
+    if(!fills_output)
     {
-        pass.clear(BGFX_CLEAR_COLOR, 0, 1.0f, 0);
+        const auto& rect = *params.output_rect;
+        pass.set_view_rect(uint16_t(rect.left), uint16_t(rect.top), uint16_t(rect.width()), uint16_t(rect.height()));
+    }
+    // A copy that is not blended draws every pixel of the output: a clear instead of a load spares a tile-based GPU
+    // reading the old contents. An opaque copy takes its alpha from the clear and writes colour alone.
+    const bool blends = params.alpha == alpha_mode::premultiplied_over;
+    if(params.alpha == alpha_mode::opaque || (fills_output && !blends))
+    {
+        pass.clear(BGFX_CLEAR_COLOR, 0x000000ff, 1.0f, 0);
     }
 
-    if(!blit_program_.program->begin())
+    gpu_program& program = params.decode_srgb ? *blit_program_.decode_program : *blit_program_.program;
+    if(!program.begin())
     {
         bgfx::discard();
         return actual_output;
@@ -48,19 +59,19 @@ auto blit_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::f
 
     auto topology = gfx::clip_quad(1.0f);
 
-    // Render state: write RGB + A, no depth.
-    uint64_t state = topology | BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
-    if(params.alpha_blend)
+    // Render state: write RGB, and A unless the copy is opaque; no depth.
+    uint64_t state = topology | BGFX_STATE_WRITE_RGB | (params.alpha == alpha_mode::opaque ? 0 : BGFX_STATE_WRITE_A);
+    if(blends)
     {
-        state |= BGFX_STATE_BLEND_ALPHA;
+        state |= BGFX_STATE_BLEND_NORMAL;
     }
     bgfx::setState(state);
 
-    bgfx::submit(pass.id, blit_program_.program->native_handle());
+    bgfx::submit(pass.id, program.native_handle());
 
     bgfx::setState(BGFX_STATE_DEFAULT);
 
-    blit_program_.program->end();
+    program.end();
 
     bgfx::discard();
 

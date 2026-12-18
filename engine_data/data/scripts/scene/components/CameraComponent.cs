@@ -15,10 +15,131 @@ namespace Unravel.Core
     }
 
     /// <summary>
+    /// What a camera shows where nothing was drawn.
+    /// </summary>
+    public enum CameraBackground : byte
+    {
+        /// <summary>The scene's sky.</summary>
+        Sky = 0,
+        /// <summary>The camera's <see cref="CameraComponent.backgroundColor"/>.</summary>
+        Color = 1,
+        /// <summary>
+        /// Nothing: the image's alpha is what the scene covers, so a UI image shows what lies behind the scene, a camera
+        /// drawn over another on the screen shows that camera around it, and a material shows it where its graph
+        /// blends by the texture's alpha. Glow, bloom, particles, see-through surfaces and world-space UI over the
+        /// empty background add their light to what lies behind and do not cover it.
+        /// </summary>
+        Transparent = 2,
+    }
+
+    /// <summary>
     /// Camera component for viewport projection and screen-space queries.
     /// </summary>
     public class CameraComponent : Component
     {
+        /// <summary>
+        /// The scene's main camera: of the active cameras that render to the screen (no
+        /// <see cref="targetTexture"/>), the one of the lowest <see cref="order"/>, the first in the Hierarchy among
+        /// equals. Null without one.
+        /// </summary>
+        public static CameraComponent main
+        {
+            get
+            {
+                Entity entity = internal_m2n_camera_get_main();
+                return entity.IsValid() ? entity.GetComponent<CameraComponent>() : null;
+            }
+        }
+
+        /// <summary>
+        /// The texture the camera renders into, at the texture's size: a Render Texture asset (.rtex) or one made with
+        /// <see cref="RenderTexture.Create"/>. A material, a UI image or a script then shows what the camera sees.
+        /// Null renders to the screen. A texture that is not a render texture renders nothing.
+        /// </summary>
+        public Texture targetTexture
+        {
+            get
+            {
+                Guid uid = internal_m2n_camera_get_target(owner);
+                return uid == Guid.Empty ? null : new Texture { uid = uid };
+            }
+            set => internal_m2n_camera_set_target(owner, value?.uid ?? Guid.Empty);
+        }
+
+        /// <summary>
+        /// The part of the screen the camera draws, in shares of the screen from its top left:
+        /// <c>new Rect(0, 0, 0.5f, 1)</c> is the left half, for split screen or a picture in picture. The camera sees
+        /// at the rect's size, and a camera of a higher <see cref="order"/> draws over it. Each value stays within 0
+        /// to 1. A camera with a <see cref="targetTexture"/> fills its texture whatever its rect.
+        /// </summary>
+        public Rect rect
+        {
+            get => internal_m2n_camera_get_rect(owner);
+            set => internal_m2n_camera_set_rect(owner, value);
+        }
+
+        /// <summary>
+        /// The pixels the camera draws: its <see cref="rect"/> of the screen, in the space of
+        /// <see cref="Input.mousePosition"/>, or the whole of its <see cref="targetTexture"/>. The camera's screen
+        /// points are its own pixels, so subtract this rect's position from a mouse position before
+        /// <see cref="ScreenPointToRay"/>.
+        /// </summary>
+        public Rect pixelRect
+        {
+            get => internal_m2n_camera_get_pixel_rect(owner);
+        }
+
+        /// <summary>
+        /// Cameras render from the lowest order; cameras with a <see cref="targetTexture"/> render before the
+        /// screen's, so the screen shows their images of this frame. On the screen a camera of a higher order draws
+        /// over a lower one, and hides every lower one whose <see cref="rect"/> lies inside its own: those do not
+        /// render. Equal orders keep the Hierarchy's order.
+        /// </summary>
+        public int order
+        {
+            get => internal_m2n_camera_get_order(owner);
+            set => internal_m2n_camera_set_order(owner, value);
+        }
+
+        /// <summary>
+        /// What the camera shows where nothing was drawn. The scene is lit by its sky either way.
+        /// </summary>
+        public CameraBackground background
+        {
+            get => (CameraBackground)internal_m2n_camera_get_background(owner);
+            set => internal_m2n_camera_set_background(owner, (byte)value);
+        }
+
+        /// <summary>
+        /// The color the camera shows where nothing was drawn, with <see cref="CameraBackground.Color"/>: light that
+        /// the camera's exposure and tone mapping change as they change the rest of the image.
+        /// </summary>
+        public Color backgroundColor
+        {
+            get => internal_m2n_camera_get_background_color(owner);
+            set => internal_m2n_camera_set_background_color(owner, value);
+        }
+
+        /// <summary>
+        /// How many frames apart the camera renders into its <see cref="targetTexture"/>: 1 every frame, 4 every
+        /// fourth frame. 0 renders only when <see cref="Render"/> asks, and once when the texture is new. A camera
+        /// that renders to the screen renders every frame.
+        /// </summary>
+        public int renderEvery
+        {
+            get => internal_m2n_camera_get_render_every(owner);
+            set => internal_m2n_camera_set_render_every(owner, value);
+        }
+
+        /// <summary>
+        /// Renders the camera into its <see cref="targetTexture"/> once, in the next frame, whatever
+        /// <see cref="renderEvery"/> says: a portrait taken when something changes.
+        /// </summary>
+        public void Render()
+        {
+            internal_m2n_camera_render(owner);
+        }
+
         /// <summary>
         /// Vertical field of view in degrees (perspective mode).
         /// </summary>
@@ -93,10 +214,10 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Size in pixels of the viewport this camera renders, in the same space as
-        /// <see cref="Input.mousePosition"/>. Each camera has its own; the host that shows the
-        /// game sizes its cameras to <see cref="Screen.width"/> x <see cref="Screen.height"/>.
-        /// Until then it holds the size saved with the scene.
+        /// Size in pixels of the viewport this camera renders. Each camera has its own; the host that shows the
+        /// game sizes its cameras to their <see cref="pixelRect"/>: the whole screen
+        /// (<see cref="Screen.width"/> x <see cref="Screen.height"/>) for a camera whose <see cref="rect"/> covers
+        /// it, or the size of its <see cref="targetTexture"/>. Until then it holds the size saved with the scene.
         /// </summary>
         public Vector2 viewportSize
         {
@@ -115,8 +236,8 @@ namespace Unravel.Core
         /// <summary>
         /// Converts a position in screen space to a ray in 3D space.
         /// </summary>
-        /// <param name="pos">x, y in pixels of the camera's viewport from its top left (the space of
-        /// <see cref="Input.mousePosition"/>).</param>
+        /// <param name="pos">x, y in pixels of the camera's viewport from its top left:
+        /// <see cref="Input.mousePosition"/> less the position of <see cref="pixelRect"/>.</param>
         /// <param name="ray">When this method returns, contains the ray in 3D space corresponding to the screen space position.</param>
         /// <returns>
         /// <c>true</c> if the ray was successfully calculated; otherwise, <c>false</c>
@@ -130,8 +251,8 @@ namespace Unravel.Core
         /// <summary>
         /// Converts a 2D screen-space position to a world-space point on the camera's near plane.
         /// </summary>
-        /// <param name="pos">x, y in pixels of the camera's viewport from its top left (the space of
-        /// <see cref="Input.mousePosition"/>).</param>
+        /// <param name="pos">x, y in pixels of the camera's viewport from its top left:
+        /// <see cref="Input.mousePosition"/> less the position of <see cref="pixelRect"/>.</param>
         /// <returns>The corresponding world-space position.</returns>
         public Vector3 ScreenPointToWorld(Vector2 pos)
         {
@@ -142,8 +263,9 @@ namespace Unravel.Core
         /// Converts a screen position with a depth to a world-space point; the inverse of
         /// <see cref="WorldToScreenPoint"/>.
         /// </summary>
-        /// <param name="pos">x, y in pixels (the space of <see cref="Input.mousePosition"/>); z is the
-        /// distance in front of the camera along its view direction, in world units.</param>
+        /// <param name="pos">x, y in pixels of the camera's viewport (<see cref="Input.mousePosition"/> less the
+        /// position of <see cref="pixelRect"/>); z is the distance in front of the camera along its view direction,
+        /// in world units.</param>
         /// <returns>The corresponding world-space position.</returns>
         public Vector3 ScreenPointToWorld(Vector3 pos)
         {
@@ -155,9 +277,10 @@ namespace Unravel.Core
         /// (a screen-space UI document uses the same pixels) or to test what is on screen.
         /// </summary>
         /// <param name="world">The world-space position.</param>
-        /// <returns>x, y in pixels from the top left (the space of <see cref="Input.mousePosition"/>);
-        /// z is the distance in front of the camera in world units. When z is 0 or less the point is
-        /// behind the camera and x, y are meaningless.</returns>
+        /// <returns>x, y in pixels of the camera's viewport from its top left (add the position of
+        /// <see cref="pixelRect"/> for the space of <see cref="Input.mousePosition"/>); z is the distance in front of
+        /// the camera in world units. When z is 0 or less the point is behind the camera and x, y are
+        /// meaningless.</returns>
         public Vector3 WorldToScreenPoint(Vector3 world)
         {
             return internal_m2n_camera_world_to_screen_point(owner, world);
@@ -263,5 +386,50 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern Vector3 internal_m2n_camera_viewport_to_world_point(Entity eid, Vector3 viewport);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Entity internal_m2n_camera_get_main();
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Guid internal_m2n_camera_get_target(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_camera_set_target(Entity eid, Guid texture);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Rect internal_m2n_camera_get_rect(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_camera_set_rect(Entity eid, Rect rect);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Rect internal_m2n_camera_get_pixel_rect(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern int internal_m2n_camera_get_order(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_camera_set_order(Entity eid, int order);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern byte internal_m2n_camera_get_background(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_camera_set_background(Entity eid, byte background);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Color internal_m2n_camera_get_background_color(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_camera_set_background_color(Entity eid, Color color);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern int internal_m2n_camera_get_render_every(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_camera_set_render_every(Entity eid, int frames);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_camera_render(Entity eid);
     }
 }

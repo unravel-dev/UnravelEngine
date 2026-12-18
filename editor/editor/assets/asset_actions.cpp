@@ -3,6 +3,7 @@
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/assets/impl/asset_writer.h>
+#include <engine/meta/rendering/render_texture.hpp>
 #include <asset_compiler/generated_asset.h>
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/meta/physics/physics_material.hpp>
@@ -610,6 +611,37 @@ auto write_text_file(const fs::path& dst, const std::string& content, std::strin
         return report_error(error, "Atomic write failed: " + absolute.generic_string() + " (" + err.message() + ")");
     }
     return true;
+}
+
+auto create_render_texture(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<gfx::texture>
+{
+    const auto key = fs::convert_to_protocol(absolute_path).generic_string();
+    const render_texture_desc desc{};
+    if(!save_render_texture(key, desc))
+    {
+        return {};
+    }
+    auto texture = make_render_texture(desc);
+    if(!texture)
+    {
+        return {};
+    }
+    return ctx.get_cached<asset_manager>().get_asset_from_instance<gfx::texture>(key, std::move(texture));
+}
+
+auto read_render_texture(const std::string& key) -> hpp::optional<render_texture_desc>
+{
+    render_texture_desc desc{};
+    if(!load_from_file(fs::resolve_protocol(key).string(), desc))
+    {
+        return hpp::nullopt;
+    }
+    return desc;
+}
+
+auto save_render_texture(const std::string& key, const render_texture_desc& desc) -> bool
+{
+    return asset_writer::atomic_save_to_file(key, desc);
 }
 
 auto create_ui_document(const fs::path& dst, std::string* error) -> bool

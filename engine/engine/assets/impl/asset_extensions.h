@@ -56,10 +56,18 @@ inline auto get_suported_formats<unravel::font>() -> const std::vector<std::stri
     return formats;
 }
 
+/// The texture format that describes a texture a camera renders into (a Render Texture, render_texture.h) instead of
+/// holding an image.
+inline auto get_render_texture_format() -> const std::string&
+{
+    static const std::string format = ".rtex";
+    return format;
+}
+
 template<>
 inline auto get_suported_formats<gfx::texture>() -> const std::vector<std::string>&
 {
-    static std::vector<std::string> formats = {".etex", ".png", ".jpg", ".jpeg", ".tga", ".dds", ".ktx", ".ktx2", ".pvr", ".exr", ".hdr", ".bmp", ".gif", ".psd"};
+    static std::vector<std::string> formats = {".etex", ".png", ".jpg", ".jpeg", ".tga", ".dds", ".ktx", ".ktx2", ".pvr", ".exr", ".hdr", ".bmp", ".gif", ".psd", get_render_texture_format()};
     return formats;
 }
 
@@ -243,6 +251,13 @@ inline auto is_format(const std::string& ex) -> bool
                         {
                             return el.find(ex) != std::string::npos;
                         }) != std::end(supported);
+}
+
+/// Whether @p ex is the extension of a texture that holds an image: a texture format other than a Render Texture's.
+inline auto is_image_texture_format(const std::string& ex) -> bool
+{
+    const auto& formats = get_suported_formats<gfx::texture>();
+    return ex != get_render_texture_format() && std::find(formats.begin(), formats.end(), ex) != formats.end();
 }
 
 template<typename T>
@@ -772,6 +787,11 @@ inline auto get_window_icon_file_name() -> std::string
 
 inline auto get_type(const std::string& ex, bool is_directory = false) -> const std::string&
 {
+    if(ex == get_render_texture_format())
+    {
+        static const std::string result = "Render Texture";
+        return result;
+    }
     if(is_format<gfx::texture>(ex))
     {
         static const std::string result = "Texture";
@@ -864,7 +884,11 @@ inline auto get_type(const std::string& ex, bool is_directory = false) -> const 
 
 inline auto is_binary(const std::string& ex) -> bool
 {
-    // Binary formats (compiled/processed assets)
+    // Binary formats (compiled/processed assets). A Render Texture's source is a text description.
+    if(ex == get_render_texture_format())
+    {
+        return false;
+    }
     if(is_format<gfx::texture>(ex))
     {
         // Most texture formats are binary, except some like .hdr which can be text-based

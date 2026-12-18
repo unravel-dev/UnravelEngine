@@ -2,6 +2,7 @@
 #include "../panel.h"
 #include "../panels_defs.h"
 #include "../viewport_device_frame.h"
+#include "../viewport_image.h"
 #include "../viewport_resolution.h"
 #include "../panel_toolbar.h"
 #include "../visualization_menu.h"
@@ -21,6 +22,7 @@
 #include <engine/input/input.h>
 #include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/rendering/ecs/components/camera_component.h>
+#include <engine/rendering/ecs/systems/camera_system.h>
 #include <engine/rendering/ecs/systems/rendering_system.h>
 #include <engine/settings/settings.h>
 #include <engine/ui/ecs/systems/ui_system.h>
@@ -74,6 +76,8 @@ constexpr float PHONE_CUTOUT_SHARE = 0.045f;
 constexpr float PHONE_CORNER_SHARE = 0.03f;
 /// Frames the panel counts as shown after play starts, while the editor brings its tab to the front.
 constexpr uint32_t PLAY_START_SHOWN_FRAMES = 2;
+/// The size of a game view whose panel was never drawn, when its preset leaves the size to the panel's area.
+const usize32_t UNDRAWN_VIEW_SIZE{1280, 720};
 
 /// The pixels a view of @p resolution gets in a panel area of @p area_size; the preset's own size while the panel has
 /// not been drawn yet, as when play starts with another tab in front. Zero for a free preset then.
@@ -169,14 +173,25 @@ auto has_output_image(const camera_component& camera_comp) -> bool
 auto game_panel::get_rendered_pipeline_stats(rtti::context& ctx) -> rendering::pipeline_stats
 {
     rendering::pipeline_stats pstats;
-    ctx.get_cached<ecs>().get_scene().registry->view<camera_component>().each(
-        [&](auto e, auto&& camera_comp)
-        {
-            if(has_output_image(camera_comp))
+    // The cameras the game renders: those with a Target, then those that draw to the screen. A screen camera that a
+    // camera drawn after it hides renders nothing and keeps the stats of its last render.
+    auto& scn = ctx.get_cached<ecs>().get_scene();
+    auto cameras = collect_ordered_cameras(scn, camera_kind::target);
+    const auto& screen_size = ctx.get_cached<rendering_system>().get_game_view_size();
+    make_screen_layout(scn, screen_size)
+        .for_each(
+            [&](const placed_camera& camera)
             {
-                pstats.add_stats(camera_comp.get_pipeline_data().get_pipeline()->get_stats());
-            }
-        });
+                cameras.push_back(camera.entity);
+            });
+    for(const auto camera : cameras)
+    {
+        const auto& camera_comp = camera.get<camera_component>();
+        if(has_output_image(camera_comp))
+        {
+            pstats.add_stats(camera_comp.get_pipeline_data().get_pipeline()->get_stats());
+        }
+    }
     return pstats;
 }
 
@@ -242,36 +257,21 @@ void game_panel::apply_view_size(rtti::context& ctx, scene& scn) const
     const usize32_t view_size = get_view_pixels(*resolution, view_area_size_);
     if(view_size.width == 0 || view_size.height == 0)
     {
+        // The panel's area is not known yet: the view keeps its size, or takes one, so a capture or play start on a
+        // tab never drawn still renders the screen. The scene's cameras take it too, a scene opened since included.
         rendering.set_game_view_device(hpp::nullopt);
+        const usize32_t current = rendering.get_game_view_size();
+        const bool has_size = current.width > 0 && current.height > 0;
+        rendering.apply_game_view_size(scn, has_size ? current : UNDRAWN_VIEW_SIZE);
         return;
     }
     rendering.apply_game_view_size(scn, view_size);
     rendering.set_game_view_device(make_game_view_device(ctx, view_size));
 }
 
-auto game_panel::get_output(rtti::context& ctx) const -> gfx::frame_buffer::ptr
+auto game_panel::get_output() const -> gfx::frame_buffer::ptr
 {
-    const entt::handle camera = get_displayed_camera(ctx);
-    if(!camera)
-    {
-        return {};
-    }
-    return camera.get<camera_component>().get_render_view().fbo_find("OBUFFER");
-}
-
-auto game_panel::get_displayed_camera(rtti::context& ctx) const -> entt::handle
-{
-    auto& scn = ctx.get_cached<ecs>().get_scene();
-    entt::handle displayed;
-    scn.registry->view<camera_component>().each(
-        [&](auto e, auto&& camera_comp)
-        {
-            if(!displayed && has_output_image(camera_comp))
-            {
-                displayed = scn.create_handle(e);
-            }
-        });
-    return displayed;
+    return screen_ && screen_->is_valid() ? screen_ : nullptr;
 }
 
 void game_panel::on_frame_before_render(rtti::context& ctx, const frame_times& times)
@@ -291,7 +291,8 @@ void game_panel::on_frame_render(rtti::context& ctx, const frame_times& times)
 
     if(!is_visible() && !is_visible_force_)
     {
-        path.release_pipeline_resources(scene);
+        screen_.reset();
+        path.release_screen_resources(scene);
         return;
     }
 
@@ -312,6 +313,7 @@ void game_panel::on_frame_render(rtti::context& ctx, const frame_times& times)
     view_render_params params{.render_scale = view_render_scale::get_render_scale(render_scale_),
                               .needs_output_depth = needs_output_depth,
                               .post_process_materials = visualization_menu_state_.show_post_process_materials,
+                              .debug_pass = visualize_passes_,
                               .draws_debug_shapes = draws_debug_shapes};
     if(draws_navigation)
     {
@@ -320,7 +322,7 @@ void game_panel::on_frame_render(rtti::context& ctx, const frame_times& times)
             draw_game_view_navigation(ctx, cam, rview);
         };
     }
-    path.render_scene(scene, times, params);
+    screen_ = path.render_scene(scene, times, params);
 
     end_forced_frame();
 }
@@ -374,9 +376,9 @@ void game_panel::draw_ui(rtti::context& ctx)
 
         const auto pstats = get_rendered_pipeline_stats(ctx);
 
-        if(const auto displayed_camera = get_displayed_camera(ctx))
+        if(const auto screen = get_output())
         {
-            draw_camera_image(ctx, displayed_camera, size);
+            draw_screen_image(ctx, screen, size);
         }
         else
         {
@@ -406,12 +408,10 @@ void game_panel::draw_ui(rtti::context& ctx)
     }
 }
 
-void game_panel::draw_camera_image(rtti::context& ctx, entt::handle camera, const ImVec2& area_size)
+void game_panel::draw_screen_image(rtti::context& ctx, const gfx::frame_buffer::ptr& screen, const ImVec2& area_size)
 {
-    auto& camera_comp = camera.get<camera_component>();
-    const auto& obuffer = camera_comp.get_render_view().fbo_find("OBUFFER");
-    auto tex = obuffer->get_texture(0);
-    auto tex_size = obuffer->get_size();
+    auto tex = screen->get_texture(0);
+    auto tex_size = screen->get_size();
     ImVec2 tex_size_v(tex_size.width, tex_size.height);
     const auto device_frame = make_device_frame(ctx, tex_size_v, area_size);
     if(device_frame)
@@ -427,13 +427,6 @@ void game_panel::draw_camera_image(rtti::context& ctx, entt::handle camera, cons
 
     ImVec2 min = ImGui::GetItemRectMin();
     ImVec2 max = ImGui::GetItemRectMax();
-    // The scene renders at the render size, which the GI visualization's pixels are in.
-    const auto& pipeline = camera_comp.get_pipeline_data().get_pipeline();
-    const usize32_t& last_render_size = pipeline->get_render_size();
-    const auto render_size = last_render_size.width > 0 && last_render_size.height > 0
-                                 ? last_render_size
-                                 : camera_comp.get_camera().get_viewport_size();
-    const auto gi_visualize = visualization_menu::make_gi_visualize(visualization_menu_state_, min, max, render_size);
 
     input::zone work_zone{};
     work_zone.x = min.x;
@@ -458,13 +451,42 @@ void game_panel::draw_camera_image(rtti::context& ctx, entt::handle camera, cons
         }
     }
 
-    pipeline->set_debug_pass(visualize_passes_);
-    pipeline->set_gi_visualize_settings(gi_visualize);
-    visualization_menu::draw_view_labels(visualize_passes_,
-                                         visualization_menu_state_,
-                                         pipeline->get_debug_view_labels(),
-                                         min,
-                                         max);
+    apply_camera_visualizations(ctx, tex_size, min, max);
+}
+
+void game_panel::apply_camera_visualizations(rtti::context& ctx,
+                                             const usize32_t& screen_size,
+                                             const ImVec2& image_min,
+                                             const ImVec2& image_max)
+{
+    const viewport_image screen_image(screen_size, ImRect(image_min, image_max));
+    if(!screen_image.is_valid())
+    {
+        return;
+    }
+    auto& scn = ctx.get_cached<ecs>().get_scene();
+    make_screen_layout(scn, screen_size)
+        .for_each(
+            [&](const placed_camera& placed)
+            {
+                const auto& rect = placed.rect;
+                const ImVec2 min = screen_image.to_window({float(rect.left), float(rect.top)});
+                const ImVec2 max = screen_image.to_window({float(rect.right), float(rect.bottom)});
+                auto& camera_comp = placed.entity.get<camera_component>();
+                // The camera renders at its render size, which the GI visualization's pixels are in.
+                const auto& pipeline = camera_comp.get_pipeline_data().get_pipeline();
+                const usize32_t& last_render_size = pipeline->get_render_size();
+                const auto render_size = last_render_size.width > 0 && last_render_size.height > 0
+                                             ? last_render_size
+                                             : camera_comp.get_camera().get_viewport_size();
+                pipeline->set_gi_visualize_settings(
+                    visualization_menu::make_gi_visualize(visualization_menu_state_, min, max, render_size));
+                visualization_menu::draw_view_labels(visualize_passes_,
+                                                     visualization_menu_state_,
+                                                     pipeline->get_debug_view_labels(),
+                                                     min,
+                                                     max);
+            });
 }
 
 

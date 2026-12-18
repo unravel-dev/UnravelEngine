@@ -47,6 +47,7 @@
 #include <graphics/graphics.h>
 
 #include <algorithm>
+#include <limits>
 #include <vector>
 
 namespace unravel
@@ -259,13 +260,26 @@ void ui_system::update_ui_document_common(entt::handle handle, ui_document_compo
 }                                 
 
 
+auto world_pointer::project_to_quad(const math::transform& quad,
+                                    std::uint32_t width,
+                                    std::uint32_t height,
+                                    math::vec2& pixel) const -> bool
+{
+    for(const auto& view : views)
+    {
+        if(view.view_camera->project_to_quad(view.position, quad, width, height, pixel))
+        {
+            return true;
+        }
+    }
+    pixel = math::vec2(-1.0f, -1.0f);
+    return false;
+}
+
 void ui_system::update_world_space_document(rtti::context& ctx, entt::handle handle, ui_document_component& comp,
-                                            const camera& cam, float dp_ratio, bool process_input, bool& hit_found)
+                                            const world_pointer& pointer, bool process_input, bool& hit_found)
 {
     APP_SCOPE_PERF("UI/Update World Space Document");
-    auto doc_size = Rml::Vector2i(static_cast<int>(comp.size.width), static_cast<int>(comp.size.height));
-    comp.context->SetDimensions(doc_size);
-    comp.context->SetDensityIndependentPixelRatio(dp_ratio);
     if(!process_input)
     {
         return;
@@ -275,6 +289,7 @@ void ui_system::update_world_space_document(rtti::context& ctx, entt::handle han
     {
         return;
     }
+    // Where no camera draws under the pointer, it is over no document.
     int px = -1;
     int py = -1;
     if(!hit_found)
@@ -282,9 +297,7 @@ void ui_system::update_world_space_document(rtti::context& ctx, entt::handle han
         auto& transform = handle.get<transform_component>();
         const auto quad_transform = comp.get_world_space_quad(transform.get_transform_global());
         math::vec2 pixel;
-        auto mouse_x = input.manager.get_mouse().get_position().x;
-        auto mouse_y = input.manager.get_mouse().get_position().y;
-        if(cam.project_to_quad(math::vec2(mouse_x, mouse_y), quad_transform, comp.size.width, comp.size.height, pixel))
+        if(pointer.project_to_quad(quad_transform, comp.size.width, comp.size.height, pixel))
         {
             px = static_cast<int>(pixel.x);
             py = static_cast<int>(pixel.y);
@@ -319,12 +332,12 @@ void ui_system::update_screen_space_document(rtti::context& ctx, Rml::Context* c
     }
 }
 
-void ui_system::update_world_space(rtti::context& ctx, entt::handle camera_entity, scene& scn, bool& process_input)
+void ui_system::update_world_space(rtti::context& ctx, const screen_layout& screen, scene& scn, bool& process_input)
 {
     APP_SCOPE_PERF("UI/Update World Space");
-    auto& camera_comp = camera_entity.get<camera_component>();
-    const auto& cam = camera_comp.get_camera();
     auto& input = ctx.get_cached<input_system>();
+    const auto mouse = input.manager.get_mouse().get_position();
+    const auto pointer = make_world_pointer(screen, {float(mouse.x), float(mouse.y)});
 
     // world space ui does not depend on the viewport size, so we can use a fixed dp_ratio
     float dp_ratio = 1.0f;
@@ -339,6 +352,8 @@ void ui_system::update_world_space(rtti::context& ctx, entt::handle camera_entit
         entt::handle handle;
         ui_document_component* comp = nullptr;
         float distance = 0.0f;
+        /// Whether a camera under the pointer sees it: one none sees is never under the pointer.
+        bool is_seen = true;
     };
     std::vector<world_space_doc> world_space_visible;
 
@@ -360,15 +375,30 @@ void ui_system::update_world_space(rtti::context& ctx, entt::handle camera_entit
             {
                 return;
             }
-            auto& transform_comp = handle.get<transform_component>();
-            const auto& world_transform = transform_comp.get_transform_global();
-            auto bbox = ui_comp.get_bounds();
-            if(!cam.test_obb(bbox, world_transform))
+            // Every document keeps its pixels, whichever camera shows it.
+            ui_comp.context->SetDimensions(
+                Rml::Vector2i(static_cast<int>(ui_comp.size.width), static_cast<int>(ui_comp.size.height)));
+            ui_comp.context->SetDensityIndependentPixelRatio(dp_ratio);
+            // The pointer reaches the documents the cameras under it see, the nearest to the one that sees it first;
+            // the others last, so the pointer leaves them.
+            if(pointer.views.empty())
             {
+                world_space_visible.push_back({handle, &ui_comp, 0.0f});
                 return;
             }
-            float dist = math::distance2(cam.get_position(), transform_comp.get_position_global());
-            world_space_visible.push_back({handle, &ui_comp, dist});
+            auto& transform_comp = handle.get<transform_component>();
+            float dist = std::numeric_limits<float>::max();
+            bool is_seen = false;
+            for(const auto& view : pointer.views)
+            {
+                if(view.view_camera->test_obb(ui_comp.get_bounds(), transform_comp.get_transform_global()))
+                {
+                    dist = math::distance2(view.view_camera->get_position(), transform_comp.get_position_global());
+                    is_seen = true;
+                    break;
+                }
+            }
+            world_space_visible.push_back({handle, &ui_comp, dist, is_seen});
         });
     std::sort(world_space_visible.begin(), world_space_visible.end(),
               [](const world_space_doc& a, const world_space_doc& b) { return a.distance < b.distance; });
@@ -377,7 +407,7 @@ void ui_system::update_world_space(rtti::context& ctx, entt::handle camera_entit
     {
         auto& ui_comp = *entry.comp;
         auto handle = entry.handle;
-        update_world_space_document(ctx, handle, ui_comp, cam, dp_ratio, process_input, hit_found);
+        update_world_space_document(ctx, handle, ui_comp, entry.is_seen ? pointer : world_pointer{}, process_input, hit_found);
     }
 
     if(process_input)
@@ -386,11 +416,10 @@ void ui_system::update_world_space(rtti::context& ctx, entt::handle camera_entit
     }
 }
 
-void ui_system::render_world_space(rtti::context& ctx, entt::handle camera_entity, scene& scn, delta_t dt)
+void ui_system::render_world_space(rtti::context& ctx, scene& scn, delta_t dt)
 {
     APP_SCOPE_PERF("UI/Render World Space");
     (void)ctx;
-    (void)camera_entity;
     (void)dt;
     const auto current_frame = static_cast<uint64_t>(gfx::get_render_frame());
 
@@ -486,16 +515,14 @@ auto ui_system::get_screen_dp_ratio(rtti::context& ctx) -> float
     return window ? window->get_window().get_display_scale() : 1.0f;
 }
 
-void ui_system::update_screen_space(rtti::context& ctx, entt::handle camera_entity, scene& scn, bool& process_input)
+void ui_system::update_screen_space(rtti::context& ctx, const usize32_t& screen_size, scene& scn, bool& process_input)
 {
     APP_SCOPE_PERF("UI/Update Screen Space");
-    auto& camera_comp = camera_entity.get<camera_component>();
     auto& play = ctx.get_cached<play_mode>();
     bool is_playing = play.is_active();
     const float screen_space_dp_ratio = get_screen_dp_ratio(ctx);
-    auto viewport = camera_comp.get_viewport_size();
-    float screen_space_viewport_width = static_cast<int>(viewport.width);
-    float screen_space_viewport_height = static_cast<int>(viewport.height);
+    const int screen_space_viewport_width = static_cast<int>(screen_size.width);
+    const int screen_space_viewport_height = static_cast<int>(screen_size.height);
     bool hit_found = false;
     scn.registry->view<ui_document_component>().each(
         [&](entt::entity entity, ui_document_component& ui_comp)
@@ -541,8 +568,7 @@ void ui_system::update_screen_space(rtti::context& ctx, entt::handle camera_enti
     }
 }
 
-void ui_system::render_screen_space(rtti::context& ctx, const gfx::frame_buffer::ptr& output,
-                                   entt::handle camera_entity, scene& scn, delta_t dt)
+void ui_system::render_screen_space(rtti::context& ctx, const gfx::frame_buffer::ptr& output, scene& scn, delta_t dt)
 {
     if(!output)
     {
@@ -550,7 +576,6 @@ void ui_system::render_screen_space(rtti::context& ctx, const gfx::frame_buffer:
     }
     APP_SCOPE_PERF("UI/Render Screen Space");
     (void)ctx;
-    (void)camera_entity;
     (void)dt;
     get_documents_by_sort_order(*scn.registry, rendered_documents_);
     // The documents draw in sort order into one base layer, composited over the output once: a layer and a

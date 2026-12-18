@@ -40,13 +40,12 @@ public:
     auto get_window_flags() const -> ImGuiWindowFlags override;
 
     /**
-     * @brief The camera the panel shows: the first camera of the game scene that renders to an
-     * output buffer. Captures and tools take the game view from it, so they show what the panel shows.
-     * @return The camera entity, or an empty handle while no camera renders.
+     * @brief The game's screen as the panel last rendered it: every camera that draws to the screen in its rect, with
+     * the screen-space UI over them (rendering_system::render_scene). Captures and tools take the game view from it,
+     * so they show what the panel shows.
+     * @return The screen, null while no camera draws to it.
      */
-    auto get_displayed_camera(rtti::context& ctx) const -> entt::handle;
-    /// What the displayed camera rendered last, null while no camera renders.
-    auto get_output(rtti::context& ctx) const -> gfx::frame_buffer::ptr;
+    auto get_output() const -> gfx::frame_buffer::ptr;
     /// What every game camera that rendered this frame drew, together: also those the panel does not show,
     /// since each costs frame time.
     static auto get_rendered_pipeline_stats(rtti::context& ctx) -> rendering::pipeline_stats;
@@ -68,8 +67,11 @@ private:
      * panel has been drawn; until then a free-aspect preset leaves the sizes as they are.
      */
     void apply_view_size(rtti::context& ctx, scene& scn) const;
-    /// Draws the displayed camera's image and points the input, debug view and labels at it.
-    void draw_camera_image(rtti::context& ctx, entt::handle camera, const ImVec2& area_size);
+    /// Draws the screen and points the input at it, and each camera's GI visualization and labels at its rect of it.
+    void draw_screen_image(rtti::context& ctx, const gfx::frame_buffer::ptr& screen, const ImVec2& area_size);
+    /// Points the GI visualization of each camera that draws to the screen, and its debug view's labels, at its rect
+    /// of the image drawn between @p image_min and @p image_max.
+    void apply_camera_visualizations(rtti::context& ctx, const usize32_t& screen_size, const ImVec2& image_min, const ImVec2& image_max);
     /**
      * @brief Lets the game hold the cursor (Cursor.lockState, Cursor.visible) only while play runs and
      * this view has focus. Escape frees it until the view is clicked again, so a locked cursor never
@@ -107,6 +109,8 @@ private:
     uint32_t forced_render_width_{0};
     uint32_t forced_render_height_{0};
     std::shared_ptr<int> sentinel_ = std::make_shared<int>();
+    /// The screen the last render drew (get_output); null while the panel renders none.
+    gfx::frame_buffer::ptr screen_;
     /// Escape freed the cursor; a click in the view gives it back to the game.
     bool is_cursor_released_{};
 };

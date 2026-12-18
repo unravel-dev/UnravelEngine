@@ -294,7 +294,8 @@ void deferred::run_pipeline(const gfx::frame_buffer::ptr& output,
     // A scaled view upscales straight into the caller's target: going through OBUFFER would cost one more pass at
     // the output's size, on the devices the scale is for.
     const auto& viewport_size = camera.get_viewport_size();
-    if(get_run_render_size(viewport_size, params) != viewport_size)
+    // A Scene Light run writes its float light into the caller's target itself: OBUFFER holds display values.
+    if(get_run_render_size(viewport_size, params) != viewport_size || params.finishes_with_scene_light)
     {
         run_pipeline_impl(output, scn, camera, rview, dt, params, render_mask);
         return;
@@ -618,7 +619,15 @@ auto deferred::render_sky_fog_and_particles(const run_context& run, const gfx::f
 {
     if(run.runs_sky_step())
     {
-        run_atmospherics_pass(color, run.scn, run.cam, run.rview, run.params.limits);
+        // A camera's Background Color shows where nothing was drawn, in place of the sky.
+        if(run.params.background_color && run.is_camera_run())
+        {
+            run_background_color_pass(run.cam, run.rview, *run.params.background_color);
+        }
+        else
+        {
+            run_atmospherics_pass(color, run.scn, run.cam, run.rview, run.params.limits);
+        }
     }
     // Over the sky and the clouds; the particles drawn next fog themselves with the same fog.
     const fog_pass::shader_params fog = run_fog_pass(run.scn, run.cam, run.rview, color, run.params, run.runs_shadow_step());
@@ -680,33 +689,72 @@ auto deferred::render_particles(const run_context& run,
 
 void deferred::finish_camera_image(const run_context& run, const lit_scene& lit)
 {
-    const scene_output scene = acquire_scene_output(run.rview,
-                                                    run.output,
-                                                    run.cam.get_viewport_size(),
-                                                    run.render_size,
-                                                    run.params.needs_output_depth);
-    const bool is_upscaled = scene.color != run.output;
-    render_post_processing(run, lit, scene.color, is_upscaled);
-    render_overlays(run, scene.color, scene.color_depth);
-    if(is_upscaled)
+    const gfx::frame_buffer::ptr resolved = resolve_lit_image(run, lit);
+    if(run.params.finishes_with_scene_light)
     {
-        run_upscale_pass(make_upscale_params(run.rview, scene, run.output), run.params);
+        // The light's alpha is temporal AA's data, not coverage.
+        blit_pass_.run(run.rview, {.input = resolved, .output = run.output, .alpha = blit_pass::alpha_mode::opaque});
+    }
+    else
+    {
+        finish_display_image(run, resolved);
     }
     // After every pass that samples PREV_DEPTH.
     snapshot_prev_depth(run.rview, has_prev_depth_reader(run.rview, run.params));
 }
 
-void deferred::render_post_processing(const run_context& run,
-                                      const lit_scene& lit,
-                                      const gfx::frame_buffer::ptr& output,
-                                      bool is_upscaled)
+auto deferred::resolve_lit_image(const run_context& run, const lit_scene& lit) -> gfx::frame_buffer::ptr
 {
     const gfx::frame_buffer::ptr taa_resolved = run_taa_pass(run.cam, run.rview, lit.color, run.params, lit.particle_reactive);
     // Scene-referred history for next frame's SSR trace and GI far-field. Taken after TAA
     // (temporally stable) and before bloom/tonemap/UI (still linear HDR, no display encode,
     // no interface pixels). Only kept while a consumer exists.
     snapshot_prev_scene_color(run.rview, taa_resolved, run.cam, has_scene_history_reader(run.params));
-    const gfx::frame_buffer::ptr resolved = get_shown_lit_image(run, taa_resolved);
+    return get_shown_lit_image(run, taa_resolved);
+}
+
+void deferred::finish_display_image(const run_context& run, const gfx::frame_buffer::ptr& resolved)
+{
+    const scene_output scene = acquire_scene_output(run.rview,
+                                                    run.output,
+                                                    run.cam.get_viewport_size(),
+                                                    run.render_size,
+                                                    run.params.needs_output_depth);
+    const bool is_upscaled = scene.color != run.output;
+    render_post_processing(run, resolved, scene.color, is_upscaled);
+    render_overlays(run, scene.color, scene.color_depth);
+    if(is_upscaled)
+    {
+        run_upscale_pass(make_upscale_params(run.rview, scene, run.output), run.params);
+    }
+    // After every pass that writes the output: the tone curve, FXAA and the upscale write alpha 1.
+    if(run.params.transparent_background)
+    {
+        run_coverage_alpha_pass(run);
+    }
+    else
+    {
+        coverage_alpha_pass::release_resources(run.rview);
+    }
+}
+
+void deferred::run_coverage_alpha_pass(const run_context& run)
+{
+    APP_SCOPE_PERF("Rendering/Coverage Alpha Pass");
+    coverage_alpha_pass::run_params params{.depth = run.rview.tex_get("DEPTH"), .output = run.output};
+    if(run.cam.is_jittered())
+    {
+        const auto& aa_data = run.cam.get_aa_data();
+        params.jitter_ndc = math::vec2(aa_data.z, aa_data.w);
+    }
+    coverage_alpha_pass_.run(run.rview, params);
+}
+
+void deferred::render_post_processing(const run_context& run,
+                                      const gfx::frame_buffer::ptr& resolved,
+                                      const gfx::frame_buffer::ptr& output,
+                                      bool is_upscaled)
+{
     run_auto_exposure_pass(run.rview, run.cam, resolved, run.params, run.dt);
     // After the history the reflections read and the exposure meter, so neither feeds back; what they add blooms.
     run_post_process_materials(run, material_post_process_location::before_bloom, resolved);

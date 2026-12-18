@@ -4,8 +4,11 @@
 
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/components/transform_component.h>
+#include <engine/engine.h>
 #include <engine/input/input.h>
 #include <engine/rendering/camera.h>
+#include <engine/rendering/ecs/systems/camera_system.h>
+#include <engine/rendering/ecs/systems/rendering_system.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/ui/ui_element_queries.h>
 
@@ -14,6 +17,8 @@
 #include <RmlUi/Core/ElementDocument.h>
 
 #include <RmlUi/Debugger/Debugger.h>
+
+#include <hpp/optional.hpp>
 
 #include <algorithm>
 
@@ -365,25 +370,32 @@ auto ui_system::refresh_mouse_state(rtti::context& ctx, scene& scn) -> std::vect
     return content_contexts;
 }
 
-auto ui_system::find_pointer_camera(scene& scn) -> entt::handle
+auto ui_system::make_world_pointer(const screen_layout& screen, const math::vec2& screen_position) -> world_pointer
 {
-    entt::handle camera_entity;
-    scn.registry->view<camera_component, active_component>().each(
-        [&](entt::entity entity, camera_component&, active_component&)
-        {
-            if(!camera_entity)
-            {
-                camera_entity = scn.create_handle(entity);
-            }
-        });
-    return camera_entity;
+    world_pointer pointer;
+    for(const auto& placed : screen.find_all_at(screen_position))
+    {
+        pointer.views.push_back(
+            {&placed.entity.get<camera_component>().get_camera(), placed.to_camera_point(screen_position)});
+    }
+    return pointer;
 }
 
 void ui_system::visit_pointer_documents(scene& scn, input::coord position, const pointer_visitor& visit)
 {
     const Rml::Vector2f screen_position(static_cast<float>(position.x), static_cast<float>(position.y));
-    const auto camera_entity = find_pointer_camera(scn);
-    const camera* scene_camera = camera_entity ? &camera_entity.get<camera_component>().get_camera() : nullptr;
+    // Found at the first world-space document: the pointer is in the screen's pixels, where only the cameras without
+    // a Target draw.
+    hpp::optional<world_pointer> pointer;
+    const auto get_pointer = [&]() -> const world_pointer&
+    {
+        if(!pointer)
+        {
+            const auto& screen_size = engine::context().get_cached<rendering_system>().get_game_view_size();
+            pointer = make_world_pointer(make_screen_layout(scn, screen_size), {screen_position.x, screen_position.y});
+        }
+        return *pointer;
+    };
 
     if(debug_context_)
     {
@@ -406,20 +418,10 @@ void ui_system::visit_pointer_documents(scene& scn, input::coord position, const
             continue;
         }
 
-        if(!scene_camera)
-        {
-            visit(ui_comp->context, false, {});
-            continue;
-        }
-
         const auto& transform = scn.registry->get<transform_component>(*it);
         const auto quad_transform = ui_comp->get_world_space_quad(transform.get_transform_global());
         math::vec2 pixel;
-        const bool is_over = scene_camera->project_to_quad(math::vec2(screen_position.x, screen_position.y),
-                                                           quad_transform,
-                                                           ui_comp->size.width,
-                                                           ui_comp->size.height,
-                                                           pixel);
+        const bool is_over = get_pointer().project_to_quad(quad_transform, ui_comp->size.width, ui_comp->size.height, pixel);
         visit(ui_comp->context, is_over, Rml::Vector2f(pixel.x, pixel.y));
     }
 }

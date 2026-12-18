@@ -108,15 +108,6 @@ auto internal_m2n_screen_get_size() -> math::vec2
     return {float(size.width), float(size.height)};
 }
 
-/// A rectangle as it crosses to C#: the layout of the C# Rect struct.
-struct script_rect
-{
-    float x{};
-    float y{};
-    float width{};
-    float height{};
-};
-
 auto internal_m2n_screen_get_safe_area() -> script_rect
 {
     auto& ctx = engine::context();

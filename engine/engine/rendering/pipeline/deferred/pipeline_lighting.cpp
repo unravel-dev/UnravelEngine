@@ -1397,6 +1397,20 @@ void deferred::run_cloud_shadow_pass(scene& scn,
     cloud_shadow_ = atmospheric_pass_perez_.run_cloud_shadow_pass(camera, rview, sky.perez);
 }
 
+void deferred::run_background_color_pass(const camera& camera, gfx::render_view& rview, const math::color& color)
+{
+    APP_SCOPE_PERF("Rendering/Background Color Pass");
+    auto c = camera;
+    c.set_projection_mode(projection_mode::perspective);
+    // The color is picked as the eye sees it: as light it is linear, and exposure and tone mapping then change it as
+    // they change the rest of the image.
+    const math::color linear = color.to_linear();
+    atmospheric_pass_skybox_.run_color(rview.fbo_get("LBUFFER_DEPTH"),
+                                       c,
+                                       math::vec3(linear.value.r, linear.value.g, linear.value.b),
+                                       get_pre_exposure(rview));
+}
+
 void deferred::run_atmospherics_pass(const gfx::frame_buffer::ptr& target,
                                      scene& scn,
                                      const camera& camera,

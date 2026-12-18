@@ -14,6 +14,15 @@
 namespace unravel
 {
 
+/// A rectangle as it crosses to C#: the layout of the C# Rect struct.
+struct script_rect
+{
+    float x{};
+    float y{};
+    float width{};
+    float height{};
+};
+
 /// The thread scripts update on (set by script_system::init): engine calls that reach the scene, the renderer
 /// or other engine state belong on it. Script code on worker threads may only do pure C# work.
 inline auto get_script_thread_id() -> std::thread::id&

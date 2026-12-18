@@ -14,6 +14,7 @@
 #include <imgui_includes.h>
 
 #include <engine/assets/asset_handle.h>
+#include <engine/rendering/render_texture.h>
 #include <graphics/texture.h>
 
 inline uint32_t imguiRGBA(uint8_t _r, uint8_t _g, uint8_t _b, uint8_t _a = 255)
@@ -27,6 +28,7 @@ struct AllocatorI;
 }
 
 void imguiCreate(unravel::render_window* window, float _fontSize = 18.0f, bx::AllocatorI* _allocator = NULL);
+/// Creates the image programs built from the editor's shader assets (cubemaps, sRGB textures).
 void imguiCreateCubemapProgram();
 void imguiDestroy();
 
@@ -40,6 +42,8 @@ namespace ImGui
 #define IMGUI_FLAGS_NONE        UINT8_C(1 << 0)
 #define IMGUI_FLAGS_ALPHA_BLEND UINT8_C(1 << 1)
 #define IMGUI_FLAGS_CUBEMAP     UINT8_C(1 << 3)
+/// Reads of the texture return linear light (is_read_as_light): the draw encodes its texels for display.
+#define IMGUI_FLAGS_LINEAR_LIGHT UINT8_C(1 << 4)
 struct Font
 {
     enum Enum
@@ -117,6 +121,10 @@ inline ImTextureID ToId(const gfx::texture& _handle, uint8_t _mip = 0, uint8_t _
     if(_handle.info.cubeMap)
     {
         _flags |= IMGUI_FLAGS_CUBEMAP;
+    }
+    if(unravel::is_read_as_light(_handle))
+    {
+        _flags |= IMGUI_FLAGS_LINEAR_LIGHT;
     }
 
     return ToId(_handle.native_handle(), _mip, _flags);

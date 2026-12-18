@@ -7,10 +7,12 @@
 #include <editor/hub/panels/panel_base.h>
 #include <editor/system/mcp_manager.h>
 
+#include <graphics/format.h>
 #include <graphics/graphics.h>
 #include <graphics/render_pass.h>
 #include <graphics/texture.h>
 #include <logging/logging.h>
+#include <math/color.h>
 #include <ser20/external/base64.hpp>
 
 #include <bimg/bimg.h>
@@ -32,6 +34,8 @@ namespace
 struct fbo_capture_state
 {
     std::vector<uint8_t> pixels;
+    /// The format of pixels: RGBA8, or the float format of a target that holds light (a Scene Light render texture).
+    bgfx::TextureFormat::Enum format{bgfx::TextureFormat::RGBA8};
     uint32_t ready_frame{0};
     uint16_t width{0};
     uint16_t height{0};
@@ -118,10 +122,13 @@ auto submit_fbo_blit(rtti::context& ctx,
         return false;
     }
 
-    constexpr auto format = bgfx::TextureFormat::RGBA8;
+    // A blit copies between textures of one format: a float target reads back as stored, and becomes display values
+    // after (encode_light_pixels).
+    const auto source_format = static_cast<bgfx::TextureFormat::Enum>(src_tex->info.format);
+    state.format = gfx::is_float_format(source_format) ? source_format : bgfx::TextureFormat::RGBA8;
     const uint64_t flags = BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK | BGFX_SAMPLER_U_CLAMP |
                            BGFX_SAMPLER_V_CLAMP;
-    state.blit_tex = bgfx::createTexture2D(state.width, state.height, false, 1, format, flags);
+    state.blit_tex = bgfx::createTexture2D(state.width, state.height, false, 1, state.format, flags);
     if(!bgfx::isValid(state.blit_tex))
     {
         state.error = "Failed to create readback texture";
@@ -129,7 +136,7 @@ auto submit_fbo_blit(rtti::context& ctx,
     }
 
     bgfx::TextureInfo info{};
-    bgfx::calcTextureSize(info, state.width, state.height, 1, false, false, 1, format);
+    bgfx::calcTextureSize(info, state.width, state.height, 1, false, false, 1, state.format);
     state.pixels.resize(info.storageSize);
 
     gfx::render_pass pass("mcp_fbo_capture");
@@ -145,6 +152,37 @@ auto bimg_allocator() -> bx::AllocatorI*
 {
     static bx::DefaultAllocator allocator;
     return &allocator;
+}
+
+/**
+ * @brief Turns the float pixels of @p state, linear light, into the RGBA8 display values the editor shows of them:
+ * encoded to sRGB, light above 1 clipped, opaque.
+ * @return False when bimg cannot convert the format.
+ */
+auto encode_light_pixels(fbo_capture_state& state) -> bool
+{
+    const std::size_t channels = static_cast<std::size_t>(state.width) * state.height * 4u;
+    std::vector<float> light(channels);
+    if(!bimg::imageConvert(bimg_allocator(),
+                           light.data(),
+                           bimg::TextureFormat::RGBA32F,
+                           state.pixels.data(),
+                           static_cast<bimg::TextureFormat::Enum>(state.format),
+                           state.width,
+                           state.height,
+                           1))
+    {
+        return false;
+    }
+    state.pixels.resize(channels);
+    for(std::size_t i = 0; i < channels; ++i)
+    {
+        const bool is_alpha = i % 4u == 3u;
+        const float value = is_alpha ? 1.0f : math::color::linear_channel_to_srgb(light[i]);
+        state.pixels[i] = static_cast<uint8_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
+    }
+    state.format = bgfx::TextureFormat::RGBA8;
+    return true;
 }
 
 /**
@@ -388,6 +426,11 @@ auto capture_fbo_screenshot(mcp_manager& mcp,
                 state->blit_tex = BGFX_INVALID_HANDLE;
             }
         });
+
+    if(state->format != bgfx::TextureFormat::RGBA8 && !encode_light_pixels(*state))
+    {
+        return {.text = "The camera's float image could not be converted", .is_error = true};
+    }
 
     uint16_t out_w = state->width;
     uint16_t out_h = state->height;

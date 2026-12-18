@@ -41,6 +41,13 @@ auto is_asset_key(const std::string& key) -> bool
     return ex::is_format<T>(fs::path(key).extension().generic_string());
 }
 
+/// Whether the asset at `key` is a texture that holds an image: a texture other than a Render Texture, whose
+/// description holds none to cook.
+inline auto is_image_texture_key(const std::string& key) -> bool
+{
+    return ex::is_image_texture_format(fs::path(key).extension().generic_string());
+}
+
 /// The assets a deploy leaves out, by key. Keys compare as the file system does (fs::make_path_key), whichever
 /// spelling a caller holds.
 class left_out_assets

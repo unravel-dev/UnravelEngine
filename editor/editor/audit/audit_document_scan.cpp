@@ -1,6 +1,7 @@
 #include "audit_document_scan.h"
 
 #include <deploy/files.h>
+#include <editor/assets/asset_actions.h>
 #include <editor/editing/prefab_bake.h>
 #include <editor/foliage/foliage_brush.h>
 #include <editor/navigation/nav_cook.h>
@@ -17,6 +18,7 @@
 #include <engine/foliage/ecs/components/foliage_component.h>
 #include <engine/foliage/foliage_scatter.h>
 #include <engine/rendering/ecs/components/wind_component.h>
+#include <engine/rendering/render_texture.h>
 #include <engine/meta/foliage/foliage_type.hpp>
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/ecs/entity.hpp>
@@ -37,8 +39,10 @@
 #include <engine/rendering/ecs/components/post_process_material_component.h>
 #include <engine/rendering/ecs/components/ssil_component.h>
 #include <engine/rendering/ecs/components/ssr_component.h>
+#include <engine/rendering/ecs/components/volume_component.h>
 #include <engine/rendering/ecs/components/taa_component.h>
 #include <engine/rendering/ecs/components/trail_component.h>
+#include <engine/rendering/ecs/systems/camera_system.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
@@ -905,6 +909,81 @@ void add_camera_depth_ranges(entt::registry& registry, const std::string& docume
     }
 }
 
+/// Whether @p camera may render the pass of @p Component: a camera that no post-process volume reaches takes its own
+/// component, and one that a volume reaches takes the volume's. Where the volumes reach is not known here, so any
+/// volume of the document that holds the component switched on counts.
+template<typename Component>
+auto may_render_pass_of(entt::handle camera) -> bool
+{
+    if(const auto* own = camera.try_get<Component>(); own != nullptr && own->enabled)
+    {
+        return true;
+    }
+    auto& registry = *camera.registry();
+    const auto volumes = registry.view<volume_component, Component>();
+    return std::any_of(volumes.begin(),
+                       volumes.end(),
+                       [&](entt::entity volume)
+                       {
+                           return registry.get<Component>(volume).enabled;
+                       });
+}
+
+/// The audit's record of @p camera, an entity of @p document: where it is, its own Allowed Features when its Limit
+/// Features is on, and whether it may render Global Illumination and Screen Space Reflections.
+auto make_camera_use(entt::handle camera, const std::string& document) -> audit::camera_use
+{
+    const auto& component = camera.get<camera_component>();
+    audit::camera_use use{document, audit_entity_uid(camera), make_audit_entity_path(camera)};
+    if(component.get_limits_features())
+    {
+        use.limits = component.get_feature_limits();
+    }
+    use.global_illumination = may_render_pass_of<gi_component>(camera);
+    use.screen_space_reflections = may_render_pass_of<ssr_component>(camera);
+    return use;
+}
+
+void add_target_cameras(entt::registry& registry, const std::string& document, audit::document_scan& out)
+{
+    // Only an active camera renders.
+    for(const auto entity : registry.view<camera_component, active_component>())
+    {
+        const entt::handle handle(registry, entity);
+        const auto& component = handle.get<camera_component>();
+        if(!component.has_target())
+        {
+            continue;
+        }
+        auto use = make_camera_use(handle, document);
+        use.render_every = component.get_render_every();
+        if(component.get_background() == camera_background::transparent)
+        {
+            const auto desc = asset_actions::read_render_texture(component.get_target().id());
+            use.transparent_into_scene_light = desc && desc->image == render_texture_image::scene_light;
+        }
+        out.target_cameras.push_back(std::move(use));
+    }
+}
+
+/// The screen a document's cameras are laid out on. A camera's rect is in shares of the screen, so its size only
+/// rounds their edges.
+const usize32_t AUDIT_SCREEN_SIZE{1920, 1080};
+
+/// The cameras without a Target that draw over part of a camera drawn before them, as the screen lays them out.
+void add_overlay_cameras(scene& scn, const std::string& document, audit::document_scan& out)
+{
+    const auto layout = make_screen_layout(scn, AUDIT_SCREEN_SIZE);
+    layout.for_each(
+        [&](const placed_camera& placed)
+        {
+            if(layout.is_over_another(placed))
+            {
+                out.overlay_cameras.push_back(make_camera_use(placed.entity, document));
+            }
+        });
+}
+
 /// The document's entity with the largest coordinate: float precision follows the size of each coordinate, not the
 /// distance.
 void add_far_content(entt::registry& registry, const std::string& document, audit::document_scan& out)
@@ -1009,6 +1088,8 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     add_feature_uses(registry, document.key, out);
     add_audio_sources(registry, document.key, out);
     add_camera_depth_ranges(registry, document.key, out);
+    add_target_cameras(registry, document.key, out);
+    add_overlay_cameras(scratch, document.key, out);
     add_far_content(registry, document.key, out);
     scratch.unload();
 }

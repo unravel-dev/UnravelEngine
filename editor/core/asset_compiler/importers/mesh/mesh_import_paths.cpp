@@ -74,7 +74,8 @@ auto resolve_external_texture_path(const fs::path& base_dir, fs::path relative_p
 
     for(const auto& ext : extensions)
     {
-        if(ext == requested_ext)
+        // A Render Texture holds no image a model's material could name.
+        if(ext == requested_ext || !ex::is_image_texture_format(ext))
         {
             continue;
         }
@@ -103,8 +104,7 @@ auto get_compressed_texture_extension(const aiTexture* texture) -> std::string
 auto get_texture_extension(const aiTexture* texture, bool is_converted) -> std::string
 {
     const std::string extension = get_compressed_texture_extension(texture);
-    const auto& formats = ex::get_suported_formats<gfx::texture>();
-    if(!is_converted && !extension.empty() && std::find(formats.begin(), formats.end(), extension) != formats.end())
+    if(!is_converted && ex::is_image_texture_format(extension))
     {
         return extension;
     }

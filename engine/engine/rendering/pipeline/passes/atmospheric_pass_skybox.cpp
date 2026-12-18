@@ -13,8 +13,10 @@ bool atmospheric_pass_skybox::init(rtti::context& ctx)
     auto fs_sky = am.get_asset<gfx::shader>("engine:/data/shaders/atmospherics/fs_skybox.eshader");
     program_.cache_uniforms();
     program_.program = std::make_unique<gpu_program>(vs_sky, fs_sky);
+    color_program_.cache_uniforms();
+    color_program_.program = std::make_unique<gpu_program>(vs_sky, gfx::shader::DEFAULT_VARIANT, fs_sky, "color");
 
-    if(!program_.program->is_valid())
+    if(!program_.program->is_valid() || !color_program_.program->is_valid())
     {
         APPLOG_ERROR("Failed to load skybox program.");
         return false;
@@ -98,19 +100,36 @@ void atmospheric_pass_skybox::run(gfx::frame_buffer::ptr target,
     gfx::set_uniform(program_.u_sky_brightness, sky_brightness_vec);
     params.pre_exposure.bind();
 
-    // 4) The critical part: a nearer-or-equal test against the far-plane clear, so we only fill the background
-    uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | gfx::depth_test_nearer_or_equal;
+    submit_cube(pass, *program_.program);
+}
 
+void atmospheric_pass_skybox::run_color(const gfx::frame_buffer::ptr& target,
+                                        const camera& cam,
+                                        const math::vec3& color,
+                                        const pre_exposure_state& pre_exposure)
+{
+    if(!color_program_.program->begin())
+    {
+        return;
+    }
+    gfx::render_pass pass("Atmospherics/Background Color Pass");
+    pass.bind(target.get());
+    pass.set_view_proj(cam.get_view_relative(), cam.get_projection());
+    const math::vec4 value{color * pre_exposure.value, 1.0f};
+    gfx::set_uniform(color_program_.u_background_color, value);
+    pre_exposure.bind();
+    submit_cube(pass, *color_program_.program);
+}
+
+void atmospheric_pass_skybox::submit_cube(const gfx::render_pass& pass, gpu_program& program)
+{
+    // A nearer-or-equal test against the far-plane clear fills only the background.
+    const uint64_t state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | gfx::depth_test_nearer_or_equal;
     bgfx::setState(state);
-
-    // 5) Submit the draw
     bgfx::setVertexBuffer(0, vb_->native_handle());
     bgfx::setIndexBuffer(ib_->native_handle());
-
-    bgfx::submit(pass.id, program_.program->native_handle());
-
-    // 6) Done
-    program_.program->end();
+    bgfx::submit(pass.id, program.native_handle());
+    program.end();
     bgfx::discard();
 }
 

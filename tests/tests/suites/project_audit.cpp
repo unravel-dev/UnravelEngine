@@ -1137,6 +1137,85 @@ void test_wind_rule()
     check_eq(found, 1, "a Wind that does nothing is reported, naming the one that blows");
 }
 
+void test_render_texture_rules()
+{
+    audit::input in;
+    in.scan.ran = true;
+    audit::asset_record monitor;
+    monitor.key = "app:/data/Monitor.rtex";
+    monitor.facts.render_texture = audit::render_texture_facts{2048, 1024};
+    audit::asset_record minimap;
+    minimap.key = "app:/data/Minimap.rtex";
+    minimap.facts.render_texture = audit::render_texture_facts{512, 512};
+    in.assets = {monitor, minimap};
+    const std::vector<std::string> shipped{"app:/data/Monitor.rtex", "app:/data/Minimap.rtex", "app:/data/Main.spfb"};
+    in.profiles = {make_profile("Desktop", target_platform::desktop, shipped), make_profile("Android", target_platform::android, shipped)};
+    const auto asset_issues = check_with(in, &audit::detail::check_assets);
+    const auto* oversized = find_rule_issue(asset_issues, audit::rules::RENDER_TEXTURE_OVERSIZED);
+    require(oversized != nullptr, "a render texture over the phone's guideline is reported");
+    check(count_rule(asset_issues, audit::rules::RENDER_TEXTURE_OVERSIZED) == 1 &&
+              oversized->where.key == "app:/data/Monitor.rtex" && oversized->profiles == std::vector<std::string>{"Android"},
+          "only the large render texture is reported, and only for the phone");
+    check(contains(oversized->message, "2048 x 1024 pixels") && contains(oversized->message, "1024-pixel guideline"),
+          "the message gives the size and the guideline: " + oversized->message);
+    check(count_rule(asset_issues, audit::rules::TEXTURE_OVERSIZED) == 0 && count_rule(asset_issues, audit::rules::TEXTURE_NO_MIPS) == 0,
+          "the image texture rules leave render textures alone");
+
+    // Each camera takes Global Illumination from its own component or a volume, as the scan finds.
+    const auto make_camera = [](const char* uid, const char* path, int render_every, hpp::optional<unravel::feature_limits> limits)
+    {
+        audit::camera_use use{"app:/data/Main.spfb", uid, path, render_every, std::move(limits)};
+        use.global_illumination = true;
+        return use;
+    };
+    in.scan.target_cameras.push_back(make_camera("uid-monitor", "Root/Monitor Camera", 1, hpp::nullopt));
+    in.scan.target_cameras.push_back(make_camera("uid-slow", "Root/Slow Camera", 4, hpp::nullopt));
+    unravel::feature_limits without_gi;
+    without_gi.global_illumination = false;
+    in.scan.target_cameras.push_back(make_camera("uid-limited", "Root/Limited Camera", 1, without_gi));
+    in.profiles = {make_profile("Desktop", target_platform::desktop, shipped)};
+    const auto scene_issues = check_with(in, &audit::detail::check_scenes);
+    const auto* every_frame = find_rule_issue(scene_issues, audit::rules::CAMERA_TARGET_EVERY_FRAME);
+    require(every_frame != nullptr, "a target camera that renders every frame with GI is reported");
+    check(count_rule(scene_issues, audit::rules::CAMERA_TARGET_EVERY_FRAME) == 1 && every_frame->where.detail == "uid-monitor",
+          "a camera that renders every few frames, or whose own limits leave GI out, is not reported");
+    check(contains(every_frame->message, "every frame, with Global Illumination."),
+          "the message names the pass: " + every_frame->message);
+    auto no_gi_profile = make_profile("Phone", target_platform::android, shipped);
+    no_gi_profile.resolved.graphics.limits.global_illumination = false;
+    in.profiles = {no_gi_profile};
+    check(count_rule(check_with(in, &audit::detail::check_scenes), audit::rules::CAMERA_TARGET_EVERY_FRAME) == 0,
+          "a profile whose limits turn GI off reports no target camera");
+
+    in.scan.overlay_cameras.push_back(make_camera("uid-minimap", "Root/Minimap Camera", 1, hpp::nullopt));
+    in.scan.overlay_cameras.push_back(make_camera("uid-mirror", "Root/Mirror Camera", 1, without_gi));
+    auto plain = make_camera("uid-plain", "Root/Plain Camera", 1, hpp::nullopt);
+    plain.global_illumination = false;
+    in.scan.overlay_cameras.push_back(plain);
+    check(count_rule(check_with(in, &audit::detail::check_scenes), audit::rules::CAMERA_OVERLAY_EVERY_FRAME) == 0,
+          "a profile whose limits turn GI off reports no camera over another");
+    in.profiles = {make_profile("Desktop", target_platform::desktop, shipped)};
+    const auto overlay_issues = check_with(in, &audit::detail::check_scenes);
+    const auto* overlay = find_rule_issue(overlay_issues, audit::rules::CAMERA_OVERLAY_EVERY_FRAME);
+    require(overlay != nullptr, "a screen camera over another that renders GI is reported");
+    check(count_rule(overlay_issues, audit::rules::CAMERA_OVERLAY_EVERY_FRAME) == 1 && overlay->where.detail == "uid-minimap",
+          "a camera over another whose own limits leave GI out, or that renders without it, is not reported");
+    check(contains(overlay->message, "The camera draws over another camera every frame, with Global Illumination."),
+          "the message names the pass: " + overlay->message);
+
+    check(count_rule(overlay_issues, audit::rules::CAMERA_TRANSPARENT_SCENE_LIGHT) == 0,
+          "no camera is reported as Transparent into a Scene Light texture while none is");
+    auto hero = make_camera("uid-hero", "Root/Hero Camera", 0, hpp::nullopt);
+    hero.transparent_into_scene_light = true;
+    in.scan.target_cameras.push_back(hero);
+    const auto hero_issues = check_with(in, &audit::detail::check_scenes);
+    const auto* hero_issue = find_rule_issue(hero_issues, audit::rules::CAMERA_TRANSPARENT_SCENE_LIGHT);
+    require(hero_issue != nullptr, "a Transparent camera into a Scene Light texture is reported");
+    check(count_rule(hero_issues, audit::rules::CAMERA_TRANSPARENT_SCENE_LIGHT) == 1 &&
+              hero_issue->where.detail == "uid-hero",
+          "only that camera is reported");
+}
+
 void test_foliage_rule_problems()
 {
     audit::input in;
@@ -2156,6 +2235,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_foliage_rule_problems());
         RUN_CASE(test_foliage_generated_rule());
         RUN_CASE(test_wind_rule());
+        RUN_CASE(test_render_texture_rules());
         RUN_CASE(test_code_grouping());
         RUN_CASE(test_code_tool(temp / "code"));
         RUN_CASE(test_deploy_reports(temp / "deploy"));

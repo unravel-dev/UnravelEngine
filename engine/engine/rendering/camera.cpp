@@ -805,6 +805,11 @@ auto camera::get_aa_data() const -> const math::vec4&
     return aa_data_;
 }
 
+auto camera::is_jittered() const -> bool
+{
+    return aa_data_.y > 1.0f;
+}
+
 void camera::touch()
 {
     // All modifications require projection matrix and
