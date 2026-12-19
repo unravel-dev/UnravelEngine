@@ -232,7 +232,8 @@ dotnetpp:
 ## Verify
 
 - Build `engine` and `editor`; the engine tree's build also builds and deploys `bin/clrpp/`.
-- No `unravel-tests` suite drives scripts. Smoke in an editor over MCP: write a script
+- `unravel-tests --suite "script bindings"` checks that every C# internal call is registered. No
+  suite drives scripts. Smoke in an editor over MCP: write a script
   (`scripts_set_sources_batch`), wait for the build (`scripts_get_compile_status` with `wait`), attach
   it, set a member, save, reopen the scene in a fresh editor and read the member back, enter and leave
   play, then recompile and check the log for an unload leak report.

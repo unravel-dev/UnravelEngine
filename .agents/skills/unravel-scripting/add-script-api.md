@@ -2,7 +2,7 @@
 
 Bindings live in `engine/engine/scripting/ecs/systems/bindings/<area>_bindings.cpp`, one
 `register_<area>_script_bindings()` per area, declared in `bindings/script_bindings.h` and called from
-`script_system::bind_internal_calls` (`engine/engine/scripting/ecs/systems/script_glue.cpp`). Names:
+`register_script_bindings` (`engine/engine/scripting/ecs/systems/script_glue.cpp`). Names:
 `internal_m2n_*` for C# calling C++, `internal_n2m_*` for C++ calling C#.
 
 ## A method
@@ -29,7 +29,7 @@ Bindings live in `engine/engine/scripting/ecs/systems/bindings/<area>_bindings.c
    with a public wrapper that carries the XML docs (`summary`, `param`, `returns`). The icall weaver
    rewrites these declarations when the script library builds.
 4. A new area: declare `register_<area>_script_bindings()` in `bindings/script_bindings.h` and call it
-   from `bind_internal_calls`.
+   from `register_script_bindings`.
 
 ## A native component
 
@@ -80,3 +80,5 @@ A type a script's public member may hold (an asset, a math type) needs, besides 
   build, enter play and check the result. Run the call from a `Task.Run` body once: a
   `script_internal_call` binding must throw `InvalidOperationException` there.
 - `scripts_api_search` finds the new member with its summary.
+- `unravel-tests --suite "script bindings"` passes: every extern under `engine_data/data/scripts` is
+  registered under its type's full name and the method's name, so none throws `MissingMethodException`.

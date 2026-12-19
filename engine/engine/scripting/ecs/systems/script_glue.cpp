@@ -12,10 +12,8 @@ auto get_script_scene() -> scene&
     return engine::context().get_cached<script_system>().get_script_scene();
 }
 
-auto script_system::bind_internal_calls(rtti::context& ctx) -> bool
+void register_script_bindings()
 {
-    APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
-
     register_core_runtime_script_bindings();
     register_scene_script_bindings();
     register_entity_script_bindings();
@@ -58,7 +56,13 @@ auto script_system::bind_internal_calls(rtti::context& ctx) -> bool
     register_ui_element_script_bindings();
     register_ui_event_script_bindings();
     register_ui_data_model_script_bindings();
+}
 
+auto script_system::bind_internal_calls(rtti::context& ctx) -> bool
+{
+    APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
+
+    register_script_bindings();
     return true;
 }
 

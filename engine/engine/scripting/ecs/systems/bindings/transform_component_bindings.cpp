@@ -431,7 +431,7 @@ auto internal_m2n_get_skew_global(entt::entity id) -> math::vec3
     return {};
 }
 
-void internal_m2n_setl_skew_globa(entt::entity id, const math::vec3& value)
+void internal_m2n_set_skew_global(entt::entity id, const math::vec3& value)
 {
     if(auto comp = safe_get_component<transform_component>(id))
     {
@@ -528,7 +528,7 @@ void register_transform_component_script_bindings()
 
     // Skew
     reg.add_internal_call("internal_m2n_get_skew_global", script_internal_call(internal_m2n_get_skew_global));
-    reg.add_internal_call("internal_m2n_set_skew_globa", script_internal_call(internal_m2n_setl_skew_globa));
+    reg.add_internal_call("internal_m2n_set_skew_global", script_internal_call(internal_m2n_set_skew_global));
     reg.add_internal_call("internal_m2n_get_skew_local", script_internal_call(internal_m2n_get_skew_local));
     reg.add_internal_call("internal_m2n_set_skew_local", script_internal_call(internal_m2n_set_skew_local));
 }

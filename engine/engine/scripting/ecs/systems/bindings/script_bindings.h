@@ -9,6 +9,12 @@
 namespace unravel
 {
 
+/**
+ * @brief Registers every internal call the engine's C# scripts declare. It only fills the name-to-function registry
+ *        scripts bind against when they load, so it needs no .NET runtime.
+ */
+void register_script_bindings();
+
 void register_core_runtime_script_bindings();
 void register_scene_script_bindings();
 void register_entity_script_bindings();

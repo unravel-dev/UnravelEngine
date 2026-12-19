@@ -1419,7 +1419,7 @@ void internal_m2n_particle_emitter_set_size_axes(entt::entity id, const math::ve
     }
 }
 
-auto internal_m2n_particle_emitter_get_rotation(entt::entity id) -> managed_range
+auto internal_m2n_particle_emitter_get_start_rotation(entt::entity id) -> managed_range
 {
     if(auto comp = safe_get_component<particle_emitter_component>(id))
     {
@@ -1429,7 +1429,7 @@ auto internal_m2n_particle_emitter_get_rotation(entt::entity id) -> managed_rang
     return {};
 }
 
-void internal_m2n_particle_emitter_set_rotation(entt::entity id, managed_range value)
+void internal_m2n_particle_emitter_set_start_rotation(entt::entity id, managed_range value)
 {
     if(auto comp = safe_get_component<particle_emitter_component>(id))
     {
@@ -3269,10 +3269,10 @@ void register_particle_emitter_component_script_bindings()
                             script_internal_call(internal_m2n_particle_emitter_get_size_axes));
     reg.add_internal_call("internal_m2n_particle_emitter_set_size_axes",
                             script_internal_call(internal_m2n_particle_emitter_set_size_axes));
-    reg.add_internal_call("internal_m2n_particle_emitter_get_rotation",
-                            script_internal_call(internal_m2n_particle_emitter_get_rotation));
-    reg.add_internal_call("internal_m2n_particle_emitter_set_rotation",
-                            script_internal_call(internal_m2n_particle_emitter_set_rotation));
+    reg.add_internal_call("internal_m2n_particle_emitter_get_start_rotation",
+                            script_internal_call(internal_m2n_particle_emitter_get_start_rotation));
+    reg.add_internal_call("internal_m2n_particle_emitter_set_start_rotation",
+                            script_internal_call(internal_m2n_particle_emitter_set_start_rotation));
     reg.add_internal_call("internal_m2n_particle_emitter_get_spin_speed",
                             script_internal_call(internal_m2n_particle_emitter_get_spin_speed));
     reg.add_internal_call("internal_m2n_particle_emitter_set_spin_speed",

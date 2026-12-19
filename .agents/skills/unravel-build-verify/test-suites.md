@@ -16,6 +16,7 @@ the browser page's Node tests are in [players-and-ci.md](players-and-ci.md).
 - ECS, scenes and math
 - Physics, animation, audio
 - Input and UI
+- Scripting
 - Threading and profiler
 - Agent docs
 - Visual tests
@@ -215,6 +216,12 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 | `input virtual controls` | the virtual gamepad and pointer zones |
 | `ui document order` | draw and input order of screen-space documents |
 | `ui system lifecycle` | the UI system outside its initialised lifetime |
+
+## Scripting
+
+| Suite | Covers |
+|-------|--------|
+| `script bindings` | every C# internal call under `engine_data/data/scripts` is registered by `register_script_bindings` under the name the weaver binds (`Namespace.Type::method`); the scan that reads the declarations |
 
 ## Threading and profiler
 
