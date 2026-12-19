@@ -810,4 +810,35 @@ public class AudioClip : Asset<AudioClip>
     private static extern float internal_m2n_audio_clip_get_length(Guid uid);
 }
 
+/// <summary>
+/// Video clip asset handle: a video a <see cref="VideoPlayerComponent"/> plays. Reading its length or size loads the
+/// clip, its whole compressed video included, as a player that plays it does.
+/// </summary>
+public class VideoClip : Asset<VideoClip>
+{
+    /// <summary>
+    /// The length of the video clip in seconds; 0 for a clip that did not load.
+    /// </summary>
+    public double length => internal_m2n_video_clip_get_length(uid);
+
+    /// <summary>
+    /// The width of the video's pictures in pixels; 0 for a clip that did not load.
+    /// </summary>
+    public int width => internal_m2n_video_clip_get_width(uid);
+
+    /// <summary>
+    /// The height of the video's pictures in pixels; 0 for a clip that did not load.
+    /// </summary>
+    public int height => internal_m2n_video_clip_get_height(uid);
+
+    [MethodImpl(MethodImplOptions.InternalCall)]
+    private static extern double internal_m2n_video_clip_get_length(Guid uid);
+
+    [MethodImpl(MethodImplOptions.InternalCall)]
+    private static extern int internal_m2n_video_clip_get_width(Guid uid);
+
+    [MethodImpl(MethodImplOptions.InternalCall)]
+    private static extern int internal_m2n_video_clip_get_height(Guid uid);
+}
+
 }

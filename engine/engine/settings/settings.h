@@ -411,6 +411,9 @@ struct settings
         /// The graphics APIs the build ships shaders for, in the order the game tries them when it starts. Empty:
         /// every API of its platform ships, and the platform's own choice among them starts.
         std::vector<preferred_renderer> renderers;
+        /// Whether the game opens the GPU's video decoder at start (boot_config::video_decode): the build ships a
+        /// Video Clip.
+        bool video_decode{false};
 
         friend auto operator==(const build_settings& lhs, const build_settings& rhs) -> bool = default;
     } build;

@@ -675,18 +675,6 @@ void same_line_or_wrap(float next_width)
     }
 }
 
-auto draw_icon_button(const char* id, const char* icon, const char* tooltip, bool is_enabled) -> bool
-{
-    const float side = ImGui::GetFrameHeight();
-    ImGui::BeginDisabled(!is_enabled);
-    const bool is_pressed = ImGui::Button(id, ImVec2(side, side));
-    const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-    ImGui::RenderIconCentered(ImGui::GetWindowDrawList(), rect.GetCenter(), icon, ImGui::GetColorU32(ImGuiCol_Text));
-    ImGui::EndDisabled();
-    ImGui::SetItemTooltipEx("%s", tooltip);
-    return is_pressed;
-}
-
 auto draw_primary_button(const char* label, const char* tooltip, bool is_enabled) -> bool
 {
     constexpr float ACTIVE_SHADE = 0.85f;

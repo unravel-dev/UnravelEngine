@@ -44,6 +44,7 @@
 #include <engine/rendering/ecs/components/trail_component.h>
 #include <engine/rendering/ecs/systems/camera_system.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
+#include <engine/video/ecs/components/video_player_component.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/material_graph/material_graph_compiler.h>
@@ -250,15 +251,20 @@ void add_missing(const std::string& document,
     }
 }
 
-void add_joint_problems(entt::registry& registry, const std::string& document, audit::document_scan& out)
+/// Adds to @p out the problem @p find_problem names for each @p Component of @p registry, at its entity.
+template<typename Component, typename Find>
+void add_entity_problems(entt::registry& registry,
+                         const std::string& document,
+                         const Find& find_problem,
+                         std::vector<audit::entity_problem>& out)
 {
-    for(const auto entity : registry.view<joint_component>())
+    for(const auto entity : registry.view<Component>())
     {
         const entt::handle handle(registry, entity);
-        const auto problem = find_joint_problem(handle.get<joint_component>());
+        const auto problem = find_problem(handle.get<Component>());
         if(!problem.empty())
         {
-            out.joints.push_back({document, audit_entity_uid(handle), make_audit_entity_path(handle), std::string(problem)});
+            out.push_back({document, audit_entity_uid(handle), make_audit_entity_path(handle), std::string(problem)});
         }
     }
 }
@@ -1069,7 +1075,14 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     }
     auto& registry = *scratch.registry;
     add_missing(document.key, recorder.get_missing(), collect_entity_paths(registry), out);
-    add_joint_problems(registry, document.key, out);
+    add_entity_problems<joint_component>(registry, document.key, &find_joint_problem, out.joints);
+    add_entity_problems<video_player_component>(registry,
+                                                document.key,
+                                                [](const video_player_component& player)
+                                                {
+                                                    return find_video_audio_problem(player.get_audio_source());
+                                                },
+                                                out.silent_video_audio);
     add_emitter_material_problems(registry, document.key, out);
     add_emitter_collisions(registry, document.key, out);
     add_terrain_holes(registry, document.key, out);

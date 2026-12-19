@@ -11,6 +11,7 @@
 #include <engine/foliage/foliage_type.h>
 #include <engine/rendering/feature_limits.h>
 #include <engine/settings/settings.h>
+#include <engine/video/video_clip.h>
 #include <filesystem/filesystem.h>
 #include <hpp/uuid.hpp>
 
@@ -87,6 +88,16 @@ struct render_texture_facts
     std::uint32_t height{};
 };
 
+/// A compiled Video Clip's description: what a decoder must take to play it.
+struct video_facts
+{
+    video_codec codec{video_codec::h264};
+    std::uint32_t width{};
+    std::uint32_t height{};
+    std::uint32_t bit_depth{8};
+    video_chroma chroma{video_chroma::yuv420};
+};
+
 /// What the run read from an asset's compiled file.
 struct asset_facts
 {
@@ -94,6 +105,7 @@ struct asset_facts
     hpp::optional<render_texture_facts> render_texture;
     hpp::optional<audio_facts> audio;
     hpp::optional<mesh_facts> mesh;
+    hpp::optional<video_facts> video;
 };
 
 /// A project asset as the asset database describes it.
@@ -396,6 +408,8 @@ struct document_scan
     std::size_t documents{};
     std::vector<missing_reference> missing;
     std::vector<entity_problem> joints;
+    /// The Video Players whose Audio Source entity plays no sound, with why.
+    std::vector<entity_problem> silent_video_audio;
     std::vector<feature_use> features;
     std::vector<audio_source_use> audio_sources;
     std::vector<camera_depth_range> cameras;

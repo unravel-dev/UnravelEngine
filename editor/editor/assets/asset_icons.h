@@ -57,6 +57,10 @@ auto get_asset_icon() -> const char*
     {
         return ICON_MDI_MUSIC_NOTE;
     }
+    else if constexpr(std::is_same_v<T, video_clip>)
+    {
+        return ICON_MDI_FILMSTRIP;
+    }
     else if constexpr(std::is_same_v<T, font>)
     {
         return ICON_MDI_FORMAT_FONT;

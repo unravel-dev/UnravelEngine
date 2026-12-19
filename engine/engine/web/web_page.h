@@ -29,4 +29,7 @@ ENGINE_EXPORT auto get_message_count() -> int;
 /// Takes the oldest message the page posted; empty when none waits.
 ENGINE_EXPORT auto take_message() -> std::string;
 
+/// Takes over text the page allocated for the game (stringToNewUTF8) and frees it; empty for null.
+ENGINE_EXPORT auto take_text(char* text) -> std::string;
+
 } // namespace unravel::web_page

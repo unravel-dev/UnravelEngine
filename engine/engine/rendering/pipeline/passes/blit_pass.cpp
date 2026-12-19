@@ -23,13 +23,13 @@ auto blit_pass::init(rtti::context& ctx) -> bool
 
 auto blit_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::frame_buffer::ptr
 {
-    const auto& input_fb = params.input;
-    if(!input_fb)
+    const auto& input = params.input;
+    if(!input)
     {
         return nullptr;
     }
     auto actual_output =
-        get_output_frame_buffer(rview, "BLIT_OUTPUT", input_fb, params.output, input_fb->get_texture()->info.format);
+        get_output_frame_buffer(rview, "BLIT_OUTPUT", input->get_size(), params.output, input->info.format);
 
     gfx::render_pass pass("Blit/Pass");
     pass.bind(actual_output.get());
@@ -55,7 +55,7 @@ auto blit_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::f
         bgfx::discard();
         return actual_output;
     }
-    gfx::set_texture(blit_program_.s_input, 0, input_fb->get_texture());
+    gfx::set_texture(blit_program_.s_input, 0, input);
 
     auto topology = gfx::clip_quad(1.0f);
 

@@ -38,7 +38,7 @@ script from memory of another engine's API.
    fields by name, at their exact C# type (byte, short, long, double ... with
    their ranges), Vector2/3/4, Color, LayerMask, Entity (an entity id, or
    null), assets (Prefab, Texture, Material, Mesh, AnimationClip, Scene,
-   PhysicsMaterial, AudioClip, Font: a key such as app:/data/Prefabs/Enemy.pfb,
+   PhysicsMaterial, AudioClip, VideoClip, Font: a key such as app:/data/Prefabs/Enemy.pfb,
    or null), Gradient (as a color gradient of a component is written), strings
    and enums by value name (a [Flags] enum's flags separated by commas, as
    "Ground, Water" reads). Undo puts the fields back.

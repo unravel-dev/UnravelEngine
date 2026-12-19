@@ -3,6 +3,7 @@
 
 #include <engine/meta/animation/animation.hpp>
 #include <engine/meta/audio/audio_clip.hpp>
+#include <engine/meta/video/video_clip.hpp>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/physics/physics_material.hpp>
@@ -626,6 +627,28 @@ auto load_from_file<audio_clip>(tpp::thread_pool& pool, asset_handle<audio_clip>
                                          });
 
             return create_job.get();
+        }, mode);
+}
+
+template<>
+auto load_from_file<video_clip>(tpp::thread_pool& pool, asset_handle<video_clip>& output,
+                                 const std::string& key, load_mode mode) -> bool
+{
+    return detail::schedule_load<video_clip>(pool, output, key, {}, source_fallback::none,
+        [](const std::string& path) -> std::shared_ptr<video_clip>
+        {
+            auto clip = std::make_shared<video_clip>();
+            if(!load_from_file_bin(path, *clip))
+            {
+                APPLOG_ERROR("Failed to load video clip {}: it is not a compiled video clip.", path);
+                return nullptr;
+            }
+            if(const std::string problem = get_video_clip_problem(*clip); !problem.empty())
+            {
+                APPLOG_ERROR("Failed to load video clip {}. {}", path, problem);
+                return nullptr;
+            }
+            return clip;
         }, mode);
 }
 

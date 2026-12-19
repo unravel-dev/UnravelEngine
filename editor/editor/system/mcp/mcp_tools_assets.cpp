@@ -35,6 +35,7 @@
 #include <engine/foliage/foliage_type.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/animation/animation.h>
 #include <filesystem/filesystem.h>
 
@@ -58,13 +59,14 @@ struct asset_type_entry
     const std::vector<std::string>& (*formats)();
 };
 
-const std::array<asset_type_entry, 16> k_asset_types{{
+const std::array<asset_type_entry, 17> k_asset_types{{
     {"texture", &ex::get_suported_formats<gfx::texture>},
     {"mesh", &ex::get_suported_formats<mesh>},
     {"material", &ex::get_suported_formats<material>},
     {"prefab", &ex::get_suported_formats<prefab>},
     {"scene", &ex::get_suported_formats<scene_prefab>},
     {"audio_clip", &ex::get_suported_formats<audio_clip>},
+    {"video_clip", &ex::get_suported_formats<video_clip>},
     {"animation_clip", &ex::get_suported_formats<animation_clip>},
     {"animation_controller", &ex::get_suported_formats<animation_controller>},
     {"physics_material", &ex::get_suported_formats<physics_material>},

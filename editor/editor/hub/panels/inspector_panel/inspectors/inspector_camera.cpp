@@ -29,33 +29,17 @@ constexpr const char* CAMERA_ORDER_ROW = "order";
 constexpr const char* CAMERA_VIEWPORT_RECT_ROW = "viewport_rect";
 constexpr const char* CAMERA_BACKGROUND_ROW = "background";
 
-/// Whether the asset at @p key suits a camera's Target: only a Render Texture takes a camera's image.
-auto get_camera_target_fit(const std::string& key) -> asset_fit
-{
-    if(is_render_texture_key(key))
-    {
-        return {asset_fit::state::fits, "The camera renders into it."};
-    }
-    return {asset_fit::state::unfit, "An image texture: a camera renders only into a Render Texture."};
-}
-
 /// The Target's picker offers Render Textures, and a Target that holds another texture says so at its row.
 void add_target_notes(const camera_component& data, row_notes& notes)
 {
-    notes.set_fit_rule(CAMERA_TARGET_ROW,
-                       {"Render Texture",
-                        [](const std::string& key)
-                        {
-                            return get_camera_target_fit(key);
-                        }});
-    if(!data.has_target() || is_render_texture_key(data.get_target().id()))
-    {
-        return;
-    }
-    row_note note;
-    note.text = "This texture is an image, not a Render Texture, so the camera renders nothing. Pick a Render "
-                "Texture, or make one with Create > Render Texture in the Content Browser.";
-    notes.add(CAMERA_TARGET_ROW, std::move(note));
+    add_render_texture_row_notes(
+        notes,
+        CAMERA_TARGET_ROW,
+        data.get_target().id(),
+        {.fits = "The camera renders into it.",
+         .unfit = "An image texture: a camera renders only into a Render Texture.",
+         .image_warning = "This texture is an image, not a Render Texture, so the camera renders nothing. Pick a "
+                          "Render Texture, or make one with Create > Render Texture in the Content Browser."});
 }
 
 /// A Transparent background over a Target that keeps no alpha says so at its row.

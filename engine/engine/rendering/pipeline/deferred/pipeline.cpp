@@ -693,7 +693,8 @@ void deferred::finish_camera_image(const run_context& run, const lit_scene& lit)
     if(run.params.finishes_with_scene_light)
     {
         // The light's alpha is temporal AA's data, not coverage.
-        blit_pass_.run(run.rview, {.input = resolved, .output = run.output, .alpha = blit_pass::alpha_mode::opaque});
+        blit_pass_.run(run.rview,
+                       {.input = resolved->get_texture(), .output = run.output, .alpha = blit_pass::alpha_mode::opaque});
     }
     else
     {

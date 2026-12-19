@@ -235,6 +235,9 @@ bool IsReadonly();
 /// Draws an icon so that its drawn shape, not its text box, is centered on the point. The icon
 /// font sits lower in the line than the text fonts, so a centered text box leaves icons off center.
 void RenderIconCentered(ImDrawList* draw_list, const ImVec2& center, const char* icon, ImU32 color);
+/// A square button of the frame's height with @p icon centered on it, saying @p tooltip on hover.
+/// @return True when clicked.
+bool IconButton(const char* id, const char* icon, const char* tooltip, bool is_enabled = true);
 /// Opens a scope whose values are shown and not edited: sliders, drags and text inputs take no edit, and text is
 /// drawn muted. A scope inside a read-only one is read only whatever it asks for.
 void PushReadonly(bool _enabled);

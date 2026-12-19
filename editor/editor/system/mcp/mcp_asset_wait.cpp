@@ -7,6 +7,7 @@
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_reader.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/ecs/prefab.h>
 #include <engine/physics/physics_material.h>
 #include <engine/foliage/foliage_store.h>
@@ -103,6 +104,7 @@ using loadable_asset_types = asset_type_list<material,
                                              gfx::texture,
                                              gfx::shader,
                                              audio_clip,
+                                             video_clip,
                                              animation_clip,
                                              animation_controller,
                                              physics_material,

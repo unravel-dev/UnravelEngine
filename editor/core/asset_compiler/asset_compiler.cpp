@@ -11,6 +11,7 @@
 #include "generated_asset.h"
 #include "bimg/bimg.h"
 #include "importers/mesh_importer.h"
+#include "importers/video/mp4_reader.h"
 
 #include <bx/string.h>
 
@@ -25,6 +26,7 @@
 #include <serialization/document_convert.h>
 #include <filesystem/file_istream.h>
 #include <filesystem/file_ostream.h>
+#include <filesystem/mapped_file.h>
 
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/engine.h>
@@ -45,6 +47,7 @@
 #include <engine/meta/rendering/mesh.hpp>
 #include <engine/meta/rendering/render_texture.hpp>
 #include <engine/meta/rendering/shader_variants.hpp>
+#include <engine/meta/video/video_clip.hpp>
 
 #include <engine/meta/scripting/script.hpp>
 
@@ -3429,6 +3432,93 @@ auto get_editor_audio_compile_parameters(const fs::path& key) -> std::string
 {
     const auto source = resolve_input_file(key);
     return get_audio_compile_parameters(resolve_editor_audio_compression(key, read_audio_importer(source)), get_audio_codec(source));
+}
+
+namespace
+{
+/**
+ * @brief The Video Clip of the source file at @p absolute_path for a game on @p platform: its video track's pictures,
+ * or in a browser its description and the file whole. False with the reason when the file does not read.
+ */
+auto read_video_source(const fs::path& absolute_path, target_platform platform, video_clip& clip, std::string& error)
+    -> bool
+{
+    fs::mapped_file source;
+    if(!source.open(absolute_path, error))
+    {
+        return false;
+    }
+    if(!keeps_video_source_file(platform))
+    {
+        return importer::read_mp4_video(source.data(), std::size_t(source.size()), clip, error);
+    }
+    if(!importer::read_mp4_video_description(source.data(), std::size_t(source.size()), clip, error))
+    {
+        return false;
+    }
+    clip.parameter_sets.clear();
+    clip.container.assign(source.data(), source.data() + source.size());
+    return true;
+}
+
+/// What a clip's manifest records of how it compiled: a browser's holds the source file, every other its pictures.
+auto get_video_compile_parameters(target_platform platform) -> std::string
+{
+    return keeps_video_source_file(platform) ? "browser" : "";
+}
+} // namespace
+
+auto keeps_video_source_file(target_platform platform) -> bool
+{
+    return platform == target_platform::web;
+}
+
+auto is_video_clip_compiled_for(const fs::path& key, const fs::path& output, target_platform platform) -> bool
+{
+    return is_compiled_with<video_clip>(key, output, get_video_compile_parameters(platform));
+}
+
+template<>
+auto compile<video_clip>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+{
+    return compile_video_clip(key, output, target_platform::desktop);
+}
+
+auto compile_video_clip(const fs::path& key, const fs::path& output, target_platform platform) -> bool
+{
+    APP_SCOPE_PERF("Compile Video Clip");
+    const auto absolute_path = resolve_input_file(key);
+    const std::string str_input = absolute_path.string();
+    // Before the source is read: an edit during the compile leaves a manifest the source no longer matches.
+    const auto manifest = make_manifest<video_clip>(absolute_path, get_video_compile_parameters(platform));
+    video_clip clip;
+    std::string error;
+    if(!read_video_source(absolute_path, platform, clip, error))
+    {
+        APPLOG_ERROR("Failed compilation of {0} with error: {1}.", str_input, error);
+        return false;
+    }
+    fs::error_code folder_error;
+    fs::create_directories(output.parent_path(), folder_error);
+    fs::error_code err;
+    asset_writer::atomic_write_file(output, [&](const fs::path& temp) -> void
+    {
+        if(!save_to_file_bin(temp.string(), clip))
+        {
+            throw std::runtime_error("could not write " + temp.string());
+        }
+    }, err);
+    if(err)
+    {
+        APPLOG_ERROR("Failed compilation of {0} -> {1} with error: {2}.", str_input, output.filename().string(), err.message());
+        return false;
+    }
+    if(!write_manifest(output, manifest))
+    {
+        APPLOG_ERROR("Failed to write the manifest of the compiled Video Clip {0}.", output.string());
+        return false;
+    }
+    return true;
 }
 
 template<>

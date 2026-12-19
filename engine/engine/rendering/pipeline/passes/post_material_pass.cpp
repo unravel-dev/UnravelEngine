@@ -91,7 +91,7 @@ auto post_material_pass::run(gfx::render_view& rview,
     // The last material writes the location's colour itself, through a frame buffer of that texture alone: a depth the
     // location's frame buffer holds is one the materials read.
     const auto& output = rview.fbo_acquire_transient("POST_MATERIAL_OUT_" + suffix, {color});
-    blit.run(rview, {.input = params.color, .output = ping});
+    blit.run(rview, {.input = params.color->get_texture(), .output = ping});
 
     const math::mat4 inverse_view_proj = cam.get_inverse_view_projection_relative();
     const auto& black = default_textures::get().black_texture();

@@ -13,6 +13,7 @@
 #include <engine/ecs/scene.h>
 #include <engine/engine.h>
 #include <engine/meta/ecs/entity.hpp>
+#include <engine/rendering/render_texture.h>
 #include "imgui/imgui.h"
 #include "inspectors.h"
 
@@ -298,6 +299,30 @@ void row_notes::add(std::string property, row_note note)
 void row_notes::set_fit_rule(std::string property, asset_fit_rule rule)
 {
     get_row(std::move(property)).fit_rule = std::move(rule);
+}
+
+void add_render_texture_row_notes(row_notes& notes,
+                                  const std::string& property,
+                                  const std::string& value_key,
+                                  const render_texture_row_text& text)
+{
+    notes.set_fit_rule(property,
+                       {"Render Texture",
+                        [fits = text.fits, unfit = text.unfit](const std::string& key) -> asset_fit
+                        {
+                            if(is_render_texture_key(key))
+                            {
+                                return {asset_fit::state::fits, fits};
+                            }
+                            return {asset_fit::state::unfit, unfit};
+                        }});
+    if(value_key.empty() || is_render_texture_key(value_key))
+    {
+        return;
+    }
+    row_note note;
+    note.text = text.image_warning;
+    notes.add(property, std::move(note));
 }
 
 auto row_notes::find_row(const void* object, const std::string& property) -> const row*

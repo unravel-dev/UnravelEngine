@@ -235,6 +235,7 @@ auto boot_config_from_settings(const settings& project_settings) -> boot_config
     result.renderer = project_settings.graphics.renderer.get_for_current_platform();
     result.physics = project_settings.physics.backend;
     result.shipped_renderers = project_settings.build.renderers;
+    result.video_decode = project_settings.build.video_decode;
     return result;
 }
 

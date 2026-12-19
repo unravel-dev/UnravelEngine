@@ -641,7 +641,7 @@ void audit_panel::draw_issue_header(rtti::context& ctx, const audit::issue& item
     const float button = ImGui::GetFrameHeight();
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     ImGui::SameLine(ImMax(ImGui::GetCursorPosX(), ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - button * 3.0f - spacing * 2.0f));
-    if(draw_icon_button("##audit_show", ICON_MDI_OPEN_IN_NEW, "Show what the issue is about: the asset, the entity, the script line or the setting."))
+    if(ImGui::IconButton("##audit_show", ICON_MDI_OPEN_IN_NEW, "Show what the issue is about: the asset, the entity, the script line or the setting."))
     {
         open_subject(ctx, item);
     }
@@ -649,7 +649,7 @@ void audit_panel::draw_issue_header(rtti::context& ctx, const audit::issue& item
     auto& manager = ctx.get_cached<audit_manager>();
     if(item.is_ignored)
     {
-        if(draw_icon_button("##audit_unignore", ICON_MDI_EYE_OUTLINE, "Stop ignoring the issue: remove it from the project's audit settings."))
+        if(ImGui::IconButton("##audit_unignore", ICON_MDI_EYE_OUTLINE, "Stop ignoring the issue: remove it from the project's audit settings."))
         {
             std::string error;
             const bool is_done = manager.unignore(item.get_id(), error);
@@ -658,7 +658,7 @@ void audit_panel::draw_issue_header(rtti::context& ctx, const audit::issue& item
     }
     else
     {
-        if(draw_icon_button("##audit_ignore_button",
+        if(ImGui::IconButton("##audit_ignore_button",
                             ICON_MDI_EYE_OFF_OUTLINE,
                             "Ignore the issue on purpose. The reason goes into settings/audit.cfg, which the project shares "
                             "in version control."))
@@ -668,7 +668,7 @@ void audit_panel::draw_issue_header(rtti::context& ctx, const audit::issue& item
         draw_ignore_popup(ctx, item);
     }
     ImGui::SameLine();
-    if(draw_icon_button("##audit_copy", ICON_MDI_CONTENT_COPY, "Copy the issue as text, with what to do, its rule and its id."))
+    if(ImGui::IconButton("##audit_copy", ICON_MDI_CONTENT_COPY, "Copy the issue as text, with what to do, its rule and its id."))
     {
         ImGui::SetClipboardText(make_issue_text(item).c_str());
     }

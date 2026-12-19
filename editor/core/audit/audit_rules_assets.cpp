@@ -4,6 +4,7 @@
 
 #include <asset_compiler/audio_compression.h>
 #include <asset_compiler/texture_target.h>
+#include <deploy/keys.h>
 #include <deploy/texture_variants.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <logging/logging.h>
@@ -380,6 +381,120 @@ void check_audio(rule_context& context)
     }
 }
 
+/// Why the game @p profile builds decodes no video, as a sentence; empty when it decodes some. The browser player plays
+/// video in the page's video element, on every graphics API.
+auto describe_missing_video_decoder(const profile_record& profile) -> std::string
+{
+    if(profile.platform == target_platform::web)
+    {
+        return {};
+    }
+    const auto& renderers = profile.resolved.build.renderers;
+    const bool is_opengl_alone = !renderers.empty() && std::all_of(renderers.begin(),
+                                                                   renderers.end(),
+                                                                   [](preferred_renderer renderer)
+                                                                   {
+                                                                       return renderer == preferred_renderer::opengl;
+                                                                   });
+    return is_opengl_alone ? "The build starts on OpenGL alone, which decodes no video." : std::string{};
+}
+
+/// What keeps many devices of @p platform from decoding a clip of @p facts, as a sentence; empty when most decode it.
+auto describe_limited_video_decode(const video_facts& facts, target_platform platform) -> std::string
+{
+    if(facts.codec == video_codec::h264 && (facts.bit_depth > 8 || facts.chroma != video_chroma::yuv420))
+    {
+        return fmt::format("It is {}-bit {} H.264, which most graphics processors and browsers do not decode.",
+                           facts.bit_depth,
+                           get_video_chroma_name(facts.chroma));
+    }
+    if(platform == target_platform::web && (facts.codec == video_codec::h265 || facts.codec == video_codec::vp9))
+    {
+        return fmt::format("It is {}, which only some browsers play.", get_video_codec_name(facts.codec));
+    }
+    if(platform == target_platform::android && facts.chroma != video_chroma::yuv420)
+    {
+        return fmt::format("Its chroma is {}, which few phones decode.", get_video_chroma_name(facts.chroma));
+    }
+    if(facts.codec == video_codec::av1)
+    {
+        return "It is AV1, which only devices of the last few years decode.";
+    }
+    return {};
+}
+
+/// Reports @p asset under @p rule_id for one profile, @p profile, with @p message.
+void add_profile_issue(rule_context& context,
+                       const char* rule_id,
+                       const asset_record& asset,
+                       const profile_record& profile,
+                       std::string message)
+{
+    auto item = context.make(rule_id, make_asset_subject(asset), std::move(message));
+    item.profiles.push_back(profile.name);
+    context.add(std::move(item));
+}
+
+/// The Video Clip rules a clip of @p facts breaks in the game @p profile builds.
+void check_video_for(rule_context& context, const asset_record& asset, const video_facts& facts, const profile_record& profile)
+{
+    if(const auto missing = describe_missing_video_decoder(profile); !missing.empty())
+    {
+        add_profile_issue(context, rules::VIDEO_NO_DECODER, asset, profile, missing);
+    }
+    else if(const auto limited = describe_limited_video_decode(facts, profile.platform); !limited.empty())
+    {
+        add_profile_issue(context, rules::VIDEO_LIMITED_DECODE, asset, profile, limited);
+    }
+    const auto side = std::max(facts.width, facts.height);
+    const auto max_side = context.get_threshold(rules::VIDEO_LARGE_PICTURE, thresholds::MAX_SIDE, profile.platform);
+    if(max_side > 0 && static_cast<std::int64_t>(side) > max_side)
+    {
+        add_profile_issue(context,
+                          rules::VIDEO_LARGE_PICTURE,
+                          asset,
+                          profile,
+                          fmt::format("Its pictures are {} x {} pixels, over this platform's {}-pixel guideline.",
+                                      facts.width,
+                                      facts.height,
+                                      max_side));
+    }
+    const auto max_bytes = context.get_threshold(rules::VIDEO_LARGE_FILE, thresholds::MAX_FILE_BYTES, profile.platform);
+    if(max_bytes > 0 && static_cast<std::int64_t>(asset.compiled_size) > max_bytes)
+    {
+        add_profile_issue(context,
+                          rules::VIDEO_LARGE_FILE,
+                          asset,
+                          profile,
+                          fmt::format("It takes {} in memory while it plays, over this platform's {} guideline.",
+                                      format_bytes(asset.compiled_size),
+                                      format_bytes(static_cast<std::uint64_t>(max_bytes))));
+    }
+}
+
+void check_video(rule_context& context)
+{
+    for(const auto& asset : context.get_input().assets)
+    {
+        if(!deployment::is_asset_key<video_clip>(asset.key))
+        {
+            continue;
+        }
+        if(!asset.facts.video)
+        {
+            context.count_unread();
+            continue;
+        }
+        for(const auto& profile : context.get_input().profiles)
+        {
+            if(is_shipped_by(profile, asset.key))
+            {
+                check_video_for(context, asset, *asset.facts.video, profile);
+            }
+        }
+    }
+}
+
 /// The guideline a mesh's morph targets pass on @p profile's platform, as a sentence; empty when they keep to it.
 auto describe_heavy_morphs(rule_context& context, const mesh_facts& facts, const profile_record& profile) -> std::string
 {
@@ -610,6 +725,7 @@ void check_assets(rule_context& context)
     check_textures(context);
     check_render_textures(context);
     check_audio(context);
+    check_video(context);
     check_meshes(context);
     check_heavy_morphs(context);
     if(context.is_enabled(rules::DUPLICATE_FILES))

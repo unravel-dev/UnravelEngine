@@ -198,7 +198,9 @@ public:
 
     /// Re-applies every voice's gain after the mixer changed.
     void set_bus_gains(const bus_gains& gains);
+    /// Pauses every playing voice (the game paused); a voice paused already is left as it is.
     void pause_all();
+    /// Starts again the voices pause_all paused; one paused on its own, by a script or a Video Player, stays paused.
     void resume_all();
     /// Stops every voice and forgets the clip limits (a play session ended).
     void stop_all();
@@ -230,6 +232,8 @@ private:
         uint32_t generation = 1;
         /// Play order, for oldest-first freeing.
         uint64_t serial = 0;
+        /// Paused by pause_all, which resume_all starts again.
+        bool is_held = false;
     };
 
     struct clip_limit

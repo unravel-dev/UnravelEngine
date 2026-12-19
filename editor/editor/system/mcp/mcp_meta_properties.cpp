@@ -8,6 +8,7 @@
 #include <engine/animation/animation.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/ecs/prefab.h>
 #include <engine/layers/layer_mask.h>
 #include <engine/physics/ecs/components/physics_component.h>
@@ -1193,6 +1194,7 @@ auto codecs() -> const std::unordered_map<entt::id_type, value_codec>&
         add(entt::type_id<asset_handle<foliage_store>>(), make_handle_codec<foliage_store>());
         add(entt::type_id<asset_handle<font>>(), make_handle_codec<font>());
         add(entt::type_id<asset_handle<audio_clip>>(), make_handle_codec<audio_clip>());
+        add(entt::type_id<asset_handle<video_clip>>(), make_handle_codec<video_clip>());
         add(entt::type_id<asset_handle<animation_clip>>(), make_handle_codec<animation_clip>());
         add(entt::type_id<asset_handle<animation_controller>>(), make_handle_codec<animation_controller>());
         add(entt::type_id<asset_handle<material>>(), make_handle_codec<material>());

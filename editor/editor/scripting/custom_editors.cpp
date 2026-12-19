@@ -11,6 +11,7 @@
 #include <engine/animation/animation_controller.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/ecs/prefab.h>
 #include <engine/ecs/scene.h>
 #include <engine/physics/physics_material.h>
@@ -1171,6 +1172,7 @@ auto find_asset_field_drawer(const std::string& type_name) -> asset_field_drawer
         {"Scene",               &draw_asset_field<scene_prefab>},
         {"PhysicsMaterial",     &draw_asset_field<physics_material>},
         {"AudioClip",           &draw_asset_field<audio_clip>},
+        {"VideoClip",           &draw_asset_field<video_clip>},
         {"Font",                &draw_asset_field<font>},
     };
     // clang-format on

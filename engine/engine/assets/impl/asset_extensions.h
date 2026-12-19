@@ -27,6 +27,7 @@ struct physics_material;
 struct foliage_type;
 class foliage_store;
 struct audio_clip;
+struct video_clip;
 struct script;
 struct font;
 struct ui_tree;
@@ -82,6 +83,13 @@ template<>
 inline auto get_suported_formats<unravel::audio_clip>() -> const std::vector<std::string>&
 {
     static std::vector<std::string> formats = {".eaudioclip", ".ogg", ".wav", ".flac", ".mp3"};
+    return formats;
+}
+
+template<>
+inline auto get_suported_formats<unravel::video_clip>() -> const std::vector<std::string>&
+{
+    static std::vector<std::string> formats = {".mp4", ".m4v", ".mov"};
     return formats;
 }
 
@@ -206,6 +214,7 @@ inline auto get_all_formats() -> const std::vector<std::vector<std::string>>&
                                                                 ex::get_suported_formats<unravel::animation_clip>(),
                                                                 ex::get_suported_formats<unravel::animation_controller>(),
                                                                 ex::get_suported_formats<unravel::audio_clip>(),
+                                                                ex::get_suported_formats<unravel::video_clip>(),
                                                                 ex::get_suported_formats<unravel::font>(),
                                                                 ex::get_suported_formats<unravel::prefab>(),
                                                                 ex::get_suported_formats<unravel::scene_prefab>(),
@@ -471,6 +480,12 @@ inline auto get_format_version<unravel::audio_clip>() -> uint64_t
 }
 
 template<>
+inline auto get_format_version<unravel::video_clip>() -> uint64_t
+{
+    return 2;
+}
+
+template<>
 inline auto get_format_version<gfx::texture>() -> uint64_t
 {
     return 1;
@@ -560,6 +575,11 @@ inline auto get_format_version(const std::string& extension) -> uint64_t
     if(is_format<unravel::audio_clip>(extension))
     {
         return get_format_version<unravel::audio_clip>();
+    }
+
+    if(is_format<unravel::video_clip>(extension))
+    {
+        return get_format_version<unravel::video_clip>();
     }
 
     if(is_format<unravel::prefab>(extension))
@@ -822,6 +842,11 @@ inline auto get_type(const std::string& ex, bool is_directory = false) -> const 
         static const std::string result = "Audio Clip";
         return result;
     }
+    if(is_format<unravel::video_clip>(ex))
+    {
+        static const std::string result = "Video Clip";
+        return result;
+    }
     if(is_format<unravel::prefab>(ex))
     {
         static const std::string result = "Prefab";
@@ -905,6 +930,10 @@ inline auto is_binary(const std::string& ex) -> bool
     if(is_format<unravel::audio_clip>(ex))
     {
         // Audio formats are typically binary
+        return true;
+    }
+    if(is_format<unravel::video_clip>(ex))
+    {
         return true;
     }
     if(is_format<gfx::shader>(ex))
@@ -1008,6 +1037,11 @@ inline auto get_type() -> const std::string&
     if constexpr(std::is_same_v<T, unravel::audio_clip>)
     {
         static const std::string result = "Audio Clip";
+        return result;
+    }
+    if constexpr(std::is_same_v<T, unravel::video_clip>)
+    {
+        static const std::string result = "Video Clip";
         return result;
     }
     if constexpr(std::is_same_v<T, unravel::prefab>)

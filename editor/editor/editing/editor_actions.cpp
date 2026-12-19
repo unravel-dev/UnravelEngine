@@ -49,6 +49,7 @@
 #include <engine/rendering/font.h>
 #include <engine/animation/animation.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/physics/physics_material.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
@@ -1913,6 +1914,7 @@ void for_each_browser_asset_type(Visitor&& visit)
                        ui_tree,
                        style_sheet,
                        audio_clip,
+                       video_clip,
                        mesh,
                        prefab,
                        animation_clip,

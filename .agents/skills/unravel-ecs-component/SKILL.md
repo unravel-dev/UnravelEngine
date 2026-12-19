@@ -82,6 +82,11 @@ inspectors and undo to `unravel-editor-panel`.
   lookups map it through `entt::find_renamed_property`, and the component's `LOAD` reads the
   former key when the new one is missing (`load_property` in
   `engine/engine/meta/ecs/components/particle_emitter_component.cpp`).
+- A setting another component already has takes that component's key, pretty name and accessors: the Video
+  Player's Auto Play is `auto_play` / `set_autoplay` / `get_autoplay`, as on the Audio Source.
+- A component added in play by a load (a scene or prefab loaded in play) gets its play hook with its default values
+  and loads its fields after (`get_or_emplace`, then the load, in `entity.cpp`): a setting that decides what play
+  does at its start, Auto Play, is read at the first update, not in the hook (`audio_source_component::update`).
 - A nested struct field needs its own `REFLECT` and `SAVE` / `LOAD` (`named_anim` in
   `engine/engine/meta/ecs/components/test_component.cpp`).
 - A reference to an entity is saved with `save_entity_reference` / `load_entity_reference`

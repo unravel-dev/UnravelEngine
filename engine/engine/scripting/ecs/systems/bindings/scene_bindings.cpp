@@ -639,6 +639,7 @@ int register_componetns = []()
     native_comp_lut::register_native_component<animation_component>("Unravel.Core.AnimationComponent");
     native_comp_lut::register_native_component<audio_listener_component>("Unravel.Core.AudioListenerComponent");
     native_comp_lut::register_native_component<audio_source_component>("Unravel.Core.AudioSourceComponent");
+    native_comp_lut::register_native_component<video_player_component>("Unravel.Core.VideoPlayerComponent");
     native_comp_lut::register_native_component<bone_component>("Unravel.Core.BoneComponent");
     native_comp_lut::register_native_component<submesh_component>("Unravel.Core.SubmeshComponent");
     native_comp_lut::register_native_component<text_component>("Unravel.Core.TextComponent");

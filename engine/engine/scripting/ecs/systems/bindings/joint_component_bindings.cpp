@@ -30,12 +30,6 @@ static_assert(sizeof(managed_joint_spring) == 28, "JointSpring in C# is 28 bytes
 static_assert(sizeof(joint_motor) == 12, "JointMotor in C# is 12 bytes.");
 static_assert(sizeof(joint_steering) == 16, "JointSteering in C# is 16 bytes.");
 
-/// The id C# sees for a body: Entity.Invalid (id 0) for none or a destroyed one, as get_entity_from_id reads back.
-auto to_script_entity(const entt::handle& body) -> entt::entity
-{
-    return body ? body.entity() : entt::entity(0);
-}
-
 auto internal_m2n_joint_get_type(entt::entity id) -> uint8_t
 {
     if(auto comp = safe_get_component<joint_component>(id))

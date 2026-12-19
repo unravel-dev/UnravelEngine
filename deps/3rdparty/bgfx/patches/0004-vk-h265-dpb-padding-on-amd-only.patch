@@ -1,0 +1,22 @@
+VK video decoder: H.265 pads the DPB to 128 pixels on AMD only
+
+AMD's HEVC decoder corrupts pictures unless the DPB is 128 aligned, so the decoder padded the coded extent of every
+H.265 session to 128 pixels on every device. NVIDIA decodes nothing into a DPB padded past the picture's coded size:
+every picture comes out zero, which shows as flat dark green. The padding now applies on AMD alone, and NVIDIA and
+Intel decode at the coded size, as they did before the padding was added.
+
+diff --git a/src/video_vk.cpp b/src/video_vk.cpp
+--- a/src/video_vk.cpp
++++ b/src/video_vk.cpp
+@@ -1724,8 +1724,9 @@ namespace bgfx { namespace vk
+ 					m_numDpbSlots = bx::min<uint32_t>(m_numDpbSlots, videoCaps.maxDpbSlots);
+ 				}
+ 
+-				// AMD HEVC decode corrupts pictures unless the DPB is 128 aligned.
+-				const uint32_t hevcAlignment = VideoCodec::H265 == m_codec ? 128 : 1;
++				// AMD HEVC decode corrupts pictures unless the DPB is 128 aligned. NVIDIA decodes nothing into a DPB
++				// padded past the picture's coded size, so the padding is AMD's alone.
++				const uint32_t hevcAlignment = VideoCodec::H265 == m_codec && BGFX_PCI_ID_AMD == s_videoVK.vendorId ? 128 : 1;
+ 				const VkExtent2D granularity = videoCaps.pictureAccessGranularity;
+ 				m_codedExtent.width  = bx::min(bx::strideAlign(bx::strideAlign(m_codedWidth,  hevcAlignment), bx::max<uint32_t>(granularity.width,  1) ), videoCaps.maxCodedExtent.width);
+ 				m_codedExtent.height = bx::min(bx::strideAlign(bx::strideAlign(m_codedHeight, hevcAlignment), bx::max<uint32_t>(granularity.height, 1) ), videoCaps.maxCodedExtent.height);

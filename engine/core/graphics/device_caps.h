@@ -62,6 +62,11 @@ struct device_caps
     std::uint8_t max_frame_buffer_attachments{};
     /// BGFX_CAPS_FORMAT_TEXTURE_* per texture format.
     std::array<std::uint32_t, bgfx::TextureFormat::Count> formats{};
+    /// The GPU's video decoder is open (bgfx::Init::videoDecode on a backend that has one).
+    bool has_video_decode{};
+    /// BGFX_CAPS_VIDEO_CODEC_* per codec: the bit depths and chroma samplings the decoder takes. Zero for a codec it
+    /// does not decode.
+    std::array<std::uint32_t, bgfx::VideoCodec::Count> video_codecs{};
     /// Rendering features turned off by name whatever the device runs (device_caps_mask::dropped_features).
     std::vector<std::string> dropped_features;
 
@@ -84,6 +89,10 @@ struct device_caps
     /// WebGPU backend samples them unfiltered, OpenGL ES needs an extension bgfx does not report, and about a third of
     /// Android Vulkan GPUs cannot filter them.
     auto can_filter(bgfx::TextureFormat::Enum format) const -> bool;
+    /// Whether the video decoder takes @p codec at @p bit_depth (8, 10 or 12) with @p chroma (0 for 4:2:0, 2 for
+    /// 4:2:2, 4 for 4:4:4, as bgfx::isVideoCodecValid numbers them). The size and the reference pictures are checked
+    /// when the decoder is created.
+    auto can_decode_video(bgfx::VideoCodec::Enum codec, std::uint8_t bit_depth, std::uint8_t chroma) const -> bool;
 };
 
 /**
@@ -105,6 +114,7 @@ struct device_caps_mask
     bool drops_extended_storage_formats{};
     bool drops_vertex_storage_buffers{};
     bool drops_depth_blit{};
+    bool drops_video_decode{};
     /// The compute bindings of the simulated device; 0 keeps the real count.
     std::uint8_t max_compute_bindings{};
     /// BGFX_CAPS_FORMAT_TEXTURE_* removed from single formats.
@@ -119,7 +129,7 @@ struct device_caps_mask
 /**
  * @brief Reads a --gfx-disable value: comma-separated names among compute, draw_indirect, dispatch_indirect,
  * image_rw, blend_independent, typed_image_loads, extended_storage_formats, vertex_storage_buffers, depth_blit,
- * bindings<count> (for example bindings8), format:<name>:<write|read|render|msaa|mips|all> (for example
+ * video_decode, bindings<count> (for example bindings8), format:<name>:<write|read|render|msaa|mips|all> (for example
  * format:rg11b10f:write) and feature:<key> (for example feature:foliage_occlusion), which turns one rendering feature
  * off.
  * @param unknown_names Receives each name that matched nothing. A feature's name is taken as given: the engine checks
@@ -157,6 +167,9 @@ auto is_compute_required(bgfx::RendererType::Enum renderer) -> bool;
  * the device has them all.
  */
 auto get_missing_minimum_requirements(const device_caps& caps) -> std::vector<std::string>;
+
+/// The codec's name as a user reads it: "H.264", "H.265", "AV1", "VP9".
+auto get_video_codec_name(bgfx::VideoCodec::Enum codec) -> const char*;
 
 /// The GPU maker for a PCI vendor id, or "Unknown vendor".
 auto get_vendor_name(std::uint16_t vendor_id) -> const char*;

@@ -1653,6 +1653,7 @@ SAVE_INLINE(settings::build_settings)
         renderers.emplace_back(preferred_renderer_to_string(renderer));
     }
     try_save(ar, ser20::make_nvp("renderers", renderers));
+    try_save(ar, ser20::make_nvp("video_decode", obj.video_decode));
 }
 
 LOAD_INLINE(settings::build_settings)
@@ -1670,6 +1671,7 @@ LOAD_INLINE(settings::build_settings)
             obj.renderers.push_back(renderer);
         }
     }
+    try_load(ar, ser20::make_nvp("video_decode", obj.video_decode));
 }
 
 REFLECT_INLINE(settings::resolution_settings::resolution)

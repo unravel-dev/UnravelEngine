@@ -708,6 +708,15 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   inside camera: {"camera":{"field_of_view":50}}.
 - Audio Source: clip, volume, pitch, loop, range [min,max], bus, priority,
   spatial; is_playing (read-only) tells whether it holds a voice in play mode.
+- Video Player: clip (a Video Clip key: .mp4, .m4v or .mov), target (a Render
+  Texture key, .rtex, that a material's texture or a UI image shows), auto_play,
+  loop, speed (0 to 4), audio_source (an entity id whose Audio Source plays the
+  video's sound; null = no sound); is_playing (read-only). It decodes in play
+  mode only, on the graphics processor, and in a browser build in the page's
+  video element; OpenGL alone decodes no video, and the clip's inspector says
+  when this device cannot play a clip. The player starts, pauses, stops, seeks
+  and loops its Audio Source with the video and plays it at the video's speed;
+  while the sound plays, the video keeps to it.
 
 ## Decal / Post Process Materials / masks
 

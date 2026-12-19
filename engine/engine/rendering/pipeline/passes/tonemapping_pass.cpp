@@ -153,7 +153,8 @@ auto tonemapping_pass::run(gfx::render_view& rview, const run_params& params) ->
 {
     const auto& input = params.input;
     const gfx::texture::ptr lut = update_lut(rview, params.config);
-    auto output = get_output_frame_buffer(rview, "TONEMAPPING_OUTPUT", params.input, params.output, bgfx::TextureFormat::RGBA8);
+    auto output =
+        get_output_frame_buffer(rview, "TONEMAPPING_OUTPUT", input->get_size(), params.output, bgfx::TextureFormat::RGBA8);
 
     gfx::render_pass pass("Tonemapping/Pass");
     pass.bind(output.get());

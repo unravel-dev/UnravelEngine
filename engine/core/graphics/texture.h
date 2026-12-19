@@ -42,6 +42,9 @@ struct texture_desc
     /// Depth slices of a 3D texture; 2D and cube textures have exactly one.
     std::uint16_t depth{1};
     texture_kind kind{texture_kind::tex_2d};
+    /// The GPU writes the texture although no flag says so, as a video decoder writes its destination: the
+    /// creation memory is no contents to come back from, so the texture stays resident.
+    bool is_gpu_written{false};
 
     auto operator==(const texture_desc& other) const -> bool = default;
 };

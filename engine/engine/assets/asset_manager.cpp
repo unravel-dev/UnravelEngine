@@ -7,6 +7,7 @@
 #include <engine/animation/animation.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/ecs/prefab.h>
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/physics/physics_material.h>
@@ -133,6 +134,12 @@ auto asset_manager::init(rtti::context& ctx) -> bool
         auto& storage = add_storage<audio_clip>();
         storage.load_from_file = asset_reader::load_from_file<audio_clip>;
         storage.load_from_instance = asset_reader::load_from_instance<audio_clip>;
+    }
+
+    {
+        auto& storage = add_storage<video_clip>();
+        storage.load_from_file = asset_reader::load_from_file<video_clip>;
+        storage.load_from_instance = asset_reader::load_from_instance<video_clip>;
     }
 
     {

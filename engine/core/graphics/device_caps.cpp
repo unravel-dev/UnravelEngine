@@ -243,7 +243,7 @@ auto parse_mask_name(hpp::string_view name, device_caps_mask& mask) -> bool
     {
         return parse_bindings_name(name, mask);
     }
-    const std::array<std::pair<const char*, bool*>, 9> flags = {{
+    const std::array<std::pair<const char*, bool*>, 10> flags = {{
         {"compute", &mask.drops_compute},
         {"draw_indirect", &mask.drops_draw_indirect},
         {"dispatch_indirect", &mask.drops_dispatch_indirect},
@@ -253,6 +253,7 @@ auto parse_mask_name(hpp::string_view name, device_caps_mask& mask) -> bool
         {"extended_storage_formats", &mask.drops_extended_storage_formats},
         {"vertex_storage_buffers", &mask.drops_vertex_storage_buffers},
         {"depth_blit", &mask.drops_depth_blit},
+        {"video_decode", &mask.drops_video_decode},
     }};
     const auto found = std::find_if(flags.begin(),
                                     flags.end(),
@@ -271,6 +272,24 @@ auto parse_mask_name(hpp::string_view name, device_caps_mask& mask) -> bool
 void clear_format_caps(device_caps& caps, bgfx::TextureFormat::Enum format, std::uint32_t cleared)
 {
     caps.formats[format] &= ~cleared;
+}
+
+/// The codecs the video decoder takes, by name ("H.264 H.265"), or "no".
+auto describe_video_codecs(const device_caps& caps) -> std::string
+{
+    if(!caps.has_video_decode)
+    {
+        return "no";
+    }
+    std::string text;
+    for(int codec = 0; codec < bgfx::VideoCodec::Count; ++codec)
+    {
+        if(caps.video_codecs[codec] != 0)
+        {
+            text += (text.empty() ? "" : " ") + std::string(get_video_codec_name(bgfx::VideoCodec::Enum(codec)));
+        }
+    }
+    return text.empty() ? "no" : text;
 }
 } // namespace
 
@@ -334,11 +353,30 @@ auto device_caps::can_filter(bgfx::TextureFormat::Enum format) const -> bool
     }
 }
 
+auto device_caps::can_decode_video(bgfx::VideoCodec::Enum codec, std::uint8_t bit_depth, std::uint8_t chroma) const
+    -> bool
+{
+    if(!has_video_decode || codec >= bgfx::VideoCodec::Count)
+    {
+        return false;
+    }
+    const std::uint32_t depth_bit = bit_depth == 8    ? BGFX_CAPS_VIDEO_CODEC_BIT_8
+                                    : bit_depth == 10 ? BGFX_CAPS_VIDEO_CODEC_BIT_10
+                                    : bit_depth == 12 ? BGFX_CAPS_VIDEO_CODEC_BIT_12
+                                                      : 0;
+    const std::uint32_t chroma_bit = chroma == 0   ? BGFX_CAPS_VIDEO_CODEC_CHROMA_420
+                                     : chroma == 2 ? BGFX_CAPS_VIDEO_CODEC_CHROMA_422
+                                     : chroma == 4 ? BGFX_CAPS_VIDEO_CODEC_CHROMA_444
+                                                   : 0;
+    const std::uint32_t needed = depth_bit | chroma_bit;
+    return depth_bit != 0 && chroma_bit != 0 && (video_codecs[codec] & needed) == needed;
+}
+
 auto device_caps_mask::is_empty() const -> bool
 {
     return !drops_compute && !drops_draw_indirect && !drops_dispatch_indirect && !drops_image_read_write &&
            !drops_blend_independent && !drops_typed_image_loads && !drops_extended_storage_formats &&
-           !drops_vertex_storage_buffers && !drops_depth_blit && max_compute_bindings == 0 &&
+           !drops_vertex_storage_buffers && !drops_depth_blit && !drops_video_decode && max_compute_bindings == 0 &&
            dropped_format_caps.empty() && dropped_features.empty();
 }
 
@@ -385,6 +423,8 @@ auto make_device_caps(const bgfx::Caps& caps) -> device_caps
     result.max_texture_layers = caps.limits.maxTextureLayers;
     result.max_frame_buffer_attachments = caps.limits.maxFBAttachments;
     std::copy(std::begin(caps.formats), std::end(caps.formats), result.formats.begin());
+    result.has_video_decode = 0 != (caps.supported & BGFX_CAPS_VIDEO_DECODE);
+    std::copy(std::begin(caps.codecs), std::end(caps.codecs), result.video_codecs.begin());
     return result;
 }
 
@@ -397,6 +437,7 @@ auto apply_device_caps_mask(device_caps caps, const device_caps_mask& mask) -> d
     caps.has_blend_independent = caps.has_blend_independent && !mask.drops_blend_independent;
     caps.has_vertex_storage_buffers = caps.has_vertex_storage_buffers && !mask.drops_vertex_storage_buffers;
     caps.has_depth_blit = caps.has_depth_blit && !mask.drops_depth_blit;
+    caps.has_video_decode = caps.has_video_decode && !mask.drops_video_decode;
     if(mask.max_compute_bindings != 0)
     {
         caps.max_compute_bindings = std::min(caps.max_compute_bindings, mask.max_compute_bindings);
@@ -496,6 +537,23 @@ auto get_missing_minimum_requirements(const device_caps& caps) -> std::vector<st
     return missing;
 }
 
+auto get_video_codec_name(bgfx::VideoCodec::Enum codec) -> const char*
+{
+    switch(codec)
+    {
+        case bgfx::VideoCodec::H264:
+            return "H.264";
+        case bgfx::VideoCodec::H265:
+            return "H.265";
+        case bgfx::VideoCodec::AV1:
+            return "AV1";
+        case bgfx::VideoCodec::VP9:
+            return "VP9";
+        default:
+            return "Unknown";
+    }
+}
+
 auto get_vendor_name(std::uint16_t vendor_id) -> const char*
 {
     switch(vendor_id)
@@ -538,7 +596,8 @@ auto describe_device_caps(const device_caps& caps) -> std::string
                        (caps.has_dispatch_indirect ? "yes" : "no") + ", independent blend " +
                        (caps.has_blend_independent ? "yes" : "no") + ", vertex storage buffers " +
                        (caps.has_vertex_storage_buffers ? "yes" : "no") + ", depth blits " +
-                       (caps.has_depth_blit ? "yes" : "no") + ", tiled rendering " + (caps.renders_in_tiles ? "yes" : "no") + ".";
+                       (caps.has_depth_blit ? "yes" : "no") + ", tiled rendering " + (caps.renders_in_tiles ? "yes" : "no") +
+                       ", video decode " + describe_video_codecs(caps) + ".";
     return text;
 }
 

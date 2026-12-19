@@ -12,6 +12,9 @@
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
+#include <engine/video/video_stream.h>
+#include <editor/hub/panels/content_browser_panel/content_browser_item_details.h>
 #include <engine/engine.h>
 #include <engine/events.h>
 #include <engine/physics/physics_material.h>
@@ -3478,6 +3481,134 @@ auto inspector_asset_handle_audio_clip::inspect(rtti::context& ctx,
     }
 
     return result;
+}
+
+auto inspector_asset_handle_video_clip::inspect_as_property(rtti::context& ctx, asset_handle<video_clip>& data)
+    -> inspect_result
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    auto& tm = ctx.get_cached<thumbnail_manager>();
+    auto& em = ctx.get_cached<editing_manager>();
+
+    inspect_result result{};
+    result |= pick_asset(em, tm, am, data, ex::get_type<video_clip>());
+
+    return result;
+}
+
+void inspector_asset_handle_video_clip::inspect_preview(const std::shared_ptr<video_clip>& clip)
+{
+    if(!preview_)
+    {
+        preview_ = std::make_shared<video_stream>();
+        preview_->open(clip);
+    }
+    if(!preview_->is_open())
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, imgui_style::get_warning_color_u32());
+        ImGui::TextWrapped("%s", preview_->get_error().c_str());
+        ImGui::PopStyleColor();
+        return;
+    }
+
+    auto& playback = preview_->get_playback();
+    preview_->update(std::llround(double(ImGui::GetIO().DeltaTime) * 1000000.0));
+
+    const float width = ImGui::GetContentRegionAvail().x;
+    const float aspect = float(clip->height) / float(std::max<std::uint16_t>(clip->width, 1));
+    ImGui::Image(ImGui::ToId(preview_->get_texture()), ImVec2(width, width * aspect));
+
+    {
+        property_layout layout("Playback");
+        const bool is_playing = playback.is_playing();
+        if(ImGui::IconButton("##video_play",
+                             is_playing ? ICON_MDI_PAUSE : ICON_MDI_PLAY,
+                             is_playing ? "Pauses the preview." : "Plays the preview."))
+        {
+            if(is_playing)
+            {
+                playback.pause();
+            }
+            else
+            {
+                playback.play();
+            }
+        }
+        ImGui::SameLine();
+        if(ImGui::IconButton("##video_stop", ICON_MDI_STOP, "Stops the preview at the first picture."))
+        {
+            playback.stop();
+        }
+        ImGui::SameLine();
+        bool loop = playback.is_looping();
+        if(ImGui::Checkbox("Loop", &loop))
+        {
+            playback.set_loop(loop);
+        }
+        ImGui::SetItemTooltipEx("%s", "Plays the preview again from the start when it ends.");
+    }
+    {
+        property_layout layout("Time", "Where the preview is, in seconds. Drag it to show another picture.", "");
+        float seconds = float(double(playback.get_time_us()) / 1000000.0);
+        const float duration = float(get_video_duration_seconds(*clip));
+        ImGui::SetNextItemWidth(-1.0f);
+        if(ImGui::SliderFloat("##video_time", &seconds, 0.0f, duration, "%.2f s"))
+        {
+            playback.seek(std::llround(double(seconds) * 1000000.0));
+        }
+    }
+}
+
+auto inspector_asset_handle_video_clip::inspect(rtti::context& ctx,
+                                                entt::meta_any& var,
+                                                const meta_any_proxy& var_proxy,
+                                                const var_info& info,
+                                                const entt::meta_custom& custom) -> inspect_result
+{
+    auto& data = var.cast<asset_handle<video_clip>&>();
+
+    if(info.is_property)
+    {
+        return inspect_as_property(ctx, data);
+    }
+
+    if(inspected_asset_ != data || inspected_version_ != data.version())
+    {
+        inspected_asset_ = data;
+        inspected_version_ = data.version();
+        preview_.reset();
+    }
+
+    inspect_result result{};
+    const auto clip = data.get(false);
+    if(!clip)
+    {
+        return result;
+    }
+
+    content_item_sections sections;
+    collect_asset_details(data, sections);
+    for(const auto& section : sections)
+    {
+        for(const auto& detail : section.details)
+        {
+            property_layout layout(detail.label);
+            ImGui::TextUnformatted(detail.value.c_str());
+        }
+    }
+
+    // Watching a clip changes nothing of it: a read-only clip plays too.
+    ImGui::PushReadonlyExempt();
+    inspect_preview(clip);
+    ImGui::PopReadonlyExempt();
+
+    return result;
+}
+
+void inspector_asset_handle_video_clip::end_inspection(rtti::context& ctx)
+{
+    preview_.reset();
+    inspected_asset_ = {};
 }
 
 auto inspector_asset_handle_font::inspect_as_property(rtti::context& ctx, asset_handle<font>& data) -> inspect_result

@@ -17,6 +17,7 @@ class mesh;
 class material;
 struct physics_material;
 struct audio_clip;
+struct video_clip;
 struct animation_clip;
 
 /// One labeled value of an item's tooltip, such as "Triangles" / "12,480".
@@ -70,6 +71,8 @@ auto get_asset_summary(const asset_handle<mesh>& asset) -> std::string;
 auto get_asset_summary(const asset_handle<gfx::texture>& asset) -> std::string;
 /// Duration.
 auto get_asset_summary(const asset_handle<audio_clip>& asset) -> std::string;
+/// Resolution and duration.
+auto get_asset_summary(const asset_handle<video_clip>& asset) -> std::string;
 /// Duration.
 auto get_asset_summary(const asset_handle<animation_clip>& asset) -> std::string;
 
@@ -92,6 +95,8 @@ void collect_asset_details(const asset_handle<mesh>& asset, content_item_section
 void collect_asset_details(const asset_handle<gfx::texture>& asset, content_item_sections& sections);
 /// Duration, sample rate, channels and bit depth.
 void collect_asset_details(const asset_handle<audio_clip>& asset, content_item_sections& sections);
+/// Codec, picture size, frame rate, duration and the stream's format.
+void collect_asset_details(const asset_handle<video_clip>& asset, content_item_sections& sections);
 /// Duration, animated nodes and root motion.
 void collect_asset_details(const asset_handle<animation_clip>& asset, content_item_sections& sections);
 /// Shading, alpha mode, culling, texture maps and emission.

@@ -350,6 +350,26 @@ private:
     std::vector<row> rows_;
 };
 
+/// What the row of a field that takes only a Render Texture says, in full sentences.
+struct render_texture_row_text
+{
+    /// What a Render Texture does in the row, in its picker: "The camera renders into it."
+    const char* fits{};
+    /// Why an image texture does not suit the row, in its picker.
+    const char* unfit{};
+    /// The row's warning when it holds an image texture: what then does not happen, and how to fix it.
+    const char* image_warning{};
+};
+
+/**
+ * @brief Gives the row of @p property, a texture field that takes only a Render Texture, its fit rule, and a warning
+ * when the texture it holds, the asset at @p value_key (empty for none), is an image texture.
+ */
+void add_render_texture_row_notes(row_notes& notes,
+                                  const std::string& property,
+                                  const std::string& value_key,
+                                  const render_texture_row_text& text);
+
 /**
  * @brief The row inspect_property draws, for what the row's value asks row_notes about: the asset field whether to
  * outline itself and which assets suit it. Scrolls the inspector to the row when a summary's link asked for it.

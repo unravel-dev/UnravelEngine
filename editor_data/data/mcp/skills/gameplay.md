@@ -62,6 +62,25 @@ and the C# that drives them. Check exact signatures with scripting-api before wr
 - Something must listen: the scene presets put an Audio Listener on the Main
   Camera. A scene built by hand needs one added, or audio is silent.
 
+## Video
+
+- A screen that plays a video: a Render Texture (assets_create_batch type
+  render_texture, at the video's size), a material that shows it on the
+  screen's model, and a Video Player component with clip and target set. It
+  plays when play starts (auto_play); scripts call VideoPlayerComponent.Play,
+  Pause and Stop and set time to seek.
+- A Video Clip has no sound: export the soundtrack as .ogg, put it on an Audio
+  Source (Auto Play off), and set the Video Player's audio_source to that
+  entity. The player then starts, pauses, stops, seeks and loops the sound with
+  the video, and the video keeps to the sound while it plays. An audio_source
+  set in play takes over: the old entity's sound stops, and the new one plays
+  from the video's time.
+- A browser build plays each clip in the page's video element: the deploy ships
+  the clip's source file for it (Cooking Video). 8-bit 4:2:0 H.264 plays in
+  every browser; H.265 and VP9 only in some, and the project audit says so.
+  When the browser stops playing a clip, the player stops and the log says
+  why.
+
 ## Proving it works
 
 For each recipe, a control case and a measurement:

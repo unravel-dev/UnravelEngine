@@ -13,6 +13,7 @@
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/assets/asset_dependency_graph.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/prefab.h>
 #include <engine/events.h>
@@ -1019,6 +1020,7 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
     add_to_syncer<foliage_store>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<animation_controller>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<audio_clip>(ctx, syncer, compile_gate_, on_removed, on_renamed);
+    add_to_syncer<video_clip>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<font>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<script>(ctx, syncer, compile_gate_, on_removed, on_renamed);
     add_to_syncer<ui_tree>(ctx, syncer, compile_gate_, on_removed, on_renamed);
@@ -1060,6 +1062,7 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
     watch_synced<foliage_store>(ctx, watchers, cache_dir);
     watch_synced<animation_controller>(ctx, watchers, cache_dir);
     watch_synced<audio_clip>(ctx, watchers, cache_dir);
+    watch_synced<video_clip>(ctx, watchers, cache_dir);
     watch_synced<font>(ctx, watchers, cache_dir);
     watch_synced<script>(ctx, watchers, cache_dir);
     watch_synced<ui_tree>(ctx, watchers, cache_dir);

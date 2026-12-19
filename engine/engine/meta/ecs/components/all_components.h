@@ -39,6 +39,7 @@
 #include "particle_emitter_component.hpp"
 #include "line_component.hpp"
 #include "trail_component.hpp"
+#include "video_player_component.hpp"
 #include "terrain_component.hpp"
 #include "foliage_component.hpp"
 #include "wind_component.hpp"
@@ -91,6 +92,7 @@ using all_serializeable_components = std::tuple<
     ragdoll_component,
     audio_source_component,
     audio_listener_component,
+    video_player_component,
     text_component,
     particle_emitter_component,
     line_component,
@@ -155,6 +157,7 @@ using all_inspectable_components = std::tuple<
     ragdoll_component,
     audio_source_component,
     audio_listener_component,
+    video_player_component,
     text_component,
     particle_emitter_component,
     line_component,
@@ -210,6 +213,7 @@ using all_addable_components = std::tuple<
     ragdoll_component,
     audio_source_component,
     audio_listener_component,
+    video_player_component,
     text_component,
     particle_emitter_component,
     line_component,

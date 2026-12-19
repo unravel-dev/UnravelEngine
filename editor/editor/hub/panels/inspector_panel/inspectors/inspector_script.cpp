@@ -39,6 +39,7 @@
 #include <engine/animation/animation.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/ecs/prefab.h>
 #include <engine/physics/physics_material.h>
 #include <stack>
@@ -2776,6 +2777,7 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
             {"Scene",           &mono_inspector<asset_handle<scene_prefab>>::inspect_object},
             {"PhysicsMaterial", &mono_inspector<asset_handle<physics_material>>::inspect_object},
             {"AudioClip",       &mono_inspector<asset_handle<audio_clip>>::inspect_object},
+            {"VideoClip",       &mono_inspector<asset_handle<video_clip>>::inspect_object},
             {"Font",            &mono_inspector<asset_handle<font>>::inspect_object},
             {"Gradient",        &mono_inspector_gradient::inspect_object},
         };
@@ -2831,6 +2833,7 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
             {"Scene",           &mono_inspector<asset_handle<scene_prefab>>::inspect_field},
             {"PhysicsMaterial", &mono_inspector<asset_handle<physics_material>>::inspect_field},
             {"AudioClip",       &mono_inspector<asset_handle<audio_clip>>::inspect_field},
+            {"VideoClip",       &mono_inspector<asset_handle<video_clip>>::inspect_field},
             {"Font",            &mono_inspector<asset_handle<font>>::inspect_field},
             {"Gradient",        &mono_inspector_gradient::inspect_field},
         };
@@ -2964,6 +2967,7 @@ auto inspector_mono_object::inspect(rtti::context& ctx,
                 {"Scene",           &mono_inspector<asset_handle<scene_prefab>>::inspect_property},
                 {"PhysicsMaterial", &mono_inspector<asset_handle<physics_material>>::inspect_property},
                 {"AudioClip",       &mono_inspector<asset_handle<audio_clip>>::inspect_property},
+                {"VideoClip",       &mono_inspector<asset_handle<video_clip>>::inspect_property},
                 {"Font",            &mono_inspector<asset_handle<font>>::inspect_property},
                 {"Gradient",        &mono_inspector_gradient::inspect_property},
             };

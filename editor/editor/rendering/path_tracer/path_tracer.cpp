@@ -947,7 +947,8 @@ void path_tracer::resolve_paths(uint16_t view_id, const wave& paths) const
 auto path_tracer::compose(const rendering::lit_image& lit) -> gfx::frame_buffer::ptr
 {
     const auto& lit_texture = lit.color->get_texture();
-    auto output = get_output_frame_buffer(lit.rview, "PATH_TRACER", lit.color, nullptr, lit_texture->info.format);
+    auto output =
+        get_output_frame_buffer(lit.rview, "PATH_TRACER", lit_texture->get_size(), nullptr, lit_texture->info.format);
 
     gfx::render_pass pass("Path Tracer/Compose");
     pass.bind(output.get());

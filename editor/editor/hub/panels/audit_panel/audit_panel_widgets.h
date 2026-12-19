@@ -122,8 +122,6 @@ auto draw_chip_button(const char* id, const char* text, ImU32 color, const char*
 void same_line_or_wrap(float next_width);
 auto calc_chip_width(const char* text) -> float;
 
-/// A square button of the frame's height with an icon centered on it.
-auto draw_icon_button(const char* id, const char* icon, const char* tooltip, bool is_enabled = true) -> bool;
 /// A button filled with the theme's accent: the one action a place is about.
 auto draw_primary_button(const char* label, const char* tooltip, bool is_enabled = true) -> bool;
 

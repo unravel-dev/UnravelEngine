@@ -56,6 +56,16 @@ auto make_rules() -> std::vector<rule>
                     "Select the entity and set the joint's bodies as the issue says.",
                     {},
                     false});
+    list.push_back({rules::VIDEO_SILENT_AUDIO_SOURCE,
+                    "Video Player Audio Source Without Sound",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "A Video Player whose Audio Source names an entity with no Audio Source component: its video "
+                    "plays without sound.",
+                    "Add an Audio Source to that entity, set Audio Source to an entity that has one, or clear it.",
+                    {},
+                    false});
     list.push_back({rules::FEATURE_OFF,
                     "Component Turned Off by Profile",
                     severity::info,
@@ -475,6 +485,61 @@ auto make_rules() -> std::vector<rule>
                       "bytes",
                       "Uncompressed clips whose file is smaller than this are not reported.",
                       {4 * MIB, 1 * MIB, 1 * MIB}}},
+                    true});
+    list.push_back({rules::VIDEO_NO_DECODER,
+                    "Video Clip in a Game Without a Video Decoder",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::assets,
+                    "A Video Clip that a profile ships to a game that decodes no video: a desktop build that starts "
+                    "on OpenGL alone. Its Video Players show no picture there.",
+                    "Leave the clip out of that profile's content, or ship Direct3D, Vulkan or Metal with the desktop "
+                    "build.",
+                    {},
+                    true});
+    list.push_back({rules::VIDEO_LIMITED_DECODE,
+                    "Video Clip Many Devices Do Not Decode",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::assets,
+                    "A Video Clip in a format that many devices of a platform do not decode, where its Video Players "
+                    "show no picture. Most graphics processors and browsers decode H.264 only at 8 bits with 4:2:0 "
+                    "chroma, only devices of the last few years decode AV1, few phones decode chroma other than 4:2:0, "
+                    "and only some browsers play H.265 and VP9.",
+                    "Export the video as 8-bit 4:2:0 H.264, which nearly every device and browser decodes, or as H.265 "
+                    "for a smaller file on the devices of the last few years.",
+                    {},
+                    true});
+    list.push_back({rules::VIDEO_LARGE_PICTURE,
+                    "Video Larger Than the Platform Guideline",
+                    severity::info,
+                    area::memory | area::gpu,
+                    rule_source::assets,
+                    "A Video Clip whose pictures' largest side is over the platform's guideline. Its decoder keeps the "
+                    "pictures later ones refer to in graphics memory, up to 16 of them, and takes longer for each "
+                    "picture, so its cost grows with the pictures' area. Some phones do not decode 4K pictures.",
+                    "Export the video at the size its screen shows it: a screen in a scene rarely needs more pixels "
+                    "than it covers.",
+                    {{thresholds::MAX_SIDE,
+                      "Largest side",
+                      "pixels",
+                      "Clips whose pictures' largest side is over this are reported.",
+                      {3840, 1920, 1920}}},
+                    true});
+    list.push_back({rules::VIDEO_LARGE_FILE,
+                    "Large Video Clip",
+                    severity::warning,
+                    area::memory | area::load_time,
+                    rule_source::assets,
+                    "A Video Clip whose compiled file is large. A clip loads whole into memory while a Video Player "
+                    "uses it, its whole compressed video included, so it takes its file's size in memory.",
+                    "Export the video at a lower bit rate or a smaller size, or cut it into shorter clips that play "
+                    "one after another.",
+                    {{thresholds::MAX_FILE_BYTES,
+                      "Largest file",
+                      "bytes",
+                      "Clips whose compiled file is larger than this are reported.",
+                      {512 * MIB, 128 * MIB, 128 * MIB}}},
                     true});
     list.push_back({rules::MESH_NO_LODS,
                     "Detailed Mesh Without LODs",

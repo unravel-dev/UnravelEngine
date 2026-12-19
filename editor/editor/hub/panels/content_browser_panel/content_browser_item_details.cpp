@@ -7,6 +7,7 @@
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
+#include <engine/video/video_clip.h>
 #include <graphics/texture.h>
 #include <logging/logging.h>
 
@@ -333,6 +334,16 @@ auto get_asset_summary(const asset_handle<audio_clip>& asset) -> std::string
     return item_details::format_compact_duration(loaded->get_info().duration.count());
 }
 
+auto get_asset_summary(const asset_handle<video_clip>& asset) -> std::string
+{
+    const auto loaded = asset.peek();
+    if(!loaded)
+    {
+        return {};
+    }
+    return fmt::format("{}p {}", loaded->height, item_details::format_compact_duration(get_video_duration_seconds(*loaded)));
+}
+
 auto get_asset_summary(const asset_handle<animation_clip>& asset) -> std::string
 {
     const auto loaded = asset.peek();
@@ -394,6 +405,25 @@ void collect_asset_details(const asset_handle<audio_clip>& asset, content_item_s
     section.add("Channels", item_details::get_channel_layout_text(info.channels));
     section.add("Bit Depth", fmt::format("{} bit", uint32_t(info.bits_per_sample)));
     section.add("Frames", item_details::format_grouped_count(info.frames));
+    sections.push_back(std::move(section));
+}
+
+void collect_asset_details(const asset_handle<video_clip>& asset, content_item_sections& sections)
+{
+    const auto loaded = item_details::get_loaded_asset(asset);
+    if(!loaded)
+    {
+        return;
+    }
+    content_item_section section{"Video"};
+    section.add("Codec", get_video_codec_name(loaded->codec));
+    section.add("Size", fmt::format("{} x {}", loaded->width, loaded->height));
+    section.add("Duration", item_details::format_duration(get_video_duration_seconds(*loaded)));
+    section.add("Frame Rate", fmt::format("{:.2f} fps", get_video_frame_rate(*loaded)));
+    section.add("Frames", item_details::format_grouped_count(loaded->access_units.size()));
+    section.add("Bit Depth", fmt::format("{} bit", uint32_t(loaded->bit_depth)));
+    section.add("Chroma", get_video_chroma_name(loaded->chroma));
+    section.add("Stream Size", item_details::format_byte_size(loaded->bitstream.size()));
     sections.push_back(std::move(section));
 }
 

@@ -217,17 +217,7 @@ auto camera_component::has_target() const -> bool
 
 auto camera_component::get_target_texture() const -> gfx::texture::ptr
 {
-    if(!has_target())
-    {
-        return nullptr;
-    }
-    auto texture = target_.try_get();
-    // Null while it loads; the empty texture when its load failed.
-    if(!texture || asset_handle<gfx::texture>::is_empty(texture) || !is_render_texture(*texture))
-    {
-        return nullptr;
-    }
-    return texture;
+    return get_loaded_render_texture(target_);
 }
 
 auto camera_component::get_output_texture() const -> gfx::texture::ptr

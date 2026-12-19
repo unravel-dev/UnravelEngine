@@ -2,6 +2,7 @@
 #include <engine/assets/asset_manager.h>
 #include <engine/meta/rendering/shader_variants.hpp>
 #include <engine/rendering/material_graph/material_graph_compiler.h>
+#include <engine/settings/target_platform.h>
 #include <filesystem/filesystem.h>
 
 #include <bgfx/bgfx.h>
@@ -110,6 +111,21 @@ auto compile_foliage_instances(const fs::path& key, const fs::path& output, floa
 
 /// Whether `output` holds the foliage instances at `key` as compile_foliage_instances writes them now for `density`.
 auto is_foliage_instances_compiled(const fs::path& key, const fs::path& output, float density = 1.0f) -> bool;
+
+/// Whether a game on `platform` plays a Video Clip's source file, as a browser's video element does, rather than
+/// its pictures through the GPU's decoder.
+auto keeps_video_source_file(target_platform platform) -> bool;
+
+/**
+ * @brief Compiles the Video Clip at `key` into `output`, with a manifest beside it, for a game on `platform`: in a
+ *        browser the page's video element plays the source file, so the clip holds the file whole (video_clip::
+ *        container); elsewhere the GPU's decoder plays its pictures. The editor compiles its own cache for the desktop.
+ * @return False when the source does not read or the output cannot be written; the log says why.
+ */
+auto compile_video_clip(const fs::path& key, const fs::path& output, target_platform platform) -> bool;
+
+/// Whether `output` holds the Video Clip at `key` as compile_video_clip writes it now for `platform`.
+auto is_video_clip_compiled_for(const fs::path& key, const fs::path& output, target_platform platform) -> bool;
 
 /**
  * @brief The import settings a source starts with, by the type its extension names; null for a type without any.

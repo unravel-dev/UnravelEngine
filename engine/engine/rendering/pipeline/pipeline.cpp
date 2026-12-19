@@ -1992,7 +1992,7 @@ void pipeline::prepare_forward_scene_reads(gfx::render_view& rview,
                                                     .format = source->info.format,
                                                     .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_UVW_CLAMP});
     const auto& fbo = rview.fbo_acquire_transient("TRANSLUCENT_SCENE_COLOR", {copy});
-    blit_pass_.run(rview, {.input = lbuffer, .output = fbo});
+    blit_pass_.run(rview, {.input = source, .output = fbo});
     forward_scene_color_ = copy->native_handle();
     if((scene_textures & material_scene_texture_blurred_color) != 0 && scene_downsample_program_)
     {
@@ -2402,7 +2402,7 @@ void pipeline::copy_to_render_texture(gfx::render_view& rview,
         return;
     }
     APP_SCOPE_PERF("Rendering/Render Texture Copy");
-    blit_pass_.run(rview, {.input = image, .output = target, .decode_srgb = true});
+    blit_pass_.run(rview, {.input = image->get_texture(), .output = target, .decode_srgb = true});
 }
 
 void pipeline::copy_to_screen(gfx::render_view& rview,
@@ -2417,7 +2417,7 @@ void pipeline::copy_to_screen(gfx::render_view& rview,
     }
     APP_SCOPE_PERF("Rendering/Screen Copy");
     blit_pass_.run(rview,
-                   {.input = image,
+                   {.input = image->get_texture(),
                     .output = screen,
                     .alpha = blends ? blit_pass::alpha_mode::premultiplied_over : blit_pass::alpha_mode::copy,
                     .output_rect = rect});

@@ -73,6 +73,21 @@ auto is_render_texture(const gfx::texture& tex) -> bool
     return !bimg::isDepth(static_cast<bimg::TextureFormat::Enum>(tex.info.format));
 }
 
+auto get_loaded_render_texture(const asset_handle<gfx::texture>& handle) -> gfx::texture::ptr
+{
+    if(!handle.is_valid())
+    {
+        return nullptr;
+    }
+    auto texture = handle.try_get();
+    // Null while it loads; the empty texture when its load failed.
+    if(!texture || asset_handle<gfx::texture>::is_empty(texture) || !is_render_texture(*texture))
+    {
+        return nullptr;
+    }
+    return texture;
+}
+
 auto get_render_texture_image(const gfx::texture& tex) -> render_texture_image
 {
     const bool is_float = gfx::is_float_format(static_cast<bgfx::TextureFormat::Enum>(tex.info.format));

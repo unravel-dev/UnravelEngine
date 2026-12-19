@@ -689,6 +689,7 @@ auto renderer::init_backend(const cmd_line::parser& parser) -> bool
     bgfx::Init init_data;
     init_data.type = get_renderer_type(parser);
     init_data.reset = get_reset_flags(parser);
+    init_data.videoDecode = engine::context().has<boot_config>() && engine::context().get<boot_config>().video_decode;
     init_data.swapChain.flags = render_window::get_swap_chain_flags();
     init_data.swapChain.ndt = window.get_native_display();
 #if UNRAVEL_PLATFORM_ANDROID

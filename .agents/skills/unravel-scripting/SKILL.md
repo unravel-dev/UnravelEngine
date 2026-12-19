@@ -74,8 +74,9 @@ Script members:
   CoreLib's `Vector2/3/4`, `Quaternion`, `Random` and `Range` collide with the engine's global types.
   Never add a simple-name fallback.
 - A new member type (an asset type, a math type) needs a save and a load entry in
-  `script_component.cpp`, a widget in `editor/editor/hub/panels/inspector_panel/inspectors/inspector_script.cpp`
-  and a conversion in `editor/editor/system/mcp/mcp_component_utils.cpp`.
+  `script_component.cpp`, a widget in `editor/editor/hub/panels/inspector_panel/inspectors/inspector_script.cpp`,
+  an asset field drawer in `editor/editor/scripting/custom_editors.cpp` and a conversion in
+  `editor/editor/system/mcp/mcp_component_utils.cpp` (add-script-api.md).
 
 Builds and reloads:
 

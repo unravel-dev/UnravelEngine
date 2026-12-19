@@ -782,6 +782,8 @@ void project_manager::prepare_boot_config(rtti::context& ctx, const cmd_line::pa
         }
     }
     boot_config resolved = resolve_boot_config(parser, project_hint);
+    // The inspector previews Video Clips through the GPU's video decoder.
+    resolved.video_decode = true;
     if(ctx.has<boot_config>())
     {
         ctx.get<boot_config>() = resolved;

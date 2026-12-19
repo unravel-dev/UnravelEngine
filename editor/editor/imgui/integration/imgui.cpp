@@ -740,6 +740,18 @@ void RenderIconCentered(ImDrawList* draw_list, const ImVec2& center, const char*
     draw_list->AddText(font, font_size, ImFloor(center - ink_center), color, icon);
 }
 
+bool IconButton(const char* id, const char* icon, const char* tooltip, bool is_enabled)
+{
+    const float side = GetFrameHeight();
+    BeginDisabled(!is_enabled);
+    const bool is_pressed = Button(id, ImVec2(side, side));
+    const ImRect rect(GetItemRectMin(), GetItemRectMax());
+    RenderIconCentered(GetWindowDrawList(), rect.GetCenter(), icon, GetColorU32(ImGuiCol_Text));
+    EndDisabled();
+    SetItemTooltipEx("%s", tooltip);
+    return is_pressed;
+}
+
 namespace
 {
 /// An open PushReadonly scope: the text color where it opened, and whether it is the one that made its values read

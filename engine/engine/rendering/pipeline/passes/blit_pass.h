@@ -29,7 +29,8 @@ public:
 
     struct run_params
     {
-        gfx::frame_buffer::ptr input;   ///< Source framebuffer (must have a color texture).
+        /// The texture copied: a frame buffer's colour texture, or a texture the GPU wrote otherwise (a video's).
+        gfx::texture::ptr input;
         gfx::frame_buffer::ptr output;  ///< Optional destination framebuffer. If null, will be created to match input.
         alpha_mode alpha = alpha_mode::copy;
         /// Decode the source's display values to linear light, for an sRGB output whose writes encode them back to the

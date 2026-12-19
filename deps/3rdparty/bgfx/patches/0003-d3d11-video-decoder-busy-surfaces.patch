@@ -1,0 +1,73 @@
+D3D11 video decoder: a restart goes on from the next DPB slot, and a busy surface is waited for
+
+DecoderBeginFrame answers E_PENDING while the GPU still works on the surface a picture is decoded into. A SET
+started the DPB again at slot 0, and so did every H.264 IDR picture, so SETs on consecutive frames (a time slider
+dragged back) wrote the surface the previous frame's SET wrote. The picture was dropped, and every picture that
+refers to it decoded wrong or not at all: the shown picture stayed behind the clock and later ones were garbage.
+
+- A SET (resetForSet) and an H.264 IDR picture leave the slot cursor where it is. The DPB holds no references
+  then, so any free slot takes the picture, and the next one is the slot written longest ago. The IDR change is in
+  video.h, which every backend shares; the slot is only an index into the DPB there.
+- DecoderBeginFrame is called again, a millisecond apart, while it answers E_PENDING, up to 50 times: a surface
+  that is still busy delays its picture instead of losing it.
+
+diff --git a/src/video.h b/src/video.h
+--- a/src/video.h
++++ b/src/video.h
+@@ -1132,7 +1132,6 @@ namespace bgfx
+ 		if (_pic.isIdr)
+ 		{
+ 			_dpb.numRefs = 0;
+-			_nextSlot    = 0;
+ 		}
+ 		else
+ 		{
+diff --git a/src/video_d3d11.cpp b/src/video_d3d11.cpp
+--- a/src/video_d3d11.cpp
++++ b/src/video_d3d11.cpp
+@@ -38,6 +38,9 @@ namespace bgfx { namespace d3d11
+ 	{
+ 		static constexpr uint32_t kNumDpbSlots = 32;
+ 
++		// How many times DecoderBeginFrame is called again, a millisecond apart, while it answers E_PENDING.
++		static constexpr uint32_t kBusySurfaceRetries = 50;
++
+ 		struct ReorderedPicture
+ 		{
+ 			int32_t                   slotIndex;
+@@ -608,7 +611,6 @@ namespace bgfx { namespace d3d11
+ 			m_displayedSlot     = -1;
+ 			m_prevDisplayedSlot = -1;
+ 			m_displayOrderNext  = 0;
+-			m_nextSlot          = 0;
+ 			m_currentSlot       = 0;
+ 
+ 			resetH264Dpb(m_h264Dpb);
+@@ -985,10 +987,26 @@ namespace bgfx { namespace d3d11
+ 			return true;
+ 		}
+ 
++		// DecoderBeginFrame answers E_PENDING while the GPU still works on the surface the picture goes to. A SET and
++		// an IDR picture go on from the next DPB slot, so this is rare. The picture waits for the surface: one
++		// dropped here would leave every picture that refers to it without its reference.
++		HRESULT beginDecoderFrame()
++		{
++			HRESULT hr = m_videoContext->DecoderBeginFrame(m_decoder, m_dpbViews[m_currentSlot], 0, NULL);
++
++			for (uint32_t ii = 0; E_PENDING == hr && ii < kBusySurfaceRetries; ++ii)
++			{
++				bx::sleep(1);
++				hr = m_videoContext->DecoderBeginFrame(m_decoder, m_dpbViews[m_currentSlot], 0, NULL);
++			}
++
++			return hr;
++		}
++
+ 		template <typename BuildFn>
+ 		bool decodePicture(const DecoderBuffer* _buffers, uint32_t _numBuffers, uint32_t _bitstreamSize, const BuildFn& _buildBitstream)
+ 		{
+-			HRESULT hr = m_videoContext->DecoderBeginFrame(m_decoder, m_dpbViews[m_currentSlot], 0, NULL);
++			HRESULT hr = beginDecoderFrame();
+ 
+ 			if (FAILED(hr) )
+ 			{

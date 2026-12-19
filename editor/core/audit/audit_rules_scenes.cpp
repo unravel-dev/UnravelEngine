@@ -645,12 +645,14 @@ void check_foliage_generated(rule_context& context, const document_scan& scan)
     }
 }
 
-void check_joints(rule_context& context, const document_scan& scan)
+/// One issue of rule @p rule_id for each of @p problems, at its entity, with its message.
+void report_entity_problems(rule_context& context, const char* rule_id, const std::vector<entity_problem>& problems)
 {
-    for(const auto& joint : scan.joints)
+    for(const auto& problem : problems)
     {
-        context.add(
-            context.make(rules::JOINT_PROBLEM, make_document_subject(joint.document, joint.entity_id, joint.entity), make_sentence(joint.message)));
+        context.add(context.make(rule_id,
+                                 make_document_subject(problem.document, problem.entity_id, problem.entity),
+                                 make_sentence(problem.message)));
     }
 }
 
@@ -1138,7 +1140,8 @@ void check_scenes(rule_context& context)
     check_nav_memory(context, scan);
     check_nav_runtime_geometry(context, scan);
     check_winds(context, scan);
-    check_joints(context, scan);
+    report_entity_problems(context, rules::JOINT_PROBLEM, scan.joints);
+    report_entity_problems(context, rules::VIDEO_SILENT_AUDIO_SOURCE, scan.silent_video_audio);
 check_features(context, scan);
     check_scene_color_reads(context, scan);
     check_emitter_materials(context, scan);

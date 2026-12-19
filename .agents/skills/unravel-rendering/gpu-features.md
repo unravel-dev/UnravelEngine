@@ -21,6 +21,15 @@ WebGPU change, and the shader buffers and skinned draws that keep vertex shaders
   `has_compute`, `has_draw_indirect`, `has_dispatch_indirect` (follows `has_compute`: bgfx checks compute for
   it), `has_image_read_write`, `has_blend_independent`, `has_vertex_storage_buffers`, `has_depth_blit`, with
   `max_compute_bindings` and `max_storage_textures_per_stage`.
+- Video decoding: `has_video_decode` and `can_decode_video(codec, bit_depth, chroma)` from bgfx's per-codec bits.
+  bgfx opens the GPU's decoder only when `bgfx::Init::videoDecode` is set at start: `boot_config::video_decode`,
+  on in the editor and in a deployed game that ships a Video Clip. D3D12, D3D11, Vulkan (with the driver's video
+  extensions) and Metal decode; OpenGL does not. `video_stream` (`engine/engine/video/`) says why a
+  clip cannot play (`get_video_decode_problem`); bgfx itself refuses, at create, a coded size or reference
+  picture count the device cannot take. In the browser the page's video element decodes instead (`video_element`):
+  each update copies its picture into an RGBA8 render-target texture, with `copyExternalImageToTexture` on WebGPU
+  and `texSubImage2D` on WebGL 2, through the native texture bgfx patch 0005's `bgfx::getInternal` returns (zero
+  until the frame that creates it has run).
 - Minimum requirements (compute, RGBA16F and D32F targets, 4 color attachments, R32F image writes) are checked on
   the real device at init (`get_missing_minimum_requirements`); a device without them gets a message box. On
   OpenGL ES (WebGL 2) compute is a feature, not a minimum (`gfx::is_compute_required`).
@@ -50,8 +59,9 @@ WebGPU change, and the shader buffers and skinned draws that keep vertex shaders
 
 - `--gfx-disable=<names>` masks the snapshot: `compute`, `draw_indirect`, `dispatch_indirect`, `image_rw`,
   `blend_independent`, `typed_image_loads`, `extended_storage_formats`, `vertex_storage_buffers`, `depth_blit`,
-  `bindings<count>` (`bindings8`), `format:<name>:<write|read|render|msaa|mips|all>`, and `feature:<key>` for one
-  rendering feature alone (`render_feature_requirements::key`, the enum value's name: `feature:foliage_occlusion`).
+  `video_decode`, `bindings<count>` (`bindings8`), `format:<name>:<write|read|render|msaa|mips|all>`, and
+  `feature:<key>` for one rendering feature alone (`render_feature_requirements::key`, the enum value's name:
+  `feature:foliage_occlusion`).
   Compute programs fail to build under `compute`, as on a real device.
 - Device profiles: D3D11 feature level 11_0 is `bindings8,image_rw,typed_image_loads`; a phone without
   multi-draw is `draw_indirect`; WebGL-like vertex shaders are `vertex_storage_buffers` (also with `-r opengl`).

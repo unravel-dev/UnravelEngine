@@ -1,0 +1,498 @@
+l-smash: tables are filled once, and sample entries are treated as the kind they were allocated as
+
+Several readers can run l-smash at the same time, each on its own root, so nothing in the library may be written by
+one of them while another reads it:
+
+- The lookup tables l-smash fills on first use (box readers and writers, sample description readers and removers,
+  full box types, codec support, codec specific data types, compressor names, DTS coding names, the printer's
+  tables) are filled under a once flag (lsmash_once_t in common/osdep.h): the first caller fills a table, a caller
+  that comes meanwhile waits, and every later caller only reads it. INIT_ONCE on Windows, a mutex elsewhere.
+- The printer writes times and languages into its caller's buffers instead of static ones. A metadata item that
+  holds a time prints it.
+
+A sample entry is allocated as visual or audio by its track's handler, while its sample type may name the other
+kind (a sound track with an avc1 entry). The entry keeps the kind it was allocated as (LSMASH_VIDEO_DESCRIPTION or
+LSMASH_AUDIO_DESCRIPTION), and the code that treats an entry as visual or audio goes by that kind: its removal (which
+freed a visual entry's color table from an audio entry), lsmash_get_summary, and the timeline's QuickTime audio
+check. A failed allocation returns no entry instead of the shared non-existing box.
+
+diff --git a/3rdparty/l-smash/codecs/description.c b/3rdparty/l-smash/codecs/description.c
+index fac2e3b6e..84feae3c1 100644
+--- a/3rdparty/l-smash/codecs/description.c
++++ b/3rdparty/l-smash/codecs/description.c
+@@ -728,7 +728,8 @@ static inline void isom_set_default_compressorname( char *compressorname, lsmash
+         lsmash_codec_type_t type;
+         char                name[33];
+     } compressorname_table[33] = { { LSMASH_CODEC_TYPE_INITIALIZER, { '\0' } } };
+-    if( compressorname_table[0].name[0] == '\0' )
++    static lsmash_once_t compressorname_table_once = LSMASH_ONCE_INIT;
++    if( lsmash_once_begin( &compressorname_table_once ) )
+     {
+         int i = 0;
+ #define ADD_COMPRESSORNAME_TABLE( type, name ) compressorname_table[i++] = (struct compressorname_table_tag){ type, name }
+@@ -766,6 +767,7 @@ static inline void isom_set_default_compressorname( char *compressorname, lsmash
+         ADD_COMPRESSORNAME_TABLE( QT_CODEC_TYPE_UQY2_VIDEO,   "\021Ut Video Pro (UQY2)" );
+         ADD_COMPRESSORNAME_TABLE( LSMASH_CODEC_TYPE_UNSPECIFIED, { '\0' } );
+ #undef ADD_COMPRESSORNAME_TABLE
++        lsmash_once_end( &compressorname_table_once );
+     }
+     for( int i = 0; compressorname_table[i].name[0] != '\0'; i++ )
+         if( lsmash_check_codec_type_identical( sample_type, compressorname_table[i].type ) )
+@@ -2386,7 +2388,8 @@ static lsmash_codec_specific_data_type isom_get_codec_specific_data_type( lsmash
+         lsmash_compact_box_type_t       extension_fourcc;
+         lsmash_codec_specific_data_type data_type;
+     } codec_specific_data_type_table[32] = { { 0, LSMASH_CODEC_SPECIFIC_DATA_TYPE_UNKNOWN } };
+-    if( codec_specific_data_type_table[0].data_type == LSMASH_CODEC_SPECIFIC_DATA_TYPE_UNKNOWN )
++    static lsmash_once_t codec_specific_data_type_table_once = LSMASH_ONCE_INIT;
++    if( lsmash_once_begin( &codec_specific_data_type_table_once ) )
+     {
+         int i = 0;
+ #define ADD_CODEC_SPECIFIC_DATA_TYPE_TABLE_ELEMENT( extension_type, data_type ) \
+@@ -2413,6 +2416,7 @@ static lsmash_codec_specific_data_type isom_get_codec_specific_data_type( lsmash
+         ADD_CODEC_SPECIFIC_DATA_TYPE_TABLE_ELEMENT(   QT_BOX_TYPE_GLBL, LSMASH_CODEC_SPECIFIC_DATA_TYPE_CODEC_GLOBAL_HEADER );
+         ADD_CODEC_SPECIFIC_DATA_TYPE_TABLE_ELEMENT( LSMASH_BOX_TYPE_UNSPECIFIED, LSMASH_CODEC_SPECIFIC_DATA_TYPE_UNKNOWN );
+ #undef ADD_CODEC_SPECIFIC_DATA_TYPE_TABLE_ELEMENT
++        lsmash_once_end( &codec_specific_data_type_table_once );
+     }
+     lsmash_codec_specific_data_type data_type = LSMASH_CODEC_SPECIFIC_DATA_TYPE_UNKNOWN;
+     for( int i = 0; codec_specific_data_type_table[i].data_type != LSMASH_CODEC_SPECIFIC_DATA_TYPE_UNKNOWN; i++ )
+diff --git a/3rdparty/l-smash/codecs/dts.c b/3rdparty/l-smash/codecs/dts.c
+index f0f8e0269..3f2d572cd 100644
+--- a/3rdparty/l-smash/codecs/dts.c
++++ b/3rdparty/l-smash/codecs/dts.c
+@@ -228,7 +228,8 @@ lsmash_codec_type_t lsmash_dts_get_codingname( lsmash_dts_specific_parameters_t
+     if( param->MultiAssetFlag )
+         return ISOM_CODEC_TYPE_DTSH_AUDIO;  /* Multiple asset streams shall use the 'dtsh' coding_name. */
+     static lsmash_codec_type_t codingname_table[DTS_MAX_STREAM_CONSTRUCTION + 1] = { LSMASH_CODEC_TYPE_INITIALIZER };
+-    if( lsmash_check_codec_type_identical( codingname_table[0], LSMASH_CODEC_TYPE_UNSPECIFIED ) )
++    static lsmash_once_t codingname_table_once = LSMASH_ONCE_INIT;
++    if( lsmash_once_begin( &codingname_table_once ) )
+     {
+         int i = 0;
+         codingname_table[i++] = ISOM_CODEC_TYPE_DTSH_AUDIO; /* Undefined stream types shall be set to 0 and the codingname shall default to 'dtsh'. */
+@@ -253,6 +254,7 @@ lsmash_codec_type_t lsmash_dts_get_codingname( lsmash_dts_specific_parameters_t
+         codingname_table[i++] = ISOM_CODEC_TYPE_DTSH_AUDIO;
+         codingname_table[i++] = ISOM_CODEC_TYPE_DTSH_AUDIO;
+         codingname_table[i++] = ISOM_CODEC_TYPE_DTSH_AUDIO;
++        lsmash_once_end( &codingname_table_once );
+     }
+     lsmash_codec_type_t codingname = codingname_table[ param->StreamConstruction ];
+     /* Check the presence of DTSXParameters Box. */
+diff --git a/3rdparty/l-smash/common/osdep.c b/3rdparty/l-smash/common/osdep.c
+index cfd5cacca..b7f417b8f 100644
+--- a/3rdparty/l-smash/common/osdep.c
++++ b/3rdparty/l-smash/common/osdep.c
+@@ -65,3 +65,35 @@ FILE *lsmash_win32_fopen( const char *name, const char *mode )
+ 
+ #endif
+ 
++#ifdef _WIN32
++/* lsmash_once_t stands in for INIT_ONCE, so that osdep.h needs no windows.h: both have one pointer. */
++typedef char lsmash_once_layout_check[ sizeof(lsmash_once_t) == sizeof(INIT_ONCE) ? 1 : -1 ];
++
++int lsmash_once_begin( lsmash_once_t *once )
++{
++    BOOL pending = FALSE;
++    return InitOnceBeginInitialize( (LPINIT_ONCE)once, 0, &pending, NULL ) && pending;
++}
++
++void lsmash_once_end( lsmash_once_t *once )
++{
++    InitOnceComplete( (LPINIT_ONCE)once, 0, NULL );
++}
++#else
++int lsmash_once_begin( lsmash_once_t *once )
++{
++    pthread_mutex_lock( &once->mutex );
++    if( once->done )
++    {
++        pthread_mutex_unlock( &once->mutex );
++        return 0;
++    }
++    return 1;
++}
++
++void lsmash_once_end( lsmash_once_t *once )
++{
++    once->done = 1;
++    pthread_mutex_unlock( &once->mutex );
++}
++#endif
+diff --git a/3rdparty/l-smash/common/osdep.h b/3rdparty/l-smash/common/osdep.h
+index f3526eb3c..cefb46ae3 100644
+--- a/3rdparty/l-smash/common/osdep.h
++++ b/3rdparty/l-smash/common/osdep.h
+@@ -58,4 +58,24 @@
+    int lsmash_string_from_wchar( int cp, const wchar_t *from, char **to );
+ #endif
+ 
++/* A flag for code that runs once per process, whichever thread gets to it first:
++ *     static lsmash_once_t once = LSMASH_ONCE_INIT;
++ *     if( lsmash_once_begin( &once ) )
++ *     {
++ *         ... fill the table ...
++ *         lsmash_once_end( &once );
++ *     }
++ * lsmash_once_begin returns 1 to the one caller that runs the code, which then calls lsmash_once_end, and 0 to
++ * every other caller; a caller that comes while the code runs waits until it has finished. */
++#ifdef _WIN32
++   typedef union { void *ptr; } lsmash_once_t; /* The layout of INIT_ONCE, without windows.h here. */
++#  define LSMASH_ONCE_INIT { 0 }
++#else
++#  include <pthread.h>
++   typedef struct { pthread_mutex_t mutex; int done; } lsmash_once_t;
++#  define LSMASH_ONCE_INIT { PTHREAD_MUTEX_INITIALIZER, 0 }
++#endif
++int lsmash_once_begin( lsmash_once_t *once );
++void lsmash_once_end( lsmash_once_t *once );
++
+ #endif
+diff --git a/3rdparty/l-smash/core/box.c b/3rdparty/l-smash/core/box.c
+index b15a1a21b..2d87884cd 100644
+--- a/3rdparty/l-smash/core/box.c
++++ b/3rdparty/l-smash/core/box.c
+@@ -162,7 +162,8 @@ int isom_is_fullbox( const void *box )
+     const isom_box_t *current = (const isom_box_t *)box;
+     lsmash_box_type_t type = current->type;
+     static lsmash_box_type_t fullbox_type_table[50] = { LSMASH_BOX_TYPE_INITIALIZER };
+-    if( !lsmash_check_box_type_specified( &fullbox_type_table[0] ) )
++    static lsmash_once_t fullbox_type_table_once = LSMASH_ONCE_INIT;
++    if( lsmash_once_begin( &fullbox_type_table_once ) )
+     {
+         /* Initialize the table. */
+         int i = 0;
+@@ -215,6 +216,7 @@ int isom_is_fullbox( const void *box )
+         fullbox_type_table[i++] = ISOM_BOX_TYPE_TFRA;
+         fullbox_type_table[i++] = ISOM_BOX_TYPE_MFRO;
+         fullbox_type_table[i]   = LSMASH_BOX_TYPE_UNSPECIFIED;
++        lsmash_once_end( &fullbox_type_table_once );
+     }
+     for( int i = 0; lsmash_check_box_type_specified( &fullbox_type_table[i] ); i++ )
+         if( lsmash_check_box_type_identical( type, fullbox_type_table[i] ) )
+@@ -746,26 +748,26 @@ void isom_remove_sample_description( isom_sample_entry_t *sample )
+ {
+     if( LSMASH_IS_NON_EXISTING_BOX( sample ) )
+         return;
+-    lsmash_codec_type_t sample_type = sample->type;
+-    if( lsmash_check_box_type_identical( sample_type, LSMASH_CODEC_TYPE_RAW ) )
++    /* A visual or audio entry is removed as the kind it was allocated as: its track's handler decides that kind,
++     * and a sample type of another kind would free fields the entry does not have. */
++    if( sample->manager & LSMASH_VIDEO_DESCRIPTION )
+     {
+-        if( sample->manager & LSMASH_VIDEO_DESCRIPTION )
+-        {
+-            isom_remove_visual_description( sample );
+-            return;
+-        }
+-        else if( sample->manager & LSMASH_AUDIO_DESCRIPTION )
+-        {
+-            isom_remove_audio_description( sample );
+-            return;
+-        }
++        isom_remove_visual_description( sample );
++        return;
++    }
++    if( sample->manager & LSMASH_AUDIO_DESCRIPTION )
++    {
++        isom_remove_audio_description( sample );
++        return;
+     }
++    lsmash_codec_type_t sample_type = sample->type;
+     static struct description_remover_table_tag
+     {
+         lsmash_codec_type_t type;
+         void (*func)( isom_sample_entry_t * );
+     } description_remover_table[160] = { { LSMASH_CODEC_TYPE_INITIALIZER, NULL } };
+-    if( !description_remover_table[0].func )
++    static lsmash_once_t description_remover_table_once = LSMASH_ONCE_INIT;
++    if( lsmash_once_begin( &description_remover_table_once ) )
+     {
+         /* Initialize the table. */
+         int i = 0;
+@@ -907,6 +909,7 @@ void isom_remove_sample_description( isom_sample_entry_t *sample )
+         ADD_DESCRIPTION_REMOVER_TABLE_ELEMENT( QT_CODEC_TYPE_TEXT_TEXT, isom_remove_qt_text_description );
+         ADD_DESCRIPTION_REMOVER_TABLE_ELEMENT( ISOM_CODEC_TYPE_MP4S_SYSTEM, isom_remove_mp4s_description );
+         ADD_DESCRIPTION_REMOVER_TABLE_ELEMENT( LSMASH_CODEC_TYPE_UNSPECIFIED, NULL );
++        lsmash_once_end( &description_remover_table_once );
+     }
+     for( int i = 0; description_remover_table[i].func; i++ )
+         if( lsmash_check_codec_type_identical( sample_type, description_remover_table[i].type ) )
+diff --git a/3rdparty/l-smash/core/print.c b/3rdparty/l-smash/core/print.c
+index a34d1bd0a..a7e824d68 100644
+--- a/3rdparty/l-smash/core/print.c
++++ b/3rdparty/l-smash/core/print.c
+@@ -51,12 +51,12 @@ static void isom_ifprintf_duration( FILE *fp, int indent, char *field_name, uint
+     int min  = (dur /   60) % 60;
+     int sec  =  dur         % 60;
+     int ms   = ((double)duration / timescale - (hour * 3600 + min * 60 + sec)) * 1e3 + 0.5;
+-    static char str[32];
++    char str[32];
+     sprintf( str, "%02d:%02d:%02d.%03d", hour, min, sec, ms );
+     lsmash_ifprintf( fp, indent, "%s = %"PRIu64" (%s)\n", field_name, duration, str );
+ }
+ 
+-static char *isom_mp4time2utc( uint64_t mp4time )
++static char *isom_mp4time2utc( uint64_t mp4time, char utc[64] )
+ {
+     int year_offset = mp4time / 31536000;
+     int leap_years = year_offset / 4 + ((mp4time / 86400) > 366);   /* 1904 itself is leap year */
+@@ -81,7 +81,6 @@ static char *isom_mp4time2utc( uint64_t mp4time )
+     int hour = (mp4time / 3600) % 24;
+     int min  = (mp4time /   60) % 60;
+     int sec  =  mp4time         % 60;
+-    static char utc[64];
+     sprintf( utc, "UTC %d/%02d/%02d, %02d:%02d:%02d\n", year, month, day, hour, min, sec );
+     return utc;
+ }
+@@ -109,9 +108,8 @@ static void isom_ifprintf_rgba_color( FILE *fp, int indent, uint8_t *color )
+     lsmash_ifprintf( fp, indent, "{ R, G, B, A } = { %"PRIu8", %"PRIu8", %"PRIu8", %"PRIu8" }\n", color[0], color[1], color[2], color[3] );
+ }
+ 
+-static char *isom_unpack_iso_language( uint16_t language )
++static char *isom_unpack_iso_language( uint16_t language, char unpacked[4] )
+ {
+-    static char unpacked[4];
+     unpacked[0] = ((language >> 10) & 0x1f) + 0x60;
+     unpacked[1] = ((language >>  5) & 0x1f) + 0x60;
+     unpacked[2] = ( language        & 0x1f) + 0x60;
+@@ -433,8 +431,9 @@ static int isom_print_mvhd( FILE *fp, lsmash_file_t *file, isom_box_t *box, int
+     isom_mvhd_t *mvhd = (isom_mvhd_t *)box;
+     int indent = level;
+     isom_print_box_common( fp, indent++, box, "Movie Header Box" );
+-    lsmash_ifprintf( fp, indent, "creation_time = %s", isom_mp4time2utc( mvhd->creation_time ) );
+-    lsmash_ifprintf( fp, indent, "modification_time = %s", isom_mp4time2utc( mvhd->modification_time ) );
++    char utc[64];
++    lsmash_ifprintf( fp, indent, "creation_time = %s", isom_mp4time2utc( mvhd->creation_time, utc ) );
++    lsmash_ifprintf( fp, indent, "modification_time = %s", isom_mp4time2utc( mvhd->modification_time, utc ) );
+     lsmash_ifprintf( fp, indent, "timescale = %"PRIu32"\n", mvhd->timescale );
+     isom_ifprintf_duration( fp, indent, "duration", mvhd->duration, mvhd->timescale );
+     lsmash_ifprintf( fp, indent, "rate = %f\n", lsmash_fixed2double( mvhd->rate, 16 ) );
+@@ -525,8 +524,9 @@ static int isom_print_tkhd( FILE *fp, lsmash_file_t *file, isom_box_t *box, int
+         lsmash_ifprintf( fp, indent, "Track in preview\n" );
+     if( file->qt_compatible && (tkhd->flags & QT_TRACK_IN_POSTER) )
+         lsmash_ifprintf( fp, indent, "Track in poster\n" );
+-    lsmash_ifprintf( fp, --indent, "creation_time = %s", isom_mp4time2utc( tkhd->creation_time ) );
+-    lsmash_ifprintf( fp, indent, "modification_time = %s", isom_mp4time2utc( tkhd->modification_time ) );
++    char utc[64];
++    lsmash_ifprintf( fp, --indent, "creation_time = %s", isom_mp4time2utc( tkhd->creation_time, utc ) );
++    lsmash_ifprintf( fp, indent, "modification_time = %s", isom_mp4time2utc( tkhd->modification_time, utc ) );
+     lsmash_ifprintf( fp, indent, "track_ID = %"PRIu32"\n", tkhd->track_ID );
+     lsmash_ifprintf( fp, indent, "reserved = 0x%08"PRIx32"\n", tkhd->reserved1 );
+     if( file->moov && file->moov->mvhd )
+@@ -629,12 +629,16 @@ static int isom_print_mdhd( FILE *fp, lsmash_file_t *file, isom_box_t *box, int
+     isom_mdhd_t *mdhd = (isom_mdhd_t *)box;
+     int indent = level;
+     isom_print_box_common( fp, indent++, box, "Media Header Box" );
+-    lsmash_ifprintf( fp, indent, "creation_time = %s", isom_mp4time2utc( mdhd->creation_time ) );
+-    lsmash_ifprintf( fp, indent, "modification_time = %s", isom_mp4time2utc( mdhd->modification_time ) );
++    char utc[64];
++    lsmash_ifprintf( fp, indent, "creation_time = %s", isom_mp4time2utc( mdhd->creation_time, utc ) );
++    lsmash_ifprintf( fp, indent, "modification_time = %s", isom_mp4time2utc( mdhd->modification_time, utc ) );
+     lsmash_ifprintf( fp, indent, "timescale = %"PRIu32"\n", mdhd->timescale );
+     isom_ifprintf_duration( fp, indent, "duration", mdhd->duration, mdhd->timescale );
+     if( mdhd->language >= 0x800 )
+-        lsmash_ifprintf( fp, indent, "language = %s\n", isom_unpack_iso_language( mdhd->language ) );
++    {
++        char language[4];
++        lsmash_ifprintf( fp, indent, "language = %s\n", isom_unpack_iso_language( mdhd->language, language ) );
++    }
+     else
+         lsmash_ifprintf( fp, indent, "language = %"PRIu16"\n", mdhd->language );
+     if( file->qt_compatible )
+@@ -1331,7 +1335,8 @@ static int isom_print_sample_description_extesion( FILE *fp, lsmash_file_t *file
+         lsmash_box_type_t type;
+         int (*print_func)( FILE *, lsmash_file_t *, isom_box_t *, int );
+     } print_description_extension_table[32] = { { LSMASH_BOX_TYPE_INITIALIZER, NULL } };
+-    if( !print_description_extension_table[0].print_func )
++    static lsmash_once_t print_description_extension_table_once = LSMASH_ONCE_INIT;
++    if( lsmash_once_begin( &print_description_extension_table_once ) )
+     {
+         /* Initialize the table. */
+         int i = 0;
+@@ -1367,6 +1372,7 @@ static int isom_print_sample_description_extesion( FILE *fp, lsmash_file_t *file
+         ADD_PRINT_DESCRIPTION_EXTENSION_TABLE_ELEMENT(   QT_BOX_TYPE_ALAC, alac_print_codec_specific );
+         ADD_PRINT_DESCRIPTION_EXTENSION_TABLE_ELEMENT( LSMASH_BOX_TYPE_UNSPECIFIED, NULL );
+ #undef ADD_PRINT_DESCRIPTION_EXTENSION_TABLE_ELEMENT
++        lsmash_once_end( &print_description_extension_table_once );
+     }
+     for( int i = 0; print_description_extension_table[i].print_func; i++ )
+         if( lsmash_check_box_type_identical( box->type, print_description_extension_table[i].type ) )
+@@ -2056,7 +2062,8 @@ static int isom_print_data( FILE *fp, lsmash_file_t *file, isom_box_t *box, int
+             uint64_t mp4time = data->value_length == 8
+                              ? LSMASH_GET_BE64( data->value )
+                              : LSMASH_GET_BE32( data->value );
+-            isom_mp4time2utc( mp4time );
++            char utc[64];
++            lsmash_ifprintf( fp, indent, "value = %s", isom_mp4time2utc( mp4time, utc ) );
+         }
+         else if( data->type_code == 21 && data->value_length <= 8 )
+             /* a big-endian signed integer in 1,2,3,4 or 8 bytes */
+@@ -2174,7 +2181,8 @@ static int isom_print_cprt( FILE *fp, lsmash_file_t *file, isom_box_t *box, int
+     memcpy( str, cprt->notice, cprt->notice_length );
+     str[cprt->notice_length] = 0;
+     isom_print_box_common( fp, indent++, box, "Copyright Box" );
+-    lsmash_ifprintf( fp, indent, "language = %s\n", isom_unpack_iso_language( cprt->language ) );
++    char language[4];
++    lsmash_ifprintf( fp, indent, "language = %s\n", isom_unpack_iso_language( cprt->language, language ) );
+     lsmash_ifprintf( fp, indent, "notice = %s\n", str );
+     lsmash_free( str );
+     return 0;
+@@ -2471,7 +2479,8 @@ static isom_print_box_t isom_select_print_func( isom_box_t *box )
+         lsmash_box_type_t type;
+         isom_print_box_t  func;
+     } print_box_table[128] = { { LSMASH_BOX_TYPE_INITIALIZER, NULL } };
+-    if( !print_box_table[0].func )
++    static lsmash_once_t print_box_table_once = LSMASH_ONCE_INIT;
++    if( lsmash_once_begin( &print_box_table_once ) )
+     {
+         /* Initialize the table. */
+         int i = 0;
+@@ -2565,6 +2574,7 @@ static isom_print_box_t isom_select_print_func( isom_box_t *box )
+         ADD_PRINT_BOX_TABLE_ELEMENT( ISOM_BOX_TYPE_MFRO, isom_print_mfro );
+         ADD_PRINT_BOX_TABLE_ELEMENT( LSMASH_BOX_TYPE_UNSPECIFIED, NULL );
+ #undef ADD_PRINT_BOX_TABLE_ELEMENT
++        lsmash_once_end( &print_box_table_once );
+     }
+     for( int i = 0; print_box_table[i].func; i++ )
+         if( lsmash_check_box_type_identical( box->type, print_box_table[i].type ) )
+diff --git a/3rdparty/l-smash/core/read.c b/3rdparty/l-smash/core/read.c
+index a754b5d6d..dff703456 100644
+--- a/3rdparty/l-smash/core/read.c
++++ b/3rdparty/l-smash/core/read.c
+@@ -987,8 +987,12 @@ static void *isom_sample_description_alloc( lsmash_codec_type_t sample_type, iso
+     }
+     else if( lsmash_check_codec_type_identical( sample_type, ISOM_CODEC_TYPE_MP4S_SYSTEM ) )
+         sample_desc = ALLOCATE_BOX( mp4s_entry );
+-    if( !sample_desc )
++    if( !sample_desc || LSMASH_IS_NON_EXISTING_BOX( (isom_box_t *)sample_desc ) )
+         return NULL;
++    if( media_type == ISOM_MEDIA_HANDLER_TYPE_VIDEO_TRACK )
++        ((isom_box_t *)sample_desc)->manager |= LSMASH_VIDEO_DESCRIPTION;
++    else if( media_type == ISOM_MEDIA_HANDLER_TYPE_AUDIO_TRACK )
++        ((isom_box_t *)sample_desc)->manager |= LSMASH_AUDIO_DESCRIPTION;
+     ((isom_box_t *)sample_desc)->offset_in_parent = offsetof( isom_stsd_t, list );
+     ((isom_box_t *)sample_desc)->destruct         = (isom_extension_destructor_t)isom_remove_sample_description;
+     return sample_desc;
+@@ -2582,7 +2586,8 @@ int isom_read_box( lsmash_file_t *file, isom_box_t *box, isom_box_t *parent, uin
+             lsmash_compact_box_type_t fourcc;
+             lsmash_box_type_t (*form_box_type_func)( lsmash_compact_box_type_t );
+         } description_reader_table[160] = { { 0, NULL } };
+-        if( !description_reader_table[0].form_box_type_func )
++        static lsmash_once_t description_reader_table_once = LSMASH_ONCE_INIT;
++        if( lsmash_once_begin( &description_reader_table_once ) )
+         {
+             /* Initialize the table. */
+             int i = 0;
+@@ -2727,6 +2732,7 @@ int isom_read_box( lsmash_file_t *file, isom_box_t *box, isom_box_t *parent, uin
+             ADD_DESCRIPTION_READER_TABLE_ELEMENT( LSMASH_CODEC_TYPE_UNSPECIFIED, NULL );
+             assert( sizeof(description_reader_table) >= (size_t)i * sizeof(description_reader_table[0]) );
+ #undef ADD_DESCRIPTION_READER_TABLE_ELEMENT
++            lsmash_once_end( &description_reader_table_once );
+         }
+         for( int i = 0; description_reader_table[i].form_box_type_func; i++ )
+             if( box->type.fourcc == description_reader_table[i].fourcc )
+@@ -2770,7 +2776,8 @@ int isom_read_box( lsmash_file_t *file, isom_box_t *box, isom_box_t *parent, uin
+         lsmash_box_type_t (*form_box_type_func)( lsmash_compact_box_type_t );
+         int (*reader_func)( lsmash_file_t *, isom_box_t *, isom_box_t *, int );
+     } box_reader_table[128] = { { 0, NULL, NULL } };
+-    if( !box_reader_table[0].reader_func )
++    static lsmash_once_t box_reader_table_once = LSMASH_ONCE_INIT;
++    if( lsmash_once_begin( &box_reader_table_once ) )
+     {
+         /* Initialize the table. */
+         int i = 0;
+@@ -2845,6 +2852,7 @@ int isom_read_box( lsmash_file_t *file, isom_box_t *box, isom_box_t *parent, uin
+         ADD_BOX_READER_TABLE_ELEMENT( LSMASH_BOX_TYPE_UNSPECIFIED, NULL,  NULL );
+         assert( sizeof(box_reader_table) >= (size_t)i * sizeof(box_reader_table[0]) );
+ #undef ADD_BOX_READER_TABLE_ELEMENT
++        lsmash_once_end( &box_reader_table_once );
+     }
+     for( int i = 0; box_reader_table[i].reader_func; i++ )
+         if( box->type.fourcc == box_reader_table[i].fourcc )
+@@ -2913,7 +2921,8 @@ int isom_read_box( lsmash_file_t *file, isom_box_t *box, isom_box_t *parent, uin
+             lsmash_box_type_t (*form_box_type_func)( lsmash_compact_box_type_t );
+             int (*reader_func)( lsmash_file_t *, isom_box_t *, isom_box_t *, int );
+         } extension_reader_table[32] = { { 0, NULL, NULL } };
+-        if( !extension_reader_table[0].reader_func )
++        static lsmash_once_t extension_reader_table_once = LSMASH_ONCE_INIT;
++        if( lsmash_once_begin( &extension_reader_table_once ) )
+         {
+             /* Initialize the table. */
+             int i = 0;
+@@ -2951,6 +2960,7 @@ int isom_read_box( lsmash_file_t *file, isom_box_t *box, isom_box_t *parent, uin
+             ADD_EXTENSION_READER_TABLE_ELEMENT( LSMASH_BOX_TYPE_UNSPECIFIED, NULL,  NULL );
+             assert( sizeof(extension_reader_table) >= (size_t)i * sizeof(extension_reader_table[0]) );
+ #undef ADD_EXTENSION_READER_TABLE_ELEMENT
++            lsmash_once_end( &extension_reader_table_once );
+         }
+         for( int i = 0; extension_reader_table[i].reader_func; i++ )
+             if( box->type.fourcc == extension_reader_table[i].fourcc )
+diff --git a/3rdparty/l-smash/core/summary.c b/3rdparty/l-smash/core/summary.c
+index 320e33960..968901336 100644
+--- a/3rdparty/l-smash/core/summary.c
++++ b/3rdparty/l-smash/core/summary.c
+@@ -188,9 +188,9 @@ lsmash_summary_t *lsmash_get_summary( lsmash_root_t *root, uint32_t track_ID, ui
+         isom_sample_entry_t *sample_entry = entry->data;
+         if( LSMASH_IS_NON_EXISTING_BOX( sample_entry ) )
+             return NULL;
+-        if( LSMASH_IS_EXISTING_BOX( minf->vmhd ) )
++        if( LSMASH_IS_EXISTING_BOX( minf->vmhd ) && (sample_entry->manager & LSMASH_VIDEO_DESCRIPTION) )
+             return isom_create_video_summary_from_description( sample_entry );
+-        else if( LSMASH_IS_EXISTING_BOX( minf->smhd ) )
++        else if( LSMASH_IS_EXISTING_BOX( minf->smhd ) && (sample_entry->manager & LSMASH_AUDIO_DESCRIPTION) )
+             return isom_create_audio_summary_from_description( sample_entry );
+         else
+             return NULL;
+@@ -258,7 +258,8 @@ lsmash_codec_support_flag lsmash_check_codec_support( lsmash_codec_type_t sample
+         lsmash_codec_type_t       type;
+         lsmash_codec_support_flag flags;
+     } codec_support_table[160] = { { LSMASH_CODEC_TYPE_INITIALIZER, LSMASH_CODEC_SUPPORT_FLAG_NONE } };
+-    if( lsmash_check_codec_type_identical( codec_support_table[0].type, LSMASH_CODEC_TYPE_UNSPECIFIED ) )
++    static lsmash_once_t codec_support_table_once = LSMASH_ONCE_INIT;
++    if( lsmash_once_begin( &codec_support_table_once ) )
+     {
+         /* Initialize the table. */
+         int i = 0;
+@@ -351,6 +352,7 @@ lsmash_codec_support_flag lsmash_check_codec_support( lsmash_codec_type_t sample
+         ADD_CODEC_SUPPORT_TABLE_ELEMENT( QT_CODEC_TYPE_YUV2_VIDEO,      LSMASH_CODEC_SUPPORT_FLAG_REMUX );
+         ADD_CODEC_SUPPORT_TABLE_ELEMENT( ISOM_CODEC_TYPE_RRTP_HINT,     LSMASH_CODEC_SUPPORT_FLAG_MUX );
+         ADD_CODEC_SUPPORT_TABLE_ELEMENT( LSMASH_CODEC_TYPE_UNSPECIFIED, LSMASH_CODEC_SUPPORT_FLAG_NONE );
++        lsmash_once_end( &codec_support_table_once );
+     }
+     for( int i = 0; !lsmash_check_codec_type_identical( codec_support_table[i].type, LSMASH_CODEC_TYPE_UNSPECIFIED ); i++ )
+         if( lsmash_check_codec_type_identical( sample_type, codec_support_table[i].type ) )
+diff --git a/3rdparty/l-smash/core/timeline.c b/3rdparty/l-smash/core/timeline.c
+index b64b75591..634976ee1 100644
+--- a/3rdparty/l-smash/core/timeline.c
++++ b/3rdparty/l-smash/core/timeline.c
+@@ -273,7 +273,7 @@ static int isom_is_qt_fixed_compressed_audio
+     isom_sample_entry_t *description
+ )
+ {
+-    if( (description->manager & LSMASH_VIDEO_DESCRIPTION) || !isom_is_qt_audio( description->type ) )
++    if( !(description->manager & LSMASH_AUDIO_DESCRIPTION) || !isom_is_qt_audio( description->type ) )
+         return 0;
+     /* LPCM is a special case of fixed compression. */
+     return (((isom_audio_entry_t *)description)->compression_ID != QT_AUDIO_COMPRESSION_ID_VARIABLE_COMPRESSION);
+diff --git a/3rdparty/l-smash/core/write.c b/3rdparty/l-smash/core/write.c
+index 4f5c4f4a9..d6d6e9a34 100644
+--- a/3rdparty/l-smash/core/write.c
++++ b/3rdparty/l-smash/core/write.c
+@@ -1629,7 +1629,8 @@ void isom_set_box_writer( isom_box_t *box )
+         lsmash_box_type_t       type;
+         isom_extension_writer_t writer_func;
+     } box_writer_table[128] = { { LSMASH_BOX_TYPE_INITIALIZER, NULL } };
+-    if( !box_writer_table[0].writer_func )
++    static lsmash_once_t box_writer_table_once = LSMASH_ONCE_INIT;
++    if( lsmash_once_begin( &box_writer_table_once ) )
+     {
+         /* Initialize the table. */
+         int i = 0;
+@@ -1727,6 +1728,7 @@ void isom_set_box_writer( isom_box_t *box )
+         ADD_BOX_WRITER_TABLE_ELEMENT( ISOM_BOX_TYPE_MFRO, isom_write_mfro );
+         ADD_BOX_WRITER_TABLE_ELEMENT( LSMASH_BOX_TYPE_UNSPECIFIED, NULL );
+ #undef ADD_BOX_WRITER_TABLE_ELEMENT
++        lsmash_once_end( &box_writer_table_once );
+     }
+     for( int i = 0; box_writer_table[i].writer_func; i++ )
+         if( lsmash_check_box_type_identical( box->type, box_writer_table[i].type ) )

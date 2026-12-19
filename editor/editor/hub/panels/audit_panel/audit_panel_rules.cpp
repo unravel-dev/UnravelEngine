@@ -138,7 +138,7 @@ auto draw_threshold_field(const char* id, std::int64_t current, std::int64_t own
     if(differs)
     {
         ImGui::SameLine();
-        if(draw_icon_button("##reset", ICON_MDI_HISTORY, fmt::format("Go back to the rule's own value, {}.", own).c_str()))
+        if(ImGui::IconButton("##reset", ICON_MDI_HISTORY, fmt::format("Go back to the rule's own value, {}.", own).c_str()))
         {
             value = own;
             is_changed = true;

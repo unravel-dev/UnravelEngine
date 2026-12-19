@@ -9,6 +9,7 @@
 #include <engine/animation/animation_controller.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/ecs/prefab.h>
 #include <engine/physics/physics_material.h>
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
@@ -460,6 +461,7 @@ auto script_field_codecs() -> const std::map<std::string, script_field_codec>&
         {"Scene", make_script_asset_codec<scene_prefab>()},
         {"PhysicsMaterial", make_script_asset_codec<physics_material>()},
         {"AudioClip", make_script_asset_codec<audio_clip>()},
+        {"VideoClip", make_script_asset_codec<video_clip>()},
         {"Font", make_script_asset_codec<font>()},
         {"Gradient", make_script_gradient_codec()},
     };

@@ -136,9 +136,9 @@ window (`unravel-editor-mcp`), prefab editing and override paths (`unravel-prefa
 - Icon glyphs are merged into the Regular, SemiBold, Bold and ExtraBold fonts only
   (`editor/editor/imgui/integration/imgui.cpp`); an icon drawn in Medium, Light, Black or Mono
   shows `?`.
-- An icon-only button is a label-less `ImGui::Button("##id", ImVec2(side, side))` with
-  `side = ImGui::GetFrameHeight()`, or `container_widgets::draw_icon_button`, and the glyph is
-  drawn by `ImGui::RenderIconCentered` at the item rect's center. As a button label an MDI
+- An icon-only button in a row is `ImGui::IconButton(id, icon, tooltip)`: a label-less square
+  button of the frame's height with the glyph drawn by `ImGui::RenderIconCentered` at its
+  center. In a rect of your own it is `container_widgets::draw_icon_button`. As a button label an MDI
   glyph sits off center: ImGui centers its advance, which is wider than its ink. Look for the
   helper the editor already uses for a widget before drawing one.
 - A button narrower than its label plus `2 * FramePadding.x` needs `FramePadding.x` pushed to

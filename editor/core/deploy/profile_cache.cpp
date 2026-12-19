@@ -13,6 +13,7 @@ namespace
 constexpr const char* PROFILE_CACHES_FOLDER = "profiles";
 constexpr const char* SHADERS_FOLDER = "shaders";
 constexpr const char* AUDIO_FOLDER = "audio";
+constexpr const char* VIDEO_FOLDER = "video";
 constexpr const char* FOLIAGE_FOLDER = "foliage";
 constexpr const char* TEXTURE_SET_FOLDER_PREFIX = "textures_";
 constexpr const char* WEB_DATA_FOLDER = "web";
@@ -76,6 +77,11 @@ auto get_profile_shaders_folder(const fs::path& project_root, const std::string&
 auto get_profile_audio_folder(const fs::path& project_root, const std::string& profile, const std::string& protocol) -> fs::path
 {
     return get_profile_cache_folder(project_root, profile) / AUDIO_FOLDER / protocol;
+}
+
+auto get_profile_video_folder(const fs::path& project_root, const std::string& profile, const std::string& protocol) -> fs::path
+{
+    return get_profile_cache_folder(project_root, profile) / VIDEO_FOLDER / protocol;
 }
 
 auto get_profile_foliage_folder(const fs::path& project_root, const std::string& profile, const std::string& protocol) -> fs::path

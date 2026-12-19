@@ -36,6 +36,7 @@ void register_foliage_component_script_bindings();
 void register_dynamic_renderer_script_bindings();
 void register_post_process_material_script_bindings();
 void register_audio_source_component_script_bindings();
+void register_video_player_component_script_bindings();
 void register_ui_document_component_script_bindings();
 void register_ui_document_script_bindings();
 void register_ui_element_script_bindings();

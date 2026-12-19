@@ -3,6 +3,7 @@
 #include <engine/animation/animation.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/defaults/defaults.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/engine.h>
@@ -418,6 +419,17 @@ auto thumbnail_manager::get_thumbnail<audio_clip>(const asset_handle<audio_clip>
 }
 
 template<>
+auto thumbnail_manager::get_thumbnail<video_clip>(const asset_handle<video_clip>& asset) -> gfx::texture::ptr
+{
+    if(!asset.is_valid())
+    {
+        return thumbnails_.transparent.get();
+    }
+    // A loaded clip holds its whole compressed video, so its icon does not load it.
+    return thumbnails_.video_clip.get();
+}
+
+template<>
 auto thumbnail_manager::get_thumbnail<font>(const asset_handle<font>& asset) -> gfx::texture::ptr
 {
     if(!asset.is_valid())
@@ -670,6 +682,7 @@ auto thumbnail_manager::init(rtti::context& ctx) -> bool
     thumbnails_.prefab = am.get_asset<gfx::texture>("editor:/data/icons/prefab.png");
     thumbnails_.scene_prefab = am.get_asset<gfx::texture>("editor:/data/icons/scene.png");
     thumbnails_.audio_clip = am.get_asset<gfx::texture>("editor:/data/icons/sound.png");
+    thumbnails_.video_clip = am.get_asset<gfx::texture>("editor:/data/icons/video.png");
     thumbnails_.script = am.get_asset<gfx::texture>("editor:/data/icons/script.png");
     thumbnails_.ui_tree = am.get_asset<gfx::texture>("editor:/data/icons/rhtml.png");
     thumbnails_.style_sheet = am.get_asset<gfx::texture>("editor:/data/icons/rcss.png");

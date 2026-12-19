@@ -44,6 +44,7 @@
 #include <engine/scripting/script.h>
 
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/engine.h>
 #include <engine/assets/impl/asset_reader.h>
 #include <engine/assets/impl/asset_writer.h>
@@ -1152,6 +1153,7 @@ auto content_browser_panel::setup_known_asset_item(rtti::context& ctx, content_b
                        ui_tree,
                        style_sheet,
                        audio_clip,
+                       video_clip,
                        mesh,
                        prefab,
                        animation_clip,
@@ -1609,7 +1611,9 @@ void content_browser_panel::setup_asset_item(rtti::context& ctx, content_browser
     item.icon = tm.get_thumbnail(entry);
     item.is_selected = em.is_selected(entry);
     item.is_focused = em.is_focused(entry);
-    item.is_loading = !entry.is_ready();
+    // A file with no handle yet is still compiling. A compiled asset nothing asked to load, such as a Video Clip,
+    // whose icon does not load it, is not loading.
+    item.is_loading = !entry.is_valid() || entry.is_loading();
     item.summary = get_asset_summary(entry);
     const auto generated = asset_actions::get_generated_status(am, item.uid);
     item.is_generated = generated.is_generated;

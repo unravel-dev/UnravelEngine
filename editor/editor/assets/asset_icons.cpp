@@ -17,6 +17,7 @@ auto get_asset_icon_for_extension(const std::string& extension) -> const char*
                        foliage_store,
                        style_sheet,
                        audio_clip,
+                       video_clip,
                        mesh,
                        prefab,
                        animation_clip,

@@ -20,6 +20,7 @@
 #include <engine/animation/ecs/systems/animation_system.h>
 #include <engine/animation/ecs/systems/rig_system.h>
 #include <engine/audio/ecs/systems/audio_system.h>
+#include <engine/video/ecs/systems/video_system.h>
 #include <engine/ecs/systems/transform_system.h>
 #include <engine/input/input.h>
 #include <engine/physics/ecs/systems/physics_system.h>
@@ -362,6 +363,7 @@ auto engine::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     ctx.add<animation_system>();
     ctx.add<rig_system>();
     ctx.add<particle_system>();
+    ctx.add<video_system>();
     ctx.add<physics_system>();
     ctx.add<terrain_system>();
     ctx.add<foliage_system>();
@@ -572,6 +574,12 @@ auto engine::init_systems(const cmd_line::parser& parser) -> bool
         return false;
     }
 
+    ls.begin_module("Video");
+    if(!ls.check(ctx.get_cached<video_system>().init(ctx)))
+    {
+        return false;
+    }
+
     ls.begin_module("Terrain");
     if(!ls.check(ctx.get_cached<terrain_system>().init(ctx)))
     {
@@ -765,6 +773,11 @@ auto engine::deinit() -> bool
         return false;
     }
 
+    if(!ctx.get_cached<video_system>().deinit(ctx))
+    {
+        return false;
+    }
+
     if(!ctx.get_cached<particle_system>().deinit(ctx))
     {
         return false;
@@ -805,6 +818,7 @@ auto engine::destroy() -> bool
     ctx.remove<nav_world>();
     ctx.remove<foliage_system>();
     ctx.remove<terrain_system>();
+    ctx.remove<video_system>();
     ctx.remove<particle_system>();
     ctx.remove<input_system>();
     ctx.remove<physics_system>();

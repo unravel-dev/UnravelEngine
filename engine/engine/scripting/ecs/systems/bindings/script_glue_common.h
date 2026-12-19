@@ -120,6 +120,12 @@ inline auto resolve_script_entity(entt::entity id) -> entt::handle
     return get_script_scene().create_handle(id);
 }
 
+/// The id C# sees for @p entity: Entity.Invalid (id 0) for none or a destroyed one, as get_entity_from_id reads back.
+inline auto to_script_entity(const entt::handle& entity) -> entt::entity
+{
+    return entity ? entity.entity() : entt::entity(0);
+}
+
 /// The entity @p id names in the script scene. A scene observer that records is told the entity is reached.
 inline auto get_entity_from_id(entt::entity id) -> entt::handle
 {

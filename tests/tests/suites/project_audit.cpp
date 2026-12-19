@@ -36,6 +36,8 @@
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/rendering/material_graph/material_graph_compiler.h>
 #include <engine/meta/assets/asset_importer_meta.hpp>
+#include <engine/meta/rendering/render_texture.hpp>
+#include <engine/meta/video/video_clip.hpp>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <filesystem/filesystem.h>
 #include <subprocess/subprocess.hpp>
@@ -273,6 +275,157 @@ void test_texture_facts_from_compiled_file()
     require(facts.texture.has_value(), "the compiled texture's facts are read");
     check(facts.texture->width > 0 && facts.texture->height > 0 && !facts.texture->format.empty(),
           "the texture's size and format come from its container");
+}
+
+void test_facts_without_import_settings(const fs::path& folder)
+{
+    fs::error_code ec;
+    fs::create_directories(folder, ec);
+
+    // A Render Texture and a Video Clip have no import settings: the run knows them by their keys.
+    const auto screen_file = folder / "Screen.rtex.asset";
+    unravel::render_texture_desc screen;
+    screen.width = 640;
+    screen.height = 360;
+    unravel::save_to_file_bin(screen_file.string(), screen);
+    audit::asset_record screen_asset;
+    screen_asset.key = "app:/data/Screen.rtex";
+    screen_asset.compiled_files = {screen_file};
+    const auto screen_facts = audit::read_asset_facts(screen_asset, nullptr);
+    check(screen_facts.render_texture && screen_facts.render_texture->width == 640 && screen_facts.render_texture->height == 360,
+          "a Render Texture's size is read from its compiled file");
+
+    // A clip whose video is far larger than the bytes the description is read from.
+    const auto intro_file = folder / "Intro.mp4.asset";
+    unravel::video_clip intro;
+    intro.codec = unravel::video_codec::h265;
+    intro.width = 3840;
+    intro.height = 2160;
+    intro.bit_depth = 10;
+    intro.chroma = unravel::video_chroma::yuv444;
+    intro.duration_us = 5000000;
+    intro.bitstream.assign(256 * 1024, 7);
+    intro.access_units.push_back({0, std::uint32_t(intro.bitstream.size()), 0, true});
+    require(unravel::save_to_file_bin(intro_file.string(), intro), "the compiled clip is written");
+    audit::asset_record intro_asset;
+    intro_asset.key = "app:/data/Intro.mp4";
+    intro_asset.compiled_files = {intro_file};
+    const auto intro_facts = audit::read_asset_facts(intro_asset, nullptr);
+    require(intro_facts.video.has_value(), "a Video Clip's description is read from its compiled file");
+    check(intro_facts.video->codec == unravel::video_codec::h265 && intro_facts.video->width == 3840 &&
+              intro_facts.video->height == 2160 && intro_facts.video->bit_depth == 10 &&
+              intro_facts.video->chroma == unravel::video_chroma::yuv444,
+          "the clip's codec, size, bit depth and chroma come from its first bytes");
+
+    unravel::video_clip description;
+    check(unravel::load_description_from_file_bin(intro_file.string(), description) && description.duration_us == 5000000 &&
+              description.bitstream.empty() && description.access_units.empty(),
+          "a clip's description reads alone, without its units and video");
+    check(!unravel::load_description_from_file_bin(screen_file.string(), description),
+          "a compiled file of another kind is not read as a clip's description");
+}
+
+auto make_video_clip(const std::string& key, const audit::video_facts& facts, std::uint64_t compiled_size) -> audit::asset_record
+{
+    audit::asset_record asset;
+    asset.key = key;
+    asset.compiled_size = compiled_size;
+    asset.facts.video = facts;
+    return asset;
+}
+
+/// Whether @p issues hold one of @p rule on @p key for @p profile.
+auto has_issue_for(const std::vector<audit::issue>& issues, const std::string& rule, const std::string& key, const std::string& profile)
+    -> bool
+{
+    return std::any_of(issues.begin(),
+                       issues.end(),
+                       [&](const audit::issue& item)
+                       {
+                           return item.rule == rule && item.where.key == key &&
+                                  std::find(item.profiles.begin(), item.profiles.end(), profile) != item.profiles.end();
+                       });
+}
+
+void test_video_rules()
+{
+    using unravel::video_chroma;
+    using unravel::video_codec;
+    const std::string plain = "app:/data/Plain.mp4";
+    const std::string deep = "app:/data/Deep.mp4";
+    const std::string av1 = "app:/data/Av1.mp4";
+    const std::string full = "app:/data/Full.mp4";
+    const std::string big = "app:/data/Big.mp4";
+    const std::string vp9 = "app:/data/Vp9.mp4";
+    const std::string unshipped = "app:/data/Unshipped.mp4";
+    audit::input in;
+    in.assets = {make_video_clip(plain, {video_codec::h264, 1280, 720, 8, video_chroma::yuv420}, 20 * MIB),
+                 make_video_clip(deep, {video_codec::h264, 1920, 1080, 10, video_chroma::yuv420}, 20 * MIB),
+                 make_video_clip(av1, {video_codec::av1, 1920, 1080, 8, video_chroma::yuv420}, 20 * MIB),
+                 make_video_clip(full, {video_codec::h265, 3840, 2160, 8, video_chroma::yuv444}, 20 * MIB),
+                 make_video_clip(big, {video_codec::h264, 1920, 1080, 8, video_chroma::yuv420}, 200 * MIB),
+                 make_video_clip(vp9, {video_codec::vp9, 1280, 720, 8, video_chroma::yuv420}, 20 * MIB),
+                 make_video_clip(unshipped, {video_codec::h264, 1920, 1080, 10, video_chroma::yuv420}, 900 * MIB)};
+    const std::vector<std::string> shipped{plain, deep, av1, full, big, vp9};
+    auto opengl = make_profile("OpenGL", target_platform::desktop, shipped);
+    opengl.resolved.build.renderers = {unravel::preferred_renderer::opengl};
+    in.profiles = {make_profile("Desktop", target_platform::desktop, shipped),
+                   make_profile("Android", target_platform::android, shipped),
+                   make_profile("Web", target_platform::web, shipped),
+                   opengl};
+    const auto issues = check_with(in, &audit::detail::check_assets);
+
+    check(has_issue_for(issues, audit::rules::VIDEO_NO_DECODER, plain, "OpenGL") &&
+              !has_issue_for(issues, audit::rules::VIDEO_NO_DECODER, plain, "Web") &&
+              !has_issue_for(issues, audit::rules::VIDEO_NO_DECODER, plain, "Desktop") &&
+              !has_issue_for(issues, audit::rules::VIDEO_NO_DECODER, plain, "Android"),
+          "a shipped clip is reported for a build on OpenGL alone, not where a decoder or the page's video element "
+          "plays it");
+    const auto* no_decoder = find_rule_issue(issues, audit::rules::VIDEO_NO_DECODER);
+    check(no_decoder != nullptr && contains(no_decoder->message, "OpenGL"), "the message says which game decodes no video");
+
+    check(has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, deep, "Desktop") &&
+              has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, deep, "Android") &&
+              has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, deep, "Web"),
+          "10-bit H.264 is reported wherever a decoder runs and for the browser");
+    check(has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, full, "Web") &&
+              has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, vp9, "Web") &&
+              !has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, vp9, "Desktop") &&
+              !has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, plain, "Web"),
+          "H.265 and VP9 are reported for the browser, which only some play, and 8-bit 4:2:0 H.264 is not");
+    check(has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, av1, "Android") &&
+              has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, av1, "Desktop"),
+          "AV1 is reported wherever a decoder runs: only recent graphics processors decode it");
+    check(has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, full, "Android") &&
+              !has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, full, "Desktop"),
+          "4:4:4 H.265 is reported for phones only");
+    check(!has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, plain, "Android") &&
+              !has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, plain, "Desktop"),
+          "8-bit 4:2:0 H.264 plays everywhere a decoder runs");
+
+    check(has_issue_for(issues, audit::rules::VIDEO_LARGE_PICTURE, full, "Android") &&
+              !has_issue_for(issues, audit::rules::VIDEO_LARGE_PICTURE, full, "Desktop") &&
+              !has_issue_for(issues, audit::rules::VIDEO_LARGE_PICTURE, deep, "Android"),
+          "4K pictures are over the phone's guideline, not the desktop's, and 1080p is under both");
+    check(has_issue_for(issues, audit::rules::VIDEO_LARGE_FILE, big, "Android") &&
+              !has_issue_for(issues, audit::rules::VIDEO_LARGE_FILE, big, "Desktop") &&
+              !has_issue_for(issues, audit::rules::VIDEO_LARGE_FILE, plain, "Android"),
+          "a 200 MB clip is over the phone's guideline, not the desktop's");
+    const auto* large_file = find_rule_issue(issues, audit::rules::VIDEO_LARGE_FILE);
+    check(large_file != nullptr && contains(large_file->message, "200.0 MB"), "the message gives the clip's size");
+
+    const bool reports_unshipped = std::any_of(issues.begin(),
+                                               issues.end(),
+                                               [&](const audit::issue& item) { return item.where.key == unshipped; });
+    check(!reports_unshipped, "a clip no profile ships is not reported");
+    for(const auto* id : {audit::rules::VIDEO_NO_DECODER,
+                          audit::rules::VIDEO_LIMITED_DECODE,
+                          audit::rules::VIDEO_LARGE_PICTURE,
+                          audit::rules::VIDEO_LARGE_FILE,
+                          audit::rules::VIDEO_SILENT_AUDIO_SOURCE})
+    {
+        check(audit::find_rule(id) != nullptr, std::string("the catalog lists ") + id);
+    }
 }
 
 void test_texture_rules()
@@ -805,6 +958,16 @@ void test_scene_rules()
     check(feature->profiles == std::vector<std::string>{"Android"} && count_rule(issues, audit::rules::FEATURE_OFF) == 1,
           "only the profile that turns decals off reports them");
     check(contains(feature->message, "draw nothing") && feature->details.size() == 2, "the issue says what happens and lists the entities");
+
+    in.scan.silent_video_audio.push_back(
+        {"app:/data/Main.spfb", "uid-screen", "Root/Screen", "This entity has no Audio Source, so the video plays without sound"});
+    const auto video_issues = check_with(in, &audit::detail::check_scenes);
+    const auto* silent = find_rule_issue(video_issues, audit::rules::VIDEO_SILENT_AUDIO_SOURCE);
+    require(silent != nullptr, "a Video Player whose Audio Source plays no sound is reported");
+    check(silent->where.detail == "uid-screen" && silent->level == audit::severity::warning &&
+              contains(silent->message, "without sound."),
+          "the issue names the player's entity and says why, as a sentence");
+    in.scan.silent_video_audio.clear();
 
     in.scan.scene_color_materials = {"app:/data/Main.spfb"};
     in.profiles[1].resolved.graphics.limits.translucent_scene_color = false;
@@ -2236,6 +2399,8 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_foliage_generated_rule());
         RUN_CASE(test_wind_rule());
         RUN_CASE(test_render_texture_rules());
+        RUN_CASE(test_facts_without_import_settings(temp / "facts"));
+        RUN_CASE(test_video_rules());
         RUN_CASE(test_code_grouping());
         RUN_CASE(test_code_tool(temp / "code"));
         RUN_CASE(test_deploy_reports(temp / "deploy"));

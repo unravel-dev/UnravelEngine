@@ -27,7 +27,7 @@ void deferred::blit_to_output(gfx::render_view& rview,
                               const gfx::frame_buffer::ptr& output)
 {
     blit_pass::run_params pass_params;
-    pass_params.input = input;
+    pass_params.input = input ? input->get_texture() : nullptr;
     pass_params.output = output;
     blit_pass_.run(rview, pass_params);
 }

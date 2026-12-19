@@ -61,6 +61,9 @@ auto make_authored_settings() -> settings
     authored.graphics.renderer.linux = preferred_renderer::vulkan;
     authored.graphics.renderer.macos = preferred_renderer::metal;
     authored.physics.backend = physics_backend_type::bullet;
+    // A deploy names the build's profile; the project's own settings carry no build section.
+    authored.build.profile = "Desktop";
+    authored.build.video_decode = true;
     authored.standalone.startup_scene.set_internal_ids(hpp::uuid::from_string(NON_NIL_SCENE_UID).value(),
                                                        "app:/data/startup.spfb");
     return authored;
@@ -82,6 +85,7 @@ void test_peek_reports_cold_fields(const fs::path& root, const settings& authore
     check(peeked.renderer == authored.graphics.renderer.get_for_current_platform(),
           "peek reports the persisted renderer for the current platform");
     check(peeked.physics == physics_backend_type::bullet, "peek reports the persisted physics backend");
+    check(peeked.video_decode, "peek opens the video decoder for a build that ships a Video Clip");
 }
 
 void test_peek_leaves_asset_sections_untouched(const fs::path& root, const settings& authored)
@@ -149,6 +153,7 @@ void test_missing_settings_peeks_defaults(const fs::path& root)
     const boot_config peeked = peek_project_boot_config(root / "absent_project");
     check(peeked.renderer == preferred_renderer::auto_detect, "a missing settings file peeks the default renderer");
     check(peeked.physics == physics_backend_type::auto_detect, "a missing settings file peeks the default physics");
+    check(!peeked.video_decode, "a missing settings file leaves the video decoder closed");
 }
 
 } // namespace

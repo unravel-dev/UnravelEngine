@@ -36,6 +36,12 @@ auto is_gpu_generated_flags(std::uint64_t flags) -> bool
     return 0 != (flags & (BGFX_TEXTURE_RT_MASK | BGFX_TEXTURE_COMPUTE_WRITE | BGFX_TEXTURE_BLIT_DST));
 }
 
+/// Whether the GPU writes a texture of @p desc after creation, so its creation memory is no contents.
+auto is_gpu_written(const texture_desc& desc) -> bool
+{
+    return desc.is_gpu_written || is_gpu_generated_flags(desc.flags);
+}
+
 /// Returns whether the caller should proceed with the GPU allocation.
 /// Evictable (CPU-backed loads): @ref eviction::would_allocation_fit only - no sweep.
 /// Immediate (render targets): full @ref eviction::reclaim_for with sweep and flush.
@@ -67,9 +73,9 @@ auto try_make_room_for(std::uint64_t bytes, const char* what, eviction::reclaim_
     return true;
 }
 
-auto texture_reclaim_kind(std::uint64_t flags) -> eviction::reclaim_kind
+auto texture_reclaim_kind(const texture_desc& desc) -> eviction::reclaim_kind
 {
-    return is_gpu_generated_flags(flags) ? eviction::reclaim_kind::immediate : eviction::reclaim_kind::evictable;
+    return is_gpu_written(desc) ? eviction::reclaim_kind::immediate : eviction::reclaim_kind::evictable;
 }
 
 /// The 16-bit dimension bgfx takes for @p value.
@@ -268,7 +274,7 @@ texture::texture(const texture_desc& desc, const bgfx::Memory* mem) : flags(desc
         create_tracked(desc, mem, estimated_size);
         return;
     }
-    const eviction::reclaim_kind kind = texture_reclaim_kind(desc.flags);
+    const eviction::reclaim_kind kind = texture_reclaim_kind(desc);
     if(try_make_room_for(estimated_size, get_kind_label(desc.kind), kind))
     {
         handle_ = create_desc_handle(desc, mem);
@@ -283,7 +289,7 @@ auto texture::is_tracked_desc(const texture_desc& desc, const bgfx::Memory* mem)
 {
     // The GPU writes a render target or a compute or blit destination after creation, so its initial
     // contents could not bring back what it holds: it stays resident.
-    return mem != nullptr && eviction::is_supported() && !is_gpu_generated_flags(desc.flags);
+    return mem != nullptr && eviction::is_supported() && !is_gpu_written(desc);
 }
 
 void texture::create_tracked(const texture_desc& desc, const bgfx::Memory* mem, std::uint64_t estimated_size)
@@ -525,7 +531,7 @@ auto texture::is_srgb() const -> bool
 
 auto texture::is_gpu_generated() const -> bool
 {
-    return is_gpu_generated_flags(flags);
+    return desc_.is_gpu_written || is_gpu_generated_flags(flags);
 }
 
 auto texture::fallback_handle() const -> bgfx::TextureHandle

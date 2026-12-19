@@ -1,5 +1,6 @@
 #pragma once
 
+#include <engine/assets/asset_handle.h>
 #include <engine/engine_export.h>
 #include <graphics/texture.h>
 
@@ -85,6 +86,12 @@ ENGINE_EXPORT auto make_render_texture(const render_texture_desc& desc) -> std::
  * textures make_render_texture() makes.
  */
 ENGINE_EXPORT auto is_render_texture(const gfx::texture& tex) -> bool;
+
+/**
+ * @brief The texture of @p handle once it has loaded and is a render texture: null while it loads, after a failed
+ * load, for an image texture and for no texture at all. Starts the load of a handle that has not loaded.
+ */
+ENGINE_EXPORT auto get_loaded_render_texture(const asset_handle<gfx::texture>& handle) -> gfx::texture::ptr;
 
 /**
  * @brief The image a camera writes into @p tex, a render texture: Scene Light into a float one, Final into any other.

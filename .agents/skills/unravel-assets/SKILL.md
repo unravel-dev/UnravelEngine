@@ -124,6 +124,14 @@ Compile and recompile:
 - Compile jobs run in the editor process, several at once on its pool: importers bounds-check every
   index read from a source file (vertices, bones, meshes) and use no unsynchronized process-wide state.
   Format traps: [texture-and-mesh-import.md](texture-and-mesh-import.md).
+- Video Clips are read by l-smash (`importers/video/mp4_reader.cpp`, the ISC library bgfx builds for texturev). Compiles
+  read through it at once, each with its own root: bgfx patch 0002 fills its lookup tables once and treats a sample
+  entry as the kind its track's handler allocated, so new shared state in l-smash needs the same care. Its memory stream
+  seeks past the end as a file does: l-smash skips a box by seeking, and a refused seek makes it read the box's bytes as
+  boxes. It trusts a sync flag from a fragment's random access index over the picture's own flags, so a key picture is
+  also independent. A clip shows every picture it holds, so a track an edit list trims is refused. A browser build
+  plays the source file in the page's video element instead: the deploy's Cooking Video step (`deploy/video_variants`)
+  compiles each clip for a web profile with the file whole in `video_clip::container` and no pictures.
 
 Loading:
 

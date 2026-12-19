@@ -470,6 +470,8 @@ void register_audio_source_component_script_bindings()
     reg.add_internal_call("internal_m2n_audio_source_get_mute", script_internal_call(internal_m2n_audio_source_get_mute));
 
     reg.add_internal_call("internal_m2n_audio_source_set_mute", script_internal_call(internal_m2n_audio_source_set_mute));
+    reg.add_internal_call("internal_m2n_audio_source_get_time", script_internal_call(internal_m2n_audio_source_get_time));
+    reg.add_internal_call("internal_m2n_audio_source_set_time", script_internal_call(internal_m2n_audio_source_set_time));
 
     reg.add_internal_call("internal_m2n_audio_source_is_playing",
                             script_internal_call(internal_m2n_audio_source_is_playing));

@@ -16,6 +16,7 @@
 #include <engine/rendering/mesh.h>
 #include <engine/ui/style_sheet.h>
 #include <engine/ui/ui_tree.h>
+#include <engine/video/video_clip.h>
 #include <graphics/texture.h>
 
 #include <atomic>
@@ -82,6 +83,7 @@ auto get_dotnet_asset(size_t type_hash) -> const dotnet_asset*
         {dotnet::type::get_hash("Unravel.Core.AnimationController"),
          std::make_shared<dotnet_asset_impl<animation_controller>>()},
         {dotnet::type::get_hash("Unravel.Core.AudioClip"),       std::make_shared<dotnet_asset_impl<audio_clip>>()},
+        {dotnet::type::get_hash("Unravel.Core.VideoClip"),       std::make_shared<dotnet_asset_impl<video_clip>>()},
         {dotnet::type::get_hash("Unravel.Core.Font"),            std::make_shared<dotnet_asset_impl<font>>()},
         {dotnet::type::get_hash("Unravel.Core.VisualTree"),      std::make_shared<dotnet_asset_impl<ui_tree>>()},
         {dotnet::type::get_hash("Unravel.Core.StyleSheet"),      std::make_shared<dotnet_asset_impl<style_sheet>>()}
@@ -324,6 +326,27 @@ auto internal_m2n_material_get_shading_model(const hpp::uuid& uid) -> int32_t
     return graph ? int32_t(graph->get_shading_model()) : int32_t(material_shading_model::default_lit);
 }
 
+/// The clip with @p uid, loaded: the empty clip, of size and length 0, when there is none or its load failed.
+auto get_loaded_video_clip(const hpp::uuid& uid) -> std::shared_ptr<const video_clip>
+{
+    return engine::context().get_cached<asset_manager>().try_get_asset<video_clip>(uid).get();
+}
+
+auto internal_m2n_video_clip_get_length(const hpp::uuid& uid) -> double
+{
+    return get_video_duration_seconds(*get_loaded_video_clip(uid));
+}
+
+auto internal_m2n_video_clip_get_width(const hpp::uuid& uid) -> int32_t
+{
+    return int32_t(get_loaded_video_clip(uid)->width);
+}
+
+auto internal_m2n_video_clip_get_height(const hpp::uuid& uid) -> int32_t
+{
+    return int32_t(get_loaded_video_clip(uid)->height);
+}
+
 auto internal_m2n_audio_clip_get_length(const hpp::uuid& uid) -> float
 {
     auto& ctx = engine::context();
@@ -500,6 +523,12 @@ void register_assets_script_bindings()
         auto reg = dotnet::internal_call_registry("Unravel.Core.AudioClip");
         reg.add_internal_call("internal_m2n_audio_clip_get_length", script_internal_call(internal_m2n_audio_clip_get_length));
 
+    }
+    {
+        auto reg = dotnet::internal_call_registry("Unravel.Core.VideoClip");
+        reg.add_internal_call("internal_m2n_video_clip_get_length", script_internal_call(internal_m2n_video_clip_get_length));
+        reg.add_internal_call("internal_m2n_video_clip_get_width", script_internal_call(internal_m2n_video_clip_get_width));
+        reg.add_internal_call("internal_m2n_video_clip_get_height", script_internal_call(internal_m2n_video_clip_get_height));
     }
     {
         auto reg = dotnet::internal_call_registry("Unravel.Core.AnimationClip");

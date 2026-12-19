@@ -25,6 +25,7 @@
 #include <engine/meta/animation/animation.hpp>
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/audio/audio_clip.hpp>
+#include <engine/video/video_clip.h>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/core/common/basetypes.hpp>
 #include <engine/meta/physics/physics_material.hpp>
@@ -692,6 +693,10 @@ struct mono_loader<Archive, asset_handle<T>>
         }
         if(!is_supported)
         {
+            is_supported |= std::is_same_v<asset_handle<video_clip>, U> && expected_name == "VideoClip";
+        }
+        if(!is_supported)
+        {
             is_supported |= std::is_same_v<asset_handle<font>, U> && expected_name == "Font";
         }
         return is_supported;
@@ -1098,6 +1103,7 @@ SAVE(dotnet::object)
             {"Scene",           &mono_saver<Archive, asset_handle<scene_prefab>>::try_save_mono_object},
             {"PhysicsMaterial", &mono_saver<Archive, asset_handle<physics_material>>::try_save_mono_object},
             {"AudioClip",       &mono_saver<Archive, asset_handle<audio_clip>>::try_save_mono_object},
+            {"VideoClip",       &mono_saver<Archive, asset_handle<video_clip>>::try_save_mono_object},
             {"Font",            &mono_saver<Archive, asset_handle<font>>::try_save_mono_object},
             {"Gradient",        &mono_saver<Archive, script_gradient_member>::try_save_mono_object},
         };
@@ -1177,6 +1183,7 @@ SAVE(dotnet::object)
             {"Scene",           &mono_saver<Archive, asset_handle<scene_prefab>>::try_save_mono_field},
             {"PhysicsMaterial", &mono_saver<Archive, asset_handle<physics_material>>::try_save_mono_field},
             {"AudioClip",       &mono_saver<Archive, asset_handle<audio_clip>>::try_save_mono_field},
+            {"VideoClip",       &mono_saver<Archive, asset_handle<video_clip>>::try_save_mono_field},
             {"Font",            &mono_saver<Archive, asset_handle<font>>::try_save_mono_field},
             {"Gradient",        &mono_saver<Archive, script_gradient_member>::try_save_mono_field},
         };
@@ -1227,6 +1234,7 @@ SAVE(dotnet::object)
             {"Scene",           &mono_saver<Archive, asset_handle<scene_prefab>>::try_save_mono_property},
             {"PhysicsMaterial", &mono_saver<Archive, asset_handle<physics_material>>::try_save_mono_property},
             {"AudioClip",       &mono_saver<Archive, asset_handle<audio_clip>>::try_save_mono_property},
+            {"VideoClip",       &mono_saver<Archive, asset_handle<video_clip>>::try_save_mono_property},
             {"Font",            &mono_saver<Archive, asset_handle<font>>::try_save_mono_property},
             {"Gradient",        &mono_saver<Archive, script_gradient_member>::try_save_mono_property},
         };
@@ -1431,6 +1439,7 @@ LOAD(dotnet::object)
             {"Scene",           &mono_loader<Archive, asset_handle<scene_prefab>>::try_load_mono_object},
             {"PhysicsMaterial", &mono_loader<Archive, asset_handle<physics_material>>::try_load_mono_object},
             {"AudioClip",       &mono_loader<Archive, asset_handle<audio_clip>>::try_load_mono_object},
+            {"VideoClip",       &mono_loader<Archive, asset_handle<video_clip>>::try_load_mono_object},
             {"Font",            &mono_loader<Archive, asset_handle<font>>::try_load_mono_object},
             {"Gradient",        &mono_loader<Archive, script_gradient_member>::try_load_mono_object},
         };
@@ -1507,6 +1516,7 @@ LOAD(dotnet::object)
             {"Scene",           &mono_loader<Archive, asset_handle<scene_prefab>>::try_load_mono_field},
             {"PhysicsMaterial", &mono_loader<Archive, asset_handle<physics_material>>::try_load_mono_field},
             {"AudioClip",       &mono_loader<Archive, asset_handle<audio_clip>>::try_load_mono_field},
+            {"VideoClip",       &mono_loader<Archive, asset_handle<video_clip>>::try_load_mono_field},
             {"Font",            &mono_loader<Archive, asset_handle<font>>::try_load_mono_field},
             {"Gradient",        &mono_loader<Archive, script_gradient_member>::try_load_mono_field},
         };
@@ -1557,6 +1567,7 @@ LOAD(dotnet::object)
             {"Scene",           &mono_loader<Archive, asset_handle<scene_prefab>>::try_load_mono_property},
             {"PhysicsMaterial", &mono_loader<Archive, asset_handle<physics_material>>::try_load_mono_property},
             {"AudioClip",       &mono_loader<Archive, asset_handle<audio_clip>>::try_load_mono_property},
+            {"VideoClip",       &mono_loader<Archive, asset_handle<video_clip>>::try_load_mono_property},
             {"Font",            &mono_loader<Archive, asset_handle<font>>::try_load_mono_property},
             {"Gradient",        &mono_loader<Archive, script_gradient_member>::try_load_mono_property},
         };

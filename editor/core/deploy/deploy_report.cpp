@@ -68,6 +68,10 @@ auto get_asset_category(const std::string& extension) -> std::string
     {
         return "Audio";
     }
+    if(ex::is_format<video_clip>(extension))
+    {
+        return "Video";
+    }
     if(ex::is_format<mesh>(extension))
     {
         return "Meshes";

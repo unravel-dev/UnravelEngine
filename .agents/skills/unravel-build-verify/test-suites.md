@@ -149,6 +149,8 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 | `generated assets` | files an import writes beside its source (a model's default materials) |
 | `compile gate` | compiles of one compiled file never run together; a request during a compile makes it run again |
 | `audio clip encoding` | compiled clips keep the source codec; the deploy's asset index filter |
+| `video clip import` | the MP4 / MOV reader (l-smash) on files built in memory: codecs, sample tables, fragments, edit lists, refusals, reads from several threads at once; a browser build's clip (the source file whole) and the deploy's Cooking Video step |
+| `video playback` | a video stream's clock and the batches it hands bgfx's decoder, the decoder frame they are written into, why a device cannot play a clip, a browser clip's checks and the type its video element is asked about, a video following its sound, the Video Player's settings, play requests and Audio Source; no decoding (the runner has no GPU or browser: check pictures in a running editor and a web build) |
 | `mesh import heuristics` | the importer's deductions on synthetic Assimp data |
 | `vertex attributes` | the mesh vertex's colour and second UV set: layout, import defaults, the recorded channels, shapes |
 | `normal map green` | a normal map's green direction from its texels and its file name, the Normal Y setting, the model import that records Up or Down for a map its UVs read differently or that takes the direction the model's maps agree on, and the bitangent every mesh needs for green to read as up (a file's own tangents, computed ones, the built-in shapes); `UNRAVEL_NORMAL_MAP_CORPUS=<list>` reads a list of maps (opt-in) |

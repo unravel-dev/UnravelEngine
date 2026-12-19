@@ -1,0 +1,65 @@
+Public getInternal(TextureHandle): the renderer's native object of a texture
+
+No public API returns a texture's native object since overrideInternal was removed, while every renderer still
+implements getInternal(TextureHandle). The browser player copies each picture of a page's <video> element into a
+bgfx texture from JavaScript (WebGPU copyExternalImageToTexture, WebGL 2 texSubImage2D), which needs that texture's
+WGPUTexture or GL texture name. Only for a single-threaded renderer, as the browser's is.
+
+diff --git a/include/bgfx/bgfx.h b/include/bgfx/bgfx.h
+index 4d4ba16..69e92d2 100644
+--- a/include/bgfx/bgfx.h
++++ b/include/bgfx/bgfx.h
+@@ -4005,6 +4005,18 @@ namespace bgfx
+ 	///
+ 	void* getDirectAccessPtr(TextureHandle _handle);
+ 
++	/// Returns the renderer's native object of a texture: a WGPUTexture, a GL texture name, an
++	/// ID3D11Resource*, and so on.
++	///
++	/// @param[in] _handle Texture handle.
++	///
++	/// @returns The native object, or zero until the frame that creates the texture has run.
++	///
++	/// @attention Only for a single-threaded renderer (`BGFX_CONFIG_MULTITHREADED=0`), whose frames
++	///   run on the calling thread.
++	///
++	uintptr_t getInternal(TextureHandle _handle);
++
+ 	/// Destroy texture.
+ 	///
+ 	/// @param[in] _handle Texture handle.
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index 8d0ed67..1cbaf89 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -7587,6 +7587,11 @@ namespace bgfx
+ 		return s_ctx->getDirectAccessPtr(_handle);
+ 	}
+ 
++	uintptr_t getInternal(TextureHandle _handle)
++	{
++		return s_ctx->getInternal(_handle);
++	}
++
+ 	void destroy(TextureHandle _handle)
+ 	{
+ 		if (s_ctx->m_textureHandle.isValid(_handle.idx)
+diff --git a/src/bgfx_p.h b/src/bgfx_p.h
+index 32375cb..b94017a 100644
+--- a/src/bgfx_p.h
++++ b/src/bgfx_p.h
+@@ -8159,6 +8159,14 @@ namespace bgfx
+ 			return ref.m_ptr;
+ 		}
+ 
++		BGFX_API_FUNC(uintptr_t getInternal(TextureHandle _handle) )
++		{
++			BGFX_MUTEX_SCOPE(m_resourceApiLock);
++			BGFX_CHECK_HANDLE("getInternal", m_textureHandle, _handle);
++
++			return NULL == m_renderCtx ? 0 : m_renderCtx->getInternal(_handle);
++		}
++
+ 		BGFX_API_FUNC(void destroyTexture(TextureHandle _handle) )
+ 		{
+ 			BGFX_MUTEX_SCOPE(m_resourceApiLock);

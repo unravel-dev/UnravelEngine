@@ -94,6 +94,10 @@ struct boot_config
     /// tries them. Empty outside a deployed game and in a build that ships every API of its platform. No restart
     /// depends on it: a running process never gets another build's list.
     std::vector<preferred_renderer> shipped_renderers;
+    /// Whether the graphics backend opens the GPU's video decoder at start (bgfx::Init::videoDecode), which Video
+    /// Clips play through. A host that previews Video Clips opens it; a deployed game opens it when its build ships
+    /// a Video Clip (settings::build_settings::video_decode). No restart depends on it.
+    bool video_decode{false};
 
     struct cli_overrides
     {

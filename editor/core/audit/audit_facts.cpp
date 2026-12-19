@@ -2,10 +2,12 @@
 
 #include <audiopp/sound_data.h>
 #include <bimg/bimg.h>
+#include <deploy/keys.h>
 #include <engine/audio/audio_clip.h>
 #include <engine/meta/audio/audio_clip.hpp>
 #include <engine/meta/rendering/mesh.hpp>
 #include <engine/meta/rendering/render_texture.hpp>
+#include <engine/meta/video/video_clip.hpp>
 #include <engine/rendering/render_texture.h>
 #include <graphics/utils/bgfx_utils.h>
 #include <logging/logging.h>
@@ -158,13 +160,34 @@ auto read_render_texture_facts(const fs::path& file) -> hpp::optional<render_tex
     return render_texture_facts{desc.width, desc.height};
 }
 
+auto read_video_facts(const fs::path& file) -> hpp::optional<video_facts>
+{
+    video_clip clip;
+    if(!load_description_from_file_bin(file.string(), clip))
+    {
+        return hpp::nullopt;
+    }
+    return video_facts{clip.codec, clip.width, clip.height, clip.bit_depth, clip.chroma};
+}
+
+/// Whether the run reads facts of @p asset: one with import settings, or a Render Texture or a Video Clip, which have
+/// none and are known by their key.
+auto has_facts(const asset_record& asset) -> bool
+{
+    return asset.importer || is_render_texture_key(asset.key) || deployment::is_asset_key<video_clip>(asset.key);
+}
+
 auto read_facts_of(const asset_record& asset, const fs::path& file) -> asset_facts
 {
     asset_facts facts;
-    // A Render Texture has nothing to import: its compiled file is its description.
     if(is_render_texture_key(asset.key))
     {
         facts.render_texture = read_render_texture_facts(file);
+        return facts;
+    }
+    if(deployment::is_asset_key<video_clip>(asset.key))
+    {
+        facts.video = read_video_facts(file);
         return facts;
     }
     if(!asset.importer)
@@ -224,7 +247,7 @@ void facts_cache::clear()
 
 auto read_asset_facts(const asset_record& asset, facts_cache* cache) -> asset_facts
 {
-    if(asset.compiled_files.empty() || !asset.importer)
+    if(asset.compiled_files.empty() || !has_facts(asset))
     {
         return {};
     }

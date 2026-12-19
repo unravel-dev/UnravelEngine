@@ -2,6 +2,7 @@
 #include "physics_component.h"
 
 #include <engine/ecs/components/transform_component.h>
+#include <engine/ecs/ecs_utils.h>
 
 #include <utility>
 
@@ -85,11 +86,7 @@ auto joint_component::get_resolved_body_b() noexcept -> entt::handle
 
 auto joint_component::is_body_missing() const noexcept -> bool
 {
-    const auto is_gone = [](const entt::handle& body)
-    {
-        return body.entity() != entt::null && !body.valid();
-    };
-    return is_gone(body_a_) || is_gone(body_b_);
+    return is_deleted_entity(body_a_) || is_deleted_entity(body_b_);
 }
 
 void joint_component::set_anchor(const math::vec3& anchor)
@@ -363,16 +360,10 @@ auto joint_component::take_requested_repair() noexcept -> bool
 namespace
 {
 
-/// Whether a body was set and its entity has been deleted since.
-auto is_deleted_body(entt::handle body) -> bool
-{
-    return body.entity() != entt::null && !body;
-}
-
 /// Why Body A keeps the joint from being made, or empty when it does not.
 auto find_body_a_problem(entt::handle body_a) -> hpp::string_view
 {
-    if(is_deleted_body(body_a))
+    if(is_deleted_entity(body_a))
     {
         return "Body A was deleted: set another body, or clear Body A to hang the joint on the world.";
     }
@@ -386,7 +377,7 @@ auto find_body_a_problem(entt::handle body_a) -> hpp::string_view
 /// Why the resolved Body B keeps the joint from being made, or empty when it does not.
 auto find_body_b_problem(entt::handle body_b) -> hpp::string_view
 {
-    if(is_deleted_body(body_b))
+    if(is_deleted_entity(body_b))
     {
         return "Body B was deleted: set another body, or clear Body B to hold this entity.";
     }

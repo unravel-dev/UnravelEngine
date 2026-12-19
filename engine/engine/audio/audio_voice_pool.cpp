@@ -532,9 +532,10 @@ void audio_voice_pool::pause_all()
 {
     for(auto& v : voices_)
     {
-        if(v.source)
+        if(v.source && v.source->is_playing())
         {
             v.source->pause();
+            v.is_held = true;
         }
     }
 }
@@ -543,10 +544,11 @@ void audio_voice_pool::resume_all()
 {
     for(auto& v : voices_)
     {
-        if(v.source)
+        if(v.source && v.is_held)
         {
             v.source->resume();
         }
+        v.is_held = false;
     }
 }
 
@@ -593,6 +595,7 @@ void audio_voice_pool::release(uint32_t index)
     v.source.reset();
     v.clip.reset();
     v.fade = {};
+    v.is_held = false;
     ++v.generation;
     --live_count_;
     free_slots_.push_back(index);

@@ -250,6 +250,11 @@ auto get_component_icon() -> std::string
     {
         return ICON_MDI_EAR_HEARING;
     }
+    // Video
+    else if constexpr(std::is_same<T, video_player_component>::value)
+    {
+        return ICON_MDI_FILMSTRIP;
+    }
     // Scripting
     else if constexpr(std::is_same<T, script_component>::value)
     {

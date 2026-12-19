@@ -431,7 +431,7 @@ void audit_panel::draw_messages(rtti::context& ctx)
             return false;
         }
         ImGui::SameLine(right_x - ImGui::GetFrameHeight());
-        return draw_icon_button(close_id, ICON_MDI_CLOSE, "Dismiss the message.");
+        return ImGui::IconButton(close_id, ICON_MDI_CLOSE, "Dismiss the message.");
     };
     if(!shown.empty())
     {

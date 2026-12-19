@@ -2,10 +2,10 @@
 
 #include <base/platform/config.hpp>
 
+#include <cstdlib>
+
 #if UNRAVEL_PLATFORM_EMSCRIPTEN
 #include <emscripten/emscripten.h>
-
-#include <cstdlib>
 
 EM_JS_DEPS(unravel_web_page, "$UTF8ToString,$stringToNewUTF8");
 
@@ -47,11 +47,7 @@ EM_JS(char*, unravel_page_take_message, (), {
 
 namespace unravel::web_page
 {
-#if UNRAVEL_PLATFORM_EMSCRIPTEN
 
-namespace
-{
-/// Takes over text the page allocated; empty for none.
 auto take_text(char* text) -> std::string
 {
     if(text == nullptr)
@@ -62,7 +58,8 @@ auto take_text(char* text) -> std::string
     std::free(text);
     return result;
 }
-} // namespace
+
+#if UNRAVEL_PLATFORM_EMSCRIPTEN
 
 auto is_available() -> bool
 {

@@ -29,7 +29,8 @@ auto fxaa_pass::init(rtti::context& ctx) -> bool
 auto fxaa_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::frame_buffer::ptr
 {
     const auto& input = params.input;
-    auto output = get_output_frame_buffer(rview, "FXAA_OUTPUT", input, params.output, input->get_texture(0)->info.format);
+    auto output =
+        get_output_frame_buffer(rview, "FXAA_OUTPUT", input->get_size(), params.output, input->get_texture(0)->info.format);
 
     const auto output_size = output->get_size();
 

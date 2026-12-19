@@ -7,6 +7,7 @@
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/assets/impl/asset_references.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/video/video_clip.h>
 #include <engine/engine.h>
 #include <engine/events.h>
 #include <engine/foliage/foliage_store.h>
@@ -448,6 +449,7 @@ auto get_startable_types() -> const std::vector<startable_type>&
         {&ex::get_suported_formats<animation_clip>(), &start_asset<animation_clip>, false},
         {&ex::get_suported_formats<animation_controller>(), &start_asset<animation_controller>, false},
         {&ex::get_suported_formats<audio_clip>(), &start_asset<audio_clip>, false},
+        {&ex::get_suported_formats<video_clip>(), &start_asset<video_clip>, false},
         {&ex::get_suported_formats<font>(), &start_asset<font>, false},
         {&ex::get_suported_formats<prefab>(), &start_asset<prefab>, false},
         {&ex::get_suported_formats<physics_material>(), &start_asset<physics_material>, false},
@@ -511,6 +513,7 @@ template struct root_access<mesh>;
 template struct root_access<animation_clip>;
 template struct root_access<animation_controller>;
 template struct root_access<audio_clip>;
+template struct root_access<video_clip>;
 template struct root_access<font>;
 template struct root_access<prefab>;
 template struct root_access<physics_material>;

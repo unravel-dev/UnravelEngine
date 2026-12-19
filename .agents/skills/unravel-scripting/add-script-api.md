@@ -67,8 +67,11 @@ Bindings live in `engine/engine/scripting/ecs/systems/bindings/<area>_bindings.c
 A type a script's public member may hold (an asset, a math type) needs, besides its C# wrapper:
 
 - a save and a load entry in the serializer maps of
-  `engine/engine/meta/ecs/components/script_component.cpp`;
+  `engine/engine/meta/ecs/components/script_component.cpp`, and for an asset type its handle and C#
+  name in that file's `is_supported_type` of asset members;
 - a widget in `editor/editor/hub/panels/inspector_panel/inspectors/inspector_script.cpp`;
+- for an asset type, a drawer in `find_asset_field_drawer` (`editor/editor/scripting/custom_editors.cpp`),
+  which editor scripts' property drawers use;
 - a conversion in `editor/editor/system/mcp/mcp_component_utils.cpp` for the MCP property tools.
 
 ## Verify

@@ -310,6 +310,24 @@ void test_component_voices(rtti::context& ctx, const std::shared_ptr<audio_clip>
     check(!source.has_source() && pool.get_live_count() == 0, "stop releases the voice");
 }
 
+/// A game pause holds the playing voices, and its end starts only those again.
+void test_pause_all_resumes_only_held(const std::shared_ptr<audio_clip>& clip)
+{
+    std::printf("test_pause_all_resumes_only_held\n");
+    audio_voice_pool pool(4);
+    const auto playing = pool.play(clip, generate_uuid(), one_shot(0));
+    auto paused = pool.acquire({1.0f, audio_bus::sfx, 0, true});
+    paused.get_source()->bind(*clip);
+    paused.get_source()->play();
+    paused.get_source()->pause();
+    pool.pause_all();
+    check(pool.get_source(playing)->is_paused() && paused.get_source()->is_paused(), "a game pause holds every voice");
+    pool.resume_all();
+    check(pool.get_source(playing)->is_playing(), "its end starts the voice it held");
+    check(paused.get_source()->is_paused(), "a voice paused before it stays paused");
+    pool.stop_all();
+}
+
 /// A paused device stands in for a lost one: no backend can be told to disconnect, and in both nothing mixes.
 void test_unheard_voices_end_while_nothing_mixes(audio::device& device, const std::shared_ptr<audio_clip>& clip)
 {
@@ -402,6 +420,7 @@ void run_audio_voice_pool_suite(rtti::context& ctx)
             RUN_CASE(test_set_distance(clip));
             RUN_CASE(test_update_frees_finished(short_clip));
             RUN_CASE(test_component_voices(ctx, clip));
+            RUN_CASE(test_pause_all_resumes_only_held(clip));
             RUN_CASE(test_unheard_voices_end_while_nothing_mixes(*device, clip));
             ctx.get_cached<audio_system>().get_voices().stop_all();
         }

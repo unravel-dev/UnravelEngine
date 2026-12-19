@@ -29,6 +29,8 @@ class foliage_store;
 struct animation_clip;
 struct animation_controller;
 struct audio_clip;
+struct video_clip;
+class video_stream;
 struct font;
 struct prefab;
 struct scene_prefab;
@@ -225,6 +227,25 @@ private:
     std::shared_ptr<audio::source> source_; ///< The audio source object.
 };
 REFLECT_INSPECTOR_INLINE(inspector_asset_handle_audio_clip, asset_handle<audio_clip>)
+
+/// A Video Clip: its facts, and a preview that plays it through the GPU's video decoder.
+struct inspector_asset_handle_video_clip : public crtp_meta_type<inspector_asset_handle_video_clip, inspector_asset_handle>
+{
+    auto inspect_as_property(rtti::context& ctx, asset_handle<video_clip>& data) -> inspect_result;
+    auto inspect(rtti::context& ctx, entt::meta_any& var, const meta_any_proxy& var_proxy, const var_info& info, const entt::meta_custom& custom) -> inspect_result override;
+    /// Closes the preview: its decoder holds GPU memory while open.
+    void end_inspection(rtti::context& ctx) override;
+
+private:
+    /// Opens the preview on @p clip the first time it shows, then plays it and draws its picture and controls.
+    void inspect_preview(const std::shared_ptr<video_clip>& clip);
+
+    asset_handle<video_clip> inspected_asset_;
+    uintptr_t inspected_version_{};
+    /// The preview of the inspected clip, made the first time it shows; one that did not open says why.
+    std::shared_ptr<video_stream> preview_;
+};
+REFLECT_INSPECTOR_INLINE(inspector_asset_handle_video_clip, asset_handle<video_clip>)
 
 
 struct inspector_asset_handle_font : public crtp_meta_type<inspector_asset_handle_font, inspector_asset_handle>

@@ -37,7 +37,7 @@ scripts_get_source {"path":"engine:/data/scripts/input/Input.cs"}
 |---|---|
 | `input/` | `Input` (action-name based), `KeyCode` |
 | `scene/` | `Entity`, `Scene`, `Prefab`, `Components`, `LayerMask`, `EntityPool` |
-| `scene/components/` | one file per component wrapper - `TransformComponent`, `CharacterControllerComponent`, `PhysicsComponent`, `CameraComponent`, `LightComponent`, `AnimationComponent`, `AudioSourceComponent`, `TextComponent`, `UIDocumentComponent`, ... |
+| `scene/components/` | one file per component wrapper - `TransformComponent`, `CharacterControllerComponent`, `PhysicsComponent`, `CameraComponent`, `LightComponent`, `AnimationComponent`, `AudioSourceComponent`, `VideoPlayerComponent`, `TextComponent`, `UIDocumentComponent`, ... |
 | `scene/physics/` | `Physics` (raycasts), `Ray`, `RaycastHit`, `Collision`, `ContactPoint`, `ForceMode`, `RigidbodyType` |
 | `math/` | `Vector2/3/4`, `Quaternion`, `Mathf`, `Color`, `Bounds`, `Random`, `Gradient`, `Curve`, `MinMaxCurve` |
 | `assets/` | `Assets`, `Asset` |

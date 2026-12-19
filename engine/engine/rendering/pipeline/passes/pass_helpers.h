@@ -28,12 +28,10 @@ inline auto begin_program(const program_pointer& program) -> bool
     return program && program->begin();
 }
 
-/// The view's frame buffer @p name over @p attachments, rebuilt whenever one of them was replaced.
-inline auto acquire_frame_buffer(gfx::render_view& rview,
-                                 const hpp::string_view& name,
+/// The frame buffer kept in @p frame_buffer over @p attachments, rebuilt whenever one of them was replaced.
+inline auto acquire_frame_buffer(gfx::frame_buffer::ptr& frame_buffer,
                                  const std::vector<gfx::texture::ptr>& attachments) -> gfx::frame_buffer::ptr
 {
-    auto& frame_buffer = rview.fbo_acquire(name);
     if(gfx::needs_recreate(frame_buffer, attachments))
     {
         frame_buffer.reset();
@@ -43,10 +41,18 @@ inline auto acquire_frame_buffer(gfx::render_view& rview,
     return frame_buffer;
 }
 
-/// @p output when the caller gave one, otherwise the run's target @p name in @p format, the size of @p input.
+/// The view's frame buffer @p name over @p attachments, rebuilt whenever one of them was replaced.
+inline auto acquire_frame_buffer(gfx::render_view& rview,
+                                 const hpp::string_view& name,
+                                 const std::vector<gfx::texture::ptr>& attachments) -> gfx::frame_buffer::ptr
+{
+    return acquire_frame_buffer(rview.fbo_acquire(name), attachments);
+}
+
+/// @p output when the caller gave one, otherwise the run's target @p name in @p format, of @p size: the input's.
 inline auto get_output_frame_buffer(gfx::render_view& rview,
                                     const hpp::string_view& name,
-                                    const gfx::frame_buffer::ptr& input,
+                                    const usize32_t& size,
                                     const gfx::frame_buffer::ptr& output,
                                     bgfx::TextureFormat::Enum format) -> gfx::frame_buffer::ptr
 {
@@ -54,8 +60,7 @@ inline auto get_output_frame_buffer(gfx::render_view& rview,
     {
         return output;
     }
-    const auto& texture =
-        rview.tex_acquire_transient(name, {.size = input->get_size(), .format = format, .flags = BGFX_TEXTURE_RT});
+    const auto& texture = rview.tex_acquire_transient(name, {.size = size, .format = format, .flags = BGFX_TEXTURE_RT});
     return rview.fbo_acquire_transient(name, {texture});
 }
 
