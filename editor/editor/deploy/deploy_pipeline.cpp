@@ -83,7 +83,6 @@ constexpr std::size_t POST_COMMAND_ERROR_LINES = 15;
 /// Uncompiled assets named in the failed step before "and N more".
 constexpr std::size_t LISTED_UNCOMPILED_MAX = 10;
 constexpr const char* COOK_STAGING_PREFIX = "unravel-deploy-cook-";
-constexpr const char* DEPENDENCY_SCANNER = "editor:/tools/dependencies/Dependencies.exe";
 constexpr const char* SETTINGS_FOLDER = "settings";
 constexpr const char* SETTINGS_FILE = "settings.cfg";
 /// The player's symbols beside it, where its build put them (Windows).
@@ -110,7 +109,6 @@ struct deploy_plan
     fs::path icon_image;
     /// What the executable says of itself (Windows): the project's product, company and version.
     windows_version_info version_info;
-    fs::path dependency_scanner;
     /// The project settings the profile runs with: what the game loads.
     settings runtime_settings;
     /// The build's data/app/settings folder.
@@ -506,7 +504,6 @@ auto make_plan(rtti::context& ctx,
     plan.icon_image = params.desktop.icon ? fs::resolve_protocol(params.desktop.icon.id()) : fs::path{};
     plan.version_info = make_version_info(plan.runtime_settings.app, plan.executable);
     name_web_game(ctx, plan);
-    plan.dependency_scanner = fs::resolve_protocol(DEPENDENCY_SCANNER);
     plan.settings_folder = data_params.deploy_location / DATA_FOLDER / CONTENT_PROTOCOL / SETTINGS_FOLDER;
     plan.textures = {make_texture_cook_plan(get_project_root(),
                                             params,
@@ -656,7 +653,7 @@ void deploy_dependencies(const deploy_plan& plan)
     {
         shipped.insert(get_binary_key(fs::from_utf8_string(name)));
     }
-    for(const auto& dependency : find_dependencies(plan.player, plan.dependency_scanner))
+    for(const auto& dependency : find_dependencies(plan.player))
     {
         const fs::path library(dependency);
         copy_file_or_throw(library, plan.output / library.filename());

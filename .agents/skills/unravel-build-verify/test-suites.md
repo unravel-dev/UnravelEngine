@@ -170,6 +170,7 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 |-------|--------|
 | `deploy library` | `editor/core/deploy/`: content selection, packing, stamps, web and Android builds |
 | `assembly references` | `editor/core/deploy/assembly_references.cpp`: the .NET assembly reader and framework trim |
+| `binary dependencies` | `editor/core/binary_dependencies/`: the PE import reader, the walk to the libraries beside a player, ldd's listing |
 | `settings profiles` | profiles, sparse overrides, texture, audio and foliage variant cooks, cooked web shaders |
 | `content packages` | `.unravelpkg` export, import, update, removal |
 | `update check` | `editor/core/update_check/` and `editor/core/https/`; `--network` adds the live checks |

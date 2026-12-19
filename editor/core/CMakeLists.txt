@@ -1,3 +1,4 @@
+add_subdirectory(binary_dependencies)
 add_subdirectory(deploy)
 add_subdirectory(asset_compiler)
 add_subdirectory(packages)

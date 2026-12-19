@@ -56,7 +56,7 @@
  *     a release; only a build its deploy marked as finished is kept;
  *   - Steam: the settings an upload needs, the app build script byte by byte, steamcmd's command line, the
  *     build id and login failures read from its output;
- *   - dependency scanner output parsed; a failed scan throws every time;
+ *   - a failed dependency scan throws every time, and is not kept (the scan itself: "binary dependencies");
  *   - folder checks: earlier deploys, a build's stamp (started, finished), Android package folders, inside /
  *     outside, an executable in use;
  *   - unravel::process::spawn_detached runs a program and reports one that does not start.
@@ -3254,28 +3254,6 @@ void test_steamcmd_output()
 // dependencies, folders, processes
 //-----------------------------------------------------------------------------
 
-void test_dependency_parse(const fs::path& root)
-{
-    std::printf("test_dependency_parse\n");
-#ifdef _WIN32
-    const auto absolute = (root / "sub/abs.dll").string();
-    const std::string output = "[ApplicationDirectory] game.dll : game.dll\r\n"
-                               "[ApplicationDirectory] abs.dll : " + absolute + "\r\n"
-                               "[WindowsFolder] kernel32.dll : C:\\Windows\\system32\\kernel32.dll\r\n"
-                               "[NotFound] missing.dll : \r\n";
-    const auto found = deployment::parse_dependencies(output, root);
-    check(found == std::vector<std::string>{(root / "game.dll").string(), absolute},
-          "the libraries of the application's folder are listed, relative ones resolved against it");
-#else
-    write_text(root / "libgame.so", "library");
-    const std::string output = "\tlinux-vdso.so.1 (0x00007ffd)\n"
-                               "\tlibgame.so => " + (root / "libgame.so").string() + " (0x00007f00)\n"
-                               "\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f01)\n";
-    const auto found = deployment::parse_dependencies(output, root);
-    check(found == std::vector<std::string>{(root / "libgame.so").string()}, "only the libraries beside the player are listed");
-#endif
-}
-
 void test_failed_scan_throws(const fs::path& root)
 {
     std::printf("test_failed_scan_throws\n");
@@ -3284,7 +3262,7 @@ void test_failed_scan_throws(const fs::path& root)
         bool is_thrown = false;
         try
         {
-            deployment::find_dependencies(root / "no_such_player.exe", root / "no_such_scanner.exe");
+            deployment::find_dependencies(root / "no_such_player.exe");
         }
         catch(const std::exception&)
         {
@@ -3493,7 +3471,6 @@ void run_deploy_library_suite(rtti::context&)
         RUN_CASE(test_steam_settings());
         RUN_CASE(test_steam_build_script());
         RUN_CASE(test_steamcmd_output());
-        RUN_CASE(test_dependency_parse(temp / "dependencies"));
         RUN_CASE(test_failed_scan_throws(temp / "dependencies"));
         RUN_CASE(test_folders(temp / "folders"));
         RUN_CASE(test_spawn_detached(temp / "spawn"));
