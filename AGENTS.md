@@ -47,7 +47,8 @@ where each kind of knowledge goes: `.agents/README.md`.
   include from `editor/`.
 - `deps/3rdparty/` is not edited (see `deps/AGENTS.md`).
 - No new third-party library (submodule, FetchContent, vendored copy, package) unless the
-  user names it. Ask first, naming the library and its license.
+  user names it. Ask first, naming the library and its license. The rule is no reason to write
+  your own: when a library would do the job, the build's own (bgfx's `3rdparty/`) first, ask.
 - Play mode: edit-only mutations never run while playing; respect the `play_mode` phases.
 - ASCII only in every file written in the repository: code, comments, markdown, data.
 - SDL is called only through `ospp` (`deps/ospp/`): add an ospp function when the engine
