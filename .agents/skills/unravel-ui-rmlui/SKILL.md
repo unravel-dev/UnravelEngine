@@ -16,6 +16,10 @@ documents and style sheets (dp, media queries, data models, controls) is the MCP
 
 ## Gotchas
 
+- Every document gets the engine's base sheet (`engine_data/data/ui/rml.rcss`) without a link:
+  `PreloadStylesheetPlugin` (`RmlUi_Backend_Engine.cpp`) merges it in front of the document's
+  own sheets as it loads. `ElementDocument::ReloadStyleSheet` rebuilds the sheet from the
+  document's links alone and drops it; `load_ui_document` calls it, so only linking documents get it.
 - Documents reload only outside play mode (`update_ui_document_common` checks the play
   state), while changed textures refresh during play (`refresh_changed_textures`): an atlas
   re-packed mid-play shows its new pixels at the old rectangles. UI changes are pushed with
