@@ -368,10 +368,11 @@ void test_loads_start_where_the_budget_allows()
     {
         return std::make_unique<gfx::texture>(file.data(), static_cast<std::uint32_t>(file.size()), BGFX_TEXTURE_NONE, 0, nullptr, name);
     };
-    // Lets the creates so far leave the frames whose memory bgfx's stats may not show yet.
+    // Lets the creates so far leave the frames whose memory bgfx's stats may not show yet, which a device budget
+    // counts as used: their own frame and the frames after it.
     const auto settle = []
     {
-        gfx::frames(4);
+        gfx::frames(static_cast<int>(gfx::eviction_registry::k_traffic_frames) + 1);
     };
     constexpr std::uint64_t k_roomy = std::uint64_t(1) << 32;
 
