@@ -103,7 +103,7 @@ Emscripten. The editor also builds from source on macOS, but there is no macOS p
 | Deploy | Output | Needs on this computer |
 |---|---|---|
 | Desktop | The player with the game's data beside it | Nothing more |
-| Android | An `.apk` for arm64 phones with Android 10 or newer (Vulkan) | The Android SDK platform tools and a JDK 17 or newer, see [Android](#android) |
+| Android | An `.apk` for arm64 phones with Android 12 or newer (Vulkan) | The Android SDK platform tools and a JDK 17 or newer, see [Android](#android) |
 | Web | A folder for any static web host (WebGPU, optionally WebGL 2) | Nothing more; `cloudflared` for a public test link, see [Browser](#browser) |
 | Steam | A desktop build uploaded to a Steamworks depot | SteamCMD, see [Steam](#steam) |
 
@@ -187,7 +187,7 @@ by hand (Actions > Run workflow).
 
 ## Android
 
-The editor deploys games to Android 10 or newer on arm64 devices, rendering with Vulkan. It needs
+The editor deploys games to Android 12 or newer on arm64 devices, rendering with Vulkan. It needs
 the Android SDK platform tools and a JDK 17 or newer (the Deploy window names an older Java it
 finds instead). The first Android deploy on a computer downloads Gradle and the Android build tools,
 which takes a few minutes and an internet connection. A source build also needs Android NDK

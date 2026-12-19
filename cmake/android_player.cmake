@@ -15,7 +15,7 @@ set(UNRAVEL_ANDROID_PLAYER_JOBS "3" CACHE STRING
     "Parallel jobs of the Android player sub-build (unity builds need about 3 GB per job).")
 
 set(UNRAVEL_ANDROID_NDK_VERSION "30.0.16248370")
-set(UNRAVEL_ANDROID_PLATFORM "android-29")
+set(UNRAVEL_ANDROID_PLATFORM "android-31")
 set(UNRAVEL_ANDROID_ABI "arm64-v8a")
 set(UNRAVEL_ANDROID_DOTNET_RUNTIME_VERSION "10.0.13")
 

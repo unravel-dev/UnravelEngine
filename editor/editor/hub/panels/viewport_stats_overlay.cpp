@@ -662,16 +662,18 @@ void draw_memory_section()
             draw_row({"GPU Memory", used, "GPU memory allocated."});
         }
     }
-    if(stats->textureMemoryUsed > 0)
+    const auto texture_bytes = gfx::get_memory_used(*stats, bgfx::MemoryType::Texture).value_or(0);
+    if(texture_bytes > 0)
     {
         draw_row({"Textures",
-                  format_bytes(stats->textureMemoryUsed),
+                  format_bytes(texture_bytes),
                   "GPU memory of the textures. Smaller or compressed textures bring it down."});
     }
-    if(stats->rtMemoryUsed > 0)
+    const auto render_target_bytes = gfx::get_memory_used(*stats, bgfx::MemoryType::RenderTarget).value_or(0);
+    if(render_target_bytes > 0)
     {
         draw_row({"Render Targets",
-                  format_bytes(stats->rtMemoryUsed),
+                  format_bytes(render_target_bytes),
                   "GPU memory of the render targets. It scales with the resolution."});
     }
     draw_paging_rows();

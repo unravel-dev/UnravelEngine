@@ -233,8 +233,8 @@ void set_view_origin(bgfx::ViewId _id, const float* _origin);
 /// world. Every render_pass starts at 0.
 void set_view_dither_origin(bgfx::ViewId _id, const float* _pixel);
 
-/// Estimate of GPU memory a texture occupies for eviction accounting. Matches bgfx's internal
-/// @c textureMemoryUsed baseline (@ref texture_info::storageSize), with row-pitch uplift for
+/// Estimate of GPU memory a texture occupies for eviction accounting. Matches bgfx's own texture
+/// memory estimate (@ref texture_info::storageSize), with row-pitch uplift for
 /// uncompressed formats (256-byte alignment) and a 4 KiB minimum for committed image allocations.
 /// MSAA sample count from @p _flags is applied for render targets. True device occupancy comes from
 /// @ref get_stats (gpuMemoryUsed / gpuMemoryMax); the eviction budget also carries a safety margin.

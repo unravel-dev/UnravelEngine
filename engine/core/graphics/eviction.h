@@ -178,7 +178,7 @@ struct device_usage
 {
     /// GPU memory in use on the device (bgfx::Stats::gpuMemoryUsed).
     std::uint64_t used = 0;
-    /// The part of @ref used that bgfx keeps free in its pools for new resources (bgfx::Stats::memoryPoolFree); 0
+    /// The part of @ref used that bgfx keeps free in its pools for new resources (bgfx::Stats::gpuMemoryReusable); 0
     /// where the backend does not report it. It holds buffer pools too and, on Vulkan, freed allocations reused only
     /// for a create of a near size, so a texture may still take new device memory while this shows room; the hard
     /// limit, which counts the device's whole usage, bounds that.

@@ -642,12 +642,12 @@ auto get_reported_memory(std::int64_t bytes) -> hpp::optional<std::uint64_t>
 
 auto get_memory_used(const bgfx::Stats& stats, bgfx::MemoryType::Enum type) -> hpp::optional<std::uint64_t>
 {
-    return get_reported_memory(stats.memoryUsed[type]);
+    return get_reported_memory(stats.gpuMemoryUsedByType[type]);
 }
 
 auto get_memory_pool_free(const bgfx::Stats& stats) -> hpp::optional<std::uint64_t>
 {
-    return get_reported_memory(stats.memoryPoolFree);
+    return get_reported_memory(stats.gpuMemoryReusable);
 }
 
 auto screen_quad(float dest_width, float dest_height, float depth, float width, float height) -> uint64_t
@@ -1072,7 +1072,7 @@ auto estimate_row_pitch_layout_size(const bgfx::TextureInfo& info) -> uint64_t
 
 uint64_t estimate_texture_gpu_size(const bgfx::TextureInfo& _info, uint64_t _flags)
 {
-    // bgfx tracks textureMemoryUsed as the sum of storageSize per texture. For eviction bookkeeping
+    // bgfx estimates texture memory as the sum of storageSize per texture. For eviction bookkeeping
     // we start there, then uplift uncompressed layouts to row-pitch size (256-byte alignment) which
     // better matches committed image allocations. We do NOT apply D3D12 placement alignment (64 KiB)
     // - bgfx uses committed resources / dedicated Vk allocations, not suballocated heap placement.

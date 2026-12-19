@@ -122,7 +122,7 @@ Performance
   engine's own bytes exactly, while the automatic one judges bgfx's memory stats, which lag a few
   frames and move with the OS budget. bgfx keeps freed memory in its pools (Vulkan also caches up
   to 128 MiB of freed allocations), so a drop seldom lowers `gpuMemoryUsed`: drops, rises and loads
-  count `memoryPoolFree` as room (`gfx::eviction::judge_device_usage`) until the device with the
+  count `gpuMemoryReusable` as room (`gfx::eviction::judge_device_usage`) until the device with the
   safety margin is past its hard limit, where they count it as used.
   In an editor on Vulkan or D3D12, MCP `gpu_eviction_test` `simulate_gpu` (or the profiler's
   simulated GPU sizes) reserves real GPU memory. The reserve counts the device's whole usage, while

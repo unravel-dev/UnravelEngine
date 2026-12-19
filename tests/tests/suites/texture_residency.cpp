@@ -911,12 +911,12 @@ void test_safety_margins()
 void test_memory_by_type_reads_the_tracker()
 {
     bgfx::Stats stats{};
-    for(auto& used : stats.memoryUsed)
+    for(auto& used : stats.gpuMemoryUsedByType)
     {
         used = -INT64_MAX;
     }
-    stats.memoryUsed[bgfx::MemoryType::Texture] = 300;
-    stats.memoryUsed[bgfx::MemoryType::RenderTarget] = 0;
+    stats.gpuMemoryUsedByType[bgfx::MemoryType::Texture] = 300;
+    stats.gpuMemoryUsedByType[bgfx::MemoryType::RenderTarget] = 0;
     check(!gfx::is_memory_measured_by_type(stats), "bgfx's own estimates alone are not a measurement");
     check(gfx::get_memory_used(stats, bgfx::MemoryType::Texture) == hpp::optional<std::uint64_t>(300),
           "an estimate reads as it is");
@@ -924,15 +924,15 @@ void test_memory_by_type_reads_the_tracker()
           "zero bytes is a value, not a missing type");
     check(!gfx::get_memory_used(stats, bgfx::MemoryType::Buffer), "a type the backend does not report is empty");
 
-    stats.memoryUsed[bgfx::MemoryType::Internal] = 64;
-    stats.memoryUsed[bgfx::MemoryType::Buffer] = -16;
+    stats.gpuMemoryUsedByType[bgfx::MemoryType::Internal] = 64;
+    stats.gpuMemoryUsedByType[bgfx::MemoryType::Buffer] = -16;
     check(gfx::is_memory_measured_by_type(stats), "a reported Internal means the backend measures every type");
     check(gfx::get_memory_used(stats, bgfx::MemoryType::Buffer) == hpp::optional<std::uint64_t>(0),
           "a count that ran below zero reads as zero");
 
-    stats.memoryPoolFree = -INT64_MAX;
+    stats.gpuMemoryReusable = -INT64_MAX;
     check(!gfx::get_memory_pool_free(stats), "pool space the backend does not report is empty");
-    stats.memoryPoolFree = 48;
+    stats.gpuMemoryReusable = 48;
     check(gfx::get_memory_pool_free(stats) == hpp::optional<std::uint64_t>(48), "pool space reads as reported");
 }
 

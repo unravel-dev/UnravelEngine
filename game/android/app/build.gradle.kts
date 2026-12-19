@@ -207,7 +207,7 @@ android {
 
     defaultConfig {
         applicationId = gameApplicationId
-        minSdk = 29
+        minSdk = 31
         targetSdk = 36
         versionCode = gameVersionCode
         versionName = gameVersionName
