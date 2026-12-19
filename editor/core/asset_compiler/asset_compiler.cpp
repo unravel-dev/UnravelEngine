@@ -24,6 +24,7 @@
 #include <serialization/associative_archive.h>
 #include <serialization/binary_archive.h>
 #include <serialization/document_convert.h>
+#include <filesystem/atomic_file.h>
 #include <filesystem/file_istream.h>
 #include <filesystem/file_ostream.h>
 #include <filesystem/mapped_file.h>
@@ -3437,28 +3438,39 @@ auto get_editor_audio_compile_parameters(const fs::path& key) -> std::string
 namespace
 {
 /**
- * @brief The Video Clip of the source file at @p absolute_path for a game on @p platform: its video track's pictures,
- * or in a browser its description and the file whole. False with the reason when the file does not read.
+ * @brief The Video Clip of @p source for a game on @p platform: its video track, with the pictures' bytes in
+ * @p pictures, or in a browser its description alone, the source file being its data. False with the reason when the
+ * file does not read.
  */
-auto read_video_source(const fs::path& absolute_path, target_platform platform, video_clip& clip, std::string& error)
-    -> bool
+auto read_video_source(const fs::mapped_file& source,
+                       target_platform platform,
+                       video_clip& clip,
+                       std::vector<std::uint8_t>& pictures,
+                       std::string& error) -> bool
 {
-    fs::mapped_file source;
-    if(!source.open(absolute_path, error))
-    {
-        return false;
-    }
     if(!keeps_video_source_file(platform))
     {
-        return importer::read_mp4_video(source.data(), std::size_t(source.size()), clip, error);
+        return importer::read_mp4_video(source.data(), std::size_t(source.size()), clip, pictures, error);
     }
     if(!importer::read_mp4_video_description(source.data(), std::size_t(source.size()), clip, error))
     {
         return false;
     }
     clip.parameter_sets.clear();
-    clip.container.assign(source.data(), source.data() + source.size());
+    clip.holds_source_file = true;
     return true;
+}
+
+/// The bytes of @p clip's data file: a browser's clip has the source file whole, any other its pictures.
+auto get_video_data_bytes(const video_clip& clip,
+                          const fs::mapped_file& source,
+                          const std::vector<std::uint8_t>& pictures) -> hpp::string_view
+{
+    if(clip.holds_source_file)
+    {
+        return {reinterpret_cast<const char*>(source.data()), std::size_t(source.size())};
+    }
+    return {reinterpret_cast<const char*>(pictures.data()), pictures.size()};
 }
 
 /// What a clip's manifest records of how it compiled: a browser's holds the source file, every other its pictures.
@@ -3475,7 +3487,9 @@ auto keeps_video_source_file(target_platform platform) -> bool
 
 auto is_video_clip_compiled_for(const fs::path& key, const fs::path& output, target_platform platform) -> bool
 {
-    return is_compiled_with<video_clip>(key, output, get_video_compile_parameters(platform));
+    fs::error_code ec;
+    return is_compiled_with<video_clip>(key, output, get_video_compile_parameters(platform)) &&
+           fs::exists(get_video_data_file(output.string()), ec);
 }
 
 template<>
@@ -3491,16 +3505,27 @@ auto compile_video_clip(const fs::path& key, const fs::path& output, target_plat
     const std::string str_input = absolute_path.string();
     // Before the source is read: an edit during the compile leaves a manifest the source no longer matches.
     const auto manifest = make_manifest<video_clip>(absolute_path, get_video_compile_parameters(platform));
+    fs::mapped_file source;
     video_clip clip;
+    std::vector<std::uint8_t> pictures;
     std::string error;
-    if(!read_video_source(absolute_path, platform, clip, error))
+    if(!source.open(absolute_path, error) || !read_video_source(source, platform, clip, pictures, error))
     {
         APPLOG_ERROR("Failed compilation of {0} with error: {1}.", str_input, error);
         return false;
     }
     fs::error_code folder_error;
     fs::create_directories(output.parent_path(), folder_error);
+    // The data first: once the clip's file is there, the data file it names is its own.
     fs::error_code err;
+    const fs::path data_file = get_video_data_file(output.string());
+    // Renamed over the old file as a playing stream allows (fs::rename_over): the stream goes on reading the old one.
+    fs::write_file_atomically(data_file, get_video_data_bytes(clip, source, pictures), err);
+    if(err)
+    {
+        APPLOG_ERROR("Failed compilation of {0} -> {1} with error: {2}.", str_input, data_file.filename().string(), err.message());
+        return false;
+    }
     asset_writer::atomic_write_file(output, [&](const fs::path& temp) -> void
     {
         if(!save_to_file_bin(temp.string(), clip))

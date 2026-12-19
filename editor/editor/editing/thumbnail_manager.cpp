@@ -425,7 +425,7 @@ auto thumbnail_manager::get_thumbnail<video_clip>(const asset_handle<video_clip>
     {
         return thumbnails_.transparent.get();
     }
-    // A loaded clip holds its whole compressed video, so its icon does not load it.
+    // The icon needs nothing of the clip, so it does not load it.
     return thumbnails_.video_clip.get();
 }
 

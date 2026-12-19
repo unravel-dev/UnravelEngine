@@ -44,8 +44,8 @@ public:
         return size_;
     }
 
-    /// Reads up to `count` bytes from `offset` on into `buffer`, from any thread. Returns how many it read: fewer
-    /// than `count` at the file's end, and 0 past it or when the read fails.
+    /// Reads `count` bytes from `offset` on into `buffer`, from any thread. Returns how many it read: fewer than
+    /// `count` only at the file's end or when a read fails, and 0 past the end.
     auto read(std::uint64_t offset, char* buffer, std::size_t count) const -> std::size_t;
 
 private:

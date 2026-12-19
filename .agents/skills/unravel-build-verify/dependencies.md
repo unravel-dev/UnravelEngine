@@ -66,7 +66,14 @@ Moving the pin:
    `git diff` per patch; drop a patch upstream took.
 3. When `BGFX_SHADER_BIN_VERSION` changed, bump `ex::get_format_version<gfx::shader>()` in
    `engine/engine/assets/impl/asset_extensions.h` so every shader compiles again.
-4. Build everything and run `eshader files` and `render feature shaders`; rendering checks
+4. When bgfx's `src/video.h` changed, compare `getVideoStreamDesc` and `peekVideoStreamDesc` with
+   the video importer's copy of them (`editor/core/asset_compiler/importers/video/stream_headers.cpp`):
+   they are internal to bgfx and refuse the streams its GPU decoders do not take, so the importer
+   keeps its own copy of how a stream's format is read (the user's choice), and a change bgfx
+   makes there does not reach it. A changed format bumps `ex::get_format_version<video_clip>()`.
+   Compare its `getDecodableCodecCaps` with `is_gpu_decodable_video_format`
+   (`engine/engine/video/video_stream.cpp`), which the project audit reports clips by.
+5. Build everything and run `eshader files` and `render feature shaders`; rendering checks
    are in `unravel-rendering`.
 
 Writing a patch:

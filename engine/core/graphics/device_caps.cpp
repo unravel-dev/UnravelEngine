@@ -360,6 +360,12 @@ auto device_caps::can_decode_video(bgfx::VideoCodec::Enum codec, std::uint8_t bi
     {
         return false;
     }
+    const std::uint32_t needed = get_video_format_caps(bit_depth, chroma);
+    return needed != 0 && (video_codecs[codec] & needed) == needed;
+}
+
+auto get_video_format_caps(std::uint8_t bit_depth, std::uint8_t chroma) -> std::uint32_t
+{
     const std::uint32_t depth_bit = bit_depth == 8    ? BGFX_CAPS_VIDEO_CODEC_BIT_8
                                     : bit_depth == 10 ? BGFX_CAPS_VIDEO_CODEC_BIT_10
                                     : bit_depth == 12 ? BGFX_CAPS_VIDEO_CODEC_BIT_12
@@ -368,8 +374,7 @@ auto device_caps::can_decode_video(bgfx::VideoCodec::Enum codec, std::uint8_t bi
                                      : chroma == 2 ? BGFX_CAPS_VIDEO_CODEC_CHROMA_422
                                      : chroma == 4 ? BGFX_CAPS_VIDEO_CODEC_CHROMA_444
                                                    : 0;
-    const std::uint32_t needed = depth_bit | chroma_bit;
-    return depth_bit != 0 && chroma_bit != 0 && (video_codecs[codec] & needed) == needed;
+    return depth_bit != 0 && chroma_bit != 0 ? depth_bit | chroma_bit : 0;
 }
 
 auto device_caps_mask::is_empty() const -> bool

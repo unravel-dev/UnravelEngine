@@ -35,13 +35,15 @@ auto serialize_video_description(Archive& ar, video_clip& obj) -> bool
 }
 } // namespace
 
+// The clip's data is not in its document: it lies in the file beside it (get_video_data_file).
 SERIALIZE(video_clip)
 {
     serialize_video_description(ar, obj);
+    try_serialize(ar, ser20::make_nvp("coded_width", obj.coded_width));
+    try_serialize(ar, ser20::make_nvp("coded_height", obj.coded_height));
     try_serialize(ar, ser20::make_nvp("parameter_sets", obj.parameter_sets));
     try_serialize(ar, ser20::make_nvp("access_units", serialization::packed(obj.access_units)));
-    try_serialize(ar, ser20::make_nvp("bitstream", obj.bitstream));
-    try_serialize(ar, ser20::make_nvp("container", obj.container));
+    try_serialize(ar, ser20::make_nvp("holds_source_file", obj.holds_source_file));
 
     // Changes here should be reflected in ex::get_format_version<video_clip>() in asset_extensions.h
 }
@@ -55,7 +57,22 @@ auto save_to_file_bin(const std::string& absolute_path, const video_clip& obj) -
 
 auto load_from_file_bin(const std::string& absolute_path, video_clip& obj) -> bool
 {
-    return load_compiled_file(absolute_path, "video_clip", obj);
+    if(!load_compiled_file(absolute_path, "video_clip", obj))
+    {
+        return false;
+    }
+    obj.data_file = get_video_data_file(absolute_path);
+    return true;
+}
+
+auto get_video_data_file(const std::string& compiled_path) -> std::string
+{
+    return compiled_path + ".video";
+}
+
+auto is_video_data_file(const fs::path& file) -> bool
+{
+    return file.extension() == ".video";
 }
 
 auto load_description_from_file_bin(const std::string& absolute_path, video_clip& obj) -> bool

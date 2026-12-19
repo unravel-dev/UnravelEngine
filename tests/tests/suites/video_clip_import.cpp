@@ -7,21 +7,34 @@
  *
  * The asset compiler reads the first video track of an MP4 or MOV file into a Video Clip, which the GPU's decoder
  * plays: a game never parses a container. This pins, on MP4 files built in memory:
+ *   - the stream's own headers, read with bgfx's parsers, give the bit depth, chroma and coded size of every codec,
+ *     whatever the container's boxes say: H.264 sequence parameter sets of each profile those parsers read (High
+ *     4:4:4 Predictive is refused), H.265 ones up to 12-bit 4:4:4, AV1 sequence headers of each profile, VP9 key
+ *     frames of each profile and the largest frame of a superframe; monochrome, 4:4:0, a cut header and a missing
+ *     one are refused;
  *   - H.264 (avc1): the codec, size, Annex B parameter sets, pictures in decode order with times from the first
- *     picture shown, key pictures from the sync table, the duration, and the bit depth and chroma of a High profile;
+ *     picture shown, key pictures from the sync table, the duration, the format of a High profile without avcC's
+ *     format fields and with ones that disagree;
  *   - H.265 (hvc1): the parameter sets in video, sequence, picture order whatever order the box keeps;
  *   - parameter sets carried in the first picture (avc3);
- *   - AV1 (av01): the bit depth and chroma of av1C, its sequence header OBU, pictures as stored;
- *   - VP9 (vp09): vpcC's bit depth and chroma, the first key frame as what the decoder starts from;
+ *   - AV1 (av01): its sequence header OBU from av1C or the first picture, pictures as stored;
+ *   - VP9 (vp09): no parameter sets: the first key frame, what the decoder starts from, is stored once as a picture;
  *   - 64-bit chunk offsets, compact sizes, chunks of several pictures, no sync table, signed composition offsets;
  *   - a fragmented file: its pictures read as the same pictures in sample tables do;
- *   - edit lists: one that only moves the start reads, one that trims pictures is refused;
+ *   - edit lists: one that only moves the start reads as it is; one that trims the start or the end is cut, keeping
+ *     the key picture before the start and the pictures the shown ones need, timed a microsecond outside the clip,
+ *     where they never show, and starting a group earlier when the first shown picture leads an open group's key
+ *     picture; one that shows nothing, repeats or retimes the pictures is refused;
  *   - a box that claims more bytes than the file holds ends the file: what it holds is not read as boxes;
- *   - refusals with a reason: not an MP4, no video track, another codec, a picture outside the file, a track that
- *     does not start with a key picture, an H.264 track without its configuration;
- *   - the compiled file round-trips, a damaged one does not load, and the asset type knows its formats;
- *   - a browser build's clip holds the source file and no pictures, its manifest records the platform, and the
- *     deploy cooks one per clip for a browser profile and none for another.
+ *   - a first box with a 64-bit size reads;
+ *   - refusals with a reason: not an MP4 (also when its first box does not fit the file or has no type), no video
+ *     track, another codec, a picture outside the file, a track that does not start with a key picture, an H.264
+ *     track without its configuration, a monochrome track, a VP9 track whose first picture is no key frame;
+ *   - the compiled file round-trips without the pictures, which lie in its data file beside it, a damaged one does
+ *     not load, and the asset type knows its formats;
+ *   - a compile writes the pictures into the data file and a small compiled file;
+ *   - a browser build's clip has the source file as its data file and no pictures, its manifest records the platform,
+ *     and the deploy cooks one per clip for a browser profile, data file included, and none for another.
  * Everything is generated in memory or in a temp folder; no GPU is needed.
  */
 
@@ -29,6 +42,7 @@
 
 #include <asset_compiler/asset_compiler.h>
 #include <asset_compiler/importers/video/mp4_reader.h>
+#include <asset_compiler/importers/video/stream_headers.h>
 #include <deploy/profile_cache.h>
 #include <deploy/video_variants.h>
 #include <engine/assets/asset_load.h>
@@ -526,10 +540,282 @@ auto make_h264_picture(std::uint8_t nal_type, std::uint8_t tag) -> byte_vector
     return picture;
 }
 
-const byte_vector H264_SPS = {0x67, 0x64, 0x00, 0x1f, 0xac};
+/// Writes bits most significant first, as the codecs' headers are read.
+class bit_writer
+{
+public:
+    void put(std::uint64_t value, int count)
+    {
+        for(int bit = count - 1; bit >= 0; --bit)
+        {
+            put_bit(((value >> bit) & 1) != 0);
+        }
+    }
+
+    /// An unsigned Exp-Golomb number (ue(v)).
+    void put_ue(std::uint32_t value)
+    {
+        const std::uint64_t coded = std::uint64_t(value) + 1;
+        int length = 0;
+        while((coded >> (length + 1)) != 0)
+        {
+            ++length;
+        }
+        put(0, length);
+        put(coded, length + 1);
+    }
+
+    /// A stop bit and zeros to the next byte, as an H.264 or H.265 payload ends.
+    void put_trailing_bits()
+    {
+        put_bit(true);
+        align();
+    }
+
+    void align()
+    {
+        while(used_ != 0)
+        {
+            put_bit(false);
+        }
+    }
+
+    auto get_bytes() const -> const byte_vector&
+    {
+        return bytes_;
+    }
+
+private:
+    void put_bit(bool bit)
+    {
+        if(used_ == 0)
+        {
+            bytes_.push_back(0);
+        }
+        if(bit)
+        {
+            bytes_.back() |= std::uint8_t(0x80 >> used_);
+        }
+        used_ = (used_ + 1) % 8;
+    }
+
+    byte_vector bytes_;
+    int used_{};
+};
+
+/// Puts emulation prevention bytes into a NAL unit, so no 00 00 0x with x below 4 appears in it.
+auto escape_nal(const byte_vector& nal) -> byte_vector
+{
+    byte_vector escaped;
+    int zeros = 0;
+    for(const auto byte : nal)
+    {
+        if(zeros >= 2 && byte <= 3)
+        {
+            escaped.push_back(3);
+            zeros = 0;
+        }
+        escaped.push_back(byte);
+        zeros = byte == 0 ? zeros + 1 : 0;
+    }
+    return escaped;
+}
+
+/// The stream format a test's headers describe.
+struct test_stream_format
+{
+    int profile{};
+    int bit_depth{8};
+    /// H.264's and H.265's chroma_format_idc: 0 monochrome, 1 4:2:0, 2 4:2:2, 3 4:4:4.
+    int chroma_format_idc{1};
+    /// VP9's chroma subsampling, written for profiles 1 and 3, which say it.
+    bool subsampling_x{true};
+    bool subsampling_y{true};
+    std::uint32_t width{TRACK_WIDTH};
+    std::uint32_t height{TRACK_HEIGHT};
+};
+
+/// An H.264 sequence parameter set NAL unit of @p format, its profile an H.264 profile_idc.
+auto make_h264_sps(const test_stream_format& format) -> byte_vector
+{
+    bit_writer bits;
+    bits.put(0x67, 8);
+    bits.put(std::uint32_t(format.profile), 8);
+    bits.put(0, 8); // constraint flags and reserved bits
+    bits.put(31, 8); // level 3.1
+    bits.put_ue(0); // seq_parameter_set_id
+    if(format.profile == 100 || format.profile == 110 || format.profile == 122 || format.profile == 144)
+    {
+        bits.put_ue(std::uint32_t(format.chroma_format_idc));
+        if(format.chroma_format_idc == 3)
+        {
+            bits.put(0, 1); // separate_colour_plane_flag
+        }
+        bits.put_ue(std::uint32_t(format.bit_depth - 8));
+        bits.put_ue(std::uint32_t(format.bit_depth - 8));
+        bits.put(0, 1); // qpprime_y_zero_transform_bypass_flag
+        bits.put(0, 1); // seq_scaling_matrix_present_flag
+    }
+    bits.put_ue(0); // log2_max_frame_num_minus4
+    bits.put_ue(2); // pic_order_cnt_type
+    bits.put_ue(1); // num_ref_frames
+    bits.put(0, 1); // gaps_in_frame_num_value_allowed_flag
+    bits.put_ue((format.width + 15) / 16 - 1);
+    bits.put_ue((format.height + 15) / 16 - 1);
+    bits.put(1, 1); // frame_mbs_only_flag
+    bits.put(1, 1); // direct_8x8_inference_flag
+    bits.put(0, 1); // frame_cropping_flag
+    bits.put(0, 1); // vui_parameters_present_flag
+    bits.put_trailing_bits();
+    return escape_nal(bits.get_bytes());
+}
+
+/// An H.265 sequence parameter set NAL unit of @p format, its profile a general_profile_idc.
+auto make_h265_sps(const test_stream_format& format) -> byte_vector
+{
+    bit_writer bits;
+    bits.put(0x4201, 16); // NAL unit type 33, layer 0, temporal id 1
+    bits.put(0, 4); // sps_video_parameter_set_id
+    bits.put(0, 3); // sps_max_sub_layers_minus1
+    bits.put(1, 1); // sps_temporal_id_nesting_flag
+    bits.put(0, 2); // general_profile_space
+    bits.put(0, 1); // general_tier_flag
+    bits.put(std::uint32_t(format.profile), 5);
+    bits.put(0x60000000u, 32); // compatible with Main and Main 10
+    bits.put(0x9, 4); // progressive, frame only
+    bits.put(0, 44);
+    bits.put(93, 8); // level 3.1
+    bits.put_ue(0); // sps_seq_parameter_set_id
+    bits.put_ue(std::uint32_t(format.chroma_format_idc));
+    if(format.chroma_format_idc == 3)
+    {
+        bits.put(0, 1); // separate_colour_plane_flag
+    }
+    bits.put_ue(format.width);
+    bits.put_ue(format.height);
+    bits.put(0, 1); // conformance_window_flag
+    bits.put_ue(std::uint32_t(format.bit_depth - 8));
+    bits.put_ue(std::uint32_t(format.bit_depth - 8));
+    bits.put_ue(4); // log2_max_pic_order_cnt_lsb_minus4
+    bits.put(1, 1); // sps_sub_layer_ordering_info_present_flag
+    bits.put_ue(0); // sps_max_dec_pic_buffering_minus1
+    bits.put_ue(0); // sps_max_num_reorder_pics
+    bits.put_ue(0); // sps_max_latency_increase_plus1
+    bits.put_ue(0); // log2_min_luma_coding_block_size_minus3
+    bits.put_ue(1); // log2_diff_max_min_luma_coding_block_size
+    bits.put_ue(0); // log2_min_luma_transform_block_size_minus2
+    bits.put_ue(1); // log2_diff_max_min_luma_transform_block_size
+    bits.put_ue(0); // max_transform_hierarchy_depth_inter
+    bits.put_ue(0); // max_transform_hierarchy_depth_intra
+    bits.put(0, 4); // scaling lists, amp, sample adaptive offset, pcm
+    bits.put_ue(0); // num_short_term_ref_pic_sets
+    bits.put(0, 4); // long term references, temporal motion vectors, strong intra smoothing, vui
+    bits.put(0, 1); // sps_extension_present_flag
+    bits.put_trailing_bits();
+    return escape_nal(bits.get_bytes());
+}
+
+/// An AV1 sequence header OBU of @p format, its profile a seq_profile (0 Main, 1 High, 2 Professional).
+auto make_av1_sequence_header(const test_stream_format& format) -> byte_vector
+{
+    bit_writer bits;
+    bits.put(std::uint32_t(format.profile), 3);
+    bits.put(0, 2); // still_picture, reduced_still_picture_header
+    bits.put(0, 2); // timing_info_present_flag, initial_display_delay_present_flag
+    bits.put(0, 5); // operating_points_cnt_minus_1
+    bits.put(0, 12); // operating_point_idc
+    bits.put(5, 5); // seq_level_idx 3.1
+    bits.put(15, 4); // frame_width_bits_minus_1
+    bits.put(15, 4); // frame_height_bits_minus_1
+    bits.put(format.width - 1, 16);
+    bits.put(format.height - 1, 16);
+    bits.put(0, 1); // frame_id_numbers_present_flag
+    bits.put(0, 3); // use_128x128_superblock, enable_filter_intra, enable_intra_edge_filter
+    bits.put(0, 5); // interintra, masked compound, warped motion, dual filter, order hints
+    bits.put(1, 1); // seq_choose_screen_content_tools
+    bits.put(1, 1); // seq_choose_integer_mv
+    bits.put(0, 3); // enable_superres, enable_cdef, enable_restoration
+    bits.put(format.bit_depth > 8 ? 1 : 0, 1); // high_bitdepth
+    if(format.profile == 2 && format.bit_depth > 8)
+    {
+        bits.put(format.bit_depth == 12 ? 1 : 0, 1); // twelve_bit
+    }
+    if(format.profile != 1)
+    {
+        bits.put(0, 1); // mono_chrome
+    }
+    bits.put(0, 1); // color_description_present_flag
+    bits.put(0, 1); // color_range
+    if(format.profile == 0)
+    {
+        bits.put(0, 2); // chroma_sample_position
+    }
+    bits.put(0, 1); // separate_uv_delta_q
+    bits.put(0, 1); // film_grain_params_present
+    bits.put_trailing_bits();
+    byte_vector obu = {0x0a, std::uint8_t(bits.get_bytes().size())};
+    append(obu, bits.get_bytes());
+    return obu;
+}
+
+/// A VP9 key frame of @p format, its profile 0 to 3, with headers only: what the decoder reads its format from.
+auto make_vp9_key_frame(const test_stream_format& format) -> byte_vector
+{
+    bit_writer bits;
+    bits.put(2, 2); // frame_marker
+    bits.put(std::uint32_t(format.profile & 1), 1);
+    bits.put(std::uint32_t(format.profile >> 1), 1);
+    if(format.profile == 3)
+    {
+        bits.put(0, 1); // reserved_zero
+    }
+    bits.put(0, 1); // show_existing_frame
+    bits.put(0, 1); // frame_type: key frame
+    bits.put(1, 1); // show_frame
+    bits.put(0, 1); // error_resilient_mode
+    bits.put(0x498342, 24); // frame_sync_code
+    if(format.profile >= 2)
+    {
+        bits.put(format.bit_depth == 12 ? 1 : 0, 1); // ten_or_twelve_bit
+    }
+    bits.put(2, 3); // color_space: BT.709
+    bits.put(0, 1); // color_range
+    if(format.profile == 1 || format.profile == 3)
+    {
+        bits.put(format.subsampling_x ? 1 : 0, 1);
+        bits.put(format.subsampling_y ? 1 : 0, 1);
+        bits.put(0, 1); // reserved_zero
+    }
+    bits.put(format.width - 1, 16);
+    bits.put(format.height - 1, 16);
+    bits.put(0, 1); // render_and_frame_size_different
+    bits.put(0, 2); // refresh_frame_context, frame_parallel_decoding_mode
+    bits.put(0, 2); // frame_context_idx
+    bits.put(0, 6); // loop_filter_level
+    bits.put(0, 3); // loop_filter_sharpness
+    bits.put(0, 1); // loop_filter_delta_enabled
+    bits.put(0, 8); // base_q_idx
+    bits.put(0, 3); // no deltas for y dc, uv dc, uv ac
+    bits.put(0, 1); // segmentation_enabled
+    const std::uint32_t superblock_columns = (((format.width + 7) >> 3) + 7) >> 3;
+    if((superblock_columns >> 1) >= 4)
+    {
+        bits.put(0, 1); // increment_tile_cols_log2
+    }
+    bits.put(0, 1); // tile_rows_log2
+    bits.put(1, 16); // header_size_in_bytes
+    bits.align();
+    byte_vector frame = bits.get_bytes();
+    frame.resize(frame.size() + 2, 0); // the compressed header, and a byte of tiles
+    return frame;
+}
+
+/// The sequence parameter set of every H.264 test track: Main profile, 8-bit 4:2:0, the track's size.
+const byte_vector H264_SPS = make_h264_sps({.profile = 77});
 const byte_vector H264_PPS = {0x68, 0xee, 0x3c, 0x80};
 
-auto make_avcc(std::uint8_t profile, bool has_sets, const byte_vector& extension = {}) -> byte_vector
+auto make_avcc(std::uint8_t profile, bool has_sets, const byte_vector& extension = {}, const byte_vector& sps = H264_SPS)
+    -> byte_vector
 {
     byte_vector avcc;
     put_uint(avcc, 1, 1);
@@ -540,8 +826,8 @@ auto make_avcc(std::uint8_t profile, bool has_sets, const byte_vector& extension
     put_uint(avcc, has_sets ? 0xe1 : 0xe0, 1);
     if(has_sets)
     {
-        put_uint(avcc, H264_SPS.size(), 2);
-        append(avcc, H264_SPS);
+        put_uint(avcc, sps.size(), 2);
+        append(avcc, sps);
     }
     put_uint(avcc, has_sets ? 1 : 0, 1);
     if(has_sets)
@@ -570,25 +856,52 @@ auto make_h264_track() -> test_track
     return track;
 }
 
-auto read(const test_track& track, video_clip& clip, std::string& error) -> bool
+/// make_h264_track() with the edit list @p edits.
+auto make_edited_h264_track(std::vector<test_edit> edits) -> test_track
 {
-    const auto file = make_mp4(track);
-    return importer::read_mp4_video(file.data(), file.size(), clip, error);
+    auto track = make_h264_track();
+    track.edits = std::move(edits);
+    return track;
+}
+
+/// A clip as the importer reads it: the clip, and its pictures' bytes, where its units point (its data file).
+struct imported_clip : video_clip
+{
+    byte_vector data;
+};
+
+auto read_mp4(const byte_vector& file, imported_clip& clip, std::string& error) -> bool
+{
+    return importer::read_mp4_video(file.data(), file.size(), clip, clip.data, error);
+}
+
+auto read(const test_track& track, imported_clip& clip, std::string& error) -> bool
+{
+    return read_mp4(make_mp4(track), clip, error);
 }
 
 /// Reads the track's file and ends the case when it does not read, naming the reason.
-void require_read(const test_track& track, video_clip& clip, const std::string& what)
+void require_read(const test_track& track, imported_clip& clip, const std::string& what)
 {
     std::string error;
     const bool is_read = read(track, clip, error);
     require(is_read, what + " reads: " + error);
 }
 
-auto get_unit_bytes(const video_clip& clip, std::size_t index) -> byte_vector
+/// Reads the file and checks that it is refused, with a reason that holds @p expected.
+void check_refused(const byte_vector& file, const std::string& expected, const std::string& what)
+{
+    imported_clip clip;
+    std::string error;
+    check(!read_mp4(file, clip, error), what + " is refused");
+    check(error.find(expected) != std::string::npos, what + " says why (\"" + error + "\")");
+}
+
+auto get_unit_bytes(const imported_clip& clip, std::size_t index) -> byte_vector
 {
     const auto& unit = clip.access_units[index];
-    return byte_vector(clip.bitstream.begin() + std::ptrdiff_t(unit.offset),
-                       clip.bitstream.begin() + std::ptrdiff_t(unit.offset + unit.size));
+    return byte_vector(clip.data.begin() + std::ptrdiff_t(unit.offset),
+                       clip.data.begin() + std::ptrdiff_t(unit.offset + unit.size));
 }
 
 auto make_annex_b(std::initializer_list<byte_vector> nals) -> byte_vector
@@ -604,11 +917,12 @@ auto make_annex_b(std::initializer_list<byte_vector> nals) -> byte_vector
 
 void test_h264()
 {
-    video_clip clip;
+    imported_clip clip;
     require_read(make_h264_track(), clip, "an H.264 track");
     check(clip.codec == video_codec::h264, "the codec is H.264");
     check(clip.width == 64 && clip.height == 32, "the size comes from the sample entry");
     check(clip.bit_depth == 8 && clip.chroma == video_chroma::yuv420, "a Main profile track is 8-bit 4:2:0");
+    check(clip.coded_width == 64 && clip.coded_height == 32, "the coded size comes from the sequence parameter set");
     check(clip.parameter_sets == make_annex_b({H264_SPS, H264_PPS}), "the parameter sets are Annex B, SPS then PPS");
     require(clip.access_units.size() == 5, "every picture is read");
     // Shown at 40, 160, 80, 120, 200 ms: the first picture shown is at 40, so times move back by 40 ms.
@@ -629,31 +943,36 @@ void test_h264()
 void test_h264_high_profile()
 {
     auto track = make_h264_track();
-    // chroma_format_idc 2 (4:2:2), bit depth 10 for luma and chroma, no SPS extensions.
-    track.config_box = make_avcc(110, true, {0xfe, 0xfa, 0xfa, 0x00});
-    video_clip clip;
-    require_read(track, clip, "a High 4:2:2 track");
-    check(clip.bit_depth == 10, "the avcC extension gives the bit depth");
-    check(clip.chroma == video_chroma::yuv422, "the avcC extension gives the chroma sampling");
+    // High 4:2:2 at 10 bits, in an avcC without the format fields some writers leave out.
+    const auto high_422 = make_h264_sps({.profile = 122, .bit_depth = 10, .chroma_format_idc = 2});
+    track.config_box = make_avcc(122, true, {}, high_422);
+    imported_clip clip;
+    require_read(track, clip, "a High 4:2:2 track without the avcC format fields");
+    check(clip.bit_depth == 10 && clip.chroma == video_chroma::yuv422,
+          "the sequence parameter set gives the bit depth and chroma");
 
-    // High 4:4:4 Predictive: chroma_format_idc 3, 8 bits.
-    track.config_box = make_avcc(244, true, {0xff, 0xf8, 0xf8, 0x00});
-    video_clip predictive;
-    require_read(track, predictive, "a High 4:4:4 Predictive track");
-    check(predictive.chroma == video_chroma::yuv444 && predictive.bit_depth == 8,
-          "every profile but Baseline, Main and Extended has the avcC extension");
+    // Format fields that say 8-bit 4:2:0 (chroma_format 1, both depths 8, no extensions).
+    track.config_box = make_avcc(122, true, {0xfd, 0xf8, 0xf8, 0x00}, high_422);
+    require_read(track, clip, "a High 4:2:2 track whose avcC disagrees with it");
+    check(clip.bit_depth == 10 && clip.chroma == video_chroma::yuv422,
+          "the stream's own header wins over the container's");
+
+    // High 4:4:4 Predictive: the parsers bgfx's decoders use do not read its sequence parameter set.
+    track.config_box = make_avcc(244, true, {0xff, 0xf8, 0xf8, 0x00}, make_h264_sps({.profile = 244}));
+    check_refused(make_mp4(track), "H.264 profile is not", "a High 4:4:4 Predictive track");
 }
 
 void test_h265()
 {
     const byte_vector vps = {0x40, 0x01, 0x0c};
-    const byte_vector sps = {0x42, 0x01, 0x01};
+    const byte_vector sps = make_h265_sps({.profile = 2, .bit_depth = 10});
     const byte_vector pps = {0x44, 0x01, 0xc1};
+    // hvcC's format fields say 8-bit 4:2:0; the sequence parameter set says 10 bits.
     byte_vector hvcc(22, 0);
     hvcc[0] = 1;
     hvcc[16] = 0xfc | 1;
-    hvcc[17] = 0xf8 | 2;
-    hvcc[18] = 0xf8 | 2;
+    hvcc[17] = 0xf8;
+    hvcc[18] = 0xf8;
     hvcc[21] = 0x0f | 0x03;
     put_uint(hvcc, 3, 1);
     // Kept in picture, sequence, video order: the decoder wants them the other way round.
@@ -671,12 +990,13 @@ void test_h265()
     put_uint(picture, 3, 4);
     append(picture, {0x26, 0x01, 0xaf});
     track.samples = {{picture, 33, 0, true}};
-    video_clip clip;
+    imported_clip clip;
     require_read(track, clip, "an H.265 track");
     check(clip.codec == video_codec::h265, "the codec is H.265");
     check(clip.parameter_sets == make_annex_b({vps, sps, pps}), "the parameter sets are VPS, SPS, PPS");
-    check(clip.bit_depth == 10, "hvcC gives the bit depth");
-    check(clip.chroma == video_chroma::yuv420, "hvcC gives the chroma sampling");
+    check(clip.bit_depth == 10 && clip.chroma == video_chroma::yuv420,
+          "the sequence parameter set gives the bit depth and chroma, whatever hvcC says");
+    check(clip.coded_width == 64 && clip.coded_height == 32, "the coded size comes from the sequence parameter set");
     check(get_unit_bytes(clip, 0) == make_annex_b({{0x26, 0x01, 0xaf}}), "the picture becomes Annex B");
     check(clip.duration_us == 33000, "a one-picture clip lasts its picture's duration");
 }
@@ -693,7 +1013,7 @@ void test_in_band_parameter_sets()
     append(first, H264_PPS);
     append(first, make_h264_picture(5, 0));
     track.samples[0].data = first;
-    video_clip clip;
+    imported_clip clip;
     require_read(track, clip, "an avc3 track");
     check(clip.parameter_sets == make_annex_b({H264_SPS, H264_PPS}), "the first picture's parameter sets are taken");
     check(get_unit_bytes(clip, 0) == make_annex_b({H264_SPS, H264_PPS, {0x65, 0xaa, 0}}),
@@ -702,20 +1022,22 @@ void test_in_band_parameter_sets()
 
 void test_av1()
 {
-    // A sequence header OBU (type 1, with a size) and a frame OBU (type 6).
-    const byte_vector sequence_header = {0x0a, 0x03, 0x00, 0x00, 0x00};
+    // A sequence header OBU (type 1, with a size) of a 10-bit 4:2:0 Main stream, and a frame OBU (type 6).
+    const byte_vector sequence_header = make_av1_sequence_header({.bit_depth = 10});
     const byte_vector frame = {0x32, 0x02, 0x10, 0x20};
-    // high_bitdepth set, subsampling x and y set: 10-bit 4:2:0.
-    byte_vector av1c = {0x81, 0x00, 0x4c, 0x00};
+    // av1C's format fields say 8-bit 4:2:0 (high_bitdepth clear, subsampling x and y set).
+    byte_vector av1c = {0x81, 0x00, 0x0c, 0x00};
     append(av1c, sequence_header);
     test_track track;
     track.entry_type = "av01";
     track.config_box = make_box("av1C", av1c);
     track.samples = {{concat({sequence_header, frame}), 20, 0, true}, {frame, 20, 0, false}};
-    video_clip clip;
+    imported_clip clip;
     require_read(track, clip, "an AV1 track");
     check(clip.codec == video_codec::av1, "the codec is AV1");
-    check(clip.bit_depth == 10 && clip.chroma == video_chroma::yuv420, "av1C gives 10-bit 4:2:0");
+    check(clip.bit_depth == 10 && clip.chroma == video_chroma::yuv420,
+          "the sequence header gives the bit depth and chroma, whatever av1C says");
+    check(clip.coded_width == 64 && clip.coded_height == 32, "the coded size comes from the sequence header");
     check(clip.parameter_sets == sequence_header, "the sequence header OBU is what the decoder starts from");
     check(get_unit_bytes(clip, 1) == frame, "AV1 pictures are stored as they are");
 
@@ -723,24 +1045,34 @@ void test_av1()
     track.config_box = make_box("av1C", {0x81, 0x00, 0x0c, 0x00});
     require_read(track, clip, "an AV1 track with an empty av1C");
     check(clip.parameter_sets == sequence_header, "the first picture's sequence header is taken");
-    check(clip.bit_depth == 8, "an 8-bit av1C gives 8 bits");
+    check(clip.bit_depth == 10, "and gives the bit depth");
 }
+
+/// A VP9 inter frame's first bytes: frame marker, profile 0, not a key frame, shown.
+const byte_vector VP9_INTER_FRAME = {0x86, 0x00};
 
 void test_vp9()
 {
-    const byte_vector key_frame = {0x82, 0x49, 0x83, 0x42, 0x00};
-    const byte_vector inter_frame = {0x86, 0x00};
-    // Version 1: profile 2, level 10, bit depth 10, chroma 4:4:4 (3), limited range.
+    const byte_vector key_frame = make_vp9_key_frame({.profile = 2, .bit_depth = 10});
+    // Version 1 says profile 2, 10 bits and 4:4:4 (3); the key frame says 4:2:0, the only sampling of profile 2.
     const byte_vector vpcc = {0x02, 0x0a, 0xa6, 0x01, 0x01, 0x01, 0x00, 0x00};
     test_track track;
     track.entry_type = "vp09";
     track.config_box = make_full_box("vpcC", 1, vpcc);
-    track.samples = {{key_frame, 30, 0, true}, {inter_frame, 30, 0, false}};
-    video_clip clip;
+    track.samples = {{key_frame, 30, 0, true}, {VP9_INTER_FRAME, 30, 0, false}};
+    imported_clip clip;
     require_read(track, clip, "a VP9 track");
     check(clip.codec == video_codec::vp9, "the codec is VP9");
-    check(clip.bit_depth == 10 && clip.chroma == video_chroma::yuv444, "vpcC gives the bit depth and chroma");
-    check(clip.parameter_sets == key_frame, "the first key frame is what the decoder starts from");
+    check(clip.bit_depth == 10 && clip.chroma == video_chroma::yuv420,
+          "the first key frame gives the bit depth and chroma, whatever vpcC says");
+    check(clip.coded_width == 64 && clip.coded_height == 32, "the coded size comes from the key frame");
+    check(clip.parameter_sets.empty() && get_unit_bytes(clip, 0) == key_frame,
+          "the first key frame, what the decoder starts from, is stored once, as the first picture");
+
+    track.config_box.clear();
+    imported_clip without_box;
+    require_read(track, without_box, "a VP9 track without vpcC");
+    check(without_box.bit_depth == 10 && without_box.chroma == video_chroma::yuv420, "reads the same format");
 }
 
 void test_table_variants()
@@ -755,7 +1087,7 @@ void test_table_variants()
     {
         sample.composition_offset -= 40;
     }
-    video_clip clip;
+    imported_clip clip;
     std::string error;
     require(read(track, clip, error), "co64, stz2, one chunk and signed offsets read: " + error);
     require(clip.access_units.size() == 5, "every picture is read");
@@ -769,65 +1101,127 @@ void test_table_variants()
 
 void test_fragmented()
 {
-    video_clip regular;
+    imported_clip regular;
     require_read(make_h264_track(), regular, "an H.264 file with sample tables");
     const auto file = make_fragmented_mp4(make_h264_track());
-    video_clip fragmented;
+    imported_clip fragmented;
     std::string error;
-    const bool is_read = importer::read_mp4_video(file.data(), file.size(), fragmented, error);
+    const bool is_read = read_mp4(file, fragmented, error);
     require(is_read, "a fragmented H.264 file reads: " + error);
     check(fragmented.access_units == regular.access_units, "a fragment's pictures keep their times and key flags");
-    check(fragmented.bitstream == regular.bitstream, "a fragment's pictures keep their bytes");
+    check(fragmented.data == regular.data, "a fragment's pictures keep their bytes");
     check(fragmented.duration_us == regular.duration_us && fragmented.parameter_sets == regular.parameter_sets,
           "a fragmented file has the duration and parameter sets of the same pictures in sample tables");
 
     const auto indexed = make_fragmented_mp4(make_h264_track(), 2);
-    video_clip indexed_clip;
-    const bool is_indexed_read = importer::read_mp4_video(indexed.data(), indexed.size(), indexed_clip, error);
+    imported_clip indexed_clip;
+    const bool is_indexed_read = read_mp4(indexed, indexed_clip, error);
     require(is_indexed_read, "a fragmented file with a random access index reads: " + error);
     check(indexed_clip.access_units.size() == regular.access_units.size() && !indexed_clip.access_units[1].is_key,
           "a picture that depends on others is not a key picture, though the random access index lists it");
 }
 
-void check_refused(const byte_vector& file, const std::string& expected, const std::string& what)
-{
-    video_clip clip;
-    std::string error;
-    check(!importer::read_mp4_video(file.data(), file.size(), clip, error), what + " is refused");
-    check(error.find(expected) != std::string::npos, what + " says why (\"" + error + "\")");
-}
-
 void test_edit_lists()
 {
-    video_clip plain;
+    imported_clip plain;
     require_read(make_h264_track(), plain, "an H.264 track without an edit list");
     // The track's pictures show from 40 to 240 in its units.
     for(const auto& [edits, what] : {std::pair<std::vector<test_edit>, std::string>{{{200, 40}}, "an edit that starts at the first picture"},
                                      {{{100, -1}, {200, 40}}, "an empty edit before one that selects every picture"},
                                      {{{0, 40}}, "an edit that runs to the end of the media"}})
     {
-        auto track = make_h264_track();
-        track.edits = edits;
-        video_clip clip;
-        require_read(track, clip, what);
+        imported_clip clip;
+        require_read(make_edited_h264_track(edits), clip, what);
         check(clip.access_units == plain.access_units && clip.duration_us == plain.duration_us,
               what + " leaves the pictures and their times as they are");
     }
 
-    auto trimmed_start = make_h264_track();
-    trimmed_start.edits = {{160, 80}};
-    check_refused(make_mp4(trimmed_start), "edit list", "an edit list that cuts the first picture");
-    auto trimmed_end = make_h264_track();
-    trimmed_end.edits = {{120, 40}};
-    check_refused(make_mp4(trimmed_end), "edit list", "an edit list that cuts the last pictures");
-    auto slowed = make_h264_track();
-    slowed.edits = {{400, 40, 0x00008000}};
-    check_refused(make_mp4(slowed), "edit list", "an edit list that plays at half speed");
+    // In decode order the pictures show at 40, 160, 80, 120 and 200; the first and last are key pictures.
+    const auto shifted = [&](std::int64_t by_us)
+    {
+        auto units = plain.access_units;
+        for(auto& unit : units)
+        {
+            unit.pts_us += by_us;
+        }
+        return units;
+    };
+
+    imported_clip trimmed_start;
+    require_read(make_edited_h264_track({{160, 80}}), trimmed_start, "an edit list that hides the first picture");
+    auto expected = shifted(-40000);
+    expected[0].pts_us -= 1;
+    check(trimmed_start.access_units == expected && trimmed_start.data == plain.data,
+          "the hidden first picture stays, as the key picture the others decode from, timed before the start");
+    check(trimmed_start.duration_us == 160000 && get_video_frame_count(trimmed_start) == 4,
+          "the clip lasts the edit, four pictures");
+
+    imported_clip trimmed_end;
+    require_read(make_edited_h264_track({{120, 40}}), trimmed_end, "an edit list that hides the last pictures");
+    require(trimmed_end.access_units.size() == 4, "the last picture in decode order, needed by none shown, is left out");
+    expected.assign(plain.access_units.begin(), plain.access_units.begin() + 4);
+    expected[1].pts_us += 1;
+    check(trimmed_end.access_units == expected,
+          "the picture shown at 160, which the one at 80 refers to, stays, timed past the end, where the clock stops");
+    check(trimmed_end.duration_us == 120000 && get_video_frame_count(trimmed_end) == 3,
+          "the clip lasts the edit, three pictures");
+    check(trimmed_end.data.size() == get_video_picture_bytes(trimmed_end), "the data ends with the last picture kept");
+
+    imported_clip partial;
+    require_read(make_edited_h264_track({{150, 60}}), partial, "an edit list that starts halfway through the first picture");
+    expected = shifted(-20000);
+    expected[0].pts_us = 0;
+    check(partial.access_units == expected && partial.duration_us == 150000 && get_video_frame_count(partial) == 5,
+          "a picture shown when the edit starts shows from 0");
+
+    imported_clip second_key;
+    require_read(make_edited_h264_track({{40, 200}}), second_key, "an edit list that shows the last picture alone");
+    require(second_key.access_units.size() == 1, "decoding starts at the key picture shown, the only one kept");
+    check(second_key.access_units[0] == video_access_unit{0, plain.access_units[4].size, 0, true} &&
+              second_key.data == get_unit_bytes(plain, 4) && second_key.duration_us == 40000,
+          "it shows from 0, its bytes the clip's data");
+
+    video_clip described;
+    std::string error;
+    const auto described_file = make_mp4(make_edited_h264_track({{160, 80}}));
+    require(importer::read_mp4_video_description(described_file.data(), described_file.size(), described, error),
+            "a trimmed track's description reads: " + error);
+    check(described.duration_us == 160000, "a browser build's clip lasts the edit as well");
+
+    // In decode order these show at 40, 80, 160, 120 and 200: the key picture shown at 160 is an open group's, and the
+    // picture shown at 120 after it in decode order refers to the group before.
+    auto open_group = make_h264_track();
+    open_group.samples = {
+        {make_h264_picture(5, 0), 40, 40, true},
+        {make_h264_picture(1, 1), 40, 40, false},
+        {make_h264_picture(1, 2), 40, 80, true},
+        {make_h264_picture(1, 3), 40, 0, false},
+        {make_h264_picture(1, 4), 40, 40, false},
+    };
+    open_group.chunk_sizes = {};
+    open_group.edits = {{120, 120}};
+    imported_clip leading;
+    require_read(open_group, leading, "an edit list that starts at a leading picture of an open group of pictures");
+    require(leading.access_units.size() == 5,
+            "the cut starts at the group before, not at the key picture shown after the edit's first picture");
+    check(leading.access_units[0].pts_us == -80001 && leading.access_units[1].pts_us == -40001 &&
+              leading.access_units[3].pts_us == 0 && get_video_frame_count(leading) == 3,
+          "the group before is decoded, not shown, and the leading picture shows first");
+
+    check_refused(make_mp4(make_edited_h264_track({{100, 500}})),
+                  "shows none of its pictures",
+                  "an edit list past the last picture");
+    check_refused(make_mp4(make_edited_h264_track({{400, 40, 0x00008000}})),
+                  "repeats or retimes",
+                  "an edit list that plays at half speed");
+    check_refused(make_mp4(make_edited_h264_track({{200, 40}, {200, 40}})),
+                  "repeats or retimes",
+                  "an edit list that plays the pictures twice");
 }
 
 void test_box_past_the_end()
 {
-    video_clip plain;
+    imported_clip plain;
     require_read(make_h264_track(), plain, "an H.264 file");
     // A fragmented file, then a box that claims a megabyte though the file ends a fragment's worth of bytes into it:
     // read as boxes, those bytes would add a fragment whose pictures lie past the end.
@@ -836,16 +1230,46 @@ void test_box_past_the_end()
     put_type(oversized, "free");
     append(oversized, make_moof(make_h264_track(), 0));
     const auto file = concat({make_fragmented_mp4(make_h264_track()), oversized});
-    video_clip clip;
+    imported_clip clip;
     std::string error;
-    const bool is_read = importer::read_mp4_video(file.data(), file.size(), clip, error);
+    const bool is_read = read_mp4(file, clip, error);
     require(is_read, "a file that ends inside a box reads: " + error);
     check(clip.access_units == plain.access_units, "the bytes inside a box that runs past the end are not read as boxes");
+}
+
+void test_large_size_first_box()
+{
+    // The same file with its ftyp in a box of a 64-bit size and of the same length: the compatible brands make room
+    // for the longer header.
+    const auto plain_file = make_mp4(make_h264_track());
+    const auto ftyp = make_ftyp();
+    const std::ptrdiff_t brands_offset = 16;
+    byte_vector file;
+    put_uint(file, 1, 4);
+    put_type(file, "ftyp");
+    put_uint(file, ftyp.size(), 8);
+    file.insert(file.end(), ftyp.begin() + 8, ftyp.begin() + brands_offset);
+    require(file.size() == ftyp.size(), "the 64-bit size ftyp keeps the file's length");
+    file.insert(file.end(), plain_file.begin() + std::ptrdiff_t(ftyp.size()), plain_file.end());
+
+    imported_clip plain;
+    std::string error;
+    require(read_mp4(plain_file, plain, error), "the plain file reads: " + error);
+    imported_clip large_size;
+    check(read_mp4(file, large_size, error) && large_size.access_units == plain.access_units,
+          "a first box with a 64-bit size reads: " + error);
 }
 
 void test_refusals()
 {
     check_refused({'h', 'e', 'l', 'l', 'o', ' ', 'w', 'o', 'r', 'l', 'd'}, "not an ISO base media file", "a text file");
+    const auto plain_file = make_mp4(make_h264_track());
+    auto overlong = plain_file;
+    overlong[0] = 0x7f;
+    check_refused(overlong, "not an ISO base media file", "a file whose first box claims more bytes than it holds");
+    auto untyped = plain_file;
+    untyped[4] = 0x01;
+    check_refused(untyped, "not an ISO base media file", "a file whose first box has no type");
 
     auto audio = make_h264_track();
     audio.handler = "soun";
@@ -879,6 +1303,98 @@ void test_refusals()
     auto empty_picture = make_h264_track();
     empty_picture.samples[1].data.clear();
     check_refused(make_mp4(empty_picture), "is empty", "a track with an empty picture");
+
+    auto monochrome = make_h264_track();
+    monochrome.config_box = make_avcc(100, true, {}, make_h264_sps({.profile = 100, .chroma_format_idc = 0}));
+    check_refused(make_mp4(monochrome), "monochrome", "a monochrome H.264 track");
+
+    test_track vp9_inter_first;
+    vp9_inter_first.entry_type = "vp09";
+    vp9_inter_first.samples = {{VP9_INTER_FRAME, 30, 0, true}};
+    check_refused(make_mp4(vp9_inter_first), "not a readable key frame", "a VP9 track whose first picture is no key frame");
+}
+
+auto read_format(video_codec codec, const byte_vector& headers, video_clip& clip, std::string& error) -> bool
+{
+    clip.codec = codec;
+    return importer::read_video_stream_format(headers.data(), headers.size(), clip, error);
+}
+
+/// A VP9 superframe of @p frames: the frames back to back, then the index of their sizes, one byte each.
+auto make_vp9_superframe(std::initializer_list<byte_vector> frames) -> byte_vector
+{
+    const auto marker = std::uint8_t(0xc0 | (frames.size() - 1));
+    byte_vector superframe;
+    byte_vector index = {marker};
+    for(const auto& frame : frames)
+    {
+        append(superframe, frame);
+        index.push_back(std::uint8_t(frame.size()));
+    }
+    index.push_back(marker);
+    append(superframe, index);
+    return superframe;
+}
+
+void test_stream_headers()
+{
+    video_clip format;
+    std::string error;
+    const auto high = make_h264_sps({.profile = 100, .width = 1920, .height = 1080});
+    require(read_format(video_codec::h264, make_annex_b({high, H264_PPS}), format, error),
+            "an H.264 High sequence parameter set reads: " + error);
+    check(format.coded_width == 1920 && format.coded_height == 1088,
+          "H.264 codes whole macroblocks: 1080 rows are coded as 1088");
+    check(format.bit_depth == 8 && format.chroma == video_chroma::yuv420, "with its bit depth and chroma");
+
+    // Four-byte start codes, the picture parameter set first.
+    byte_vector four_byte_codes = {0, 0, 0, 1};
+    append(four_byte_codes, H264_PPS);
+    append(four_byte_codes, {0, 0, 0, 1});
+    append(four_byte_codes, make_h264_sps({.profile = 110, .bit_depth = 10}));
+    require(read_format(video_codec::h264, four_byte_codes, format, error), "four-byte start codes read: " + error);
+    check(format.bit_depth == 10, "the first sequence parameter set is found after another unit");
+
+    check(!read_format(video_codec::h264, make_annex_b({H264_PPS}), format, error), "no sequence parameter set fails");
+    check_eq(error, std::string("the video track holds no H.264 sequence parameter set"), "and says so");
+    check(!read_format(video_codec::h264,
+                       make_annex_b({make_h264_sps({.profile = 100, .chroma_format_idc = 0})}),
+                       format,
+                       error),
+          "a monochrome H.264 stream is refused");
+    check_eq(error, std::string("the video track is monochrome, which no GPU video decoder takes"), "and says why");
+
+    const auto full = make_h265_sps({.profile = 4, .bit_depth = 12, .chroma_format_idc = 3, .width = 128, .height = 72});
+    require(read_format(video_codec::h265, make_annex_b({full}), format, error), "an H.265 4:4:4 SPS reads: " + error);
+    check(format.chroma == video_chroma::yuv444 && format.bit_depth == 12, "H.265 4:4:4 at 12 bits");
+    check(format.coded_width == 128 && format.coded_height == 72, "the H.265 coded size");
+    check(!read_format(video_codec::h265, make_annex_b({make_h265_sps({.chroma_format_idc = 0})}), format, error),
+          "a monochrome H.265 stream is refused");
+
+    require(read_format(video_codec::av1, make_av1_sequence_header({.profile = 1}), format, error),
+            "an AV1 High sequence header reads: " + error);
+    check(format.chroma == video_chroma::yuv444 && format.bit_depth == 8, "AV1 High is 4:4:4");
+    require(read_format(video_codec::av1, make_av1_sequence_header({.profile = 2, .bit_depth = 10}), format, error),
+            "an AV1 Professional sequence header reads: " + error);
+    check(format.chroma == video_chroma::yuv422 && format.bit_depth == 10, "AV1 Professional at 10 bits is 4:2:2");
+    auto cut_header = make_av1_sequence_header({});
+    cut_header.resize(cut_header.size() - 2);
+    check(!read_format(video_codec::av1, cut_header, format, error), "a cut AV1 sequence header is refused");
+
+    const auto vp9_444 = make_vp9_key_frame({.profile = 1, .subsampling_x = false, .subsampling_y = false});
+    require(read_format(video_codec::vp9, vp9_444, format, error), "a VP9 profile 1 key frame reads: " + error);
+    check(format.chroma == video_chroma::yuv444 && format.bit_depth == 8, "VP9 profile 1 says its sampling");
+    const auto vp9_422 = make_vp9_key_frame({.profile = 3, .bit_depth = 12, .subsampling_y = false});
+    require(read_format(video_codec::vp9, vp9_422, format, error), "a VP9 profile 3 key frame reads: " + error);
+    check(format.chroma == video_chroma::yuv422 && format.bit_depth == 12, "VP9 profile 3 at 12 bits, 4:2:2");
+    const auto vp9_440 = make_vp9_key_frame({.profile = 1, .subsampling_x = false, .subsampling_y = true});
+    check(!read_format(video_codec::vp9, vp9_440, format, error), "a VP9 4:4:0 stream is refused");
+    check_eq(error,
+             std::string("the video track's chroma is sampled 4:4:0, which no GPU video decoder takes"),
+             "and says why");
+    const auto superframe = make_vp9_superframe({make_vp9_key_frame({}), make_vp9_key_frame({.width = 128, .height = 64})});
+    require(read_format(video_codec::vp9, superframe, format, error), "a VP9 superframe reads: " + error);
+    check(format.coded_width == 128 && format.coded_height == 64, "a superframe is coded at its largest frame's size");
 }
 
 /// A sound track whose sample entry is H.264. l-smash reads an entry as the kind its track's handler names.
@@ -913,20 +1429,20 @@ struct read_result
 {
     bool is_read{};
     std::string error;
-    video_clip clip;
+    imported_clip clip;
 };
 
 auto read_file(const byte_vector& file) -> read_result
 {
     read_result result;
-    result.is_read = importer::read_mp4_video(file.data(), file.size(), result.clip, result.error);
+    result.is_read = read_mp4(file, result.clip, result.error);
     return result;
 }
 
 auto is_same_read(const read_result& a, const read_result& b) -> bool
 {
     return a.is_read == b.is_read && a.error == b.error && a.clip.parameter_sets == b.clip.parameter_sets &&
-           a.clip.bitstream == b.clip.bitstream && a.clip.access_units == b.clip.access_units;
+           a.clip.data == b.clip.data && a.clip.access_units == b.clip.access_units;
 }
 
 /// Several threads read files that read and files that are refused, all starting together, so that l-smash fills its
@@ -981,9 +1497,16 @@ void test_parallel_reads()
     check_eq(different, std::size_t(0), "reads made at the same time that differ from the same read made alone");
 }
 
+/// The bytes of @p file; empty when it cannot be read.
+auto read_file_bytes(const fs::path& file) -> byte_vector
+{
+    std::ifstream in(file, std::ios::binary);
+    return fs::read_stream(in);
+}
+
 void test_compiled_file_round_trip()
 {
-    video_clip clip;
+    imported_clip clip;
     require_read(make_h264_track(), clip, "an H.264 track");
     const auto path = (get_temp_folder() / "clip.mp4.asset").string();
     require(save_to_file_bin(path, clip), "the compiled clip is written");
@@ -994,13 +1517,16 @@ void test_compiled_file_round_trip()
     check(loaded.bit_depth == clip.bit_depth && loaded.chroma == clip.chroma, "the format round-trips");
     check(loaded.duration_us == clip.duration_us, "the duration round-trips");
     check(loaded.parameter_sets == clip.parameter_sets, "the parameter sets round-trip");
-    check(loaded.bitstream == clip.bitstream, "the bitstream round-trips");
     check(loaded.access_units == clip.access_units, "each picture's place, time and key flag round-trip");
+    check(!loaded.holds_source_file, "a clip of pictures round-trips as one");
+    check(loaded.data_file == path + ".video",
+          "a loaded clip leaves its pictures in the data file beside it, which it names");
+    check(get_video_picture_bytes(loaded) == clip.data.size(), "its table says how many bytes its pictures take");
 }
 
 void test_damaged_compiled_file()
 {
-    video_clip clip;
+    imported_clip clip;
     require_read(make_h264_track(), clip, "an H.264 track");
     require(clip.access_units.size() > 1, "the track has more than one picture");
     clip.access_units[1].offset += 1;
@@ -1037,8 +1563,9 @@ void test_browser_clips()
     require(ac::compile_video_clip(key, web_file, target_platform::web), "a clip compiles for the browser");
     video_clip web;
     require(load_from_file_bin(web_file.string(), web), "and its compiled file loads");
-    check(web.container == file && is_browser_video_clip(web), "a browser's clip holds the source file whole");
-    check(web.access_units.empty() && web.bitstream.empty() && web.parameter_sets.empty(), "and no pictures");
+    check(is_browser_video_clip(web) && read_file_bytes(web.data_file) == file,
+          "a browser's clip has the source file whole as its data file");
+    check(web.access_units.empty() && web.parameter_sets.empty(), "and no pictures");
     check(web.codec == video_codec::h264 && web.width == TRACK_WIDTH && web.height == TRACK_HEIGHT && web.duration_us > 0,
           "with the track's description");
     check(get_video_clip_problem(web).empty(), "which loads as a playable clip");
@@ -1051,6 +1578,12 @@ void test_browser_clips()
     video_clip desktop;
     require(load_from_file_bin(editor_file.string(), desktop), "and that file loads");
     check(!is_browser_video_clip(desktop) && !desktop.access_units.empty(), "with pictures and no source file");
+    imported_clip read_clip;
+    require_read(make_h264_track(), read_clip, "the same track");
+    check(read_file_bytes(desktop.data_file) == read_clip.data, "the data file holds the pictures, back to back");
+    fs::error_code size_error;
+    check(fs::file_size(editor_file, size_error) < read_clip.data.size() + 1024,
+          "the compiled file holds the pictures' table, not the pictures");
     check(desktop.duration_us == web.duration_us, "both forms give the track the same duration");
     check(ac::is_video_clip_compiled_for(key, editor_file, target_platform::desktop) &&
               !ac::is_video_clip_compiled_for(key, editor_file, target_platform::web),
@@ -1069,10 +1602,19 @@ void test_browser_clips()
     auto report = deployment::cook_video_variants(deployment::make_video_cook_plan(project, params, database, {}));
     check(report.failed.empty() && report.variants == 1 && report.compiled == 1,
           "a browser profile cooks a variant per clip");
-    check(ac::is_video_clip_compiled_for(key, web_variants / "video_clip_import_browser" / "clip.mp4.asset", target_platform::web),
-          "laid out as the compiled folder, holding the source file");
+    const fs::path web_variant = web_variants / "video_clip_import_browser" / "clip.mp4.asset";
+    check(ac::is_video_clip_compiled_for(key, web_variant, target_platform::web),
+          "laid out as the compiled folder");
+    check(read_file_bytes(get_video_data_file(web_variant.string())) == file,
+          "its data file, the source file, kept beside it in the cache");
     report = deployment::cook_video_variants(deployment::make_video_cook_plan(project, params, database, {}));
     check(report.variants == 1 && report.compiled == 0, "a current variant is reused");
+    fs::error_code remove_error;
+    fs::remove(get_video_data_file(web_variant.string()), remove_error);
+    check(!ac::is_video_clip_compiled_for(key, web_variant, target_platform::web), "a variant without its data is not current");
+    report = deployment::cook_video_variants(deployment::make_video_cook_plan(project, params, database, {}));
+    check(report.compiled == 1 && read_file_bytes(get_video_data_file(web_variant.string())) == file,
+          "and is compiled again");
 
     params.profile = "Desktop";
     params.deploy_target = target_platform::desktop;
@@ -1100,6 +1642,7 @@ void run_video_clip_import_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_parallel_reads());
     RUN_CASE(test_h264());
+    RUN_CASE(test_stream_headers());
     RUN_CASE(test_h264_high_profile());
     RUN_CASE(test_h265());
     RUN_CASE(test_in_band_parameter_sets());
@@ -1109,6 +1652,7 @@ void run_video_clip_import_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_fragmented());
     RUN_CASE(test_edit_lists());
     RUN_CASE(test_box_past_the_end());
+    RUN_CASE(test_large_size_first_box());
     RUN_CASE(test_refusals());
     RUN_CASE(test_contradictory_tracks());
     RUN_CASE(test_compiled_file_round_trip());

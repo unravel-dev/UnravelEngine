@@ -1,4 +1,5 @@
 #include "mp4_reader.h"
+#include "stream_headers.h"
 
 #include <hpp/optional.hpp>
 
@@ -28,16 +29,11 @@ constexpr auto make_fourcc(const char (&name)[5]) -> std::uint32_t
 constexpr std::size_t BOX_HEADER_SIZE = 8;
 /// How much l-smash reads from the file at a time.
 constexpr std::uint64_t LSMASH_READ_SIZE = 4 * 1024 * 1024;
-/// The H.264 profiles (Baseline, Main, Extended) whose avcC ends after its picture parameter sets; every other profile's
-/// avcC goes on with the chroma format and bit depth.
-constexpr std::uint8_t H264_PROFILES_WITHOUT_FORMAT[] = {66, 77, 88};
-
 constexpr std::uint8_t H264_NAL_SPS = 7;
 constexpr std::uint8_t H264_NAL_PPS = 8;
 constexpr std::uint8_t H265_NAL_VPS = 32;
 constexpr std::uint8_t H265_NAL_SPS = 33;
 constexpr std::uint8_t H265_NAL_PPS = 34;
-constexpr std::uint8_t AV1_OBU_SEQUENCE_HEADER = 1;
 
 /// Big-endian reads within one span of bytes. A read past the end yields zeros and marks the reader failed.
 class byte_reader
@@ -166,10 +162,42 @@ struct summary_deleter
 };
 using summary_ptr = std::unique_ptr<lsmash_summary_t, summary_deleter>;
 
+/// Whether @p c may stand in a box type: a printable character.
+auto is_box_type_char(std::uint8_t c) -> bool
+{
+    return c >= 0x20 && c < 0x7f;
+}
+
+/**
+ * @brief Whether the file @p stream holds starts with a box header that fits in it, as every ISO base media file does:
+ * a size of 0 (to the end), or of a header and over (a longer header when 1 says a 64-bit size follows) and no larger
+ * than the file, and a type of four printable characters. l-smash prints an error to the console for a file it
+ * cannot read, so a file that does not start like one never reaches it; a damaged one that does still prints it.
+ */
+auto starts_with_iso_box(const memory_stream& stream) -> bool
+{
+    constexpr std::size_t large_header_size = BOX_HEADER_SIZE + 8;
+    byte_reader reader(stream.data, std::size_t(std::min<std::uint64_t>(stream.size, large_header_size)));
+    const std::uint64_t size_field = reader.read_uint(4);
+    const std::uint8_t* type = reader.read_bytes(4);
+    const bool has_large_size = size_field == 1;
+    const std::uint64_t box_size = has_large_size ? reader.read_uint(8) : size_field;
+    if(!reader.is_ok() || !std::all_of(type, type + 4, is_box_type_char))
+    {
+        return false;
+    }
+    const std::size_t header_size = has_large_size ? large_header_size : BOX_HEADER_SIZE;
+    return box_size == 0 || (box_size >= header_size && box_size <= stream.size);
+}
+
 /// The box structure of the file @p stream holds, read into a new root; null when it is not an ISO base media file.
 /// @p stream must outlive the root.
 auto read_movie(memory_stream& stream) -> root_ptr
 {
+    if(!starts_with_iso_box(stream))
+    {
+        return nullptr;
+    }
     root_ptr root(lsmash_create_root());
     if(!root)
     {
@@ -246,30 +274,13 @@ auto get_codec(std::uint32_t entry_type, video_codec& codec) -> bool
     }
 }
 
-/// The box of a sample entry that holds its codec's configuration.
-auto get_config_box_type(video_codec codec) -> std::uint32_t
-{
-    switch(codec)
-    {
-        case video_codec::h264:
-            return make_fourcc("avcC");
-        case video_codec::h265:
-            return make_fourcc("hvcC");
-        case video_codec::av1:
-            return make_fourcc("av1C");
-        case video_codec::vp9:
-            return make_fourcc("vpcC");
-    }
-    return 0;
-}
-
 auto get_fourcc_name(std::uint32_t fourcc) -> std::string
 {
     std::string name;
     for(int shift = 24; shift >= 0; shift -= 8)
     {
-        const auto c = char((fourcc >> shift) & 0xff);
-        name += (c >= 32 && c < 127) ? c : '?';
+        const auto c = std::uint8_t((fourcc >> shift) & 0xff);
+        name += is_box_type_char(c) ? char(c) : '?';
     }
     return name;
 }
@@ -307,31 +318,6 @@ auto find_codec_config(lsmash_summary_t* summary, std::uint32_t box_type) -> hpp
     }
 }
 
-/// The chroma sampling of an H.264 or H.265 chroma format, or of a vpcC box's subsampling field, whose values 0 and 1
-/// both mean 4:2:0.
-auto get_chroma_from_format_idc(std::uint32_t chroma_format_idc) -> video_chroma
-{
-    return chroma_format_idc == 3 ? video_chroma::yuv444 : chroma_format_idc == 2 ? video_chroma::yuv422 : video_chroma::yuv420;
-}
-
-auto get_chroma_from_subsampling(bool subsampling_x, bool subsampling_y) -> video_chroma
-{
-    return subsampling_x && subsampling_y ? video_chroma::yuv420 : subsampling_x ? video_chroma::yuv422 : video_chroma::yuv444;
-}
-
-/// Reads the chroma format and luma bit depth an avcC or hvcC box stores in two bytes, each in its low bits.
-void read_chroma_and_bit_depth(byte_reader& reader, video_clip& clip)
-{
-    clip.chroma = get_chroma_from_format_idc(reader.read_u8() & 0x03);
-    clip.bit_depth = std::uint8_t((reader.read_u8() & 0x07) + 8);
-}
-
-auto has_h264_format_fields(std::uint8_t profile) -> bool
-{
-    return std::find(std::begin(H264_PROFILES_WITHOUT_FORMAT), std::end(H264_PROFILES_WITHOUT_FORMAT), profile) ==
-           std::end(H264_PROFILES_WITHOUT_FORMAT);
-}
-
 void append_annex_b_nal(std::vector<std::uint8_t>& out, const std::uint8_t* nal, std::size_t size)
 {
     static constexpr std::uint8_t START_CODE[] = {0, 0, 1};
@@ -358,9 +344,9 @@ auto append_length16_nals(byte_reader& reader, std::uint32_t count, std::vector<
 auto read_avcc(const std::vector<std::uint8_t>& avcc, video_clip& clip, std::uint32_t& nal_length_size) -> bool
 {
     byte_reader reader(avcc);
-    reader.skip(1);
-    const auto profile = reader.read_u8();
-    reader.skip(2);
+    // The version, profile and level. The format fields some profiles add after the parameter sets are not read: the
+    // sequence parameter set gives them (read_video_stream_format).
+    reader.skip(4);
     nal_length_size = std::uint32_t(reader.read_u8() & 0x03) + 1;
     const auto sps_count = std::uint32_t(reader.read_u8() & 0x1f);
     if(!append_length16_nals(reader, sps_count, clip.parameter_sets))
@@ -371,10 +357,6 @@ auto read_avcc(const std::vector<std::uint8_t>& avcc, video_clip& clip, std::uin
     if(!append_length16_nals(reader, pps_count, clip.parameter_sets))
     {
         return false;
-    }
-    if(has_h264_format_fields(profile) && reader.get_remaining() >= 3)
-    {
-        read_chroma_and_bit_depth(reader, clip);
     }
     return reader.is_ok();
 }
@@ -399,9 +381,8 @@ auto get_h265_parameter_set_slot(std::uint8_t nal_type) -> std::size_t
 auto read_hvcc(const std::vector<std::uint8_t>& hvcc, video_clip& clip, std::uint32_t& nal_length_size) -> bool
 {
     byte_reader reader(hvcc);
-    reader.skip(16);
-    read_chroma_and_bit_depth(reader, clip);
-    reader.skip(3);
+    // The profile, level, format and frame rate, which the sequence parameter set gives too.
+    reader.skip(21);
     nal_length_size = std::uint32_t(reader.read_u8() & 0x03) + 1;
     const auto array_count = reader.read_u8();
     std::vector<std::uint8_t> slots[4];
@@ -421,105 +402,45 @@ auto read_hvcc(const std::vector<std::uint8_t>& hvcc, video_clip& clip, std::uin
     return reader.is_ok();
 }
 
-/// A little-endian base 128 number as AV1 stores sizes.
-auto read_leb128(byte_reader& reader) -> std::uint64_t
-{
-    std::uint64_t value = 0;
-    for(int i = 0; i < 8; ++i)
-    {
-        const auto byte = reader.read_u8();
-        value |= std::uint64_t(byte & 0x7f) << (i * 7);
-        if((byte & 0x80) == 0)
-        {
-            break;
-        }
-    }
-    return value;
-}
-
-/// The first sequence header OBU in @p size bytes of OBUs, header and size included.
-auto find_av1_sequence_header(const std::uint8_t* data, std::size_t size, std::vector<std::uint8_t>& out) -> bool
-{
-    byte_reader reader(data, size);
-    while(reader.get_remaining() > 0 && reader.is_ok())
-    {
-        const auto* obu = reader.get_position();
-        const auto header = reader.read_u8();
-        const auto type = std::uint8_t((header >> 3) & 0x0f);
-        const bool has_extension = (header & 0x04) != 0;
-        const bool has_size = (header & 0x02) != 0;
-        if(has_extension)
-        {
-            reader.skip(1);
-        }
-        const auto payload_size = has_size ? read_leb128(reader) : std::uint64_t(reader.get_remaining());
-        if(!reader.is_ok() || payload_size > reader.get_remaining())
-        {
-            return false;
-        }
-        reader.skip(std::size_t(payload_size));
-        if(type == AV1_OBU_SEQUENCE_HEADER)
-        {
-            out.assign(obu, reader.get_position());
-            return true;
-        }
-    }
-    return false;
-}
-
 auto read_av1c(const std::vector<std::uint8_t>& av1c, video_clip& clip) -> bool
 {
     byte_reader reader(av1c);
-    reader.skip(2);
-    const auto flags = reader.read_u8();
-    reader.skip(1);
+    // The profile, level and format, which the sequence header gives too, before the configuration OBUs.
+    reader.skip(4);
     if(!reader.is_ok())
     {
         return false;
     }
-    const bool high_bitdepth = (flags >> 6) & 1;
-    const bool twelve_bit = (flags >> 5) & 1;
-    clip.bit_depth = twelve_bit ? 12 : high_bitdepth ? 10 : 8;
-    clip.chroma = get_chroma_from_subsampling((flags >> 3) & 1, (flags >> 2) & 1);
     find_av1_sequence_header(reader.get_position(), reader.get_remaining(), clip.parameter_sets);
     return true;
 }
 
-auto read_vpcc(const std::vector<std::uint8_t>& vpcc, video_clip& clip) -> bool
+/// Reads the codec configuration box of the sample entry @p summary for a codec with parameter sets
+/// (has_video_parameter_sets): the parameter sets it holds and, for H.264 and H.265, the size of NAL unit lengths.
+auto read_codec_config(lsmash_summary_t* summary, video_clip& clip, std::uint32_t& nal_length_size) -> bool
 {
-    byte_reader reader(vpcc);
-    const auto version = reader.read_u8();
-    reader.skip(3);
-    // Version 1 holds the bit depth and chroma sampling; an older box leaves the defaults (8 bits, 4:2:0).
-    if(version != 1)
-    {
-        return reader.is_ok();
-    }
-    reader.skip(2);
-    const auto fields = reader.read_u8();
-    clip.bit_depth = std::uint8_t(fields >> 4);
-    clip.chroma = get_chroma_from_format_idc((fields >> 1) & 0x07);
-    return reader.is_ok();
-}
-
-/// Reads the sample entry's codec configuration box @p config, which a VP9 track may leave out.
-auto read_codec_config(const hpp::optional<std::vector<std::uint8_t>>& config, video_clip& clip, std::uint32_t& nal_length_size)
-    -> bool
-{
-    if(!config)
-    {
-        return clip.codec == video_codec::vp9;
-    }
     switch(clip.codec)
     {
         case video_codec::h264:
-            return read_avcc(*config, clip, nal_length_size);
+            if(const auto avcc = find_codec_config(summary, make_fourcc("avcC")))
+            {
+                return read_avcc(*avcc, clip, nal_length_size);
+            }
+            break;
         case video_codec::h265:
-            return read_hvcc(*config, clip, nal_length_size);
+            if(const auto hvcc = find_codec_config(summary, make_fourcc("hvcC")))
+            {
+                return read_hvcc(*hvcc, clip, nal_length_size);
+            }
+            break;
         case video_codec::av1:
-            return read_av1c(*config, clip);
+            if(const auto av1c = find_codec_config(summary, make_fourcc("av1C")))
+            {
+                return read_av1c(*av1c, clip);
+            }
+            break;
         case video_codec::vp9:
-            return read_vpcc(*config, clip);
+            break;
     }
     return false;
 }
@@ -565,7 +486,9 @@ auto read_sample_description(lsmash_root_t* root,
     const auto* video = reinterpret_cast<const lsmash_video_summary_t*>(summary.get());
     clip.width = std::uint16_t(std::min<std::uint32_t>(video->width, std::numeric_limits<std::uint16_t>::max()));
     clip.height = std::uint16_t(std::min<std::uint32_t>(video->height, std::numeric_limits<std::uint16_t>::max()));
-    if(!read_codec_config(find_codec_config(summary.get(), get_config_box_type(clip.codec)), clip, nal_length_size))
+    // VP9's decoder and format come from its first key frame: its vpcC box is not read.
+    if(has_video_parameter_sets(clip.codec) &&
+       !read_codec_config(summary.get(), clip, nal_length_size))
     {
         error = std::string("the video track's ") + get_video_codec_name(clip.codec) + " configuration is missing or damaged";
         return false;
@@ -590,6 +513,8 @@ struct mp4_sample
     /// The sample description it is coded with, from 1.
     std::uint32_t description{};
     bool is_key{};
+    /// Whether the clip shows it, rather than only decoding it for the pictures that refer to it.
+    bool is_shown{};
 };
 
 /// Whether the decoder can start from the picture. l-smash marks a picture a fragment random access index lists as a
@@ -630,14 +555,10 @@ auto read_samples(lsmash_root_t* root, std::uint32_t track, std::vector<mp4_samp
     return true;
 }
 
-/// Why the pictures cannot make a clip, empty when they can: each lies in the file, all use the first sample
+/// Why the pictures a clip keeps cannot make it, empty when they can: each lies in the file, all use the first sample
 /// description, and the first is a key picture.
 auto get_samples_problem(const std::vector<mp4_sample>& samples, std::uint64_t file_size) -> std::string
 {
-    if(samples.empty())
-    {
-        return "the video track holds no pictures";
-    }
     for(const auto& sample : samples)
     {
         if(sample.size == 0)
@@ -673,13 +594,21 @@ auto is_edit_to_the_end(const lsmash_edit_t& edit) -> bool
            edit.duration == ISOM_EDIT_DURATION_UNKNOWN64;
 }
 
-/// Why the track's edit list cannot make a clip, empty when it can. A clip shows every picture of the track at its
-/// speed, so the one edit that selects media may only move the start; an edit list that hides pictures (a trim),
-/// selects the media more than once or changes the speed is refused. Empty edits, which delay the start, are ignored.
-auto get_edit_list_problem(lsmash_root_t* root, const mp4_track& track, const std::vector<mp4_sample>& samples) -> std::string
+/// The part of a track's media a clip shows, [start, end) in the track's time units.
+struct mp4_presentation
 {
-    static const std::string problem =
-        "the video track is trimmed or retimed by an edit list, which is not supported: export the video again";
+    std::int64_t start{std::numeric_limits<std::int64_t>::min()};
+    std::int64_t end{std::numeric_limits<std::int64_t>::max()};
+};
+
+/**
+ * @brief Reads the part of the media the track's edit list shows: the one edit that selects media, or all of it
+ * without one. Empty edits, which delay the start, are left out: a clip starts with its first picture.
+ * @return False, with the reason, for an edit list that selects media more than once or changes its speed.
+ */
+auto read_presentation(lsmash_root_t* root, const mp4_track& track, mp4_presentation& presentation, std::string& error)
+    -> bool
+{
     hpp::optional<lsmash_edit_t> media_edit;
     const auto count = lsmash_count_explicit_timeline_map(root, track.id);
     for(std::uint32_t number = 1; number <= count; ++number)
@@ -687,7 +616,8 @@ auto get_edit_list_problem(lsmash_root_t* root, const mp4_track& track, const st
         lsmash_edit_t edit{};
         if(lsmash_get_explicit_timeline_map(root, track.id, number, &edit) < 0)
         {
-            return "the video track's edit list is damaged";
+            error = "the video track's edit list is damaged";
+            return false;
         }
         if(edit.start_time == ISOM_EDIT_MODE_EMPTY)
         {
@@ -695,25 +625,105 @@ auto get_edit_list_problem(lsmash_root_t* root, const mp4_track& track, const st
         }
         if(media_edit || edit.rate != ISOM_EDIT_MODE_NORMAL)
         {
-            return problem;
+            error = "the video track's edit list repeats or retimes its pictures, which is not supported: export the "
+                    "video again";
+            return false;
         }
         media_edit = edit;
     }
-    if(!media_edit)
+    if(media_edit)
     {
-        return {};
+        presentation.start = media_edit->start_time;
+        if(!is_edit_to_the_end(*media_edit) && track.movie_timescale != 0)
+        {
+            presentation.end = presentation.start + rescale(std::int64_t(media_edit->duration),
+                                                            track.movie_timescale,
+                                                            track.timescale);
+        }
     }
-    const bool has_end = !is_edit_to_the_end(*media_edit) && track.movie_timescale != 0;
-    const auto end = has_end ? media_edit->start_time +
-                                   rescale(std::int64_t(media_edit->duration), track.movie_timescale, track.timescale)
-                             : std::numeric_limits<std::int64_t>::max();
-    const bool hides_a_picture = std::any_of(samples.begin(),
-                                             samples.end(),
-                                             [&](const mp4_sample& sample)
-                                             {
-                                                 return sample.end <= media_edit->start_time || sample.pts >= end;
-                                             });
-    return hides_a_picture ? problem : std::string{};
+    return true;
+}
+
+/// Whether @p sample shows in @p presentation: it starts within it, or it shows when it starts.
+auto is_shown_in(const mp4_sample& sample, const mp4_presentation& presentation) -> bool
+{
+    const bool starts_within = sample.pts >= presentation.start && sample.pts < presentation.end;
+    const bool spans_start = sample.pts < presentation.start && sample.end > presentation.start;
+    return starts_within || spans_start;
+}
+
+/// Where the pictures a presentation shows lie: in decode order, and in the track's time units.
+struct mp4_shown_span
+{
+    /// The first and the last one shown in decode order; first is the picture count when none shows.
+    std::size_t first{};
+    std::size_t last{};
+    /// From the first one's start to the last one's end.
+    std::int64_t start{std::numeric_limits<std::int64_t>::max()};
+    std::int64_t end{std::numeric_limits<std::int64_t>::min()};
+};
+
+/// Marks the pictures @p presentation shows and finds where they lie.
+auto mark_shown_samples(std::vector<mp4_sample>& samples, const mp4_presentation& presentation) -> mp4_shown_span
+{
+    mp4_shown_span span{.first = samples.size()};
+    for(std::size_t index = 0; index < samples.size(); ++index)
+    {
+        mp4_sample& sample = samples[index];
+        sample.is_shown = is_shown_in(sample, presentation);
+        if(!sample.is_shown)
+        {
+            continue;
+        }
+        if(span.first == samples.size())
+        {
+            span.first = index;
+        }
+        span.last = index;
+        span.start = std::min(span.start, sample.pts);
+        span.end = std::max(span.end, sample.end);
+    }
+    return span;
+}
+
+/**
+ * @brief The key picture a cut starts decoding at: the last one at or before the first shown picture in decode order
+ * that shows no later than every shown picture. A key picture shown after one that follows it in decode order (a
+ * leading picture of an open group of pictures, which refers to the group before) cannot start the cut: a decoder
+ * starting there drops that picture. The first picture when there is none.
+ */
+auto find_cut_key_sample(const std::vector<mp4_sample>& samples, const mp4_shown_span& shown) -> std::size_t
+{
+    std::size_t index = shown.first;
+    while(index > 0 && !(samples[index].is_key && samples[index].pts <= shown.start))
+    {
+        --index;
+    }
+    return index;
+}
+
+/**
+ * @brief Cuts @p samples, in decode order, to the pictures @p presentation shows and those the decoder needs for
+ * them: from the key picture the cut starts at (find_cut_key_sample) to the last one shown. The others between stay
+ * to be decoded, not shown. Narrows the presentation to the pictures shown: from the first one's start to the last
+ * one's end, within the edit.
+ * @return False, with the reason, when it shows no picture.
+ */
+auto cut_to_presentation(std::vector<mp4_sample>& samples, mp4_presentation& presentation, std::string& error) -> bool
+{
+    const mp4_shown_span shown = mark_shown_samples(samples, presentation);
+    if(shown.first == samples.size())
+    {
+        error = samples.empty() ? "the video track holds no pictures"
+                                : "the video track's edit list shows none of its pictures";
+        return false;
+    }
+    const std::size_t key = find_cut_key_sample(samples, shown);
+    samples.erase(samples.begin() + std::ptrdiff_t(shown.last) + 1, samples.end());
+    samples.erase(samples.begin(), samples.begin() + std::ptrdiff_t(key));
+    presentation.start = std::max(presentation.start, shown.start);
+    presentation.end = std::min(presentation.end, shown.end);
+    return true;
 }
 
 /// Calls @p visit with each NAL unit of an H.264 or H.265 picture stored with length prefixes; false when one runs past
@@ -749,34 +759,36 @@ auto is_parameter_set_nal(video_codec codec, const std::uint8_t* nal) -> bool
     return type == H265_NAL_VPS || type == H265_NAL_SPS || type == H265_NAL_PPS;
 }
 
-/// The parameter sets a track that carries them in its pictures (avc3, hev1, an AV1 or VP9 track) gives in its first
-/// picture.
+/// The parameter sets a track that carries them in its pictures (avc3, hev1, an AV1 track) gives in its first picture.
 void take_in_band_parameter_sets(const std::uint8_t* file, const mp4_sample& first, std::uint32_t nal_length_size, video_clip& clip)
 {
     const auto* picture = file + first.offset;
-    switch(clip.codec)
+    if(clip.codec == video_codec::av1)
     {
-        case video_codec::h264:
-        case video_codec::h265:
-            for_each_nal(picture,
-                         first.size,
-                         nal_length_size,
-                         [&](const std::uint8_t* nal, std::size_t size)
-                         {
-                             if(is_parameter_set_nal(clip.codec, nal))
-                             {
-                                 append_annex_b_nal(clip.parameter_sets, nal, size);
-                             }
-                         });
-            break;
-        case video_codec::av1:
-            find_av1_sequence_header(picture, first.size, clip.parameter_sets);
-            break;
-        case video_codec::vp9:
-            // The decoder reads a VP9 stream's size and format from its first key frame.
-            clip.parameter_sets.assign(picture, picture + first.size);
-            break;
+        find_av1_sequence_header(picture, first.size, clip.parameter_sets);
+        return;
     }
+    for_each_nal(picture,
+                 first.size,
+                 nal_length_size,
+                 [&](const std::uint8_t* nal, std::size_t size)
+                 {
+                     if(is_parameter_set_nal(clip.codec, nal))
+                     {
+                         append_annex_b_nal(clip.parameter_sets, nal, size);
+                     }
+                 });
+}
+
+/// Reads @p clip's bit depth, chroma and coded size from its stream's own headers: its parameter sets, or a VP9
+/// track's first picture, @p first of @p file.
+auto read_stream_format(const std::uint8_t* file, const mp4_sample& first, video_clip& clip, std::string& error) -> bool
+{
+    if(has_video_parameter_sets(clip.codec))
+    {
+        return read_video_stream_format(clip.parameter_sets.data(), clip.parameter_sets.size(), clip, error);
+    }
+    return read_video_stream_format(file + first.offset, first.size, clip, error);
 }
 
 auto to_microseconds(std::int64_t time, std::uint32_t timescale) -> std::int64_t
@@ -796,51 +808,61 @@ auto get_stored_size(const std::vector<mp4_sample>& samples) -> std::uint64_t
     return total;
 }
 
-/// The time the first picture shows at, in the track's time scale.
-auto get_first_pts(const std::vector<mp4_sample>& samples) -> std::int64_t
+/**
+ * @brief The time @p sample shows at in microseconds from the start of @p presentation: a picture shown from before
+ * the start shows from 0. The clock runs from 0 to the clip's end and stops there, both included, so a picture the
+ * decoder only needs is timed a microsecond outside them, before 0 or past the end, which the clock never reaches.
+ */
+auto get_presentation_time_us(const mp4_sample& sample, const mp4_presentation& presentation, std::uint32_t timescale)
+    -> std::int64_t
 {
-    return std::min_element(samples.begin(), samples.end(), [](const mp4_sample& a, const mp4_sample& b) { return a.pts < b.pts; })->pts;
-}
-
-/// How long the track shows pictures: from the first one's time to the end of the last one.
-auto get_duration_us(const std::vector<mp4_sample>& samples, std::uint32_t timescale) -> std::int64_t
-{
-    const auto first_pts = get_first_pts(samples);
-    std::int64_t last_end = first_pts;
-    for(const auto& sample : samples)
+    const std::int64_t time_us = to_microseconds(sample.pts - presentation.start, timescale);
+    if(sample.is_shown)
     {
-        last_end = std::max(last_end, sample.end);
+        return std::max<std::int64_t>(time_us, 0);
     }
-    return to_microseconds(last_end - first_pts, timescale);
+    return sample.pts < presentation.start ? time_us - 1 : time_us + 1;
 }
 
-/// Copies the pictures into the clip, H.264 and H.265 ones as Annex B, with times from the first picture's.
+/// Where the video track's pictures lie in the file and how to read them.
+struct mp4_video_layout
+{
+    std::uint32_t timescale{};
+    /// Bytes of the length before each NAL unit of an H.264 or H.265 picture.
+    std::uint32_t nal_length_size{4};
+    /// The pictures the clip keeps, in decode order: those shown, and those the decoder needs for them.
+    std::vector<mp4_sample> samples;
+    /// The part of the media the clip shows.
+    mp4_presentation presentation;
+};
+
+/// Copies the pictures back to back into @p pictures, H.264 and H.265 ones as Annex B, and lists them in the clip with
+/// times from the start of what it shows.
 auto copy_samples(const std::uint8_t* file,
-                  const std::vector<mp4_sample>& samples,
-                  std::uint32_t timescale,
-                  std::uint32_t nal_length_size,
+                  const mp4_video_layout& layout,
                   video_clip& clip,
+                  std::vector<std::uint8_t>& pictures,
                   std::string& error) -> bool
 {
     const bool is_nal_stream = clip.codec == video_codec::h264 || clip.codec == video_codec::h265;
-    const auto first_pts = get_first_pts(samples);
+    const auto& samples = layout.samples;
     clip.access_units.reserve(samples.size());
-    clip.bitstream.reserve(std::size_t(get_stored_size(samples)));
+    pictures.reserve(std::size_t(get_stored_size(samples)));
     for(const auto& sample : samples)
     {
         video_access_unit unit;
-        unit.offset = clip.bitstream.size();
-        unit.pts_us = to_microseconds(sample.pts - first_pts, timescale);
+        unit.offset = pictures.size();
+        unit.pts_us = get_presentation_time_us(sample, layout.presentation, layout.timescale);
         unit.is_key = sample.is_key;
         const auto* picture = file + sample.offset;
         if(is_nal_stream)
         {
             const bool is_whole = for_each_nal(picture,
                                                sample.size,
-                                               nal_length_size,
+                                               layout.nal_length_size,
                                                [&](const std::uint8_t* nal, std::size_t size)
                                                {
-                                                   append_annex_b_nal(clip.bitstream, nal, size);
+                                                   append_annex_b_nal(pictures, nal, size);
                                                });
             if(!is_whole)
             {
@@ -850,9 +872,9 @@ auto copy_samples(const std::uint8_t* file,
         }
         else
         {
-            clip.bitstream.insert(clip.bitstream.end(), picture, picture + sample.size);
+            pictures.insert(pictures.end(), picture, picture + sample.size);
         }
-        const auto size = clip.bitstream.size() - unit.offset;
+        const auto size = pictures.size() - unit.offset;
         if(size == 0 || size > std::numeric_limits<std::uint32_t>::max())
         {
             error = "a picture of the video track is empty or larger than 4 GB";
@@ -863,15 +885,6 @@ auto copy_samples(const std::uint8_t* file,
     }
     return true;
 }
-
-/// Where the video track's pictures lie in the file and how to read them.
-struct mp4_video_layout
-{
-    std::uint32_t timescale{};
-    /// Bytes of the length before each NAL unit of an H.264 or H.265 picture.
-    std::uint32_t nal_length_size{4};
-    std::vector<mp4_sample> samples;
-};
 
 /// Reads the file's structure through l-smash: the clip's codec, size and configuration, and where its pictures are.
 auto read_video_layout(const std::uint8_t* data, std::size_t size, video_clip& clip, mp4_video_layout& layout, std::string& error)
@@ -907,11 +920,12 @@ auto read_video_layout(const std::uint8_t* data, std::size_t size, video_clip& c
         error = "the video track's sample tables are damaged";
         return false;
     }
-    error = get_samples_problem(layout.samples, size);
-    if(error.empty())
+    if(!read_presentation(root.get(), track, layout.presentation, error) ||
+       !cut_to_presentation(layout.samples, layout.presentation, error))
     {
-        error = get_edit_list_problem(root.get(), track, layout.samples);
+        return false;
     }
+    error = get_samples_problem(layout.samples, size);
     return error.empty();
 }
 
@@ -927,26 +941,31 @@ auto read_video_description(const std::uint8_t* data,
     {
         return false;
     }
-    if(clip.parameter_sets.empty())
+    const mp4_sample& first = layout.samples.front();
+    if(has_video_parameter_sets(clip.codec) && clip.parameter_sets.empty())
     {
-        take_in_band_parameter_sets(data, layout.samples.front(), layout.nal_length_size, clip);
+        take_in_band_parameter_sets(data, first, layout.nal_length_size, clip);
     }
-    if(clip.parameter_sets.empty())
+    if(!read_stream_format(data, first, clip, error))
     {
-        error = std::string("the video track holds no ") + get_video_codec_name(clip.codec) + " parameter sets";
         return false;
     }
-    clip.duration_us = get_duration_us(layout.samples, layout.timescale);
+    clip.duration_us = to_microseconds(layout.presentation.end - layout.presentation.start, layout.timescale);
     return true;
 }
 
 } // namespace
 
-auto read_mp4_video(const std::uint8_t* data, std::size_t size, video_clip& clip, std::string& error) -> bool
+auto read_mp4_video(const std::uint8_t* data,
+                    std::size_t size,
+                    video_clip& clip,
+                    std::vector<std::uint8_t>& pictures,
+                    std::string& error) -> bool
 {
     mp4_video_layout layout;
+    pictures.clear();
     return read_video_description(data, size, clip, layout, error) &&
-           copy_samples(data, layout.samples, layout.timescale, layout.nal_length_size, clip, error);
+           copy_samples(data, layout, clip, pictures, error);
 }
 
 auto read_mp4_video_description(const std::uint8_t* data, std::size_t size, video_clip& clip, std::string& error) -> bool

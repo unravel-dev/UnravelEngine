@@ -4,6 +4,7 @@
 #include "folders.h"
 
 #include <engine/assets/impl/asset_extensions.h>
+#include <engine/meta/video/video_clip.hpp>
 #include <filesystem/file_fingerprint.h>
 #include <logging/logging.h>
 #include <string_utils/utils.h>
@@ -129,6 +130,8 @@ auto write_data_chunks(const fs::path& data_root, const fs::path& chunks_folder)
         file.path = data.path;
         file.chunks = write_web_chunks(data.file, chunks_folder);
         file.is_mapped = is_mapped_file(data.file);
+        // The page keeps a Video Clip's data for a video element.
+        file.is_media = is_video_data_file(data.file);
         for(const auto& chunk : file.chunks)
         {
             file.size += chunk.size;
@@ -281,10 +284,11 @@ auto make_chunks_json(const std::vector<web_chunk>& chunks) -> std::string
 /// One data file's line of the manifest.
 auto make_file_json(const web_data_file& file, const web_page_info& page) -> std::string
 {
-    return fmt::format("{{\"path\": {}, \"size\": {}{}{}, \"chunks\": {}}}",
+    return fmt::format("{{\"path\": {}, \"size\": {}{}{}{}, \"chunks\": {}}}",
                        string_utils::make_json_string(file.path),
                        file.size,
                        file.is_mapped ? ", \"mapped\": true" : "",
+                       file.is_media ? ", \"media\": true" : "",
                        make_set_tag_json(fs::from_utf8_string(file.path), page),
                        make_chunks_json(file.chunks));
 }

@@ -812,7 +812,7 @@ public class AudioClip : Asset<AudioClip>
 
 /// <summary>
 /// Video clip asset handle: a video a <see cref="VideoPlayerComponent"/> plays. Reading its length or size loads the
-/// clip, its whole compressed video included, as a player that plays it does.
+/// clip's description and table of pictures; the pictures stay in their file until a player plays them.
 /// </summary>
 public class VideoClip : Asset<VideoClip>
 {

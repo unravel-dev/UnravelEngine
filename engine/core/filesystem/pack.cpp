@@ -1,10 +1,12 @@
 #include "pack.h"
 #include "file_istream.h"
 #include "pack_image.h"
+#include "shared_file.h"
 
 #include <logging/logging.h>
 
 #include <algorithm>
+#include <cstring>
 #include <mutex>
 #include <new>
 #include <shared_mutex>
@@ -406,19 +408,43 @@ auto is_readable_file(const path& file) -> bool
     return exists(disk_path, ec) && !is_directory(disk_path, ec);
 }
 
-auto open_readable_stream(const path& file) -> std::unique_ptr<std::istream>
+namespace
+{
+/**
+ * @brief Where `file` is read from: true with `entry` found when a mounted pack holds it, true with `disk` set to its
+ *        path when no pack has it, false when a mounted pack deletes it.
+ */
+auto find_readable_source(const path& file, packed_file& entry, path& disk) -> bool
 {
     auto lookup = lookup_packed_file(file);
     if(lookup.status == packed_status::found)
     {
-        return std::make_unique<pack_detail::packed_istream>(std::move(lookup.file));
+        entry = std::move(lookup.file);
+        return true;
     }
     if(lookup.status != packed_status::absent)
     {
         // A deleted entry hides the disk as well as the packs under it; a damaged one was logged.
+        return false;
+    }
+    disk = pack_detail::get_disk_path(file);
+    return true;
+}
+} // namespace
+
+auto open_readable_stream(const path& file) -> std::unique_ptr<std::istream>
+{
+    packed_file entry;
+    path disk;
+    if(!find_readable_source(file, entry, disk))
+    {
         return nullptr;
     }
-    auto stream = std::make_unique<file_istream>(pack_detail::get_disk_path(file), std::ios::binary);
+    if(entry.is_found())
+    {
+        return std::make_unique<pack_detail::packed_istream>(std::move(entry));
+    }
+    auto stream = std::make_unique<file_istream>(disk, std::ios::binary);
     if(!stream->is_open())
     {
         return nullptr;
@@ -428,17 +454,13 @@ auto open_readable_stream(const path& file) -> std::unique_ptr<std::istream>
 
 auto read_readable_file(const path& file) -> packed_file
 {
-    auto lookup = lookup_packed_file(file);
-    if(lookup.status == packed_status::found)
+    packed_file entry;
+    path disk;
+    if(!find_readable_source(file, entry, disk) || entry.is_found())
     {
-        return std::move(lookup.file);
+        return entry;
     }
-    if(lookup.status != packed_status::absent)
-    {
-        // A deleted entry hides the disk as well as the packs under it; a damaged one was logged.
-        return {};
-    }
-    file_istream stream(pack_detail::get_disk_path(file), std::ios::binary);
+    file_istream stream(disk, std::ios::binary);
     if(!stream.is_open())
     {
         return {};
@@ -449,6 +471,50 @@ auto read_readable_file(const path& file) -> packed_file
     result.size = bytes->size();
     result.storage = std::move(bytes);
     return result;
+}
+
+auto readable_file::open(const path& file) -> bool
+{
+    close();
+    path disk;
+    if(!find_readable_source(file, packed_, disk))
+    {
+        return false;
+    }
+    return packed_.is_found() || disk_.open(disk);
+}
+
+void readable_file::close()
+{
+    packed_ = {};
+    disk_.close();
+}
+
+auto readable_file::is_open() const -> bool
+{
+    return packed_.is_found() || disk_.is_open();
+}
+
+auto readable_file::size() const -> std::uint64_t
+{
+    return disk_.is_open() ? disk_.size() : packed_.size;
+}
+
+auto readable_file::read(std::uint64_t offset, std::uint8_t* destination, std::size_t count) const -> bool
+{
+    if(!is_open() || offset > size() || count > size() - offset)
+    {
+        return false;
+    }
+    if(disk_.is_open())
+    {
+        return disk_.read(offset, reinterpret_cast<char*>(destination), count) == count;
+    }
+    if(count > 0)
+    {
+        std::memcpy(destination, packed_.data + offset, count);
+    }
+    return true;
 }
 
 } // namespace fs

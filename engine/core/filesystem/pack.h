@@ -2,6 +2,7 @@
 
 #include "filesystem.h"
 #include "mapped_file.h"
+#include "shared_file.h"
 
 #include <compression/compression.h>
 
@@ -26,6 +27,9 @@ struct pack_input
     std::string name;
     /// The file the bytes are read from.
     path source;
+    /// Stored whole and raw, never compressed: an entry read in pieces where it lies in the pack, as a video's
+    /// pictures are while they play.
+    bool is_stored_raw{};
 };
 
 struct pack_write_options
@@ -215,5 +219,35 @@ auto open_readable_stream(const path& file) -> std::unique_ptr<std::istream>;
  *        copied before they are read. is_found is false when neither has it or a mounted pack deletes it.
  */
 auto read_readable_file(const path& file) -> packed_file;
+
+/**
+ * @brief A file read in pieces, from any thread, where it lies: a mounted pack's entry in memory (in the pack's
+ *        mapping for an entry stored raw, pack_input::is_stored_raw), else the file on disk, opened and read as asked.
+ *
+ * For a large file a loader would not read whole, such as a video's pictures while they play. The file on disk is
+ * opened as a shared_read_file: another program may replace or delete it meanwhile, and the reader goes on reading
+ * the file it opened.
+ */
+class readable_file
+{
+public:
+    /// Opens `file`, closing the one open before; false when neither a mounted pack nor the disk has it, or a mounted
+    /// pack deletes it.
+    auto open(const path& file) -> bool;
+    void close();
+    auto is_open() const -> bool;
+
+    /// The file's size when it was opened.
+    auto size() const -> std::uint64_t;
+
+    /// Reads `count` bytes from `offset` on into `destination`; false when the file does not hold them all.
+    auto read(std::uint64_t offset, std::uint8_t* destination, std::size_t count) const -> bool;
+
+private:
+    /// A pack's entry; is_found false for a file on disk.
+    packed_file packed_;
+    /// The file on disk; closed for a pack's entry.
+    shared_read_file disk_;
+};
 
 } // namespace fs

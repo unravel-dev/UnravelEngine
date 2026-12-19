@@ -124,6 +124,9 @@ struct web_data_file
     std::vector<web_chunk> chunks;
     /// The engine maps the file (a pack): the page downloads it straight into the player's memory.
     bool is_mapped{};
+    /// A Video Clip's data, the source file the page's video element plays: the page keeps it as a browser file, outside
+    /// the player's memory and file system.
+    bool is_media{};
 };
 
 /// What a web build's data_manifest.json says.

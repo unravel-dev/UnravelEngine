@@ -247,7 +247,8 @@ auto mirror_directory(const path& from,
                       const path& to,
                       const mirror_filter& include,
                       mirror_stats& stats,
-                      error_code& ec) -> bool
+                      error_code& ec,
+                      const mirror_source& source_of) -> bool
 {
     stats = {};
     ec.clear();
@@ -263,7 +264,8 @@ auto mirror_directory(const path& from,
             continue;
         }
         bool is_copied = false;
-        if(!copy_file_if_changed(it->path(), target / relative_path, is_copied, ec))
+        const auto copied = source_of ? source_of(it->path(), relative_path) : it->path();
+        if(!copy_file_if_changed(copied, target / relative_path, is_copied, ec))
         {
             return false;
         }

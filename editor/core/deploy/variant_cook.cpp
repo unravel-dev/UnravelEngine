@@ -1,7 +1,11 @@
 #include "variant_cook.h"
 #include "cancellation.h"
 #include "files.h"
+#include "keys.h"
 #include "profile_cache.h"
+
+#include <engine/meta/video/video_clip.hpp>
+#include <engine/video/video_clip.h>
 
 #include <concurrency/parallel.h>
 #include <logging/logging.h>
@@ -100,6 +104,11 @@ void keep_cache_file(std::unordered_set<std::string>& kept, const std::string& f
 {
     kept.insert(file_key);
     kept.insert(file_key + MANIFEST_SUFFIX);
+    // A Video Clip's data lies in a file of its own beside its compiled file.
+    if(is_asset_key<video_clip>(fs::path(file_key).replace_extension().string()))
+    {
+        kept.insert(get_video_data_file(file_key));
+    }
 }
 
 auto cook_all(const std::vector<std::string>& keys, const std::function<cook_outcome(std::size_t index)>& cook)

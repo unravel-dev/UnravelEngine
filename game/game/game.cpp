@@ -216,10 +216,9 @@ void add_page_memory_files(const cmd_line::parser& parser)
 {
     std::string listed;
     parser.try_get(MEMORY_FILES_OPTION, listed);
-    const fs::path binary_path = fs::resolve_protocol("binary:/");
     for(const auto& file : fs::parse_host_memory_files(listed))
     {
-        fs::add_memory_file(binary_path / fs::from_utf8_string(file.name),
+        fs::add_memory_file(fs::get_host_file_path(file.name),
                             reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(file.address)),
                             file.size);
     }
@@ -254,7 +253,7 @@ auto mount_pack_file(const std::string& protocol, const fs::path& pack) -> bool
 /// A pack in the application's package, as a region of the package file; descriptor -1 when absent.
 auto open_bundled_pack(const fs::path& pack) -> fs::file_region
 {
-    const std::string name = get_bundled_name(pack);
+    const std::string name = fs::get_host_file_name(pack);
     const auto region = os::bundle::open_region(name);
     return {region.descriptor, region.offset, region.size, name};
 }

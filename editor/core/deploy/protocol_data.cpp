@@ -4,6 +4,7 @@
 #include "texture_variants.h"
 
 #include <engine/assets/impl/asset_extensions.h>
+#include <engine/meta/video/video_clip.hpp>
 
 #include <algorithm>
 
@@ -100,6 +101,16 @@ auto is_nav_bake_file(const fs::path& relative) -> bool
     return relative.extension() == ".nav" && !relative.empty() && relative.begin()->generic_string() == ".navmesh";
 }
 
+/// The file a mirror of @p job's compiled folder copies for each compiled file: its cooked variant where one ships, so
+/// an unchanged file is not written twice, the compiled file and then its variant over it.
+auto make_shipped_source(const protocol_job& job) -> fs::mirror_source
+{
+    return [&job](const fs::path& file, const fs::path& relative)
+    {
+        return get_shipped_variant(job.cooked, relative, file);
+    };
+}
+
 auto make_shipped_filter(const protocol_job& job) -> compiled_file_filter
 {
     return [&job](const fs::path& file, const fs::path& relative)
@@ -128,31 +139,42 @@ void deploy_loose(const protocol_job& job, const fs::path& destination, const co
                     [&](const fs::path& file)
                     {
                         return is_shipped(file, file.lexically_relative(job.compiled_root));
-                    });
+                    },
+                    make_shipped_source(job));
+    // The cooked files that have no compiled file, such as a shader for a renderer the editor does not compile for.
     copy_cooked_or_throw(job.cooked, destination, is_shipped);
 }
 
-/// The packed build: only what the runtime loads by path stays loose; the pack reads the rest straight
-/// from the compiled cache.
+/// Whether @p file is a Video Clip's data that @p job's page keeps as a file of its own, outside the pack.
+auto is_page_media_file(const protocol_job& job, const fs::path& file) -> bool
+{
+    return job.keeps_video_data_loose && is_video_data_file(file);
+}
+
+/// The packed build: only what the runtime loads by path and what the page keeps stay loose; the pack reads the rest
+/// straight from the compiled cache.
 void deploy_packed(const protocol_job& job, const fs::path& destination, const fs::path& index, const compiled_file_filter& is_shipped)
 {
-    const compiled_file_filter is_loose = [&](const fs::path& file, const fs::path&)
+    const compiled_file_filter is_loose = [&](const fs::path& file, const fs::path& relative)
     {
-        return is_loose_only_file(file) && is_shipped_compiled_file(file, job.with_debug_symbols);
+        return is_loose_only_file(file) ? is_shipped_compiled_file(file, job.with_debug_symbols)
+                                        : is_page_media_file(job, file) && is_shipped(file, relative);
     };
+    // A script library the deploy built ships in place of the editor's, a cooked clip's data in place of the editor's.
     mirror_or_throw(job.compiled_root,
                     destination,
                     [&](const fs::path& file)
                     {
-                        return is_loose(file, {});
-                    });
-    // A script library the deploy built replaces the editor's.
+                        return (is_loose_only_file(file) || is_page_media_file(job, file)) &&
+                               is_loose(file, file.lexically_relative(job.compiled_root));
+                    },
+                    make_shipped_source(job));
     copy_cooked_or_throw(job.cooked, destination, is_loose);
     // With texture or shader sets, the protocol's pack ships none of their files: each set's pack holds them.
     const compiled_file_filter is_packed = [&](const fs::path& file, const fs::path& relative)
     {
-        return is_shipped(file, relative) && (job.texture_sets.empty() || !is_texture_file(job.protocol, relative)) &&
-               !is_shader_set_file(job, file);
+        return is_shipped(file, relative) && !is_page_media_file(job, file) &&
+               (job.texture_sets.empty() || !is_texture_file(job.protocol, relative)) && !is_shader_set_file(job, file);
     };
     const auto inputs = collect_pack_inputs(job.compiled_root, job.cooked, index, is_packed);
     if(job.patch_release_pack.empty())

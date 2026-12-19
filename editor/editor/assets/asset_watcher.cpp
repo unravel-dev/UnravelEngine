@@ -13,6 +13,7 @@
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/assets/asset_dependency_graph.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/meta/video/video_clip.hpp>
 #include <engine/video/video_clip.h>
 #include <engine/ecs/ecs.h>
 #include <engine/ecs/prefab.h>
@@ -151,6 +152,15 @@ auto needs_recompilation(const fs::path& source_file_path, const fs::path& compi
             return true;
         }
     }
+    // A clip's pictures lie in its data file: without it the clip does not play.
+    if constexpr(std::is_same_v<T, video_clip>)
+    {
+        if(!fs::exists(get_video_data_file(compiled_output_path.string()), err))
+        {
+            APPLOG_WARNING("Video data file does not exist for {}, recompilation needed", compiled_output_path.string());
+            return true;
+        }
+    }
     // A clip on Project Default compiles again when the project's default changed while the project was closed.
     if constexpr(std::is_same_v<T, audio_clip>)
     {
@@ -237,8 +247,36 @@ auto get_mesh_path_tracer_files(const fs::path& synced_path) -> std::vector<fs::
     return {asset_compiler::get_mesh_path_tracer_file(remove_meta_tag(synced_path).string())};
 }
 
+/// The file a Video Clip's data lies in beside its compiled file @p synced_path.
+auto get_video_clip_data_files(const fs::path& synced_path) -> std::vector<fs::path>
+{
+    return {get_video_data_file(remove_meta_tag(synced_path).string())};
+}
+
 /// The files a type's assets keep beside their compiled file, by the compiled file's path.
 using files_beside_t = std::vector<fs::path> (*)(const fs::path& synced_path);
+
+/// The files a compile of a @p T writes beside its compiled file, its manifest aside: they move and go with it.
+template<typename T>
+auto get_compiled_files_beside() -> files_beside_t
+{
+    if constexpr(std::is_same_v<T, mesh>)
+    {
+        return get_mesh_path_tracer_files;
+    }
+    else if constexpr(std::is_same_v<T, material>)
+    {
+        return get_graph_material_shader_files;
+    }
+    else if constexpr(std::is_same_v<T, video_clip>)
+    {
+        return get_video_clip_data_files;
+    }
+    else
+    {
+        return nullptr;
+    }
+}
 
 /// @p on_removed for a type whose assets keep @p files_beside: they go with the compiled file.
 auto remove_files_beside_too(const fs::syncer::on_entry_removed_t& on_removed, files_beside_t files_beside)
@@ -332,6 +370,7 @@ auto find_other_holder_of_uid(const asset_manager& am, const hpp::uuid& uid, con
 /// only on @p is_initial_listing (a source deleted while the editor was closed). Live, the meta syncer owns metas,
 /// and a compile that lands while its source is being moved would otherwise delete the .meta - and the asset's id -
 /// before the rename carried it to the new path.
+template<typename T>
 auto check_files_integrity(const std::string& key, const fs::path& entry_path, bool is_initial_listing) -> bool
 {
     // A key that is not a protocol path means the compiled file could not be mapped back to its source. It is
@@ -348,9 +387,14 @@ auto check_files_integrity(const std::string& key, const fs::path& entry_path, b
     {
         APPLOG_WARNING("{} does not exist. Cleaning up compiled...", key);
         fs::remove(entry_path, ec);
-        auto manifest_path = asset_compiler::get_manifest_path(entry_path);
-        fs::remove(manifest_path, ec);
-
+        fs::remove(asset_compiler::get_manifest_path(entry_path), ec);
+        if(const auto files_beside = get_compiled_files_beside<T>())
+        {
+            for(const auto& file : files_beside(entry_path))
+            {
+                fs::remove(file, ec);
+            }
+        }
 
         auto meta = get_meta_key(entry_path);
         auto meta_path = fs::resolve_protocol(meta);
@@ -429,7 +473,7 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
                 }
                 else // created or modified
                 {
-                    if(check_files_integrity(key, entry.path, is_initial_list))
+                    if(check_files_integrity<T>(key, entry.path, is_initial_list))
                     {
                         load_flags flags = is_initial_list ? load_flags::standard : load_flags::reload;
                         auto asset = am.get_asset<T>(key, flags, load_mode::deferred);
@@ -639,7 +683,7 @@ static void add_to_syncer(rtti::context& ctx,
             }
 
             auto key = get_asset_key(output);
-            if(check_files_integrity(key, output, is_initial_listing))
+            if(check_files_integrity<T>(key, output, is_initial_listing))
             {
                 // The file shows as compiling again until the compile asked for here ends.
                 failures.request(key, output.string());
@@ -664,14 +708,19 @@ static void add_to_syncer(rtti::context& ctx,
         }
     };
 
+    // The files a compile wrote beside the compiled asset go and move with it.
+    const auto files_beside = get_compiled_files_beside<T>();
+    const auto on_removed_too = files_beside ? remove_files_beside_too(on_removed, files_beside) : on_removed;
+    const auto on_renamed_too = files_beside ? rename_files_beside_too(on_renamed, files_beside) : on_renamed;
+
     // The rename moves the compiled asset and its manifest along with the meta. A compile still writing the old
     // path when the source moved finishes there and is discarded (its source is gone), which leaves the new path
     // without a compiled asset or with one older than its source: that one is compiled again, as an edit would be.
-    auto on_renamed_and_current = [on_renamed, on_modified](const std::string& ext,
-                                                            const fs::syncer::rename_pair_t& ref_paths,
-                                                            const std::vector<fs::syncer::rename_pair_t>& synced_paths)
+    auto on_renamed_and_current = [on_renamed_too, on_modified](const std::string& ext,
+                                                                const fs::syncer::rename_pair_t& ref_paths,
+                                                                const std::vector<fs::syncer::rename_pair_t>& synced_paths)
     {
-        on_renamed(ext, ref_paths, synced_paths);
+        on_renamed_too(ext, ref_paths, synced_paths);
         std::vector<fs::path> stale;
         for(const auto& synced_path : synced_paths)
         {
@@ -692,7 +741,7 @@ static void add_to_syncer(rtti::context& ctx,
                            {".asset"},
                            on_modified,
                            on_modified,
-                           on_removed,
+                           on_removed_too,
                            on_renamed_and_current);
     }
 }
@@ -748,7 +797,7 @@ void add_to_syncer<gfx::shader>(rtti::context& ctx,
             }
 
             auto key = get_asset_key(output);
-            if(check_files_integrity(key, output, is_initial_listing))
+            if(check_files_integrity<gfx::shader>(key, output, is_initial_listing))
             {
                 bool high_priority = gfx::get_current_renderer_filename_extension() == extension;
                 tpp::priority::group priority = high_priority ? tpp::priority::normal() : tpp::priority::low();
@@ -1046,18 +1095,8 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
 
     add_to_syncer<gfx::texture>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<gfx::shader>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
-    add_to_syncer<mesh>(ctx,
-                        syncer,
-                        compile_gate_,
-                        compile_failures_,
-                        remove_files_beside_too(on_removed, get_mesh_path_tracer_files),
-                        rename_files_beside_too(on_renamed, get_mesh_path_tracer_files));
-    add_to_syncer<material>(ctx,
-                            syncer,
-                            compile_gate_,
-                            compile_failures_,
-                            remove_files_beside_too(on_removed, get_graph_material_shader_files),
-                            rename_files_beside_too(on_renamed, get_graph_material_shader_files));
+    add_to_syncer<mesh>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<material>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<animation_clip>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<prefab>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<scene_prefab>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);

@@ -2,6 +2,7 @@
 
 #include <base/platform/config.hpp>
 #include <engine/web/web_page.h>
+#include <filesystem/mapped_file.h>
 #include <logging/logging.h>
 
 #include <bgfx/bgfx.h>
@@ -11,21 +12,26 @@
 
 EM_JS_DEPS(unravel_video_element, "$GL,$WebGPU,$UTF8ToString,$stringToNewUTF8");
 
-// A muted video element on a copy of the file's bytes, kept in Module.unravelVideos by its number with the size of
-// its pictures and whether they go into WebGPU textures; 0 when the page cannot play `type`. A picture callback marks
-// each new picture, so a held one is copied once.
-EM_JS(int, unravel_video_create, (const void* data, int size, const char* type, int width, int height, int webgpu), {
+// A muted video element on the page's media file `name` (Module.unravelMediaFiles, a Blob the page assembled from the
+// file's chunks), kept in Module.unravelVideos by its number with the size of its pictures, the clip's duration in
+// seconds and whether its pictures go into WebGPU textures; -1 when the page holds no such file, 0 when it cannot play
+// `type`. A picture callback marks each new picture, so a held one is copied once.
+EM_JS(int, unravel_video_create, (const char* name, const char* type, int width, int height, double duration, int webgpu), {
+    const files = Module.unravelMediaFiles;
+    const file = files && files.get(UTF8ToString(name));
+    if (!file) {
+        return -1;
+    }
     const video = document.createElement('video');
     if (!video.canPlayType(UTF8ToString(type))) {
         return 0;
     }
     const videos = Module.unravelVideos || (Module.unravelVideos = { next: 1, items: new Map() });
     const id = videos.next++;
-    const start = data >>> 0;
-    // The Blob takes its own copy of the bytes the view shows.
-    const url = URL.createObjectURL(new Blob([HEAPU8.subarray(start, start + size)], { type: 'video/mp4' }));
+    // The URL names the page's Blob: the element reads the file from there, no copy is made.
+    const url = URL.createObjectURL(file);
     const state = {
-        video, url, width, height, webgpu: webgpu !== 0, error: null, newPicture: true, tracksPictures: false,
+        video, url, width, height, duration, webgpu: webgpu !== 0, error: null, newPicture: true, tracksPictures: false,
         copiedAt: -1, heldAt: -1
     };
     video.muted = true;
@@ -63,10 +69,13 @@ EM_JS(int, unravel_video_show, (int id, double time, int playing, double rate, i
         if (video.loop !== (loop !== 0)) {
             video.loop = loop !== 0;
         }
-        // How far the element is ahead of the clock, the nearer way round a loop's end.
-        const duration = video.duration;
+        // How far the element is ahead of the clock, the nearer way round a loop's end. The clip's duration, not the
+        // element's: an element reports its file's whole length when the file's edit list cuts the clip shorter. An
+        // element past the clip's end shows pictures the clip cuts away, wherever a loop puts the clock.
+        const duration = state.duration;
+        const isPastEnd = video.currentTime > duration + 0.05;
         let ahead = video.currentTime - time;
-        if (loop && Number.isFinite(duration) && duration > 0) {
+        if (loop && duration > 0 && !isPastEnd) {
             ahead = ((ahead % duration) + 1.5 * duration) % duration - 0.5 * duration;
         }
         const drift = Math.abs(ahead);
@@ -178,12 +187,19 @@ auto video_element::open(const video_clip& clip) -> bool
     close();
     error_.clear();
 #if UNRAVEL_PLATFORM_EMSCRIPTEN
-    id_ = unravel_video_create(clip.container.data(),
-                               int(clip.container.size()),
+    const std::string name = get_video_page_file_name(clip);
+    id_ = unravel_video_create(name.c_str(),
                                get_video_element_type(clip).c_str(),
                                int(clip.width),
                                int(clip.height),
+                               get_video_duration_seconds(clip),
                                bgfx::getRendererType() == bgfx::RendererType::WebGPU ? 1 : 0);
+    if(id_ < 0)
+    {
+        id_ = 0;
+        error_ = fmt::format("The page did not load the video's file {}.", name);
+        return false;
+    }
     if(id_ == 0)
     {
         error_ = fmt::format("This browser does not play {}-bit {} video.",
@@ -198,12 +214,13 @@ auto video_element::open(const video_clip& clip) -> bool
 #endif
 }
 
-auto video_element::show(const gfx::texture& texture, std::int64_t time_us, bool playing, float rate, bool loop) -> bool
+auto video_element::show(const gfx::texture& texture, std::int64_t time_us, bool playing, float rate, bool loop)
+    -> video_element_show
 {
 #if UNRAVEL_PLATFORM_EMSCRIPTEN
     if(id_ == 0 || !error_.empty())
     {
-        return false;
+        return video_element_show::failed;
     }
     // Zero until the frame that creates the texture has run: the element moves meanwhile, and copies after.
     const auto native = bgfx::getInternal(texture.native_handle());
@@ -216,16 +233,16 @@ auto video_element::show(const gfx::texture& texture, std::int64_t time_us, bool
     if(shown < 0)
     {
         error_ = fmt::format("The browser stopped playing it: {}.", web_page::take_text(unravel_video_take_error(id_)));
-        return false;
+        return video_element_show::failed;
     }
-    return true;
+    return shown > 0 ? video_element_show::copied : video_element_show::kept;
 #else
     (void)texture;
     (void)time_us;
     (void)playing;
     (void)rate;
     (void)loop;
-    return false;
+    return video_element_show::failed;
 #endif
 }
 
@@ -248,6 +265,11 @@ void video_element::close()
 auto get_video_element_type(const video_clip& clip) -> std::string
 {
     return fmt::format("video/mp4; codecs=\"{}\"", get_video_codec_string(clip));
+}
+
+auto get_video_page_file_name(const video_clip& clip) -> std::string
+{
+    return fs::get_host_file_name(clip.data_file);
 }
 
 } // namespace unravel

@@ -5,6 +5,7 @@
 #include <engine/video/video_element.h>
 #include <engine/video/video_playback.h>
 
+#include <filesystem/pack.h>
 #include <graphics/device_caps.h>
 #include <graphics/texture.h>
 
@@ -62,8 +63,16 @@ public:
     /// The clock and the controls: play, pause, seek, loop, speed.
     auto get_playback() -> video_playback&;
 
-    /// The texture the decoder writes; null while closed.
+    /// The texture the decoder writes; null while closed. It is transparent black until the first picture.
     auto get_texture() const -> const gfx::texture::ptr&;
+
+    /**
+     * @brief The number of the texture's picture: a new one, from a count all streams share, in each update that may
+     * have put another picture in (as video_picture_watch tells for the GPU's decoder, or when the page's element
+     * copied one). A copy that took this number holds the texture's picture. Zero while closed and until the first
+     * new picture, while the texture is transparent black.
+     */
+    auto get_picture_version() const -> std::uint64_t;
 
     /// Why the last open failed, or why a page's video element stopped the stream since, as a sentence; empty while
     /// the stream plays.
@@ -72,22 +81,48 @@ public:
 private:
     /// Opens a browser clip on the page's video element.
     auto open_element(std::shared_ptr<const video_clip> clip) -> bool;
-    /// Sends the decoder @p batch's units and the clock's time, with @p flags (BGFX_VIDEO_DECODE_FRAME_*).
-    void submit(const video_batch& batch, std::uint8_t flags);
+    /**
+     * @brief Sends the decoder @p batch's units and the clock's time, with @p flags (BGFX_VIDEO_DECODE_FRAME_*).
+     * @return False when the units' bytes could not be read: the stream closes and keeps the reason.
+     */
+    auto submit(const video_batch& batch, std::uint8_t flags) -> bool;
+    /// Gives the texture's picture a new number.
+    void note_new_picture();
 
     std::shared_ptr<const video_clip> clip_;
+    /// The clip's data file, which the decoder's units are read from as they play.
+    fs::readable_file data_;
     video_playback playback_;
+    /// Which updates may change the decoder's picture.
+    video_picture_watch picture_watch_;
     gfx::texture::ptr texture_;
     /// The page's video element of a browser clip; null for the GPU's decoder.
     std::unique_ptr<video_element> element_;
     std::string error_;
+    /// The number of the texture's picture (get_picture_version).
+    std::uint64_t picture_version_{};
 };
 
 /**
- * @brief Why a device with @p caps cannot play @p clip, as a sentence; empty when it can. The decoder checks the
- * stream's coded size and reference pictures itself when it is created.
+ * @brief Opens the data file of the loaded @p clip into @p data: a mounted pack's entry where one holds it, else the
+ * file on disk.
+ * @return False when the file is missing or holds other than the clip's pictures; @p error says why, as a sentence.
+ */
+ENGINE_EXPORT auto open_video_data(const video_clip& clip, fs::readable_file& data, std::string& error) -> bool;
+
+/**
+ * @brief Why a device with @p caps cannot play @p clip, as a sentence; empty when it can. The decoder checks the rest
+ * of the stream's headers, its profile and coding tools, when it is created.
  */
 ENGINE_EXPORT auto get_video_decode_problem(const video_clip& clip, const gfx::device_caps& caps) -> std::string;
+
+/**
+ * @brief Whether the GPU's video decoder takes a @p codec stream of @p bit_depth and @p chroma on some device: the
+ * formats bgfx's decoders take on every graphics API (getDecodableCodecCaps in bgfx's src/video.h), 4:2:0 only, H.264
+ * at 8 bits and the other codecs at 8 or 10. A device may take less (gfx::device_caps::can_decode_video).
+ */
+ENGINE_EXPORT auto is_gpu_decodable_video_format(video_codec codec, std::uint32_t bit_depth, video_chroma chroma)
+    -> bool;
 
 /// The format the decoder writes pictures in on a device with @p caps: RGBA8, else BGRA8; Unknown when neither.
 ENGINE_EXPORT auto get_video_texture_format(const gfx::device_caps& caps) -> bgfx::TextureFormat::Enum;
@@ -99,20 +134,36 @@ ENGINE_EXPORT auto get_video_texture_format(const gfx::device_caps& caps) -> bgf
  */
 ENGINE_EXPORT auto get_video_queue_bytes(const video_clip& clip) -> std::uint32_t;
 
+/// The size of the decoder init @ref write_video_decoder_init writes for @p clip, which has pictures.
+ENGINE_EXPORT auto get_video_decoder_init_size(const video_clip& clip) -> std::uint32_t;
+
+/**
+ * @brief Writes what @p clip's decoder is created with into @p destination (8-byte aligned, of
+ * @ref get_video_decoder_init_size bytes): the bgfx::VideoDecoderInit, then the headers the decoder starts from, which
+ * are the clip's parameter sets or, for VP9, its first picture read from @p data. The init's pointer points into
+ * @p destination.
+ * @return False when @p data does not hold that picture.
+ */
+ENGINE_EXPORT auto write_video_decoder_init(std::uint8_t* destination,
+                                            const video_clip& clip,
+                                            const fs::readable_file& data) -> bool;
+
 /// The size of the decoder frame @ref write_video_decoder_frame writes for @p batch of @p clip.
 ENGINE_EXPORT auto get_video_decoder_frame_size(const video_clip& clip, const video_batch& batch) -> std::uint32_t;
 
 /**
  * @brief Writes the bgfx::VideoDecoderFrame of @p batch into @p destination (8-byte aligned, of
- * @ref get_video_decoder_frame_size bytes): the frame, its units' sizes and times, then their bytes, the frame's
- * pointers pointing into @p destination.
+ * @ref get_video_decoder_frame_size bytes): the frame, its units' sizes and times, then their bytes read from
+ * @p data, the frame's pointers pointing into @p destination.
  * @param presentation_us The time to show; bgfx shows a picture only for a frame with no units.
  * @param flags BGFX_VIDEO_DECODE_FRAME_*.
+ * @return False when @p data does not hold the units' bytes: the frame written then has no units.
  */
-ENGINE_EXPORT void write_video_decoder_frame(std::uint8_t* destination,
+ENGINE_EXPORT auto write_video_decoder_frame(std::uint8_t* destination,
                                              const video_clip& clip,
+                                             const fs::readable_file& data,
                                              const video_batch& batch,
                                              std::int64_t presentation_us,
-                                             std::uint8_t flags);
+                                             std::uint8_t flags) -> bool;
 
 } // namespace unravel

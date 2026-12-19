@@ -145,13 +145,13 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 |-------|--------|
 | `asset handle` | `engine/engine/assets/asset_handle.h` |
 | `asset writer` | atomic writes through a temp file and the sweep of stale temp files |
-| `asset packs` | pack write, mount, read, patches, damaged packs, the compression wrapper |
+| `asset packs` | pack write, mount, read, patches, damaged packs, entries stored raw and read in pieces (`readable_file`), the compression wrapper |
 | `asset references` | the reference scan a deploy walks scenes with |
 | `generated assets` | files an import writes beside its source (a model's default materials) |
 | `compile gate` | compiles of one compiled file never run together; a request during a compile makes it run again |
 | `audio clip encoding` | compiled clips keep the source codec; the deploy's asset index filter |
-| `video clip import` | the MP4 / MOV reader (l-smash) on files built in memory: codecs, sample tables, fragments, edit lists, refusals, reads from several threads at once; a browser build's clip (the source file whole) and the deploy's Cooking Video step |
-| `video playback` | a video stream's clock and the batches it hands bgfx's decoder, the decoder frame they are written into, why a device cannot play a clip, a browser clip's checks and the type its video element is asked about, a video following its sound, the Video Player's settings, play requests and Audio Source; no decoding (the runner has no GPU or browser: check pictures in a running editor and a web build) |
+| `video clip import` | the MP4 / MOV reader (l-smash) on files built in memory: codecs, sample tables, fragments, edit lists, refusals, reads from several threads at once; the compiled clip and its data file beside it; a browser build's clip (the source file whole as its data) and the deploy's Cooking Video step |
+| `video playback` | a video stream's clock and the batches it hands bgfx's decoder, which updates may change its picture (so the copy into a Target runs only then), the decoder frame they are written into, the clip's data read from its data file (missing, the wrong size, replaced while read), why a device cannot play a clip, a browser clip's checks and the type its video element is asked about, a video following its sound, the Video Player's settings, play requests and Audio Source; no decoding (the runner has no GPU or browser: check pictures in a running editor and a web build) |
 | `mesh import heuristics` | the importer's deductions on synthetic Assimp data |
 | `vertex attributes` | the mesh vertex's colour and second UV set: layout, import defaults, the recorded channels, shapes |
 | `normal map green` | a normal map's green direction from its texels and its file name, the Normal Y setting, the model import that records Up or Down for a map its UVs read differently or that takes the direction the model's maps agree on, and the bitangent every mesh needs for green to read as up (a file's own tangents, computed ones, the built-in shapes); `UNRAVEL_NORMAL_MAP_CORPUS=<list>` reads a list of maps (opt-in) |
@@ -159,7 +159,7 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 | `morph deform` | the morph deform pass's streams over frames on the Noop renderer (CPU path): a new shape, a still model, a weight change, a model no view used kept as it was, one entering a camera's view deformed with no motion |
 | `mesh import corpus digest` | imports a model corpus (opt-in) |
 | `fs protocols` | `fs::add_path_protocol`, `resolve_protocol`, `convert_to_protocol`, long paths, `fs::file_ostream` writing every byte |
-| `fs mirror` | `fs::mirror_directory`, `copy_file_if_changed`, shared reads during a replace |
+| `fs mirror` | `fs::mirror_directory` (with a source replaced, as a deploy ships a cooked variant), `copy_file_if_changed`, shared reads during a replace |
 | `fs syncer` | `fs::syncer` mapping of the meta and compiled trees |
 | `fs watcher` | created / modified / removed / renamed reporting, pause, filters (`--bench` about 50 s) |
 | `user protocols` | the `user:` and `cache:` protocols |

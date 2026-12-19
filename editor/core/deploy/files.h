@@ -31,8 +31,8 @@ auto get_compiled_relative_path(const std::string& key) -> fs::path;
 
 /**
  * @brief The compiled files a deployed game reads for the asset at `key`, in the protocol whose folder
- * is `protocol_root`: one per renderer for a shader; none for scripts and for keys outside the protocol's
- * data folder (the embedded primitives).
+ * is `protocol_root`: one per renderer for a shader, a Video Clip's file and its data file; none for scripts and for
+ * keys outside the protocol's data folder (the embedded primitives).
  *
  * @param shader_variants The renderer extensions of the target (".spirv"); empty: every renderer this
  * platform compiles shaders for.
@@ -73,7 +73,8 @@ auto get_shipped_variant(const cooked_folders& cooked, const fs::path& relative,
 /**
  * @brief The files a protocol's pack holds, read straight from the compiled cache: the compiled files
  * `is_shipped` keeps, with their cooked variants in their place, the cooked files it keeps that have no
- * compiled file, and the asset index. In name order, so the same build packs to the same bytes.
+ * compiled file, and the asset index. In name order, so the same build packs to the same bytes. A Video Clip's data
+ * is stored raw (pack_input::is_stored_raw).
  */
 auto collect_pack_inputs(const fs::path& compiled,
                          const cooked_folders& cooked,
@@ -81,7 +82,10 @@ auto collect_pack_inputs(const fs::path& compiled,
                          const compiled_file_filter& is_shipped) -> std::vector<fs::pack_input>;
 
 /// fs::mirror_directory that throws on failure.
-void mirror_or_throw(const fs::path& from, const fs::path& to, const fs::mirror_filter& include = {});
+void mirror_or_throw(const fs::path& from,
+                     const fs::path& to,
+                     const fs::mirror_filter& include = {},
+                     const fs::mirror_source& source_of = {});
 /// fs::copy_file_if_changed that throws on failure.
 void copy_file_or_throw(const fs::path& from, const fs::path& to);
 /// Writes the `size` bytes at `data` to `file`, replacing it; whether all of them reached the file, which only

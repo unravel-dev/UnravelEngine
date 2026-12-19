@@ -20,9 +20,9 @@ class video_player_component;
  * @brief Plays the game scene's Video Players while the game runs.
  *
  * Each frame, after the scripts and before the cameras render, it advances every active player on game time and copies
- * its picture into its Target, so this frame's cameras, materials and UI show it. When play ends it closes the
- * decoders and clears every Target a player wrote in play, those of players gone since included: edit mode keeps no
- * picture of the game.
+ * a new picture into its Target, so this frame's cameras, materials and UI show it; a paused player's Target keeps its
+ * picture without a copy. When play ends it closes the decoders and clears every Target a player wrote in play, those
+ * of players gone since included: edit mode keeps no picture of the game.
  */
 class ENGINE_EXPORT video_system
 {
@@ -37,7 +37,7 @@ private:
     void on_play_begin(rtti::context& ctx);
     void on_play_end(rtti::context& ctx);
 
-    /// Copies @p player's picture into its Target, when it has both.
+    /// Copies @p player's picture into its Target, when it has both and the Target does not hold that picture yet.
     void copy_to_target(const video_player_component& player);
     /// Clears every Target written in this play to transparent black and lets go of their frame buffers.
     void clear_targets();
@@ -47,8 +47,16 @@ private:
     std::unique_ptr<blit_pass> blit_pass_;
     /// The view the copies run in: they always name their output, so it holds nothing.
     gfx::render_view rview_;
-    /// The frame buffer over each Target written in this play, by the Target's asset uid.
-    std::unordered_map<hpp::uuid, gfx::frame_buffer::ptr> target_frame_buffers_;
+    /// A Target written in this play.
+    struct written_target
+    {
+        /// The frame buffer over the Target's texture.
+        gfx::frame_buffer::ptr frame_buffer;
+        /// The number of the picture last copied in (video_stream::get_picture_version).
+        std::uint64_t picture_version{};
+    };
+    /// Each Target written in this play, by the Target's asset uid.
+    std::unordered_map<hpp::uuid, written_target> written_targets_;
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
 };
 

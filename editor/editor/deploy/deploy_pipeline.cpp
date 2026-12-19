@@ -383,6 +383,7 @@ auto make_protocol_job(asset_manager& am,
     job.database = am.get_database_snapshot(protocol + ":/");
     job.left_out = std::move(left_out);
     job.is_packed = params.deploy_packed_assets;
+    job.keeps_video_data_loose = params.deploy_target == deploy_platform::web;
     job.with_debug_symbols = params.deploy_debug_symbols;
     job.shader_variants = get_shader_variants(params);
     // An Android package and a web build carry every pack whole: patches are for desktop deploys.

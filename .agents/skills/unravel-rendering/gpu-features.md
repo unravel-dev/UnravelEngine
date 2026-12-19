@@ -25,9 +25,15 @@ WebGPU change, and the shader buffers and skinned draws that keep vertex shaders
   bgfx opens the GPU's decoder only when `bgfx::Init::videoDecode` is set at start: `boot_config::video_decode`,
   on in the editor and in a deployed game that ships a Video Clip. D3D12, D3D11, Vulkan (with the driver's video
   extensions) and Metal decode; OpenGL does not. `video_stream` (`engine/engine/video/`) says why a
-  clip cannot play (`get_video_decode_problem`); bgfx itself refuses, at create, a coded size or reference
-  picture count the device cannot take. In the browser the page's video element decodes instead (`video_element`):
-  each update copies its picture into an RGBA8 render-target texture, with `copyExternalImageToTexture` on WebGPU
+  clip cannot play (`get_video_decode_problem`, which checks the coded size the import read against the largest
+  texture); bgfx itself refuses, at create, the rest of what its decoders do not take (H.264 profiles other than
+  Baseline, Main and High, H.265 range extension tools), and the stream's error says so. On D3D12 every entry of
+  DecodeFrame's reference list names a picture (bgfx patch 0006): NVIDIA's AV1 decoder reads an entry the picture
+  does not name for a frame with intra block copy (screen content key frames), and an empty one loses the device.
+  In the browser the page's video element decodes instead (`video_element`),
+  playing the clip's data file from the Blob the page assembled from its chunks (`Module.unravelMediaFiles`, by the
+  path `get_video_page_file_name` gives): each update copies its picture into an RGBA8 render-target texture, with
+  `copyExternalImageToTexture` on WebGPU
   and `texSubImage2D` on WebGL 2, through the native texture bgfx patch 0005's `bgfx::getInternal` returns (zero
   until the frame that creates it has run).
 - Minimum requirements (compute, RGBA16F and D32F targets, 4 color attachments, R32F image writes) are checked on

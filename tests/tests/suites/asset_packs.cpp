@@ -29,7 +29,10 @@
  *   - read_pack_layout lists the entries that hold bytes in file order with their stored spans, and where the
  *     table of contents starts;
  *   - a pack mounts from bytes named for its path (add_memory_file) where no file is, and not once they are
- *     forgotten.
+ *     forgotten;
+ *   - an entry stored raw (pack_input::is_stored_raw) keeps compressible bytes whole, in place in the mapping, and
+ *     takes nothing from an earlier pack; a readable_file reads pieces of it, or of a file on disk, and none past the
+ *     end, nor of a file neither holds.
  * Everything lives in a temp folder under a protocol the suite registers.
  */
 
@@ -786,6 +789,59 @@ void test_memory_files()
     check(fs::parse_host_memory_files("").empty(), "an empty list names no file");
 }
 
+void test_raw_entries_read_in_pieces()
+{
+    std::printf("test_raw_entries_read_in_pieces\n");
+    fs::unmount_packs();
+    const auto bytes = make_compressible_bytes(MULTI_BLOCK_FILE_SIZE);
+    auto inputs = stage_inputs("stage_raw", {{"compiled/intro.mp4.asset.video", bytes}, {"compiled/notes.txt.asset", bytes}});
+    inputs[0].is_stored_raw = true;
+    const auto pack_file = get_temp_folder() / "raw.pak";
+    std::string error;
+    fs::pack_write_stats stats;
+    check(fs::write_pack(pack_file, inputs, {}, error, &stats), "the pack is written: " + error);
+    check(stats.stored_bytes > bytes.size() && stats.stored_bytes < 2 * bytes.size(),
+          "the entry stored raw keeps its compressible bytes whole, the other shrinks");
+    auto compressed_inputs = inputs;
+    compressed_inputs[0].is_stored_raw = false;
+    const auto compressed_pack = get_temp_folder() / "raw_compressed.pak";
+    check(fs::write_pack(compressed_pack, compressed_inputs, {}, error), "the same bytes are packed compressed");
+    fs::pack_write_options reuse;
+    reuse.reuse_from = compressed_pack;
+    check(fs::write_pack(get_temp_folder() / "raw_again.pak", inputs, reuse, error, &stats) && stats.reused_count == 1,
+          "an entry stored raw does not take an earlier compressed one's bytes");
+    reuse.reuse_from = pack_file;
+    check(fs::write_pack(get_temp_folder() / "raw_twice.pak", inputs, reuse, error, &stats) && stats.reused_count == 1,
+          "nor an earlier raw one's: its bytes are stored as they are");
+
+    check(fs::mount_pack(TEST_PROTOCOL, pack_file, error), "the pack mounts: " + error);
+    const auto absolute = get_protocol_root() / "compiled/intro.mp4.asset.video";
+    check(fs::read_readable_file(absolute).data == fs::find_packed_file(absolute).data,
+          "the raw entry is read in place, not copied");
+    fs::readable_file file;
+    require(file.open(get_protocol_path("compiled/intro.mp4.asset.video")), "a readable_file opens the pack's entry");
+    check(file.size() == bytes.size(), "with the entry's size");
+    fs::byte_array_t piece(1000);
+    check(file.read(70000, piece.data(), piece.size()) &&
+              std::equal(piece.begin(), piece.end(), bytes.begin() + 70000),
+          "a piece reads from the middle of the entry");
+    check(!file.read(bytes.size() - 10, piece.data(), 20), "a piece past the end is not read");
+    check(file.read(bytes.size(), piece.data(), 0), "nothing at the end reads");
+    fs::unmount_packs();
+
+    const auto loose_bytes = make_incompressible_bytes(SMALL_FILE_SIZE);
+    const auto loose_file = get_protocol_root() / "compiled/loose.mp4.asset.video";
+    write_file(loose_file, loose_bytes);
+    require(file.open(loose_file), "a readable_file opens a file on disk");
+    check(file.size() == loose_bytes.size() && file.read(10, piece.data(), 50) &&
+              std::equal(piece.begin(), piece.begin() + 50, loose_bytes.begin() + 10),
+          "and reads its pieces");
+    check(!file.read(SMALL_FILE_SIZE - 1, piece.data(), 2), "but none past its end");
+    file.close();
+    check(!file.is_open() && !file.open(get_protocol_root() / "compiled/nowhere.mp4.asset.video"),
+          "a file neither a pack nor the disk holds does not open");
+}
+
 void run_asset_packs_suite(rtti::context&)
 {
     fs::error_code ec;
@@ -811,6 +867,7 @@ void run_asset_packs_suite(rtti::context&)
     RUN_CASE(test_protocol_path_disk_fallback());
     RUN_CASE(test_pack_layout());
     RUN_CASE(test_memory_files());
+    RUN_CASE(test_raw_entries_read_in_pieces());
     fs::unmount_packs();
     fs::remove_all(get_temp_folder(), ec);
 }

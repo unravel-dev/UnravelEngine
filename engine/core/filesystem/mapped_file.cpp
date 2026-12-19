@@ -91,6 +91,16 @@ auto has_memory_file(const path& file) -> bool
     return table.files.contains(make_memory_file_key(file));
 }
 
+auto get_host_file_name(const path& file) -> std::string
+{
+    return to_utf8_string(file.lexically_relative(resolve_protocol("binary:/")));
+}
+
+auto get_host_file_path(const std::string& name) -> path
+{
+    return resolve_protocol("binary:/") / from_utf8_string(name);
+}
+
 auto parse_host_memory_files(const std::string& list) -> std::vector<host_memory_file>
 {
     std::vector<host_memory_file> files;

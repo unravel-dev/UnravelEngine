@@ -13,14 +13,25 @@
  *     first batch restarts the decoder, later ones continue; the batch with the last unit says so;
  *   - seeks: back, or past the units the decoder has, restart at the key picture at or before the time; forward
  *     within them continues; a seek is clamped to the clip;
+ *   - which updates may change the decoder's picture, so its copy runs only then: one that moves the clock or hands
+ *     the decoder units, and after it until both an update per unit and the real time a decoder that plays the
+ *     clip takes for them have passed; a held clock whose decoder caught up keeps its picture;
+ *   - a clip cut from a longer track: decoding starts at the key picture timed before its start, and the pictures
+ *     only decoded, before the start or after the end, are no frames;
+ *   - what the decoder is created with: the init, then the parameter sets or, for VP9, the first picture read from
+ *     the data file, the init's pointer into its own memory; a VP9 init whose picture cannot be read is refused;
  *   - the decoder frame a batch is written into: sizes and times of its units, their bytes, its pointers into its
- *     own memory, the time and flags; a frame with no units;
+ *     own memory, the time and flags; a frame with no units; one whose bytes cannot be read has no units;
+ *   - a clip's data, read from its data file as it plays, which a stream refuses when it is missing or not the size
+ *     of the clip's pictures, and goes on reading after a compile replaced it;
  *   - the decoder's queue size: twice the largest second of the stream, the largest batch a restart sends (a key
  *     picture to a second past the next one), at least 16 MiB;
- *   - why a device cannot play a clip: no decoder, the codec, the bit depth and chroma, no texture format, the size;
- *     the texture format; the device caps' video decode bits and the video_decode simulation switch;
- *   - a clip's data, as a load and a stream check it: pictures, each in the bitstream, back to back; a browser
- *     build's clip holds the source file and no pictures, which only a browser plays;
+ *   - why a device cannot play a clip: no decoder, the codec, the bit depth and chroma, no texture format, a picture
+ *     or a coded size beyond a texture; the texture format; the device caps' video decode bits and the
+ *     video_decode simulation switch;
+ *   - a clip's pictures, as a load checks them: back to back from the start, with parameter sets but for VP9; a
+ *     browser build's clip has the source file and no pictures, which only a browser plays, and names its data file
+ *     as the page lists it;
  *   - the type a browser's video element is asked about for a clip: its codec and bit depth;
  *   - a video that follows its sound: the sound's time, held while the sound is less than 0.25 s behind;
  *   - a stream does not open without a decoder, on a damaged clip, or on no clip, and says why;
@@ -39,6 +50,9 @@
 #include <engine/video/video_playback.h>
 #include <engine/video/video_stream.h>
 
+#include <filesystem/atomic_file.h>
+#include <filesystem/filesystem.h>
+#include <filesystem/pack.h>
 #include <graphics/device_caps.h>
 
 #include <bgfx/bgfx.h>
@@ -67,23 +81,64 @@ constexpr std::int64_t CLIP_DURATION_US = FRAME_US * FRAME_COUNT;
 const frame_times PLAYER_FRAME = frame_times::make_uniform(delta_t(0.016f));
 
 /// A clip of @p count pictures in display order, @p frame_us apart, a key picture every KEY_INTERVAL, each @p size
-/// bytes of its own index.
+/// bytes (make_clip_pictures).
 auto make_clip(std::uint32_t count = FRAME_COUNT, std::int64_t frame_us = FRAME_US, std::uint32_t size = 16) -> video_clip
 {
     video_clip clip;
     clip.width = 64;
     clip.height = 32;
+    clip.coded_width = 64;
+    clip.coded_height = 32;
     clip.duration_us = frame_us * count;
     clip.parameter_sets = {0, 0, 0, 1, 0x67};
     for(std::uint32_t index = 0; index < count; ++index)
     {
-        clip.access_units.push_back({.offset = clip.bitstream.size(),
+        clip.access_units.push_back({.offset = std::uint64_t(index) * size,
                                      .size = size,
                                      .pts_us = frame_us * index,
                                      .is_key = index % KEY_INTERVAL == 0});
-        clip.bitstream.insert(clip.bitstream.end(), size, std::uint8_t(index));
     }
     return clip;
+}
+
+/// The data file's bytes of a clip of make_clip's pictures: each picture its size in bytes of its own index.
+auto make_clip_pictures(const video_clip& clip) -> std::vector<std::uint8_t>
+{
+    std::vector<std::uint8_t> bytes;
+    for(std::size_t index = 0; index < clip.access_units.size(); ++index)
+    {
+        bytes.insert(bytes.end(), clip.access_units[index].size, std::uint8_t(index));
+    }
+    return bytes;
+}
+
+/// The folder the suite writes clips' data files in.
+auto get_test_folder() -> fs::path
+{
+    const fs::path folder = temp_path("unravel-tests-video-playback");
+    fs::error_code ec;
+    fs::create_directories(folder, ec);
+    return folder;
+}
+
+/// Writes @p bytes as the data file @p file, as a compile does (fs::write_file_atomically).
+void write_data_file(const fs::path& file, const std::vector<std::uint8_t>& bytes)
+{
+    fs::error_code ec;
+    fs::write_file_atomically(file, {reinterpret_cast<const char*>(bytes.data()), bytes.size()}, ec);
+    check(!ec, "the data file is written: " + ec.message());
+}
+
+/// Writes @p clip's pictures (make_clip_pictures) as its data file @p name in the test folder, opens it into @p data
+/// and returns the pictures.
+auto open_clip_data(video_clip& clip, const char* name, fs::readable_file& data) -> std::vector<std::uint8_t>
+{
+    auto pictures = make_clip_pictures(clip);
+    clip.data_file = (get_test_folder() / name).string();
+    write_data_file(clip.data_file, pictures);
+    std::string error;
+    require(open_video_data(clip, data, error), "a clip's data file opens: " + error);
+    return pictures;
 }
 
 /// The units whose times are at or before @p time_us, in a clip of make_clip's pictures.
@@ -112,6 +167,26 @@ void test_first_batch()
     check(!first.is_complete, "the first batch is not the clip's last");
     const video_batch second = playback.advance(16000);
     check(second.empty() && !second.restart, "a paused clock hands the decoder nothing more");
+}
+
+/// A clip cut from a longer track holds the key picture before its start and a picture after its end that a shown one
+/// refers to: decoding starts at that key picture, and neither counts as a frame.
+void test_cut_clip()
+{
+    video_clip clip;
+    clip.duration_us = 120000;
+    clip.access_units = {{0, 4, -40001, true}, {4, 4, 120001, false}, {8, 4, 0, false}, {12, 4, 40000, false},
+                         {16, 4, 80000, false}};
+    check_eq(get_video_frame_count(clip), std::size_t(3), "the pictures before the start and after the end are no frames");
+    video_playback playback = make_playback(clip);
+    const video_batch first = playback.advance(0);
+    check(first.restart && first.first == 0 && first.end == 5 && first.is_complete,
+          "decoding starts at the key picture before the start, and the look-ahead takes the picture after the end");
+    playback.play();
+    playback.advance(100000);
+    playback.seek(0);
+    const video_batch again = playback.advance(0);
+    check(again.restart && again.first == 0, "a seek back to the start restarts at that key picture");
 }
 
 void test_playing_clock()
@@ -203,6 +278,75 @@ void test_seeks()
     check(stopped.restart && stopped.first == 0, "stop restarts the decoder at the first unit");
 }
 
+/// A picture watch's updates: their real time moves on by a step each.
+struct watch_updates
+{
+    video_picture_watch& watch;
+    std::int64_t step_us;
+    std::int64_t now_us{};
+
+    void note(std::int64_t time_us, std::uint32_t unit_count)
+    {
+        now_us += step_us;
+        watch.note_update(time_us, unit_count, now_us);
+    }
+
+    /// Notes held updates until the picture keeps still: how many of them may still change it.
+    auto count_changing(std::int64_t time_us) -> std::uint32_t
+    {
+        std::uint32_t count = 0;
+        for(; count < 1000; ++count)
+        {
+            note(time_us, 0);
+            if(!watch.may_have_changed())
+            {
+                break;
+            }
+        }
+        return count;
+    }
+};
+
+void test_picture_watch()
+{
+    // A picture every 1/30 s; a second between updates, so their count decides.
+    constexpr std::int64_t unit_us = 33333;
+    video_picture_watch watch(unit_us);
+    watch_updates slow{watch, 1000000};
+    check(!watch.may_have_changed(), "a picture watch sees no change before its first update");
+    slow.note(0, 3);
+    check(watch.may_have_changed(), "an update that hands the decoder units may change the picture");
+    check_eq(slow.count_changing(0),
+             3 + video_picture_watch::delay_updates - 1,
+             "the picture may change while the decoder reaches each unit and hands the last picture back");
+    slow.note(0, 0);
+    check(!watch.may_have_changed(), "a held clock whose decoder caught up keeps its picture");
+
+    slow.note(40000, 0);
+    check(watch.may_have_changed(), "a clock that moves may change the picture");
+    check_eq(slow.count_changing(40000),
+             video_picture_watch::delay_updates - 1,
+             "a moved clock's picture may come back some updates late");
+
+    slow.note(80000, 20);
+    slow.count_changing(80000);
+    slow.note(80000, 20);
+    slow.note(120000, 0);
+    check_eq(slow.count_changing(120000),
+             20 + video_picture_watch::delay_updates - 2,
+             "a move during a catch-up keeps the catch-up's updates");
+
+    // 240 updates a second: real time decides, as for a decoder on its own thread.
+    watch_updates fast{watch, 4167, slow.now_us};
+    fast.note(160000, 30);
+    const std::int64_t budget_us = 30 * unit_us + video_picture_watch::delay_us;
+    check_eq(fast.count_changing(160000),
+             std::uint32_t((budget_us - 1) / fast.step_us),
+             "the picture may change while a decoder that plays the clip in real time decodes the units handed");
+    fast.note(160000, 0);
+    check(!watch.may_have_changed(), "a held clock keeps its picture once that time has passed");
+}
+
 void test_decode_order()
 {
     // A B-picture stream in decode order: I0 P3 B1 B2 P6 B4 B5, a picture every 200 ms.
@@ -210,11 +354,10 @@ void test_decode_order()
     const std::int64_t picture_us = 200000;
     for(const int display : {0, 3, 1, 2, 6, 4, 5})
     {
-        clip.access_units.push_back({.offset = clip.bitstream.size(),
+        clip.access_units.push_back({.offset = clip.access_units.size(),
                                      .size = 1,
                                      .pts_us = display * picture_us,
                                      .is_key = display == 0});
-        clip.bitstream.push_back(std::uint8_t(display));
     }
     clip.duration_us = 7 * picture_us;
     video_playback playback = make_playback(clip);
@@ -224,12 +367,15 @@ void test_decode_order()
 
 void test_decoder_frame()
 {
-    const video_clip clip = make_clip(10, FRAME_US, 8);
+    video_clip clip = make_clip(10, FRAME_US, 8);
+    fs::readable_file data;
+    const auto pictures = open_clip_data(clip, "frame.mp4.asset.video", data);
     const video_batch batch{.first = 2, .end = 5};
     const std::uint32_t size = get_video_decoder_frame_size(clip, batch);
     std::vector<std::uint64_t> storage((size + 7) / 8);
     auto* destination = reinterpret_cast<std::uint8_t*>(storage.data());
-    write_video_decoder_frame(destination, clip, batch, 123456, BGFX_VIDEO_DECODE_FRAME_SET);
+    check(write_video_decoder_frame(destination, clip, data, batch, 123456, BGFX_VIDEO_DECODE_FRAME_SET),
+          "a frame of units the data holds is written");
 
     bgfx::VideoDecoderFrame frame{};
     std::memcpy(&frame, destination, sizeof(frame));
@@ -249,14 +395,111 @@ void test_decoder_frame()
         units_match = units_match && unit.size == 8 && unit.ptsUs == FRAME_US * (index + 2);
     }
     check(units_match, "each unit has its size and time");
-    check(std::memcmp(bytes, clip.bitstream.data() + 16, 24) == 0, "the bytes are the batch's units, back to back");
+    check(std::memcmp(bytes, pictures.data() + 16, 24) == 0, "the bytes are the batch's units, back to back");
 
     const video_batch none{.first = 4, .end = 4};
     std::vector<std::uint64_t> empty_storage((get_video_decoder_frame_size(clip, none) + 7) / 8);
-    write_video_decoder_frame(reinterpret_cast<std::uint8_t*>(empty_storage.data()), clip, none, 0, 0);
+    check(write_video_decoder_frame(reinterpret_cast<std::uint8_t*>(empty_storage.data()), clip, data, none, 0, 0),
+          "a frame without units reads nothing");
     bgfx::VideoDecoderFrame empty{};
     std::memcpy(&empty, empty_storage.data(), sizeof(empty));
     check(empty.numAus == 0 && empty.bitstream == nullptr && empty.aus == nullptr, "a frame without units has none");
+
+    video_clip longer = clip;
+    longer.access_units.push_back({.offset = 80, .size = 8, .pts_us = FRAME_US * 10, .is_key = false});
+    const video_batch past{.first = 9, .end = 11};
+    std::vector<std::uint64_t> past_storage((get_video_decoder_frame_size(longer, past) + 7) / 8);
+    check(!write_video_decoder_frame(reinterpret_cast<std::uint8_t*>(past_storage.data()), longer, data, past, 0, 0),
+          "a frame of units past the data is not read");
+    bgfx::VideoDecoderFrame unread{};
+    std::memcpy(&unread, past_storage.data(), sizeof(unread));
+    check(unread.numAus == 0 && unread.bitstream == nullptr && unread.aus == nullptr,
+          "and is written without units, for bgfx to free");
+}
+
+void test_decoder_init()
+{
+    video_clip clip = make_clip(10, FRAME_US, 8);
+    fs::readable_file data;
+    const auto pictures = open_clip_data(clip, "init.mp4.asset.video", data);
+
+    const auto read_init = [&](const video_clip& of, std::vector<std::uint64_t>& storage) -> bool
+    {
+        storage.assign((get_video_decoder_init_size(of) + 7) / 8, 0);
+        return write_video_decoder_init(reinterpret_cast<std::uint8_t*>(storage.data()), of, data);
+    };
+    std::vector<std::uint64_t> storage;
+    require(read_init(clip, storage), "an H.264 clip's init is written");
+    bgfx::VideoDecoderInit init{};
+    std::memcpy(&init, storage.data(), sizeof(init));
+    const auto* memory = reinterpret_cast<const std::uint8_t*>(storage.data());
+    check(init.magic == BX_MAKEFOURCC('V', 'D', 'I', 0x0), "the init starts with bgfx's init magic");
+    check(init.codec == bgfx::VideoCodec::H264, "the init names the codec");
+    check(init.parameterSets == memory + sizeof(init), "the headers follow the init in its own memory");
+    check(init.parameterSetsSize == clip.parameter_sets.size() &&
+              std::memcmp(init.parameterSets, clip.parameter_sets.data(), clip.parameter_sets.size()) == 0,
+          "an H.264 decoder starts from the clip's parameter sets");
+    check(init.cachedAuBytes == get_video_queue_bytes(clip), "the init sizes the decoder's queue");
+
+    video_clip vp9 = clip;
+    vp9.codec = video_codec::vp9;
+    vp9.parameter_sets.clear();
+    require(read_init(vp9, storage), "a VP9 clip's init is written");
+    std::memcpy(&init, storage.data(), sizeof(init));
+    check(init.codec == bgfx::VideoCodec::VP9 && init.parameterSetsSize == 8 &&
+              std::memcmp(init.parameterSets, pictures.data(), 8) == 0,
+          "a VP9 decoder starts from the clip's first picture, read from its data file");
+
+    video_clip unread = vp9;
+    unread.access_units.front().offset = pictures.size();
+    check(!read_init(unread, storage), "a VP9 init whose first picture the data file does not hold is refused");
+}
+
+void test_clip_data_file()
+{
+    const fs::path folder = get_test_folder();
+    video_clip loaded = make_clip(10, FRAME_US, 8);
+    const auto pictures = make_clip_pictures(loaded);
+    loaded.data_file = (folder / "clip.mp4.asset.video").string();
+    check_eq(get_video_clip_problem(loaded), "", "a loaded clip's pictures are checked against its file when it opens");
+
+    fs::readable_file data;
+    std::string error;
+    check(!open_video_data(loaded, data, error), "a missing data file does not open");
+    check_eq(error, fmt::format("The video's data file {} cannot be read.", loaded.data_file), "and says which");
+
+    auto short_bytes = pictures;
+    short_bytes.pop_back();
+    write_data_file(loaded.data_file, short_bytes);
+    check(!open_video_data(loaded, data, error), "a data file shorter than the pictures does not open");
+    check_eq(error,
+             fmt::format("The video's data file {} does not match its compiled clip.", loaded.data_file),
+             "and says so");
+    auto long_bytes = pictures;
+    long_bytes.push_back(0);
+    write_data_file(loaded.data_file, long_bytes);
+    check(!open_video_data(loaded, data, error), "nor one with bytes no picture holds");
+
+    write_data_file(loaded.data_file, pictures);
+    require(open_video_data(loaded, data, error), "the data file of the clip's pictures opens");
+    const video_batch batch{.first = 3, .end = 7};
+    std::vector<std::uint64_t> storage((get_video_decoder_frame_size(loaded, batch) + 7) / 8);
+    auto* destination = reinterpret_cast<std::uint8_t*>(storage.data());
+    check(write_video_decoder_frame(destination, loaded, data, batch, 0, 0), "a frame reads its units from the file");
+    bgfx::VideoDecoderFrame frame{};
+    std::memcpy(&frame, destination, sizeof(frame));
+    check(frame.numAus == 4 && std::memcmp(frame.bitstream, pictures.data() + 24, 32) == 0,
+          "the bytes the file holds for the batch's units");
+
+    // A compile writes the file anew while a stream reads it.
+    fs::error_code ec;
+    const std::string replacement(pictures.size(), char(0xEE));
+    fs::write_file_atomically(loaded.data_file, replacement, ec);
+    check(!ec, "a compile replaces a data file a stream reads: " + ec.message());
+    std::uint8_t first{};
+    check(data.read(0, &first, 1) && first == pictures[0], "the open reader goes on reading the file it opened");
+    data.close();
+    fs::remove_all(folder, ec);
 }
 
 void test_queue_bytes()
@@ -320,10 +563,16 @@ void test_decode_problems()
     check_eq(get_video_decode_problem(clip, no_format),
              "This device has no texture format its video decoder writes.",
              "no texture format");
-    clip.width = 8192;
+    clip.width = 4096;
+    clip.coded_width = 4112;
     check_eq(get_video_decode_problem(clip, caps),
-             "The video is 8192 x 32, larger than the 4096 pixels a texture spans on this device.",
-             "a picture larger than a texture");
+             "The video is coded at 4112 x 32 pixels, larger than the 4096 a texture spans on this device.",
+             "a picture that fits a texture whose coded size does not");
+    clip.width = 4200;
+    clip.coded_width = 1920;
+    check_eq(get_video_decode_problem(clip, caps),
+             "The video is 4200 x 32, larger than the 4096 pixels a texture spans on this device.",
+             "a picture larger than a texture, whatever its coded size, which its container may give apart");
 
     check(get_video_texture_format(caps) == bgfx::TextureFormat::RGBA8, "the decoder writes RGBA8 where it can");
     gfx::device_caps bgra = no_format;
@@ -364,16 +613,13 @@ void test_clip_problems()
     video_clip no_parameters = make_clip();
     no_parameters.parameter_sets.clear();
     check_eq(get_video_clip_problem(no_parameters), "The video holds no pictures.", "a clip without parameter sets");
+    video_clip vp9 = no_parameters;
+    vp9.codec = video_codec::vp9;
+    check_eq(get_video_clip_problem(vp9), "", "a VP9 clip's decoder starts from its first picture, not parameter sets");
 
     video_clip moved = make_clip();
     moved.access_units[3].offset += 1;
     check_eq(get_video_clip_problem(moved), damaged_text, "a unit away from where the one before it ends");
-    video_clip cut = make_clip();
-    cut.bitstream.pop_back();
-    check_eq(get_video_clip_problem(cut), damaged_text, "a bitstream shorter than its units");
-    video_clip padded = make_clip();
-    padded.bitstream.push_back(0);
-    check_eq(get_video_clip_problem(padded), damaged_text, "bytes no unit holds");
 
     video_clip unknown = make_clip();
     unknown.codec = video_codec(9);
@@ -388,20 +634,24 @@ void test_clip_problems()
     check_eq(std::string(gfx::get_video_codec_name(bgfx::VideoCodec::H265)), "H.265", "the device caps name codecs");
 }
 
-/// A browser build's clip of make_clip's description: the source file's bytes, no pictures.
+/// A browser build's clip of make_clip's description: the source file is its data, it has no pictures.
 auto make_browser_clip() -> video_clip
 {
     video_clip clip = make_clip();
     clip.parameter_sets.clear();
     clip.access_units.clear();
-    clip.bitstream.clear();
-    clip.container = {0, 0, 0, 0x18, 'f', 't', 'y', 'p'};
+    clip.holds_source_file = true;
     return clip;
 }
 
 void test_browser_clips()
 {
     check(!is_browser_video_clip(make_clip()), "a clip with pictures is the GPU decoder's");
+    video_clip named = make_browser_clip();
+    named.data_file = (fs::path(fs::resolve_protocol("binary:/")) / "data" / "app" / "compiled" / "intro.mp4.asset.video").string();
+    check_eq(get_video_page_file_name(named),
+             "data/app/compiled/intro.mp4.asset.video",
+             "the page knows a browser clip's data file by its path below the application's folder");
     const video_clip browser = make_browser_clip();
     check(is_browser_video_clip(browser), "a clip with the source file is a browser's");
     check_eq(get_video_clip_problem(browser), "", "a browser's clip needs no pictures");
@@ -567,12 +817,16 @@ void test_player_start_time()
 void run_video_playback_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_first_batch());
+    RUN_CASE(test_cut_clip());
     RUN_CASE(test_playing_clock());
     RUN_CASE(test_end_of_clip());
     RUN_CASE(test_loop());
     RUN_CASE(test_seeks());
+    RUN_CASE(test_picture_watch());
     RUN_CASE(test_decode_order());
+    RUN_CASE(test_decoder_init());
     RUN_CASE(test_decoder_frame());
+    RUN_CASE(test_clip_data_file());
     RUN_CASE(test_queue_bytes());
     RUN_CASE(test_decode_problems());
     RUN_CASE(test_device_caps());

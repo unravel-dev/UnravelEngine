@@ -7,6 +7,7 @@
 #include <deploy/keys.h>
 #include <deploy/texture_variants.h>
 #include <engine/assets/impl/asset_extensions.h>
+#include <engine/video/video_stream.h>
 #include <logging/logging.h>
 
 #include <algorithm>
@@ -402,19 +403,26 @@ auto describe_missing_video_decoder(const profile_record& profile) -> std::strin
 /// What keeps many devices of @p platform from decoding a clip of @p facts, as a sentence; empty when most decode it.
 auto describe_limited_video_decode(const video_facts& facts, target_platform platform) -> std::string
 {
-    if(facts.codec == video_codec::h264 && (facts.bit_depth > 8 || facts.chroma != video_chroma::yuv420))
+    if(platform == target_platform::web)
     {
-        return fmt::format("It is {}-bit {} H.264, which most graphics processors and browsers do not decode.",
+        if(facts.codec == video_codec::h264 && (facts.bit_depth > 8 || facts.chroma != video_chroma::yuv420))
+        {
+            return fmt::format("It is {}-bit {} H.264, which most browsers do not play.",
+                               facts.bit_depth,
+                               get_video_chroma_name(facts.chroma));
+        }
+        if(facts.codec == video_codec::h265 || facts.codec == video_codec::vp9)
+        {
+            return fmt::format("It is {}, which only some browsers play.", get_video_codec_name(facts.codec));
+        }
+    }
+    else if(!is_gpu_decodable_video_format(facts.codec, facts.bit_depth, facts.chroma))
+    {
+        return fmt::format("It is {}-bit {} {}, which the game's video decoder takes on no device, so its Video "
+                           "Players show no picture.",
                            facts.bit_depth,
-                           get_video_chroma_name(facts.chroma));
-    }
-    if(platform == target_platform::web && (facts.codec == video_codec::h265 || facts.codec == video_codec::vp9))
-    {
-        return fmt::format("It is {}, which only some browsers play.", get_video_codec_name(facts.codec));
-    }
-    if(platform == target_platform::android && facts.chroma != video_chroma::yuv420)
-    {
-        return fmt::format("Its chroma is {}, which few phones decode.", get_video_chroma_name(facts.chroma));
+                           get_video_chroma_name(facts.chroma),
+                           get_video_codec_name(facts.codec));
     }
     if(facts.codec == video_codec::av1)
     {
@@ -466,8 +474,11 @@ void check_video_for(rule_context& context, const asset_record& asset, const vid
                           rules::VIDEO_LARGE_FILE,
                           asset,
                           profile,
-                          fmt::format("It takes {} in memory while it plays, over this platform's {} guideline.",
+                          fmt::format("Its files take {}{}, over this platform's {} guideline.",
                                       format_bytes(asset.compiled_size),
+                                      profile.platform == target_platform::web
+                                          ? ", which the page downloads before the game starts and keeps in memory"
+                                          : " in the download",
                                       format_bytes(static_cast<std::uint64_t>(max_bytes))));
     }
 }

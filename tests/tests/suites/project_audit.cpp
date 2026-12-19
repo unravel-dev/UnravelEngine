@@ -295,7 +295,7 @@ void test_facts_without_import_settings(const fs::path& folder)
     check(screen_facts.render_texture && screen_facts.render_texture->width == 640 && screen_facts.render_texture->height == 360,
           "a Render Texture's size is read from its compiled file");
 
-    // A clip whose video is far larger than the bytes the description is read from.
+    // A clip whose table of pictures is far larger than the bytes the description is read from.
     const auto intro_file = folder / "Intro.mp4.asset";
     unravel::video_clip intro;
     intro.codec = unravel::video_codec::h265;
@@ -304,8 +304,10 @@ void test_facts_without_import_settings(const fs::path& folder)
     intro.bit_depth = 10;
     intro.chroma = unravel::video_chroma::yuv444;
     intro.duration_us = 5000000;
-    intro.bitstream.assign(256 * 1024, 7);
-    intro.access_units.push_back({0, std::uint32_t(intro.bitstream.size()), 0, true});
+    for(std::uint32_t index = 0; index < 16 * 1024; ++index)
+    {
+        intro.access_units.push_back({index, 1, std::int64_t(index), index == 0});
+    }
     require(unravel::save_to_file_bin(intro_file.string(), intro), "the compiled clip is written");
     audit::asset_record intro_asset;
     intro_asset.key = "app:/data/Intro.mp4";
@@ -319,8 +321,8 @@ void test_facts_without_import_settings(const fs::path& folder)
 
     unravel::video_clip description;
     check(unravel::load_description_from_file_bin(intro_file.string(), description) && description.duration_us == 5000000 &&
-              description.bitstream.empty() && description.access_units.empty(),
-          "a clip's description reads alone, without its units and video");
+              description.access_units.empty(),
+          "a clip's description reads alone, without its units");
     check(!unravel::load_description_from_file_bin(screen_file.string(), description),
           "a compiled file of another kind is not read as a clip's description");
 }
@@ -334,17 +336,28 @@ auto make_video_clip(const std::string& key, const audit::video_facts& facts, st
     return asset;
 }
 
+/// The issue of @p rule on @p key for @p profile among @p issues; null when there is none.
+auto find_issue_for(const std::vector<audit::issue>& issues,
+                    const std::string& rule,
+                    const std::string& key,
+                    const std::string& profile) -> const audit::issue*
+{
+    const auto found = std::find_if(issues.begin(),
+                                    issues.end(),
+                                    [&](const audit::issue& item)
+                                    {
+                                        return item.rule == rule && item.where.key == key &&
+                                               std::find(item.profiles.begin(), item.profiles.end(), profile) !=
+                                                   item.profiles.end();
+                                    });
+    return found == issues.end() ? nullptr : &*found;
+}
+
 /// Whether @p issues hold one of @p rule on @p key for @p profile.
 auto has_issue_for(const std::vector<audit::issue>& issues, const std::string& rule, const std::string& key, const std::string& profile)
     -> bool
 {
-    return std::any_of(issues.begin(),
-                       issues.end(),
-                       [&](const audit::issue& item)
-                       {
-                           return item.rule == rule && item.where.key == key &&
-                                  std::find(item.profiles.begin(), item.profiles.end(), profile) != item.profiles.end();
-                       });
+    return find_issue_for(issues, rule, key, profile) != nullptr;
 }
 
 void test_video_rules()
@@ -357,6 +370,8 @@ void test_video_rules()
     const std::string full = "app:/data/Full.mp4";
     const std::string big = "app:/data/Big.mp4";
     const std::string vp9 = "app:/data/Vp9.mp4";
+    const std::string deep12 = "app:/data/Deep12.mp4";
+    const std::string main10 = "app:/data/Main10.mp4";
     const std::string unshipped = "app:/data/Unshipped.mp4";
     audit::input in;
     in.assets = {make_video_clip(plain, {video_codec::h264, 1280, 720, 8, video_chroma::yuv420}, 20 * MIB),
@@ -365,8 +380,10 @@ void test_video_rules()
                  make_video_clip(full, {video_codec::h265, 3840, 2160, 8, video_chroma::yuv444}, 20 * MIB),
                  make_video_clip(big, {video_codec::h264, 1920, 1080, 8, video_chroma::yuv420}, 200 * MIB),
                  make_video_clip(vp9, {video_codec::vp9, 1280, 720, 8, video_chroma::yuv420}, 20 * MIB),
+                 make_video_clip(deep12, {video_codec::h265, 1280, 720, 12, video_chroma::yuv420}, 20 * MIB),
+                 make_video_clip(main10, {video_codec::h265, 1280, 720, 10, video_chroma::yuv420}, 20 * MIB),
                  make_video_clip(unshipped, {video_codec::h264, 1920, 1080, 10, video_chroma::yuv420}, 900 * MIB)};
-    const std::vector<std::string> shipped{plain, deep, av1, full, big, vp9};
+    const std::vector<std::string> shipped{plain, deep, av1, full, big, vp9, deep12, main10};
     auto opengl = make_profile("OpenGL", target_platform::desktop, shipped);
     opengl.resolved.build.renderers = {unravel::preferred_renderer::opengl};
     in.profiles = {make_profile("Desktop", target_platform::desktop, shipped),
@@ -396,9 +413,15 @@ void test_video_rules()
     check(has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, av1, "Android") &&
               has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, av1, "Desktop"),
           "AV1 is reported wherever a decoder runs: only recent graphics processors decode it");
-    check(has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, full, "Android") &&
-              !has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, full, "Desktop"),
-          "4:4:4 H.265 is reported for phones only");
+    const auto* full_desktop = find_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, full, "Desktop");
+    check(has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, full, "Android") && full_desktop != nullptr,
+          "4:4:4 H.265 is reported wherever a decoder runs: the graphics processors' decoders take 4:2:0 only");
+    check(full_desktop != nullptr && contains(full_desktop->message, "4:4:4") &&
+              contains(full_desktop->message, "no picture"),
+          "the message names the chroma and says the players show no picture");
+    check(has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, deep12, "Desktop") &&
+              !has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, main10, "Desktop"),
+          "12-bit pictures are reported wherever a decoder runs, 10-bit H.265 is not");
     check(!has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, plain, "Android") &&
               !has_issue_for(issues, audit::rules::VIDEO_LIMITED_DECODE, plain, "Desktop"),
           "8-bit 4:2:0 H.264 plays everywhere a decoder runs");
@@ -413,6 +436,14 @@ void test_video_rules()
           "a 200 MB clip is over the phone's guideline, not the desktop's");
     const auto* large_file = find_rule_issue(issues, audit::rules::VIDEO_LARGE_FILE);
     check(large_file != nullptr && contains(large_file->message, "200.0 MB"), "the message gives the clip's size");
+    const auto large_file_message = [&](const std::string& profile)
+    {
+        const auto* found = find_issue_for(issues, audit::rules::VIDEO_LARGE_FILE, big, profile);
+        return found != nullptr ? found->message : std::string{};
+    };
+    check(contains(large_file_message("Android"), "download") && !contains(large_file_message("Android"), "memory") &&
+              contains(large_file_message("Web"), "memory"),
+          "a game streams a clip from its file, which weighs on the download; only a browser game keeps it in memory");
 
     const bool reports_unshipped = std::any_of(issues.begin(),
                                                issues.end(),

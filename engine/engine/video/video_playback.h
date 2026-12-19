@@ -3,6 +3,7 @@
 
 #include <engine/video/video_clip.h>
 
+#include <hpp/optional.hpp>
 #include <hpp/span.hpp>
 
 #include <cstdint>
@@ -102,6 +103,46 @@ private:
     bool restart_{true};
     bool playing_{false};
     bool loop_{false};
+};
+
+/**
+ * @brief Tells the updates in which a video decoder's texture may show another picture, so a copy of it runs only
+ * then.
+ *
+ * The picture can change in an update that moved the clock or handed the decoder units, and after it while the
+ * decoder catches up. A decoder that moves a call at a time may take an update for each unit, and one on its own
+ * thread (Android's) takes real time: a device that plays the clip decodes a unit at least as fast as the clip shows
+ * a picture. The picture may change until both have passed. A paused clip whose decoder has caught up keeps its
+ * picture.
+ */
+class ENGINE_EXPORT video_picture_watch
+{
+public:
+    /// Updates a decoder may take to hand back a picture after the units that make it.
+    static constexpr std::uint32_t delay_updates = 8;
+    /// Real time a decoder may take to start and hand back a picture after the units that make it, in microseconds.
+    static constexpr std::int64_t delay_us = 100000;
+
+    video_picture_watch() = default;
+    /// A watch on a clip that shows a picture every @p unit_us microseconds.
+    explicit video_picture_watch(std::int64_t unit_us);
+
+    /// Notes an update at the real time @p now_us (microseconds on a steady clock) that left the clock at @p time_us
+    /// and handed the decoder @p unit_count units.
+    void note_update(std::int64_t time_us, std::uint32_t unit_count, std::int64_t now_us);
+    /// Whether the picture may have changed in the last update noted.
+    auto may_have_changed() const -> bool;
+
+private:
+    /// The real time a decoder that plays the clip takes at most for each unit, in microseconds.
+    std::int64_t unit_us_{};
+    /// The clock's time after the last update noted; none before the first.
+    hpp::optional<std::int64_t> time_us_;
+    /// The updates, the last one noted included, in which the picture may still change.
+    std::uint32_t changing_updates_{};
+    /// The real time of the last update noted, and until when the picture may still change.
+    std::int64_t now_us_{};
+    std::int64_t changing_until_us_{};
 };
 
 /// How far a sound may fall behind the video that follows it before the video moves back to it, in microseconds.

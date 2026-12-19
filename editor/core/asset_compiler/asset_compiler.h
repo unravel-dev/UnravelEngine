@@ -117,14 +117,16 @@ auto is_foliage_instances_compiled(const fs::path& key, const fs::path& output, 
 auto keeps_video_source_file(target_platform platform) -> bool;
 
 /**
- * @brief Compiles the Video Clip at `key` into `output`, with a manifest beside it, for a game on `platform`: in a
- *        browser the page's video element plays the source file, so the clip holds the file whole (video_clip::
- *        container); elsewhere the GPU's decoder plays its pictures. The editor compiles its own cache for the desktop.
+ * @brief Compiles the Video Clip at `key` into `output`, with its data file (get_video_data_file) and a manifest
+ *        beside it, for a game on `platform`: in a browser the page's video element plays the source file, so the
+ *        data file is the source file whole; elsewhere the GPU's decoder plays the pictures the data file holds. The
+ *        editor compiles its own cache for the desktop.
  * @return False when the source does not read or the output cannot be written; the log says why.
  */
 auto compile_video_clip(const fs::path& key, const fs::path& output, target_platform platform) -> bool;
 
-/// Whether `output` holds the Video Clip at `key` as compile_video_clip writes it now for `platform`.
+/// Whether `output` and its data file hold the Video Clip at `key` as compile_video_clip writes them now for
+/// `platform`.
 auto is_video_clip_compiled_for(const fs::path& key, const fs::path& output, target_platform platform) -> bool;
 
 /**

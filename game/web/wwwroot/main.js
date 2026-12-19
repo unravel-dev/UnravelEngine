@@ -691,11 +691,31 @@ function createFile(module, path, content) {
   module.FS_createDataFile('/' + path.substring(0, slash), path.substring(slash + 1), content, true, true, true);
 }
 
-/// The writer of a data file's chunks (data.js, loadFiles). A file the engine maps (a pack) is written straight into
-/// the module's memory and named to the engine in `memoryFiles`, as "path:address:size"; any other becomes a file of
-/// the module's file system once it is whole.
+/// Keeps a media file whole as a Blob of its chunks in order, where the engine's video element finds it by the file's
+/// path (Module.unravelMediaFiles) and plays it from the Blob's URL.
+function addMediaFile(module, path, parts) {
+  parts.sort((a, b) => a.offset - b.offset);
+  const files = module.unravelMediaFiles || (module.unravelMediaFiles = new Map());
+  files.set(path, new Blob(parts.map((part) => part.bytes), { type: 'video/mp4' }));
+}
+
+/// The writer of a data file's chunks (data.js, loadFiles). A media file (a video clip's source file) becomes a Blob,
+/// outside the module's memory and file system. A file the engine maps (a pack) is written straight into the module's
+/// memory and named to the engine in `memoryFiles`, as "path:address:size"; any other becomes a file of the module's
+/// file system once it is whole.
 function openDataFile(runtime, file, memoryFiles) {
   const module = runtime.Module;
+  if (file.media) {
+    const parts = [];
+    return {
+      write: (offset, bytes) => parts.push({ offset, bytes }),
+      close: () => {
+        addMediaFile(module, file.path, parts);
+        // The Blob holds its own copy, and the loader keeps this writer until every file has loaded.
+        parts.length = 0;
+      },
+    };
+  }
   if (file.mapped && file.size > 0 && typeof module._malloc === 'function') {
     const address = allocatePackMemory(module, file.size);
     return {

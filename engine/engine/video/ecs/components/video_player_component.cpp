@@ -251,6 +251,11 @@ auto video_player_component::get_video_texture() const -> gfx::texture::ptr
     return runtime_.stream ? runtime_.stream->get_texture() : nullptr;
 }
 
+auto video_player_component::get_video_picture_version() const -> std::uint64_t
+{
+    return runtime_.stream ? runtime_.stream->get_picture_version() : 0;
+}
+
 auto video_player_component::open_stream() -> open_result
 {
     if(runtime_.stream)

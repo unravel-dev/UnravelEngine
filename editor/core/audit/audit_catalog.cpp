@@ -502,10 +502,11 @@ auto make_rules() -> std::vector<rule>
                     severity::warning,
                     to_mask(area::correctness),
                     rule_source::assets,
-                    "A Video Clip in a format that many devices of a platform do not decode, where its Video Players "
-                    "show no picture. Most graphics processors and browsers decode H.264 only at 8 bits with 4:2:0 "
-                    "chroma, only devices of the last few years decode AV1, few phones decode chroma other than 4:2:0, "
-                    "and only some browsers play H.265 and VP9.",
+                    "A Video Clip in a format that many or all devices of a platform do not decode, where its Video "
+                    "Players show no picture. The game decodes video on the graphics processor only with 4:2:0 "
+                    "chroma, H.264 at 8 bits and H.265, VP9 and AV1 at 8 or 10 bits. Only devices of the last few "
+                    "years decode AV1. Most browsers play H.264 only at 8 bits with 4:2:0 chroma, and only some play "
+                    "H.265 and VP9.",
                     "Export the video as 8-bit 4:2:0 H.264, which nearly every device and browser decodes, or as H.265 "
                     "for a smaller file on the devices of the last few years.",
                     {},
@@ -529,16 +530,17 @@ auto make_rules() -> std::vector<rule>
     list.push_back({rules::VIDEO_LARGE_FILE,
                     "Large Video Clip",
                     severity::warning,
-                    area::memory | area::load_time,
+                    area::download | area::memory | area::load_time,
                     rule_source::assets,
-                    "A Video Clip whose compiled file is large. A clip loads whole into memory while a Video Player "
-                    "uses it, its whole compressed video included, so it takes its file's size in memory.",
+                    "A Video Clip whose compiled files are large. A game reads a clip's pictures from its file as "
+                    "they play, so the file adds to the download, not to memory; a browser game downloads the file "
+                    "before it starts and keeps it in memory while the page is open.",
                     "Export the video at a lower bit rate or a smaller size, or cut it into shorter clips that play "
                     "one after another.",
                     {{thresholds::MAX_FILE_BYTES,
                       "Largest file",
                       "bytes",
-                      "Clips whose compiled file is larger than this are reported.",
+                      "Clips whose compiled files are larger than this are reported.",
                       {512 * MIB, 128 * MIB, 128 * MIB}}},
                     true});
     list.push_back({rules::MESH_NO_LODS,

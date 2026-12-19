@@ -72,7 +72,7 @@ auto video_system::deinit(rtti::context& ctx) -> bool
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
 
     sentinel_.reset();
-    target_frame_buffers_.clear();
+    written_targets_.clear();
     blit_pass_.reset();
     return true;
 }
@@ -129,20 +129,30 @@ void video_system::copy_to_target(const video_player_component& player)
     {
         return;
     }
-    const auto output = acquire_frame_buffer(target_frame_buffers_[target_handle.uid()], {target});
+    auto& written = written_targets_[target_handle.uid()];
+    // The old frame buffer is kept until compared, so a new one cannot take its address.
+    const auto written_frame_buffer = written.frame_buffer;
+    const auto output = acquire_frame_buffer(written.frame_buffer, {target});
+    const auto picture_version = player.get_video_picture_version();
+    // A picture is copied once: again only into a Target that is a new texture or holds another picture.
+    if(output == written_frame_buffer && written.picture_version == picture_version)
+    {
+        return;
+    }
+    written.picture_version = picture_version;
     // The decoder writes display values; a Final target's sRGB writes encode them back, a Scene Light one keeps light.
     blit_pass_->run(rview_, {.input = video, .output = output, .decode_srgb = true});
 }
 
 void video_system::clear_targets()
 {
-    for(const auto& [uid, frame_buffer] : target_frame_buffers_)
+    for(const auto& [uid, written] : written_targets_)
     {
         gfx::render_pass pass("Video/Clear Target");
-        pass.bind(frame_buffer.get());
+        pass.bind(written.frame_buffer.get());
         pass.clear(BGFX_CLEAR_COLOR, 0x00000000, 1.0f, 0);
     }
-    target_frame_buffers_.clear();
+    written_targets_.clear();
 }
 
 } // namespace unravel

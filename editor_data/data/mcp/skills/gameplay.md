@@ -75,6 +75,10 @@ and the C# that drives them. Check exact signatures with scripting-api before wr
   the video, and the video keeps to the sound while it plays. An audio_source
   set in play takes over: the old entity's sound stops, and the new one plays
   from the video's time.
+- Desktop and Android builds decode clips on the graphics processor, with
+  4:2:0 chroma only: H.264 at 8 bits, H.265, VP9 and AV1 at 8 or 10 bits (AV1
+  on recent devices alone). The project audit names a clip a profile cannot
+  play.
 - A browser build plays each clip in the page's video element: the deploy ships
   the clip's source file for it (Cooking Video). 8-bit 4:2:0 H.264 plays in
   every browser; H.265 and VP9 only in some, and the project audit says so.

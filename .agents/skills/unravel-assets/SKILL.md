@@ -129,9 +129,34 @@ Compile and recompile:
   entry as the kind its track's handler allocated, so new shared state in l-smash needs the same care. Its memory stream
   seeks past the end as a file does: l-smash skips a box by seeking, and a refused seek makes it read the box's bytes as
   boxes. It trusts a sync flag from a fragment's random access index over the picture's own flags, so a key picture is
-  also independent. A clip shows every picture it holds, so a track an edit list trims is refused. A browser build
+  also independent. A track an edit list trims is cut to the edit (`cut_to_presentation`): it keeps the key picture
+  before the edit's start (a group earlier when shown pictures come before that key in display order, as an open
+  group's leading pictures do) and the pictures a shown one refers to, timed a microsecond outside [0, duration], which
+  the clock never reaches (the decoder shows the newest picture at or before the clock, and the clock stops at the
+  duration), and `get_video_frame_count` counts only the shown ones. After a restart, bgfx's decoder still shows
+  pictures before 0 while it catches up, as after any seek into a group of pictures, when more of them come before
+  the first shown one than its reorder pool holds; an edit list that repeats or retimes pictures is refused. The
+  format (bit depth, chroma, coded size) comes from the stream's own headers, read with bgfx's mini_video parsers as
+  bgfx's decoders read them (`stream_headers.cpp`), never from the container's boxes, which writers leave out or get
+  wrong. A header those parsers cannot read, or a monochrome or 4:4:0 stream, is refused at import; another format
+  no GPU decoder takes imports, for the browser, and the device check names it. VP9 has no parameter sets: its
+  decoder starts from the first picture, read from the data file (`write_video_decoder_init`). A browser build
   plays the source file in the page's video element instead: the deploy's Cooking Video step (`deploy/video_variants`)
-  compiles each clip for a web profile with the file whole in `video_clip::container` and no pictures.
+  compiles each clip for a web profile with the source file whole as its data and no pictures. bgfx re-blits a
+  decoder's texture only when its picked picture changes and reports nothing back, so
+  `video_stream::get_picture_version` changes when it may have (the clock moved, the decoder got units or may still be
+  catching up: `video_picture_watch`; a page's element copied one) and a paused player's Target gets no copy; the
+  texture is cleared when made, since a new texture's memory is undefined (Vulkan). The element applies
+  the file's edit list itself (Chromium cuts both ends as the importer does), and the page measures drift against the
+  clip's duration, not the element's, which counts the whole file when its header was not rewritten with the edit.
+- A compiled Video Clip holds its description and picture table; its data (the pictures back to back, or a browser
+  build's source file) is the by-product `<compiled>.video` beside it (`get_video_data_file`), written first with
+  `fs::write_file_atomically`, so a load reads no pictures and a stream reads them as it plays (`open_video_data`,
+  `fs::readable_file`: a pack entry where it lies, or the file on disk opened shared, so a recompile can replace it).
+  A clip whose data file is missing recompiles. Every place that moves or ships a compiled file carries it: the
+  watcher's files beside (`get_compiled_files_beside`), `get_compiled_paths`, the profile caches' `keep_cache_file`,
+  packs (stored raw, `pack_input::is_stored_raw`), and a web build, which keeps it out of the pack as a `media` data
+  file the page holds as a Blob for the video element (`fs::get_host_file_name` names it).
 
 Loading:
 

@@ -485,7 +485,9 @@ inline auto get_format_version<unravel::audio_clip>() -> uint64_t
 template<>
 inline auto get_format_version<unravel::video_clip>() -> uint64_t
 {
-    return 2;
+    // 3: the clip's data lies in a file of its own beside the compiled clip.
+    // 4: the coded size, read with the bit depth and chroma from the stream's own headers.
+    return 4;
 }
 
 template<>

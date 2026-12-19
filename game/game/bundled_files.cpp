@@ -141,9 +141,4 @@ auto extract_bundled_files() -> bool
     return true;
 }
 
-auto get_bundled_name(const fs::path& file) -> std::string
-{
-    return file.lexically_relative(fs::resolve_protocol("binary:/")).generic_string();
-}
-
 } // namespace unravel

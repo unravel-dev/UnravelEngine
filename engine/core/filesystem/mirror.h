@@ -21,6 +21,10 @@ struct mirror_stats
 /// Decides, by source path, which files a mirror takes.
 using mirror_filter = std::function<bool(const path& source_file)>;
 
+/// The file a mirror copies for a source file it takes, by the source file's path and its path relative to the
+/// mirrored folder: the source file itself, or a file that replaces it.
+using mirror_source = std::function<path(const path& source_file, const path& relative)>;
+
 /// Whether the files `lhs` and `rhs` hold the same bytes. False with `ec` set when one of them cannot be read.
 auto have_same_content(const path& lhs, const path& rhs, error_code& ec) -> bool;
 
@@ -54,8 +58,9 @@ auto remove_unlisted_files(const path& root,
  * Walked and written through the extended-length form (make_extended_length_path), so files past 260 characters
  * mirror too; `include` still gets each file's path under `from` as the caller wrote it.
  *
- * New and changed files are copied with copy_file_if_changed, the others left alone. Files under `to`
- * that `from` does not have, or that `include` turns down, are removed, and so are folders left empty.
+ * New and changed files are copied with copy_file_if_changed, the others left alone. With `source_of`, each file
+ * taken is copied from the file it names, under the source file's name. Files under `to` that `from` does not have,
+ * or that `include` turns down, are removed, and so are folders left empty.
  * A `to` that does not exist is created with the first file copied; with none to copy it stays missing.
  * Names compare as make_path_key does: case-insensitively where the file system is.
  * @return False with `ec` set when a file cannot be listed, copied or removed; `to` may then be partly
@@ -65,6 +70,7 @@ auto mirror_directory(const path& from,
                       const path& to,
                       const mirror_filter& include,
                       mirror_stats& stats,
-                      error_code& ec) -> bool;
+                      error_code& ec,
+                      const mirror_source& source_of = {}) -> bool;
 
 } // namespace fs

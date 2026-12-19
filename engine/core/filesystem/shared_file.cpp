@@ -166,20 +166,20 @@ void shared_read_file::close()
     }
 }
 
-auto shared_read_file::read(std::uint64_t offset, char* buffer, std::size_t count) const -> std::size_t
+namespace
 {
-    if(!is_open())
-    {
-        return 0;
-    }
+/// One read of up to @p count bytes at @p offset; how many it read, 0 when it failed.
+auto read_part(std::intptr_t file, std::uint64_t offset, char* buffer, std::size_t count) -> std::size_t
+{
     // The position travels with the read, so reads on several threads do not move each other's.
     OVERLAPPED position{};
     position.Offset = DWORD(offset);
     position.OffsetHigh = DWORD(offset >> OFFSET_HALF_BITS);
     const auto wanted = DWORD(std::min<std::size_t>(count, std::numeric_limits<DWORD>::max()));
     DWORD read = 0;
-    return ReadFile(to_handle(file_), buffer, wanted, &read, &position) ? std::size_t(read) : 0;
+    return ReadFile(to_handle(file), buffer, wanted, &read, &position) ? std::size_t(read) : 0;
 }
+} // namespace
 
 #else
 
@@ -216,16 +216,36 @@ void shared_read_file::close()
     }
 }
 
+namespace
+{
+/// One read of up to @p count bytes at @p offset; how many it read, 0 when it failed.
+auto read_part(std::intptr_t file, std::uint64_t offset, char* buffer, std::size_t count) -> std::size_t
+{
+    const auto read = pread(int(file), buffer, count, off_t(offset));
+    return read > 0 ? std::size_t(read) : 0;
+}
+} // namespace
+
+#endif
+
 auto shared_read_file::read(std::uint64_t offset, char* buffer, std::size_t count) const -> std::size_t
 {
     if(!is_open())
     {
         return 0;
     }
-    const auto read = pread(int(file_), buffer, count, off_t(offset));
-    return read > 0 ? std::size_t(read) : 0;
+    // One system read may stop short of a large count before the file's end.
+    std::size_t done = 0;
+    while(done < count)
+    {
+        const std::size_t read = read_part(file_, offset + done, buffer + done, count - done);
+        if(read == 0)
+        {
+            break;
+        }
+        done += read;
+    }
+    return done;
 }
-
-#endif
 
 } // namespace fs

@@ -10,6 +10,8 @@
  *   - a changed file is copied again and gets the source's write time;
  *   - files the source no longer has are removed, with the folders they leave empty;
  *   - files the filter turns down are neither copied nor kept;
+ *   - a file named to replace a source file (a cooked variant) is copied under the source's name, and a second mirror
+ *     copies nothing;
  *   - a rename in letter case leaves exactly the source's files;
  *   - a stale file that cannot be removed fails the mirror (Windows, where an open file is locked);
  *   - a missing source fails with an error;
@@ -98,6 +100,29 @@ void test_changed_file_is_copied(const fs::path& source, const fs::path& target)
     fs::error_code ec;
     check(fs::last_write_time(target / "a.dll", ec) == fs::last_write_time(source / "a.dll", ec),
           "the copy gets the source's write time");
+}
+
+void test_replaced_sources(const fs::path& root)
+{
+    std::printf("test_replaced_sources\n");
+    write_text(root / "compiled/clip.asset", "editor clip");
+    write_text(root / "compiled/notes.txt", "notes");
+    write_text(root / "cooked/clip.asset", "cooked clip");
+    const fs::mirror_source source_of = [&](const fs::path& file, const fs::path& relative)
+    {
+        fs::error_code ec;
+        const auto cooked = root / "cooked" / relative;
+        return fs::exists(cooked, ec) ? cooked : file;
+    };
+    fs::mirror_stats stats;
+    fs::error_code ec;
+    check(fs::mirror_directory(root / "compiled", root / "shipped", {}, stats, ec, source_of) && stats.copied == 2,
+          "the mirror succeeds: " + ec.message());
+    check(read_text(root / "shipped/clip.asset") == "cooked clip" && read_text(root / "shipped/notes.txt") == "notes",
+          "a source file's replacement is copied under its name, the others as they are");
+    check(fs::mirror_directory(root / "compiled", root / "shipped", {}, stats, ec, source_of) && stats.copied == 0 &&
+              stats.unchanged == 2,
+          "a second mirror copies nothing: each copy matches the file it was made from");
 }
 
 void test_removed_files_go(const fs::path& source, const fs::path& target)
@@ -349,6 +374,7 @@ void run_fs_mirror_suite(rtti::context&)
     RUN_CASE(test_changed_file_is_copied(source, target));
     RUN_CASE(test_removed_files_go(source, target));
     RUN_CASE(test_filter(source, target));
+    RUN_CASE(test_replaced_sources(get_temp_folder() / "replaced"));
     RUN_CASE(test_long_paths(get_temp_folder() / "long"));
     RUN_CASE(test_case_only_rename(get_temp_folder() / "case_target"));
     RUN_CASE(test_removal_failure(get_temp_folder() / "locked_target"));

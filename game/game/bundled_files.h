@@ -25,7 +25,4 @@ constexpr const char* BUNDLED_FILES_LIST_NAME = "bundle_files.txt";
  */
 auto extract_bundled_files() -> bool;
 
-/// A file's name in the application's package: its path relative to the binary folder, '/' separated.
-auto get_bundled_name(const fs::path& file) -> std::string;
-
 } // namespace unravel

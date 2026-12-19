@@ -46,6 +46,13 @@ struct host_memory_file
 /// that does not read as one, or names no bytes, is left out.
 auto parse_host_memory_files(const std::string& list) -> std::vector<host_memory_file>;
 
+/// The name a host gives `file`, a file of the application's folder (binary:/): its path below that folder, '/'
+/// separated, UTF-8 ("data/app/content.pak"), as a build lists its files to the page or the package that holds them.
+auto get_host_file_name(const path& file) -> std::string;
+
+/// The file of the application's folder that a host names `name` (get_host_file_name's inverse).
+auto get_host_file_path(const std::string& name) -> path;
+
 /// Forgets the bytes add_memory_file named for `file`; mappings of them stay as they are.
 void remove_memory_file(const path& file);
 

@@ -50,6 +50,9 @@ struct protocol_job
     /// The assets the content selection leaves out.
     left_out_assets left_out;
     bool is_packed{true};
+    /// A web build's: a Video Clip's data stays a file of its own beside the pack, which the page keeps as the
+    /// browser's file for the video element, outside the player's memory.
+    bool keeps_video_data_loose{};
     bool with_debug_symbols{};
     /// The renderer extensions of the compiled shaders to ship (".spirv" for Android); empty ships every
     /// variant.

@@ -1,0 +1,38 @@
+D3D12 video decoder: every entry of the reference list names a picture
+
+DecodeFrame's reference list named the DPB only at the slots of the picture's references and at the slot it is
+decoded into; every other entry was empty. NVIDIA's AV1 decoder reads the first entry for a frame with intra block
+copy, which encoders turn on for the key frames of screen content: such a frame decoded into a slot other than 0
+(a key frame after the first usually is) lost the device inside DecodeFrame (DXGI_ERROR_DRIVER_INTERNAL_ERROR).
+
+- Every entry names the DPB, at the picture being decoded where it names no reference. That subresource is in the
+  decode-write state already, so no barrier changes.
+
+diff --git a/src/video_d3d12.cpp b/src/video_d3d12.cpp
+--- a/src/video_d3d12.cpp
++++ b/src/video_d3d12.cpp
+@@ -1428,16 +1428,21 @@ namespace bgfx { namespace d3d12
+ 				m_videoCmd->ResourceBarrier(1, &barrier);
+ 			}
+ 
++			// Every entry names a picture, the one being decoded where no reference is: a driver may read entries the
++			// picture parameters do not name (NVIDIA's AV1 decoder reads the first one for a frame with intra block
++			// copy, and loses the device when it is empty).
+ 			ID3D12Resource* refFrames[kNumDpbSlots]      = {};
+ 			UINT            refSubresources[kNumDpbSlots] = {};
+-			refFrames[m_currentSlot]       = m_dpb;
+-			refSubresources[m_currentSlot] = UINT(m_currentSlot);
++			for (uint32_t ii = 0; ii < m_numDpbSlots; ++ii)
++			{
++				refFrames[ii]       = m_dpb;
++				refSubresources[ii] = UINT(m_currentSlot);
++			}
+ 			D3D12_RESOURCE_BARRIER referenceBarriers[2 * kNumDpbSlots];
+ 			uint32_t numReferenceBarriers = 0;
+ 			for (uint32_t ii = 0; ii < _numRefs; ++ii)
+ 			{
+ 				const uint32_t refSlot = _refSlots[ii];
+-				refFrames[refSlot]       = m_dpb;
+ 				refSubresources[refSlot] = UINT(refSlot);
+ 				for (uint32_t plane = 0; plane < 2; ++plane)
+ 				{

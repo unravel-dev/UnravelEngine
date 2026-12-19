@@ -420,10 +420,10 @@ void collect_asset_details(const asset_handle<video_clip>& asset, content_item_s
     section.add("Size", fmt::format("{} x {}", loaded->width, loaded->height));
     section.add("Duration", item_details::format_duration(get_video_duration_seconds(*loaded)));
     section.add("Frame Rate", fmt::format("{:.2f} fps", get_video_frame_rate(*loaded)));
-    section.add("Frames", item_details::format_grouped_count(loaded->access_units.size()));
+    section.add("Frames", item_details::format_grouped_count(get_video_frame_count(*loaded)));
     section.add("Bit Depth", fmt::format("{} bit", uint32_t(loaded->bit_depth)));
     section.add("Chroma", get_video_chroma_name(loaded->chroma));
-    section.add("Stream Size", item_details::format_byte_size(loaded->bitstream.size()));
+    section.add("Stream Size", item_details::format_byte_size(get_video_picture_bytes(*loaded)));
     sections.push_back(std::move(section));
 }
 

@@ -89,10 +89,16 @@ public:
         open_reuse_source(options.reuse_from);
     }
 
-    auto encode(byte_array_t raw, std::uint64_t content_hash, encoded_entry& out, bool& is_reused, std::string& err)
-        -> bool
+    /// @param is_stored_raw The entry keeps its bytes whole and raw (pack_input::is_stored_raw): as they are, with no
+    /// earlier entry to reuse, which would only be the same bytes again.
+    auto encode(byte_array_t raw,
+                std::uint64_t content_hash,
+                bool is_stored_raw,
+                encoded_entry& out,
+                bool& is_reused,
+                std::string& err) -> bool
     {
-        const auto* previous = find_reusable(content_hash, raw.size());
+        const auto* previous = is_stored_raw ? nullptr : find_reusable(content_hash, raw.size());
         is_reused = previous != nullptr;
         if(is_reused)
         {
@@ -102,7 +108,7 @@ public:
             out.stored_block_sizes = previous->stored_block_sizes;
             return true;
         }
-        if(compressor_ != nullptr && !raw.empty())
+        if(compressor_ != nullptr && !raw.empty() && !is_stored_raw)
         {
             return compress_blocks(raw, *compressor_, out, err);
         }
@@ -188,14 +194,14 @@ public:
         }
         const std::uint64_t raw_size = raw.size();
         const std::uint64_t content_hash = hash_bytes(raw.data(), raw.size());
-        if(is_unchanged_in_base(input.name, content_hash, raw_size))
+        if(is_unchanged_in_base(input, content_hash, raw_size))
         {
             ++stats_.unchanged_count;
             return true;
         }
         encoded_entry entry;
         bool is_reused = false;
-        if(!encoder_.encode(std::move(raw), content_hash, entry, is_reused, err))
+        if(!encoder_.encode(std::move(raw), content_hash, input.is_stored_raw, entry, is_reused, err))
         {
             err = input.name + ": " + err;
             return false;
@@ -244,11 +250,12 @@ public:
     }
 
 private:
-    auto is_unchanged_in_base(const std::string& name, std::uint64_t content_hash, std::uint64_t raw_size) const -> bool
+    /// Whether the base holds @p input's bytes under its name, stored as the input asks.
+    auto is_unchanged_in_base(const pack_input& input, std::uint64_t content_hash, std::uint64_t raw_size) const -> bool
     {
-        const auto* base_entry = patch_base_ != nullptr ? patch_base_->find(name) : nullptr;
+        const auto* base_entry = patch_base_ != nullptr ? patch_base_->find(input.name) : nullptr;
         return base_entry != nullptr && !base_entry->is_deleted() && base_entry->content_hash == content_hash &&
-               base_entry->raw_size == raw_size;
+               base_entry->raw_size == raw_size && (!input.is_stored_raw || base_entry->codec == PACK_STORED_CODEC);
     }
 
     /// The base's names that no input had, in name order so the patch is deterministic.

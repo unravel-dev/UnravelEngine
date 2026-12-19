@@ -109,7 +109,7 @@ auto cook_variants(const asset_split& assets, const fs::path& variants, const as
 /// The key a cache folder's sweep knows a file by, from its path relative to the folder.
 auto get_cache_file_key(const fs::path& relative) -> std::string;
 
-/// Keeps a cache file and its manifest from the sweep.
+/// Keeps a cache file from the sweep, with the files its compile wrote beside it: its manifest, a Video Clip's data.
 void keep_cache_file(std::unordered_set<std::string>& kept, const std::string& file_key);
 
 /**

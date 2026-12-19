@@ -845,6 +845,9 @@ void test_file_classification(const fs::path& root)
           "scripts are told by their extension");
     const auto compiled = deployment::get_compiled_paths("app:/data/a/b.png", root);
     check(compiled == std::vector<fs::path>{root / "compiled/a/b.png.asset"}, "an asset compiles to one file");
+    check(deployment::get_compiled_paths("app:/data/videos/intro.mp4", root) ==
+              std::vector<fs::path>{root / "compiled/videos/intro.mp4.asset", root / "compiled/videos/intro.mp4.asset.video"},
+          "a Video Clip compiles to its file and its data file beside it");
     check(deployment::get_compiled_paths("app:/settings/settings.cfg", root).empty(), "a key outside the data folder has none");
     check(deployment::get_compiled_paths("app:/data/scripts/game.cs", root).empty(), "a script has none");
     check(!deployment::get_compiled_paths("app:/data/shaders/fs_a.eshader", root).empty(), "a shader compiles once per renderer");
@@ -1533,6 +1536,12 @@ void test_web_site(const fs::path& root)
     web.graphics = unravel::web_graphics::webgl2;
     check(deployment::make_web_graphics_policy(web).backends == std::vector<std::string>{"webgl2"},
           "a WebGL 2 only build lists WebGL 2 only");
+    write_text(data_root / "data/app/compiled/intro.mp4.asset.video", "source file");
+    deployment::write_web_data(data_root, site, page);
+    check(read_text(site / deployment::WEB_DATA_MANIFEST_NAME)
+                  .find("{\"path\": \"data/app/compiled/intro.mp4.asset.video\", \"size\": 11, \"media\": true, \"chunks\": [" +
+                        make_chunk_json("source file") + "]}") != std::string::npos,
+          "a Video Clip's data file is marked as media, which the page keeps for the video element");
 }
 
 /// A trimmed web build: the runtime files it leaves out are neither copied nor missed, and the page is told of them.
@@ -2803,6 +2812,75 @@ auto mount_shader_set(const fs::path& protocol_root, const std::string& set) -> 
     return is_mounted;
 }
 
+/// A Video Clip's data ships beside its compiled clip: in the pack, stored raw where a stream reads it, or for a web
+/// build as a file of its own, which the page keeps; a left out clip's data ships nowhere.
+void test_video_data_files(const fs::path& root)
+{
+    std::printf("test_video_data_files\n");
+    auto job = make_protocol_job(root);
+    add_asset(job.database, make_uid("30000000-0000-4000-8000-000000000005"), "app:/data/videos/intro.mp4");
+    add_asset(job.database, make_uid("30000000-0000-4000-8000-000000000006"), "app:/data/videos/outro.mp4");
+    job.left_out.insert("app:/data/videos/outro.mp4");
+    write_text(job.compiled_root / "videos/intro.mp4.asset", "clip");
+    write_text(job.compiled_root / "videos/intro.mp4.asset.video", "pictures");
+    write_text(job.compiled_root / "videos/outro.mp4.asset", "other clip");
+    write_text(job.compiled_root / "videos/outro.mp4.asset.video", "other pictures");
+    deployment::deploy_protocol_data(job);
+    const auto& protocol_root = job.protocol_root;
+    fs::add_path_protocol(TEST_PROTOCOL, protocol_root);
+    if(mount_deployed(protocol_root, false))
+    {
+        check(read_packed_text("compiled/videos/intro.mp4.asset") == "clip" &&
+                  read_packed_text("compiled/videos/intro.mp4.asset.video") == "pictures",
+              "a clip's data is packed with it");
+        const auto data = fs::path(std::string(TEST_PROTOCOL) + ":/compiled/videos/intro.mp4.asset.video");
+        check(fs::read_readable_file(data).data == fs::find_packed_file(data).data, "stored raw, read in place");
+        check(!is_packed("compiled/videos/outro.mp4.asset.video"), "a left out clip's data is not packed");
+        fs::unmount_packs();
+    }
+    check(!is_present(protocol_root / "compiled/videos/intro.mp4.asset.video"), "and none ships loose");
+
+    job.keeps_video_data_loose = true;
+    write_text(job.cooked.front() / "videos/intro.mp4.asset", "web clip");
+    write_text(job.cooked.front() / "videos/intro.mp4.asset.video", "source file");
+    deployment::deploy_protocol_data(job);
+    check(read_text(protocol_root / "compiled/videos/intro.mp4.asset.video") == "source file",
+          "a web build ships the cooked clip's data as a file of its own");
+    check(!is_present(protocol_root / "compiled/videos/outro.mp4.asset.video"), "but no left out clip's");
+    if(mount_deployed(protocol_root, false))
+    {
+        check(read_packed_text("compiled/videos/intro.mp4.asset") == "web clip" &&
+                  !is_packed("compiled/videos/intro.mp4.asset.video"),
+              "its pack holds the cooked clip and not its data");
+        fs::unmount_packs();
+    }
+}
+
+/// A profile cache keeps a kept file's manifest from the sweep, and a Video Clip's data file; nothing else the kept
+/// file's name starts.
+void test_cache_keeps_clip_data(const fs::path& root)
+{
+    std::printf("test_cache_keeps_clip_data\n");
+    for(const auto* name : {"videos/intro.mp4.asset", "videos/intro.mp4.asset.manifest", "videos/intro.mp4.asset.video",
+                            "videos/intro.mp4.asset.video.old", "videos/outro.mp4.asset", "videos/outro.mp4.asset.video",
+                            "materials/wall.mat.asset", "materials/wall.mat.asset.manifest", "materials/wall.mat.asset.spirv"})
+    {
+        write_text(root / name, name);
+    }
+    std::unordered_set<std::string> kept;
+    deployment::keep_cache_file(kept, deployment::get_cache_file_key("videos/intro.mp4.asset"));
+    deployment::keep_cache_file(kept, deployment::get_cache_file_key("materials/wall.mat.asset"));
+    const auto swept = deployment::sweep_folder(root, kept);
+    check(is_present(root / "videos/intro.mp4.asset") && is_present(root / "videos/intro.mp4.asset.manifest") &&
+              is_present(root / "videos/intro.mp4.asset.video"),
+          "a kept clip stays with its manifest and its data file");
+    check(is_present(root / "materials/wall.mat.asset") && is_present(root / "materials/wall.mat.asset.manifest"),
+          "any other kept file with its manifest");
+    check(swept.removed == 4 && !is_present(root / "videos/intro.mp4.asset.video.old") &&
+              !is_present(root / "videos/outro.mp4.asset.video") && !is_present(root / "materials/wall.mat.asset.spirv"),
+          "what no kept file's compile wrote goes, a shader the cook no longer makes too");
+}
+
 void test_shader_set_packs(const fs::path& root)
 {
     std::printf("test_shader_set_packs\n");
@@ -3407,6 +3485,8 @@ void run_deploy_library_suite(rtti::context&)
         RUN_CASE(test_packed_protocol_without_library(temp / "scriptless"));
         RUN_CASE(test_texture_set_packs(temp / "texture_sets"));
         RUN_CASE(test_shader_set_packs(temp / "shader_sets"));
+        RUN_CASE(test_video_data_files(temp / "video_data"));
+        RUN_CASE(test_cache_keeps_clip_data(temp / "cache_sweep"));
         RUN_CASE(test_release_names());
         RUN_CASE(test_keep_and_remove_release(temp / "releases"));
         RUN_CASE(test_debug_files(temp / "debug_files"));

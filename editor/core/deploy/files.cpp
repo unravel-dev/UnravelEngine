@@ -5,6 +5,7 @@
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/meta/assets/asset_database.hpp>
+#include <engine/meta/video/video_clip.hpp>
 #include <graphics/graphics.h>
 #include <logging/logging.h>
 #include <string_utils/utils.h>
@@ -55,6 +56,12 @@ void for_each_file_or_throw(const fs::path& folder, const file_visitor& visit)
     }
 }
 
+/// The pack entry `name` of the file `source`: a Video Clip's data stored raw, where a stream reads it as it plays.
+auto make_pack_input(const std::string& name, const fs::path& source) -> fs::pack_input
+{
+    return {name, source, is_video_data_file(source)};
+}
+
 /// The cooked files `is_shipped` keeps that have no compiled file to stand in for, each named once: an earlier
 /// folder's wins.
 void add_cooked_only_inputs(const fs::path& compiled,
@@ -79,7 +86,7 @@ void add_cooked_only_inputs(const fs::path& compiled,
                                    {
                                        return;
                                    }
-                                   inputs.push_back({compiled_folder + "/" + relative.generic_string(), file});
+                                   inputs.push_back(make_pack_input(compiled_folder + "/" + relative.generic_string(), file));
                                });
     }
 }
@@ -114,6 +121,10 @@ auto get_compiled_paths(const std::string& key, const fs::path& protocol_root, c
         return {};
     }
     const auto compiled = protocol_root / ex::get_compiled_directory_no_slash() / relative;
+    if(is_asset_key<video_clip>(key))
+    {
+        return {compiled, get_video_data_file(compiled.string())};
+    }
     if(!is_asset_key<gfx::shader>(key))
     {
         return {compiled};
@@ -235,8 +246,8 @@ auto collect_pack_inputs(const fs::path& compiled,
                            {
                                if(!is_loose_only_file(file) && is_shipped(file, relative))
                                {
-                                   inputs.push_back({compiled_folder + "/" + relative.generic_string(),
-                                                     get_shipped_variant(cooked, relative, file)});
+                                   inputs.push_back(make_pack_input(compiled_folder + "/" + relative.generic_string(),
+                                                                    get_shipped_variant(cooked, relative, file)));
                                }
                            });
     add_cooked_only_inputs(compiled, cooked, is_shipped, inputs);
@@ -250,11 +261,14 @@ auto collect_pack_inputs(const fs::path& compiled,
     return inputs;
 }
 
-void mirror_or_throw(const fs::path& from, const fs::path& to, const fs::mirror_filter& include)
+void mirror_or_throw(const fs::path& from,
+                     const fs::path& to,
+                     const fs::mirror_filter& include,
+                     const fs::mirror_source& source_of)
 {
     fs::error_code ec;
     fs::mirror_stats stats;
-    if(!fs::mirror_directory(from, to, include, stats, ec))
+    if(!fs::mirror_directory(from, to, include, stats, ec, source_of))
     {
         throw make_copy_error("Copying", from, to, ec);
     }

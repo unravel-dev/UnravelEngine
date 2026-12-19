@@ -145,6 +145,10 @@ auto apply_device_caps_mask(device_caps caps, const device_caps_mask& mask) -> d
 
 /// The mask the snapshot taken at @ref init applies. Set BEFORE init.
 void set_device_caps_mask(const device_caps_mask& mask);
+/// The BGFX_CAPS_VIDEO_CODEC_* bits a video of @p bit_depth (8, 10 or 12) and @p chroma (0 for 4:2:0, 2 for 4:2:2, 4
+/// for 4:4:4) needs from a decoder; zero for a depth or a chroma no decoder names.
+auto get_video_format_caps(std::uint8_t bit_depth, std::uint8_t chroma) -> std::uint32_t;
+
 auto get_device_caps_mask() -> const device_caps_mask&;
 
 /// Takes the snapshot of the running backend. Called by @ref init after the backend started.

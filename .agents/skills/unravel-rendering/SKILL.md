@@ -141,8 +141,8 @@ Pipeline, targets and draws:
   Probes that bake whole in one frame share one capture cube.
 - A transient result another pass looks up by name is published for the run (`tex_publish`); its absence in a
   later run is the signal, so it needs no `tex_remove`. A transient and a kept entry never share a name.
-- Cameras write the Render Textures they target; in play `video_system` copies each Video Player's picture into its
-  Target before the cameras run (blit pass, `decode_srgb`) and clears every Target it wrote when play ends.
+- Cameras write the Render Textures they target; in play `video_system` copies a Video Player's new picture (skill
+  `unravel-assets`) into its Target before the cameras run (blit pass, `decode_srgb`), clearing them at play end.
 - Every caller of a kept `render_view` key passes the same `texture_desc` and `auto_collect`, or the texture is
   rebuilt on every call. Owners purge their views (`camera_component`, `reflection_probe_component` call
   `release_unused`); a kept target whose absence its reader cannot detect takes `auto_collect = false`.

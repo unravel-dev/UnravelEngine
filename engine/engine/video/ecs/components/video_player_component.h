@@ -100,6 +100,8 @@ public:
 
     /// The texture the decoder writes; null while stopped.
     auto get_video_texture() const -> gfx::texture::ptr;
+    /// The number of the picture in that texture (video_stream::get_picture_version); zero while stopped.
+    auto get_video_picture_version() const -> std::uint64_t;
 
 private:
     /// What a player holds in play. A copy of the component starts without it, as a new player does.

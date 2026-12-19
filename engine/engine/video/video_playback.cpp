@@ -159,6 +159,31 @@ void video_playback::restart_at(std::int64_t time_us)
     restart_ = true;
 }
 
+video_picture_watch::video_picture_watch(std::int64_t unit_us) : unit_us_(unit_us)
+{
+}
+
+void video_picture_watch::note_update(std::int64_t time_us, std::uint32_t unit_count, std::int64_t now_us)
+{
+    const bool clock_moved = time_us_ != time_us;
+    time_us_ = time_us;
+    now_us_ = now_us;
+    if(changing_updates_ > 0)
+    {
+        --changing_updates_;
+    }
+    if(clock_moved || unit_count > 0)
+    {
+        changing_updates_ = std::max(changing_updates_, unit_count + delay_updates);
+        changing_until_us_ = std::max(changing_until_us_, now_us + std::int64_t(unit_count) * unit_us_ + delay_us);
+    }
+}
+
+auto video_picture_watch::may_have_changed() const -> bool
+{
+    return changing_updates_ > 0 || now_us_ < changing_until_us_;
+}
+
 auto get_followed_video_time(std::int64_t video_us, std::int64_t audio_us) -> std::int64_t
 {
     const std::int64_t sound_lag = video_us - audio_us;
