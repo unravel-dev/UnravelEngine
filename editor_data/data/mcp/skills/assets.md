@@ -155,10 +155,10 @@ inside the project).
 - Imports extract one .mat per source material ("[0] Name.mat" ...).
 - Tools that create or import assets wait for them and report a state per key;
   assets_wait_ready_batch waits for any keys: ready, loading (still compiling
-  at the deadline - wait again), failed (the load produced no asset: read
-  logs_get_recent), or missing (no such file - check the key). wait_ms 0
-  reports the state now. Heavy meshes take extra time for distance-field
-  baking.
+  at the deadline - wait again), failed (the compile failed, its errors
+  listed, or the load produced no asset: read logs_get_recent), or
+  missing (no such file - check the key). wait_ms 0 reports the state now.
+  Heavy meshes take extra time for distance-field baking.
 
 ## Materials and physics materials: shared assets
 

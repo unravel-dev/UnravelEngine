@@ -1099,7 +1099,7 @@ void register_asset_tools(mcp_tool_registry& registry)
              "Import absolute paths of files or directories outside the project into folder (an app:/data/... key "
              "or a path relative to app:/data). Directories copy recursively: pass one directory per multi-file "
              "model (.gltf + .bin + textures). Waits up to wait_ms (default 15000; 0: no wait) for the assets to "
-             "load, each with a state (ready, loading, failed); a file copied over an existing asset is ready "
+             "load, each with a state (ready, loading, failed with the compile's errors); a file copied over an existing asset is ready "
              "once its reload has replaced the old one. Files no asset type reads (a .bin, a .txt) are copied and "
              "listed with asset:false.",
          .input_schema_json =
@@ -1520,7 +1520,8 @@ void register_asset_tools(mcp_tool_registry& registry)
          .description =
              "Reimport many assets by key and wait until each has reloaded (wait_ms, a shared deadline, "
              "default 15000; 0 returns at once). Each reimported key reports a state: ready, loading (still "
-             "compiling or loading at the deadline) or failed (see logs_get_recent).",
+             "compiling or loading at the deadline) or failed (with the errors of a failed compile, else see "
+             "logs_get_recent).",
          .input_schema_json =
              R"json({"type":"object","properties":{"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}},"wait_ms":{"type":"integer","minimum":0,"maximum":15000}},"required":["items"]})json",
          .handler =
@@ -1879,7 +1880,8 @@ void register_asset_tools(mcp_tool_registry& registry)
         {.name = "assets_wait_ready_batch",
          .description =
              "Wait until assets are loaded and usable, starting loads nothing has asked for. Each key reports "
-             "ready, loading (still compiling or loading at the deadline), failed (see logs_get_recent) or "
+             "ready, loading (still compiling or loading at the deadline), failed (with the errors of a failed "
+             "compile, else see logs_get_recent) or "
              "missing (no such file). wait_ms is one deadline for the whole batch (default 15000); 0 reports "
              "each key's state now.",
          .input_schema_json =
@@ -1921,10 +1923,11 @@ void register_asset_tools(mcp_tool_registry& registry)
                  }
                  const bool ready = states[i] == asset_readiness::ready;
                  ok_count += ready ? 1 : 0;
-                 results += fmt::format(R"({{"key":{},"ready":{},"state":{}}})",
+                 results += fmt::format(R"({{"key":{},"ready":{},"state":{}{}}})",
                                         make_json_string(keys[i]),
                                         bool_to_json(ready),
-                                        make_json_string(readiness_to_string(states[i])));
+                                        make_json_string(readiness_to_string(states[i])),
+                                        make_compile_errors_field(ctx, keys[i], states[i]));
              }
              results += "]";
              return {.text = fmt::format(R"({{"results":{},"count":{},"requested":{},"wait_ms":{}}})",

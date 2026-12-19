@@ -11,6 +11,7 @@
 #include <editor/editing/editor_actions.h>
 #include <editor/editing/thumbnail_manager.h>
 #include <editor/assets/asset_actions.h>
+#include <editor/assets/asset_watcher.h>
 #include <editor/assets/package_actions.h>
 #include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
 #include <editor/imgui/integration/imgui_context_menu_style.h>
@@ -1142,7 +1143,8 @@ auto content_browser_panel::draw_cache_entry(rtti::context& ctx,
 
 auto content_browser_panel::setup_known_asset_item(rtti::context& ctx, content_browser_item& item) -> bool
 {
-    bool is_known_asset = false;
+    bool is_asset_type = false;
+    bool is_asset_item = false;
     hpp::for_each_type<gfx::texture,
                        gfx::shader,
                        scene_prefab,
@@ -1163,13 +1165,13 @@ auto content_browser_panel::setup_known_asset_item(rtti::context& ctx, content_b
         [&](auto tag)
         {
             using asset_t = typename std::decay_t<decltype(tag)>::type;
-            if(!is_known_asset && ex::is_format<asset_t>(item.entry.extension))
+            if(!is_asset_type && ex::is_format<asset_t>(item.entry.extension))
             {
-                is_known_asset = true;
-                setup_asset_item<asset_t>(ctx, item);
+                is_asset_type = true;
+                is_asset_item = setup_asset_item<asset_t>(ctx, item);
             }
         });
-    return is_known_asset;
+    return is_asset_item;
 }
 
 void content_browser_panel::setup_path_item(rtti::context& ctx, content_browser_item& item, fs::path& current_path)
@@ -1601,19 +1603,26 @@ void content_browser_panel::setup_rename_handler(content_browser_item& item)
 }
 
 template<typename AssetType>
-void content_browser_panel::setup_asset_item(rtti::context& ctx, content_browser_item& item)
+auto content_browser_panel::setup_asset_item(rtti::context& ctx, content_browser_item& item) -> bool
 {
     auto& am = ctx.get_cached<asset_manager>();
     auto& em = ctx.get_cached<editing_manager>();
     auto& tm = ctx.get_cached<thumbnail_manager>();
+    auto& aw = ctx.get_cached<asset_watcher>();
     const auto& entry = am.find_asset<AssetType>(item.entry.protocol_path);
+    item.compile_failure = aw.get_compile_failure(item.entry.protocol_path);
+    // With no compiled asset to stand for it, the source is selected, renamed and deleted as the file it is.
+    if(item.compile_failure && !entry.is_valid())
+    {
+        return false;
+    }
     item.uid = entry.uid();
     item.icon = tm.get_thumbnail(entry);
     item.is_selected = em.is_selected(entry);
     item.is_focused = em.is_focused(entry);
     // A file with no handle yet is still compiling. A compiled asset nothing asked to load, such as a Video Clip,
-    // whose icon does not load it, is not loading.
-    item.is_loading = !entry.is_valid() || entry.is_loading();
+    // whose icon does not load it, is not loading. A failed compile shows in place of the asset it left.
+    item.is_loading = !item.compile_failure && (!entry.is_valid() || entry.is_loading());
     item.summary = get_asset_summary(entry);
     const auto generated = asset_actions::get_generated_status(am, item.uid);
     item.is_generated = generated.is_generated;
@@ -1671,6 +1680,7 @@ void content_browser_panel::setup_asset_item(rtti::context& ctx, content_browser
         };
     }
     // Other asset types have no double-click action.
+    return true;
 }
 
 } // namespace unravel

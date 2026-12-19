@@ -3,11 +3,13 @@
 
 #include <filesystem/cache.hpp>
 #include <graphics/texture.h>
+#include <hpp/optional.hpp>
 #include <hpp/string_view.hpp>
 #include <imgui/imgui.h>
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace unravel
 {
@@ -38,6 +40,8 @@ struct content_card_view
     /// Such an asset was edited since its import wrote it, so imports keep it; its badge says so.
     bool is_generated_edited{};
     bool is_loading{};
+    /// The last compile of the file failed: a warning in the error color takes the thumbnail's place.
+    bool is_failed{};
     bool is_selected{};
     bool is_focused{};
     /// What a field holds now: a check badged in the thumbnail's top-right corner.
@@ -54,7 +58,8 @@ struct content_card_view
  * The thumbnail sits in a well with the summary badged in its bottom-right corner, an import mark in its top-left one
  * and the current mark in its top-right one; a strip in the type's accent color runs under it, then the name centered
  * on up to two lines and the caption, or the type in bold on a centered pill of the accent color. A loading card shows
- * a spinner in place of its thumbnail; selection, focus and the pointer draw rings around the card.
+ * a spinner in place of its thumbnail and a failed one a warning; selection, focus and the pointer draw rings around
+ * the card.
  * @param card What the card shows.
  * @param id The item's id.
  * @return True when the card was pressed.
@@ -118,6 +123,9 @@ struct content_browser_item
     /// Such an asset was edited since its import wrote it, so imports keep it; its badge says so.
     bool is_generated_edited{};
     bool is_loading{};
+    /// When the last compile of the source failed, the errors it logged, which may be none: the card shows a
+    /// warning in place of its thumbnail, and its tooltip says so with those errors.
+    hpp::optional<std::vector<std::string>> compile_failure;
     bool is_selected{};
     bool is_focused{};
     /// Width of the card in pixels.
@@ -130,15 +138,15 @@ struct content_browser_item
  * The card shows the thumbnail in a well with the summary badged in its bottom-right corner and, for an asset an
  * import writes, an import mark in its top-left one; a strip in the type's accent color, the name centered on up to
  * two lines, and the type in bold on a centered pill of the accent color. A loading item shows a spinner in place of
- * its thumbnail; selection and focus draw rings around the card.
+ * its thumbnail and one whose compile failed a warning; selection and focus draw rings around the card.
  * @param item The item to draw.
  * @return True when the card was pressed.
  */
 auto draw_content_card(const content_browser_item& item) -> bool;
 
 /**
- * @brief Draws the tooltip of the card drawn last while it is hovered: the item's file facts and type-specific
- * details, or a large thumbnail preview while Shift is held.
+ * @brief Draws the tooltip of the card drawn last while it is hovered: a failed compile with its errors, the item's
+ * file facts and type-specific details, or a large thumbnail preview while Shift is held.
  * @param item The item whose card was drawn last.
  */
 void draw_content_tooltip(const content_browser_item& item);

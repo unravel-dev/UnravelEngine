@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mcp_asset_wait.h"
 #include "mcp_tools_common.h"
 
 #include <engine/assets/asset_manager.h>
@@ -90,7 +91,7 @@ auto find_existing_asset(rtti::context& ctx, const std::string& key_or_uid, std:
     auto handle = am.get_asset<T>(key);
     if(!handle)
     {
-        error = "Asset failed to load: " + key;
+        error = describe_unloaded_asset(ctx, key);
     }
     return handle;
 }
@@ -106,7 +107,7 @@ auto find_loaded_asset(rtti::context& ctx, const std::string& key_or_uid, std::s
     auto handle = find_existing_asset<T>(ctx, key_or_uid, error);
     if(handle && asset_handle<T>::is_empty(handle.get()))
     {
-        error = handle.id() + " did not load: it may still be compiling (assets_wait_ready_batch) or its file is damaged";
+        error = describe_unloaded_asset(ctx, handle.id());
         return {};
     }
     return handle;

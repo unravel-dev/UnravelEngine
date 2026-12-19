@@ -1,4 +1,5 @@
 #pragma once
+#include <asset_compiler/compile_failures.h>
 #include <asset_compiler/compile_gate.h>
 #include <context/context.hpp>
 #include <filesystem/syncer.h>
@@ -38,6 +39,20 @@ public:
     /// script library build. Zero means the compiled cache matches the sources as far as they are known.
     auto get_pending_compile_jobs_count(rtti::context& ctx) const -> size_t;
 
+    /**
+     * @brief The errors the failed last compile of the source @p key ("app:/data/clip.mp4") logged, as the log
+     * wrote them, which may be none; nothing when that compile did not fail. A source whose compile is asked for
+     * again is not failed until that compile fails too. Any thread.
+     * @param after A number get_compile_sequence() returned: only a compile that began after it counts; 0 counts
+     * every one.
+     */
+    auto get_compile_failure(const std::string& key, std::uint64_t after = 0) const
+        -> hpp::optional<std::vector<std::string>>;
+
+    /// A number that grows with every compile start: a compile that begins after this call has a greater one.
+    /// Any thread.
+    auto get_compile_sequence() const -> std::uint64_t;
+
 private:
     void on_os_event(rtti::context& ctx, os::event& e);
 
@@ -74,5 +89,7 @@ private:
     /// one that started with older settings cannot write over a newer one.
     asset_compiler::compile_gate compile_gate_{};
 
+    /// The sources whose last compile the watcher started failed, with the errors those compiles logged.
+    asset_compiler::compile_failures compile_failures_{};
 };
 } // namespace unravel

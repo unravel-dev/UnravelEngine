@@ -303,16 +303,16 @@ auto get_thumbnail_area(const ImRect& well) -> ImRect
     return ImRect(well.Min + inset, well.Max - inset);
 }
 
-/// A glyph in the middle of the area at a share of its width, in the muted text color.
-void draw_card_glyph(ImDrawList* draw_list, const ImRect& area, const char* glyph)
+/// A glyph in the middle of the area at a share of its width.
+void draw_card_glyph(ImDrawList* draw_list, const ImRect& area, const char* glyph, ImU32 color)
 {
     ImGui::PushWindowFontScale(area.GetWidth() * GLYPH_SHARE / ImGui::GetFontSize());
-    ImGui::RenderIconCentered(draw_list, area.GetCenter(), glyph, imgui_style::get_muted_text_color_u32());
+    ImGui::RenderIconCentered(draw_list, area.GetCenter(), glyph, color);
     ImGui::PopWindowFontScale();
 }
 
-/// The thumbnail centered in the well with its aspect kept, the spinner while the asset loads, or the card's glyph
-/// while it has no texture.
+/// The thumbnail centered in the well with its aspect kept, the spinner while the asset loads, a warning when its
+/// compile failed, or the card's glyph while it has no texture.
 void draw_card_thumbnail(ImDrawList* draw_list, const ImRect& well, const content_card_view& card)
 {
     const ImRect area = get_thumbnail_area(well);
@@ -321,12 +321,17 @@ void draw_card_thumbnail(ImDrawList* draw_list, const ImRect& well, const conten
         draw_card_spinner(draw_list, area);
         return;
     }
+    if(card.is_failed)
+    {
+        draw_card_glyph(draw_list, area, ICON_MDI_ALERT_CIRCLE_OUTLINE, imgui_style::get_error_color_u32());
+        return;
+    }
     ImVec2 image = card.texture_size;
     if(card.texture == ImTextureID{} || image.x <= 0.0f || image.y <= 0.0f)
     {
         if(card.glyph != nullptr)
         {
-            draw_card_glyph(draw_list, area, card.glyph);
+            draw_card_glyph(draw_list, area, card.glyph, imgui_style::get_muted_text_color_u32());
         }
         return;
     }
@@ -358,10 +363,11 @@ void draw_ellipsized_text(ImDrawList* draw_list,
     ImGui::PopFont();
 }
 
-/// The summary on a dark rounded badge in the thumbnail's bottom-right corner, when the card is wide enough.
+/// The summary on a dark rounded badge in the thumbnail's bottom-right corner, when the card is wide enough and shows
+/// its thumbnail.
 void draw_card_badge(ImDrawList* draw_list, const ImRect& well, const card_fonts& fonts, const content_card_view& card)
 {
-    if(card.summary.empty() || card.is_loading)
+    if(card.summary.empty() || card.is_loading || card.is_failed)
     {
         return;
     }
@@ -800,6 +806,35 @@ void draw_tooltip_header(const content_browser_item& item, float content_width)
     ImGui::EndGroup();
 }
 
+/// For a file whose last compile failed, a sentence in the error color that says so, then the errors that compile
+/// logged, wrapped to the tooltip.
+void draw_tooltip_compile_failure(const content_browser_item& item, float content_width)
+{
+    if(!item.compile_failure)
+    {
+        return;
+    }
+    // An item with a uid stands for the asset an earlier compile left.
+    const char* sentence = item.uid.is_nil()
+                               ? ICON_MDI_ALERT_CIRCLE_OUTLINE " The last compile of this file failed, so it has no asset."
+                               : ICON_MDI_ALERT_CIRCLE_OUTLINE " The last compile of this file failed, so its asset is "
+                                                               "the one an earlier compile left.";
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + content_width);
+    ImGui::PushStyleColor(ImGuiCol_Text, imgui_style::get_error_color());
+    ImGui::TextUnformatted(sentence);
+    ImGui::PopStyleColor();
+    if(item.compile_failure->empty())
+    {
+        ImGui::TextDisabled("%s", "The compile logged no error that says why.");
+    }
+    for(const auto& error : *item.compile_failure)
+    {
+        ImGui::TextUnformatted(error.c_str());
+    }
+    ImGui::PopTextWrapPos();
+}
+
 /// The widest detail label, so every value of the tooltip starts on one column.
 auto measure_label_column(const content_item_sections& sections) -> float
 {
@@ -912,8 +947,8 @@ void draw_tooltip_footer(const content_browser_item& item, float content_width)
 }
 
 /**
- * @brief A strip in the type's accent, the header, the type's sections then the file's, and a footer with the uid
- * and the preview shortcut; a fixed width so everything lines up.
+ * @brief A strip in the type's accent, the header, a failed compile with its errors, the type's sections then the
+ * file's, and a footer with the uid and the preview shortcut; a fixed width so everything lines up.
  */
 void draw_details_tooltip(const content_browser_item& item)
 {
@@ -933,6 +968,7 @@ void draw_details_tooltip(const content_browser_item& item)
     }
     draw_tooltip_accent_bar(item);
     draw_tooltip_header(item, content_width);
+    draw_tooltip_compile_failure(item, content_width);
     ImGui::Spacing();
     draw_tooltip_sections(sections, content_width);
     draw_tooltip_footer(item, content_width);
@@ -1030,6 +1066,7 @@ auto draw_content_card(const content_browser_item& item) -> bool
     card.is_generated = item.is_generated;
     card.is_generated_edited = item.is_generated_edited;
     card.is_loading = item.is_loading;
+    card.is_failed = item.compile_failure.has_value();
     card.is_selected = item.is_selected;
     card.is_focused = item.is_focused;
     card.size = item.size;

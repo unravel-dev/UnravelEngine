@@ -54,8 +54,8 @@ private:
                           const fs::directory_cache::cache_entry& cache_entry,
                           float item_size,
                           fs::path& current_path) -> bool;
-    /// Sets the item up as the asset its extension names; returns false for folders and files
-    /// of no asset type.
+    /// Sets the item up as the asset its extension names; returns false for folders, files of no
+    /// asset type and sources whose compile failed without a compiled asset left.
     auto setup_known_asset_item(rtti::context& ctx, content_browser_item& item) -> bool;
     /// Sets a folder or a file of no asset type up; a double click on a folder writes it to
     /// current_path.
@@ -80,8 +80,10 @@ private:
     
     /// Sets the item up as an asset of AssetType: thumbnail, state, type-specific summary and
     /// details, and its actions. A member template rather than a generic lambda to avoid an MSVC ICE.
+    /// Returns false, with the failure set on the item, for a source whose compile failed and left no
+    /// compiled asset: it is set up as a file.
     template<typename AssetType>
-    void setup_asset_item(rtti::context& ctx, content_browser_item& item);
+    auto setup_asset_item(rtti::context& ctx, content_browser_item& item) -> bool;
 
     /// Deleting asks, in one dialog for every entry deleted in the same frame, whether to move to the
     /// trash or delete for good, and unselects entry. Canceling a just created entry removes it without

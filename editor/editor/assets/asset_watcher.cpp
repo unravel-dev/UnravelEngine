@@ -577,17 +577,53 @@ auto watch_assets_depenencies(rtti::context& ctx, const fs::path& dir, const fs:
     return fs::watcher::watch(watch_dir, filter, true, true, 500ms, callback, "Asset Dependencies Watcher " + ss.str());
 }
 
+/// Compiles @p output from @p ref_path. A reader that throws on a malformed source, such as a material file that is
+/// not JSON, fails the compile with the exception's message logged.
+template<typename T>
+auto compile_catching_exceptions(asset_manager& am, const fs::path& ref_path, const fs::path& output) -> bool
+{
+    try
+    {
+        return asset_compiler::compile<T>(am, ref_path, output);
+    }
+    catch(const std::exception& e)
+    {
+        APPLOG_ERROR("Failed compilation of {0} with error: {1}", remove_meta_tag(ref_path).string(), e.what());
+        return false;
+    }
+}
+
+/// Compiles @p output from @p ref_path and records the result with @p failures under the source @p key: a failure
+/// with the errors the compile logged, a success that forgets an earlier failure.
+template<typename T>
+void compile_recording_failure(asset_manager& am,
+                               asset_compiler::compile_failures& failures,
+                               const fs::path& ref_path,
+                               const std::string& key,
+                               const fs::path& output)
+{
+    asset_compiler::compile_error_recorder recorder;
+    const auto compile = failures.begin_compile();
+    if(compile_catching_exceptions<T>(am, ref_path, output))
+    {
+        failures.record_success(key, output.string(), compile);
+        return;
+    }
+    failures.record_failure(key, output.string(), compile, recorder.take_errors());
+}
+
 template<typename T>
 static void add_to_syncer(rtti::context& ctx,
                           fs::syncer& syncer,
                           asset_compiler::compile_gate& gate,
+                          asset_compiler::compile_failures& failures,
                           const fs::syncer::on_entry_removed_t& on_removed,
                           const fs::syncer::on_entry_renamed_t& on_renamed)
 {
     auto& ts = ctx.get_cached<threader>();
     auto& am = ctx.get_cached<asset_manager>();
 
-    auto on_modified = [&ts, &am, &gate](const std::string& ext,
+    auto on_modified = [&ts, &am, &gate, &failures](const std::string& ext,
                                   const auto& ref_path,
                                   const auto& synced_paths,
                                   bool is_initial_listing,
@@ -605,9 +641,11 @@ static void add_to_syncer(rtti::context& ctx,
             auto key = get_asset_key(output);
             if(check_files_integrity(key, output, is_initial_listing))
             {
+                // The file shows as compiling again until the compile asked for here ends.
+                failures.request(key, output.string());
                 auto job_name = get_job_name<T>();
                 auto task = ts.pool->schedule(tpp::job_desc{job_name, key},
-                                              [&am, &gate, ref_path, output, job_name]()
+                                              [&am, &gate, &failures, ref_path, key, output, job_name]()
                                               {
                                                   // A compile can hold every thread it parallelises over for minutes
                                                   // (a mesh's distance-field bake), so it runs its loops on the
@@ -619,7 +657,7 @@ static void add_to_syncer(rtti::context& ctx,
                                                            [&]
                                                            {
                                                                APPLOG_TRACE_PERF_NAMED_ALLOC(std::chrono::milliseconds, fmt::format("{} - {}", job_name, output.string()));
-                                                               asset_compiler::compile<T>(am, ref_path, output);
+                                                               compile_recording_failure<T>(am, failures, ref_path, key, output);
                                                            });
                                               });
             }
@@ -673,13 +711,14 @@ template<>
 void add_to_syncer<gfx::shader>(rtti::context& ctx,
                                 fs::syncer& syncer,
                                 asset_compiler::compile_gate& gate,
+                                asset_compiler::compile_failures& failures,
                                 const fs::syncer::on_entry_removed_t& on_removed,
                                 const fs::syncer::on_entry_renamed_t& on_renamed)
 {
     auto& ts = ctx.get_cached<threader>();
     auto& am = ctx.get_cached<asset_manager>();
 
-    auto on_modified = [&ts, &am, &gate](const std::string& ext,
+    auto on_modified = [&ts, &am, &gate, &failures](const std::string& ext,
                                   const auto& ref_path,
                                   const auto& synced_paths,
                                   bool is_initial_listing,
@@ -714,16 +753,17 @@ void add_to_syncer<gfx::shader>(rtti::context& ctx,
                 bool high_priority = gfx::get_current_renderer_filename_extension() == extension;
                 tpp::priority::group priority = high_priority ? tpp::priority::normal() : tpp::priority::low();
 
+                failures.request(key, output.string());
                 auto job_name = fmt::format("{} ({})", get_job_name<gfx::shader>(), extension);
                 auto task = ts.pool->schedule(tpp::job_desc{job_name, key},
                                               priority,
-                                              [&am, &gate, ref_path, output, job_name]()
+                                              [&am, &gate, &failures, ref_path, key, output, job_name]()
                                               {
                                                   const poolstl::background_scope background;
                                                   gate.run(output.string(),
                                                            [&]
                                                            {
-                                                               asset_compiler::compile<gfx::shader>(am, ref_path, output);
+                                                               compile_recording_failure<gfx::shader>(am, failures, ref_path, key, output);
                                                            });
                                               });
             }
@@ -973,11 +1013,12 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
 {
     setup_directory(ctx, syncer);
 
-    auto on_removed = [](const std::string& ext, const auto& /*ref_path*/, const auto& synced_paths)
+    auto on_removed = [this](const std::string& ext, const auto& /*ref_path*/, const auto& synced_paths)
     {
         for(const auto& synced_path : synced_paths)
         {
             auto synced_asset = remove_meta_tag(synced_path);
+            compile_failures_.forget(get_asset_key(synced_asset), synced_asset.string());
 
             auto manifest_path = asset_compiler::get_manifest_path(synced_asset);
             fs::error_code err;
@@ -986,12 +1027,15 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
         }
     };
 
-    auto on_renamed = [](const std::string& ext, const auto& /*ref_path*/, const auto& synced_paths)
+    // A renamed source compiles again under its new name when its compiled file is missing or stale, which records
+    // its failure anew.
+    auto on_renamed = [this](const std::string& ext, const auto& /*ref_path*/, const auto& synced_paths)
     {
         for(const auto& synced_path : synced_paths)
         {
             auto synced_old_asset = remove_meta_tag(synced_path.first);
             auto synced_new_asset = remove_meta_tag(synced_path.second);
+            compile_failures_.forget(get_asset_key(synced_old_asset), synced_old_asset.string());
             auto manifest_old_path = asset_compiler::get_manifest_path(synced_old_asset);
             auto manifest_new_path = asset_compiler::get_manifest_path(synced_new_asset);
             fs::error_code err;
@@ -1000,31 +1044,33 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
         }
     };
 
-    add_to_syncer<gfx::texture>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<gfx::shader>(ctx, syncer, compile_gate_, on_removed, on_renamed);
+    add_to_syncer<gfx::texture>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<gfx::shader>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<mesh>(ctx,
                         syncer,
                         compile_gate_,
+                        compile_failures_,
                         remove_files_beside_too(on_removed, get_mesh_path_tracer_files),
                         rename_files_beside_too(on_renamed, get_mesh_path_tracer_files));
     add_to_syncer<material>(ctx,
                             syncer,
                             compile_gate_,
+                            compile_failures_,
                             remove_files_beside_too(on_removed, get_graph_material_shader_files),
                             rename_files_beside_too(on_renamed, get_graph_material_shader_files));
-    add_to_syncer<animation_clip>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<prefab>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<scene_prefab>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<physics_material>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<foliage_type>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<foliage_store>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<animation_controller>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<audio_clip>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<video_clip>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<font>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<script>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<ui_tree>(ctx, syncer, compile_gate_, on_removed, on_renamed);
-    add_to_syncer<style_sheet>(ctx, syncer, compile_gate_, on_removed, on_renamed);
+    add_to_syncer<animation_clip>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<prefab>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<scene_prefab>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<physics_material>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<foliage_type>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<foliage_store>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<animation_controller>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<audio_clip>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<video_clip>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<font>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<script>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<ui_tree>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<style_sheet>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
 
     auto on_sync_progress = [on_progress](size_t completed, size_t total, const std::string& current_entry)
     {
@@ -1169,6 +1215,7 @@ void asset_watcher::unwatch_assets(rtti::context& ctx, const std::string& protoc
     w.cache_syncer.unsync();
 
     watched_protocols_.erase(it);
+    compile_failures_.forget_protocol(protocol);
 
     auto& am = ctx.get_cached<asset_manager>();
     am.unload_group(protocol);
@@ -1186,6 +1233,17 @@ auto asset_watcher::get_pending_compile_jobs_count(rtti::context& ctx) const -> 
         }
     }
     return count;
+}
+
+auto asset_watcher::get_compile_failure(const std::string& key, std::uint64_t after) const
+    -> hpp::optional<std::vector<std::string>>
+{
+    return compile_failures_.get(key, after);
+}
+
+auto asset_watcher::get_compile_sequence() const -> std::uint64_t
+{
+    return compile_failures_.get_sequence();
 }
 
 void asset_watcher::recreate_meta_files(rtti::context& ctx, const std::string& protocol)

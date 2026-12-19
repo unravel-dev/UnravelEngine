@@ -1,6 +1,7 @@
 #include "mcp_asset_wait.h"
 #include "mcp_asset_lookup.h"
 
+#include <editor/assets/asset_watcher.h>
 #include <editor/system/mcp_manager.h>
 
 #include <engine/animation/animation.h>
@@ -133,8 +134,8 @@ auto visit_asset_type(const std::string& ext, asset_type_list<T, Rest...>, Visit
 
 auto find_snapshot_asset(const asset_snapshot& snapshot, const std::string& key) -> std::shared_ptr<void>
 {
-    auto it = snapshot.find(key);
-    return it != snapshot.end() ? it->second : nullptr;
+    auto it = snapshot.assets.find(key);
+    return it != snapshot.assets.end() ? it->second : nullptr;
 }
 
 /// Waits until @p key is loaded; with a @p previous asset (see asset_snapshot), until it is
@@ -200,6 +201,7 @@ auto take_asset_snapshot(rtti::context& ctx, const std::vector<std::string>& key
     tpp::this_thread::register_this_thread();
     auto& am = ctx.get_cached<asset_manager>();
     asset_snapshot snapshot;
+    snapshot.compile_sequence = ctx.get_cached<asset_watcher>().get_compile_sequence();
     for(const auto& key : keys)
     {
         const auto ext = fs::path(key).extension().generic_string();
@@ -214,7 +216,7 @@ auto take_asset_snapshot(rtti::context& ctx, const std::vector<std::string>& key
                              }
                              if(auto asset = handle.get(); asset && !asset_handle<T>::is_empty(asset))
                              {
-                                 snapshot.emplace(key, std::move(asset));
+                                 snapshot.assets.emplace(key, std::move(asset));
                              }
                          });
     }
@@ -227,6 +229,8 @@ auto wait_assets_ready(rtti::context& ctx,
                        const asset_snapshot& previous) -> std::vector<asset_readiness>
 {
     tpp::this_thread::register_this_thread();
+    const auto& aw = ctx.get_cached<asset_watcher>();
+    const auto compiles_since = previous.compile_sequence.value_or(aw.get_compile_sequence());
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     std::vector<asset_readiness> states(keys.size(), asset_readiness::loading);
     const auto is_pending = [](asset_readiness state)
@@ -246,9 +250,52 @@ auto wait_assets_ready(rtti::context& ctx,
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
             const auto slice = std::clamp(remaining, std::chrono::milliseconds(0), k_poll_slice);
             states[i] = wait_asset_state(ctx, keys[i], slice, find_snapshot_asset(previous, keys[i]));
+            // A key not loaded yet whose compile began after the wait (or the snapshot) and failed is not waited on.
+            // A loaded key is ready even so: a shader can fail for a renderer other than the one running.
+            if(is_pending(states[i]) && aw.get_compile_failure(keys[i], compiles_since))
+            {
+                states[i] = asset_readiness::failed;
+            }
         }
     } while(std::chrono::steady_clock::now() < deadline && std::any_of(states.begin(), states.end(), is_pending));
+    // A key whose last compile failed before the wait began, with no compile asked for since, will not load.
+    for(size_t i = 0; i < keys.size(); ++i)
+    {
+        if(is_pending(states[i]) && aw.get_compile_failure(keys[i]))
+        {
+            states[i] = asset_readiness::failed;
+        }
+    }
     return states;
+}
+
+auto make_compile_errors_field(rtti::context& ctx, const std::string& key, asset_readiness state) -> std::string
+{
+    if(state != asset_readiness::failed)
+    {
+        return {};
+    }
+    const auto errors = ctx.get_cached<asset_watcher>().get_compile_failure(key);
+    if(!errors || errors->empty())
+    {
+        return {};
+    }
+    return R"(,"errors":)" + strings_to_json_array(*errors);
+}
+
+auto describe_unloaded_asset(rtti::context& ctx, const std::string& key) -> std::string
+{
+    const auto errors = ctx.get_cached<asset_watcher>().get_compile_failure(key);
+    if(!errors)
+    {
+        return key + " did not load. It may still be compiling (assets_wait_ready_batch), or its file is damaged.";
+    }
+    const auto failed = key + " did not load because its last compile failed.";
+    if(errors->empty())
+    {
+        return failed + " The compile logged no error that says why.";
+    }
+    return fmt::format("{} The compile logged:\n{}", failed, fmt::join(*errors, "\n"));
 }
 
 auto wait_for_assets(rtti::context& ctx,
@@ -282,7 +329,9 @@ auto wait_for_assets(rtti::context& ctx,
         }
         const auto state = states[state_index++];
         report.ready_count += state == asset_readiness::ready ? 1 : 0;
-        report.state_fields[i] = fmt::format(R"(,"state":{})", make_json_string(readiness_to_string(state)));
+        report.state_fields[i] = fmt::format(R"(,"state":{}{})",
+                                             make_json_string(readiness_to_string(state)),
+                                             make_compile_errors_field(ctx, keys[i], state));
     }
     return report;
 }
