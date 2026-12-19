@@ -740,9 +740,13 @@ auto defaults::deinit(rtti::context& ctx) -> bool
 {
     APPLOG_TRACE("{}::{}", hpp::type_name_str<defaults>(), __func__);
 
+    // Every asset init_assets keeps in a static is released here, while the renderer is up: a static left to the
+    // program's exit frees its GPU resources after the renderer has shut down, which crashes.
     font::default_regular() = {};
     material::default_color_map() = {};
     material::default_normal_map() = {};
+    model::default_material() = {};
+    model::fallback_material() = {};
     particle_emitter_component::default_material() = {};
     dynamic_renderer::default_strip_material() = {};
     default_textures::get().clear();
