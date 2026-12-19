@@ -120,9 +120,7 @@ public:
 class rounded_box_mesh_t
 {
 private:
-    using impl_t = merge_mesh_t<axis_swap_mesh_t<detail::box_faces_t>,
-                                uv_flip_mesh_t<axis_swap_mesh_t<detail::box_faces_t>>,
-                                detail::box_faces_t,
+    using impl_t = merge_mesh_t<detail::box_flat_faces_t,
                                 axis_swap_mesh_t<detail::box_edges_t>,
                                 axis_swap_mesh_t<detail::box_edges_t>,
                                 detail::box_edges_t,

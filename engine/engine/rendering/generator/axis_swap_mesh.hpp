@@ -9,6 +9,8 @@ namespace generator
 {
 
 /// Swaps any number of axis in the mesh.
+/// A swap of two axes mirrors the mesh: it then reverses the triangles' vertex order and flips the texture's u,
+/// so that the mesh still shows an image unmirrored.
 template<typename mesh_t>
 class axis_swap_mesh_t
 {
@@ -56,7 +58,7 @@ public:
     ///@param z Axis to be used as the z-axis
     axis_swap_mesh_t(mesh_t mesh, axis_t x, axis_t y, axis_t z)
         : transform_mesh_{std::move(mesh),
-                          [x, y, z](mesh_vertex_t& vertex)
+                          [x, y, z, mirror = is_mirror(x, y, z)](mesh_vertex_t& vertex)
                           {
                               vertex.position = gml::dvec3{vertex.position[static_cast<int>(x)],
                                                            vertex.position[static_cast<int>(y)],
@@ -64,15 +66,11 @@ public:
                               vertex.normal = gml::dvec3{vertex.normal[static_cast<int>(x)],
                                                          vertex.normal[static_cast<int>(y)],
                                                          vertex.normal[static_cast<int>(z)]};
+                              if(mirror)
+                                  vertex.tex_coord[0] = 1.0 - vertex.tex_coord[0];
                           }}
-        , flip_{true}
+        , flip_{is_mirror(x, y, z)}
     {
-        if(x != axis_t::X)
-            flip_ = !flip_;
-        if(y != axis_t::Y)
-            flip_ = !flip_;
-        if(z != axis_t::Z)
-            flip_ = !flip_;
     }
 
     triangles_t triangles() const noexcept
@@ -88,6 +86,12 @@ public:
     }
 
 private:
+    /// Whether the swap is a mirror: it keeps exactly one axis in place, so it exchanges the other two.
+    static bool is_mirror(axis_t x, axis_t y, axis_t z) noexcept
+    {
+        return (x == axis_t::X) + (y == axis_t::Y) + (z == axis_t::Z) == 1;
+    }
+
     bool flip_;
 };
 

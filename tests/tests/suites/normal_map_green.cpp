@@ -24,6 +24,7 @@
  */
 
 #include "../tests.h"
+#include "mesh_texture_frames.h"
 #include "normal_map_fixture.h"
 
 #include <asset_compiler/importers/mesh/mesh_import_materials.h>
@@ -834,34 +835,22 @@ auto import_model(unravel::asset_manager& am, const fs::path& file) -> bool
 /// area.
 auto measure_bitangents_down_the_image(const unravel::mesh::load_data& data) -> float
 {
-    const auto read = [&](bgfx::Attrib::Enum attribute, std::uint32_t vertex)
-    {
-        float value[4] = {};
-        bgfx::vertexUnpack(value, attribute, data.vertex_format, data.vertex_data.data(), vertex);
-        return math::vec3(value[0], value[1], value[2]);
-    };
+    const auto frames = measure_triangle_texture_frames(data);
     float along = 0.0f;
     float total = 0.0f;
-    for(const auto& triangle : data.triangle_data)
+    for(size_t i = 0; i < frames.size(); ++i)
     {
-        const auto a = triangle.indices[0];
-        const auto b = triangle.indices[1];
-        const auto c = triangle.indices[2];
-        const math::vec3 p = read(bgfx::Attrib::Position, b) - read(bgfx::Attrib::Position, a);
-        const math::vec3 q = read(bgfx::Attrib::Position, c) - read(bgfx::Attrib::Position, a);
-        const math::vec3 s = read(bgfx::Attrib::TexCoord0, b) - read(bgfx::Attrib::TexCoord0, a);
-        const math::vec3 t = read(bgfx::Attrib::TexCoord0, c) - read(bgfx::Attrib::TexCoord0, a);
-        const float determinant = s.x * t.y - t.x * s.y;
-        const float area = math::length(math::cross(p, q));
-        if(std::abs(determinant) < 1e-12f || area < 1e-12f)
+        const auto& frame = frames[i];
+        if(frame.area <= 0.0f)
         {
             continue;
         }
-        const math::vec3 down_the_image = math::normalize((q * s.x - p * t.x) / determinant);
-        const math::vec3 bitangent = math::normalize(read(bgfx::Attrib::Bitangent, a) + read(bgfx::Attrib::Bitangent, b) +
-                                                     read(bgfx::Attrib::Bitangent, c));
-        along += area * math::dot(down_the_image, bitangent);
-        total += area;
+        const auto& indices = data.triangle_data[i].indices;
+        const math::vec3 bitangent = math::normalize(read_vertex_vec3(data, bgfx::Attrib::Bitangent, indices[0]) +
+                                                     read_vertex_vec3(data, bgfx::Attrib::Bitangent, indices[1]) +
+                                                     read_vertex_vec3(data, bgfx::Attrib::Bitangent, indices[2]));
+        along += frame.area * math::dot(frame.down, bitangent);
+        total += frame.area;
     }
     return total > 0.0f ? along / total : 0.0f;
 }

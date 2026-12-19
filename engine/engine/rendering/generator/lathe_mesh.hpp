@@ -96,8 +96,10 @@ public:
 
             vertex.normal = gml::transform(q, gml::dvec3{normal[0], normal[1], 0.0});
 
-            vertex.tex_coord[0] = shapeVertex.tex_coord;
-            vertex.tex_coord[1] = angle / mesh_->sweep_;
+            // u runs around the axis and v along the profile, a quarter turn from the profile's own coordinate, so
+            // that an image reads upright and unmirrored on the side of a shape that stands along its axis.
+            vertex.tex_coord[0] = 1.0 - angle / mesh_->sweep_;
+            vertex.tex_coord[1] = shapeVertex.tex_coord;
 
             return vertex;
         }

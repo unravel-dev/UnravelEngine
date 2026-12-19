@@ -16,12 +16,15 @@
  *   - a compiled shape carries the distance field chain a bake of the generated mesh gives, and cards;
  *   - the plane keeps the triangles global illumination represents it by through compile and load;
  *   - a mesh built in code gets a field only when asked, by the create call or by mesh::generate_sdf.
+ *   - an image reads upright and unmirrored, seen from outside, on every face of the cubes and down the sides
+ *     of the round shapes, and no shape but the plane's lower sheet shows it mirrored.
  *
  * The compile checks run for a few shapes; --bench runs them for all. Every run compiles into a fresh folder
  * under app:/mesh_shapes and nothing is deleted.
  */
 
 #include "../tests.h"
+#include "mesh_texture_frames.h"
 
 #include <asset_compiler/asset_compiler.h>
 #include <engine/assets/asset_manager.h>
@@ -217,6 +220,53 @@ auto load_shape(const std::string& name) -> mesh_shape
     return shape;
 }
 
+/// How an image lies on one part of a shape seen from outside: its right and down directions, means weighted by
+/// area, and the share of the part's area that shows it unmirrored less the share that shows it mirrored.
+struct shape_texture_frame
+{
+    math::vec3 right{};
+    math::vec3 down{};
+    float unmirrored = 0.0f;
+};
+
+/// The frame of the triangles among @p frames whose outward normal @p is_in_part accepts.
+template<typename Part>
+auto sum_texture_frames(const std::vector<triangle_texture_frame>& frames, const Part& is_in_part) -> shape_texture_frame
+{
+    shape_texture_frame sum;
+    float area = 0.0f;
+    for(const auto& frame : frames)
+    {
+        if(frame.area <= 0.0f || !is_in_part(frame.normal))
+        {
+            continue;
+        }
+        sum.right += frame.right * frame.area;
+        sum.down += frame.down * frame.area;
+        sum.unmirrored += is_unmirrored(frame) ? frame.area : -frame.area;
+        area += frame.area;
+    }
+    if(area > 0.0f)
+    {
+        sum.right /= area;
+        sum.down /= area;
+        sum.unmirrored /= area;
+    }
+    return sum;
+}
+
+/// Checks that no part of the shape @p name built as @p data shows an image mirrored. The plane's lower sheet shows
+/// the upper sheet's image from behind, so the plane is left to test_plane_sheets_read_as_the_cube_top.
+void check_no_part_mirrored(const std::string& name, const mesh::load_data& data)
+{
+    if(name == "plane")
+    {
+        return;
+    }
+    const auto whole = sum_texture_frames(measure_triangle_texture_frames(data), [](const math::vec3&) { return true; });
+    check(whole.unmirrored > 0.99f, name + ": no part shows an image mirrored, seen from outside");
+}
+
 void test_shape_file(const built_in_shape& expected_shape)
 {
     const auto& name = expected_shape.name;
@@ -232,6 +282,7 @@ void test_shape_file(const built_in_shape& expected_shape)
     {
         return;
     }
+    check_no_part_mirrored(name, data);
     const auto bounds = data.bbox;
     mesh loaded;
     check(loaded.load_mesh(std::move(data), false), name + ": the load data loads");
@@ -444,6 +495,82 @@ void test_plane_gi_geometry(asset_manager& am, const fs::path& run_root)
           "the loaded plane hands the upward sheet to cards built at run time");
 }
 
+/// The texture frame of each triangle of the built-in shape @p name, built from its file.
+auto measure_built_in_shape(const std::string& name) -> std::vector<triangle_texture_frame>
+{
+    mesh::load_data data;
+    require(build_shape_load_data(load_shape(name), data), name + ": the file builds");
+    return measure_triangle_texture_frames(data);
+}
+
+/// Seen from outside, an image reads right along `right` and down along `down` on a face whose outward normal is
+/// `normal`.
+struct shape_face_frame
+{
+    const char* name;
+    math::vec3 normal;
+    math::vec3 right;
+    math::vec3 down;
+};
+
+const shape_face_frame CUBE_FACE_FRAMES[] = {
+    {"+x", {1, 0, 0}, {0, 0, 1}, {0, -1, 0}},
+    {"-x", {-1, 0, 0}, {0, 0, -1}, {0, -1, 0}},
+    {"+z", {0, 0, 1}, {-1, 0, 0}, {0, -1, 0}},
+    {"-z", {0, 0, -1}, {1, 0, 0}, {0, -1, 0}},
+    {"top", {0, 1, 0}, {1, 0, 0}, {0, 0, -1}},
+    {"bottom", {0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
+};
+
+/// Whether @p frame shows an image upright and unmirrored as @p face says, each measure above @p tolerance.
+auto reads_as(const shape_texture_frame& frame, const shape_face_frame& face, float tolerance) -> bool
+{
+    return math::dot(frame.right, face.right) > tolerance && math::dot(frame.down, face.down) > tolerance &&
+           frame.unmirrored > tolerance;
+}
+
+/// The frame of the triangles among @p frames that face along @p face.
+auto sum_face_frames(const std::vector<triangle_texture_frame>& frames, const shape_face_frame& face) -> shape_texture_frame
+{
+    return sum_texture_frames(frames, [&](const math::vec3& normal) { return math::dot(normal, face.normal) > 0.99f; });
+}
+
+void test_cube_faces_read_upright()
+{
+    std::printf("test_cube_faces_read_upright\n");
+    for(const std::string name : {"cube", "cube_rounded"})
+    {
+        const auto frames = measure_built_in_shape(name);
+        for(const auto& face : CUBE_FACE_FRAMES)
+        {
+            check(reads_as(sum_face_frames(frames, face), face, 0.9f),
+                  name + ": an image reads upright and unmirrored on the " + face.name + " face, seen from outside");
+        }
+    }
+}
+
+void test_round_sides_read_upright()
+{
+    std::printf("test_round_sides_read_upright\n");
+    for(const std::string name : {"sphere", "cylinder", "capsule_1m", "capsule_2m", "cone"})
+    {
+        const auto side =
+            sum_texture_frames(measure_built_in_shape(name), [](const math::vec3& n) { return std::abs(n.y) < 0.7f; });
+        check(math::dot(side.down, math::vec3(0.0f, -1.0f, 0.0f)) > 0.9f,
+              name + ": an image runs down the side as it runs down the image");
+    }
+}
+
+void test_plane_sheets_read_as_the_cube_top()
+{
+    std::printf("test_plane_sheets_read_as_the_cube_top\n");
+    const auto frames = measure_built_in_shape("plane");
+    const auto& top = CUBE_FACE_FRAMES[4];
+    check(reads_as(sum_face_frames(frames, top), top, 0.99f), "plane: an image reads on the upper sheet as on the cube's top");
+    const auto lower = sum_texture_frames(frames, [](const math::vec3& n) { return n.y < -0.99f; });
+    check(lower.unmirrored < -0.99f, "plane: the lower sheet shows the upper sheet's image from behind, mirrored");
+}
+
 void test_field_on_request()
 {
     std::printf("test_field_on_request\n");
@@ -473,6 +600,9 @@ void run_mesh_shapes_suite(rtti::context& ctx)
     RUN_CASE(test_meta_files(shapes));
     RUN_CASE(test_key_rule(ctx, shapes));
     RUN_CASE(test_field_on_request());
+    RUN_CASE(test_cube_faces_read_upright());
+    RUN_CASE(test_round_sides_read_upright());
+    RUN_CASE(test_plane_sheets_read_as_the_cube_top());
     RUN_CASE(test_compiled_shapes(am, shapes, run_root));
     RUN_CASE(test_plane_gi_geometry(am, run_root));
 }

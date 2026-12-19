@@ -255,6 +255,9 @@ default; scene deserialization registers handles deferred
 Built-in shapes are `engine_data/data/meshes/<name>.emesh` files: a `mesh_shape` description
 (`engine/engine/rendering/mesh_shape.h`) that the mesh importer builds, so the compile bakes their
 distance fields and cards like any model.
+Their texture coordinates read an image upright from outside on every face of the cubes and run
+around the axis of the lathed shapes, upright on their sides. No shape shows an image mirrored but the
+plane's lower sheet, which shows the upper sheet's image from behind. The `mesh shapes` suite checks it.
 
 ## Procedures
 

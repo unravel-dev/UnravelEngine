@@ -383,7 +383,10 @@ inline auto get_mesh_shape_generator_version() -> uint64_t
     // 1: the generators the built-in shapes first shipped with.
     // 2: the plane's lower sheet is its upper sheet wound the other way, so both sheets hold the same texture
     //    coordinates at each point.
-    return 2;
+    // 3: a texture reads upright and unmirrored from outside on every face of the cubes and on the rounded cube's
+    //    edges and corners, and runs around the axis of the lathed shapes (sphere, cylinder, capsule, cone,
+    //    torus), upright on their sides.
+    return 3;
 }
 
 template<>

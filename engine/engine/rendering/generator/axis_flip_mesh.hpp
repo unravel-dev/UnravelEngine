@@ -8,8 +8,8 @@ namespace generator
 {
 
 /// Flips (mirrors) the mesh along one or more axis.
-/// Texture coordinates are not flipped.
-/// Also reverses triangle vertex order if needed.
+/// A flip of one or three axes mirrors the mesh: it then reverses the triangles' vertex order and flips the
+/// texture's u, so that the mesh still shows an image unmirrored.
 template<typename mesh_t>
 class axis_flip_mesh_t
 {
@@ -59,6 +59,8 @@ public:
         : transform_mesh_{std::move(mesh),
                           [x, y, z](mesh_vertex_t& vertex)
                           {
+                              if((x != y) != z)
+                                  vertex.tex_coord[0] = 1.0 - vertex.tex_coord[0];
                               if(x)
                               {
                                   vertex.position[0] *= -1.0;
@@ -77,14 +79,8 @@ public:
                                   vertex.normal[2] *= -1.0;
                               }
                           }}
-        , flip_{false}
+        , flip_{(x != y) != z}
     {
-        if(x)
-            flip_ = !flip_;
-        if(y)
-            flip_ = !flip_;
-        if(z)
-            flip_ = !flip_;
     }
 
     triangles_t triangles() const noexcept

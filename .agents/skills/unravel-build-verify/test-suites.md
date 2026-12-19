@@ -123,7 +123,7 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 | `gi constants / reference oracle` | GI constants in C++ against the shader mirror, the reference tracer, GI shader compiles |
 | `gi bake / sdf / clipmap` | surface cache bake, distance fields, clipmap invariants |
 | `raytracing backends` | the engine's BVH and Embree (`engine/core/raytracing`) on every backend the build has |
-| `mesh shapes` | the built-in shapes (`engine_data/data/meshes`, `engine/engine/rendering/mesh_shape.h`) and their compile |
+| `mesh shapes` | the built-in shapes (`engine_data/data/meshes`, `engine/engine/rendering/mesh_shape.h`), their compile, and how an image lies on them: upright and unmirrored from outside on every face of the cubes and down the round sides |
 | `mesh skinning` | baking a skin into mesh load data |
 | `skinning palettes` | the CPU side of the skinning palette buffer |
 | `instanced draws` | scripted instance draws (`Graphics.DrawMeshInstanced`) |

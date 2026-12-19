@@ -27,11 +27,7 @@ box_corners_t::box_corners_t(const gml::dvec3& size, double radius, int slices)
 
 rounded_box_mesh_t::rounded_box_mesh_t(double radius, const gml::dvec3& size, int slices, const gml::ivec3& segments)
     : merge_mesh_{
-          {{{size[1], size[2]}, {segments[1], segments[2]}, size[0] + radius}, axis_t::Z, axis_t::X, axis_t::Y},
-          {{{{size[0], size[2]}, {segments[0], segments[2]}, size[1] + radius}, axis_t::X, axis_t::Z, axis_t::Y},
-           true,
-           false},
-          {{size[0], size[1]}, {segments[0], segments[1]}, size[2] + radius},
+          {size, segments, radius},
           {{{size[2], size[1], size[0]}, radius, slices, segments[0]}, axis_t::Z, axis_t::Y, axis_t::X},
           {{{size[0], size[2], size[1]}, radius, slices, segments[1]}, axis_t::X, axis_t::Z, axis_t::Y},
           {size, radius, slices, segments[2]},

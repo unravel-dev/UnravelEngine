@@ -39,14 +39,46 @@ public:
     }
 };
 
+/// A box's two faces across one axis, at +delta and -delta. The face at -delta is the face at +delta, unturned,
+/// carried half a turn about the x axis, so that both read unmirrored from outside.
 class box_faces_t
 {
 private:
-    using impl_t = merge_mesh_t<box_face_t, uv_flip_mesh_t<flip_mesh_t<box_face_t>>>;
+    using impl_t = merge_mesh_t<uv_flip_mesh_t<box_face_t>, uv_flip_mesh_t<flip_mesh_t<box_face_t>>>;
     impl_t merge_mesh_;
 
 public:
-    box_faces_t(const gml::dvec2& size, const gml::ivec2& segments, double delta);
+    /// @param turn_front Turns the texture of the face at +delta half a turn.
+    box_faces_t(const gml::dvec2& size, const gml::ivec2& segments, double delta, bool turn_front);
+
+    using triangles_t = typename impl_t::triangles_t;
+
+    triangles_t triangles() const noexcept
+    {
+        return merge_mesh_.triangles();
+    }
+
+    using vertices_t = typename impl_t::vertices_t;
+
+    vertices_t vertices() const noexcept
+    {
+        return merge_mesh_.vertices();
+    }
+};
+
+/// The six flat faces of a box centered at origin, with +z up: an image reads upright and unmirrored on each
+/// from outside.
+class box_flat_faces_t
+{
+private:
+    using impl_t = merge_mesh_t<axis_swap_mesh_t<box_faces_t>, axis_swap_mesh_t<box_faces_t>, box_faces_t>;
+    impl_t merge_mesh_;
+
+public:
+    /// @param size Half of the side length of the faces in x (0), y (1) and z (2) direction.
+    /// @param segments The number of segments in x (0), y (1) and z (2) direction.
+    /// @param outset How much farther from the center than @p size each face lies.
+    box_flat_faces_t(const gml::dvec3& size, const gml::ivec3& segments, double outset);
 
     using triangles_t = typename impl_t::triangles_t;
 
@@ -69,10 +101,8 @@ public:
 class box_mesh_t
 {
 private:
-    using impl_t = merge_mesh_t<axis_swap_mesh_t<detail::box_faces_t>,
-                                uv_flip_mesh_t<axis_swap_mesh_t<detail::box_faces_t>>,
-                                detail::box_faces_t>;
-    impl_t merge_mesh_;
+    using impl_t = detail::box_flat_faces_t;
+    impl_t faces_;
 
 public:
     /// @param size Half of the side length in x (0), y (1) and z (2) direction.
@@ -85,14 +115,14 @@ public:
 
     triangles_t triangles() const noexcept
     {
-        return merge_mesh_.triangles();
+        return faces_.triangles();
     }
 
     using vertices_t = typename impl_t::vertices_t;
 
     vertices_t vertices() const noexcept
     {
-        return merge_mesh_.vertices();
+        return faces_.vertices();
     }
 };
 } // namespace generator
