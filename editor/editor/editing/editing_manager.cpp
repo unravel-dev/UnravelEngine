@@ -128,6 +128,7 @@ auto editing_manager::init(rtti::context& ctx) -> bool
                                this,
                                &editing_manager::on_frame_run_script_hooks);
     ev.on_script_recompile.connect(sentinel_, 1000, this, &editing_manager::on_script_recompile);
+    ev.on_graphics_device_lost.connect(sentinel_, 0, this, &editing_manager::on_graphics_device_lost);
 
     // The editor shows what scripts draw with Gizmos; the player keeps the list off and stores nothing.
     ctx.get_cached<rendering_system>().get_debug_draws().set_enabled(true);
@@ -246,6 +247,11 @@ void editing_manager::on_play_begin(rtti::context& ctx)
         cache.scn = nullptr;
         break;
     }
+}
+
+void editing_manager::on_graphics_device_lost(rtti::context& ctx)
+{
+    editor_actions::recover_from_lost_device(ctx);
 }
 
 void editing_manager::on_play_after_end(rtti::context& ctx)

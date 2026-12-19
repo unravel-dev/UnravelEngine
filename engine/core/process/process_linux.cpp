@@ -61,6 +61,11 @@ auto get_current_process_id() -> std::uint64_t
     return static_cast<std::uint64_t>(getpid());
 }
 
+auto can_spawn_replacement() -> bool
+{
+    return true;
+}
+
 auto spawn_replacement(const std::vector<std::string>& arguments,
                        std::uint32_t restart_count,
                        const std::function<bool()>& release_resources) -> restart_result

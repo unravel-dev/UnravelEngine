@@ -68,6 +68,7 @@
 #include <engine/saves/save_slots.h>
 #include <filedialog/filedialog.h>
 #include <filesystem/filesystem.h>
+#include <ospp/message_box.h>
 #include <filesystem/watcher.h>
 #include <subprocess/subprocess.hpp>
 
@@ -1164,6 +1165,110 @@ auto editor_actions::restart_editor(rtti::context& ctx) -> bool
     (void)ctx;
     APPLOG_INFO("Editor restart requested from menu (reason=user_menu)");
     return engine::request_restart();
+}
+
+// Named, not anonymous: the unity build joins sources and their anonymous namespaces.
+namespace lost_device_detail
+{
+/// What the user chose to do after the graphics device was lost. The editor then restarts, or quits where it cannot
+/// start again (engine::can_restart) or the user chose to.
+enum class choice
+{
+    save,
+    skip_save,
+    quit,
+};
+
+/// The buttons the user chooses among: to save the unsaved work first or not, and to restart the editor where it can
+/// start again, or to quit. The first is the default.
+auto get_buttons(bool has_unsaved, bool can_restart) -> std::vector<os::message_box::button>
+{
+    const auto id = [](choice c)
+    {
+        return static_cast<int>(c);
+    };
+    if(has_unsaved && can_restart)
+    {
+        return {{id(choice::save), "Save and Restart", true, true},
+                {id(choice::skip_save), "Restart Without Saving"},
+                {id(choice::quit), "Quit Without Saving"}};
+    }
+    if(has_unsaved)
+    {
+        return {{id(choice::save), "Save and Quit", true, true}, {id(choice::quit), "Quit Without Saving"}};
+    }
+    if(can_restart)
+    {
+        return {{id(choice::skip_save), "Restart", true, true}, {id(choice::quit), "Quit"}};
+    }
+    return {{id(choice::quit), "Quit", true, true}};
+}
+
+/// The question under the news of the lost device.
+auto get_question(bool has_unsaved, bool can_restart, bool save_failed) -> std::string
+{
+    if(save_failed)
+    {
+        return "Your changes could not be saved, and they are still in memory. Try saving again?";
+    }
+    if(has_unsaved)
+    {
+        return can_restart ? "Your unsaved changes are still in memory. Save them before the editor restarts?"
+                           : "Your unsaved changes are still in memory. Save them before the editor closes?";
+    }
+    return can_restart ? "Restart the editor?" : "The editor closes now.";
+}
+
+/// Asks the user, in a box the system draws, what to do with the unsaved work before the editor restarts or quits.
+/// Closing the box keeps the work.
+auto ask(bool has_unsaved, bool can_restart, bool save_failed) -> choice
+{
+    const auto buttons = get_buttons(has_unsaved, can_restart);
+    const int answer = os::message_box::ask(os::message_box::kind::error,
+                                            "Graphics Device Lost",
+                                            "The graphics device stopped working, so the editor cannot draw anymore. "
+                                            "The log names the cause the driver reported.\n\n" +
+                                                get_question(has_unsaved, can_restart, save_failed),
+                                            buttons);
+    if(answer < 0)
+    {
+        // The system cannot show a box: the first button keeps the work, and after a failed save the editor goes on
+        // without saving, since asking again would never end.
+        return save_failed ? choice::skip_save : static_cast<choice>(buttons.front().id);
+    }
+    return static_cast<choice>(answer);
+}
+} // namespace lost_device_detail
+
+auto editor_actions::save_open_work(rtti::context& ctx) -> bool
+{
+    auto& em = ctx.get_cached<editing_manager>();
+    // The scene saves only outside prefab mode. A failed prefab write logs why and stays in prefab mode, with its
+    // edits.
+    em.exit_prefab_mode(ctx, editing_manager::save_option::yes);
+    if(em.is_prefab_mode())
+    {
+        return false;
+    }
+    return !em.has_unsaved_changes() || save_scene(ctx);
+}
+
+void editor_actions::recover_from_lost_device(rtti::context& ctx)
+{
+    using lost_device_detail::choice;
+    ctx.get_cached<play_mode>().set_active(ctx, false);
+    const bool can_restart = engine::can_restart();
+    auto answer = lost_device_detail::ask(ctx.get_cached<editing_manager>().has_unsaved_work(), can_restart, false);
+    while(answer == choice::save && !save_open_work(ctx))
+    {
+        answer = lost_device_detail::ask(true, can_restart, true);
+    }
+    if(answer == choice::quit || !can_restart)
+    {
+        engine::interrupt();
+        return;
+    }
+    engine::request_restart();
 }
 
 // Named, not anonymous: the unity build joins sources and their anonymous namespaces.

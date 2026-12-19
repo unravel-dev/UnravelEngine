@@ -1,0 +1,66 @@
+D3D12: a pipeline state the device did not create is not cached
+
+When CreateGraphicsPipelineState or CreateComputePipelineState fails (the device was lost earlier in the frame),
+finishPipelineState reported Fatal::InvalidShader and, when the callback returned, went on with the NULL state: it
+added it to the state cache, whose debug check reads its reference count, and asked it for its cached blob. Both
+dereference NULL on the render thread, so a device lost in a frame that creates a new pipeline state crashed the
+program instead of moving to the Noop renderer at the end of the frame.
+
+- finishPipelineState adds a state to the cache and writes its blob only when the device created it.
+- A failed state whose result says the device is lost reports Fatal::DeviceLost with its cause, once, instead of
+  Fatal::InvalidShader: the loss shows here before the swap chain presents.
+- Once the device is lost, no pipeline state is created for the rest of the frame.
+
+diff --git a/src/renderer_d3d12.cpp b/src/renderer_d3d12.cpp
+--- a/src/renderer_d3d12.cpp
++++ b/src/renderer_d3d12.cpp
+@@ -4639,6 +4639,12 @@ namespace bgfx { namespace d3d12
+ 
+ 		PipelineRequestD3D12* pipelineRequest(uint32_t _hash, PipelineRequestD3D12& _immediate)
+ 		{
++			// A lost device creates nothing: the frame draws nothing, and at its end bgfx moves to the Noop renderer.
++			if (m_lost)
++			{
++				return NULL;
++			}
++
+ 			if (!m_pipelineRequestsDeferred)
+ 			{
+ 				return &_immediate;
+@@ -4875,23 +4881,28 @@ namespace bgfx { namespace d3d12
+ 
+ 		ID3D12PipelineState* finishPipelineState(PipelineRequestD3D12& _request)
+ 		{
+-			BGFX_FATAL(NULL != _request.m_pso
++			// A device lost before the swap chain presents shows first here: it is reported as lost, with its cause.
++			BGFX_FATAL(NULL != _request.m_pso || handleDeviceLost(_request.m_result)
+ 				, Fatal::InvalidShader
+ 				, "Failed to create %s PSO (HRESULT 0x%08x)!"
+ 				, _request.m_compute ? "compute" : "graphics"
+ 				, _request.m_result
+ 				);
+ 
+-			m_pipelineStateCache.add(_request.m_hash, _request.m_pso);
++			// A state the device did not create is neither kept nor written to the cache: a later frame asks for it again.
++			if (NULL != _request.m_pso)
++			{
++				m_pipelineStateCache.add(_request.m_hash, _request.m_pso);
+ 
+-			ID3DBlob* blob;
+-			HRESULT hr = _request.m_pso->GetCachedBlob(&blob);
++				ID3DBlob* blob;
++				HRESULT hr = _request.m_pso->GetCachedBlob(&blob);
+ 
+-			if (SUCCEEDED(hr) )
+-			{
+-				g_callback->cacheWrite(_request.m_hash, blob->GetBufferPointer(), (uint32_t)blob->GetBufferSize() );
++				if (SUCCEEDED(hr) )
++				{
++					g_callback->cacheWrite(_request.m_hash, blob->GetBufferPointer(), (uint32_t)blob->GetBufferSize() );
+ 
+-				DX_RELEASE(blob, 0);
++					DX_RELEASE(blob, 0);
++				}
+ 			}
+ 
+ 			if (NULL != _request.m_cachedData)

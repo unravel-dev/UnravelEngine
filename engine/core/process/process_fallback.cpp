@@ -27,6 +27,11 @@ auto get_current_process_id() -> std::uint64_t
     return 0;
 }
 
+auto can_spawn_replacement() -> bool
+{
+    return false;
+}
+
 auto spawn_replacement(const std::vector<std::string>& arguments,
                        std::uint32_t restart_count,
                        const std::function<bool()>& release_resources) -> restart_result

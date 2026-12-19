@@ -88,6 +88,9 @@ struct editing_manager
     void on_play_before_begin(rtti::context& ctx);
     void on_play_begin(rtti::context& ctx);
     void on_play_after_end(rtti::context& ctx);
+    /// The engine reports the graphics device lost: the editor asks what to do with the unsaved work
+    /// (editor_actions::recover_from_lost_device).
+    void on_graphics_device_lost(rtti::context& ctx);
     void on_frame_update(rtti::context& ctx, const frame_times& times);
     /**
      * @brief Runs the scripts' editor hooks of the frame: OnValidate of the scripts whose values were loaded, then
@@ -535,6 +538,11 @@ struct editing_manager
     void break_undo_merge();
     /// Whether anything was edited in prefab mode since it was entered or last saved.
     auto has_unsaved_prefab_changes() const -> bool { return prefab_has_unsaved_changes_; }
+    /// Whether the open scene, or the prefab open in prefab mode, has changes that are not saved.
+    auto has_unsaved_work() const -> bool
+    {
+        return has_unsaved_changes_ || (is_prefab_mode() && prefab_has_unsaved_changes_);
+    }
 
     void clear(bool clear_unsaved = true);
 

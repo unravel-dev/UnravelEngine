@@ -163,7 +163,8 @@ endfunction()
 # The Windows settings of every executable the build ships, merged into its manifest by the linker. The process's
 # code page is UTF-8, so a narrow path or command line holds any name: a game installed under a folder outside the
 # system's code page finds its data, and a tool reads the path the editor passed it. Paths may also pass 260
-# characters where the system allows them.
+# characters where the system allows them. The common controls are version 6, so the message boxes ospp shows are
+# task dialogs, whose buttons fit their labels.
 set(UNRAVEL_WINDOWS_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/rc/UnravelEngine.manifest")
 function(unravel_add_windows_manifest target)
   if(WIN32 AND NOT MINGW)

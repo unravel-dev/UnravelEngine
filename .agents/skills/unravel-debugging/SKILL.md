@@ -51,8 +51,15 @@ Crashes, hangs and logs
   breakpoints on the destructive entry points (cdb), then build a stress that drives that
   interleaving. Do not loop restarts. Work that frees state others hold across a wait is queued
   with `invoke_on_process`.
-- `<bin>/CrashLog.txt` is append-only, older crashes above; on Windows `CrashLog.dmp` beside
-  it is the last crash's minidump.
+- `<bin>/CrashLog.txt` is append-only, older crashes above: the crash just reproduced is the
+  last `FATAL CRASH` block, and the first one can be months old. On Windows `CrashLog.dmp`
+  beside it is the last crash's minidump.
+- A lost device logs `[Device Lost]` with the driver's cause; at the end of that frame bgfx
+  moves to its Noop renderer and the program runs on, drawing nothing. The next frame the engine
+  raises `on_graphics_device_lost`: the editor stops play and asks in a system dialog whether to
+  save, then restarts or quits (`editor_actions::recover_from_lost_device`). A crash right after
+  the loss is an object created in that frame and used although it failed (bgfx patch 0007 for
+  D3D12 pipeline states).
 - The editor and the runner write `<bin>/Log.txt`, rewritten by the next program started from
   that folder; a player writes `user:/logs/Log.txt`, or beside its binary with `--log-here`
   (always on Android). The file is flushed only on errors: reading logs and waiting on an

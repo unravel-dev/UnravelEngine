@@ -69,6 +69,12 @@ struct engine
      */
     static auto request_restart() -> bool;
 
+    /**
+     * @brief Whether request_restart() can start the application again on this platform: not on macOS, Android or
+     * in the browser, where the application does not start again.
+     */
+    static auto can_restart() -> bool;
+
     static auto deinit() -> bool;
     static auto destroy() -> bool;
     static auto process() -> int;

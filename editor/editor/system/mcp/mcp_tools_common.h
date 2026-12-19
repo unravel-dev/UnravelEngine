@@ -696,7 +696,7 @@ inline auto release_unsaved_work(rtti::context& ctx, bool discard, std::string& 
     auto& em = ctx.get_cached<editing_manager>();
     const bool scene_unsaved = em.has_unsaved_changes();
     const bool prefab_unsaved = em.is_prefab_mode() && em.has_unsaved_prefab_changes();
-    if((scene_unsaved || prefab_unsaved) && !discard)
+    if(em.has_unsaved_work() && !discard)
     {
         error = std::string("Unsaved ") +
                 (scene_unsaved && prefab_unsaved ? "scene and prefab edits"

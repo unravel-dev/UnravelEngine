@@ -104,6 +104,11 @@ struct events
     hpp::event<void(rtti::context&)> on_app_enter_foreground;
     hpp::event<void(rtti::context&)> on_app_low_memory;
 
+    /// The backend lost the graphics device (gfx::is_device_lost): raised once, at the start of the next frame.
+    /// Nothing draws from then on, while the program keeps its state; the host saves what it can and starts again
+    /// or quits.
+    hpp::event<void(rtti::context&)> on_graphics_device_lost;
+
     hpp::event<void(rtti::context&, const std::string& protocol, uint64_t version)> on_script_recompile;
 
     /// The script system loaded the library named @p library ("engine", "app"). Libraries built against it load

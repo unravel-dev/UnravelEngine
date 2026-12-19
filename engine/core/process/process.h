@@ -50,6 +50,12 @@ struct restart_result
 [[nodiscard]] auto get_current_process_id() -> std::uint64_t;
 
 /**
+ * @brief Whether this platform can start a replacement of the current executable (@ref spawn_replacement): Windows
+ * and Linux, not macOS, Android or the browser.
+ */
+[[nodiscard]] auto can_spawn_replacement() -> bool;
+
+/**
  * @brief Hands off to a restarted instance of the current executable.
  *
  * Platform chooses sibling spawn vs in-place exec and invokes @p release_resources

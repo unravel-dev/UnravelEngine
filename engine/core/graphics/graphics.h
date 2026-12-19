@@ -22,6 +22,15 @@ bool init(bgfx::Init init_data);
 /**/
 void shutdown();
 
+/**
+ * @brief Whether the backend reported the graphics device lost since @ref init.
+ *
+ * bgfx renders with its Noop renderer from the end of that frame: the program runs on, keeps its state and draws
+ * nothing until it starts the backend again. Set on the render thread; any thread may read it. The engine raises
+ * events::on_graphics_device_lost from it.
+ */
+auto is_device_lost() -> bool;
+
 /// Policy when @ref eviction::reclaim_for reports insufficient headroom before a GPU texture
 /// allocation (render targets / compute-write surfaces).
 enum class allocation_failure_policy : std::uint8_t

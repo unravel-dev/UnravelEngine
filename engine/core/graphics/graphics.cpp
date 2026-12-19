@@ -10,6 +10,7 @@
 #include <concurrency/threading_mode.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstdarg>
 #include <mutex>
@@ -60,6 +61,9 @@ struct context_data
     allocation_failure_policy allocation_policy = allocation_failure_policy::skip_with_fallback;
 
 } s_context;
+
+/// Set by the backend's fatal callback, which runs on the render thread.
+std::atomic<bool> s_device_lost{false};
 
 auto create_fallback_texture() -> bgfx::TextureHandle
 {
@@ -218,6 +222,7 @@ struct gfx_callback final : public bgfx::CallbackI
             }
             case bgfx::Fatal::DeviceLost:
             {
+                s_device_lost = true;
                 std::string error_msg = "[Device Lost] " + std::string(_str);
                 log("error", error_msg, _filePath, _line);
                 break;
@@ -498,6 +503,7 @@ bool init(bgfx::Init init_data)
         bgfx::renderFrame();
     }
 #endif
+    s_device_lost = false;
     s_context.initted = bgfx::init(init_data);
     if(!s_context.initted)
     {
@@ -540,6 +546,11 @@ bool init(bgfx::Init init_data)
         }
     }
     return s_context.initted;
+}
+
+auto is_device_lost() -> bool
+{
+    return s_device_lost;
 }
 
 uint32_t frame(uint8_t _flags)

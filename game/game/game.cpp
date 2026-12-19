@@ -1,6 +1,7 @@
 #include "game.h"
 
 #include <engine/engine.h>
+#include <engine/events.h>
 #include <engine/loading_screen.h>
 #include <engine/play_mode.h>
 #include <engine/rendering/display_manager.h>
@@ -98,6 +99,41 @@ void show_start_failure(const std::string& message)
 #else
     (void)message;
 #endif
+}
+
+/// Tells the player that the graphics device was lost and, where the game can start again (engine::can_restart),
+/// asks whether to restart; elsewhere says the game closes. Closing the box, or a box the system cannot show, is no.
+/// A browser page says itself that the game ended.
+auto player_chose_restart() -> bool
+{
+#if UNRAVEL_PLATFORM_EMSCRIPTEN
+    return false;
+#else
+    const auto& title = get_start_report().title;
+    const std::string lost = "The graphics device stopped working, so the game cannot draw anymore.";
+    if(!engine::can_restart())
+    {
+        os::message_box::show(os::message_box::kind::error, title, lost + "\n\nThe game closes now.");
+        return false;
+    }
+    constexpr int restart = 0;
+    constexpr int quit = 1;
+    return os::message_box::ask(os::message_box::kind::error,
+                                title,
+                                lost + "\n\nRestart the game?",
+                                {{restart, "Restart", true, false}, {quit, "Quit", false, true}}) == restart;
+#endif
+}
+
+/// The game draws nothing after the graphics device is lost: it restarts, which starts a new device, or quits.
+void answer_lost_device(rtti::context& /*ctx*/)
+{
+    if(player_chose_restart())
+    {
+        engine::request_restart();
+        return;
+    }
+    engine::interrupt();
 }
 
 /// A feature --graphics-off can turn off: its name and the limit that turns it off.
@@ -408,6 +444,7 @@ auto game::init(const cmd_line::parser& parser) -> bool
     {
         show_start_failure(to_text(reason));
     });
+    ctx.get_cached<events>().on_graphics_device_lost.connect(&answer_lost_device);
 
     ls.begin_module("Game Files");
     if(!ls.check(extract_bundled_files()))

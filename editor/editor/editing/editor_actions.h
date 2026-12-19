@@ -196,6 +196,23 @@ struct editor_actions
     static auto reload_project(rtti::context& ctx) -> bool;
     static auto restart_editor(rtti::context& ctx) -> bool;
 
+    /**
+     * @brief Saves the prefab open in prefab mode and leaves prefab mode, then saves the open scene as save_scene
+     * does: an untitled scene asks where, in a dialog the system draws. Shows nothing the editor draws, so it works
+     * when the editor cannot draw.
+     * @return False when something stays unsaved: a write failed, which keeps prefab mode and its edits, or the user
+     * cancelled the location of an untitled scene.
+     */
+    static auto save_open_work(rtti::context& ctx) -> bool;
+
+    /**
+     * @brief What the editor does once the graphics device is lost and it draws nothing more: stops play, which
+     * brings the edited scene back, asks in a box the system draws whether to save the unsaved work, then restarts
+     * the editor, which starts a new device, or quits; it quits where it cannot start again (engine::can_restart).
+     * Asks again when the work could not be saved.
+     */
+    static void recover_from_lost_device(rtti::context& ctx);
+
     /// The folder the game keeps its preferences and saves in (user:/). The game deployed for this computer uses the
     /// same folder.
     static auto get_game_data_folder() -> fs::path;

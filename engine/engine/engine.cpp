@@ -53,6 +53,8 @@
 #include <simulation/simulation.h>
 
 #include <filesystem/filesystem.h>
+#include <graphics/graphics.h>
+#include <process/process.h>
 #include <raytracing/backend.h>
 namespace unravel
 {
@@ -128,6 +130,20 @@ auto context_ptr() -> rtti::context*&
 }
 std::atomic<bool> is_shutting_down{false};
 std::atomic<bool> is_restart_requested{false};
+/// Whether on_graphics_device_lost was raised. A process starts the backend once, so it loses a device once.
+bool is_device_loss_raised{false};
+
+/// Raises on_graphics_device_lost once, the first frame after the backend lost the graphics device.
+void raise_graphics_device_lost(rtti::context& ctx, events& ev)
+{
+    if(is_device_loss_raised || !gfx::is_device_lost())
+    {
+        return;
+    }
+    is_device_loss_raised = true;
+    APPLOG_WARNING("The graphics device was lost, so nothing draws from now on.");
+    ev.on_graphics_device_lost(ctx);
+}
 
 /// Whether the main window shows anything. While it is minimized its frames wait for the simulation's inactive fps,
 /// which the player sets unless the game runs in the background (display_manager::set_run_in_background). A host
@@ -883,6 +899,8 @@ auto engine::process() -> int
             thr.process();
         }
 
+        raise_graphics_device_lost(ctx, ev);
+
         ctx.get_cached<asset_manager>().free_retired_handle_states();
 
         sim.run_one_frame(is_main_window_shown(rend));
@@ -1012,6 +1030,11 @@ auto engine::request_restart() -> bool
     is_restart_requested = true;
     is_shutting_down = true;
     return true;
+}
+
+auto engine::can_restart() -> bool
+{
+    return process::can_spawn_replacement();
 }
 
 } // namespace unravel
