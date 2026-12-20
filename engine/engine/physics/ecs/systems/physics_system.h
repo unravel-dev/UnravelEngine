@@ -111,6 +111,8 @@ public:
     static void on_destroy_joint_component(entt::registry& r, entt::entity e);
     static void on_create_ragdoll_component(entt::registry& r, entt::entity e);
     static void on_destroy_ragdoll_component(entt::registry& r, entt::entity e);
+    static void on_create_destructible_component(entt::registry& r, entt::entity e);
+    static void on_destroy_destructible_component(entt::registry& r, entt::entity e);
 
     /// World gravity while playing. Outside play it is the project setting, and setting it changes nothing.
     void set_gravity(const math::vec3& gravity);

@@ -15,6 +15,7 @@
 #include <engine/physics/physics_material.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/rendering/mesh.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/rendering/ecs/components/text_component.h>
@@ -1192,6 +1193,7 @@ auto codecs() -> const std::unordered_map<entt::id_type, value_codec>&
         add(entt::type_id<asset_handle<physics_material>>(), make_handle_codec<physics_material>());
         add(entt::type_id<asset_handle<foliage_type>>(), make_handle_codec<foliage_type>());
         add(entt::type_id<asset_handle<foliage_store>>(), make_handle_codec<foliage_store>());
+        add(entt::type_id<asset_handle<destructible>>(), make_handle_codec<destructible>());
         add(entt::type_id<asset_handle<font>>(), make_handle_codec<font>());
         add(entt::type_id<asset_handle<audio_clip>>(), make_handle_codec<audio_clip>());
         add(entt::type_id<asset_handle<video_clip>>(), make_handle_codec<video_clip>());

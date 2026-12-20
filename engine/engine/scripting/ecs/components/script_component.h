@@ -14,6 +14,7 @@
 namespace unravel
 {
 struct animation_event_hit;
+struct destructible_break;
 
 /**
  * @class script_component
@@ -195,6 +196,8 @@ public:
 
     /// Tells every script on the entity that a joint it takes part in broke.
     void on_joint_break(entt::handle joint, entt::handle body_a, entt::handle body_b, float force, float torque);
+    /// Tells the scripts that a part broke off the destructible on this entity.
+    void on_destructible_break(const destructible_break& record);
 
     /// Tells every script on the entity what happened to the particles of the emitter on entity @p emitter
     /// (OnParticleEvents).

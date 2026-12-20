@@ -53,6 +53,8 @@
 #include <engine/physics/physics_material.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/physics/destruction/destructible.h>
+#include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/ui/style_sheet.h>
 #include <engine/scripting/ecs/systems/script_system.h>
@@ -2026,6 +2028,7 @@ void for_each_browser_asset_type(Visitor&& visit)
                        physics_material,
                        foliage_type,
                        foliage_store,
+                       destructible,
                        ui_tree,
                        style_sheet,
                        audio_clip,
@@ -2508,6 +2511,50 @@ auto editor_actions::auto_setup_ragdoll(rtti::context& ctx, entt::handle owner, 
     detail::apply_setup(ctx, owner, setup.build);
     setup.is_changed = true;
     return setup;
+}
+
+auto editor_actions::find_destructible_from_model_problem(rtti::context& ctx, entt::handle owner) -> std::string
+{
+    if(ctx.get_cached<play_mode>().is_active())
+    {
+        return "A Destructible is made from a model in edit mode only: stop play first.";
+    }
+    if(!owner || !owner.all_of<destructible_component, model_component>())
+    {
+        return "The entity needs a Destructible and a Model component.";
+    }
+    if(owner.get<model_component>().get_model().get_lod(0).id().empty())
+    {
+        return "The Model component draws no mesh yet. Pick its mesh first.";
+    }
+    return {};
+}
+
+auto editor_actions::make_destructible_from_model(rtti::context& ctx, entt::handle owner)
+    -> destructible_from_model_result
+{
+    destructible_from_model_result made;
+    made.error = find_destructible_from_model_problem(ctx, owner);
+    if(!made.error.empty())
+    {
+        return made;
+    }
+    const auto model = owner.get<model_component>().get_model().get_lod(0);
+    const auto* transform = owner.try_get<transform_component>();
+    const math::vec3 scale = transform != nullptr ? transform->get_scale_global() : math::vec3(1.0f);
+    made.asset = asset_actions::get_or_create_destructible_for_model(ctx, model, scale);
+    if(!made.asset)
+    {
+        made.error = fmt::format("The Destructible of {} could not be saved in the project.", model.name());
+        return made;
+    }
+    const auto type = entt::resolve<destructible_component>();
+    auto state_before = prefab_override_context::save_component_state(owner, type);
+    owner.get<destructible_component>().set_asset(made.asset);
+    ctx.get_cached<editing_manager>().do_action(
+        "Make Destructible From Model",
+        std::make_shared<entity_component_state_action_t>(owner, type, std::move(state_before)));
+    return made;
 }
 
 namespace post_process_material_detail

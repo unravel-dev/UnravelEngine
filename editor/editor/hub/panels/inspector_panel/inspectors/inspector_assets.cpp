@@ -27,6 +27,8 @@
 #include <engine/meta/assets/asset_importer_meta.hpp>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/physics/physics_material.hpp>
+#include <engine/meta/physics/destructible.hpp>
+#include <engine/assets/impl/asset_reader.h>
 #include <engine/meta/rendering/render_texture.hpp>
 #include <engine/foliage/ecs/systems/foliage_system.h>
 #include <engine/foliage/foliage_collision.h>
@@ -144,15 +146,16 @@ auto find_pickable_assets(asset_manager& am, const asset_acceptor<T>& accepts = 
         });
 }
 
-/// Whether two handles name the same asset; empty handles are the same.
+/// Whether the picker's @p entry is what @p field holds: the same asset (asset_handle::refers_to_same) when both have
+/// a load, and the empty entry (None) for a field without one.
 template<typename T>
-auto is_same_asset(const asset_handle<T>& lhs, const asset_handle<T>& rhs) -> bool
+auto is_entry_of_field(const asset_handle<T>& entry, const asset_handle<T>& field) -> bool
 {
-    if(!lhs || !rhs)
+    if(!entry || !field)
     {
-        return !lhs && !rhs;
+        return !entry && !field;
     }
-    return lhs.uid() == rhs.uid();
+    return entry.refers_to_same(field);
 }
 
 /// The picker's entries, the empty handle as None, and which one the field holds now.
@@ -166,7 +169,7 @@ auto make_picker_entries(const std::vector<asset_handle<T>>& assets, const asset
     {
         const auto& asset = assets[index];
         entries.push_back(asset ? asset_picker::entry{asset.id(), asset.name()} : asset_picker::entry{{}, "None"});
-        if(is_same_asset(asset, data))
+        if(is_entry_of_field(asset, data))
         {
             current = index;
         }
@@ -301,7 +304,7 @@ auto pick_asset(editing_manager& em,
         };
     }
     const auto picked = asset_picker::draw_window(popup_id.c_str(), window, entries, source);
-    if(picked && !is_same_asset(assets[*picked], data))
+    if(picked && !is_entry_of_field(assets[*picked], data))
     {
         data = assets[*picked];
         result.changed = true;
@@ -373,13 +376,23 @@ auto find_last_drawn_asset(const hpp::uuid& uid) -> std::shared_ptr<void>*
     return entry != nullptr && entry->second && entry->first == uid ? &entry->second : nullptr;
 }
 
-/// Whether @p written, the object a mutable asset proxy's setter received, is the asset @p loaded, or the asset an undo
-/// or a redo wrote (@p replayed) before a reload replaced it with @p loaded: never a copy the getter gave.
+/// The whole asset @p asset: what the Inspector edits of most assets.
 template<typename T>
-auto is_written_into_asset(const T* written, const std::shared_ptr<T>& loaded, const std::shared_ptr<T>& replayed)
-    -> bool
+auto get_whole_asset(T& asset) -> T&
 {
-    return written != nullptr && loaded && (written == loaded.get() || written == replayed.get());
+    return asset;
+}
+
+/// Whether @p written, the object a mutable asset proxy's setter received, is the part @p view gives of the asset
+/// @p loaded, or of the asset an undo or a redo wrote (@p replayed) before a reload replaced it with @p loaded: never a
+/// copy the getter gave.
+template<typename T, typename View>
+auto is_written_into_asset(const View* written,
+                           const std::shared_ptr<T>& loaded,
+                           const std::shared_ptr<T>& replayed,
+                           View& (*view)(T&)) -> bool
+{
+    return written != nullptr && loaded && (written == &view(*loaded) || (replayed && written == &view(*replayed)));
 }
 
 /// Writes the asset @p data holds to its file as it is.
@@ -397,11 +410,14 @@ void save_asset_to_file(const asset_handle<T>& data)
  * while a load runs the proxy gives a copy, of the asset as inspect_mutable_asset drew it last while it reloads, so the
  * rows keep their values and place, else of the placeholder the handle gives. inspect_mutable_asset draws a copy read
  * only, and nothing writes one. After a failed load the proxy gives nothing, so an undo step of the asset cannot run.
+ * With @p view the proxy gives the part of the asset it returns, such as the recipe of an asset that also holds what
+ * its compile made, and the rows edit that part alone.
  */
-template<typename T>
+template<typename T, typename View = T>
 auto make_mutable_asset_proxy(entt::meta_any& var,
                               const meta_any_proxy& var_proxy,
-                              void (*save)(const asset_handle<T>&) = &save_asset_to_file<T>) -> meta_any_proxy
+                              void (*save)(const asset_handle<T>&) = &save_asset_to_file<T>,
+                              View& (*view)(T&) = &get_whole_asset<T>) -> meta_any_proxy
 {
     auto& data = var.cast<asset_handle<T>&>();
     meta_any_proxy data_var_proxy;
@@ -410,7 +426,7 @@ auto make_mutable_asset_proxy(entt::meta_any& var,
     data_var_proxy.impl->name = var_proxy.impl->name;
     // The asset an undo or a redo waited for, from the getter that gave it to the setter that writes it.
     auto replayed = std::make_shared<std::shared_ptr<T>>();
-    data_var_proxy.impl->getter = [parent_proxy = var_proxy, replayed](entt::meta_any& result)
+    data_var_proxy.impl->getter = [parent_proxy = var_proxy, replayed, view](entt::meta_any& result)
     {
         entt::meta_any var;
         if(!parent_proxy.impl->getter(var) || !var)
@@ -440,7 +456,7 @@ auto make_mutable_asset_proxy(entt::meta_any& var,
                 return false;
             }
             *replayed = asset;
-            result = entt::forward_as_meta(*asset);
+            result = entt::forward_as_meta(view(*asset));
             return true;
         }
         replayed->reset();
@@ -452,13 +468,14 @@ auto make_mutable_asset_proxy(entt::meta_any& var,
         }
         if(loaded)
         {
-            result = entt::forward_as_meta(*loaded);
+            result = entt::forward_as_meta(view(*loaded));
             return true;
         }
         // While the asset reloads the rows draw a copy of it as drawn last, else of the placeholder.
         if(const auto* last = find_last_drawn_asset<T>(data.uid()))
         {
-            result = entt::meta_any{*static_cast<const T*>(last->get())};
+            const View& drawn = view(*static_cast<T*>(last->get()));
+            result = entt::meta_any{drawn};
             return true;
         }
         const auto stand_in = data.get(false);
@@ -466,13 +483,14 @@ auto make_mutable_asset_proxy(entt::meta_any& var,
         {
             return false;
         }
-        result = entt::meta_any{*stand_in};
+        const View& placeholder = view(*stand_in);
+        result = entt::meta_any{placeholder};
         return true;
     };
 
-    data_var_proxy.impl->setter = [data, parent_proxy = var_proxy, save, replayed](meta_any_proxy&,
-                                                                                   const entt::meta_any& value,
-                                                                                   uint64_t execution_count) mutable
+    data_var_proxy.impl->setter = [data, parent_proxy = var_proxy, save, replayed, view](meta_any_proxy&,
+                                                                                         const entt::meta_any& value,
+                                                                                         uint64_t execution_count) mutable
     {
         // An asset the project does not own keeps the values it ships with.
         if(!asset_actions::is_project_asset(data.id()))
@@ -489,16 +507,17 @@ auto make_mutable_asset_proxy(entt::meta_any& var,
             APPLOG_WARNING("An edit of {} was not applied: the asset did not load.", data.id());
             return false;
         }
-        const auto* written = value.try_cast<T>();
-        if(!is_written_into_asset(written, loaded, replayed_asset))
+        const auto* written = value.try_cast<View>();
+        if(!is_written_into_asset(written, loaded, replayed_asset, view))
         {
             APPLOG_WARNING("An edit of {} was not applied: it was made while the asset was loading.", data.id());
             return false;
         }
         // A reload replaced the asset an undo or a redo wrote: the reloaded one takes what it wrote.
-        if(written != loaded.get())
+        auto& loaded_view = view(*loaded);
+        if(written != &loaded_view)
         {
-            *loaded = *written;
+            loaded_view = *written;
         }
         parent_proxy.impl->setter(parent_proxy, value, execution_count);
         // If the rows draw this asset, they draw it as written now while the save below reloads it.
@@ -559,13 +578,14 @@ void draw_failed_asset_note(const asset_handle<T>& data)
  * @brief Inspects @p data_var, the asset @p data holds as make_mutable_asset_proxy gives it, through @p data_var_proxy.
  * While the asset reloads the rows draw the copy the proxy gave, read only; while it loads for the first time a line
  * says so instead of rows, since the placeholder the proxy gives has none of its values. The asset drawn is the one the
- * proxy copies while it reloads (inspector_context::last_drawn_assets).
+ * proxy copies while it reloads (inspector_context::last_drawn_assets). @p view is the one the proxy was made with.
  */
-template<typename T>
+template<typename T, typename View = T>
 auto inspect_mutable_asset(rtti::context& ctx,
                            const asset_handle<T>& data,
                            entt::meta_any& data_var,
-                           const meta_any_proxy& data_var_proxy) -> inspect_result
+                           const meta_any_proxy& data_var_proxy,
+                           View& (*view)(T&) = &get_whole_asset<T>) -> inspect_result
 {
     const auto loaded = data.try_get();
     if(!loaded && find_last_drawn_asset<T>(data.uid()) == nullptr)
@@ -573,7 +593,7 @@ auto inspect_mutable_asset(rtti::context& ctx,
         ImGui::TextDisabled("%s", "The asset is loading.");
         return {};
     }
-    const bool is_copy = !loaded || data_var.try_cast<T>() != loaded.get();
+    const bool is_copy = !loaded || data_var.try_cast<View>() != &view(*loaded);
     if(!is_copy && !data.uid().is_nil())
     {
         if(auto* entry = find_last_drawn_entry<T>())
@@ -2666,6 +2686,160 @@ auto inspector_asset_handle_physics_material::inspect(rtti::context& ctx,
     if(result.edit_finished)
     {
         save_finished_edit(data);
+    }
+
+    return result;
+}
+
+namespace
+{
+/// The recipe of a Destructible: what its Inspector edits and its file keeps. The pieces come from its compile.
+auto get_destructible_recipe(destructible& asset) -> destructible_recipe&
+{
+    return asset.recipe;
+}
+
+/// Why @p asset holds no pieces, in full sentences, for when its last compile gave no warning that says why.
+auto get_destructible_uncut_text(const destructible& asset) -> std::string
+{
+    const auto model_key = asset.recipe.source.id();
+    if(model_key.empty())
+    {
+        return "No model is set. Pick the model to cut, and it is cut into pieces when the asset compiles.";
+    }
+    fs::error_code exists_error;
+    if(!fs::exists(asset_reader::resolve_compiled_path(model_key), exists_error))
+    {
+        return "The asset waits for its model to compile, and cuts it once the model has compiled.";
+    }
+    return "The model is cut into pieces when the asset compiles.";
+}
+
+/// A read-only row of what the last compile of a Destructible cut: @p label and @p value, with the notes the
+/// Inspector gives @p property of @p report.
+void draw_destructible_result_row(const destructible_report& report,
+                                  const char* property,
+                                  const std::string& label,
+                                  const char* tooltip,
+                                  const std::string& value)
+{
+    property_layout layout;
+    layout.set_data(label, tooltip);
+    layout.set_notes_row(&report, property);
+    layout.push_layout();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(value.c_str());
+}
+
+/**
+ * @brief What the last compile of @p asset cut, read only: its pieces, bonds, chunks and the model's triangles. The
+ * cut's warnings are notes of the Pieces row; with no pieces and no warning, a note there says why it holds none.
+ */
+void draw_destructible_result(const destructible& asset)
+{
+    const auto& report = asset.report;
+    row_notes notes(&report);
+    for(const auto& warning : report.warnings)
+    {
+        notes.add("pieces", {true, warning});
+    }
+    const bool has_pieces = asset.has_pieces();
+    if(!has_pieces && report.warnings.empty())
+    {
+        notes.add("pieces", {false, get_destructible_uncut_text(asset)});
+    }
+
+    ImGui::SeparatorText("Last Compile");
+    draw_destructible_result_row(report,
+                                 "pieces",
+                                 "Pieces",
+                                 "The pieces the model was cut into. Each breaks off as a body of its own.",
+                                 has_pieces ? std::to_string(asset.pieces.size()) : std::string("None"));
+    if(!has_pieces)
+    {
+        return;
+    }
+    draw_destructible_result_row(report,
+                                 "bonds",
+                                 "Bonds",
+                                 "The bonds that hold touching pieces together until a hit breaks them.",
+                                 std::to_string(asset.bonds.size()));
+    draw_destructible_result_row(report,
+                                 "chunks",
+                                 "Chunks",
+                                 "The groups of pieces that break off together before they break apart.",
+                                 std::to_string(asset.chunks.size()));
+    draw_destructible_result_row(report,
+                                 "source_triangle_count",
+                                 "Source Triangles",
+                                 "The triangles of the model that was cut.",
+                                 std::to_string(report.source_triangle_count));
+}
+} // namespace
+
+auto inspector_asset_handle_destructible::inspect_as_property(rtti::context& ctx, asset_handle<destructible>& data)
+    -> inspect_result
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    auto& tm = ctx.get_cached<thumbnail_manager>();
+    auto& em = ctx.get_cached<editing_manager>();
+
+    inspect_result result{};
+    result |= pick_asset(em, tm, am, data, ex::get_type<destructible>());
+
+    return result;
+}
+
+auto inspector_asset_handle_destructible::inspect(rtti::context& ctx,
+                                                  entt::meta_any& var,
+                                                  const meta_any_proxy& var_proxy,
+                                                  const var_info& info,
+                                                  const entt::meta_custom& custom) -> inspect_result
+{
+    auto& data = var.cast<asset_handle<destructible>&>();
+
+    if(info.is_property)
+    {
+        return inspect_as_property(ctx, data);
+    }
+
+    inspect_result result{};
+    draw_failed_asset_note(data);
+    if(asset_handle<destructible>::is_empty(data.try_get()))
+    {
+        ImGui::TextWrapped("%s", "A Destructible compiles once its model has compiled, and does not load before.");
+    }
+    {
+        // The rows edit the recipe; the pieces its compile cut are drawn below them, read only.
+        auto data_var_proxy = make_mutable_asset_proxy<destructible>(var,
+                                                                     var_proxy,
+                                                                     &save_asset_to_file<destructible>,
+                                                                     &get_destructible_recipe);
+
+        entt::meta_any data_var;
+        if(data_var_proxy.impl->getter(data_var))
+        {
+            result |= inspect_mutable_asset(ctx, data, data_var, data_var_proxy, &get_destructible_recipe);
+        }
+    }
+    if(result.edit_finished)
+    {
+        save_finished_edit(data);
+    }
+
+    // While the asset reloads after a save, what it cut is drawn as it was.
+    const auto loaded = data.try_get();
+    const destructible* shown = loaded.get();
+    if(shown == nullptr)
+    {
+        if(const auto* last = find_last_drawn_asset<destructible>(data.uid()))
+        {
+            shown = static_cast<const destructible*>(last->get());
+        }
+    }
+    if(shown != nullptr && !asset_handle<destructible>::is_empty(shown))
+    {
+        draw_destructible_result(*shown);
     }
 
     return result;

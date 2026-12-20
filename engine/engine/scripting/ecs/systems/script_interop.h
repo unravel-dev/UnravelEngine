@@ -76,6 +76,7 @@ struct raycast_hit
 	vector3 point{};
 	vector3 normal{};
 	float distance{};
+	int part{-1};
 };
 
 struct ray

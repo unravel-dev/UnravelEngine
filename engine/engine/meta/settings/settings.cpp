@@ -1299,6 +1299,16 @@ REFLECT_INLINE(settings::physics_settings)
             entt::attribute{"tooltip",
                             "Box3D: solver sub-steps per fixed step. More keep stacks and ragdoll joints stiffer "
                             "and cost solve time. 4 is the recommended value."},
+        })
+        .data<&settings::physics_settings::max_debris_bodies>("max_debris_bodies"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "max_debris_bodies"},
+            entt::attribute{"pretty_name", "Max Debris Bodies"},
+            entt::attribute{"min", 0},
+            entt::attribute{"max", 4096},
+            entt::attribute{"tooltip",
+                            "How many broken-off parts of destructibles move as bodies at once across the scene. "
+                            "Past it the oldest parts are cleared away first. Each one costs simulation time."},
         });
 }
 
@@ -1310,6 +1320,7 @@ SAVE_INLINE(settings::physics_settings)
     try_save(ar, ser20::make_nvp("solver_iterations", obj.solver_iterations));
     try_save(ar, ser20::make_nvp("gravity", obj.gravity));
     try_save(ar, ser20::make_nvp("sub_steps", obj.sub_steps));
+    try_save(ar, ser20::make_nvp("max_debris_bodies", obj.max_debris_bodies));
 }
 
 LOAD_INLINE(settings::physics_settings)
@@ -1320,6 +1331,7 @@ LOAD_INLINE(settings::physics_settings)
     try_load(ar, ser20::make_nvp("solver_iterations", obj.solver_iterations));
     try_load(ar, ser20::make_nvp("gravity", obj.gravity));
     try_load(ar, ser20::make_nvp("sub_steps", obj.sub_steps));
+    try_load(ar, ser20::make_nvp("max_debris_bodies", obj.max_debris_bodies));
 }
 
 REFLECT_INLINE(settings::navigation_settings)

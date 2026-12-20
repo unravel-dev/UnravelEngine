@@ -5,7 +5,9 @@
 #include <engine/ecs/components/transform_component.h>
 #include <engine/engine.h>
 #include <engine/events.h>
+#include <engine/physics/destruction/destruction_system.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
+#include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/physics/ecs/systems/ragdoll_poses.h>
 #include <engine/play_mode.h>
@@ -401,6 +403,7 @@ void simulate_step(rtti::context& ctx,
 {
     const delta_t step_dt(step_seconds);
     hand_moves_to_step(registry, tracked, backend, step_seconds);
+    destruction::begin_step(ctx, registry, backend);
     backend.sync_to_physics(ctx, step_dt);
     note_step_starts(registry, tracked);
     backend.simulate(step_dt);
@@ -408,6 +411,7 @@ void simulate_step(rtti::context& ctx,
     note_step_ends(registry, tracked);
     backend.dispatch_contacts(ctx);
     adopt_contact_teleports(registry, tracked);
+    destruction::end_step(ctx, registry, backend, step_seconds);
 }
 
 /**
@@ -715,12 +719,13 @@ void physics_system::on_play_end(rtti::context& ctx)
 {
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
 
-    backend_->on_play_end(ctx);
-    step_runner_.reset();
-
     auto& ec = ctx.get_cached<ecs>();
     auto& scn = ec.get_scene();
     auto& registry = *scn.registry;
+
+    destruction::end_play(ctx, registry);
+    backend_->on_play_end(ctx);
+    step_runner_.reset();
 
     registry.ctx().erase<physics_system*>();
 }
@@ -764,6 +769,7 @@ void physics_system::on_frame_update(rtti::context& ctx, const frame_times& time
         step_runner_.advance(ctx, *backend_, dt.count(), steps.step_seconds, steps.max_steps);
     }
     show_ragdolls(registry, step_runner_.get_step_fraction(), dt.count());
+    destruction::show(ctx, registry, step_runner_.get_step_fraction(), dt.count());
 }
 
 auto physics_system::get_step_fraction() const noexcept -> float
@@ -882,6 +888,32 @@ void physics_system::on_destroy_ragdoll_component(entt::registry& r, entt::entit
     }
 }
 
+void physics_system::on_create_destructible_component(entt::registry& r, entt::entity e)
+{
+    destructible_component::on_create_component(r, e);
+    auto& ctx = engine::context();
+    if(ctx.has<physics_system>())
+    {
+        if(auto* backend = ctx.get_cached<physics_system>().get_backend())
+        {
+            backend->on_create_destructible_component(r, e);
+        }
+    }
+}
+
+void physics_system::on_destroy_destructible_component(entt::registry& r, entt::entity e)
+{
+    destructible_component::on_destroy_component(r, e);
+    auto& ctx = engine::context();
+    if(ctx.has<physics_system>())
+    {
+        if(auto* backend = ctx.get_cached<physics_system>().get_backend())
+        {
+            backend->on_destroy_destructible_component(r, e);
+        }
+    }
+}
+
 void physics_system::set_gravity(const math::vec3& gravity)
 {
     if(backend_)
@@ -909,7 +941,15 @@ void physics_system::explode(const math::vec3& center, float radius, float fallo
 {
     if(backend_)
     {
+        // The blast pushes the bodies it reaches, then breaks destructibles: the parts it breaks off fly from it
+        // straight, where a push at their nearest point would spin packed pieces into each other.
         backend_->explode(center, radius, falloff, impulse_per_area, layer_mask);
+        auto& ctx = engine::context();
+        if(ctx.get_cached<play_mode>().is_simulation_running())
+        {
+            auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
+            destruction::explode(ctx, registry, *backend_, center, radius, falloff, impulse_per_area, layer_mask);
+        }
     }
 }
 

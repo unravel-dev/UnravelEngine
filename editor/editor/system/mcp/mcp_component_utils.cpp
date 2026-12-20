@@ -11,6 +11,7 @@
 #include <engine/audio/audio_clip.h>
 #include <engine/video/video_clip.h>
 #include <engine/ecs/prefab.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/physics/physics_material.h>
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
 #include <engine/rendering/font.h>
@@ -460,6 +461,7 @@ auto script_field_codecs() -> const std::map<std::string, script_field_codec>&
         {"Prefab", make_script_asset_codec<prefab>()},
         {"Scene", make_script_asset_codec<scene_prefab>()},
         {"PhysicsMaterial", make_script_asset_codec<physics_material>()},
+        {"Destructible", make_script_asset_codec<destructible>()},
         {"AudioClip", make_script_asset_codec<audio_clip>()},
         {"VideoClip", make_script_asset_codec<video_clip>()},
         {"Font", make_script_asset_codec<font>()},

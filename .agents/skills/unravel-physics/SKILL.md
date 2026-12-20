@@ -2,16 +2,18 @@
 name: unravel-physics
 description: >-
   UnravelEngine physics on Box3D and Bullet: rigid bodies, shapes, layers, casts, character
-  controllers, joints, wheels, ragdolls, collision and sensor callbacks, interpolation between
-  fixed steps. Use when bodies ignore forces or fall through, contacts or exits go missing,
-  characters or follow cameras stutter, or joints, wheels and ragdolls misbehave.
+  controllers, joints, wheels, ragdolls, destructibles, collision and sensor callbacks,
+  interpolation between fixed steps. Use when bodies ignore forces or fall through, contacts or
+  exits go missing, characters or follow cameras stutter, joints, wheels and ragdolls misbehave,
+  or destructibles break wrong.
 ---
 
 # Unravel physics
 
 Covers the physics system, its two backends and the physics components under
 `engine/engine/physics/`, with their inspectors, gizmos and MCP tools in the editor. Joints,
-wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md).
+wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). Destructibles
+(fracture, damage, islands, load, debris, drawing): [destruction.md](destruction.md).
 
 ## Gotchas
 
@@ -129,6 +131,7 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md).
 ## Procedures
 
 - Joints, wheels, ragdolls, Auto Setup: [joints-and-ragdolls.md](joints-and-ragdolls.md).
+- Destructibles: [destruction.md](destruction.md).
 - A body ignores forces: check its type (dynamic only), then on Box3D its mass
   (`b3Body_GetMass` against the authored mass), then its motion locks.
 - A new backend feature: implement it in both backends, or have the other warn once at play
@@ -141,7 +144,7 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md).
 - `unravel-tests --suite physics` runs "physics contacts / destroy funnel";
   `--suite box3d` runs "box3d backend smoke" (forces, mass, kinematic, characters,
   interpolation on both backends) and "box3d joints and ragdolls"; `--suite joints` runs the
-  latter alone.
+  latter alone; `--suite destruction` runs the destructible suites.
 - Play-mode smoke: bodies collide and come to rest, sensors fire enter and exit, the
   character walks and steps, and ending play leaves no bodies (MCP `physics_world`).
 - Profiler scopes `Physics/*` (`Physics/Box3D/Simulate Step`, `Physics/Fixed Update`,
@@ -158,6 +161,7 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md).
 | Components | `engine/engine/physics/ecs/components/` |
 | Shared types, `stepped_motion` | `engine/engine/physics/physics_types.h` |
 | Ragdoll capture and show | `engine/engine/physics/ecs/systems/ragdoll_poses.h` |
+| Destructibles: damage, islands, debris, drawing | `engine/engine/physics/destruction/destruction_system.h` |
 | Inspectors | `editor/editor/hub/panels/inspector_panel/inspectors/inspector_physics_components.h`, `editor/editor/hub/panels/inspector_panel/inspectors/inspector_physics_shape.h` |
 | Gizmos | `editor/editor/hub/panels/scene_panel/gizmos/gizmos/gizmo_physics_component.h` |
-| MCP tools (`physics_world`, `physics_ragdoll`) | `editor/editor/system/mcp/mcp_tools_physics.cpp` |
+| MCP tools (`physics_world`, `physics_ragdoll`, `physics_destruction`) | `editor/editor/system/mcp/mcp_tools_physics.cpp` |

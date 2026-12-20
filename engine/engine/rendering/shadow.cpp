@@ -2536,7 +2536,7 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
         facts.view_mask = compute_shadow_view_mask(lightFrustums, drawNum, element.world_bounds, nesting_frustums, reach);
         // A model too small in the camera's view to be drawn casts no shadow either.
         if(facts.view_mask != 0u && cam != nullptr && element.instances == nullptr && element.geometry == nullptr &&
-           element.entity.get<model_component>().get_model().is_too_small_on_screen(element.world_bounds, *cam))
+           element.entity.get<model_component>().get_drawn_model().is_too_small_on_screen(element.world_bounds, *cam))
         {
             facts.view_mask = 0u;
         }
@@ -2561,7 +2561,7 @@ void shadowmap_generator::compute_caster_facts(const shadow_map_models_t& models
             continue;
         }
         const auto& model_comp = element.entity.get<model_component>();
-        const auto& model = model_comp.get_model();
+        const auto& model = model_comp.get_drawn_model();
         // When what a shadow reads of it last changed: an edit it does not read (an emissive pulse) keeps the map.
         const auto& stamps = model_comp.get_change_stamps();
         const uint64_t change_frame = stamps.get_last_change(render_interest::shadow_caster);
@@ -2709,7 +2709,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
 
         const bool is_skinned = !skinning_matrices.empty();
 
-        const auto& model = model_comp.get_model();
+        const auto& model = model_comp.get_drawn_model();
         if(!model.is_valid())
             continue;
 
@@ -3228,7 +3228,7 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
     const auto& submesh_transforms = model_comp.get_submesh_transforms();
     const auto& bone_transforms = model_comp.get_bone_transforms();
     const auto& skinning_matrices = model_comp.get_skinning_transforms();
-    const auto& model = model_comp.get_model();
+    const auto& model = model_comp.get_drawn_model();
     const auto extras = model_comp.get_submit_extras(true);
 
     // The individual path (skinned casters) keeps the MODEL-level reach test only: a

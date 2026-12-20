@@ -15,6 +15,7 @@
 #include "character_controller_component.hpp"
 #include "joint_component.hpp"
 #include "ragdoll_component.hpp"
+#include "destructible_component.hpp"
 #include "prefab_component.hpp"
 #include "reflection_probe_component.hpp"
 #include "volume_component.hpp"
@@ -90,6 +91,7 @@ using all_serializeable_components = std::tuple<
     character_controller_component,
     joint_component,
     ragdoll_component,
+    destructible_component,
     audio_source_component,
     audio_listener_component,
     video_player_component,
@@ -155,6 +157,7 @@ using all_inspectable_components = std::tuple<
     character_controller_component,
     joint_component,
     ragdoll_component,
+    destructible_component,
     audio_source_component,
     audio_listener_component,
     video_player_component,
@@ -211,6 +214,7 @@ using all_addable_components = std::tuple<
     character_controller_component,
     joint_component,
     ragdoll_component,
+    destructible_component,
     audio_source_component,
     audio_listener_component,
     video_player_component,

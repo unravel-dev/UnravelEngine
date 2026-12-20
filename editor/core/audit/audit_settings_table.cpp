@@ -236,6 +236,22 @@ auto make_settings() -> std::vector<performance_setting>
          {
              to.navigation.crowd_detail_distance = from.navigation.crowd_detail_distance;
          }},
+        {"physics/max_debris_bodies",
+         "Physics > Max Debris Bodies",
+         "Each part broken off a destructible is a body the physics steps at every fixed step, and a phone's core is "
+         "several times slower than a desktop's. Browsers on phones run web builds too.",
+         [](const settings& value)
+         {
+             return static_cast<std::int64_t>(value.physics.max_debris_bodies);
+         },
+         [](const settings& value)
+         {
+             return std::to_string(value.physics.max_debris_bodies);
+         },
+         [](settings& to, const settings& from)
+         {
+             to.physics.max_debris_bodies = from.physics.max_debris_bodies;
+         }},
         {"graphics/material_quality",
          "Graphics > Material Quality",
          "The Quality Switch nodes of graph materials take their cheaper input at Low, and browsers on phones run web "

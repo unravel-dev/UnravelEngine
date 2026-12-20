@@ -14,8 +14,10 @@
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/meta/animation/animation_controller.hpp>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/physics/physics_material.h>
+#include <engine/rendering/mesh.h>
 #include <engine/meta/rendering/render_texture.hpp>
 #include <engine/rendering/render_texture.h>
 #include <engine/meta/foliage/foliage_type.hpp>
@@ -197,6 +199,67 @@ struct foliage_type_kind
     }
 };
 
+/// Destructibles: their recipe (the model and how to cut it), written whole once checked and saved to the
+/// .destructible file, whose compile cuts the model again. The pieces are the compile's and are never written here.
+struct destructible_kind
+{
+    using asset_type = destructible;
+    static constexpr const char* type = "destructible";
+
+    static auto schema() -> std::string
+    {
+        return "{" + meta_object_schema(entt::resolve<destructible_recipe>()) + "}";
+    }
+
+    static auto read(rtti::context& ctx, const asset_handle<destructible>& handle) -> std::string
+    {
+        const auto asset = handle.get();
+        auto object = entt::forward_as_meta(asset->recipe);
+        return meta_properties_to_json(ctx, object);
+    }
+
+    static void check(rtti::context& ctx,
+                      const asset_handle<destructible>& handle,
+                      const simdjson::dom::object& properties,
+                      component_apply_result& result)
+    {
+        auto candidate = handle ? handle.get()->recipe : destructible_recipe{};
+        auto object = entt::forward_as_meta(candidate);
+        apply_meta_properties(ctx, object, properties, result);
+    }
+
+    static void write(rtti::context& ctx,
+                      const asset_handle<destructible>& handle,
+                      const simdjson::dom::object& properties,
+                      bool save,
+                      component_apply_result& result)
+    {
+        const auto asset = handle.get();
+        auto candidate = asset->recipe;
+        auto object = entt::forward_as_meta(candidate);
+        apply_meta_properties(ctx, object, properties, result);
+        if(!result.ok)
+        {
+            return;
+        }
+        const auto previous = asset->recipe;
+        asset->recipe = candidate;
+        if(save && !asset_writer::atomic_save_to_file(handle.id(), handle))
+        {
+            asset->recipe = previous;
+            result.ok = false;
+            result.errors.push_back("Failed to save " + handle.id());
+        }
+    }
+
+    /// A Destructible at @p absolute_path that cuts @p model, or no model yet.
+    static auto create(rtti::context& ctx, const fs::path& absolute_path, const asset_handle<mesh>& model = {})
+        -> asset_handle<destructible>
+    {
+        return asset_actions::create_destructible(ctx, absolute_path, model);
+    }
+};
+
 /// Animation controllers: written whole once checked; running instances rebuild on the bumped
 /// revision, keeping parameter values and current states by name.
 struct animation_controller_kind
@@ -364,8 +427,12 @@ struct kind_list
 {
 };
 
-using editable_kinds =
-    kind_list<material_kind, physics_material_kind, foliage_type_kind, animation_controller_kind, render_texture_kind>;
+using editable_kinds = kind_list<material_kind,
+                                 physics_material_kind,
+                                 foliage_type_kind,
+                                 destructible_kind,
+                                 animation_controller_kind,
+                                 render_texture_kind>;
 
 /// The extensions of @p Kind's files: its own list when it narrows its asset type's, else its asset type's.
 template<typename Kind>
@@ -447,7 +514,46 @@ auto visit_kind_of(rtti::context& ctx, const std::string& key, Visitor&& visit) 
 auto kind_names() -> std::string
 {
     return std::string(material_kind::type) + ", " + physics_material_kind::type + ", " + foliage_type_kind::type + ", " +
-           animation_controller_kind::type + ", " + render_texture_kind::type;
+           destructible_kind::type + ", " + animation_controller_kind::type + ", " + render_texture_kind::type;
+}
+
+/**
+ * @brief The model an assets_create_batch item names (@p reference, a key or uid) into @p model: only a destructible
+ * takes one, the mesh it cuts. True with no model named; false with @p error when the item cannot have it.
+ */
+template<typename Kind>
+auto find_create_model(rtti::context& ctx, const std::string& reference, asset_handle<mesh>& model, std::string& error)
+    -> bool
+{
+    if(reference.empty())
+    {
+        return true;
+    }
+    if constexpr(std::is_same_v<Kind, destructible_kind>)
+    {
+        model = find_existing_asset<mesh>(ctx, to_asset_key(reference), error);
+        return static_cast<bool>(model);
+    }
+    else
+    {
+        error = std::string("A ") + Kind::type + " takes no model: only a destructible does, the mesh it cuts.";
+        return false;
+    }
+}
+
+/// A new asset of @p Kind at @p absolute_path; a destructible cuts @p model.
+template<typename Kind>
+auto create_kind_asset(rtti::context& ctx, const fs::path& absolute_path, const asset_handle<mesh>& model)
+    -> asset_handle<typename Kind::asset_type>
+{
+    if constexpr(std::is_same_v<Kind, destructible_kind>)
+    {
+        return Kind::create(ctx, absolute_path, model);
+    }
+    else
+    {
+        return Kind::create(ctx, absolute_path);
+    }
 }
 
 /// The asset key an argument names: a uid is looked up, a key or relative path is spelled as a key.
@@ -484,10 +590,10 @@ void register_asset_property_tools(mcp_tool_registry& registry)
         {.name = "assets_list_properties",
          .description =
              "The asset types whose properties assets_get/set_properties_batch read and write (material, "
-             "physics_material, foliage_type, animation_controller, render_texture), or with type, that type's properties from its reflection: names, types, "
-             "enum values, ranges.",
+             "physics_material, foliage_type, destructible, animation_controller, render_texture), or with type, that type's properties from its reflection: names, types, "
+             "enum values, ranges. A destructible's properties are its recipe: the model and how to cut it.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","foliage_type","animation_controller","render_texture"]}}})json",
+             R"json({"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","foliage_type","destructible","animation_controller","render_texture"]}}})json",
          .handler =
              [](rtti::context&, const simdjson::dom::object& args) -> tool_result
          {
@@ -495,7 +601,7 @@ void register_asset_property_tools(mcp_tool_registry& registry)
              read_string(args, "type", type);
              if(type.empty())
              {
-                 return {.text = R"({"types":["material","physics_material","foliage_type","animation_controller","render_texture"]})", .is_error = false};
+                 return {.text = R"({"types":["material","physics_material","foliage_type","destructible","animation_controller","render_texture"]})", .is_error = false};
              }
              std::string schema;
              if(!visit_kind_named(type,
@@ -513,8 +619,9 @@ void register_asset_property_tools(mcp_tool_registry& registry)
 
     registry.add(
         {.name = "assets_get_properties_batch",
-         .description = "Read the properties of material, physics material and animation controller assets, by key (or a path "
-                        "relative to app:/data) or uid.",
+         .description = "Read the properties of the asset types assets_list_properties lists (material, physics material, "
+                        "foliage type, destructible, animation controller, render texture), by key (or a path relative to "
+                        "app:/data) or uid.",
          .input_schema_json =
              R"json({"type":"object","properties":{"assets":{"type":"array","minItems":1,"items":{"type":"string"}}},"required":["assets"]})json",
          .handler =
@@ -568,8 +675,8 @@ void register_asset_property_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "assets_set_properties_batch",
          .description =
-             "Set properties of the project's material, physics material and animation controller assets (app:/data/..., by key "
-             "or uid), as assets_list_properties lists them. Every item is checked before any is written: "
+             "Set properties of the project's assets of the types assets_list_properties lists (app:/data/..., by key "
+             "or uid), as it lists them. Every item is checked before any is written: "
              "one rejected value writes nothing. The assets are shared - every renderer or body using one "
              "changes. Saves each file unless save:false (in memory only).",
          .input_schema_json =
@@ -675,13 +782,14 @@ void register_asset_property_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "assets_create_batch",
          .description =
-             "Create material, physics material, foliage type, animation controller or render texture assets in the project's data folder. Each item: type, path (the "
+             "Create material, physics material, foliage type, destructible, animation controller or render texture assets in the project's data folder. Each item: type, path (the "
              "extension is added) or folder + name, optional properties - checked first: a rejected value "
-             "creates nothing. Waits up to wait_ms (default 15000; 0: no wait) for them to load, each with a "
-             "state. Assign a material with scene_set_model_materials_batch, a physics material with the Physics "
+             "creates nothing. A destructible takes model, the mesh it cuts; without a path it is made beside the "
+             "model as '<model> Destructible'. Waits up to wait_ms (default 15000; 0: no wait) for them to load, each with a "
+             "state; a destructible loads once its compile has cut the model. Assign a material with scene_set_model_materials_batch, a physics material with the Physics "
              "property material, a foliage type to a Foliage component's types.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","foliage_type","animation_controller","render_texture"]},"path":{"type":"string"},"folder":{"type":"string"},"name":{"type":"string"},"properties":{"type":"object"}},"required":["type"]}},"wait_ms":{"type":"integer","minimum":0,"maximum":15000}},"required":["items"]})json",
+             R"json({"type":"object","properties":{"items":{"type":"array","minItems":1,"items":{"type":"object","properties":{"type":{"type":"string","enum":["material","physics_material","foliage_type","destructible","animation_controller","render_texture"]},"path":{"type":"string"},"folder":{"type":"string"},"name":{"type":"string"},"model":{"type":"string","description":"destructible only: the mesh to cut, by key or uid"},"properties":{"type":"object"}},"required":["type"]}},"wait_ms":{"type":"integer","minimum":0,"maximum":15000}},"required":["items"]})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -697,6 +805,8 @@ void register_asset_property_tools(mcp_tool_registry& registry)
              {
                  std::string type;
                  std::string requested;
+                 /// A destructible's model, by key or uid; empty for none.
+                 std::string model;
                  std::string properties_json;
              };
              std::vector<create_item> items;
@@ -714,6 +824,7 @@ void register_asset_property_tools(mcp_tool_registry& registry)
                  read_string(fields, "path", item.requested);
                  read_string(fields, "folder", folder);
                  read_string(fields, "name", name);
+                 read_string(fields, "model", item.model);
                  if(item.requested.empty() && !folder.empty() && !name.empty())
                  {
                      item.requested = folder + "/" + name;
@@ -742,13 +853,25 @@ void register_asset_property_tools(mcp_tool_registry& registry)
                                           {
                                         using asset_type = typename Kind::asset_type;
                                         outcome.error.clear();
-                                        if(item.requested.empty())
+                                        asset_handle<mesh> model;
+                                        if(!find_create_model<Kind>(ctx, item.model, model, outcome.error))
+                                        {
+                                            return;
+                                        }
+                                        // A destructible of a model goes beside the model unless a path is given.
+                                        const auto requested =
+                                            item.requested.empty() && model
+                                                ? fs::convert_to_protocol(asset_actions::get_destructible_path_for_model(
+                                                                              fs::resolve_protocol(model.id())))
+                                                      .generic_string()
+                                                : item.requested;
+                                        if(requested.empty())
                                         {
                                             outcome.error = "Provide path, or folder + name";
                                             return;
                                         }
                                         if(!to_project_data_file_key(ctx,
-                                                                     item.requested,
+                                                                     requested,
                                                                      get_kind_formats<Kind>(),
                                                                      outcome.key,
                                                                      outcome.error))
@@ -773,7 +896,7 @@ void register_asset_property_tools(mcp_tool_registry& registry)
                                             return;
                                         }
                                         fs::create_directories(absolute.parent_path(), ec);
-                                        auto handle = Kind::create(ctx, absolute);
+                                        auto handle = create_kind_asset<Kind>(ctx, absolute, model);
                                         if(!handle)
                                         {
                                             outcome.error = "Failed to create " + outcome.key;

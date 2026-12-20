@@ -8,6 +8,7 @@
 #include <engine/meta/animation/animation_controller.hpp>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/meta/foliage/foliage_type.hpp>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/meta/rendering/material.hpp>
 #include <engine/meta/rendering/mesh.hpp>
 #include <engine/meta/rendering/font.hpp>
@@ -585,6 +586,29 @@ auto load_from_file<foliage_type>(tpp::thread_pool& pool, asset_handle<foliage_t
                 return nullptr;
             }
             return type;
+        }, mode);
+}
+
+template<>
+auto load_from_file<destructible>(tpp::thread_pool& pool, asset_handle<destructible>& output,
+                                   const std::string& key, load_mode mode) -> bool
+{
+    return detail::schedule_load<destructible>(pool, output, key, {}, source_fallback::none,
+        [](const std::string& path) -> std::shared_ptr<destructible>
+        {
+            // A file that does not load is a failed load, never a destructible without pieces.
+            auto asset = std::make_shared<destructible>();
+            if(!load_from_file_bin(path, asset))
+            {
+                APPLOG_ERROR("The compiled destructible {} did not load.", path);
+                return nullptr;
+            }
+            // The pieces mesh is built here, on the loading thread, so the first break draws at once.
+            if(asset->has_pieces() && !asset->prepare_pieces_mesh())
+            {
+                APPLOG_ERROR("The pieces of the compiled destructible {} did not load.", path);
+            }
+            return asset;
         }, mode);
 }
 

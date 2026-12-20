@@ -3,6 +3,7 @@
 #include <engine/animation/animation.h>
 #include <engine/assets/impl/asset_reader.h>
 #include <engine/audio/audio_clip.h>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/physics/physics_material.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
@@ -275,6 +276,28 @@ auto get_channel_layout_text(uint8_t channels) -> std::string
     }
     return std::to_string(channels);
 }
+
+/// The name the Inspector shows for @p value of a reflected enum ("Radial"); empty for a value it does not declare.
+template<typename Enum>
+auto get_reflected_enum_text(Enum value) -> std::string
+{
+    for(auto [id, data] : entt::resolve<Enum>().data())
+    {
+        const auto candidate = data.get({});
+        const auto* candidate_value = candidate.template try_cast<Enum>();
+        if(candidate_value != nullptr && *candidate_value == value)
+        {
+            return entt::get_pretty_name(data);
+        }
+    }
+    return {};
+}
+
+/// Cubic meters with as many decimals as a small piece needs.
+auto format_volume(float cubic_meters) -> std::string
+{
+    return cubic_meters >= 1.0f ? fmt::format("{:.2f} m3", cubic_meters) : fmt::format("{:.4f} m3", cubic_meters);
+}
 } // namespace
 } // namespace item_details
 
@@ -480,6 +503,48 @@ void collect_asset_details(const asset_handle<physics_material>& asset, content_
     section.add("Stiffness", fmt::format("{:.2f}", loaded->stiffness));
     section.add("Damping", fmt::format("{:.2f}", loaded->damping));
     sections.push_back(std::move(section));
+}
+
+void collect_asset_details(const asset_handle<destructible>& asset, content_item_sections& sections)
+{
+    const auto loaded = item_details::get_loaded_asset(asset);
+    if(!loaded || asset_handle<destructible>::is_empty(loaded))
+    {
+        return;
+    }
+    const auto& recipe = loaded->recipe;
+    const auto& report = loaded->report;
+    content_item_section section{"Destructible"};
+    section.add("Model", recipe.source.id().empty() ? std::string("None") : recipe.source.name());
+    section.add("Pattern", item_details::get_reflected_enum_text(recipe.pattern));
+    if(loaded->has_pieces())
+    {
+        section.add("Pieces", item_details::format_grouped_count(loaded->pieces.size()));
+        section.add("Bonds", item_details::format_grouped_count(loaded->bonds.size()));
+        section.add("Chunks", item_details::format_grouped_count(loaded->chunks.size()));
+        section.add("Source Triangles", item_details::format_grouped_count(report.source_triangle_count));
+        section.add("Volume", item_details::format_volume(report.total_volume));
+        // A model that is not closed cuts into pieces with holes; the warnings say where.
+        section.add("Open Edges",
+                    report.open_edge_count > 0 ? item_details::format_grouped_count(report.open_edge_count)
+                                               : std::string{});
+    }
+    else
+    {
+        section.add("Pieces", "Not cut yet");
+    }
+    sections.push_back(std::move(section));
+
+    if(report.warnings.empty())
+    {
+        return;
+    }
+    content_item_section warnings{"Warnings"};
+    for(const auto& warning : report.warnings)
+    {
+        warnings.add("Warning", warning);
+    }
+    sections.push_back(std::move(warnings));
 }
 
 } // namespace unravel

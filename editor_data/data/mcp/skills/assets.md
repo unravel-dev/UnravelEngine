@@ -195,6 +195,25 @@ inside the project).
 - Useful emissive_intensity ranges: strips acting as area lights 25-35; small
   glowing props 5-10 (larger overwhelms bloom).
 
+## Destructibles: a model cut into pieces
+
+- A Destructible (.destructible) is a recipe: the model (a mesh) and how to
+  cut it (pattern, pieces, seed, interior material ...). The asset compile
+  cuts the model; nothing is cut at run time.
+- assets_create_batch {"items":[{"type":"destructible","model":"Props/Crate.fbx"}]}
+  makes one; without path it goes beside the model as
+  "<model> Destructible.destructible". assets_list_properties
+  {"type":"destructible"} lists the recipe (only the fields the pattern uses
+  apply); assets_set_properties_batch writes it, saves the file and the
+  compile cuts again.
+- It is ready once its compile has cut the model: while the model has not
+  compiled it waits, and assets_wait_ready_batch reports loading or failed
+  (logs_get_recent says why). A closed (watertight) model cuts best: the
+  compile warns about open edges.
+- The Destructible component on the entity that draws the model breaks it in
+  play (components skill, "Destructible"); physics_destruction reads and
+  damages it.
+
 ## Do
 
 - Import once, then reuse the imported keys everywhere (find them again with

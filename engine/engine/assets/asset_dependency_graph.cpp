@@ -5,6 +5,7 @@
 #include <engine/animation/animation_controller.h>
 #include <engine/ecs/prefab.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/mesh.h>
@@ -155,6 +156,14 @@ auto get_referenced_uids(const foliage_type& f) -> std::vector<hpp::uuid>
     return result;
 }
 
+auto get_referenced_uids(const destructible& d) -> std::vector<hpp::uuid>
+{
+    std::vector<hpp::uuid> result;
+    push_if_set(result, d.recipe.source);
+    push_if_set(result, d.recipe.interior_material);
+    return result;
+}
+
 auto is_in_prefab_source(const std::vector<hpp::string_view>& path, size_t depth) -> bool
 {
     return depth >= 2 && path[depth - 1] == "source" && path[depth - 2] == "prefab_component";
@@ -243,6 +252,8 @@ auto find_loaded_dependents(asset_manager& am, const hpp::uuid& uid) -> std::vec
 
     collect_dependents<material>(am, uid, result);
     collect_dependents<mesh>(am, uid, result);
+    // A destructible's thumbnail shows its model.
+    collect_dependents<destructible>(am, uid, result);
 
     // Prefabs instance other prefabs, so editing one changes how every prefab and scene
     // nesting it looks. Reading a document walks all of it and yields only the prefabs it

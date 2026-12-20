@@ -2,6 +2,7 @@
 #include "scene.h"
 #include <engine/assets/asset_load.h>
 
+#include <algorithm>
 #include <functional>
 #include "uuid/uuid.h"
 #include <engine/ecs/components/id_component.h>
@@ -13,6 +14,7 @@
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/physics/ecs/components/joint_component.h>
 #include <engine/physics/ecs/components/ragdoll_component.h>
+#include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/physics/ecs/systems/physics_system.h>
 
 #include <engine/rendering/ecs/components/camera_component.h>
@@ -407,6 +409,21 @@ auto scene::get_all_scenes() -> const std::vector<scene*>&
     return get_scene_registry_impl();
 }
 
+auto scene::is_live_registry(const entt::registry* registry) -> bool
+{
+    if(registry == nullptr)
+    {
+        return false;
+    }
+    const auto& scenes = get_all_scenes();
+    return std::any_of(scenes.begin(),
+                       scenes.end(),
+                       [registry](const scene* scn)
+                       {
+                           return scn != nullptr && scn->registry.get() == registry;
+                       });
+}
+
 scene::scene(const std::string& tag_name)
     : tag(tag_name)
 {
@@ -469,6 +486,9 @@ scene::scene(const std::string& tag_name)
     on_construct<ragdoll_component>(*registry).connect<&physics_system::on_create_ragdoll_component>();
     on_update<ragdoll_component>(*registry).connect<&physics_system::on_create_ragdoll_component>();
     on_destroy<ragdoll_component>(*registry).connect<&physics_system::on_destroy_ragdoll_component>();
+    on_construct<destructible_component>(*registry).connect<&physics_system::on_create_destructible_component>();
+    on_update<destructible_component>(*registry).connect<&physics_system::on_create_destructible_component>();
+    on_destroy<destructible_component>(*registry).connect<&physics_system::on_destroy_destructible_component>();
 
     on_construct<prefab_component>(*registry).connect<&owned_component::on_create_component<prefab_component>>();
     // on_update too: emplace_or_replace / replace / patch on an existing component assign a

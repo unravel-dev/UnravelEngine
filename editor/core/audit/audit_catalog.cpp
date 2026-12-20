@@ -813,6 +813,37 @@ auto make_rules() -> std::vector<rule>
                       "Meshes whose morph targets move more vertices than this are reported. At 0 none are.",
                       {0, 0, 15000}}},
                     true});
+    list.push_back({rules::DESTRUCTIBLE_MANY_PIECES,
+                    "Destructible Cut Into Many Pieces",
+                    severity::info,
+                    area::memory | area::cpu | area::load_time,
+                    rule_source::assets,
+                    "A destructible whose compile cut more pieces than the platform's guideline. Every piece keeps a "
+                    "collision hull and its bonds in memory and loads with the asset, the broken object's mesh moves a "
+                    "bone for each piece, and each part that breaks off is a body the physics steps, up to Physics > "
+                    "Max Debris Bodies across the scene. A phone's or a browser's processor has less time for them than "
+                    "a desktop's.",
+                    "Lower Pieces in the asset's recipe (Rings and Sectors for the Radial pattern, Slices for Slices, a "
+                    "larger Brick Size for Bricks), or raise its Min Piece Volume so the smallest pieces join their "
+                    "neighbours.",
+                    {{thresholds::MAX_PIECES,
+                      "Most pieces",
+                      "pieces",
+                      "Destructibles cut into more pieces than this are reported. At 0 none are.",
+                      {2000, 300, 300}}},
+                    true});
+    list.push_back({rules::DESTRUCTIBLE_OPEN_MESH,
+                    "Destructible Model With Holes",
+                    severity::warning,
+                    area::quality | area::correctness,
+                    rule_source::assets,
+                    "A destructible whose model has holes: edges with a face on one side only. Where the model is open "
+                    "the cut cannot tell its inside from its outside, so pieces can lack faces and show through, and a "
+                    "piece that is not closed takes its mass from its collision hull.",
+                    "Close the model's holes in the modelling tool and import it again, or pick a closed model for the "
+                    "recipe's Model.",
+                    {},
+                    false});
     list.push_back({rules::DUPLICATE_FILES,
                     "Duplicate Asset Files",
                     severity::info,

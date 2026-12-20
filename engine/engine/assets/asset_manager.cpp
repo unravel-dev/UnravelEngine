@@ -13,6 +13,7 @@
 #include <engine/physics/physics_material.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/ui/ui_tree.h>
 #include <engine/ui/style_sheet.h>
 #include <engine/rendering/material.h>
@@ -110,6 +111,12 @@ auto asset_manager::init(rtti::context& ctx) -> bool
         auto& storage = add_storage<foliage_type>();
         storage.load_from_file = asset_reader::load_from_file<foliage_type>;
         storage.load_from_instance = asset_reader::load_from_instance<foliage_type>;
+    }
+
+    {
+        auto& storage = add_storage<destructible>();
+        storage.load_from_file = asset_reader::load_from_file<destructible>;
+        storage.load_from_instance = asset_reader::load_from_instance<destructible>;
     }
 
     {

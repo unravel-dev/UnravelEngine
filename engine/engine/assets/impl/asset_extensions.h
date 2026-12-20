@@ -25,6 +25,11 @@ struct animation_clip;
 struct animation_controller;
 struct physics_material;
 struct foliage_type;
+class destructible;
+
+/// The version of the physics data a compiled destructible holds: it changes when Box3D's hull or compound format
+/// does, so those assets compile again.
+ENGINE_EXPORT auto get_destructible_physics_version() -> uint64_t;
 class foliage_store;
 struct audio_clip;
 struct video_clip;
@@ -176,6 +181,21 @@ inline auto get_suported_formats<unravel::foliage_type>() -> const std::vector<s
     return formats;
 }
 
+/// A model cut into pieces. Deliberately sharing no substring with another format: is_format matches by substring.
+template<>
+inline auto get_suported_formats<unravel::destructible>() -> const std::vector<std::string>&
+{
+    static std::vector<std::string> formats = {".destructible"};
+    return formats;
+}
+
+/// A destructible reads its model's compiled file, so a new compile of the model compiles it again.
+template<>
+inline auto get_suported_dependencies_formats<unravel::destructible>() -> const std::vector<std::string>&
+{
+    return get_suported_formats<unravel::mesh>();
+}
+
 /// A Foliage component's placed instances, written by the foliage tools.
 template<>
 inline auto get_suported_formats<unravel::foliage_store>() -> const std::vector<std::string>&
@@ -221,6 +241,7 @@ inline auto get_all_formats() -> const std::vector<std::vector<std::string>>&
                                                                 ex::get_suported_formats<unravel::physics_material>(),
                                                                 ex::get_suported_formats<unravel::foliage_type>(),
                                                                 ex::get_suported_formats<unravel::foliage_store>(),
+                                                                ex::get_suported_formats<unravel::destructible>(),
                                                                 ex::get_suported_formats<unravel::script>(),
                                                                 ex::get_suported_formats<unravel::ui_tree>(),
                                                                 ex::get_suported_formats<unravel::style_sheet>()};
@@ -450,7 +471,8 @@ inline auto get_format_version<unravel::physics_material>() -> uint64_t
 {
     // 2: rolling resistance.
     // 4: a binary document starting with 32 zero bytes: vectors, quaternions and colors are single values.
-    return 4;
+    // 5: fracture and load strength.
+    return 5;
 }
 
 template<>
@@ -463,6 +485,18 @@ inline auto get_format_version<unravel::foliage_type>() -> uint64_t
     // 11: how stiff it stands in the wind and how far its branches sway. 12: how far bodies lay its plants over.
     // 13: Auto Interaction and Auto Collision.
     return 13;
+}
+
+template<>
+inline auto get_format_version<unravel::destructible>() -> uint64_t
+{
+    // 1: the recipe, pieces, bonds, chunks, hulls, the compound and the pieces mesh.
+    // 2: the recipe's cut scale.
+    // 3: the compound tells its pieces apart and is made at the cut scale. Pieces drop chunk and closed, bonds their
+    //    normal, chunks keep only their pieces and hull (hull_points holds piece corners alone), and the report drops
+    //    open_mesh.
+    // 4: bonds keep their normal, which measures their area at the object's scale.
+    return 4 ^ unravel::get_destructible_physics_version();
 }
 
 template<>
@@ -575,6 +609,11 @@ inline auto get_format_version(const std::string& extension) -> uint64_t
     if(is_format<unravel::foliage_store>(extension))
     {
         return get_format_version<unravel::foliage_store>();
+    }
+
+    if(is_format<unravel::destructible>(extension))
+    {
+        return get_format_version<unravel::destructible>();
     }
     
     if(is_format<unravel::audio_clip>(extension))
@@ -877,6 +916,11 @@ inline auto get_type(const std::string& ex, bool is_directory = false) -> const 
         static const std::string result = "Foliage Type";
         return result;
     }
+    if(is_format<unravel::destructible>(ex))
+    {
+        static const std::string result = "Destructible";
+        return result;
+    }
     if(is_format<unravel::foliage_store>(ex))
     {
         static const std::string result = "Foliage Instances";
@@ -981,6 +1025,11 @@ inline auto is_binary(const std::string& ex) -> bool
         // .foliage files are text (associative archive)
         return false;
     }
+    if(is_format<unravel::destructible>(ex))
+    {
+        // .destructible files are text (associative archive)
+        return false;
+    }
     if(is_format<unravel::foliage_store>(ex))
     {
         // .finst files are binary documents
@@ -1072,6 +1121,11 @@ inline auto get_type() -> const std::string&
     if constexpr(std::is_same_v<T, unravel::foliage_type>)
     {
         static const std::string result = "Foliage Type";
+        return result;
+    }
+    if constexpr(std::is_same_v<T, unravel::destructible>)
+    {
+        static const std::string result = "Destructible";
         return result;
     }
     if constexpr(std::is_same_v<T, unravel::foliage_store>)

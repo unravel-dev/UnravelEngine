@@ -54,6 +54,15 @@ struct physics_material
     /// rolling. Combined by taking the larger of the two.
     float rolling_resistance{0.0f};
 
+    /// How much a destructible of this material takes before its pieces come apart: newton seconds of impulse per
+    /// square meter of the face between two pieces. Damage wears it down and it never grows back, so repeated small
+    /// hits crack a wall and then break it.
+    float fracture_strength{1000.0f};
+
+    /// How much weight a destructible of this material carries across the face between two pieces, in pascals
+    /// (newtons per square meter), before that face breaks and the part it holds falls. 0 carries any weight.
+    float load_strength{0.0f};
+
     combine_mode restitution_combine{combine_mode::average}; ///< How to combine restitution values.
 
     combine_mode friction_combine{combine_mode::average}; ///< How to combine friction values.

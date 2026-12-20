@@ -3,6 +3,7 @@
 #include <dotnetpp/dotnetpp.h>
 
 #include <engine/ecs/components/transform_component.h>
+#include <engine/physics/destruction/destructible_runtime.h>
 #include <engine/engine.h>
 #include <engine/events.h>
 #include <engine/play_mode.h>
@@ -183,6 +184,37 @@ void script_component::on_joint_break(entt::handle joint,
                                 body_b ? body_b.entity() : entt::entity(0),
                                 force,
                                 torque);
+                     }
+                     catch(const dotnet::exception& e)
+                     {
+                         script_system::log_exception(e);
+                     }
+                 });
+}
+
+void script_component::on_destructible_break(const destructible_break& record)
+{
+    safe_foreach(script_components_,
+                 [&](auto& script)
+                 {
+                     auto obj = script.pinned->get_object();
+                     try
+                     {
+                         auto method = dotnet::make_method_invoker<
+                             void(entt::entity, float, float, float, float, float, float, float, float, int32_t)>(
+                             engine_script_cache().on_destructible_break_method,
+                             false);
+                         method(obj,
+                                get_owner().entity(),
+                                record.position.x,
+                                record.position.y,
+                                record.position.z,
+                                record.velocity.x,
+                                record.velocity.y,
+                                record.velocity.z,
+                                record.mass,
+                                record.volume,
+                                static_cast<int32_t>(record.piece_count));
                      }
                      catch(const dotnet::exception& e)
                      {

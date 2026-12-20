@@ -241,6 +241,8 @@ struct script_system
         dotnet::method on_collision_enter_method;
         dotnet::method on_collision_exit_method;
         dotnet::method on_joint_break_method;
+        // ScriptComponent.internal_n2m_on_destructible_break(entity, position, velocity, mass, volume, pieces)
+        dotnet::method on_destructible_break_method;
         // ScriptComponent.internal_n2m_on_particle_events / _hits(emitter, events)
         dotnet::method on_particle_events_method;
         dotnet::method on_particle_hits_method;
@@ -503,6 +505,11 @@ struct script_system
                         entt::handle body_b,
                         const math::vec3& force,
                         const math::vec3& torque);
+
+    /**
+     * @brief Tells the scripts on a destructible's entity that a part broke off it.
+     */
+    void on_destructible_break(entt::handle destructible, const destructible_break& record);
 
     /**
      * @brief Dispatches a collision exit to both participants.

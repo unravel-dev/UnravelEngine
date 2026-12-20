@@ -86,7 +86,7 @@ auto mask_pass::run(gfx::render_view& rview,
             continue;
         }
         const auto value = value_of(entity);
-        const auto& mdl = model_comp->get_model();
+        const auto& mdl = model_comp->get_drawn_model();
         if(!value || !mdl.is_valid())
         {
             continue;

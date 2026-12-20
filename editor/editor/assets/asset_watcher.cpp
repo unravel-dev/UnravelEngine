@@ -22,6 +22,7 @@
 #include <engine/physics/physics_material.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/rendering/font.h>
 #include <engine/rendering/material.h>
@@ -1123,6 +1124,7 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
     add_to_syncer<scene_prefab>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<physics_material>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<foliage_type>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
+    add_to_syncer<destructible>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<foliage_store>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<animation_controller>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
     add_to_syncer<audio_clip>(ctx, syncer, compile_gate_, compile_failures_, on_removed, on_renamed);
@@ -1165,6 +1167,7 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
     watch_synced<scene_prefab>(ctx, watchers, cache_dir);
     watch_synced<physics_material>(ctx, watchers, cache_dir);
     watch_synced<foliage_type>(ctx, watchers, cache_dir);
+    watch_synced<destructible>(ctx, watchers, cache_dir);
     watch_synced<foliage_store>(ctx, watchers, cache_dir);
     watch_synced<animation_controller>(ctx, watchers, cache_dir);
     watch_synced<audio_clip>(ctx, watchers, cache_dir);
@@ -1173,6 +1176,14 @@ void asset_watcher::setup_cache_syncer(rtti::context& ctx,
     watch_synced<script>(ctx, watchers, cache_dir);
     watch_synced<ui_tree>(ctx, watchers, cache_dir);
     watch_synced<style_sheet>(ctx, watchers, cache_dir);
+
+    // A destructible cuts its model's compiled file: a new one compiles the destructible again.
+    for(const auto& dep_ex : ex::get_suported_dependencies_formats<destructible>())
+    {
+        const auto id =
+            watch_assets_depenencies<destructible>(ctx, cache_dir, fs::pattern_filter("*" + dep_ex + ".asset"));
+        watchers.emplace_back(id);
+    }
 }
 
 asset_watcher::asset_watcher()

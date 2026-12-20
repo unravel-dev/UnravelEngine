@@ -9,6 +9,7 @@
 #include <engine/physics/physics_mesh_geometry.h>
 #include <engine/terrain/terrain_layers.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
+#include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/mesh.h>
 #include <engine/scripting/ecs/components/script_component.h>
@@ -627,6 +628,8 @@ void make_mover_points(const mover_contact& contact, std::vector<unravel::manifo
 
 // --- world ------------------------------------------------------------------------------
 
+struct destructible_compound;
+
 struct world
 {
     b3WorldId id{};
@@ -671,6 +674,8 @@ struct world
     };
     /// The hulls plants collide by, by mesh key. Each plant's shape takes a copy.
     std::unordered_map<std::string, foliage_hull> foliage_hulls;
+    /// The whole-object compounds of destructibles, by asset and scale, while a shape uses them.
+    std::vector<std::weak_ptr<destructible_compound>> destructible_compounds;
 
     using contact_store = unravel::contact_graph<contact_manifold>;
     using contact_slot = contact_store::slot;
@@ -1136,6 +1141,8 @@ struct world
         math::vec3 point{};
         math::vec3 normal{};
         float fraction{1.0f};
+        /// The surface's user material id, which names a destructible's piece.
+        uint64_t material{0};
     };
 
     struct closest_cast_context
@@ -1155,7 +1162,7 @@ struct world
                                       b3Pos point,
                                       b3Vec3 normal,
                                       float fraction,
-                                      uint64_t /*material*/,
+                                      uint64_t material,
                                       int /*triangle*/,
                                       int /*child*/,
                                       void* context) -> float
@@ -1170,6 +1177,7 @@ struct world
         ctx.hit.point = from_b3_pos(point);
         ctx.hit.normal = from_b3(normal);
         ctx.hit.fraction = fraction;
+        ctx.hit.material = material;
         return fraction;
     }
 
@@ -1177,7 +1185,7 @@ struct world
                                    b3Pos point,
                                    b3Vec3 normal,
                                    float fraction,
-                                   uint64_t /*material*/,
+                                   uint64_t material,
                                    int /*triangle*/,
                                    int /*child*/,
                                    void* context) -> float
@@ -1192,6 +1200,7 @@ struct world
         hit.point = from_b3_pos(point);
         hit.normal = from_b3(normal);
         hit.fraction = fraction;
+        hit.material = material;
         return 1.0f;
     }
 
@@ -1209,6 +1218,7 @@ struct world
         const float normal_length = math::length(cast.normal);
         hit.normal = normal_length > 0.0f ? cast.normal / normal_length : -direction;
         hit.distance = cast.fraction * max_distance;
+        hit.part = decode_destructible_piece(cast.material);
         return hit;
     }
 
@@ -4598,6 +4608,916 @@ auto shape_overlap(box3d::world& world,
     return std::move(ctx.hits);
 }
 
+// --- destructibles ------------------------------------------------------------------
+
+/// The whole object's collision as Box3D reads it: one block, kept while a compound shape uses it.
+struct destructible_compound
+{
+    unravel::aligned_bytes bytes;
+    b3CompoundData* data{nullptr};
+    std::weak_ptr<const unravel::destructible> asset;
+    math::vec3 scale{1.0f};
+    /// The surface every child has, each keeping the piece it is.
+    b3SurfaceMaterial surface{};
+};
+
+/// The Box3D bodies of a destructible component, on its entity.
+struct destructible
+{
+    std::shared_ptr<const unravel::destructible> asset;
+    /// The whole object's collision while it has not broken: one shape on a static body.
+    std::shared_ptr<destructible_compound> compound;
+    b3ShapeId compound_shape{};
+    /// The body of each island of the run-time state; body 0 is the whole object's.
+    std::vector<b3BodyId> bodies;
+    /// The island version each body's shapes were built for.
+    std::vector<uint32_t> versions;
+    /// Per piece, its own shape and the island whose body holds it. A piece a chunk shape covers has an owner and no
+    /// shape of its own.
+    std::vector<b3ShapeId> piece_shapes;
+    std::vector<uint32_t> piece_owners;
+    /// Per chunk, the one hull shape that stands in for its pieces on a broken-off part that holds them all, and that
+    /// part's island.
+    std::vector<b3ShapeId> chunk_shapes;
+    std::vector<uint32_t> chunk_owners;
+    /// The scale the shapes were built at.
+    math::vec3 scale{1.0f};
+    /// Negative collision group of the object's small debris, which do not collide with each other.
+    int group{0};
+    /// How far an impact on the object reaches, in meters.
+    float impact_radius{0.1f};
+    /// Where the static body was placed: an entity moved elsewhere moves it.
+    math::vec3 placed_position{0.0f};
+    math::quat placed_rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    /// The run-time state the island bodies were built for: another one (a repair) builds the object again.
+    std::weak_ptr<destructible_runtime> runtime;
+    bool has_runtime{false};
+};
+
+constexpr uint32_t no_destructible_island = UINT32_MAX;
+
+auto get_destructible_surface(const destructible_component& comp) -> b3SurfaceMaterial
+{
+    const auto material = comp.get_material() ? comp.get_material().get() : nullptr;
+    return make_surface_material(material ? *material : physics_material{});
+}
+
+auto make_destructible_filter(const destructible_component& comp, entt::handle owner, bool is_small, int group) -> b3Filter
+{
+    b3Filter filter = box3d::make_filter(get_layer_bits(owner), box3d::to_filter_bits(comp.get_collision_mask().mask));
+    filter.groupIndex = is_small ? -group : 0;
+    return filter;
+}
+
+auto make_destructible_shape_def(const destructible_component& comp, entt::handle owner, bool is_small, int group)
+    -> b3ShapeDef
+{
+    b3ShapeDef def = b3DefaultShapeDef();
+    def.userData = box3d::encode_entity(owner.entity());
+    def.filter = make_destructible_filter(comp, owner, is_small, group);
+    def.enableSensorEvents = true;
+    def.enableContactEvents = false;
+    def.enableHitEvents = comp.get_impact_damage();
+    def.updateBodyMass = false;
+    def.baseMaterial = get_destructible_surface(comp);
+    return def;
+}
+
+/// The two shapes a destructible's pieces are made with, the small debris one and the other, made once for a sync.
+struct destructible_shape_defs
+{
+    destructible_shape_defs(const destructible_component& comp, entt::handle owner, int group)
+        : part(make_destructible_shape_def(comp, owner, false, group))
+        , small_debris(make_destructible_shape_def(comp, owner, true, group))
+    {
+    }
+
+    auto get(bool is_small) const -> const b3ShapeDef&
+    {
+        return is_small ? small_debris : part;
+    }
+
+    b3ShapeDef part;
+    b3ShapeDef small_debris;
+};
+
+/// Writes @p surface into every child of @p compound, each keeping the piece it is.
+void write_compound_surface(destructible_compound& compound, const b3SurfaceMaterial& surface)
+{
+    compound.surface = surface;
+    if(compound.data == nullptr || compound.data->materialOffset == 0)
+    {
+        return;
+    }
+    auto* materials = reinterpret_cast<b3SurfaceMaterial*>(reinterpret_cast<intptr_t>(compound.data) +
+                                                           compound.data->materialOffset);
+    for(int i = 0; i < compound.data->materialCount; ++i)
+    {
+        const uint64_t id = materials[i].userMaterialId;
+        materials[i] = surface;
+        materials[i].userMaterialId = encode_destructible_piece(
+            surface.userMaterialId,
+            static_cast<uint32_t>(std::max(decode_destructible_piece(id), 0)));
+    }
+}
+
+/// Whether two surfaces collide alike.
+auto is_same_surface(const b3SurfaceMaterial& a, const b3SurfaceMaterial& b) -> bool
+{
+    return a.friction == b.friction && a.restitution == b.restitution && a.rollingResistance == b.rollingResistance &&
+           a.tangentVelocity.x == b.tangentVelocity.x && a.tangentVelocity.y == b.tangentVelocity.y &&
+           a.tangentVelocity.z == b.tangentVelocity.z && a.userMaterialId == b.userMaterialId &&
+           a.customColor == b.customColor;
+}
+
+/// Builds the compound of @p asset's piece hulls at @p scale with @p surface: the compiled one when the scale is the
+/// one the asset was compiled for.
+auto make_destructible_compound(const std::shared_ptr<const unravel::destructible>& asset,
+                                const math::vec3& scale,
+                                const b3SurfaceMaterial& surface) -> std::shared_ptr<destructible_compound>
+{
+    auto made = std::make_shared<destructible_compound>();
+    made->asset = asset;
+    made->scale = scale;
+    const bool is_compiled_scale = math::all(math::epsilonEqual(scale, asset->recipe.get_cut_scale(), 1e-4f));
+    if(is_compiled_scale && !asset->compound_bytes.empty())
+    {
+        made->bytes.assign(asset->compound_bytes.data(), asset->compound_bytes.size());
+    }
+    else
+    {
+        std::vector<const b3HullData*> hulls(asset->pieces.size());
+        for(uint32_t p = 0; p < asset->pieces.size(); ++p)
+        {
+            hulls[p] = reinterpret_cast<const b3HullData*>(asset->get_piece_hull(p));
+        }
+        const auto bytes = make_piece_compound_bytes(hulls.data(), static_cast<uint32_t>(hulls.size()), box3d::to_b3(scale));
+        made->bytes.assign(bytes.data(), bytes.size());
+    }
+    if(made->bytes.empty())
+    {
+        return nullptr;
+    }
+    made->data = b3ConvertBytesToCompound(made->bytes.data(), static_cast<int>(made->bytes.size()));
+    if(made->data == nullptr)
+    {
+        return nullptr;
+    }
+    write_compound_surface(*made, surface);
+    return made;
+}
+
+/// The compound of @p asset at @p scale with @p surface, shared by every destructible that uses the same.
+auto find_destructible_compound(world& w,
+                                const std::shared_ptr<const unravel::destructible>& asset,
+                                const math::vec3& scale,
+                                const b3SurfaceMaterial& surface) -> std::shared_ptr<destructible_compound>
+{
+    auto& cache = w.destructible_compounds;
+    cache.erase(std::remove_if(cache.begin(),
+                               cache.end(),
+                               [](const std::weak_ptr<destructible_compound>& entry)
+                               {
+                                   return entry.expired();
+                               }),
+                cache.end());
+    for(const auto& entry : cache)
+    {
+        auto compound = entry.lock();
+        if(compound && compound->asset.lock() == asset &&
+           math::all(math::epsilonEqual(compound->scale, scale, 1e-4f)) && is_same_surface(compound->surface, surface))
+        {
+            return compound;
+        }
+    }
+    auto made = make_destructible_compound(asset, scale, surface);
+    if(made)
+    {
+        cache.push_back(made);
+    }
+    return made;
+}
+
+/// Destroys every body of a destructible; the component stays on the entity.
+void release_destructible(destructible& parts)
+{
+    for(auto& body : parts.bodies)
+    {
+        if(B3_IS_NON_NULL(body) && b3Body_IsValid(body))
+        {
+            b3DestroyBody(body);
+        }
+        body = b3_nullBodyId;
+    }
+    parts.bodies.clear();
+    parts.versions.clear();
+    parts.piece_shapes.clear();
+    parts.piece_owners.clear();
+    parts.chunk_shapes.clear();
+    parts.chunk_owners.clear();
+    parts.compound_shape = b3_nullShapeId;
+    parts.compound.reset();
+}
+
+void destroy_destructible(entt::handle owner)
+{
+    if(auto* parts = owner.try_get<destructible>())
+    {
+        release_destructible(*parts);
+        owner.remove<destructible>();
+    }
+}
+
+auto get_entity_pose(entt::handle owner, math::vec3& position, math::quat& rotation, math::vec3& scale) -> bool
+{
+    const auto* transform = owner.try_get<transform_component>();
+    if(transform == nullptr)
+    {
+        return false;
+    }
+    const auto& global = transform->get_transform_global();
+    position = global.get_position();
+    rotation = math::normalize(global.get_rotation());
+    scale = get_destructible_scale(global.get_scale());
+    return true;
+}
+
+auto make_destructible_body(world& w, entt::handle owner, b3BodyType type, const math::vec3& position, const math::quat& rotation)
+    -> b3BodyId
+{
+    b3BodyDef def = b3DefaultBodyDef();
+    def.type = type;
+    def.position = box3d::to_b3_pos(position);
+    def.rotation = box3d::to_b3(rotation);
+    def.userData = box3d::encode_entity(owner.entity());
+    def.enableSleep = true;
+    def.isAwake = true;
+    return b3CreateBody(w.id, &def);
+}
+
+/// Gives @p piece a hull shape on @p body, at the object's scale.
+auto add_destructible_piece_shape(const destructible& parts, b3BodyId body, b3ShapeDef def, uint32_t piece) -> b3ShapeId
+{
+    const auto* bytes = parts.asset->get_piece_hull(piece);
+    if(bytes == nullptr)
+    {
+        return b3_nullShapeId;
+    }
+    def.baseMaterial.userMaterialId = encode_destructible_piece(def.baseMaterial.userMaterialId, piece);
+    return b3CreateTransformedHullShape(body,
+                                        &def,
+                                        reinterpret_cast<const b3HullData*>(bytes),
+                                        box3d::identity_transform(),
+                                        box3d::to_b3(parts.scale));
+}
+
+/**
+ * @brief Makes the whole object's collision: a static body with one compound shape of every piece. An object with run-time
+ *        state is built island by island instead (sync_destructible_islands).
+ */
+void build_destructible(world& w, entt::handle owner, destructible_component& comp, const std::shared_ptr<const unravel::destructible>& asset)
+{
+    math::vec3 position;
+    math::quat rotation;
+    math::vec3 scale;
+    if(!get_entity_pose(owner, position, rotation, scale))
+    {
+        return;
+    }
+    auto& parts = owner.emplace_or_replace<destructible>();
+    parts.asset = asset;
+    parts.scale = scale;
+    parts.group = ++w.ragdoll_groups;
+    parts.impact_radius = asset->get_piece_size(scale);
+    parts.piece_shapes.assign(asset->pieces.size(), b3_nullShapeId);
+    parts.piece_owners.assign(asset->pieces.size(), no_destructible_island);
+    parts.chunk_shapes.assign(asset->chunks.size(), b3_nullShapeId);
+    parts.chunk_owners.assign(asset->chunks.size(), no_destructible_island);
+    parts.placed_position = position;
+    parts.placed_rotation = rotation;
+    if(comp.get_runtime())
+    {
+        // Island bodies come from the run-time state.
+        return;
+    }
+
+    b3ShapeDef def = make_destructible_shape_def(comp, owner, false, parts.group);
+    parts.compound = find_destructible_compound(w, asset, scale, def.baseMaterial);
+    if(!parts.compound)
+    {
+        APPLOG_WARNING("The destructible {} has no collision: none of its pieces makes a shape.", comp.get_asset().id());
+        return;
+    }
+    const b3BodyId body = make_destructible_body(w, owner, b3_staticBody, position, rotation);
+    parts.bodies.assign(1, body);
+    parts.versions.assign(1, 0);
+    parts.compound_shape = b3CreateBakedCompoundShape(body, &def, parts.compound->data);
+}
+
+/// Whether island @p index of @p runtime wants a body: it holds pieces that are not being cleared away.
+auto is_island_simulated(const destructible_runtime& runtime, uint32_t index) -> bool
+{
+    return runtime.is_live(index) && index < runtime.islands.size();
+}
+
+/// Drops the whole object's compound once the object broke: its pieces get shapes of their own.
+void drop_destructible_compound(const destructible_runtime& runtime, destructible& parts)
+{
+    if(B3_IS_NULL(parts.compound_shape))
+    {
+        return;
+    }
+    const auto& islands = runtime.graph.get_islands();
+    const bool is_whole = islands.size() == 1 && islands.front().anchored && is_island_simulated(runtime, 0) &&
+                          islands.front().pieces.size() == parts.asset->pieces.size();
+    if(is_whole)
+    {
+        return;
+    }
+    if(b3Shape_IsValid(parts.compound_shape))
+    {
+        b3DestroyShape(parts.compound_shape, false);
+    }
+    parts.compound_shape = b3_nullShapeId;
+    parts.compound.reset();
+    std::fill(parts.piece_owners.begin(), parts.piece_owners.end(), no_destructible_island);
+}
+
+/// Whether every piece of chunk @p chunk is in island @p island.
+auto is_chunk_in_island(const destructible_runtime& runtime, const destructible& parts, uint32_t chunk, uint32_t island)
+    -> bool
+{
+    const auto& item = parts.asset->chunks[chunk];
+    for(uint32_t p = item.first_piece; p < item.first_piece + item.piece_count; ++p)
+    {
+        if(runtime.graph.get_island_of(p) != island)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Takes away the chunk shapes whose chunk lost a piece or whose island is cleared: their pieces get shapes of their
+/// own where they are still simulated.
+void release_split_chunk_shapes(const destructible_runtime& runtime, destructible& parts)
+{
+    for(uint32_t c = 0; c < parts.chunk_owners.size(); ++c)
+    {
+        const uint32_t owner = parts.chunk_owners[c];
+        if(owner == no_destructible_island ||
+           (is_island_simulated(runtime, owner) && is_chunk_in_island(runtime, parts, c, owner)))
+        {
+            continue;
+        }
+        if(B3_IS_NON_NULL(parts.chunk_shapes[c]) && b3Shape_IsValid(parts.chunk_shapes[c]))
+        {
+            b3DestroyShape(parts.chunk_shapes[c], false);
+        }
+        parts.chunk_shapes[c] = b3_nullShapeId;
+        parts.chunk_owners[c] = no_destructible_island;
+        const auto& item = parts.asset->chunks[c];
+        for(uint32_t p = item.first_piece; p < item.first_piece + item.piece_count; ++p)
+        {
+            parts.piece_owners[p] = no_destructible_island;
+        }
+    }
+}
+
+/// Gives each broken-off part that holds a whole chunk, none of whose pieces has a shape yet, the chunk's one hull in
+/// place of a hull per piece. Marks the islands it gave shapes in @p touched.
+void add_chunk_shapes(const destructible_runtime& runtime,
+                      destructible& parts,
+                      const destructible_shape_defs& defs,
+                      std::vector<uint8_t>& touched)
+{
+    const auto& islands = runtime.graph.get_islands();
+    for(uint32_t c = 0; c < parts.chunk_owners.size(); ++c)
+    {
+        const auto& item = parts.asset->chunks[c];
+        const auto* bytes = parts.asset->get_chunk_hull(c);
+        if(parts.chunk_owners[c] != no_destructible_island || bytes == nullptr || item.piece_count < 2)
+        {
+            continue;
+        }
+        const uint32_t island = runtime.graph.get_island_of(item.first_piece);
+        const bool is_free_chunk = is_island_simulated(runtime, island) && !islands[island].anchored &&
+                                   island < parts.bodies.size() && B3_IS_NON_NULL(parts.bodies[island]) &&
+                                   is_chunk_in_island(runtime, parts, c, island);
+        if(!is_free_chunk)
+        {
+            continue;
+        }
+        const auto first = parts.piece_owners.begin() + item.first_piece;
+        const bool has_piece_shapes = std::any_of(first,
+                                                  first + item.piece_count,
+                                                  [](uint32_t piece_owner)
+                                                  {
+                                                      return piece_owner != no_destructible_island;
+                                                  });
+        if(has_piece_shapes)
+        {
+            continue;
+        }
+        // The chunk's hull names no piece: a hit on it lands on the piece nearest the point.
+        const b3ShapeDef& def = defs.get(runtime.islands[island].is_small);
+        parts.chunk_shapes[c] = b3CreateTransformedHullShape(parts.bodies[island],
+                                                             &def,
+                                                             reinterpret_cast<const b3HullData*>(bytes),
+                                                             box3d::identity_transform(),
+                                                             box3d::to_b3(parts.scale));
+        parts.chunk_owners[c] = island;
+        std::fill(first, first + item.piece_count, island);
+        touched[island] = 1;
+    }
+}
+
+/// Takes away the shapes of pieces whose island changed or is cleared, while their bodies still stand.
+void release_moved_piece_shapes(const destructible_runtime& runtime, destructible& parts)
+{
+    for(uint32_t p = 0; p < parts.piece_owners.size(); ++p)
+    {
+        const uint32_t island = runtime.graph.get_island_of(p);
+        const uint32_t wanted = is_island_simulated(runtime, island) ? island : no_destructible_island;
+        if(parts.piece_owners[p] == wanted)
+        {
+            continue;
+        }
+        if(B3_IS_NON_NULL(parts.piece_shapes[p]) && b3Shape_IsValid(parts.piece_shapes[p]))
+        {
+            b3DestroyShape(parts.piece_shapes[p], false);
+        }
+        parts.piece_shapes[p] = b3_nullShapeId;
+        parts.piece_owners[p] = no_destructible_island;
+    }
+}
+
+/// Makes the body of a new island where the part it broke off is now, moving as that part's point there moves.
+auto make_island_body(world& w, entt::handle owner, destructible_runtime& runtime, destructible& parts, uint32_t index)
+    -> b3BodyId
+{
+    const auto& island = runtime.graph.get_islands()[index];
+    math::vec3 position = parts.placed_position;
+    math::quat rotation = parts.placed_rotation;
+    b3Vec3 linear_velocity = b3Vec3_zero;
+    b3Vec3 angular_velocity = b3Vec3_zero;
+    const uint32_t parent = island.parent;
+    if(parent < parts.bodies.size() && B3_IS_NON_NULL(parts.bodies[parent]) && b3Body_IsValid(parts.bodies[parent]))
+    {
+        const b3BodyId parent_body = parts.bodies[parent];
+        const b3Transform frame = b3Body_GetTransform(parent_body);
+        position = box3d::from_b3_pos(frame.p);
+        rotation = box3d::from_b3(frame.q);
+        if(b3Body_GetType(parent_body) == b3_dynamicBody)
+        {
+            const math::vec3 center = position + rotation * (island.center_of_mass * runtime.scale);
+            linear_velocity = b3Body_GetWorldPointVelocity(parent_body, box3d::to_b3_pos(center));
+            angular_velocity = b3Body_GetAngularVelocity(parent_body);
+        }
+    }
+    auto& state = runtime.islands[index];
+    linear_velocity = b3Add(linear_velocity, box3d::to_b3(state.launch_velocity));
+    state.launch_velocity = math::vec3(0.0f);
+    const b3BodyType type = island.anchored ? b3_staticBody : b3_dynamicBody;
+    const b3BodyId body = make_destructible_body(w, owner, type, position, rotation);
+    if(type == b3_dynamicBody)
+    {
+        b3Body_SetLinearVelocity(body, linear_velocity);
+        b3Body_SetAngularVelocity(body, angular_velocity);
+    }
+    state.place(position, rotation);
+    state.velocity = box3d::from_b3(linear_velocity);
+    state.has_body = true;
+    return body;
+}
+
+/**
+ * @brief Makes the bodies of a destructible match the islands of its run-time state: new islands get bodies moving as
+ *        the part they broke off, islands that lost pieces lose their shapes, cleared ones lose their bodies.
+ */
+void sync_destructible_islands(world& w, entt::handle owner, destructible_component& comp, destructible& parts)
+{
+    auto& runtime = *comp.get_runtime();
+    const auto& islands = runtime.graph.get_islands();
+    const auto island_count = static_cast<uint32_t>(islands.size());
+    runtime.islands.resize(island_count);
+    parts.bodies.resize(island_count, b3_nullBodyId);
+    parts.versions.resize(island_count, UINT32_MAX);
+
+    parts.runtime = comp.get_runtime();
+    parts.has_runtime = true;
+    drop_destructible_compound(runtime, parts);
+    if(B3_IS_NON_NULL(parts.compound_shape))
+    {
+        // Whole and held where it stands: the compound stays the collision of every piece.
+        runtime.islands.front().has_body = true;
+        runtime.built_version = runtime.version;
+        return;
+    }
+    release_split_chunk_shapes(runtime, parts);
+    release_moved_piece_shapes(runtime, parts);
+
+    for(uint32_t i = 0; i < island_count; ++i)
+    {
+        auto& body = parts.bodies[i];
+        const bool has_body = B3_IS_NON_NULL(body) && b3Body_IsValid(body);
+        if(!is_island_simulated(runtime, i))
+        {
+            if(has_body)
+            {
+                b3DestroyBody(body);
+            }
+            body = b3_nullBodyId;
+            runtime.islands[i].has_body = false;
+            continue;
+        }
+        if(!has_body)
+        {
+            body = make_island_body(w, owner, runtime, parts, i);
+            parts.versions[i] = UINT32_MAX;
+            continue;
+        }
+        runtime.islands[i].has_body = true;
+        // The whole object's static body falls once nothing holds it.
+        const b3BodyType wanted = islands[i].anchored ? b3_staticBody : b3_dynamicBody;
+        if(b3Body_GetType(body) != wanted)
+        {
+            b3Body_SetType(body, wanted);
+            parts.versions[i] = UINT32_MAX;
+        }
+    }
+
+    // The run-time state keeps the component's mass, which may have changed while playing.
+    runtime.density = comp.get_mass() / parts.asset->get_total_volume();
+    const destructible_shape_defs defs(comp, owner, parts.group);
+    thread_local std::vector<uint8_t> touched;
+    touched.assign(island_count, 0);
+    add_chunk_shapes(runtime, parts, defs, touched);
+    for(uint32_t p = 0; p < parts.piece_owners.size(); ++p)
+    {
+        const uint32_t island = runtime.graph.get_island_of(p);
+        if(parts.piece_owners[p] != no_destructible_island || !is_island_simulated(runtime, island))
+        {
+            continue;
+        }
+        const b3BodyId body = parts.bodies[island];
+        if(B3_IS_NULL(body))
+        {
+            continue;
+        }
+        parts.piece_shapes[p] = add_destructible_piece_shape(parts, body, defs.get(runtime.islands[island].is_small), p);
+        parts.piece_owners[p] = island;
+        touched[island] = 1;
+    }
+
+    for(uint32_t i = 0; i < island_count; ++i)
+    {
+        const b3BodyId body = parts.bodies[i];
+        if(B3_IS_NULL(body) || (touched[i] == 0 && parts.versions[i] == islands[i].version))
+        {
+            continue;
+        }
+        if(b3Body_GetType(body) == b3_dynamicBody)
+        {
+            apply_body_mass(body, runtime.get_island_mass(i));
+        }
+        parts.versions[i] = islands[i].version;
+    }
+    runtime.built_version = runtime.version;
+}
+
+/// Moves the bodies that stand with the object to where its entity was moved, as for any static body.
+void place_anchored_destructible(destructible_component& comp, entt::handle owner, destructible& parts)
+{
+    math::vec3 position;
+    math::quat rotation;
+    math::vec3 scale;
+    if(!get_entity_pose(owner, position, rotation, scale))
+    {
+        return;
+    }
+    if(is_same_destructible_pose(position, rotation, parts.placed_position, parts.placed_rotation))
+    {
+        return;
+    }
+    parts.placed_position = position;
+    parts.placed_rotation = rotation;
+    const auto& runtime = comp.get_runtime();
+    for(uint32_t i = 0; i < parts.bodies.size(); ++i)
+    {
+        const b3BodyId body = parts.bodies[i];
+        const bool is_anchored = !runtime || (i < runtime->graph.get_islands().size() &&
+                                              runtime->graph.get_islands()[i].anchored);
+        if(!is_anchored || B3_IS_NULL(body) || !b3Body_IsValid(body))
+        {
+            continue;
+        }
+        b3Body_SetTransform(body, box3d::to_b3_pos(position), box3d::to_b3(rotation));
+        if(runtime && i < runtime->islands.size())
+        {
+            runtime->islands[i].place(position, rotation);
+        }
+    }
+}
+
+/// A whole object that falls as one body follows its entity when a script moves it.
+void place_whole_destructible(destructible_component& comp, entt::handle owner, destructible& parts)
+{
+    const auto& runtime = comp.get_runtime();
+    if(!runtime || runtime->islands.empty() || parts.bodies.empty() || !runtime->graph.is_intact())
+    {
+        return;
+    }
+    const auto& islands = runtime->graph.get_islands();
+    const b3BodyId body = parts.bodies.front();
+    if(islands.front().anchored || B3_IS_NULL(body) || !b3Body_IsValid(body))
+    {
+        return;
+    }
+    math::vec3 position;
+    math::quat rotation;
+    math::vec3 scale;
+    if(!get_entity_pose(owner, position, rotation, scale))
+    {
+        return;
+    }
+    auto& state = runtime->islands.front();
+    if(is_same_destructible_pose(position, rotation, runtime->shown_position, runtime->shown_rotation))
+    {
+        return;
+    }
+    b3Body_SetTransform(body, box3d::to_b3_pos(position), box3d::to_b3(rotation));
+    state.place(position, rotation);
+    runtime->shown_position = position;
+    runtime->shown_rotation = rotation;
+}
+
+/// Makes the shapes of an object with run-time state again with the component's settings, which changed while it
+/// played: the whole object's compound at once, the islands' shapes and masses at the next island sync.
+void refresh_destructible_shapes(world& w, destructible_component& comp, entt::handle owner, destructible& parts)
+{
+    if(B3_IS_NON_NULL(parts.compound_shape) && b3Shape_IsValid(parts.compound_shape) && parts.compound &&
+       !parts.bodies.empty())
+    {
+        b3ShapeDef def = make_destructible_shape_def(comp, owner, false, parts.group);
+        auto compound = find_destructible_compound(w, parts.asset, parts.scale, def.baseMaterial);
+        if(!compound)
+        {
+            return;
+        }
+        b3DestroyShape(parts.compound_shape, false);
+        parts.compound = std::move(compound);
+        parts.compound_shape = b3CreateBakedCompoundShape(parts.bodies.front(), &def, parts.compound->data);
+        return;
+    }
+    const auto release = [](std::vector<b3ShapeId>& shapes, std::vector<uint32_t>& owners)
+    {
+        for(auto& shape : shapes)
+        {
+            if(B3_IS_NON_NULL(shape) && b3Shape_IsValid(shape))
+            {
+                b3DestroyShape(shape, false);
+            }
+            shape = b3_nullShapeId;
+        }
+        std::fill(owners.begin(), owners.end(), no_destructible_island);
+    };
+    release(parts.piece_shapes, parts.piece_owners);
+    release(parts.chunk_shapes, parts.chunk_owners);
+    std::fill(parts.versions.begin(), parts.versions.end(), UINT32_MAX);
+}
+
+/// Builds, rebuilds or updates a destructible's bodies before a step.
+void sync_destructible_component(world& w, destructible_component& comp)
+{
+    auto owner = comp.get_owner();
+    const auto& handle = comp.get_asset();
+    auto asset = handle ? handle.try_get() : nullptr;
+    auto* parts = owner.try_get<destructible>();
+    const bool is_loaded = asset && asset->has_pieces();
+    if(!is_loaded)
+    {
+        if(parts != nullptr)
+        {
+            destroy_destructible(owner);
+        }
+        return;
+    }
+    const auto& runtime = comp.get_runtime();
+    const bool is_runtime_replaced = parts != nullptr && parts->has_runtime && parts->runtime.lock() != runtime;
+    const bool needs_build =
+        parts == nullptr || parts->asset != asset || is_runtime_replaced || (comp.are_settings_dirty() && !runtime);
+    const bool needs_refresh = comp.are_settings_dirty() && runtime && !needs_build;
+    comp.set_settings_dirty(false);
+    if(needs_build)
+    {
+        if(parts != nullptr)
+        {
+            release_destructible(*parts);
+        }
+        build_destructible(w, owner, comp, asset);
+        parts = owner.try_get<destructible>();
+        if(parts == nullptr)
+        {
+            return;
+        }
+    }
+    if(needs_refresh)
+    {
+        refresh_destructible_shapes(w, comp, owner, *parts);
+    }
+    place_anchored_destructible(comp, owner, *parts);
+    place_whole_destructible(comp, owner, *parts);
+    const bool is_changed = runtime && (runtime->version != runtime->built_version ||
+                                        parts->bodies.size() < runtime->islands.size());
+    if(is_changed || (needs_refresh && B3_IS_NULL(parts->compound_shape)))
+    {
+        sync_destructible_islands(w, owner, comp, *parts);
+    }
+}
+
+/// Reads where every island's body is after a step.
+void read_destructible(destructible_component& comp, destructible& parts)
+{
+    const auto& runtime = comp.get_runtime();
+    if(!runtime)
+    {
+        return;
+    }
+    const auto count = std::min(parts.bodies.size(), runtime->islands.size());
+    for(size_t i = 0; i < count; ++i)
+    {
+        const b3BodyId body = parts.bodies[i];
+        auto& state = runtime->islands[i];
+        if(B3_IS_NULL(body) || !b3Body_IsValid(body))
+        {
+            continue;
+        }
+        state.previous_position = state.position;
+        state.previous_rotation = state.rotation;
+        const b3Transform frame = b3Body_GetTransform(body);
+        state.position = box3d::from_b3_pos(frame.p);
+        state.rotation = box3d::from_b3(frame.q);
+        if(b3Body_GetType(body) == b3_dynamicBody)
+        {
+            state.velocity = box3d::from_b3(b3Body_GetLinearVelocity(body));
+            state.asleep = !b3Body_IsAwake(body);
+        }
+        else
+        {
+            state.velocity = math::vec3(0.0f);
+            state.asleep = true;
+        }
+    }
+}
+
+/// One body of a hit: the shape it met the other with.
+struct destructible_hit_side
+{
+    b3BodyId body{};
+    b3ShapeId shape{};
+    uint64_t material{0};
+    /// Kilograms, 0 for a static or kinematic body.
+    float mass{0.0f};
+};
+
+/// A hit of a step between two bodies, one of them a destructible's.
+struct destructible_hit
+{
+    destructible_hit_side a;
+    destructible_hit_side b;
+    math::vec3 point{0.0f};
+    /// Points from A to B.
+    math::vec3 normal{0.0f};
+    float impulse{0.0f};
+};
+
+/// One body of @p shape's hit, with its user material @p material.
+auto make_hit_side(b3ShapeId shape, uint64_t material) -> destructible_hit_side
+{
+    destructible_hit_side side;
+    side.body = b3Shape_GetBody(shape);
+    side.shape = shape;
+    side.material = material;
+    side.mass = b3Body_GetType(side.body) == b3_dynamicBody ? b3Body_GetMass(side.body) : 0.0f;
+    return side;
+}
+
+/// Half the narrowest side of @p side's shape bounds, for a moving body: the meters around a hit's point it presses
+/// on. A static or kinematic body presses on no more than a piece: a floor is wider than what lands on it.
+auto get_pressing_radius(const destructible_hit_side& side) -> float
+{
+    if(!(side.mass > 0.0f) || !b3Shape_IsValid(side.shape))
+    {
+        return 0.0f;
+    }
+    const b3AABB bounds = b3Shape_GetAABB(side.shape);
+    const b3Vec3 size = b3Sub(bounds.upperBound, bounds.lowerBound);
+    return 0.5f * std::min({size.x, size.y, size.z});
+}
+
+/// Queues the damage the hit of @p other did on the destructible that @p target belongs to, if it is one, pushing
+/// along @p push_direction. The damage is full within the meters around the point the other body pressed on, and fades
+/// over about a piece beyond.
+void damage_destructible_by_hit(entt::registry& registry,
+                                const destructible_hit_side& target,
+                                const destructible_hit_side& other,
+                                const destructible_hit& hit,
+                                const math::vec3& push_direction)
+{
+    const entt::entity entity = decode_entity(b3Body_GetUserData(target.body));
+    if(entity == entt::null || !registry.valid(entity))
+    {
+        return;
+    }
+    auto* parts = registry.try_get<destructible>(entity);
+    auto* comp = registry.try_get<destructible_component>(entity);
+    if(parts == nullptr || comp == nullptr || !comp->get_impact_damage())
+    {
+        return;
+    }
+    const float other_radius = get_pressing_radius(other);
+    destructible_damage_request request;
+    request.point = hit.point;
+    request.amount = hit.impulse;
+    request.radius = parts->impact_radius + other_radius;
+    request.full_radius = other_radius;
+    // A body that moves took the hit's momentum in the contact already.
+    if(b3Body_GetType(target.body) != b3_dynamicBody)
+    {
+        request.push = push_direction * hit.impulse;
+        request.pusher_mass = other.mass;
+        request.pusher = other.mass > 0.0f ? b3StoreBodyId(other.body) : 0;
+    }
+    // A chunk's one hull names no piece: the hit lands on the piece nearest the point.
+    const int piece = decode_destructible_piece(target.material);
+    request.piece = piece >= 0 ? static_cast<uint32_t>(piece) : UINT32_MAX;
+    request.is_on_object = true;
+    comp->queue_damage(request);
+}
+
+/// Whether @p hit is between @p body_a and @p body_b, either way round.
+auto is_hit_between(const destructible_hit& hit, b3BodyId body_a, b3BodyId body_b) -> bool
+{
+    return (B3_ID_EQUALS(hit.a.body, body_a) && B3_ID_EQUALS(hit.b.body, body_b)) ||
+           (B3_ID_EQUALS(hit.a.body, body_b) && B3_ID_EQUALS(hit.b.body, body_a));
+}
+
+/// Turns the step's hits on destructibles into damage: the impulse of each is the pair's reduced mass times the speed
+/// they met at, a static side counting as infinitely heavy. A pair of bodies hits once a step, the hardest of its
+/// hits: a body that meets several pieces at once is one impact.
+void collect_destructible_hits(world& w, entt::registry& registry)
+{
+    if(registry.storage<destructible>().empty())
+    {
+        return;
+    }
+    const b3ContactEvents events = b3World_GetContactEvents(w.id);
+    thread_local std::vector<destructible_hit> hits;
+    hits.clear();
+    for(int i = 0; i < events.hitCount; ++i)
+    {
+        const b3ContactHitEvent& event = events.hitEvents[i];
+        if(!b3Shape_IsValid(event.shapeIdA) || !b3Shape_IsValid(event.shapeIdB))
+        {
+            continue;
+        }
+        destructible_hit hit;
+        hit.a = make_hit_side(event.shapeIdA, event.userMaterialIdA);
+        hit.b = make_hit_side(event.shapeIdB, event.userMaterialIdB);
+        if(hit.a.mass <= 0.0f && hit.b.mass <= 0.0f)
+        {
+            continue;
+        }
+        const float reduced_mass = hit.a.mass > 0.0f && hit.b.mass > 0.0f
+                                       ? hit.a.mass * hit.b.mass / (hit.a.mass + hit.b.mass)
+                                       : std::max(hit.a.mass, hit.b.mass);
+        hit.impulse = reduced_mass * event.approachSpeed;
+        hit.point = box3d::from_b3_pos(event.point);
+        hit.normal = box3d::from_b3(event.normal);
+        const auto same = std::find_if(hits.begin(),
+                                       hits.end(),
+                                       [&](const destructible_hit& other)
+                                       {
+                                           return is_hit_between(other, hit.a.body, hit.b.body);
+                                       });
+        if(same == hits.end())
+        {
+            hits.push_back(hit);
+        }
+        else if(hit.impulse > same->impulse)
+        {
+            *same = hit;
+        }
+    }
+    for(const auto& hit : hits)
+    {
+        // The normal points from A to B: B drives A back along -normal, A drives B along +normal.
+        damage_destructible_by_hit(registry, hit.a, hit.b, hit, -hit.normal);
+        damage_destructible_by_hit(registry, hit.b, hit.a, hit, hit.normal);
+    }
+}
+
 /// Tells the scripts of each joint that broke since the last dispatch, and of its bodies.
 void dispatch_broken_joints(box3d::world& world, unravel::scene& scn)
 {
@@ -5058,6 +5978,60 @@ void box3d_backend::on_destroy_box3d_ragdoll_component(entt::registry& r, entt::
     }
 }
 
+void box3d_backend::on_create_destructible_component(entt::registry& /*r*/, entt::entity /*e*/)
+{
+    // Built by the next sync, once the asset has loaded.
+}
+
+void box3d_backend::on_destroy_destructible_component(entt::registry& r, entt::entity e)
+{
+    if(r.ctx().find<box3d::world>() == nullptr)
+    {
+        return;
+    }
+    box3d::destroy_destructible(entt::handle(r, e));
+}
+
+void box3d_backend::on_destroy_box3d_destructible_component(entt::registry& r, entt::entity e)
+{
+    // A destroyed entity loses this component before its destructible_component (entt empties the newest pools
+    // first), so the bodies are released here.
+    if(r.ctx().find<box3d::world>() == nullptr)
+    {
+        return;
+    }
+    if(auto* parts = r.try_get<box3d::destructible>(e))
+    {
+        box3d::release_destructible(*parts);
+    }
+}
+
+void box3d_backend::sync_destructible(entt::handle entity)
+{
+    auto* world = entity.registry()->ctx().find<box3d::world>();
+    auto* comp = entity.try_get<destructible_component>();
+    if(world == nullptr || !world->is_valid() || comp == nullptr || !entity.all_of<active_component>())
+    {
+        return;
+    }
+    box3d::sync_destructible_component(*world, *comp);
+}
+
+void box3d_backend::carry_on_pusher(std::uint64_t body_handle, const math::vec3& direction, float speed)
+{
+    const b3BodyId body = b3LoadBodyId(body_handle);
+    if(!b3Body_IsValid(body) || b3Body_GetType(body) != b3_dynamicBody)
+    {
+        return;
+    }
+    const math::vec3 velocity = box3d::from_b3(b3Body_GetLinearVelocity(body));
+    const float along = math::dot(velocity, direction);
+    if(along < speed)
+    {
+        b3Body_SetLinearVelocity(body, box3d::to_b3(velocity + direction * (speed - along)));
+    }
+}
+
 void box3d_backend::move_character(character_controller_component& comp, const math::vec3& displacement)
 {
     auto owner = comp.get_owner();
@@ -5210,6 +6184,15 @@ void box3d_backend::on_destroy_active_component(entt::registry& r, entt::entity 
         if(entity.all_of<box3d::ragdoll>())
         {
             box3d::destroy_ragdoll(entity);
+        }
+        // An inactive destructible is made whole again where its entity then stands.
+        if(entity.all_of<box3d::destructible>())
+        {
+            box3d::destroy_destructible(entity);
+        }
+        if(auto* destructible = entity.try_get<destructible_component>())
+        {
+            destructible->reset_runtime_state();
         }
     }
 }
@@ -5579,6 +6562,7 @@ void box3d_backend::on_play_begin(rtti::context& ctx)
     registry.on_destroy<box3d::character_controller>().connect<&on_destroy_box3d_cc_component>();
     registry.on_destroy<box3d::joint>().connect<&on_destroy_box3d_joint_component>();
     registry.on_destroy<box3d::ragdoll>().connect<&on_destroy_box3d_ragdoll_component>();
+    registry.on_destroy<box3d::destructible>().connect<&on_destroy_box3d_destructible_component>();
     registry.on_construct<active_component>().connect<&on_create_active_component>();
     registry.on_destroy<active_component>().connect<&on_destroy_active_component>();
 
@@ -5603,6 +6587,11 @@ void box3d_backend::on_play_begin(rtti::context& ctx)
             comp.set_needs_rebuild(true);
         });
     registry.view<ragdoll_component>().each(
+        [&](auto e, auto&& comp)
+        {
+            comp.reset_runtime_state();
+        });
+    registry.view<destructible_component>().each(
         [&](auto e, auto&& comp)
         {
             comp.reset_runtime_state();
@@ -5634,6 +6623,12 @@ void box3d_backend::on_play_end(rtti::context& ctx)
             box3d::destroy_ragdoll(comp.get_owner());
             comp.reset_runtime_state();
         });
+    registry.view<destructible_component>().each(
+        [&](auto e, auto&& comp)
+        {
+            box3d::destroy_destructible(comp.get_owner());
+            comp.reset_runtime_state();
+        });
 
     registry.view<character_controller_component>().each(
         [&](auto e, auto&& comp)
@@ -5649,6 +6644,7 @@ void box3d_backend::on_play_end(rtti::context& ctx)
     on_pre_destroy(registry).disconnect<&on_pre_destroy_entity>();
     registry.on_destroy<box3d::joint>().disconnect<&on_destroy_box3d_joint_component>();
     registry.on_destroy<box3d::ragdoll>().disconnect<&on_destroy_box3d_ragdoll_component>();
+    registry.on_destroy<box3d::destructible>().disconnect<&on_destroy_box3d_destructible_component>();
     registry.on_construct<active_component>().disconnect<&on_create_active_component>();
     registry.on_destroy<active_component>().disconnect<&on_destroy_active_component>();
     registry.on_destroy<box3d::character_controller>().disconnect<&on_destroy_box3d_cc_component>();
@@ -5665,6 +6661,7 @@ void box3d_backend::on_play_end(rtti::context& ctx)
         }
     }
     world.foliage_hulls.clear();
+    world.destructible_compounds.clear();
     box3d::destroy_world(world);
     registry.ctx().erase<box3d::world>();
 }
@@ -5706,6 +6703,11 @@ void box3d_backend::sync_to_physics(rtti::context& ctx, delta_t step_dt)
         {
             box3d::sync_ragdoll(world, ragdoll.get_owner(), ragdoll, dt);
         });
+    registry.view<destructible_component, active_component>().each(
+        [&](auto e, auto&& destructible, auto&& active_comp)
+        {
+            box3d::sync_destructible_component(world, destructible);
+        });
 }
 
 void box3d_backend::simulate(delta_t step_dt)
@@ -5746,6 +6748,7 @@ void box3d_backend::simulate(delta_t step_dt)
     box3d::restore_sleep(world, registry);
 
     box3d::collect_broken_joints(world, ec.get_scene());
+    box3d::collect_destructible_hits(world, registry);
     world.last_step_seconds = dt;
 }
 
@@ -5775,6 +6778,11 @@ void box3d_backend::sync_from_physics(rtti::context& ctx)
         [&](auto e, auto&& comp, auto&& ragdoll, auto&& active_comp)
         {
             box3d::read_ragdoll(comp, ragdoll);
+        });
+    registry.view<destructible_component, box3d::destructible, active_component>().each(
+        [&](auto e, auto&& comp, auto&& parts, auto&& active_comp)
+        {
+            box3d::read_destructible(comp, parts);
         });
 }
 

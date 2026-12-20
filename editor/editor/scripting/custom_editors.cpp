@@ -14,6 +14,7 @@
 #include <engine/video/video_clip.h>
 #include <engine/ecs/prefab.h>
 #include <engine/ecs/scene.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/physics/physics_material.h>
 #include <engine/play_mode.h>
 #include <engine/rendering/font.h>
@@ -1171,6 +1172,7 @@ auto find_asset_field_drawer(const std::string& type_name) -> asset_field_drawer
         {"Prefab",              &draw_asset_field<prefab>},
         {"Scene",               &draw_asset_field<scene_prefab>},
         {"PhysicsMaterial",     &draw_asset_field<physics_material>},
+        {"Destructible",        &draw_asset_field<destructible>},
         {"AudioClip",           &draw_asset_field<audio_clip>},
         {"VideoClip",           &draw_asset_field<video_clip>},
         {"Font",                &draw_asset_field<font>},

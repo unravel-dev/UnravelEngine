@@ -26,6 +26,7 @@ class graph_material;
 struct physics_material;
 struct foliage_type;
 class foliage_store;
+class destructible;
 struct animation_clip;
 struct animation_controller;
 struct audio_clip;
@@ -204,6 +205,18 @@ struct inspector_asset_handle_foliage_store : public crtp_meta_type<inspector_as
     auto inspect(rtti::context& ctx, entt::meta_any& var, const meta_any_proxy& var_proxy, const var_info& info, const entt::meta_custom& custom) -> inspect_result override;
 };
 REFLECT_INSPECTOR_INLINE(inspector_asset_handle_foliage_store, asset_handle<foliage_store>)
+
+/**
+ * @brief A Destructible: picked as a field. Selected, its recipe, saved to its file when an edit finishes so the asset
+ * compiles again and cuts its model anew, then what the last compile cut, with the cut's warnings at its Pieces row.
+ */
+struct inspector_asset_handle_destructible
+    : public crtp_meta_type<inspector_asset_handle_destructible, inspector_asset_handle>
+{
+    auto inspect_as_property(rtti::context& ctx, asset_handle<destructible>& data) -> inspect_result;
+    auto inspect(rtti::context& ctx, entt::meta_any& var, const meta_any_proxy& var_proxy, const var_info& info, const entt::meta_custom& custom) -> inspect_result override;
+};
+REFLECT_INSPECTOR_INLINE(inspector_asset_handle_destructible, asset_handle<destructible>)
 
 struct inspector_asset_handle_animation_controller
     : public crtp_meta_type<inspector_asset_handle_animation_controller, inspector_asset_handle>

@@ -19,6 +19,7 @@
 namespace unravel
 {
 class mesh;
+class destructible;
 class foliage_store;
 class terrain_data;
 class transform_component;
@@ -38,6 +39,8 @@ enum class nav_source_kind : uint8_t
     foliage,
     /// A convex mesh collider: the hull the physics makes of each submesh, a closed solid.
     convex_mesh,
+    /// The pieces of a destructible that stand where it was placed: the hull of each, a closed solid.
+    destructible,
 };
 
 /// The plants of a Foliage component as a navigation source reads them: the shapes and hull meshes by palette index,
@@ -51,6 +54,14 @@ struct nav_foliage_plants
     float density = 1.0f;
     /// The hidden plants; empty for none.
     std::unordered_set<uint32_t> hidden;
+};
+
+/// The pieces of a destructible a navigation source reads: all of them while it is whole, then those of the part that
+/// stands where it was placed.
+struct nav_destructible_pieces
+{
+    std::shared_ptr<const destructible> asset;
+    std::vector<uint32_t> pieces;
 };
 
 /**
@@ -80,6 +91,7 @@ struct nav_source
     std::shared_ptr<mesh> mesh_data;
     std::shared_ptr<const terrain_data> terrain;
     std::shared_ptr<const nav_foliage_plants> foliage;
+    std::shared_ptr<const nav_destructible_pieces> destructible_pieces;
     /// Where it reaches, in world space.
     math::bbox bounds;
     /// A content hash of everything above that changes its triangles.

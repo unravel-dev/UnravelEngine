@@ -12,6 +12,7 @@
 #include <engine/events.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/physics/physics_material.h>
 #include <engine/profiler/profiler.h>
@@ -136,6 +137,11 @@ void add_named(const animation_controller& asset,
 }
 
 void add_named(const foliage_type& asset, const asset_handle<foliage_type>& /*handle*/, named_assets& named)
+{
+    add_uids(asset_deps::get_referenced_uids(asset), named);
+}
+
+void add_named(const destructible& asset, const asset_handle<destructible>& /*handle*/, named_assets& named)
 {
     add_uids(asset_deps::get_referenced_uids(asset), named);
 }
@@ -455,6 +461,7 @@ auto get_startable_types() -> const std::vector<startable_type>&
         {&ex::get_suported_formats<physics_material>(), &start_asset<physics_material>, false},
         {&ex::get_suported_formats<foliage_type>(), &start_asset<foliage_type>, false},
         {&ex::get_suported_formats<foliage_store>(), &start_asset<foliage_store>, false},
+        {&ex::get_suported_formats<destructible>(), &start_asset<destructible>, false},
         {&ex::get_suported_formats<ui_tree>(), &start_asset<ui_tree>, false},
         // Read for the images it links; the UI reads the sheet itself from its file.
         {&ex::get_suported_formats<style_sheet>(), &start_asset<style_sheet>, true},
@@ -519,6 +526,7 @@ template struct root_access<prefab>;
 template struct root_access<physics_material>;
 template struct root_access<foliage_type>;
 template struct root_access<foliage_store>;
+template struct root_access<destructible>;
 template struct root_access<ui_tree>;
 template struct root_access<style_sheet>;
 template struct root_access<scene_prefab>;

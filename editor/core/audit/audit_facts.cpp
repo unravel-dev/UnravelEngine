@@ -5,6 +5,7 @@
 #include <deploy/keys.h>
 #include <engine/audio/audio_clip.h>
 #include <engine/meta/audio/audio_clip.hpp>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/meta/rendering/mesh.hpp>
 #include <engine/meta/rendering/render_texture.hpp>
 #include <engine/meta/video/video_clip.hpp>
@@ -170,11 +171,34 @@ auto read_video_facts(const fs::path& file) -> hpp::optional<video_facts>
     return video_facts{clip.codec, clip.width, clip.height, clip.bit_depth, clip.chroma};
 }
 
-/// Whether the run reads facts of @p asset: one with import settings, or a Render Texture or a Video Clip, which have
-/// none and are known by their key.
+auto read_destructible_facts(const fs::path& file) -> hpp::optional<destructible_facts>
+{
+    auto compiled = std::make_shared<destructible>();
+    try
+    {
+        if(!load_from_file_bin(file.string(), compiled))
+        {
+            return hpp::nullopt;
+        }
+    }
+    catch(const std::exception&)
+    {
+        return hpp::nullopt;
+    }
+    destructible_facts facts;
+    facts.pattern = compiled->recipe.pattern;
+    facts.pieces = static_cast<std::uint32_t>(compiled->pieces.size());
+    facts.open_edges = compiled->report.open_edge_count;
+    facts.open_cap_outlines = compiled->report.open_cap_outlines;
+    return facts;
+}
+
+/// Whether the run reads facts of @p asset: one with import settings, or a Render Texture, a Video Clip or a
+/// destructible, which have none and are known by their key.
 auto has_facts(const asset_record& asset) -> bool
 {
-    return asset.importer || is_render_texture_key(asset.key) || deployment::is_asset_key<video_clip>(asset.key);
+    return asset.importer || is_render_texture_key(asset.key) || deployment::is_asset_key<video_clip>(asset.key) ||
+           deployment::is_asset_key<destructible>(asset.key);
 }
 
 auto read_facts_of(const asset_record& asset, const fs::path& file) -> asset_facts
@@ -188,6 +212,11 @@ auto read_facts_of(const asset_record& asset, const fs::path& file) -> asset_fac
     if(deployment::is_asset_key<video_clip>(asset.key))
     {
         facts.video = read_video_facts(file);
+        return facts;
+    }
+    if(deployment::is_asset_key<destructible>(asset.key))
+    {
+        facts.destructible = read_destructible_facts(file);
         return facts;
     }
     if(!asset.importer)

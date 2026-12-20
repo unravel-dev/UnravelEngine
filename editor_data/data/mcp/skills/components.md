@@ -1,7 +1,7 @@
 ---
 name: components
 title: Component workflow + semantics
-description: The list -> add -> set -> get -> remove workflow, how properties are shaped (nested objects, lists, enums, entity and asset references), and per-component knowledge - lights, particle emitters (semantics + recipes), lines and trails, physics bodies and shapes, joints, ragdolls, character controllers, animation clips, world-space text, reflection probes, local volumes and post effects.
+description: The list -> add -> set -> get -> remove workflow, how properties are shaped (nested objects, lists, enums, entity and asset references), and per-component knowledge - lights, particle emitters (semantics + recipes), lines and trails, physics bodies and shapes, joints, ragdolls, destructibles, character controllers, animation clips, world-space text, reflection probes, local volumes and post effects.
 order: 40
 ---
 # Component workflow and semantics
@@ -508,6 +508,83 @@ bound to bones by name; shapes are in bone space.
   physics runs up to one step ahead by design. A simulating body at weight 1
   is drawn turned as interpolated (turn near 0); only the root bone also stands
   at that position, the others keep their bone lengths.
+
+## Destructible
+
+Breaks the Model on its entity into the pieces of a Destructible asset, a
+.destructible made from that model (assets skill, "Destructibles": how it is
+cut). The quickest way: add the component to the entity that draws the model,
+then call physics_destruction {"entity_id", "action":"make_from_model"} in
+edit mode (the Inspector's Make From Model button): it sets the asset that
+cuts the entity's mesh, made beside a project model or in
+app:/data/Destructibles for a built-in shape, and entities drawing the same
+mesh share it. Or make the asset with assets_create_batch
+{"items":[{"type":"destructible","model":"Props/Crate.fbx"}]} (in the editor:
+Make Destructible in a model's right-click menu in the Content Browser) and
+set asset to the .destructible key. The component makes
+the object's collision from the pieces, so the entity needs no Physics
+component. Whole, the object costs what a static model costs. It breaks only
+while playing and only on the Box3D backend (the default): Bullet keeps it
+whole.
+
+- asset: the Destructible. mass: kilograms of the whole object, shared among
+  the pieces by their size.
+- material: a physics material - friction, bounce, and fracture_strength,
+  the newton seconds per square meter a bond between two pieces takes before
+  it breaks (thin glass about 50, wood about 500, concrete about 5000; damage
+  wears it down for good). Its load_strength (pascals, 0 carries any weight)
+  makes a part fall under its own weight once what holds it up is broken.
+- anchors: none (nothing holds it: it falls and tumbles as one body until it
+  breaks, a vase or a crate), bottom (the pieces within anchor_height meters
+  of its lowest point hold where they stand, a wall) or static_contact (the
+  pieces touching static colliders or terrain hold, a beam between walls).
+  Pieces that lose their way to a held piece fall away.
+- impact_damage: things that hit the object damage it by their mass and
+  speed. Off, only scripts and explosions break it.
+- Debris: debris_delay (seconds a broken-off part lies still before it
+  shrinks away, 0 keeps resting parts), debris_lifetime (seconds after which
+  it shrinks away even if it still moves, 0 keeps it until it rests),
+  debris_shrink_time (seconds the shrinking takes), small_debris_volume (cubic
+  meters below which parts do not collide with each other, which keeps a pile
+  of small pieces cheap). The project setting physics.max_debris_bodies caps
+  the parts that move as bodies across the scene; past it the oldest go first.
+  The part that keeps half the object's pieces or more is the object itself:
+  it never clears away, so a crate that lost a corner stays a crate.
+- include_layers / exclude_layers: what the pieces collide with, as on
+  Physics.
+- break_effect: a prefab placed where a part breaks off (dust, a sound),
+  scaled by the part's size in meters; break_effect_lifetime removes it after
+  that many seconds (0 leaves it to remove itself). break_event_min_mass is the
+  kilograms a part needs to show the effect and raise OnBreak.
+- interpolate (on by default) shows broken-off parts between their last two
+  physics steps every frame.
+- is_intact and broken_bond_fraction are read-only and change only in play.
+- Scripts: DestructibleComponent.ApplyDamage(Vector3 point, float impulse,
+  float radius = 0) spreads an impulse in newton seconds over the bonds within
+  radius meters (0 reaches the piece nearest the point); the overload with a
+  Vector3 push (newton seconds) throws the parts it breaks off with it.
+  ApplyDamagePerArea(point, impulsePerArea, radius) deals newton seconds per
+  square meter, as an explosion does; Shatter() breaks every bond and
+  pushes the pieces gently apart; Repair()
+  makes the object whole again. isIntact, brokenBondFraction, pieceCount and
+  detachedPieceCount read its state. Damage takes effect at the end of the
+  next physics step, and calls in edit mode do nothing. Physics.Explode
+  damages destructibles too.
+- ScriptComponent.OnBreak(DestructibleBreak b) runs on the scripts of the
+  destructible's entity for each part that breaks off: b.entity, b.position
+  (its center of mass), b.velocity, b.mass, b.volume and b.pieceCount.
+- physics_destruction {"entity_id", "action":"stats"} reads one in edit mode
+  or play: its asset, pieces, bonds, whether it is intact, the bonds that
+  broke, broken_off_parts and detached_pieces (the parts that broke off and
+  are still there, and their pieces), and once it is hit its islands, debris
+  and debris bodies. Debris is what clears away and counts against the debris
+  budget: a broken-off part something holds is not debris. In play, action
+  damage {"point", "impulse", "radius", "push"}, damage_per_area
+  {"point", "impulse_per_area", "radius"}, shatter and repair act at the next
+  physics step; read stats after it.
+  physics_world counts the scene's destructibles, the broken ones and their
+  debris bodies. editor_wait_for {"entity_id", "component":"Destructible",
+  "name":"is_intact", "op":"changed"} waits for the first break.
 
 ## Character Controller
 

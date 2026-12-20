@@ -2,6 +2,9 @@
 
 #include <box3d/collision.h>
 
+#include <cstdint>
+#include <vector>
+
 namespace box3d
 {
 
@@ -18,5 +21,20 @@ auto create_hull_within_limits(const b3Vec3* points, int count) -> b3HullData*;
 /// Whether this thread is trying a hull that Box3D may refuse for its size: Box3D logs the refusal, which is expected
 /// there, and a smaller hull follows.
 auto is_trying_hull_within_limits() -> bool;
+
+/// A destructible's surface ids carry the piece above the combine modes, plus one, so a hit, a ray and a compound
+/// child tell which piece they touched. The friction and restitution callbacks read only the low bits.
+auto encode_destructible_piece(std::uint64_t material_id, std::uint32_t piece) -> std::uint64_t;
+
+/// The piece a destructible's surface id carries, or -1 for a surface that names none.
+auto decode_destructible_piece(std::uint64_t material_id) -> int;
+
+/**
+ * @brief The bytes of the compound of a destructible's piece hulls at @p scale: child k is @p hulls[k] stretched by
+ * @p scale, and its surface id carries piece k (encode_destructible_piece), so a hit or a ray on the whole object tells
+ * which piece it touched. A null hull is left out. Empty when Box3D makes no compound. Any thread.
+ */
+auto make_piece_compound_bytes(const b3HullData* const* hulls, std::uint32_t count, b3Vec3 scale)
+    -> std::vector<std::uint8_t>;
 
 } // namespace box3d

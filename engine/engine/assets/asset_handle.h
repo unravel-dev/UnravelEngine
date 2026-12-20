@@ -132,6 +132,30 @@ struct asset_handle
                (lhs_state ? lhs_state->id : no_id) == (rhs_state ? rhs_state->id : no_id);
     }
 
+    /**
+     * @brief Whether this handle and @p other name the same asset, loaded or not: by uid when both have one, else by
+     *        id when both have one.
+     *
+     * operator== also compares whether the handles have a load, so a handle that only names an asset (one another
+     * asset keeps, such as a Destructible's source model) never equals a loaded handle of it; this does.
+     * @return False when either names no asset.
+     */
+    auto refers_to_same(const asset_handle& other) const -> bool
+    {
+        if(!link_ || !other.link_)
+        {
+            return false;
+        }
+        asset_detail::epoch_domain::guard guard;
+        const state_t* lhs_state = load_state();
+        const state_t* rhs_state = other.load_state();
+        if(!lhs_state->uid.is_nil() && !rhs_state->uid.is_nil())
+        {
+            return lhs_state->uid == rhs_state->uid;
+        }
+        return !lhs_state->id.empty() && lhs_state->id == rhs_state->id;
+    }
+
     auto version() const -> uintptr_t
     {
         update_last_access();

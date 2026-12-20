@@ -15,6 +15,7 @@ auto get_asset_icon_for_extension(const std::string& extension) -> const char*
                        physics_material,
                        foliage_type,
                        foliage_store,
+                       destructible,
                        style_sheet,
                        audio_clip,
                        video_clip,

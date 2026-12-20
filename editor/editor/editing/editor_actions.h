@@ -28,6 +28,7 @@ struct sequence_action_t;
 struct asset_meta;
 struct animation_controller;
 class material;
+class destructible;
 
 struct play_state_info
 {
@@ -90,6 +91,17 @@ struct ragdoll_auto_setup_result
     ragdoll_build_result build;
     /// The ragdoll's bodies or never-colliding pairs changed, as one undo step.
     bool is_changed{false};
+};
+
+/**
+ * @brief What editor_actions::make_destructible_from_model set.
+ */
+struct destructible_from_model_result
+{
+    /// The Destructible set on the entity's component; empty when nothing was set.
+    asset_handle<destructible> asset;
+    /// Why nothing was set; empty when the asset was.
+    std::string error;
 };
 
 /**
@@ -396,6 +408,23 @@ struct editor_actions
      */
     static auto auto_setup_ragdoll(rtti::context& ctx, entt::handle owner, const ragdoll_build_options& options)
         -> ragdoll_auto_setup_result;
+
+    /**
+     * @brief Make From Model, shared by the Destructible inspector and MCP: sets on the Destructible component of
+     *        @p owner the asset that cuts the mesh its Model component draws
+     *        (asset_actions::get_or_create_destructible_for_model), as one undo step. On a prefab instance the asset
+     *        becomes an override.
+     *
+     * Refused, with the reason in error, for what find_destructible_from_model_problem names, and when a new asset
+     * could not be saved.
+     */
+    static auto make_destructible_from_model(rtti::context& ctx, entt::handle owner) -> destructible_from_model_result;
+
+    /**
+     * @brief Why make_destructible_from_model would refuse @p owner, as a full sentence: play mode, an entity without a
+     *        Destructible and a Model component, or a Model component that draws no mesh. Empty when it would not.
+     */
+    static auto find_destructible_from_model_problem(rtti::context& ctx, entt::handle owner) -> std::string;
 
     /**
      * @brief Runs the Post Process material @p mat on @p target - a volume or a camera - or, with no target, on the

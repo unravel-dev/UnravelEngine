@@ -92,6 +92,8 @@ struct content_browser_item
     using on_rename_t = std::function<void(const std::string&)>;
     /// Appends the type-specific tooltip sections; runs only while the tooltip is shown.
     using collect_details_t = std::function<void(content_item_sections&)>;
+    /// Draws menu items; runs only while their menu is open.
+    using draw_menu_items_t = std::function<void()>;
 
     /**
      * @brief Creates the item of a directory cache entry; the type is derived from the entry.
@@ -112,6 +114,9 @@ struct content_browser_item
     on_action_t on_cancel;
     on_rename_t on_rename;
     collect_details_t collect_details;
+    /// The items the entry's right-click menu offers for its type, such as Make Destructible for a model, drawn above
+    /// the items every entry has; empty for none.
+    draw_menu_items_t draw_type_menu_items;
 
     gfx::texture::ptr icon;
     /// The asset's uid; nil for folders and files of no asset type.

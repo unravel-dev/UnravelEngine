@@ -1080,7 +1080,7 @@ void pipeline::gather_visible_models(scene& scn,
 
             if(cam)
             {
-                const auto& model = model_comp.get_model();
+                const auto& model = model_comp.get_drawn_model();
 
 
                 if(!model.is_valid())
@@ -1108,7 +1108,7 @@ void pipeline::gather_visible_models(scene& scn,
                 // No frustum culling (e.g. shadow gathering renders casters outside the view),
                 // but select a distance-appropriate LOD from the reference camera plus the
                 // shadow bias instead of always rendering LOD 0.
-                const auto& model = model_comp.get_model();
+                const auto& model = model_comp.get_drawn_model();
 
                 if(model.is_valid())
                 {

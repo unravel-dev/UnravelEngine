@@ -26,24 +26,6 @@ namespace unravel
 namespace
 {
 
-/// Whether a registry pointer belongs to a scene that is alive. Checked by address, never by
-/// dereferencing: a handle whose registry is gone is exactly the thing being guarded against.
-auto is_live_registry(const entt::registry* registry) -> bool
-{
-    if(registry == nullptr)
-    {
-        return false;
-    }
-    for(const auto* scn : scene::get_all_scenes())
-    {
-        if(scn != nullptr && scn->registry.get() == registry)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
 /**
  * @brief The entity this component is being inspected on.
  *
@@ -69,9 +51,9 @@ auto resolve_inspected_entity(const meta_any_proxy& var_proxy, prefab_component&
     }
 
     const auto owner = data.get_owner();
-    const bool owner_is_live = is_live_registry(owner.registry()) && owner.valid();
+    const bool owner_is_live = scene::is_live_registry(owner.registry()) && owner.valid();
 
-    if(inspected && is_live_registry(inspected.registry()) && inspected.valid() &&
+    if(inspected && scene::is_live_registry(inspected.registry()) && inspected.valid() &&
        inspected.all_of<prefab_component>())
     {
         if(!owner_is_live || owner != inspected)

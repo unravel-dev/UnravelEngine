@@ -16,6 +16,7 @@ namespace unravel
 class mesh;
 class material;
 struct physics_material;
+class destructible;
 struct audio_clip;
 struct video_clip;
 struct animation_clip;
@@ -103,5 +104,8 @@ void collect_asset_details(const asset_handle<animation_clip>& asset, content_it
 void collect_asset_details(const asset_handle<material>& asset, content_item_sections& sections);
 /// Friction, restitution, stiffness and damping.
 void collect_asset_details(const asset_handle<physics_material>& asset, content_item_sections& sections);
+/// The model and pattern, what the last compile cut (pieces, bonds, chunks, the model's triangles, the volume) and
+/// the model's open edges when it is not closed, then each warning of the cut.
+void collect_asset_details(const asset_handle<destructible>& asset, content_item_sections& sections);
 
 } // namespace unravel

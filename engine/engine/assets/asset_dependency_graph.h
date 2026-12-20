@@ -14,6 +14,7 @@ class material;
 class mesh;
 struct animation_controller;
 struct foliage_type;
+class destructible;
 struct prefab;
 
 namespace asset_deps
@@ -42,6 +43,8 @@ ENGINE_EXPORT auto get_referenced_uids(const mesh& m) -> std::vector<hpp::uuid>;
 ENGINE_EXPORT auto get_referenced_uids(const animation_controller& c) -> std::vector<hpp::uuid>;
 /// The plant's mesh, its material slots and its impostor textures.
 ENGINE_EXPORT auto get_referenced_uids(const foliage_type& f) -> std::vector<hpp::uuid>;
+/// The model the destructible was cut from and the material of its cut faces.
+ENGINE_EXPORT auto get_referenced_uids(const destructible& d) -> std::vector<hpp::uuid>;
 
 //------------------------------------------------------------------------------
 // prefab -> the prefabs instanced inside it.

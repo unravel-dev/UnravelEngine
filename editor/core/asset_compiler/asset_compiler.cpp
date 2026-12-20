@@ -10,6 +10,7 @@
 #include "asset_manifest.h"
 #include "generated_asset.h"
 #include "bimg/bimg.h"
+#include "fracture/destructible_build.h"
 #include "importers/mesh_importer.h"
 #include "importers/video/mp4_reader.h"
 
@@ -40,6 +41,7 @@
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/meta/foliage/foliage_type.hpp>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/meta/ui/ui_tree.hpp>
 #include <engine/meta/ui/style_sheet.hpp>
 #include <engine/meta/rendering/font.hpp>
@@ -3200,6 +3202,71 @@ auto compile<foliage_type>(asset_manager& am, const fs::path& key, const fs::pat
     if(!write_manifest_file<foliage_type>(absolute_path, output))
     {
         APPLOG_ERROR("Failed to write manifest for compiled foliage_type: {0}", output.string());
+        return false;
+    }
+    return true;
+}
+
+template<>
+auto compile<destructible>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+{
+    APP_SCOPE_PERF("Compile Destructible");
+    const auto absolute_path = resolve_input_file(key);
+    const std::string str_input = absolute_path.string();
+    auto asset = std::make_shared<destructible>();
+    if(!load_from_file(str_input, asset))
+    {
+        APPLOG_ERROR("The destructible {0} could not be read.", str_input);
+        return false;
+    }
+
+    // The model's compiled file is cut, not its source: the compile of the model is the one that reads the source.
+    const auto model_key = asset->recipe.source.id();
+    const auto model_path = model_key.empty() ? fs::path{} : asset_reader::resolve_compiled_path(model_key);
+    fs::error_code exists_error;
+    if(model_key.empty())
+    {
+        asset->report.warnings.push_back("No model is set, so there is nothing to cut.");
+    }
+    else if(!fs::exists(model_path, exists_error))
+    {
+        // Written without pieces, so the recipe can be edited meanwhile: the dependency on the model's compiled file
+        // compiles this again once the model is compiled.
+        APPLOG_INFO("The destructible {0} is cut once its model {1} has compiled.", str_input, model_key);
+        asset->report.warnings.push_back("The model has not compiled yet. Its pieces are cut once it has.");
+    }
+    else
+    {
+        mesh::load_data model;
+        load_from_file_bin(model_path.string(), model);
+        std::string error;
+        if(!fracture::cut_destructible(std::move(model), *asset, error))
+        {
+            APPLOG_WARNING("The destructible {0} has no pieces: {1}", str_input, error);
+            asset->report.warnings.push_back(error);
+        }
+        else
+        {
+            APPLOG_INFO("The destructible {0} was cut into {1} pieces with {2} bonds.",
+                        absolute_path.filename().string(),
+                        asset->pieces.size(),
+                        asset->bonds.size());
+        }
+    }
+
+    fs::error_code err;
+    asset_writer::atomic_write_file(output, [&](const fs::path& temp) -> void
+    {
+        save_to_file_bin(temp.string(), asset);
+    }, err);
+    if(err)
+    {
+        APPLOG_ERROR("Failed compilation of {0} -> {1} with error: {2}", str_input, output.filename().string(), err.message());
+        return false;
+    }
+    if(!write_manifest_file<destructible>(absolute_path, output))
+    {
+        APPLOG_ERROR("Failed to write manifest for compiled destructible: {0}", output.string());
         return false;
     }
     return true;

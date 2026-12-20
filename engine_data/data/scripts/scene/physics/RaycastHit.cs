@@ -37,6 +37,12 @@ namespace Unravel.Core
         public float distance;
 
         /// <summary>
+        /// The piece of a <see cref="DestructibleComponent"/> the cast hit, or -1 when it hit anything else or a part
+        /// that broke off and collides as one shape. Pass the hit point to <see cref="DestructibleComponent.ApplyDamage(Vector3, float, float)"/> to break the object there.
+        /// </summary>
+        public int part;
+
+        /// <summary>
         /// Returns a string representation of the raycast hit.
         /// </summary>
         /// <returns>A string that represents the raycast hit.</returns>

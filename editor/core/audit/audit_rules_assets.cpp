@@ -7,6 +7,7 @@
 #include <deploy/keys.h>
 #include <deploy/texture_variants.h>
 #include <engine/assets/impl/asset_extensions.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/video/video_stream.h>
 #include <logging/logging.h>
 
@@ -506,6 +507,90 @@ void check_video(rule_context& context)
     }
 }
 
+/// What cuts a destructible of @p pattern into fewer pieces, as the end of a sentence: the recipe settings that decide
+/// how many there are.
+auto describe_fewer_pieces(fracture_pattern pattern) -> const char*
+{
+    switch(pattern)
+    {
+        case fracture_pattern::radial:
+            return "lower Rings or Sectors in its recipe";
+        case fracture_pattern::slices:
+            return "lower Slices in its recipe";
+        case fracture_pattern::bricks:
+            return "make Brick Size larger in its recipe";
+        case fracture_pattern::uniform:
+        case fracture_pattern::clustered:
+        default:
+            return "lower Pieces in its recipe";
+    }
+}
+
+/// Reports a destructible of @p facts for each profile that ships it and whose guideline its pieces pass.
+void check_destructible_pieces(rule_context& context, const asset_record& asset, const destructible_facts& facts)
+{
+    for(const auto& profile : context.get_input().profiles)
+    {
+        if(!is_shipped_by(profile, asset.key))
+        {
+            continue;
+        }
+        const auto limit = context.get_threshold(rules::DESTRUCTIBLE_MANY_PIECES, thresholds::MAX_PIECES, profile.platform);
+        if(limit <= 0 || static_cast<std::int64_t>(facts.pieces) <= limit)
+        {
+            continue;
+        }
+        add_profile_issue(context,
+                          rules::DESTRUCTIBLE_MANY_PIECES,
+                          asset,
+                          profile,
+                          fmt::format("It is cut into {} pieces, over this platform's {}-piece guideline. To cut fewer, {}.",
+                                      facts.pieces,
+                                      limit,
+                                      describe_fewer_pieces(facts.pattern)));
+    }
+}
+
+/// Reports a destructible of @p facts whose model has holes.
+void check_destructible_open_mesh(rule_context& context, const asset_record& asset, const destructible_facts& facts)
+{
+    if(facts.open_edges == 0)
+    {
+        return;
+    }
+    auto item = context.make(rules::DESTRUCTIBLE_OPEN_MESH,
+                             make_asset_subject(asset),
+                             fmt::format("Its model has {} open {}, so some of its pieces can lack faces. Close the "
+                                         "model's holes, or pick another model.",
+                                         facts.open_edges,
+                                         facts.open_edges == 1 ? "edge" : "edges"));
+    if(facts.open_cap_outlines > 0)
+    {
+        item.details.push_back(fmt::format("The cut left {} {} it could not close with a face.",
+                                           facts.open_cap_outlines,
+                                           facts.open_cap_outlines == 1 ? "outline" : "outlines"));
+    }
+    context.add(std::move(item));
+}
+
+void check_destructibles(rule_context& context)
+{
+    for(const auto& asset : context.get_input().assets)
+    {
+        if(!deployment::is_asset_key<destructible>(asset.key))
+        {
+            continue;
+        }
+        if(!asset.facts.destructible)
+        {
+            context.count_unread();
+            continue;
+        }
+        check_destructible_open_mesh(context, asset, *asset.facts.destructible);
+        check_destructible_pieces(context, asset, *asset.facts.destructible);
+    }
+}
+
 /// The guideline a mesh's morph targets pass on @p profile's platform, as a sentence; empty when they keep to it.
 auto describe_heavy_morphs(rule_context& context, const mesh_facts& facts, const profile_record& profile) -> std::string
 {
@@ -739,6 +824,7 @@ void check_assets(rule_context& context)
     check_video(context);
     check_meshes(context);
     check_heavy_morphs(context);
+    check_destructibles(context);
     if(context.is_enabled(rules::DUPLICATE_FILES))
     {
         check_duplicates(context);

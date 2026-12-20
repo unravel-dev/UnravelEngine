@@ -268,7 +268,7 @@ void path_tracer_scene::collect_instances(rtti::context& ctx, scene& scn, const 
             {
                 return;
             }
-            const model& mdl = model_comp.get_model();
+            const model& mdl = model_comp.get_drawn_model();
             const auto& mesh_handle = mdl.get_lod(0);
             if(!mesh_handle.is_ready())
             {

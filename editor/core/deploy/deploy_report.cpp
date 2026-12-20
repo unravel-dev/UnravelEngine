@@ -72,7 +72,7 @@ auto get_asset_category(const std::string& extension) -> std::string
     {
         return "Video";
     }
-    if(ex::is_format<mesh>(extension))
+    if(ex::is_format<mesh>(extension) || ex::is_format<destructible>(extension))
     {
         return "Meshes";
     }

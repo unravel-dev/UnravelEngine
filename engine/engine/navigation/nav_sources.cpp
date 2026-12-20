@@ -9,6 +9,8 @@
 #include <engine/foliage/foliage_type.h>
 #include <engine/navigation/ecs/components/nav_area_component.h>
 #include <engine/navigation/ecs/components/nav_obstacle_component.h>
+#include <engine/physics/destruction/destructible.h>
+#include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/physics/physics_mesh_geometry.h>
 #include <engine/rendering/ecs/components/model_component.h>
@@ -292,6 +294,76 @@ auto gather_physics_sources(entt::handle entity, bool wait, std::vector<nav_sour
             compound.shape);
     }
     return pending;
+}
+
+/// The pieces of @p comp's asset that stand where the object was placed: every piece while it is whole, then those of
+/// its held part.
+auto get_standing_pieces(const destructible_component& comp, const destructible& asset) -> std::vector<uint32_t>
+{
+    std::vector<uint32_t> pieces;
+    const auto& runtime = comp.get_runtime();
+    if(!runtime || runtime->asset.get() != &asset)
+    {
+        pieces.resize(asset.pieces.size());
+        for(uint32_t p = 0; p < pieces.size(); ++p)
+        {
+            pieces[p] = p;
+        }
+        return pieces;
+    }
+    for(const auto& island : runtime->graph.get_islands())
+    {
+        if(island.anchored && !island.removed)
+        {
+            pieces.insert(pieces.end(), island.pieces.begin(), island.pieces.end());
+        }
+    }
+    std::sort(pieces.begin(), pieces.end());
+    return pieces;
+}
+
+/// Appends the standing pieces of a held destructible. One that nothing holds falls as a body, and is left out as
+/// dynamic bodies are. Returns 1 while its asset loads.
+auto gather_destructible_source(entt::handle entity, bool wait, std::vector<nav_source>& out) -> uint32_t
+{
+    const auto* comp = entity.try_get<destructible_component>();
+    const auto* transform = entity.try_get<transform_component>();
+    if(comp == nullptr || transform == nullptr || comp->get_anchors() == destructible_anchors::none || !comp->get_asset())
+    {
+        return 0;
+    }
+    auto asset = comp->get_asset().try_get(wait);
+    if(!asset)
+    {
+        return 1;
+    }
+    if(!asset->has_pieces())
+    {
+        return 0;
+    }
+    auto standing = std::make_shared<nav_destructible_pieces>();
+    standing->pieces = get_standing_pieces(*comp, *asset);
+    if(standing->pieces.empty())
+    {
+        return 0;
+    }
+    nav_source source;
+    source.kind = nav_source_kind::destructible;
+    source.world = transform->get_transform_global().get_matrix();
+    math::bbox local;
+    for(const uint32_t p : standing->pieces)
+    {
+        local.add_point(asset->pieces[p].bounds_min);
+        local.add_point(asset->pieces[p].bounds_max);
+    }
+    source.bounds = transform_bounds(source.world, local);
+    uint64_t hash = mix_nav_value(0, comp->get_asset().uid());
+    hash = mix_nav_hash(hash, standing->pieces.data(), standing->pieces.size() * sizeof(uint32_t));
+    source.hash = hash;
+    standing->asset = std::move(asset);
+    source.destructible_pieces = std::move(standing);
+    out.push_back(std::move(source));
+    return 0;
 }
 
 /// Appends a static model's mesh. Returns 1 while the mesh loads.
@@ -755,6 +827,33 @@ void extract_mesh_hulls(mesh& mesh_ref, const math::mat4& world, uint8_t area, t
                                });
 }
 
+/// Adds the hull of every standing piece of a destructible that reaches into @p box.
+void extract_destructible(const nav_source& source, const math::bbox& box, triangle_sink& sink)
+{
+    const auto& standing = *source.destructible_pieces;
+    const auto& asset = *standing.asset;
+    std::vector<math::vec3> points;
+    for(const uint32_t p : standing.pieces)
+    {
+        const auto& piece = asset.pieces[p];
+        math::bbox local;
+        local.add_point(piece.bounds_min);
+        local.add_point(piece.bounds_max);
+        const std::size_t end = std::size_t(piece.first_hull_point) + piece.hull_point_count;
+        if(!transform_bounds(source.world, local).intersect(box) || end > asset.hull_points.size())
+        {
+            continue;
+        }
+        points.assign(asset.hull_points.begin() + std::ptrdiff_t(piece.first_hull_point),
+                      asset.hull_points.begin() + std::ptrdiff_t(end));
+        const auto hull = make_physics_hull(points);
+        if(!hull.empty())
+        {
+            extract_hull(hull, source.world, source.area, sink);
+        }
+    }
+}
+
 void extract_terrain(const nav_source& source, const math::bbox& box, triangle_sink& sink)
 {
     const terrain_data& data = *source.terrain;
@@ -932,13 +1031,19 @@ auto gather_nav_sources(entt::handle entity, const nav_gather_settings& settings
         return result;
     }
     const size_t first = out.size();
+    // A destructible is both its collision and what is drawn: its pieces stand in for its model.
+    const bool is_destructible = entity.all_of<destructible_component>();
+    if(is_destructible)
+    {
+        result.pending += gather_destructible_source(entity, settings.wait_for_assets, out);
+    }
     if(settings.geometry != nav_geometry::render_meshes)
     {
         result.pending += gather_physics_sources(entity, settings.wait_for_assets, out);
         result.pending += gather_terrain_source(entity, out);
         result.pending += gather_foliage_source(entity, settings.wait_for_assets, out);
     }
-    if(settings.geometry != nav_geometry::colliders)
+    if(settings.geometry != nav_geometry::colliders && !is_destructible)
     {
         result.pending += gather_model_source(entity, settings.wait_for_assets, out);
     }
@@ -1246,6 +1351,12 @@ void extract_nav_triangles(const std::vector<nav_source>& sources, const math::b
                 if(source.mesh_data)
                 {
                     extract_mesh_hulls(*source.mesh_data, source.world, source.area, sink);
+                }
+                break;
+            case nav_source_kind::destructible:
+                if(source.destructible_pieces && source.destructible_pieces->asset)
+                {
+                    extract_destructible(source, box, sink);
                 }
                 break;
         }

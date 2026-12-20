@@ -282,7 +282,7 @@ auto gizmos_renderer::draw_selection_mask_pass(rtti::context& ctx,
 
             if(auto model_comp = e.try_get<model_component>())
             {
-                auto& model = model_comp->get_model();
+                auto& model = model_comp->get_drawn_model();
                 if(!model.is_valid())
                 {
                     continue;
@@ -407,7 +407,7 @@ void gizmos_renderer::draw_selection_wireframe_pass(rtti::context& ctx,
             continue;
         }
 
-        auto& mdl = model_comp->get_model();
+        auto& mdl = model_comp->get_drawn_model();
         if(!mdl.is_valid())
         {
             continue;

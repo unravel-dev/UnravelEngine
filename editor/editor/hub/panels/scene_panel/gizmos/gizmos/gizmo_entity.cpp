@@ -350,7 +350,9 @@ void draw_model_bounds(model_component& model_comp,
                        dd_2d_raii& dd_2d)
 {
     const auto& frustum = cam.get_frustum();
-    const auto& model = model_comp.get_model();
+    // The model drawn (a broken destructible's pieces in place of the model): its LODs, bounds and render proxies are
+    // what the render path keeps.
+    const auto& model = model_comp.get_drawn_model();
     if(!model.is_valid())
     {
         return;

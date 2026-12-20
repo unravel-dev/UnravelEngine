@@ -11,6 +11,7 @@
 #include <engine/physics/physics_material.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/rendering/ecs/components/camera_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
@@ -382,6 +383,26 @@ auto thumbnail_manager::get_thumbnail<foliage_type>(const asset_handle<foliage_t
 }
 
 template<>
+auto thumbnail_manager::get_thumbnail<destructible>(const asset_handle<destructible>& asset) -> gfx::texture::ptr
+{
+    if(!asset.is_valid())
+    {
+        return thumbnails_.transparent.get();
+    }
+    const auto loaded = asset.try_get();
+    if(!loaded)
+    {
+        return thumbnails_.loading.get();
+    }
+    // A destructible shows the model it cuts: the model's thumbnail.
+    if(!asset_handle<destructible>::is_empty(loaded) && loaded->recipe.source)
+    {
+        return get_thumbnail(loaded->recipe.source);
+    }
+    return thumbnails_.destructible.get();
+}
+
+template<>
 auto thumbnail_manager::get_thumbnail<foliage_store>(const asset_handle<foliage_store>& asset) -> gfx::texture::ptr
 {
     if(!asset.is_valid())
@@ -676,6 +697,7 @@ auto thumbnail_manager::init(rtti::context& ctx) -> bool
     thumbnails_.material = am.get_asset<gfx::texture>("editor:/data/icons/material.png");
     thumbnails_.physics_material = am.get_asset<gfx::texture>("editor:/data/icons/material.png");
     thumbnails_.foliage = am.get_asset<gfx::texture>("editor:/data/icons/mesh.png");
+    thumbnails_.destructible = am.get_asset<gfx::texture>("editor:/data/icons/mesh.png");
     thumbnails_.mesh = am.get_asset<gfx::texture>("editor:/data/icons/mesh.png");
     thumbnails_.animation = am.get_asset<gfx::texture>("editor:/data/icons/animation.png");
     thumbnails_.animation_controller = am.get_asset<gfx::texture>("editor:/data/icons/animation.png");

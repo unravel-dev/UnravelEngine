@@ -213,7 +213,8 @@ auto raycast_model(entt::handle entity,
                    const scene_ray& ray,
                    position_cache& cache) -> hpp::optional<scene_ray_hit>
 {
-    const auto mesh_handle = model_comp.get_model().get_lod(0);
+    // The model drawn (a broken destructible's pieces in place of the model), whose submeshes the pose places.
+    const auto mesh_handle = model_comp.get_drawn_model().get_lod(0);
     if(!mesh_handle.is_ready())
     {
         return {};

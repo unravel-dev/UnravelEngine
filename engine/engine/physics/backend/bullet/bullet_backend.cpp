@@ -13,6 +13,7 @@
 #include <engine/engine.h>
 #include <engine/physics/backend/contact_graph.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
+#include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/scripting/ecs/components/script_component.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/settings/settings.h>
@@ -1094,6 +1095,18 @@ struct world
     };
     /// The hulls plants collide by, by mesh key.
     std::unordered_map<std::string, foliage_hull> foliage_hulls;
+
+    /// A destructible's solid collision: a static body of its piece hulls, and the asset it was built from.
+    struct destructible_collider
+    {
+        std::shared_ptr<const unravel::destructible> asset;
+        std::vector<std::shared_ptr<btConvexHullShape>> hulls;
+        std::shared_ptr<btCompoundShape> shape;
+        std::shared_ptr<btRigidBody> body;
+        /// The scale the hulls were made at: another one makes them again.
+        math::vec3 scale{1.0f};
+    };
+    std::unordered_map<entt::entity, destructible_collider> destructibles;
 
     bool in_simulate{};
     float elapsed{};
@@ -3624,6 +3637,11 @@ void bullet_backend::on_create_active_component(entt::registry& r, entt::entity 
     }
 }
 
+namespace
+{
+void remove_bullet_destructible(bullet::world& world, entt::entity entity);
+} // namespace
+
 void bullet_backend::on_destroy_active_component(entt::registry& r, entt::entity e)
 {
     auto world = r.ctx().find<bullet::world>();
@@ -3652,6 +3670,7 @@ void bullet_backend::on_destroy_active_component(entt::registry& r, entt::entity
         {
             world->remove_character_controller(*cc);
         }
+        remove_bullet_destructible(*world, e);
     }
 }
 
@@ -3966,6 +3985,126 @@ void bullet_backend::on_destroy_ragdoll_component(entt::registry& r, entt::entit
 {
 }
 
+namespace
+{
+void remove_bullet_destructible(bullet::world& world, entt::entity entity)
+{
+    auto found = world.destructibles.find(entity);
+    if(found == world.destructibles.end())
+    {
+        return;
+    }
+    if(found->second.body && world.dynamics_world)
+    {
+        world.dynamics_world->removeRigidBody(found->second.body.get());
+    }
+    world.destructibles.erase(found);
+}
+
+/// Makes the solid collision of @p comp: a static body with a hull a piece, at the entity's scale.
+void build_bullet_destructible(bullet::world& world, destructible_component& comp, std::shared_ptr<const destructible> asset)
+{
+    auto owner = comp.get_owner();
+    const auto* transform = owner.try_get<transform_component>();
+    if(transform == nullptr || !world.dynamics_world)
+    {
+        return;
+    }
+    const auto& global = transform->get_transform_global();
+    const math::vec3 scale = get_destructible_scale(global.get_scale());
+    auto& collider = world.destructibles[owner.entity()];
+    collider.asset = asset;
+    collider.scale = scale;
+    collider.shape = std::make_shared<btCompoundShape>();
+    for(const auto& piece : asset->pieces)
+    {
+        if(piece.hull_point_count < 4)
+        {
+            continue;
+        }
+        auto hull = std::make_shared<btConvexHullShape>();
+        for(uint32_t k = 0; k < piece.hull_point_count; ++k)
+        {
+            hull->addPoint(bullet::to_bullet(asset->hull_points[piece.first_hull_point + k] * scale), false);
+        }
+        hull->recalcLocalAabb();
+        collider.shape->addChildShape(btTransform::getIdentity(), hull.get());
+        collider.hulls.push_back(std::move(hull));
+    }
+    const auto material_handle = comp.get_material();
+    const auto material = material_handle ? material_handle.get() : nullptr;
+    const physics_material surface = material ? *material : physics_material{};
+    btRigidBody::btRigidBodyConstructionInfo info(0.0f, nullptr, collider.shape.get());
+    info.m_friction = surface.friction;
+    info.m_restitution = surface.restitution;
+    info.m_rollingFriction = surface.rolling_resistance;
+    collider.body = std::make_shared<btRigidBody>(info);
+    collider.body->setUserIndex2(bullet::encode_combine_modes(surface.friction_combine, surface.restitution_combine));
+    collider.body->setWorldTransform(btTransform(bullet::to_bullet(math::normalize(global.get_rotation())),
+                                                 bullet::to_bullet(global.get_position())));
+    collider.body->setUserIndex(int(owner.entity()));
+    collider.body->setUserPointer(&world);
+    const int group = owner.all_of<layer_component>() ? owner.get<layer_component>().layers.mask
+                                                       : int(layer_reserved::default_layer);
+    world.dynamics_world->addRigidBody(collider.body.get(), group, comp.get_collision_mask().mask);
+}
+} // namespace
+
+void bullet_backend::on_create_destructible_component(entt::registry& r, entt::entity /*e*/)
+{
+    if(r.ctx().find<bullet::world>() != nullptr)
+    {
+        warn_unsupported("Breaking a destructible");
+    }
+}
+
+void bullet_backend::on_destroy_destructible_component(entt::registry& r, entt::entity e)
+{
+    if(auto* world = r.ctx().find<bullet::world>())
+    {
+        world->release_contacts_for(entt::handle(r, e), contact_end_reason::other_disabled, !scene::is_destroy_suppressed());
+        remove_bullet_destructible(*world, e);
+    }
+}
+
+void bullet_backend::sync_destructible(entt::handle entity)
+{
+    auto* world = entity.registry()->ctx().find<bullet::world>();
+    auto* comp = entity.try_get<destructible_component>();
+    if(world == nullptr || comp == nullptr)
+    {
+        return;
+    }
+    const auto& handle = comp->get_asset();
+    auto asset = handle ? handle.try_get() : nullptr;
+    const auto* transform = entity.try_get<transform_component>();
+    auto found = world->destructibles.find(entity.entity());
+    const bool is_settings_changed = comp->are_settings_dirty();
+    comp->set_settings_dirty(false);
+    const bool is_built = found != world->destructibles.end() && found->second.asset == asset && !is_settings_changed &&
+                          transform != nullptr &&
+                          found->second.scale == get_destructible_scale(transform->get_transform_global().get_scale());
+    if(is_built)
+    {
+        // The static body follows its entity when a script moves it.
+        const auto& global = transform->get_transform_global();
+        const btTransform placed(bullet::to_bullet(math::normalize(global.get_rotation())),
+                                 bullet::to_bullet(global.get_position()));
+        auto& body = *found->second.body;
+        if(!(body.getWorldTransform() == placed))
+        {
+            body.setWorldTransform(placed);
+            world->dynamics_world->updateSingleAabb(&body);
+        }
+        return;
+    }
+    remove_bullet_destructible(*world, entity.entity());
+    if(asset && asset->has_pieces() && entity.all_of<active_component>())
+    {
+        build_bullet_destructible(*world, *comp, asset);
+    }
+}
+
 /**
  * Bullet's numbers next to Box3D's: bodies include the character controllers' ghost objects, as Box3D counts their
  * proxies; contacts are Bullet's manifolds, one per pair of bodies whose bounds overlap, where Box3D keeps one per
@@ -4162,6 +4301,10 @@ void bullet_backend::warn_unsupported_components(entt::registry& registry)
     {
         warn_unsupported("The ragdoll component");
     }
+    if(!registry.storage<destructible_component>().empty())
+    {
+        warn_unsupported("Breaking a destructible");
+    }
 }
 
 void bullet_backend::on_play_end(rtti::context& ctx)
@@ -4210,6 +4353,14 @@ void bullet_backend::on_play_end(rtti::context& ctx)
     }
     world.foliage.clear();
     world.foliage_hulls.clear();
+    for(auto& entry : world.destructibles)
+    {
+        if(entry.second.body)
+        {
+            world.dynamics_world->removeRigidBody(entry.second.body.get());
+        }
+    }
+    world.destructibles.clear();
 
     registry.ctx().erase<bullet::world>();
 }
@@ -4244,6 +4395,14 @@ void bullet_backend::sync_to_physics(rtti::context& ctx, delta_t step_dt)
         [&](auto e, auto&& ragdoll)
         {
             bullet::drop_ragdoll_requests(ragdoll);
+        });
+    registry.view<destructible_component>().each(
+        [&](auto e, auto&& destructible)
+        {
+            // Bullet keeps destructibles whole: what would damage them is dropped.
+            destructible.drop_damage_requests();
+            destructible.take_repair_request();
+            sync_destructible(destructible.get_owner());
         });
 }
 

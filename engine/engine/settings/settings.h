@@ -377,6 +377,10 @@ struct settings
         /// time; 4 is Box3D's own recommendation.
         int sub_steps{4};
 
+        /// Broken-off parts of destructibles that move as bodies at once, across the scene. Past it the oldest parts
+        /// are cleared away first.
+        int max_debris_bodies{256};
+
         friend auto operator==(const physics_settings& lhs, const physics_settings& rhs) -> bool = default;
     } physics;
 

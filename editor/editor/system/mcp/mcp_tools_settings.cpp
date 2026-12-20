@@ -59,6 +59,7 @@ auto reflected_rows() -> const std::vector<reflected_row>&
         {"physics", "solver_iterations"},
         {"physics", "gravity"},
         {"physics", "sub_steps"},
+        {"physics", "max_debris_bodies"},
         {"navigation", "agent_types"},
         {"navigation", "areas"},
         {"navigation", "tile_size"},

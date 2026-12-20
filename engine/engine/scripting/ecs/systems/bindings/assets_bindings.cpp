@@ -10,6 +10,7 @@
 #include <engine/assets/asset_manager.h>
 #include <engine/audio/audio_clip.h>
 #include <engine/ecs/prefab.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/physics/physics_material.h>
 #include <engine/rendering/font.h>
 #include <engine/rendering/material_instance.h>
@@ -80,6 +81,7 @@ auto get_dotnet_asset(size_t type_hash) -> const dotnet_asset*
         {dotnet::type::get_hash("Unravel.Core.Prefab"),          std::make_shared<dotnet_asset_impl<prefab>>()},
         {dotnet::type::get_hash("Unravel.Core.Scene"),           std::make_shared<dotnet_asset_impl<scene_prefab>>()},
         {dotnet::type::get_hash("Unravel.Core.PhysicsMaterial"), std::make_shared<dotnet_asset_impl<physics_material>>()},
+        {dotnet::type::get_hash("Unravel.Core.Destructible"),    std::make_shared<dotnet_asset_impl<destructible>>()},
         {dotnet::type::get_hash("Unravel.Core.AnimationController"),
          std::make_shared<dotnet_asset_impl<animation_controller>>()},
         {dotnet::type::get_hash("Unravel.Core.AudioClip"),       std::make_shared<dotnet_asset_impl<audio_clip>>()},
@@ -332,6 +334,25 @@ auto get_loaded_video_clip(const hpp::uuid& uid) -> std::shared_ptr<const video_
     return engine::context().get_cached<asset_manager>().try_get_asset<video_clip>(uid).get();
 }
 
+/// The physics material with @p uid, loaded: the empty material, with the default values, when there is none or its
+/// load failed.
+auto get_loaded_physics_material(const hpp::uuid& uid) -> std::shared_ptr<const physics_material>
+{
+    return engine::context().get_cached<asset_manager>().try_get_asset<physics_material>(uid).get();
+}
+
+auto internal_m2n_physics_material_get_fracture_strength(const hpp::uuid& uid) -> float
+{
+    const auto loaded = get_loaded_physics_material(uid);
+    return loaded ? loaded->fracture_strength : physics_material{}.fracture_strength;
+}
+
+auto internal_m2n_physics_material_get_load_strength(const hpp::uuid& uid) -> float
+{
+    const auto loaded = get_loaded_physics_material(uid);
+    return loaded ? loaded->load_strength : physics_material{}.load_strength;
+}
+
 auto internal_m2n_video_clip_get_length(const hpp::uuid& uid) -> double
 {
     return get_video_duration_seconds(*get_loaded_video_clip(uid));
@@ -518,6 +539,13 @@ void register_assets_script_bindings()
                               script_internal_call(internal_m2n_material_get_texture_by_name));
         reg.add_internal_call("internal_m2n_material_set_texture_by_name",
                               script_internal_call(internal_m2n_material_set_texture_by_name));
+    }
+    {
+        auto reg = dotnet::internal_call_registry("Unravel.Core.PhysicsMaterial");
+        reg.add_internal_call("internal_m2n_physics_material_get_fracture_strength",
+                              script_internal_call(internal_m2n_physics_material_get_fracture_strength));
+        reg.add_internal_call("internal_m2n_physics_material_get_load_strength",
+                              script_internal_call(internal_m2n_physics_material_get_load_strength));
     }
     {
         auto reg = dotnet::internal_call_registry("Unravel.Core.AudioClip");

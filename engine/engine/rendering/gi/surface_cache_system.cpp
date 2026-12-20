@@ -859,7 +859,7 @@ void surface_cache_system::walk_scene(scene& scn)
             {
                 return;
             }
-            const auto& mdl = model_comp.get_model();
+            const auto& mdl = model_comp.get_drawn_model();
             if(!mdl.is_valid())
             {
                 return;

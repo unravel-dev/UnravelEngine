@@ -16,6 +16,7 @@
 #include <engine/meta/rendering/material_graph.hpp>
 #include <engine/physics/physics_material.h>
 #include <engine/meta/foliage/foliage_type.hpp>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
@@ -51,6 +52,8 @@ namespace
 {
 constexpr hpp::string_view PROJECT_PROTOCOL = "app:/";
 constexpr hpp::string_view PROJECT_DATA_FOLDER_NAME = "data";
+/// Where the Destructibles of models outside the project go.
+constexpr const char* PROJECT_DESTRUCTIBLES_FOLDER = "app:/data/Destructibles";
 constexpr hpp::string_view ENGINE_PROTOCOL = "engine:/";
 } // namespace
 
@@ -281,6 +284,86 @@ auto create_foliage_store(rtti::context& ctx, const fs::path& absolute_path) -> 
         return {};
     }
     return handle;
+}
+
+auto create_destructible(rtti::context& ctx,
+                         const fs::path& absolute_path,
+                         const asset_handle<mesh>& model,
+                         const math::vec3& cut_scale) -> asset_handle<destructible>
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    const auto key = fs::convert_to_protocol(absolute_path).generic_string();
+    auto asset = std::make_shared<destructible>();
+    asset->recipe.source = model;
+    asset->recipe.cut_scale = cut_scale;
+    auto handle = am.get_asset_from_instance<destructible>(key, asset);
+    if(!handle || !asset_writer::atomic_save_to_file(handle.id(), handle))
+    {
+        return {};
+    }
+    return handle;
+}
+
+auto get_destructible_path_for_model(const fs::path& model_path) -> fs::path
+{
+    const auto directory = model_path.parent_path();
+    const auto stem = model_path.stem().string() + " Destructible";
+    const auto extension = ex::get_format<destructible>();
+    const auto path = directory / (stem + extension);
+    fs::error_code ec;
+    return fs::exists(path, ec) ? get_free_copy_path(directory, stem, extension) : path;
+}
+
+namespace destructible_for_model_detail
+{
+/// The name a Destructible of a model drawn at @p scale gets after the model's: the scale when it is not 1.
+auto get_scale_suffix(const math::vec3& scale) -> std::string
+{
+    if(math::all(math::epsilonEqual(scale, math::vec3(1.0f), 1e-3f)))
+    {
+        return {};
+    }
+    return fmt::format(" {:g}x{:g}x{:g}", scale.x, scale.y, scale.z);
+}
+
+/// Whether @p asset cuts @p model for @p scale.
+auto cuts_model_at(const destructible& asset, const asset_handle<mesh>& model, const math::vec3& scale) -> bool
+{
+    return asset.recipe.source.refers_to_same(model) &&
+           math::all(math::epsilonEqual(asset.recipe.cut_scale, scale, 1e-3f * math::max(scale, math::vec3(1.0f))));
+}
+} // namespace destructible_for_model_detail
+
+auto round_destructible_cut_scale(const math::vec3& scale) -> math::vec3
+{
+    return math::round(math::abs(scale) * 100.0f) / 100.0f;
+}
+
+auto get_or_create_destructible_for_model(rtti::context& ctx,
+                                          const asset_handle<mesh>& model,
+                                          const math::vec3& cut_scale) -> asset_handle<destructible>
+{
+    namespace detail = destructible_for_model_detail;
+    const math::vec3 scale = round_destructible_cut_scale(cut_scale);
+    const fs::path model_key(model.id());
+    const auto folder = is_project_asset(model.id()) ? fs::resolve_protocol(model_key).parent_path()
+                                                     : fs::resolve_protocol(PROJECT_DESTRUCTIBLES_FOLDER);
+    const auto stem = model_key.stem().string() + detail::get_scale_suffix(scale);
+    const auto named_path = folder / (stem + " Destructible" + ex::get_format<destructible>());
+    fs::error_code ec;
+    if(fs::exists(named_path, ec))
+    {
+        auto& am = ctx.get_cached<asset_manager>();
+        auto named = am.get_asset<destructible>(fs::convert_to_protocol(named_path).generic_string());
+        const auto loaded = named ? named.get() : nullptr;
+        if(loaded && !asset_handle<destructible>::is_empty(loaded) && detail::cuts_model_at(*loaded, model, scale))
+        {
+            return named;
+        }
+    }
+    fs::create_directories(folder, ec);
+    const auto path = get_destructible_path_for_model(folder / (stem + model_key.extension().string()));
+    return create_destructible(ctx, path, model, scale);
 }
 
 auto create_material(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<material>

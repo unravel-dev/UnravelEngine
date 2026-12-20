@@ -205,6 +205,20 @@ public:
     void set_model(const model& model);
 
     /**
+     * @brief Draws @p drawn in place of the model, its bones placed by set_pose_override_bones rather than by node
+     *        entities: what a broken destructible shows. Never saved: get_model() keeps returning the model, and its
+     *        material edits reach the drawn model's slots of the same index.
+     */
+    void set_pose_override(const model& drawn);
+    /// World matrices of the drawn model's bones, bone i of its first LOD's skin. They reach the next pose refresh.
+    void set_pose_override_bones(const std::vector<math::mat4>& bones);
+    /// Draws the model again.
+    void clear_pose_override();
+    auto has_pose_override() const noexcept -> bool;
+    /// What is drawn: the pose override's model while there is one, else the model. Render paths read this.
+    auto get_drawn_model() const -> const model&;
+
+    /**
      * @brief Assigns the shared material asset for a slot.
      *
      * Materials are resolved live at submit time and cannot move geometry, so this skips
@@ -569,6 +583,19 @@ private:
      * @brief The model object.
      */
     model model_;
+
+    /// A model drawn in place of model_ with bones from set_pose_override_bones. Not saved; a copied component starts
+    /// without one.
+    struct pose_override
+    {
+        model drawn;
+        std::vector<math::mat4> bones;
+    };
+    std::shared_ptr<pose_override> pose_override_;
+    /// The model drawn: pose_override_'s, else model_.
+    auto get_drawn_model_mutable() -> model&;
+    /// Copies the material instance of slot @p index to the drawn model, while it is another.
+    void mirror_material_instance(uint32_t index);
 
     /// See the is_dirty / set_dirty pair above, unravel::dirty_ids and ALL_CONSUMERS_DIRTY.
     std::bitset<32> render_dirty_{ALL_CONSUMERS_DIRTY};

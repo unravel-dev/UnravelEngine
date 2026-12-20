@@ -6,6 +6,7 @@
 #include <context/context.hpp>
 
 #include <engine/physics/ecs/components/character_controller_component.h>
+#include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/physics/ecs/components/joint_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/physics/ecs/components/ragdoll_component.h>
@@ -199,6 +200,25 @@ public:
     /// Ragdoll bodies are made in the next sync, from the animated pose physics_system captured.
     virtual void on_create_ragdoll_component(entt::registry& r, entt::entity e) = 0;
     virtual void on_destroy_ragdoll_component(entt::registry& r, entt::entity e) = 0;
+
+    /// Destructible bodies are made in the next sync, once the asset has loaded.
+    virtual void on_create_destructible_component(entt::registry& r, entt::entity e) = 0;
+    virtual void on_destroy_destructible_component(entt::registry& r, entt::entity e) = 0;
+    /**
+     * @brief Makes the bodies of @p entity's destructible match the islands of its run-time state now: new islands get
+     *        bodies moving as the part they broke off, cleared ones lose theirs. Called between steps, after damage
+     *        split the object. While playing only.
+     */
+    virtual void sync_destructible(entt::handle entity) = 0;
+    /// Whether the backend breaks destructibles into parts that move. One that does not keeps each whole, as one solid
+    /// collider, and nothing damages it.
+    virtual auto breaks_destructibles() const -> bool = 0;
+    /**
+     * @brief Sets the body whose push broke parts off a held destructible moving on with them: at least @p speed meters
+     *        per second along @p direction (a unit vector in world space), as the part it pushed gave way. @p body is
+     *        the backend's own handle of the body (destructible_damage_request::pusher). Between steps.
+     */
+    virtual void carry_on_pusher(std::uint64_t body, const math::vec3& direction, float speed) = 0;
 
     /**
      * @brief Gives @p entity static height-field colliders for @p terrain, one per tile, in place of any it had.

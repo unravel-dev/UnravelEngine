@@ -178,18 +178,6 @@ void release_handle(bgfx::IndexBufferHandle& handle)
     }
 }
 
-/// Whether @p registry is the registry of a live scene: only then may its components be touched.
-auto is_live_registry(const void* registry) -> bool
-{
-    const auto& scenes = scene::get_all_scenes();
-    return std::any_of(scenes.begin(),
-                       scenes.end(),
-                       [registry](const scene* scn)
-                       {
-                           return scn != nullptr && scn->registry.get() == registry;
-                       });
-}
-
 } // namespace
 
 /// The GPU copy of a mesh's deltas and the vertex of each slot.
@@ -272,12 +260,13 @@ void morph_deformer::deinit()
 {
     for(auto& [key, streams] : streams_)
     {
-        if(streams && is_live_registry(key.first))
+        // Only a live scene's registry is touched: the key's may belong to a scene that is gone.
+        auto* registry = static_cast<entt::registry*>(const_cast<void*>(key.first));
+        if(streams && scene::is_live_registry(registry))
         {
-            auto& registry = *static_cast<entt::registry*>(const_cast<void*>(key.first));
-            if(registry.valid(key.second))
+            if(registry->valid(key.second))
             {
-                if(auto* model = registry.try_get<model_component>(key.second))
+                if(auto* model = registry->try_get<model_component>(key.second))
                 {
                     model->set_morph_deform_binding({});
                 }
@@ -592,7 +581,7 @@ void morph_deformer::update_model(const void* registry_key,
     }
     const std::pair<const void*, entt::entity> key{registry_key, entity};
     auto found = streams_.find(key);
-    const auto lod = model.get_model().get_lod(0).get(false);
+    const auto lod = model.get_drawn_model().get_lod(0).get(false);
     if(found != streams_.end() && (found->second->deformed_mesh != lod || found->second->targets != targets))
     {
         // The mesh was replaced or reloaded: its streams go before new ones may reuse their handles.
@@ -725,12 +714,12 @@ void morph_deformer::release_unused(uint32_t frame)
             continue;
         }
         // A model still in a live scene draws its mesh at rest from now on; one whose scene is gone has no binding left.
-        if(is_live_registry(it->first.first))
+        auto* registry = static_cast<entt::registry*>(const_cast<void*>(it->first.first));
+        if(scene::is_live_registry(registry))
         {
-            auto& registry = *static_cast<entt::registry*>(const_cast<void*>(it->first.first));
-            if(registry.valid(it->first.second))
+            if(registry->valid(it->first.second))
             {
-                if(auto* model = registry.try_get<model_component>(it->first.second))
+                if(auto* model = registry->try_get<model_component>(it->first.second))
                 {
                     const auto* binding = model->get_morph_deform_binding();
                     if(binding != nullptr && streams != nullptr && binding->current.idx == streams->streams[streams->current].idx)

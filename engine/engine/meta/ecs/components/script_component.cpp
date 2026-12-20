@@ -28,6 +28,7 @@
 #include <engine/video/video_clip.h>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/core/common/basetypes.hpp>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/meta/layers/layer_mask.hpp>
 #include <graphics/texture.h>
@@ -689,6 +690,10 @@ struct mono_loader<Archive, asset_handle<T>>
         }
         if(!is_supported)
         {
+            is_supported |= std::is_same_v<asset_handle<destructible>, U> && expected_name == "Destructible";
+        }
+        if(!is_supported)
+        {
             is_supported |= std::is_same_v<asset_handle<audio_clip>, U> && expected_name == "AudioClip";
         }
         if(!is_supported)
@@ -1102,6 +1107,7 @@ SAVE(dotnet::object)
             {"Prefab",          &mono_saver<Archive, asset_handle<prefab>>::try_save_mono_object},
             {"Scene",           &mono_saver<Archive, asset_handle<scene_prefab>>::try_save_mono_object},
             {"PhysicsMaterial", &mono_saver<Archive, asset_handle<physics_material>>::try_save_mono_object},
+            {"Destructible", &mono_saver<Archive, asset_handle<destructible>>::try_save_mono_object},
             {"AudioClip",       &mono_saver<Archive, asset_handle<audio_clip>>::try_save_mono_object},
             {"VideoClip",       &mono_saver<Archive, asset_handle<video_clip>>::try_save_mono_object},
             {"Font",            &mono_saver<Archive, asset_handle<font>>::try_save_mono_object},
@@ -1182,6 +1188,7 @@ SAVE(dotnet::object)
             {"Prefab",          &mono_saver<Archive, asset_handle<prefab>>::try_save_mono_field},
             {"Scene",           &mono_saver<Archive, asset_handle<scene_prefab>>::try_save_mono_field},
             {"PhysicsMaterial", &mono_saver<Archive, asset_handle<physics_material>>::try_save_mono_field},
+            {"Destructible", &mono_saver<Archive, asset_handle<destructible>>::try_save_mono_field},
             {"AudioClip",       &mono_saver<Archive, asset_handle<audio_clip>>::try_save_mono_field},
             {"VideoClip",       &mono_saver<Archive, asset_handle<video_clip>>::try_save_mono_field},
             {"Font",            &mono_saver<Archive, asset_handle<font>>::try_save_mono_field},
@@ -1233,6 +1240,7 @@ SAVE(dotnet::object)
             {"Prefab",          &mono_saver<Archive, asset_handle<prefab>>::try_save_mono_property},
             {"Scene",           &mono_saver<Archive, asset_handle<scene_prefab>>::try_save_mono_property},
             {"PhysicsMaterial", &mono_saver<Archive, asset_handle<physics_material>>::try_save_mono_property},
+            {"Destructible", &mono_saver<Archive, asset_handle<destructible>>::try_save_mono_property},
             {"AudioClip",       &mono_saver<Archive, asset_handle<audio_clip>>::try_save_mono_property},
             {"VideoClip",       &mono_saver<Archive, asset_handle<video_clip>>::try_save_mono_property},
             {"Font",            &mono_saver<Archive, asset_handle<font>>::try_save_mono_property},
@@ -1438,6 +1446,7 @@ LOAD(dotnet::object)
             {"Prefab",          &mono_loader<Archive, asset_handle<prefab>>::try_load_mono_object},
             {"Scene",           &mono_loader<Archive, asset_handle<scene_prefab>>::try_load_mono_object},
             {"PhysicsMaterial", &mono_loader<Archive, asset_handle<physics_material>>::try_load_mono_object},
+            {"Destructible", &mono_loader<Archive, asset_handle<destructible>>::try_load_mono_object},
             {"AudioClip",       &mono_loader<Archive, asset_handle<audio_clip>>::try_load_mono_object},
             {"VideoClip",       &mono_loader<Archive, asset_handle<video_clip>>::try_load_mono_object},
             {"Font",            &mono_loader<Archive, asset_handle<font>>::try_load_mono_object},
@@ -1515,6 +1524,7 @@ LOAD(dotnet::object)
             {"Prefab",          &mono_loader<Archive, asset_handle<prefab>>::try_load_mono_field},
             {"Scene",           &mono_loader<Archive, asset_handle<scene_prefab>>::try_load_mono_field},
             {"PhysicsMaterial", &mono_loader<Archive, asset_handle<physics_material>>::try_load_mono_field},
+            {"Destructible", &mono_loader<Archive, asset_handle<destructible>>::try_load_mono_field},
             {"AudioClip",       &mono_loader<Archive, asset_handle<audio_clip>>::try_load_mono_field},
             {"VideoClip",       &mono_loader<Archive, asset_handle<video_clip>>::try_load_mono_field},
             {"Font",            &mono_loader<Archive, asset_handle<font>>::try_load_mono_field},
@@ -1566,6 +1576,7 @@ LOAD(dotnet::object)
             {"Prefab",          &mono_loader<Archive, asset_handle<prefab>>::try_load_mono_property},
             {"Scene",           &mono_loader<Archive, asset_handle<scene_prefab>>::try_load_mono_property},
             {"PhysicsMaterial", &mono_loader<Archive, asset_handle<physics_material>>::try_load_mono_property},
+            {"Destructible", &mono_loader<Archive, asset_handle<destructible>>::try_load_mono_property},
             {"AudioClip",       &mono_loader<Archive, asset_handle<audio_clip>>::try_load_mono_property},
             {"VideoClip",       &mono_loader<Archive, asset_handle<video_clip>>::try_load_mono_property},
             {"Font",            &mono_loader<Archive, asset_handle<font>>::try_load_mono_property},

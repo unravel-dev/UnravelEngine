@@ -29,6 +29,7 @@ struct animation_clip;
 struct physics_material;
 struct foliage_type;
 class foliage_store;
+class destructible;
 struct animation_controller;
 struct audio_clip;
 struct video_clip;
@@ -134,6 +135,8 @@ private:
         asset_handle<gfx::texture> material;
         asset_handle<gfx::texture> physics_material;
         asset_handle<gfx::texture> foliage;
+        /// A Destructible without a model to show.
+        asset_handle<gfx::texture> destructible;
         asset_handle<gfx::texture> mesh;
         asset_handle<gfx::texture> animation;
         asset_handle<gfx::texture> animation_controller;
@@ -197,6 +200,7 @@ DECLARE_THUMBNAIL_SPEC(scene_prefab);
 DECLARE_THUMBNAIL_SPEC(physics_material);
 DECLARE_THUMBNAIL_SPEC(foliage_type);
 DECLARE_THUMBNAIL_SPEC(foliage_store);
+DECLARE_THUMBNAIL_SPEC(destructible);
 DECLARE_THUMBNAIL_SPEC(animation_controller);
 DECLARE_THUMBNAIL_SPEC(audio_clip);
 DECLARE_THUMBNAIL_SPEC(video_clip);

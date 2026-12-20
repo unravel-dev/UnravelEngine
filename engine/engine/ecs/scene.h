@@ -121,6 +121,12 @@ struct scene
 
     static auto get_all_scenes() -> const std::vector<scene*>&;
     /**
+     * @brief Whether @p registry is the registry of a scene that exists, so its entities and components may be
+     *        touched. Compared by address, never dereferenced: a handle kept across frames can outlive its scene.
+     * @return False for null.
+     */
+    static auto is_live_registry(const entt::registry* registry) -> bool;
+    /**
      * @brief Loads a scene from a prefab asset.
      * @param pfb The asset handle to the scene prefab.
      * @return True if the scene was loaded successfully, false otherwise.

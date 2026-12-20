@@ -2,6 +2,8 @@
 #include <engine/assets/impl/asset_extensions.h>
 #include "importers/mesh_importer.h"
 
+#include <engine/assets/impl/asset_reader.h>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/meta/rendering/graph_material.hpp>
 #include <engine/meta/rendering/material.hpp>
 #include <engine/meta/rendering/material_graph.hpp>
@@ -237,6 +239,21 @@ void resolve_dependencies<material>(const fs::path& file_path, std::vector<fs::p
     // Every material is a graph (a PBR material's file loads as the Standard graph).
     resolve_graph_material_shader_dependencies(processed_files);
     resolve_graph_material_function_dependencies(file_path, processed_files);
+}
+
+template<>
+void resolve_dependencies<destructible>(const fs::path& file_path, std::vector<fs::path>& processed_files)
+{
+    auto recipe = std::make_shared<destructible>();
+    if(!load_from_file(file_path.string(), recipe))
+    {
+        return;
+    }
+    const auto key = recipe->recipe.source.id();
+    if(!key.empty() && fs::has_known_protocol(key))
+    {
+        processed_files.push_back(asset_reader::resolve_compiled_path(key));
+    }
 }
 
 void resolve_graph_material_function_dependencies(const fs::path& file_path, std::vector<fs::path>& processed_files)

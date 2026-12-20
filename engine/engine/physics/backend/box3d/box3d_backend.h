@@ -111,6 +111,15 @@ public:
     void on_create_ragdoll_component(entt::registry& r, entt::entity e) override;
     void on_destroy_ragdoll_component(entt::registry& r, entt::entity e) override;
 
+    void on_create_destructible_component(entt::registry& r, entt::entity e) override;
+    void on_destroy_destructible_component(entt::registry& r, entt::entity e) override;
+    void sync_destructible(entt::handle entity) override;
+    auto breaks_destructibles() const -> bool override
+    {
+        return true;
+    }
+    void carry_on_pusher(std::uint64_t body, const math::vec3& direction, float speed) override;
+
     void set_terrain_colliders(entt::handle entity, const physical_terrain& terrain) override;
     void remove_terrain_colliders(entt::handle entity) override;
     void update_foliage_colliders(entt::handle entity,
@@ -148,6 +157,7 @@ public:
     static void on_destroy_box3d_cc_component(entt::registry& r, entt::entity e);
     static void on_destroy_box3d_joint_component(entt::registry& r, entt::entity e);
     static void on_destroy_box3d_ragdoll_component(entt::registry& r, entt::entity e);
+    static void on_destroy_box3d_destructible_component(entt::registry& r, entt::entity e);
 };
 
 } // namespace unravel

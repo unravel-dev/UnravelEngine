@@ -53,6 +53,10 @@ auto get_asset_icon() -> const char*
     {
         return ICON_MDI_TREE;
     }
+    else if constexpr(std::is_same_v<T, destructible>)
+    {
+        return ICON_MDI_PUZZLE_OUTLINE;
+    }
     else if constexpr(std::is_same_v<T, audio_clip>)
     {
         return ICON_MDI_MUSIC_NOTE;

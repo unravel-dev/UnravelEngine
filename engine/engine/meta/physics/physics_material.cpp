@@ -93,6 +93,22 @@ REFLECT(physics_material)
             entt::attribute{"pretty_name", "Restitution Combine"},
             entt::attribute{"tooltip", "How to combine the restitution(bounce) values of both colliders in a collision pair tocalculate the total restitution(bounce) between them."},
         })
+        .data<&physics_material::fracture_strength>("fracture_strength"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "fracture_strength"},
+            entt::attribute{"pretty_name", "Fracture Strength"},
+            entt::attribute{"tooltip", "How much a destructible of this material takes before its pieces come apart, in newton seconds of impulse per square meter of the face between two pieces. Damage wears it down for good, so repeated small hits crack a wall and then break it. Thin glass takes about 50, wood about 500 and concrete about 5000. Physics.Explode deals its impulse per area as damage."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 1.0f},
+        })
+        .data<&physics_material::load_strength>("load_strength"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "load_strength"},
+            entt::attribute{"pretty_name", "Load Strength"},
+            entt::attribute{"tooltip", "How much weight a destructible of this material carries across the face between two pieces, in pascals, before that face breaks and the part it holds falls. With it, a floor whose supports are shot out comes down under its own weight. 0 carries any weight."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 100.0f},
+        })
         .data<&physics_material::friction_combine>("friction_combine"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "friction_combine"},
@@ -110,6 +126,8 @@ SAVE(physics_material)
     try_save(ar, ser20::make_nvp("restitution_combine", obj.restitution_combine));
     try_save(ar, ser20::make_nvp("friction_combine", obj.friction_combine));
     try_save(ar, ser20::make_nvp("rolling_resistance", obj.rolling_resistance));
+    try_save(ar, ser20::make_nvp("fracture_strength", obj.fracture_strength));
+    try_save(ar, ser20::make_nvp("load_strength", obj.load_strength));
     
     // Changes here should be reflected in ex::get_format_version<physics_material>() in asset_extensions.h
 }
@@ -125,6 +143,8 @@ LOAD(physics_material)
     try_load(ar, ser20::make_nvp("restitution_combine", obj.restitution_combine));
     try_load(ar, ser20::make_nvp("friction_combine", obj.friction_combine));
     try_load(ar, ser20::make_nvp("rolling_resistance", obj.rolling_resistance));
+    try_load(ar, ser20::make_nvp("fracture_strength", obj.fracture_strength));
+    try_load(ar, ser20::make_nvp("load_strength", obj.load_strength));
     
     // Changes here should be reflected in ex::get_format_version<physics_material>() in asset_extensions.h
 }

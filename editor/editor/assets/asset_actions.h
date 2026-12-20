@@ -4,6 +4,7 @@
 #include <engine/assets/asset_handle.h>
 #include <engine/assets/asset_storage.h>
 #include <engine/rendering/render_texture.h>
+#include <math/math.h>
 #include <filesystem/filesystem.h>
 #include <hpp/optional.hpp>
 
@@ -16,6 +17,7 @@ struct physics_material;
 class mesh;
 struct foliage_type;
 class foliage_store;
+class destructible;
 struct animation_controller;
 struct material_graph;
 enum class material_domain : uint8_t;
@@ -80,6 +82,38 @@ auto create_foliage_type(rtti::context& ctx, const fs::path& absolute_path, cons
  * @return The new asset's handle; empty when it could not be saved.
  */
 auto create_foliage_store(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<foliage_store>;
+/**
+ * @brief Creates a Destructible with the default recipe at `absolute_path` and saves it, cutting @p model when given,
+ *        for @p cut_scale (destructible_recipe::cut_scale).
+ *        The asset watcher then compiles it, which cuts the model into pieces. The content browser's Create menu and
+ *        Make Destructible, and MCP, create destructibles through this.
+ * @return The new asset's handle; empty when it could not be saved.
+ */
+auto create_destructible(rtti::context& ctx,
+                         const fs::path& absolute_path,
+                         const asset_handle<mesh>& model = {},
+                         const math::vec3& cut_scale = math::vec3(1.0f)) -> asset_handle<destructible>;
+/**
+ * @brief Where a Destructible of the model at @p model_path goes: beside the model, named "<model> Destructible",
+ *        or with a number get_free_copy_path adds when that name is taken. Make Destructible and MCP name it so.
+ */
+auto get_destructible_path_for_model(const fs::path& model_path) -> fs::path;
+/**
+ * @brief The cut scale a Destructible is made for when an entity is drawn at @p scale: each axis's size, without its
+ *        sign, rounded to hundredths, so entities drawn at nearly the same scale share one asset.
+ */
+auto round_destructible_cut_scale(const math::vec3& scale) -> math::vec3;
+/**
+ * @brief The Destructible an entity drawing @p model at @p cut_scale breaks with: the one named for the model (and
+ *        the scale, when it is not 1) that already cuts @p model for that scale, so entities drawing the same model
+ *        at the same scale share it, else a new one by that name (with a number when it is taken). A model of the
+ *        project gets it beside the model, any other (a built-in shape) in the project's Destructibles folder.
+ * @return The asset's handle; empty when a new one could not be saved.
+ */
+auto get_or_create_destructible_for_model(rtti::context& ctx,
+                                          const asset_handle<mesh>& model,
+                                          const math::vec3& cut_scale = math::vec3(1.0f))
+    -> asset_handle<destructible>;
 /**
  * @brief Turns on Generate LODs and Preserve Area in the import settings of a mesh that foliage draws, so its lower
  *        LODs thin out the leaf cards and grow the ones that stay; the mesh compiles again.

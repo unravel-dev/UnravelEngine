@@ -94,7 +94,7 @@ description: >-
 | `unravel-assets` | importers, `.meta`, asset compiler, loading |
 | `unravel-prefabs` | prefab assets, instances, overrides |
 | `unravel-scripting` | C# API, script glue, dotnetpp |
-| `unravel-physics` | bodies, shapes, joints, character controllers |
+| `unravel-physics` | bodies, shapes, joints, character controllers, destructibles |
 | `unravel-animation` | skeletal animation, clips, blend spaces, IK |
 | `unravel-audio` | audio sources, listeners, audiopp |
 | `unravel-navigation` | navigation meshes, bakes, areas, obstacles, links, the crowd, path queries |

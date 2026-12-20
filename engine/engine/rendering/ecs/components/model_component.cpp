@@ -563,7 +563,7 @@ auto model_component::update_armature() -> bool
         return false;
     }
 
-    const auto& lod = model_.get_lod(0);
+    const auto& lod = get_drawn_model().get_lod(0);
     if(!lod)
     {
         return false;
@@ -599,7 +599,9 @@ auto model_component::take_stale_view_entry(bool is_in_view) noexcept -> bool
 
 auto model_component::refresh_armature_pose(const mesh& render_mesh) -> bool
 {
-    const auto& armature_entities = get_armature_entities();
+    // A pose override places the bones itself: no node entity takes part.
+    static const std::vector<entt::handle> no_entities;
+    const auto& armature_entities = pose_override_ ? no_entities : get_armature_entities();
     const auto& skin_data = render_mesh.get_skin_bind_data();
     auto* owner_transform = get_owner().try_get<transform_component>();
 
@@ -625,6 +627,16 @@ auto model_component::refresh_armature_pose(const mesh& render_mesh) -> bool
     }
     pose_dirty_ = false;
     render_proxies_stale_ = false;
+    if(pose_override_)
+    {
+        auto& transforms = bone_pose_.transforms;
+        const auto& bones = pose_override_->bones;
+        for(size_t i = 0; i < transforms.size(); ++i)
+        {
+            transforms[i] = i < bones.size() ? bones[i] : math::mat4(1.0f);
+        }
+        is_pose_changed = true;
+    }
 
     const auto& palettes = render_mesh.get_bone_palettes();
     // Nothing to skin with, also when a mesh reloaded in place lost its bones: no palette is left to draw with.
@@ -815,7 +827,7 @@ void model_component::settle_previous_armature()
 
 void model_component::update_world_bounds(const math::transform& world_transform)
 {
-    const auto& lod = model_.get_lod(0);
+    const auto& lod = get_drawn_model().get_lod(0);
     if(!lod)
     {
         return;
@@ -902,7 +914,7 @@ auto model_component::find_morph_bounds_padding(const mesh& render_mesh) -> floa
 auto model_component::find_offset_bounds_padding() const -> float
 {
     float padding = 0.0f;
-    model_.for_each_loaded_render_material(
+    get_drawn_model().for_each_loaded_render_material(
         [&padding](const material& mat)
         {
             const auto* graph = mat.safe_cast<graph_material>();
@@ -921,7 +933,7 @@ void model_component::compute_world_bounds(const mesh& render_mesh, const math::
     // conservative box tracking the character even while the pose refresh is skipped.
     // Boneless armatures fall back to the owner transform.
     math::transform anchor_transform = world_transform;
-    if(bounds_anchor_)
+    if(bounds_anchor_ && !pose_override_)
     {
         if(const auto* anchor_transform_comp = bounds_anchor_.try_get<transform_component>())
         {
@@ -1021,7 +1033,7 @@ auto model_component::get_world_bounds() const -> const math::bbox&
 
 auto model_component::get_local_bounds(uint32_t lod_index) const -> const math::bbox&
 {
-    auto lod = model_.get_lod(lod_index);
+    auto lod = get_drawn_model().get_lod(lod_index);
     if(!lod)
     {
         return math::bbox::empty;
@@ -1061,7 +1073,7 @@ auto model_component::was_used_last_frame() const noexcept -> bool
 
 auto model_component::is_skinned() const -> bool
 {
-    auto lod = model_.get_lod(0);
+    auto lod = get_drawn_model().get_lod(0);
     if(!lod)
     {
         return false;
@@ -1148,6 +1160,8 @@ void model_component::on_create_component(entt::registry& r, entt::entity e)
     component.prev_skinning_pose_.clear();
     // Nor with the source's deform streams: the pass gives the copy its own.
     component.morph_deform_ = {};
+    // Nor with what the source drew in place of its model.
+    component.pose_override_.reset();
 }
 
 void model_component::on_destroy_component(entt::registry& r, entt::entity e)
@@ -1381,7 +1395,7 @@ void model_component::apply_morph_curves(const std::vector<animation_curve_value
 
 auto model_component::get_morph_targets() const -> std::shared_ptr<const morph_target_data>
 {
-    const auto& lod = model_.get_lod(0);
+    const auto& lod = get_drawn_model().get_lod(0);
     if(!lod.is_ready())
     {
         return nullptr;
@@ -1439,12 +1453,71 @@ auto model_component::casts_shadow() const -> bool
 
 auto model_component::is_static() const -> bool
 {
-    return static_;
+    // Broken pieces move: they are drawn and shadowed as movers.
+    return static_ && !pose_override_;
 }
 
 auto model_component::get_model() const -> const model&
 {
     return model_;
+}
+
+void model_component::set_pose_override(const model& drawn)
+{
+    pose_override_ = std::make_shared<pose_override>();
+    pose_override_->drawn = drawn;
+    // The poses, palettes and bounds of the other model mean nothing to this one.
+    skinning_pose_.clear();
+    prev_skinning_pose_.clear();
+    pose_local_bounds_ = {};
+    culling_bounds_local_ = {};
+    captured_proxies_version_ = ~0ULL;
+    mark_pose_dirty();
+    touch(render_change::all);
+}
+
+void model_component::set_pose_override_bones(const std::vector<math::mat4>& bones)
+{
+    if(!pose_override_)
+    {
+        return;
+    }
+    if(pose_override_->bones != bones)
+    {
+        pose_override_->bones = bones;
+        mark_pose_dirty();
+    }
+}
+
+void model_component::clear_pose_override()
+{
+    if(!pose_override_)
+    {
+        return;
+    }
+    pose_override_.reset();
+    skinning_pose_.clear();
+    prev_skinning_pose_.clear();
+    pose_local_bounds_ = {};
+    culling_bounds_local_ = {};
+    captured_proxies_version_ = ~0ULL;
+    mark_pose_dirty();
+    touch(render_change::all);
+}
+
+auto model_component::has_pose_override() const noexcept -> bool
+{
+    return pose_override_ != nullptr;
+}
+
+auto model_component::get_drawn_model() const -> const model&
+{
+    return pose_override_ ? pose_override_->drawn : model_;
+}
+
+auto model_component::get_drawn_model_mutable() -> model&
+{
+    return pose_override_ ? pose_override_->drawn : model_;
 }
 
 void model_component::set_model(const model& model)
@@ -1486,6 +1559,10 @@ void model_component::set_model(const model& model)
 void model_component::set_shared_material(const asset_handle<material>& material, uint32_t index)
 {
     model_.set_shared_material(material, index);
+    if(pose_override_ && index < pose_override_->drawn.get_shared_materials().size())
+    {
+        pose_override_->drawn.set_shared_material(material, index);
+    }
 
     // Another material's revisions may sum the same as the old one's.
     touch(render_change::material_aspects);
@@ -1501,30 +1578,38 @@ auto model_component::set_material_instance_value(uint32_t index, entt::id_type 
 {
     // No touch(): the caster set does not change, and update_change_stamps sees the edit in the resolved material's
     // change keys.
-    return model_.get_material_instance(index).set_override(property, value);
+    const bool is_set = model_.get_material_instance(index).set_override(property, value);
+    mirror_material_instance(index);
+    return is_set;
 }
 
 void model_component::revert_material_instance_value(uint32_t index, entt::id_type property)
 {
     model_.get_material_instance(index).revert(property);
+    mirror_material_instance(index);
 }
 
 void model_component::revert_material_instance(uint32_t index)
 {
     model_.get_material_instance(index).revert_all();
+    mirror_material_instance(index);
 }
 
 auto model_component::set_material_instance_parameter(uint32_t index, const std::string& name, const math::vec4& value)
     -> bool
 {
-    return model_.get_material_instance(index).set_graph_parameter(name, value);
+    const bool is_set = model_.get_material_instance(index).set_graph_parameter(name, value);
+    mirror_material_instance(index);
+    return is_set;
 }
 
 auto model_component::set_material_instance_texture(uint32_t index,
                                                     const std::string& name,
                                                     const asset_handle<gfx::texture>& texture) -> bool
 {
-    return model_.get_material_instance(index).set_graph_texture(name, texture);
+    const bool is_set = model_.get_material_instance(index).set_graph_texture(name, texture);
+    mirror_material_instance(index);
+    return is_set;
 }
 
 void model_component::revert_material_instance_graph_value(uint32_t index, hpp::string_view name)
@@ -1532,11 +1617,25 @@ void model_component::revert_material_instance_graph_value(uint32_t index, hpp::
     auto& instance = model_.get_material_instance(index);
     instance.revert_graph_parameter(name);
     instance.revert_graph_texture(name);
+    mirror_material_instance(index);
+}
+
+void model_component::mirror_material_instance(uint32_t index)
+{
+    if(pose_override_ && index < model_.get_material_instances().size() &&
+       index < pose_override_->drawn.get_material_instances().size())
+    {
+        pose_override_->drawn.get_material_instance(index) = model_.get_material_instance(index);
+    }
 }
 
 void model_component::update_material_instances()
 {
     model_.update_material_instances();
+    if(pose_override_)
+    {
+        pose_override_->drawn.update_material_instances();
+    }
 }
 
 auto model_component::get_bone_transforms() const -> const pose_mat4&
@@ -1618,8 +1717,9 @@ void model_component::update_change_stamps(uint64_t frame, render_change::mask c
     changes |= pending_changes_;
     pending_changes_ = render_change::none;
     // A mesh that finished loading, or was reloaded in place, changes what the model draws without a setter.
-    std::size_t geometry_key = 0;
-    for(const auto& lod : model_.get_lods())
+    auto& drawn = get_drawn_model_mutable();
+    std::size_t geometry_key = pose_override_ ? 1 : 0;
+    for(const auto& lod : drawn.get_lods())
     {
         utils::hash_combine(geometry_key, lod.version());
     }
@@ -1628,11 +1728,11 @@ void model_component::update_change_stamps(uint64_t frame, render_change::mask c
         geometry_key_ = geometry_key;
         changes |= render_change::geometry;
         // The arriving mesh may have more or fewer materials than the slots the model was saved or made with.
-        model_.fit_materials_to_mesh();
+        drawn.fit_materials_to_mesh();
     }
     // A material edit, or a texture loading or reloading, changes only the aspects it touched
     // (get_material_property_traits).
-    const auto keys = model_.get_materials_change_keys();
+    const auto keys = drawn.get_materials_change_keys();
     changes |= get_changed_aspects(materials_change_keys_, keys);
     materials_change_keys_ = keys;
     change_stamps_.stamp(changes, frame);

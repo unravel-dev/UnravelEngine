@@ -549,7 +549,7 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
         target_scene->registry->view<transform_component, model_component, active_component>().each(
             [&](auto e, auto&& transform_comp, auto&& model_comp, auto&& active)
             {
-                auto& model = model_comp.get_model();
+                auto& model = model_comp.get_drawn_model();
                 if(!model.is_valid())
                 {
                     return;

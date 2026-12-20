@@ -55,6 +55,7 @@ void write_hit(managed_raycast_hit& out, const raycast_hit& hit)
     out.point = converter::convert<math::vec3, dotnetpp_backend::managed_interface::vector3>(hit.point);
     out.normal = converter::convert<math::vec3, dotnetpp_backend::managed_interface::vector3>(hit.normal);
     out.distance = hit.distance;
+    out.part = hit.part;
 }
 
 /// Writes the hit, if any, and tells whether there was one.

@@ -33,6 +33,7 @@
 #include <engine/physics/physics_material.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/audio/audio_clip.h>
 #include <engine/video/video_clip.h>
@@ -59,7 +60,7 @@ struct asset_type_entry
     const std::vector<std::string>& (*formats)();
 };
 
-const std::array<asset_type_entry, 17> k_asset_types{{
+const std::array<asset_type_entry, 18> k_asset_types{{
     {"texture", &ex::get_suported_formats<gfx::texture>},
     {"mesh", &ex::get_suported_formats<mesh>},
     {"material", &ex::get_suported_formats<material>},
@@ -72,6 +73,7 @@ const std::array<asset_type_entry, 17> k_asset_types{{
     {"physics_material", &ex::get_suported_formats<physics_material>},
     {"foliage_type", &ex::get_suported_formats<foliage_type>},
     {"foliage_instances", &ex::get_suported_formats<foliage_store>},
+    {"destructible", &ex::get_suported_formats<destructible>},
     {"script", &ex::get_suported_formats<script>},
     {"ui_document", &ex::get_suported_formats<ui_tree>},
     {"style_sheet", &ex::get_suported_formats<style_sheet>},

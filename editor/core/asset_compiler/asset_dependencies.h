@@ -13,6 +13,7 @@ namespace unravel
 struct ui_tree;
 class mesh;
 class material;
+class destructible;
 
 namespace asset_compiler
 {
@@ -41,6 +42,10 @@ void resolve_dependencies<mesh>(const fs::path& file_path, std::vector<fs::path>
 /// its graph calls.
 template<>
 void resolve_dependencies<material>(const fs::path& file_path, std::vector<fs::path>& processed_files);
+
+/// A destructible depends on its model's compiled file, which it cuts: a new compile of the model cuts it again.
+template<>
+void resolve_dependencies<destructible>(const fs::path& file_path, std::vector<fs::path>& processed_files);
 
 /// The engine shader files every graph material's generated shader includes, and what they include, in order. Read
 /// from the files again only when one of them changed on disk (file_stamp): every material's check asks.

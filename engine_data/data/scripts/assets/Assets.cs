@@ -767,6 +767,33 @@ public class AnimationController : Asset<AnimationController>
 /// </summary>
 public class PhysicsMaterial : Asset<PhysicsMaterial>
 {
+    /// <summary>
+    /// How much a destructible of this material takes before its pieces come apart: newton seconds of impulse per
+    /// square meter of the face between two pieces. Damage wears it down and it never grows back, so repeated small hits
+    /// crack a wall and then break it. Reading it loads the material; one that did not load reads the default, 1000.
+    /// </summary>
+    public float fractureStrength => internal_m2n_physics_material_get_fracture_strength(uid);
+
+    /// <summary>
+    /// How much weight a destructible of this material carries across the face between two pieces, in pascals (newtons
+    /// per square meter), before that face breaks and the part it holds falls; 0 carries any weight. Reading it loads
+    /// the material; one that did not load reads the default, 0.
+    /// </summary>
+    public float loadStrength => internal_m2n_physics_material_get_load_strength(uid);
+
+    [MethodImpl(MethodImplOptions.InternalCall)]
+    private static extern float internal_m2n_physics_material_get_fracture_strength(Guid uid);
+
+    [MethodImpl(MethodImplOptions.InternalCall)]
+    private static extern float internal_m2n_physics_material_get_load_strength(Guid uid);
+}
+
+/// <summary>
+/// Destructible asset handle: a model cut into pieces, which a <see cref="DestructibleComponent"/> breaks the model
+/// on its entity into.
+/// </summary>
+public class Destructible : Asset<Destructible>
+{
 }
 
 /// <summary>

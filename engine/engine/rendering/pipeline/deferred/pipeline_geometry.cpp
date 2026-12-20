@@ -244,7 +244,7 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
         const auto& transform_comp = entity.get<transform_component>();
         auto& model_comp = entity.get<model_component>();
 
-        const auto& model = model_comp.get_model();
+        const auto& model = model_comp.get_drawn_model();
         if(!model.is_valid())
         {
             continue;
@@ -867,7 +867,7 @@ void deferred::run_velocity_pass(const visibility_set_models_t& visibility_set,
         {
             const auto& entity = element.entity;
             auto& model_comp = entity.get<model_component>();
-            const auto& model = model_comp.get_model();
+            const auto& model = model_comp.get_drawn_model();
             if(!model.is_valid())
             {
                 continue;
@@ -1291,7 +1291,7 @@ void deferred::draw_translucent_velocity(bgfx::ViewId view, const visibility_dat
         return;
     }
     auto& model_comp = entity.get<model_component>();
-    const auto& model = model_comp.get_model();
+    const auto& model = model_comp.get_drawn_model();
     if(!model.is_valid())
     {
         return;
@@ -1501,7 +1501,7 @@ auto deferred::draw_gi_reflection_layer_model(bgfx::ViewId view,
         return false;
     }
     auto& model_comp = entity.get<model_component>();
-    const auto& model = model_comp.get_model();
+    const auto& model = model_comp.get_drawn_model();
     if(!model.is_valid())
     {
         return false;
@@ -1596,7 +1596,7 @@ auto deferred::writes_translucent_velocity(const graph_material& graph) -> bool
 auto deferred::get_translucent_reads(const visibility_data& element) -> translucent_reads
 {
     translucent_reads reads;
-    const auto& model = element.entity.get<model_component>().get_model();
+    const auto& model = element.entity.get<model_component>().get_drawn_model();
     for(uint32_t slot = 0; slot < uint32_t(model.get_shared_materials().size()); ++slot)
     {
         const auto mat = model.get_render_material(slot);
@@ -1796,7 +1796,7 @@ void deferred::draw_translucent_model(bgfx::ViewId view, size_t index, const run
         return;
     }
     auto& model_comp = entity.get<model_component>();
-    const auto& model = model_comp.get_model();
+    const auto& model = model_comp.get_drawn_model();
     if(!model.is_valid())
     {
         return;

@@ -249,6 +249,15 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// Called on a destructible's entity when a part breaks off it, after the physics step it broke in. Parts lighter
+        /// than the component's Break Event Min Mass raise none.
+        /// </summary>
+        /// <param name="destructibleBreak">Where the part is, how it moves, its mass and its pieces.</param>
+        public virtual void OnBreak(DestructibleBreak destructibleBreak)
+        {
+        }
+
+        /// <summary>
         /// Called when animation playback on this entity (or on a child without scripts of its own)
         /// crosses an event authored on a clip. Runs before <see cref="OnUpdate"/> in the frame the
         /// event was crossed. A public method named exactly like the event is called as well.
@@ -652,6 +661,29 @@ namespace Unravel.Core
             using (Run(this))
             {
                 OnJointBreak(jointBreak);
+            }
+        }
+
+        /// <summary>
+        /// Internal method invoked when a part breaks off the destructible on this entity. Calls <see cref="OnBreak"/>.
+        /// </summary>
+        private void internal_n2m_on_destructible_break(Entity destructible, float positionX, float positionY,
+                                                        float positionZ, float velocityX, float velocityY,
+                                                        float velocityZ, float mass, float volume, int pieceCount)
+        {
+            DestructibleBreak destructibleBreak = new DestructibleBreak
+            {
+                entity = destructible,
+                position = new Vector3(positionX, positionY, positionZ),
+                velocity = new Vector3(velocityX, velocityY, velocityZ),
+                mass = mass,
+                volume = volume,
+                pieceCount = pieceCount
+            };
+
+            using (Run(this))
+            {
+                OnBreak(destructibleBreak);
             }
         }
 

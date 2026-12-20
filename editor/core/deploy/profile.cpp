@@ -116,6 +116,9 @@ constexpr uint32_t PHONE_PATH_SEARCH_BUDGET = 2048;
 constexpr uint32_t PHONE_CROWD_PATH_SEARCHES = 16;
 /// How far from the cameras agents of a phone or browser profile move every frame, in metres.
 constexpr float PHONE_CROWD_DETAIL_DISTANCE = 25.0f;
+/// The parts broken off destructibles that a phone or browser profile keeps as bodies at once: a quarter of a
+/// desktop's, as a phone's core is about that much slower.
+constexpr int PHONE_MAX_DEBRIS_BODIES = 64;
 
 /// profile.cfg: what a profile is, apart from its overrides.
 struct profile_header
@@ -283,6 +286,7 @@ void apply_phone_runtime_values(settings& resolved)
     resolved.navigation.crowd_path_searches = std::min(resolved.navigation.crowd_path_searches, PHONE_CROWD_PATH_SEARCHES);
     resolved.navigation.crowd_detail_distance =
         std::min(resolved.navigation.crowd_detail_distance, PHONE_CROWD_DETAIL_DISTANCE);
+    resolved.physics.max_debris_bodies = std::min(resolved.physics.max_debris_bodies, PHONE_MAX_DEBRIS_BODIES);
     // The effects a phone's GPU cannot afford at frame rate: global illumination and screen space indirect
     // lighting cost hundreds of milliseconds there, the other screen space effects and temporal AA's extra
     // passes several, contact shadows and subsurface keep code that holds registers in every light program,
@@ -348,6 +352,7 @@ void set_web_starting_values(settings& resolved)
     resolved.navigation.crowd_path_searches = std::min(resolved.navigation.crowd_path_searches, PHONE_CROWD_PATH_SEARCHES);
     resolved.navigation.crowd_detail_distance =
         std::min(resolved.navigation.crowd_detail_distance, PHONE_CROWD_DETAIL_DISTANCE);
+    resolved.physics.max_debris_bodies = std::min(resolved.physics.max_debris_bodies, PHONE_MAX_DEBRIS_BODIES);
     // A browser culls foliage on its one thread, without indirect draws on WebGL 2.
     auto& foliage = resolved.graphics.foliage;
     foliage.density_scale = std::min(foliage.density_scale, WEB_FOLIAGE_DENSITY_SCALE);

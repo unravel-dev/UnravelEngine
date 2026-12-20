@@ -11,6 +11,8 @@
  *     for profiles that find the same, profiles joined;
  *   - scene rules: missing references named by entity, components a profile's limits turn off;
  *   - a mesh a Foliage Type draws without Preserve Area, one issue naming every type that draws it;
+ *   - destructibles: their pieces and what their cut found read from the compiled file, one cut into more pieces than
+ *     the platform's guideline, one whose model has holes, and the debris bodies phones and browsers start with;
  *   - code rules: the analysis tool on a compiled script finds every rule's pattern on the update method's path, a
  *     cached lambda is no allocation, and findings of one method and target make one issue;
  *   - deploy reports: files listed with their categories, two reports compared.
@@ -29,6 +31,7 @@
 #include <audit/audit_report_io.h>
 #include <audit/audit_rules.h>
 #include <audit/audit_run.h>
+#include <audit/audit_settings_table.h>
 #include <deploy/deploy_report.h>
 #include <deploy/profile.h>
 #include <dotnetpp/dotnet_jit.h>
@@ -36,6 +39,7 @@
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/rendering/material_graph/material_graph_compiler.h>
 #include <engine/meta/assets/asset_importer_meta.hpp>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/meta/rendering/render_texture.hpp>
 #include <engine/meta/video/video_clip.hpp>
 #include <engine/scripting/ecs/systems/script_system.h>
@@ -457,6 +461,214 @@ void test_video_rules()
     {
         check(audit::find_rule(id) != nullptr, std::string("the catalog lists ") + id);
     }
+}
+
+void test_destructible_facts(const fs::path& folder)
+{
+    fs::error_code ec;
+    fs::create_directories(folder, ec);
+    // A destructible has no import settings: the run knows it by its key and reads its compiled file.
+    const auto file = folder / "Crate.destructible.asset";
+    auto compiled = std::make_shared<unravel::destructible>();
+    compiled->recipe.pattern = unravel::fracture_pattern::radial;
+    compiled->pieces.resize(40);
+    compiled->report.open_edge_count = 12;
+    compiled->report.open_cap_outlines = 3;
+    unravel::save_to_file_bin(file.string(), compiled);
+    audit::asset_record asset;
+    asset.key = "app:/data/Crate.destructible";
+    asset.compiled_files = {file};
+    const auto facts = audit::read_asset_facts(asset, nullptr);
+    require(facts.destructible.has_value(), "a destructible's facts are read from its compiled file");
+    check_eq(std::size_t(facts.destructible->pieces), 40, "the pieces its compile cut are counted");
+    check(facts.destructible->pattern == unravel::fracture_pattern::radial, "the recipe's pattern is read");
+    check(facts.destructible->open_edges == 12 && facts.destructible->open_cap_outlines == 3,
+          "what the cut found about the model's holes is read from its report");
+
+    audit::asset_record uncompiled;
+    uncompiled.key = "app:/data/Uncompiled.destructible";
+    check(!audit::read_asset_facts(uncompiled, nullptr).destructible.has_value(), "a destructible not compiled yet has no facts");
+}
+
+auto make_destructible(const std::string& key, std::uint32_t pieces, unravel::fracture_pattern pattern) -> audit::asset_record
+{
+    audit::asset_record asset;
+    asset.key = key;
+    audit::destructible_facts facts;
+    facts.pattern = pattern;
+    facts.pieces = pieces;
+    asset.facts.destructible = facts;
+    return asset;
+}
+
+void test_destructible_piece_rule()
+{
+    using unravel::fracture_pattern;
+    const std::string wall = "app:/data/Wall.destructible";
+    const std::string crate = "app:/data/Crate.destructible";
+    const std::string vase = "app:/data/Vase.destructible";
+    const std::string unshipped = "app:/data/Unshipped.destructible";
+    const std::string uncompiled = "app:/data/Uncompiled.destructible";
+    audit::input in;
+    in.assets = {make_destructible(wall, 2400, fracture_pattern::uniform),
+                 make_destructible(crate, 500, fracture_pattern::bricks),
+                 make_destructible(vase, 120, fracture_pattern::radial),
+                 make_destructible(unshipped, 5000, fracture_pattern::uniform)};
+    audit::asset_record not_compiled;
+    not_compiled.key = uncompiled;
+    in.assets.push_back(not_compiled);
+    const std::vector<std::string> shipped{wall, crate, vase, uncompiled};
+    in.profiles = {make_profile("Desktop", target_platform::desktop, shipped),
+                   make_profile("Android", target_platform::android, shipped),
+                   make_profile("Web", target_platform::web, shipped)};
+    const audit::config defaults{};
+    std::vector<audit::issue> issues;
+    audit::detail::rule_context context(in, defaults, issues);
+    audit::detail::check_assets(context);
+
+    check(has_issue_for(issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, wall, "Desktop") &&
+              has_issue_for(issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, wall, "Android") &&
+              has_issue_for(issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, wall, "Web"),
+          "2400 pieces are over every platform's guideline");
+    check(has_issue_for(issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, crate, "Android") &&
+              has_issue_for(issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, crate, "Web") &&
+              !has_issue_for(issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, crate, "Desktop"),
+          "500 pieces are over the phone's and the browser's guideline, not the desktop's");
+    check(count_rule(issues, audit::rules::DESTRUCTIBLE_MANY_PIECES) == 5,
+          "a destructible under every guideline, or one no profile ships, is not reported");
+    const auto* wall_desktop = find_issue_for(issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, wall, "Desktop");
+    require(wall_desktop != nullptr, "the wall is reported for the desktop");
+    check(contains(wall_desktop->message, "cut into 2400 pieces") && contains(wall_desktop->message, "2000-piece guideline") &&
+              contains(wall_desktop->message, "lower Pieces in its recipe."),
+          "the message gives the pieces, the guideline and the recipe setting to lower: " + wall_desktop->message);
+    check(wall_desktop->level == audit::severity::info, "many pieces is info");
+    const auto* crate_phone = find_issue_for(issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, crate, "Android");
+    check(crate_phone != nullptr && contains(crate_phone->message, "300-piece guideline") &&
+              contains(crate_phone->message, "make Brick Size larger in its recipe."),
+          "a Bricks destructible names the brick size, which decides its pieces");
+    check(count_rule(issues, audit::rules::DESTRUCTIBLE_OPEN_MESH) == 0, "destructibles of closed models report no holes");
+    check_eq(context.get_unread_count(), 1, "a destructible not compiled yet is counted among the unread assets");
+
+    const auto* rule = audit::find_rule(audit::rules::DESTRUCTIBLE_MANY_PIECES);
+    require(rule != nullptr && rule->thresholds.size() == 1, "the catalog lists the piece rule with its threshold");
+    check(rule->thresholds.front().values == std::array<std::int64_t, audit::PLATFORM_COUNT>{2000, 300, 300},
+          "the guideline is 2000 pieces on desktop and 300 on phones and in browsers");
+    audit::config raised;
+    raised.set_threshold(*rule, audit::thresholds::MAX_PIECES, target_platform::android, 600);
+    const auto raised_issues = check_with(in, &audit::detail::check_assets, raised);
+    check(!has_issue_for(raised_issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, crate, "Android") &&
+              has_issue_for(raised_issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, crate, "Web"),
+          "a guideline the project raises for one platform reports by it there alone");
+}
+
+void test_destructible_open_mesh_rule()
+{
+    const std::string holed = "app:/data/Holed.destructible";
+    const std::string nicked = "app:/data/Nicked.destructible";
+    const std::string closed = "app:/data/Closed.destructible";
+    auto holed_asset = make_destructible(holed, 24, unravel::fracture_pattern::uniform);
+    holed_asset.facts.destructible->open_edges = 12;
+    holed_asset.facts.destructible->open_cap_outlines = 3;
+    auto nicked_asset = make_destructible(nicked, 24, unravel::fracture_pattern::uniform);
+    nicked_asset.facts.destructible->open_edges = 1;
+    audit::input in;
+    in.assets = {holed_asset, nicked_asset, make_destructible(closed, 24, unravel::fracture_pattern::uniform)};
+    // The holes are the model's, whatever ships it: a project without profiles reports them too.
+    const auto issues = check_with(in, &audit::detail::check_assets);
+
+    check(count_rule(issues, audit::rules::DESTRUCTIBLE_OPEN_MESH) == 2, "the two destructibles of open models are reported");
+    const auto* found = find_rule_issue(issues, audit::rules::DESTRUCTIBLE_OPEN_MESH);
+    require(found != nullptr && found->where.key == holed, "the first open model is reported on its destructible");
+    check(contains(found->message, "Its model has 12 open edges") && contains(found->message, "Close the model's holes") &&
+              contains(found->message, "pick another model."),
+          "the message gives the open edges and what to do: " + found->message);
+    check(found->details == std::vector<std::string>{"The cut left 3 outlines it could not close with a face."},
+          "the outlines the cut could not close are a detail");
+    check(found->level == audit::severity::warning && found->profiles.empty(), "a model with holes is a warning of no profile");
+    const bool names_one_edge = std::any_of(issues.begin(),
+                                            issues.end(),
+                                            [&](const audit::issue& item)
+                                            {
+                                                return item.where.key == nicked && contains(item.message, "1 open edge,") &&
+                                                       item.details.empty();
+                                            });
+    check(names_one_edge, "one open edge is named in the singular, without a detail when every outline closed");
+    const bool reports_closed = std::any_of(issues.begin(),
+                                            issues.end(),
+                                            [&](const audit::issue& item) { return item.where.key == closed; });
+    check(!reports_closed, "a destructible of a closed model is not reported");
+}
+
+void test_debris_bodies_setting()
+{
+    unravel::settings base;
+    const auto start_for = [&base](const std::string& name, target_platform platform)
+    {
+        return deployment::resolve_settings(base, deployment::make_profile(name, platform, base));
+    };
+    auto desktop = make_profile("Desktop", target_platform::desktop, {});
+    desktop.start = start_for("Desktop", target_platform::desktop);
+    auto android = make_profile("Android", target_platform::android, {});
+    android.start = start_for("Android", target_platform::android);
+    auto web = make_profile("Web", target_platform::web, {});
+    web.start = start_for("Web", target_platform::web);
+    check(desktop.start.physics.max_debris_bodies == 256 && android.start.physics.max_debris_bodies == 64 &&
+              web.start.physics.max_debris_bodies == 64,
+          "a desktop profile starts with 256 debris bodies, a phone and a browser profile with 64");
+
+    audit::input in;
+    desktop.resolved = desktop.start;
+    android.resolved = android.start;
+    web.resolved = web.start;
+    in.profiles = {desktop, android, web};
+    const auto count_debris = [](const std::vector<audit::issue>& issues)
+    {
+        return static_cast<std::size_t>(std::count_if(issues.begin(),
+                                                      issues.end(),
+                                                      [](const audit::issue& item)
+                                                      {
+                                                          return item.rule == audit::rules::COSTLIER_THAN_START &&
+                                                                 item.where.key == "physics/max_debris_bodies";
+                                                      }));
+    };
+    check_eq(count_debris(check_with(in, &audit::detail::check_settings)), 0, "profiles at their start report no debris bodies");
+
+    in.profiles[0].resolved.physics.max_debris_bodies = 1024;
+    in.profiles[1].resolved.physics.max_debris_bodies = 256;
+    in.profiles[2].resolved.physics.max_debris_bodies = 128;
+    const auto issues = check_with(in, &audit::detail::check_settings);
+    check_eq(count_debris(issues), 2, "a phone and a browser profile with more debris bodies than they start with are reported, a desktop is not");
+    for(const auto& item : issues)
+    {
+        if(item.rule != audit::rules::COSTLIER_THAN_START || item.where.key != "physics/max_debris_bodies")
+        {
+            continue;
+        }
+        check(item.fix == audit::fixes::USE_PLATFORM_START, "the issue offers the platform's start");
+        if(item.profiles == std::vector<std::string>{"Android"})
+        {
+            check(item.level == audit::severity::warning &&
+                      contains(item.message, "Physics > Max Debris Bodies is 256, where a new profile of its platform starts with 64."),
+                  "a phone's raised budget is a warning that gives both values: " + item.message);
+        }
+        else
+        {
+            check(item.profiles == std::vector<std::string>{"Web"} && item.level == audit::severity::info &&
+                      contains(item.message, "is 128"),
+                  "a browser's raised budget is info: " + item.message);
+        }
+    }
+
+    const auto* setting = audit::find_performance_setting("physics/max_debris_bodies");
+    require(setting != nullptr, "the settings table has the debris bodies");
+    auto fixed = in.profiles[1].resolved;
+    setting->copy(fixed, android.start);
+    check(fixed.physics.max_debris_bodies == 64, "the fix copies the start's budget");
+
+    auto lower = base;
+    lower.physics.max_debris_bodies = 32;
+    deployment::apply_phone_runtime_values(lower);
+    check(lower.physics.max_debris_bodies == 32, "a phone's browser keeps a budget below the phone's start");
 }
 
 void test_texture_rules()
@@ -2432,6 +2644,10 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_render_texture_rules());
         RUN_CASE(test_facts_without_import_settings(temp / "facts"));
         RUN_CASE(test_video_rules());
+        RUN_CASE(test_destructible_facts(temp / "destructible"));
+        RUN_CASE(test_destructible_piece_rule());
+        RUN_CASE(test_destructible_open_mesh_rule());
+        RUN_CASE(test_debris_bodies_setting());
         RUN_CASE(test_code_grouping());
         RUN_CASE(test_code_tool(temp / "code"));
         RUN_CASE(test_deploy_reports(temp / "deploy"));

@@ -33,6 +33,7 @@
 #include <engine/physics/physics_material.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/physics/destruction/destructible.h>
 #include <engine/animation/animation_controller.h>
 #include <engine/rendering/material_graph/material_graph.h>
 #include <engine/rendering/material_graph/particle_material.h>
@@ -320,9 +321,11 @@ void read_entry_clicks(const content_browser_item& item, bool is_card_pressed, e
     }
 }
 
-/// The entry's right-click menu: show in the explorer, copy the path, reimport, rename, duplicate
-/// and delete.
-void draw_entry_context_menu(const fs::path& absolute_path, entry_interaction& interaction)
+/// The entry's right-click menu: the items of its type (@p draw_type_items), then show in the explorer, copy the
+/// path, reimport, rename, duplicate and delete.
+void draw_entry_context_menu(const fs::path& absolute_path,
+                             const content_browser_item::draw_menu_items_t& draw_type_items,
+                             entry_interaction& interaction)
 {
     if(!ImGui::BeginPopupContextItem("ENTRY_CONTEXT_MENU"))
     {
@@ -331,6 +334,11 @@ void draw_entry_context_menu(const fs::path& absolute_path, entry_interaction& i
     interaction.is_popup_opened = true;
     {
         ImGui::ContextMenuStyleScope style_scope;
+        if(draw_type_items)
+        {
+            draw_type_items();
+            ImGui::Separator();
+        }
         if(ImGui::MenuItemIcon(ICON_MDI_FOLDER_OPEN, "Open in Explorer"))
         {
             fs::show_in_graphical_env(absolute_path);
@@ -482,7 +490,7 @@ auto draw_item(const content_browser_item& item) -> bool
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
     draw_content_tooltip(item);
-    draw_entry_context_menu(absolute_path, interaction);
+    draw_entry_context_menu(absolute_path, item.draw_type_menu_items, interaction);
     auto name_buffer = ImGui::CreateInputTextBuffer<RENAME_BUFFER_SIZE>(item.entry.stem);
     draw_entry_rename_popup(item, rename_pos, is_editing_label_after_create, name_buffer, interaction);
     if(item.is_loading)
@@ -698,6 +706,47 @@ void draw_trash_menu()
     }
 }
 } // namespace browser_trash
+
+// Make Destructible of a model's right-click menu, in a namespace of its own for the unity build.
+namespace browser_destructible
+{
+/// Makes a Destructible of @p model beside it, which cuts the model when it compiles, and selects it, so the Inspector
+/// shows how it is cut.
+void make_for_model(rtti::context& ctx, const asset_handle<mesh>& model)
+{
+    const auto path = asset_actions::get_destructible_path_for_model(fs::resolve_protocol(model.id()));
+    const auto created = asset_actions::create_destructible(ctx, path, model);
+    if(!created)
+    {
+        browser_trash::show_error(fmt::format("The Destructible {} could not be saved.", path.generic_string()));
+        return;
+    }
+    auto& em = ctx.get_cached<editing_manager>();
+    em.select(created,
+              editing_manager::select_mode::normal,
+              fmt::format("{} ({})", path.stem().string(), ex::get_type<destructible>()));
+    em.focus_path(path);
+}
+
+/// The Make Destructible item of @p model's right-click menu; disabled for a model outside the project, beside which
+/// nothing is written.
+void draw_make_item(rtti::context& ctx, const asset_handle<mesh>& model)
+{
+    const bool is_project_model = asset_actions::is_project_asset(model.id());
+    const bool is_pressed =
+        ImGui::MenuItemIcon(ICON_MDI_PUZZLE_OUTLINE, "Make Destructible", nullptr, is_project_model);
+    ImGui::SetItemTooltipEx("%s",
+                            is_project_model
+                                ? "Makes a Destructible beside the model that cuts it into pieces when it compiles, "
+                                  "and selects it so the Inspector shows how it is cut."
+                                : "The model is not one of the project's, so nothing is written beside it. Create a "
+                                  "Destructible in the project's folders and pick this model as its Model.");
+    if(is_pressed)
+    {
+        make_for_model(ctx, model);
+    }
+}
+} // namespace browser_destructible
 
 } // namespace
 content_browser_panel::content_browser_panel(imgui_panels* parent, const char* name) : panel_base(name), parent_(parent)
@@ -1152,6 +1201,7 @@ auto content_browser_panel::setup_known_asset_item(rtti::context& ctx, content_b
                        physics_material,
                        foliage_type,
                        foliage_store,
+                       destructible,
                        ui_tree,
                        style_sheet,
                        audio_clip,
@@ -1411,6 +1461,20 @@ void content_browser_panel::context_create_menu(rtti::context& ctx, const fs::pa
             }
         }
 
+        if(ImGui::MenuItem(ex::get_type<destructible>().c_str()))
+        {
+            auto new_name = fmt::format("New {}", ex::get_type<destructible>());
+            const auto available =
+                asset_actions::get_free_copy_path(target_path, new_name, ex::get_format<destructible>());
+            if(asset_actions::create_destructible(ctx, available))
+            {
+                pending_rename = available;
+            }
+        }
+        ImGui::SetItemTooltipEx("A model cut into pieces that can break apart. Pick its model and how to cut it, and the "
+                                "model is cut when the asset compiles. Make Destructible in a model's right-click menu "
+                                "makes one for that model.");
+
         if(ImGui::MenuItem(ex::get_type<animation_controller>().c_str()))
         {
             auto new_name = fmt::format("New {}", ex::get_type<animation_controller>());
@@ -1637,6 +1701,13 @@ auto content_browser_panel::setup_asset_item(rtti::context& ctx, content_browser
         em.select(entry, em.get_select_mode(), browser_entry::get_selection_label(item));
     };
     setup_delete_handler(item, entry, ctx);
+    if constexpr(std::is_same_v<AssetType, mesh>)
+    {
+        item.draw_type_menu_items = [&ctx, entry]()
+        {
+            browser_destructible::draw_make_item(ctx, entry);
+        };
+    }
     if constexpr(std::is_same_v<AssetType, scene_prefab>)
     {
         item.on_double_click = [&ctx, entry]()

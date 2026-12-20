@@ -662,6 +662,7 @@ int register_componetns = []()
     native_comp_lut::register_native_component<spring_bone_component>("Unravel.Core.SpringBoneComponent");
     native_comp_lut::register_native_component<joint_component>("Unravel.Core.JointComponent");
     native_comp_lut::register_native_component<ragdoll_component>("Unravel.Core.RagdollComponent");
+    native_comp_lut::register_native_component<destructible_component>("Unravel.Core.DestructibleComponent");
 
     return 0;
 }();

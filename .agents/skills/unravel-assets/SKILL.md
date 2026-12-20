@@ -164,6 +164,12 @@ Compile and recompile:
   texture is cleared when made, since a new texture's memory is undefined (Vulkan). The element applies
   the file's edit list itself (Chromium cuts both ends as the importer does), and the page measures drift against the
   clip's duration, not the element's, which counts the whole file when its header was not rewritten with the edit.
+- A Destructible (`.destructible`) is a recipe on a model: `compile<destructible>` cuts the model's compiled file,
+  not its source, so its dependency is the model's `.asset` (`resolve_dependencies<destructible>`) and the watcher
+  recompiles it when that file appears or changes. A model not compiled yet gives an asset without pieces and a
+  warning, not a failed compile. The pieces mesh is inside the compiled file, not an asset of its own. The deploy's
+  walk ships the model and the interior material through the uids in the recipe's text. Engine side and play:
+  skill `unravel-physics` (destruction.md).
 - A compiled Video Clip holds its description and picture table; its data (the pictures back to back, or a browser
   build's source file) is the by-product `<compiled>.video` beside it (`get_video_data_file`), written first with
   `fs::write_file_atomically`, so a load reads no pictures and a stream reads them as it plays (`open_video_data`,

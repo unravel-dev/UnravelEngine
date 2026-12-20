@@ -813,6 +813,8 @@ auto script_system::load_engine_domain(rtti::context& ctx, bool recompile) -> bo
     cache_.on_collision_exit_method =
         cache_.script_component_type.get_method("internal_n2m_on_collision_exit", 3);
     cache_.on_joint_break_method = cache_.script_component_type.get_method("internal_n2m_on_joint_break", 5);
+    cache_.on_destructible_break_method =
+        cache_.script_component_type.get_method("internal_n2m_on_destructible_break", 10);
     cache_.on_particle_events_method = cache_.script_component_type.get_method("internal_n2m_on_particle_events", 2);
     cache_.on_particle_hits_method = cache_.script_component_type.get_method("internal_n2m_on_particle_hits", 2);
     cache_.on_animation_event_method =
@@ -3172,6 +3174,18 @@ void script_system::on_joint_break(entt::handle joint,
         {
             comp->on_joint_break(joint, body_a, body_b, force_magnitude, torque_magnitude);
         }
+    }
+}
+
+void script_system::on_destructible_break(entt::handle destructible, const destructible_break& record)
+{
+    if(!destructible)
+    {
+        return;
+    }
+    if(auto* comp = destructible.try_get<script_component>())
+    {
+        comp->on_destructible_break(record);
     }
 }
 

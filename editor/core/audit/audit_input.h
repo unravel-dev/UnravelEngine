@@ -9,6 +9,7 @@
 #include <deploy/deploy_settings.h>
 #include <engine/assets/asset_storage.h>
 #include <engine/foliage/foliage_type.h>
+#include <engine/physics/destruction/destructible_recipe.h>
 #include <engine/rendering/feature_limits.h>
 #include <engine/settings/settings.h>
 #include <engine/video/video_clip.h>
@@ -98,6 +99,19 @@ struct video_facts
     video_chroma chroma{video_chroma::yuv420};
 };
 
+/// A compiled destructible's pieces and what its cut found (destructible_report).
+struct destructible_facts
+{
+    /// How its recipe lays the pieces out: which of the recipe's settings decide how many there are.
+    fracture_pattern pattern{fracture_pattern::uniform};
+    /// The pieces its compile cut.
+    std::uint32_t pieces{};
+    /// The model's edges with a face on one side only: its holes.
+    std::uint32_t open_edges{};
+    /// Cut outlines the compile could not close with a face.
+    std::uint32_t open_cap_outlines{};
+};
+
 /// What the run read from an asset's compiled file.
 struct asset_facts
 {
@@ -106,6 +120,7 @@ struct asset_facts
     hpp::optional<audio_facts> audio;
     hpp::optional<mesh_facts> mesh;
     hpp::optional<video_facts> video;
+    hpp::optional<destructible_facts> destructible;
 };
 
 /// A project asset as the asset database describes it.
