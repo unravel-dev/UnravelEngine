@@ -3598,6 +3598,168 @@ void test_resync_keeps_user_added_children()
     }
 }
 
+/**
+ * @brief Writes a scene and reads it into another: as a scene file the editor opens (text), or as the deploy bake
+ *        writes the copy a game loads (binary, nesting marked resolved).
+ */
+void copy_scene_through_document(const scene& from, scene& to, bool as_baked)
+{
+    std::stringstream document;
+    {
+        std::unique_ptr<serialization::scoped_output_format> binary;
+        if(as_baked)
+        {
+            binary = std::make_unique<serialization::scoped_output_format>(serialization::output_format::binary);
+        }
+        const bool pushed = push_save_context();
+        get_save_context().nesting_resolved = as_baked;
+        save_to_stream(document, from);
+        get_save_context().nesting_resolved = false;
+        pop_save_context(pushed);
+    }
+    load_from_stream(document, to);
+}
+
+/// The IK of the entity with uid @p holder in @p scn: found by uid, which a replay keeps, where it restores the name.
+/// Its target and pole are saved as entity links, as a script's Entity field is (save_entity_reference and
+/// mono_saver<entt::entity> write the same link).
+auto find_ik_of(scene& scn, const hpp::uuid& holder) -> const two_bone_ik_component*
+{
+    const auto entity = scn.find_entity_by_uuid(holder);
+    return entity ? entity.try_get<two_bone_ik_component>() : nullptr;
+}
+
+/// Checks that the ball's links in @p scn land on the instance root and on the entity deep inside the instance.
+void check_ball_links(scene& scn,
+                      const hpp::uuid& ball_uid,
+                      const hpp::uuid& instance_uid,
+                      const hpp::uuid& deep_uid,
+                      const std::string& where)
+{
+    const auto* ik = find_ik_of(scn, ball_uid);
+    const auto instance = scn.find_entity_by_uuid(instance_uid);
+    const auto deep = scn.find_entity_by_uuid(deep_uid);
+    check(ik != nullptr && static_cast<bool>(instance) && static_cast<bool>(deep),
+          where + ": the ball, the instance and its grandchild are there");
+    if(ik == nullptr || !instance || !deep)
+    {
+        return;
+    }
+    check(ik->target == instance, where + ": the link to the instance root lands on it");
+    check(ik->pole == deep, where + ": the link to an entity two levels inside the instance lands on it");
+}
+
+void test_links_into_a_prefab_instance_survive_a_scene_round_trip()
+{
+    begin_test("links from a plain entity into a prefab instance under it survive save, open, bake and play");
+
+    scene authoring("authoring");
+    auto source = build_sample_tree(authoring);
+    auto pfb = make_prefab_from(source, "test:/linked_tree.pfb");
+
+    scene world("world");
+    auto ball = world.create_entity("ball");
+    auto instance = world.instantiate(pfb, ball, false);
+    auto deep = instance ? find_child_by_name(find_child_by_name(instance, "child_a"), "grandchild") : entt::handle{};
+    check(static_cast<bool>(deep), "the instance is made under the ball, with a grandchild");
+    if(!deep)
+    {
+        return;
+    }
+    auto& ik = ball.emplace<two_bone_ik_component>();
+    ik.target = instance;
+    ik.pole = deep;
+    const auto ball_uid = uid_of(ball);
+    const auto instance_uid = uid_of(instance);
+    const auto deep_uid = uid_of(deep);
+
+    // Opening the scene in the editor: the file loads, then every instance is replayed from its prefab.
+    scene opened("opened");
+    copy_scene_through_document(world, opened, false);
+    sync_all_prefab_instances(*opened.registry);
+    check_ball_links(opened, ball_uid, instance_uid, deep_uid, "opened");
+
+    // A deploy: the bake loads and replays the scene as above and writes the copy the game loads as it is.
+    scene shipped("shipped");
+    copy_scene_through_document(opened, shipped, true);
+    check_ball_links(shipped, ball_uid, instance_uid, deep_uid, "shipped");
+
+    // Play in the editor: the open scene is copied root by root.
+    scene play("play");
+    clone_scene_from_stream(opened, play);
+    check_ball_links(play, ball_uid, instance_uid, deep_uid, "play");
+}
+
+void test_links_a_prefab_holds_to_its_own_content_land_in_each_instance()
+{
+    begin_test("links a prefab holds to its own content land in each instance, through save, open and bake");
+
+    scene authoring("authoring");
+    auto source = build_sample_tree(authoring);
+    auto& source_ik = source.emplace<two_bone_ik_component>();
+    source_ik.target = find_child_by_name(find_child_by_name(source, "child_a"), "grandchild");
+    source_ik.pole = find_child_by_name(source, "child_b");
+    auto pfb = make_prefab_from(source, "test:/self_linked_tree.pfb");
+
+    scene world("world");
+    const auto first = world.instantiate(pfb, false);
+    const auto second = world.instantiate(pfb, false);
+    check(static_cast<bool>(first) && static_cast<bool>(second), "two instances are made");
+    if(!first || !second)
+    {
+        return;
+    }
+
+    // Each instance's own grandchild and child_b, named by their uids so the copies below can find them.
+    struct expected_links
+    {
+        std::string label;
+        hpp::uuid root;
+        hpp::uuid target;
+        hpp::uuid pole;
+    };
+    std::vector<expected_links> expected;
+    for(const auto& [label, root] : {std::make_pair("first", first), std::make_pair("second", second)})
+    {
+        expected.push_back({label,
+                            uid_of(root),
+                            uid_of(find_child_by_name(find_child_by_name(root, "child_a"), "grandchild")),
+                            uid_of(find_child_by_name(root, "child_b"))});
+    }
+
+    const auto check_links = [&expected](scene& scn, const std::string& where)
+    {
+        for(const auto& links : expected)
+        {
+            const auto* ik = find_ik_of(scn, links.root);
+            const auto target = scn.find_entity_by_uuid(links.target);
+            const auto pole = scn.find_entity_by_uuid(links.pole);
+            check(ik != nullptr && static_cast<bool>(target) && ik->target == target,
+                  where + ": the " + links.label + " instance links to its own grandchild");
+            check(ik != nullptr && static_cast<bool>(pole) && ik->pole == pole,
+                  where + ": the " + links.label + " instance links to its own child_b");
+        }
+    };
+    check_links(world, "instantiated");
+
+    // A replay of the prefab over a live instance resolves the links by prefab id.
+    sync_all_prefab_instances(*world.registry);
+    check_links(world, "replayed");
+
+    scene opened("opened");
+    copy_scene_through_document(world, opened, false);
+    sync_all_prefab_instances(*opened.registry);
+    check_links(opened, "opened");
+
+    scene shipped("shipped");
+    copy_scene_through_document(opened, shipped, true);
+    check_links(shipped, "shipped");
+
+    scene play("play");
+    clone_scene_from_stream(opened, play);
+    check_links(play, "play");
+}
+
 void test_build_order()
 {
     begin_test("build order puts dependencies before dependents and isolates cycles");
@@ -9179,6 +9341,8 @@ void run_ecs_serialization_cases()
         RUN_CASE(test_resync_honours_removed_entities());
         RUN_CASE(test_removing_an_entity_with_children_stays_removed());
         RUN_CASE(test_resync_keeps_user_added_children());
+        RUN_CASE(test_links_into_a_prefab_instance_survive_a_scene_round_trip());
+        RUN_CASE(test_links_a_prefab_holds_to_its_own_content_land_in_each_instance());
 
         RUN_CASE(test_build_order());
         RUN_CASE(test_scene_and_prefab_documents_are_not_interchangeable());

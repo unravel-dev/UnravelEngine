@@ -28,7 +28,6 @@
 #include <engine/assets/asset_dependency_graph.h>
 #include <serialization/document_convert.h>
 #include <engine/assets/asset_manager.h>
-#include <engine/assets/impl/asset_writer.h>
 #include <editor/editing/editor_actions.h>
 #include <editor/events.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>
@@ -601,7 +600,7 @@ void editing_manager::prune_stale_statements_in_dependents(rtti::context& ctx, c
         if(root && get_dropped_stale_statement_count() > dropped_before)
         {
             APPLOG_INFO("Dropping statements in {} about content {} no longer has", dependent.id(), changed.id());
-            asset_writer::atomic_save_to_file(fs::resolve_protocol(dependent.id()).string(), root);
+            editor_actions::save_prefab_file(ctx, dependent.id(), root);
         }
         scratch.unload();
     }
@@ -1052,7 +1051,7 @@ auto editing_manager::save_prefab_changes(rtti::context& ctx) -> bool
     }
     auto prefab_path = fs::resolve_protocol(edited_prefab.id());
     animation_entity_preview::stop_all();
-    if(!asset_writer::atomic_save_to_file(prefab_path.string(), prefab_entity))
+    if(!editor_actions::save_prefab_file(ctx, prefab_path, prefab_entity))
     {
         APPLOG_ERROR("Failed to write prefab {}", prefab_path.string());
         ImGui::PushNotification(ImGuiToast(ImGuiToastType_Error, 1000,"Failed to save prefab."));

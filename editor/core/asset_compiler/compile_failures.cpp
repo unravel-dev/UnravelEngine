@@ -1,9 +1,11 @@
 #include "compile_failures.h"
 
+#include <filesystem/filesystem.h>
 #include <logging/logging.h>
 #include <string_utils/utils.h>
 
 #include <memory>
+#include <utility>
 
 namespace unravel::asset_compiler
 {
@@ -33,6 +35,12 @@ void add_recorder_sink_once()
         return true;
     }();
     (void)is_added;
+}
+
+/// A source and its compiled file spelled as the record keys them (fs::make_path_key).
+auto make_failure_keys(const std::string& key, const std::string& output) -> std::pair<std::string, std::string>
+{
+    return {fs::make_path_key(key), fs::make_path_key(output)};
 }
 } // namespace
 
@@ -75,16 +83,18 @@ auto compile_failures::begin_compile() -> std::uint64_t
 
 void compile_failures::request(const std::string& key, const std::string& output)
 {
+    const auto [source, file] = make_failure_keys(key, output);
     const std::lock_guard<std::mutex> lock(mutex_);
-    erase_failure(key, output);
-    requests_[output] = ++sequence_;
+    erase_failure(source, file);
+    requests_[file] = ++sequence_;
 }
 
 void compile_failures::record_success(const std::string& key, const std::string& output, std::uint64_t compile)
 {
+    const auto [source, file] = make_failure_keys(key, output);
     const std::lock_guard<std::mutex> lock(mutex_);
-    erase_failure(key, output);
-    erase_served_request(output, compile);
+    erase_failure(source, file);
+    erase_served_request(file, compile);
 }
 
 void compile_failures::record_failure(const std::string& key,
@@ -92,36 +102,40 @@ void compile_failures::record_failure(const std::string& key,
                                       std::uint64_t compile,
                                       std::vector<std::string> errors)
 {
+    const auto [source, file] = make_failure_keys(key, output);
     const std::lock_guard<std::mutex> lock(mutex_);
-    if(is_overtaken(key, output, compile))
+    if(is_overtaken(source, file, compile))
     {
         return;
     }
-    failures_[key][output] = failure{compile, std::move(errors)};
-    erase_served_request(output, compile);
+    failures_[source][file] = failure{compile, std::move(errors)};
+    erase_served_request(file, compile);
 }
 
 void compile_failures::forget(const std::string& key, const std::string& output)
 {
+    const auto [source, file] = make_failure_keys(key, output);
     const std::lock_guard<std::mutex> lock(mutex_);
-    erase_failure(key, output);
+    erase_failure(source, file);
 }
 
 void compile_failures::forget_protocol(const std::string& protocol)
 {
+    const auto prefix = fs::make_path_key(protocol);
     const std::lock_guard<std::mutex> lock(mutex_);
     for(auto source = failures_.begin(); source != failures_.end();)
     {
-        source = hpp::string_view(source->first).starts_with(protocol) ? failures_.erase(source) : std::next(source);
+        source = hpp::string_view(source->first).starts_with(prefix) ? failures_.erase(source) : std::next(source);
     }
-    forgotten_protocols_[protocol] = ++sequence_;
+    forgotten_protocols_[prefix] = ++sequence_;
 }
 
 auto compile_failures::get(const std::string& key, std::uint64_t after) const
     -> hpp::optional<std::vector<std::string>>
 {
+    const auto source_key = fs::make_path_key(key);
     const std::lock_guard<std::mutex> lock(mutex_);
-    const auto source = failures_.find(key);
+    const auto source = failures_.find(source_key);
     if(source == failures_.end())
     {
         return hpp::nullopt;

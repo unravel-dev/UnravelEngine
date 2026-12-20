@@ -2,6 +2,7 @@
 #include "mcp_project_paths.h"
 #include "mcp_tools_common.h"
 
+#include <editor/assets/asset_watcher.h>
 #include <editor/editing/actions/entity_actions.h>
 #include <editor/editing/authoring_root.h>
 #include <editor/editing/editing_manager.h>
@@ -589,9 +590,10 @@ void register_prefab_instance_tools(mcp_tool_registry& registry)
                          {
                              apply_instance_to_prefab(target.resolve());
                          },
-                         [file = outcome.file, bytes_before]()
+                         [&ctx, file = outcome.file, key = outcome.key, bytes_before]()
                          {
                              write_file_bytes(file, bytes_before);
+                             ctx.get_cached<asset_watcher>().compile_now<prefab>(ctx, key);
                          });
                      return outcome;
                  });

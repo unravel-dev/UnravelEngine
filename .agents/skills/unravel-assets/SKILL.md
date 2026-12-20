@@ -73,6 +73,21 @@ Compile and recompile:
   done. Without it two compiles of one file overlap and the slower one wins, whichever started first: a
   texture's first compile as a color texture finished after, and wrote over, its compile as the normal
   map a model import had made of it. A new place that starts a compile goes through the gate too.
+- The watcher sees a changed source only on its next polls (500 ms each for the source, its `.meta` and
+  the compiled file), so a load right after an editor write reads the compiled file from before it. A write
+  whose next reader cannot wait compiles itself before it returns: `asset_watcher::compile_now<T>` compiles
+  on the calling thread through `compile_gate::run_waiting` (which waits for a running compile of the file
+  instead of starting nothing), records the result in the failure record as the watcher does, reloads the
+  asset and, for a prefab, re-syncs its instances (`editing_manager::on_prefab_updated`); the compiled watcher
+  then skips the reload and re-sync of that write (`take_loaded_write`) and only refreshes thumbnails. Scene
+  saves do (`editor_actions::save_scene_to_path`), every editor save of a prefab goes through
+  `editor_actions::save_prefab_file`, so an instance synced right after an Apply replays the new file, and
+  Migrate Prefabs compiles each file it rewrites before the files that nest it (`bake_prefab_asset`). A new
+  writer of a scene or prefab file does the same.
+- A scene or prefab compile whose manifest is current writes nothing (`compile_document` in
+  `asset_compiler.cpp`), so the watcher's own compile of a change a save already compiled writes nothing.
+  Reimport and Recompile All remove the manifest first (`asset_actions::drop_compiled_document_manifest`), so
+  they compile it again. The gate and the failure record compare files as `fs::make_path_key` does.
 - Multi-file sets (a `.gltf` with its `.bin` and textures) are written under
   `fs::watcher::scoped_pause`, as `editor_actions::import_files` does, so no compile sees half a set.
 - A compiled file is current while its manifest (`<compiled>.manifest`) matches: the fingerprint of

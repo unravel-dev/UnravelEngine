@@ -2,9 +2,10 @@
 
 #include <editor/editing/animation_preview.h>
 #include <editor/editing/authoring_root.h>
+#include <editor/editing/editor_actions.h>
 
-#include <engine/assets/impl/asset_writer.h>
 #include <engine/ecs/components/transform_component.h>
+#include <engine/engine.h>
 
 #include <set>
 
@@ -223,9 +224,9 @@ auto apply_instance_to_prefab(entt::handle root, std::string* error) -> bool
         return false;
     }
     auto* prefab_comp = root.try_get<prefab_component>();
-    auto prefab_path = fs::resolve_protocol(prefab_comp->source.id());
     animation_entity_preview::stop_all();
-    if(!asset_writer::atomic_save_to_file(prefab_path.string(), root))
+    // Compiled before the caller syncs the instance, which replays the prefab's asset.
+    if(!editor_actions::save_prefab_file(engine::context(), prefab_comp->source.id(), root))
     {
         if(error)
         {

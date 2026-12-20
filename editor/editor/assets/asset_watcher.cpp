@@ -10,6 +10,7 @@
 #include <asset_compiler/asset_manifest.h>
 #include <asset_compiler/audio_compression.h>
 #include <asset_compiler/texture_target.h>
+#include <engine/assets/impl/asset_reader.h>
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/assets/asset_dependency_graph.h>
 #include <engine/audio/audio_clip.h>
@@ -418,12 +419,16 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
     auto& ts = ctx.get_cached<threader>();
     auto& tm = ctx.get_cached<thumbnail_manager>();
     auto& em = ctx.get_cached<editing_manager>();
+    auto& aw = ctx.get_cached<asset_watcher>();
 
     fs::path watch_dir = fs::path(dir).make_preferred();
     hpp::source_location loc = hpp::source_location::current();
-    auto callback = [&am, &ts, &tm, &em, loc](const auto& entries, bool is_initial_list)
+    auto callback = [&am, &ts, &tm, &em, &aw, loc](const auto& entries, bool is_initial_list)
     {
         std::set<hpp::uuid> changed;
+        // Written by asset_watcher::compile_now, which reloaded them and re-synced what follows them: only their
+        // thumbnails are left to refresh.
+        std::set<hpp::uuid> loaded_by_compile_now;
         std::set<hpp::uuid> removed;
         // Dependents of every UUID in `removed`, computed *before* unload.
         // Once `am.unload_asset` runs it invalidates the shared
@@ -475,11 +480,21 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
                 {
                     if(check_files_integrity<T>(key, entry.path, is_initial_list))
                     {
-                        load_flags flags = is_initial_list ? load_flags::standard : load_flags::reload;
-                        auto asset = am.get_asset<T>(key, flags, load_mode::deferred);
-                        if(asset)
+                        if(!is_initial_list && aw.take_loaded_write(entry.path))
                         {
-                            changed.emplace(asset.uid());
+                            if(auto asset = am.find_asset<T>(key))
+                            {
+                                loaded_by_compile_now.emplace(asset.uid());
+                            }
+                        }
+                        else
+                        {
+                            load_flags flags = is_initial_list ? load_flags::standard : load_flags::reload;
+                            auto asset = am.get_asset<T>(key, flags, load_mode::deferred);
+                            if(asset)
+                            {
+                                changed.emplace(asset.uid());
+                            }
                         }
                     }
 
@@ -493,7 +508,7 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
 
         // The first listing reloads nothing: it reports the files as they are on disk. No instance has a change to
         // re-sync, and no thumbnail exists yet to refresh, since closing a project clears them.
-        if(is_initial_list || (changed.empty() && removed.empty()))
+        if(is_initial_list || (changed.empty() && removed.empty() && loaded_by_compile_now.empty()))
         {
             return;
         }
@@ -501,7 +516,7 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
         // On-process: a prefab update re-syncs its instances (destroys and recreates entities), which a wait of
         // the main thread in a render pass or a scene load would otherwise run in the middle of that work.
         tpp::invoke_on_process(tpp::main_thread::get_id(),
-                    [&tm, &em, &am, changed, removed, removed_dependents]()
+                    [&tm, &em, &am, changed, removed, removed_dependents, loaded_by_compile_now]()
                     {
                         // A change in any of these types can visually
                         // affect a prefab thumbnail (texture in a
@@ -537,6 +552,10 @@ auto watch_assets(rtti::context& ctx, const fs::path& dir, const fs::pattern_fil
                                 auto asset = am.get_asset<T>(uid);
                                 em.on_prefab_updated(asset);
                             }
+                        }
+                        for(const auto& uid : loaded_by_compile_now)
+                        {
+                            asset_deps::cascade_thumbnail_regen(am, tm, uid, affects_prefabs);
                         }
                     });
     };
@@ -639,21 +658,23 @@ auto compile_catching_exceptions(asset_manager& am, const fs::path& ref_path, co
 
 /// Compiles @p output from @p ref_path and records the result with @p failures under the source @p key: a failure
 /// with the errors the compile logged, a success that forgets an earlier failure.
+/// @return Whether the compile succeeded.
 template<typename T>
-void compile_recording_failure(asset_manager& am,
+auto compile_recording_failure(asset_manager& am,
                                asset_compiler::compile_failures& failures,
                                const fs::path& ref_path,
                                const std::string& key,
-                               const fs::path& output)
+                               const fs::path& output) -> bool
 {
     asset_compiler::compile_error_recorder recorder;
     const auto compile = failures.begin_compile();
     if(compile_catching_exceptions<T>(am, ref_path, output))
     {
         failures.record_success(key, output.string(), compile);
-        return;
+        return true;
     }
     failures.record_failure(key, output.string(), compile, recorder.take_errors());
+    return false;
 }
 
 template<typename T>
@@ -1284,6 +1305,84 @@ auto asset_watcher::get_compile_sequence() const -> std::uint64_t
 {
     return compile_failures_.get_sequence();
 }
+
+auto asset_watcher::is_watched_source(const std::string& key) const -> bool
+{
+    const hpp::string_view source(key);
+    return std::any_of(watched_protocols_.begin(),
+                       watched_protocols_.end(),
+                       [&](const auto& watched)
+                       {
+                           const auto data_folder = ex::get_data_directory_no_slash(watched.first) + "/";
+                           return source.starts_with(hpp::string_view(data_folder));
+                       });
+}
+
+template<typename T>
+void asset_watcher::compile_now(rtti::context& ctx, const std::string& key)
+{
+    if(!is_watched_source(key))
+    {
+        return;
+    }
+    auto& am = ctx.get_cached<asset_manager>();
+    // The files the cache syncer compiles a source's .meta to, so this compile and the watcher's share the gate
+    // and the failure record.
+    const auto meta_path = asset_writer::resolve_meta_file_for_key(key);
+    const auto output = asset_reader::resolve_compiled_path(key);
+
+    // A request of the watcher that comes while this compiles is served by this call's next round, so each round
+    // records its result as the watcher's own compile does.
+    bool compiled = false;
+    compile_gate_.run_waiting(output.string(),
+                              [&]
+                              {
+                                  compiled = compile_recording_failure<T>(am, compile_failures_, meta_path, key, output);
+                              });
+    if(compiled)
+    {
+        remember_loaded_write(output);
+        auto asset = am.get_asset<T>(key, load_flags::reload, load_mode::deferred);
+        if constexpr(std::is_same_v<T, prefab>)
+        {
+            ctx.get_cached<editing_manager>().on_prefab_updated(asset);
+        }
+    }
+}
+
+void asset_watcher::remember_loaded_write(const fs::path& path)
+{
+    fs::error_code err;
+    const auto written = fs::last_write_time(path, err);
+    const std::lock_guard<std::mutex> lock(loaded_writes_mutex_);
+    if(err)
+    {
+        loaded_writes_.erase(fs::make_path_key(path.string()));
+        return;
+    }
+    loaded_writes_[fs::make_path_key(path.string())] = written;
+}
+
+auto asset_watcher::take_loaded_write(const fs::path& path) -> bool
+{
+    hpp::optional<fs::file_time_type> loaded;
+    {
+        const std::lock_guard<std::mutex> lock(loaded_writes_mutex_);
+        const auto entry = loaded_writes_.find(fs::make_path_key(path.string()));
+        if(entry == loaded_writes_.end())
+        {
+            return false;
+        }
+        loaded = entry->second;
+        loaded_writes_.erase(entry);
+    }
+    fs::error_code err;
+    const auto written = fs::last_write_time(path, err);
+    return !err && written == *loaded;
+}
+
+template void asset_watcher::compile_now<scene_prefab>(rtti::context& ctx, const std::string& key);
+template void asset_watcher::compile_now<prefab>(rtti::context& ctx, const std::string& key);
 
 void asset_watcher::recreate_meta_files(rtti::context& ctx, const std::string& protocol)
 {

@@ -1473,6 +1473,34 @@ auto write_binary_document_file(const fs::path& input_path, const fs::path& outp
 }
 
 /**
+ * @brief Compiles the scene or prefab source of `key` (its .meta) into `output` and its manifest. When the manifest
+ *        says `output` holds the source as it is, nothing is written: the watcher of compiled files reloads the asset,
+ *        and re-syncs a prefab's instances, when the compiled file changes. A save that compiles its file at once
+ *        leaves the watcher's compile of the same change nothing to write, so that happens once per save.
+ * @param kind What the source is, for the log: "scene" or "prefab".
+ */
+template<typename T>
+auto compile_document(const fs::path& key, const fs::path& output, const char* kind) -> bool
+{
+    if(is_compiled_with<T>(key, output, {}))
+    {
+        return true;
+    }
+    const auto source = resolve_input_file(key);
+    if(!write_binary_document_file(source, output))
+    {
+        APPLOG_ERROR("The compiled {0} {1} could not be written.", kind, output.string());
+        return false;
+    }
+    if(!write_manifest_file<T>(source, output))
+    {
+        APPLOG_ERROR("The manifest of the compiled {0} {1} could not be written.", kind, output.string());
+        return false;
+    }
+    return true;
+}
+
+/**
  * @brief Triangles submesh @p submesh_index has at @p lod, which is 0 for the base topology and at most the number of
  *        generated levels. A submesh the level holds no entry for has none.
  */
@@ -3068,42 +3096,14 @@ template<>
 auto compile<prefab>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
 {
     APP_SCOPE_PERF("Compile Prefab");
-    auto absolute_path = resolve_input_file(key);
-
-    if(!write_binary_document_file(absolute_path, output))
-    {
-        APPLOG_ERROR("The compiled prefab {0} could not be written.", output.string());
-        return false;
-    }
-
-    if(!write_manifest_file<prefab>(absolute_path, output))
-    {
-        APPLOG_ERROR("Failed to write manifest for compiled prefab: {0}", output.string());
-        return false;
-    }
-
-    return true;
+    return compile_document<prefab>(key, output, "prefab");
 }
 
 template<>
 auto compile<scene_prefab>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
 {
     APP_SCOPE_PERF("Compile Scene Prefab");
-    auto absolute_path = resolve_input_file(key);
-   
-    if(!write_binary_document_file(absolute_path, output))
-    {
-        APPLOG_ERROR("The compiled scene {0} could not be written.", output.string());
-        return false;
-    }
-
-    if(!write_manifest_file<scene_prefab>(absolute_path, output))
-    {
-        APPLOG_ERROR("Failed to write manifest for compiled scene_prefab: {0}", output.string());
-        return false;
-    }
-
-    return true;
+    return compile_document<scene_prefab>(key, output, "scene");
 }
 
 template<>

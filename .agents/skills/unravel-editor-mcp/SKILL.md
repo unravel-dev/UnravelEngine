@@ -61,9 +61,6 @@ MCP client; this skill holds what an engine developer needs beside them.
 
 ### Scenes and play mode
 
-- After `scene_save`, a `scene_open` of the same key can load the content from before the
-  save. Compare the `entity_count` it returns with what you saved and reopen when they differ;
-  saving the stale state overwrites the good file.
 - A script recompile and the end of play save every loaded scene (`scene::get_all_scenes`),
   the editor's private ones included (Material Graph preview, inspector previews), load them
   back into new entities and clear the undo history (`editing_manager::on_script_recompile`,

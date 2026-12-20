@@ -165,6 +165,14 @@ auto resolve_asset_source_path(const fs::path& path) -> fs::path;
 
 auto can_reimport(const fs::path& absolute_path) -> bool;
 
+/**
+ * @brief Removes the manifest of the compiled scene or prefab of @p source (a file path), so the next compile of it
+ *        runs: a scene or prefab compile writes nothing while its manifest says the compiled file is current. Other
+ *        sources compile whenever asked, and are left alone. For a forced recompile, before the source is touched.
+ */
+void drop_compiled_document_manifest(const fs::path& source);
+
+/// Asks for a compile of the source at @p absolute_path, a scene or prefab included (drop_compiled_document_manifest).
 void reimport_path(const fs::path& absolute_path);
 void reimport_key(const std::string& asset_key);
 

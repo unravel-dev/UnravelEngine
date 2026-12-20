@@ -2,7 +2,10 @@
 
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
+#include <engine/assets/impl/asset_reader.h>
+#include <engine/ecs/prefab.h>
 #include <engine/assets/impl/asset_writer.h>
+#include <asset_compiler/asset_manifest.h>
 #include <engine/meta/rendering/render_texture.hpp>
 #include <asset_compiler/generated_asset.h>
 #include <engine/meta/assets/asset_database.hpp>
@@ -50,6 +53,18 @@ constexpr hpp::string_view PROJECT_PROTOCOL = "app:/";
 constexpr hpp::string_view PROJECT_DATA_FOLDER_NAME = "data";
 constexpr hpp::string_view ENGINE_PROTOCOL = "engine:/";
 } // namespace
+
+void drop_compiled_document_manifest(const fs::path& source)
+{
+    const auto extension = source.extension().generic_string();
+    if(!ex::is_format<prefab>(extension) && !ex::is_format<scene_prefab>(extension))
+    {
+        return;
+    }
+    const auto key = fs::convert_to_protocol(source).generic_string();
+    fs::error_code err;
+    fs::remove(asset_compiler::get_manifest_path(asset_reader::resolve_compiled_path(key)), err);
+}
 
 auto is_project_asset(const std::string& key) -> bool
 {
@@ -504,6 +519,7 @@ void reimport_path(const fs::path& absolute_path)
         return;
     }
 
+    drop_compiled_document_manifest(resolved);
     fs::watcher::touch(resolved, false);
 }
 

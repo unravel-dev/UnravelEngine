@@ -8,6 +8,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <unordered_map>
 
 namespace unravel
 {
@@ -53,7 +54,33 @@ public:
     /// Any thread.
     auto get_compile_sequence() const -> std::uint64_t;
 
+    /**
+     * @brief Compiles the source @p key ("app:/data/Levels/Village.spfb") on the calling thread and reloads its
+     * asset, so a load that follows reads the source as it is on disk now. For a source the editor has just written
+     * and reads again before the watcher sees the change: a saved scene opened right after, a prefab whose instance
+     * is synced right after an apply. Defined for scenes and prefabs.
+     *
+     * A compile of the same file that runs elsewhere is waited for first, so the two never overlap
+     * (asset_compiler::compile_gate::run_waiting), and the result is recorded as the watcher's compiles record theirs
+     * (get_compile_failure). A prefab's instances in every scene are re-synced at once
+     * (editing_manager::on_prefab_updated), and the watcher of compiled files then neither reloads nor re-syncs for
+     * this write (take_loaded_write). The watcher still compiles the source when it sees the change, and finds
+     * nothing new to write. A key outside the data folder of a watched protocol compiles nothing. Main thread.
+     */
+    template<typename T>
+    void compile_now(rtti::context& ctx, const std::string& key);
+
+    /// Whether the change of the compiled file @p path is the write a compile_now call already loaded: the file still
+    /// holds that write. The write is forgotten either way. Any thread.
+    auto take_loaded_write(const fs::path& path) -> bool;
+
 private:
+    /// Whether @p key names a source in the data folder of a protocol this watcher compiles.
+    auto is_watched_source(const std::string& key) const -> bool;
+
+    /// Records the compiled file @p path as compile_now loaded it, for take_loaded_write.
+    void remember_loaded_write(const fs::path& path);
+
     void on_os_event(rtti::context& ctx, os::event& e);
 
     void setup_directory(rtti::context& ctx, fs::syncer& syncer);
@@ -91,5 +118,9 @@ private:
 
     /// The sources whose last compile the watcher started failed, with the errors those compiles logged.
     asset_compiler::compile_failures compile_failures_{};
+
+    std::mutex loaded_writes_mutex_{};
+    /// The compiled files compile_now loaded, by fs::make_path_key, each with its write time then.
+    std::unordered_map<std::string, fs::file_time_type> loaded_writes_{};
 };
 } // namespace unravel

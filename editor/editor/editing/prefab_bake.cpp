@@ -1,4 +1,5 @@
 #include "prefab_bake.h"
+#include <editor/assets/asset_watcher.h>
 #include <editor/terrain/terrain_cook.h>
 
 #include <engine/assets/asset_dependency_graph.h>
@@ -43,6 +44,20 @@ namespace
 /// Marks a compiled cache as scrubbed of the nesting marker, so the scrub runs once per cache.
 constexpr const char* NESTING_MARKER_SCRUBBED_FLAG = "app:/editor/.cache/nesting_marker_scrubbed";
 constexpr const char* PLAY_MODE_REFUSAL = "Stop play mode first: prefabs cannot be cooked while the game runs.";
+
+/// Compiles the source `id` a migration rewrote, so its asset holds what was written (asset_watcher::compile_now).
+void compile_rewritten_source(rtti::context& ctx, const std::string& id, bool is_prefab)
+{
+    auto& watcher = ctx.get_cached<asset_watcher>();
+    if(is_prefab)
+    {
+        watcher.compile_now<prefab>(ctx, id);
+    }
+    else
+    {
+        watcher.compile_now<scene_prefab>(ctx, id);
+    }
+}
 
 auto count_roots(entt::registry& registry) -> size_t
 {
@@ -299,6 +314,11 @@ auto bake_prefab_asset(rtti::context& ctx, scene& scratch, const hpp::uuid& uid,
     {
         APPLOG_ERROR("Bake: could not write {} -> {}", id, path.generic_string());
         return false;
+    }
+    if(in_place)
+    {
+        // The documents that nest this one are rewritten next, from its asset.
+        compile_rewritten_source(ctx, id, is_prefab);
     }
     // Per asset rather than summarised: a write to a path the deploy does not read, or nothing synced,
     // is invisible in a total.

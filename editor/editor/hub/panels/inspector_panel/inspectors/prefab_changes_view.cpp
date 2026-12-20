@@ -24,7 +24,7 @@
 #include <string>
 #include <vector>
 #include <engine/meta/ecs/entity.hpp>
-#include <engine/assets/impl/asset_writer.h>
+#include <editor/editing/editor_actions.h>
 
 namespace unravel
 {
@@ -757,11 +757,11 @@ auto draw_prefab_changes(rtti::context& ctx, entt::handle root) -> inspect_resul
                authoring_prefab != nullptr && authoring_prefab->source)
             {
                 em.queue_action<untracked_editor_state_action_t>("Save Prefab",
-                                [handle = entt::make_uhandle(authoring), key = authoring_prefab->source.id()]()
+                                [&ctx, handle = entt::make_uhandle(authoring), key = authoring_prefab->source.id()]()
                                 {
                                     if(auto entity = handle.resolve())
                                     {
-                                        asset_writer::atomic_save_to_file(key, entity);
+                                        editor_actions::save_prefab_file(ctx, key, entity);
                                     }
                                 });
             }

@@ -46,6 +46,9 @@ private:
  * renamed. One source can have several compiled files (a shader has one per renderer), so a source counts as failed
  * while any of them does. A compile that a newer request or the unwatch of its protocol overtook records nothing:
  * the compile asked for after it decides.
+ *
+ * Sources and compiled files are told apart as fs::make_path_key compares their paths, so a compile that names a file
+ * in another spelling than the watcher records under the same entry.
  */
 class compile_failures
 {

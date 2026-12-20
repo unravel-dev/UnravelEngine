@@ -2543,8 +2543,7 @@ auto inspector_asset_handle_prefab::inspect(rtti::context& ctx,
                 ImGui::EndDisabled();
                 if(result.edit_finished && is_editable)
                 {
-                    fs::path absolute_key = fs::absolute(fs::resolve_protocol(data.id()));
-                    asset_writer::atomic_save_to_file(absolute_key.string(), prefab_entity);
+                    editor_actions::save_prefab_file(ctx, data.id(), prefab_entity);
                 }
             }
             ImGui::EndChild();

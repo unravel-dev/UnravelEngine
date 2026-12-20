@@ -186,6 +186,9 @@ struct editor_actions
     /**
      * @brief Atomic-save active scene to path/key. When update_source is true, sets scene.source
      * and project opened_scene. Returns false on play mode or write failure.
+     *
+     * The scene is compiled before this returns (asset_watcher::compile_now), so a load of it
+     * that follows reads what was saved.
      */
     static auto save_scene_to_path(rtti::context& ctx,
                                    const fs::path& path,
@@ -242,6 +245,15 @@ struct editor_actions
     /// imports the asset again with them. False for an asset that is not the project's
     /// (asset_actions::is_project_asset), which keeps the settings it ships with.
     static auto save_import_settings(const std::string& key, const asset_meta& meta) -> bool;
+
+    /**
+     * @brief Writes @p root and everything under it as the prefab file @p path (an absolute path, or a key such
+     *        as "app:/data/Tree.pfb") and compiles it before returning (asset_watcher::compile_now), so the
+     *        prefab's asset holds what was written: an instance synced or a prefab placed next uses it. Every
+     *        editor save of a prefab from its entities goes through here.
+     * @return Whether the file was written. A compile that fails is logged and shown on the asset.
+     */
+    static auto save_prefab_file(rtti::context& ctx, const fs::path& path, entt::handle root) -> bool;
 
     /**
      * @brief Writes `entity` and its children to a prefab file and, with `attach`, makes the entity

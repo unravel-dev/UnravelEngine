@@ -909,12 +909,7 @@ auto editor_actions::save_scene_to_path(rtti::context& ctx,
         return false;
     }
 
-    fs::path absolute = path;
-    if(fs::has_known_protocol(path))
-    {
-        absolute = fs::resolve_protocol(path);
-    }
-    absolute = fs::absolute(absolute);
+    const auto absolute = asset_actions::resolve_asset_source_path(path);
 
     auto& ec = ctx.get_cached<ecs>();
     auto& scene = ec.get_scene();
@@ -923,6 +918,10 @@ auto editor_actions::save_scene_to_path(rtti::context& ctx,
     {
         return false;
     }
+
+    // Compiled before the save returns, so an open that follows loads what was saved.
+    const auto protocol_key = fs::convert_to_protocol(absolute).generic_string();
+    ctx.get_cached<asset_watcher>().compile_now<scene_prefab>(ctx, protocol_key);
 
     auto& em = ctx.get_cached<editing_manager>();
     em.clear_unsaved_changes();
@@ -940,7 +939,6 @@ auto editor_actions::save_scene_to_path(rtti::context& ctx,
     if(update_source)
     {
         auto& am = ctx.get_cached<asset_manager>();
-        const auto protocol_key = fs::convert_to_protocol(absolute).generic_string();
         scene.source = am.get_asset<scene_prefab>(protocol_key);
 
         if(ctx.has<project_manager>())
@@ -1485,13 +1483,24 @@ auto editor_actions::save_import_settings(const std::string& key, const asset_me
     return true;
 }
 
+auto editor_actions::save_prefab_file(rtti::context& ctx, const fs::path& path, entt::handle root) -> bool
+{
+    const auto absolute = asset_actions::resolve_asset_source_path(path);
+    if(!asset_writer::atomic_save_to_file(absolute.string(), root))
+    {
+        return false;
+    }
+    ctx.get_cached<asset_watcher>().compile_now<prefab>(ctx, fs::convert_to_protocol(absolute).generic_string());
+    return true;
+}
+
 auto editor_actions::save_entity_as_prefab(rtti::context& ctx,
                                            entt::handle entity,
                                            const fs::path& prefab_path,
                                            bool attach) -> asset_handle<prefab>
 {
     animation_entity_preview::stop_all();
-    if(!asset_writer::atomic_save_to_file(prefab_path.string(), entity))
+    if(!save_prefab_file(ctx, prefab_path, entity))
     {
         return {};
     }
@@ -1807,6 +1816,7 @@ void editor_actions::recompile_all(const std::string& group)
             {
                 fs::error_code ec;
                 auto path = fs::absolute(fs::resolve_protocol(asset).string(), ec);
+                asset_actions::drop_compiled_document_manifest(path);
                 fs::watcher::touch(path, false);
             }
         });
