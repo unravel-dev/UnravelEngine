@@ -184,7 +184,7 @@ auto read_entry_texts(const simdjson::dom::object& object, sample_entry& entry) 
                        });
 }
 
-/// The optional "tags" array: at most MAX_TAGS tags, each one valid.
+/// The optional "tags" array: any number of tags, each one valid.
 auto read_entry_tags(const simdjson::dom::object& object, sample_entry& entry) -> bool
 {
     auto field = object["tags"];
@@ -193,7 +193,7 @@ auto read_entry_tags(const simdjson::dom::object& object, sample_entry& entry) -
         return true;
     }
     simdjson::dom::array tags;
-    if(field.get(tags) != simdjson::SUCCESS || tags.size() > MAX_TAGS)
+    if(field.get(tags) != simdjson::SUCCESS)
     {
         return false;
     }

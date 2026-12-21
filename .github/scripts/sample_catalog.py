@@ -18,10 +18,10 @@ at its root is a sample. Its sample.json describes its card:
       "version": 2
     }
 
-tags (at most 3), icon (a Material Design icon name), order (lower first, 1000 when not given), added (the day it
-was published; the start page marks it NEW for 45 days), thumbnail (a JPEG or PNG of 16:9, 800 x 450, at most
-1 MiB; thumbnail.jpg when not given), min_engine (the oldest editor it opens in) and version are optional. The
-picture is also the project's own thumbnail in the editor once the sample is cloned.
+tags (any number; a card shows as many as fit on its row), icon (a Material Design icon name), order (lower first,
+1000 when not given), added (the day it was published; the start page marks it NEW for 45 days), thumbnail (a JPEG
+or PNG of 16:9, 800 x 450, at most 1 MiB; thumbnail.jpg when not given), min_engine (the oldest editor it opens in)
+and version are optional. The picture is also the project's own thumbnail in the editor once the sample is cloned.
 
 version is a whole number, 1 when not given. Raise it when a new version of the sample is published: every copy
 keeps the sample.json it was made with, so the editor marks a copy of a lower version "Update available".
@@ -65,7 +65,6 @@ MAX_ORDER = 100000
 FIRST_VERSION = 1
 MAX_VERSION = 1000000
 MAX_SAMPLES = 64
-MAX_TAGS = 3
 MAX_TITLE_SIZE = 64
 MAX_TOPIC_SIZE = 48
 MAX_DESCRIPTION_SIZE = 600
@@ -150,8 +149,8 @@ def read_card(repository, text):
                             "spaces at either end")
         card[name] = value
     tags = document.get("tags", [])
-    if not isinstance(tags, list) or len(tags) > MAX_TAGS or not all(is_display_text(t, MAX_TAG_SIZE) for t in tags):
-        problems.append(f"\"tags\" must be a list of at most {MAX_TAGS} texts of 1 to {MAX_TAG_SIZE} bytes")
+    if not isinstance(tags, list) or not all(is_display_text(t, MAX_TAG_SIZE) for t in tags):
+        problems.append(f"\"tags\" must be a list of texts of 1 to {MAX_TAG_SIZE} bytes")
     card["tags"] = tags
     icon = document.get("icon")
     if icon is not None:

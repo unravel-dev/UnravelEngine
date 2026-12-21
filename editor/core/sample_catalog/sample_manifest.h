@@ -23,7 +23,6 @@ constexpr std::size_t MAX_MANIFEST_SIZE = 256 * 1024;
 constexpr std::uint64_t MANIFEST_SCHEMA = 1;
 /// The most samples kept from one file; the entries after them are skipped.
 constexpr std::size_t MAX_SAMPLES = 64;
-constexpr std::size_t MAX_TAGS = 3;
 constexpr std::size_t MAX_TITLE_SIZE = 64;
 constexpr std::size_t MAX_TOPIC_SIZE = 48;
 constexpr std::size_t MAX_DESCRIPTION_SIZE = 600;
@@ -63,7 +62,7 @@ struct sample_entry
     /// One line over the title: the area of the engine the sample is about.
     std::string topic;
     std::string description;
-    /// At most MAX_TAGS.
+    /// In their order, any number of them; a card shows as many as fit on its row.
     std::vector<std::string> tags;
     /// The name of a Material Design icon ("sword-cross") for the stand-in picture; empty when none is named.
     std::string icon;

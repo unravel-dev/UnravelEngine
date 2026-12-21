@@ -113,6 +113,12 @@ void test_manifest_read()
     check_eq(sample.topic, "Casual game", "topic");
     check_eq(sample.description, "The sliding tile puzzle.", "description");
     check(sample.tags == std::vector<std::string>{"Puzzle", "Mobile", "C# Scripts"}, "tags in their order");
+    const auto with_many_tags = read_sample_manifest(
+        make_manifest(make_entry("UnravelEngine-Sample-Many", R"("tags":["a","b","c","d","e","f","g","h"],)")));
+    check(with_many_tags && with_many_tags->samples.size() == 1 &&
+              with_many_tags->samples.front().tags ==
+                  std::vector<std::string>{"a", "b", "c", "d", "e", "f", "g", "h"},
+          "an entry keeps any number of tags, in their order");
     check_eq(sample.icon, "numeric-2-box", "icon");
     check_eq(sample.added, "2026-11-03", "added");
     check(sample.min_engine && sample.min_engine->to_string() == "1.2.0-400", "min_engine");
@@ -177,7 +183,6 @@ void test_manifest_skipped_entries()
         {R"("title":" 2048",)", "a title that starts with a space"},
         {"\"title\":\"20\\n48\",", "a title with a line break"},
         {R"("topic":"A topic far longer than any line over a title can hold, really",)", "a topic too long"},
-        {R"("tags":["a","b","c","d"],)", "four tags"},
         {R"("tags":"Puzzle",)", "tags that are no array"},
         {R"("tags":[1],)", "a tag that is no text"},
         {R"("icon":"Sword_Cross",)", "an icon name with capitals"},
