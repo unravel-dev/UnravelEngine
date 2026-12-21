@@ -26,6 +26,7 @@
  *   - a compiled file reports a value that will not load, a document read for a copy does not;
  *   - numbers read as the JSON archive reads them: a negative into an unsigned field, a fraction into an integer
  *     field and a number into a bool are refused, a whole number into a float is not;
+ *   - a JSON document with an integer past 64 bits does not convert to binary, and says why;
  *   - asking whether a member is there leaves the read position where it was, as in JSON;
  *   - a keyed member that does not load is left out and the members after it still load;
  *   - a list whose count is more than its elements fails its load;
@@ -1060,6 +1061,13 @@ void test_empty_document_has_no_layout()
           "an empty document reads as no known layout, as JSON and as binary");
 }
 
+void test_integer_past_64_bits_fails_conversion()
+{
+    std::string error;
+    const auto converted = serialization::json_to_binary_document("{\"count\": 123456789012345678901234567890}", error);
+    check(converted.empty() && !error.empty(), "a document with an integer past 64 bits does not convert, and says why");
+}
+
 void test_throwing_save_writes_nothing()
 {
     std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
@@ -1107,6 +1115,7 @@ void run_binary_archive_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_keyed_members_go_on_past_a_failure());
     RUN_CASE(test_overstated_count_refused());
     RUN_CASE(test_empty_document_has_no_layout());
+    RUN_CASE(test_integer_past_64_bits_fails_conversion());
     RUN_CASE(test_throwing_save_writes_nothing());
     RUN_CASE(test_packed_list_count());
 }

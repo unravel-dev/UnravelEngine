@@ -5,6 +5,7 @@
 #include <ser20/external/simdjson/simdjson.h>
 
 #include <climits>
+#include <stdexcept>
 
 namespace serialization
 {
@@ -83,6 +84,10 @@ void convert_json_value(tagged::writer& out, simdjson::dom::element value)
         case element_type::NULL_VALUE:
             out.value_null();
             break;
+        case element_type::BIGINT:
+            // Only a parser that keeps big integers as text gives one; the document has no number that holds it, so
+            // the conversion fails as the default parser's does.
+            throw std::runtime_error("The integer value exceeds 64 bits.");
     }
 }
 } // namespace
