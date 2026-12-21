@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -163,18 +164,26 @@ struct destruction_fixture
         return make_asset(low, high, recipe);
     }
 
-    /// Cuts a box from @p low to @p high by @p recipe.
-    auto make_asset(const math::vec3& low, const math::vec3& high, const destructible_recipe& recipe) -> test_asset
+    /// Cuts a box from @p low to @p high by @p recipe, with GI parts baked at @p gi_voxel_size when it is above 0.
+    auto make_asset(const math::vec3& low,
+                    const math::vec3& high,
+                    const destructible_recipe& recipe,
+                    float gi_voxel_size = 0.0f) -> test_asset
     {
-        const auto source = make_box(low, high);
+        auto source = make_box(low, high);
+        source.gi_voxel_size = gi_voxel_size;
         const auto cut = fracture::cut_mesh(source, recipe);
         test_asset made;
         made.asset = std::make_shared<destructible>();
         made.asset->recipe = recipe;
         std::string error;
         require(fracture::build_destructible(cut, source, {}, *made.asset, error), "the cut builds: " + error);
-        // The runner has no graphics device: the mesh keeps no GPU buffers.
+        // The runner has no graphics device: the meshes keep no GPU buffers.
         require(made.asset->prepare_pieces_mesh(false), "the pieces mesh loads");
+        if(gi_voxel_size > 0.0f)
+        {
+            require(made.asset->prepare_gi_mesh(false), "the GI mesh loads");
+        }
         const auto key = "runtime:/tests/destruction_" + std::to_string(next_key++) + ".destructible";
         keys.push_back(key);
         made.handle = ctx.get_cached<asset_manager>().get_asset_from_instance<destructible>(key, made.asset);
@@ -333,6 +342,102 @@ void test_damage_breaks_off_parts_that_fall(rtti::context& ctx)
     fx.step(60);
     check(fx.lowest_debris_height(e) < start - 0.2f, "the parts that broke off fall");
     check(fx.lowest_debris_height(e) > -0.3f, "the parts land on the ground instead of falling through it");
+}
+
+/// The shapes @p runtime's islands collide on: a chunk with a hull whose pieces all share one island is one shape, every
+/// other piece one of its own.
+auto count_island_shapes(const destructible_runtime& runtime) -> int
+{
+    const auto& asset = *runtime.asset;
+    std::vector<bool> in_chunk_shape(asset.pieces.size(), false);
+    int shapes = 0;
+    for(std::uint32_t c = 0; c < asset.chunks.size(); ++c)
+    {
+        const auto& item = asset.chunks[c];
+        const std::uint32_t end = item.first_piece + item.piece_count;
+        if(asset.get_chunk_hull(c) == nullptr || item.piece_count < 2)
+        {
+            continue;
+        }
+        const std::uint32_t island = runtime.get_island_of(item.first_piece);
+        bool is_whole = true;
+        for(std::uint32_t p = item.first_piece; p < end; ++p)
+        {
+            is_whole = is_whole && runtime.get_island_of(p) == island;
+        }
+        if(is_whole)
+        {
+            ++shapes;
+            std::fill(in_chunk_shape.begin() + item.first_piece, in_chunk_shape.begin() + end, true);
+        }
+    }
+    return shapes + int(std::count(in_chunk_shape.begin(), in_chunk_shape.end(), false));
+}
+
+void test_the_standing_part_collides_on_its_chunks(rtti::context& ctx)
+{
+    destruction_fixture fx(ctx);
+    fx.spawn_ground();
+    const auto wall = fx.make_asset({-1.0f, 0.0f, -0.15f}, {1.0f, 2.0f, 0.15f}, 120, 12);
+    require(wall.asset->chunks.size() >= 4, "the wall is cut in chunks");
+    auto e = fx.spawn_destructible("wall", {0.0f, 0.0f, 0.0f}, wall, destructible_anchors::bottom);
+    auto& comp = e.get<destructible_component>();
+    comp.set_material(fx.make_material(200.0f));
+    fx.begin();
+    fx.step(2);
+    comp.apply_damage({0.0f, 1.9f, 0.0f}, 500.0f, 0.8f, {0.0f, 20.0f, -20.0f});
+    fx.step(1);
+    require(fx.island_count(e) > 1, "the blow breaks parts off the wall");
+    const int pieces = int(wall.asset->pieces.size());
+    const int shapes = fx.backend->get_world_stats().shape_count - 1;
+    check_eq(shapes,
+             count_island_shapes(*comp.get_runtime()),
+             "each chunk an island holds whole collides on its hull, the part that stands too, and every other piece "
+             "on its own");
+    check(shapes < pieces / 2,
+          "the part that stands collides on far fewer shapes than it has pieces, " + std::to_string(shapes) + " for " +
+              std::to_string(pieces));
+    const auto hit = fx.backend->ray_cast({-0.6f, 0.3f, 2.0f}, {0.0f, 0.0f, -1.0f}, 5.0f, everything, false);
+    check(hit && hit->entity == e.entity(), "a ray hits the part that stands where its chunks are");
+
+    // A 60 kg block thrown at the standing part lands on a chunk's hull, and the hit still breaks pieces out.
+    const auto before = fx.island_count(e);
+    auto block = fx.spawn_box("block", {-0.6f, 0.4f, 1.0f}, {0.2f, 0.2f, 0.2f}, rigidbody_type::dynamic, 60.0f);
+    block.get<physics_component>().set_velocity({0.0f, 0.0f, -20.0f});
+    fx.step(30);
+    check(fx.island_count(e) > before, "a block thrown at a chunk of the standing part breaks more off it");
+}
+
+void test_a_broken_object_at_rest_keeps_its_pieces_placed(rtti::context& ctx)
+{
+    destruction_fixture fx(ctx);
+    fx.spawn_ground();
+    const auto wall = make_wall(fx);
+    auto e = fx.spawn_destructible("wall", {0.0f, 0.0f, 0.0f}, wall, destructible_anchors::bottom);
+    auto& comp = e.get<destructible_component>();
+    comp.set_material(fx.make_material(200.0f));
+    // The parts that break off stay where they land.
+    comp.set_debris_delay(1000.0f);
+    comp.set_debris_lifetime(1000.0f);
+    e.emplace<model_component>();
+    fx.begin();
+    fx.step(2);
+    comp.apply_damage({0.0f, 1.9f, 0.0f}, 500.0f, 0.8f, {0.0f, 20.0f, -20.0f});
+    fx.step(1);
+    const auto& runtime = *comp.get_runtime();
+    require(runtime.is_drawn_broken, "a broken wall draws its pieces");
+    check_eq(runtime.drawn_islands.size(), runtime.graph.get_islands().size(), "every island is drawn");
+    // Long enough for every part to land and fall asleep.
+    fx.step(600);
+    const auto rested = runtime.drawn_islands;
+    fx.step(30);
+    check(runtime.drawn_version == runtime.version && runtime.drawn_islands == rested,
+          "while nothing moves the pieces keep their places and are not placed again");
+    comp.apply_damage({0.8f, 1.4f, 0.0f}, 500.0f, 0.5f, {0.0f, 10.0f, -20.0f});
+    fx.step(1);
+    require(runtime.graph.get_islands().size() > rested.size(), "a second blow breaks more off the wall");
+    check(runtime.drawn_version == runtime.version && runtime.drawn_islands.size() == runtime.graph.get_islands().size(),
+          "a new break places the pieces again");
 }
 
 void test_weak_damage_breaks_nothing(rtti::context& ctx)
@@ -572,6 +677,75 @@ void test_shatter_breaks_every_bond(rtti::context& ctx)
     check_eq(fx.island_count(e), wall.asset->pieces.size() - held + 1, "the held pieces stay as one part and every other piece is a part of its own");
 }
 
+/// Sets the project's budget of debris bodies for a test and puts the old one back after; the runner may have no
+/// settings.
+struct debris_budget_scope
+{
+    debris_budget_scope(rtti::context& context, int budget) : ctx(context), had_settings(context.has<settings>())
+    {
+        if(!had_settings)
+        {
+            ctx.add<settings>();
+        }
+        auto& physics = ctx.get<settings>().physics;
+        previous = physics.max_debris_bodies;
+        physics.max_debris_bodies = budget;
+    }
+
+    ~debris_budget_scope()
+    {
+        ctx.get<settings>().physics.max_debris_bodies = previous;
+        if(!had_settings)
+        {
+            ctx.remove<settings>();
+        }
+    }
+
+    debris_budget_scope(const debris_budget_scope&) = delete;
+    auto operator=(const debris_budget_scope&) -> debris_budget_scope& = delete;
+
+    rtti::context& ctx;
+    bool had_settings{false};
+    int previous{0};
+};
+
+/// What became of a broken object's parts: those held where it stood, those with bodies, and those clearing away.
+struct debris_census
+{
+    std::size_t held_pieces{0};
+    std::size_t kept_parts{0};
+    std::size_t kept_pieces{0};
+    std::size_t cleared_parts{0};
+    /// Cubic meters at scale 1.
+    float smallest_kept{std::numeric_limits<float>::max()};
+    float largest_cleared{0.0f};
+};
+
+auto take_debris_census(const destructible_runtime& runtime) -> debris_census
+{
+    debris_census census;
+    const auto& islands = runtime.graph.get_islands();
+    for(std::size_t i = 0; i < islands.size(); ++i)
+    {
+        if(islands[i].anchored)
+        {
+            census.held_pieces += islands[i].pieces.size();
+        }
+        else if(runtime.islands[i].has_body)
+        {
+            ++census.kept_parts;
+            census.kept_pieces += islands[i].pieces.size();
+            census.smallest_kept = std::min(census.smallest_kept, islands[i].volume);
+        }
+        else if(runtime.is_clearing(i))
+        {
+            ++census.cleared_parts;
+            census.largest_cleared = std::max(census.largest_cleared, islands[i].volume);
+        }
+    }
+    return census;
+}
+
 void test_debris_clears_away(rtti::context& ctx)
 {
     destruction_fixture fx(ctx);
@@ -602,6 +776,69 @@ void test_debris_clears_away(rtti::context& ctx)
     }
     check(all_cleared, "broken-off parts that rest or grow old are cleared and lose their bodies");
     check(all_gone, "cleared parts shrink to nothing");
+    // The ground's box and a shape per held piece.
+    check_eq(fx.backend->get_world_stats().shape_count,
+             int(1 + take_debris_census(*runtime).held_pieces),
+             "the bodies of cleared parts take their shapes along");
+}
+
+void test_a_falling_crate_that_shatters_falls_on(rtti::context& ctx)
+{
+    destruction_fixture fx(ctx);
+    fx.spawn_ground();
+    const auto crate = fx.make_asset({-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, 24);
+    auto e = fx.spawn_destructible("crate", {0.0f, 8.0f, 0.0f}, crate, destructible_anchors::none);
+    auto& comp = e.get<destructible_component>();
+    fx.begin();
+    // Half a second of falling: about 5 m/s down, far above the ground.
+    fx.step(int(0.5f / step_seconds));
+    comp.shatter();
+    // The step after the one it breaks in reads how its own body moves on.
+    fx.step(2);
+    const auto& runtime = comp.get_runtime();
+    require(runtime != nullptr, "the shattered crate has run-time state");
+    require(runtime->islands[0].has_body, "the part the crate's own body keeps still has it");
+    // The crate's body lost all but one piece's shape, which it keeps, with the speed it fell at.
+    check(runtime->islands[0].velocity.y < -4.0f,
+          "the crate's own body falls on as it fell, at " + std::to_string(runtime->islands[0].velocity.y) + " m/s");
+    // The ground's box and a shape per piece.
+    check_eq(fx.backend->get_world_stats().shape_count, int(1 + crate.asset->pieces.size()), "every piece keeps a shape");
+}
+
+void test_a_part_that_breaks_again_moves_on_as_its_parent(rtti::context& ctx)
+{
+    // One debris body: the crate's own part, the oldest, is cleared in the step the part it breaks into gets its body.
+    const debris_budget_scope budget(ctx, 1);
+    destruction_fixture fx(ctx);
+    fx.spawn_ground();
+    const auto crate = fx.make_asset({-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, 24);
+    auto e = fx.spawn_destructible("crate", {0.0f, 8.0f, 0.0f}, crate, destructible_anchors::none);
+    auto& comp = e.get<destructible_component>();
+    fx.begin();
+    fx.step(1);
+    // A blast at one corner breaks all but the far corner into pieces: what stays of the crate is debris now.
+    destruction::explode(ctx, fx.registry, *fx.backend, {0.5f, 8.5f, 0.5f}, 1.4f, 0.0f, 50000.0f, everything);
+    const auto& runtime = comp.get_runtime();
+    require(runtime != nullptr && runtime->is_debris(0), "the blast leaves of the crate a part of a few pieces");
+    require(runtime->islands[0].has_body, "the budget keeps the crate's own part, the largest");
+    // Half a second of falling, about 1.2 m, then the rest breaks too.
+    fx.step(int(0.5f / step_seconds));
+    comp.shatter();
+    fx.step(1);
+    require(runtime->is_clearing(0), "the budget clears the crate's own part, the oldest");
+    const auto census = take_debris_census(*runtime);
+    require(census.kept_parts == 1, "the budget's one body goes to the part the crate's own part broke into");
+    // The crate's own part fell at about 5 m/s; a shatter spreads its parts at 1.5 m/s.
+    float fall_speed = 0.0f;
+    for(std::size_t i = 0; i < runtime->islands.size(); ++i)
+    {
+        if(runtime->islands[i].has_body)
+        {
+            fall_speed = -runtime->islands[i].velocity.y;
+        }
+    }
+    check(fall_speed > 3.0f,
+          "the part falls on as the part it broke off fell, at " + std::to_string(fall_speed) + " m/s");
 }
 
 void test_a_crate_that_loses_a_corner_stays(rtti::context& ctx)
@@ -632,44 +869,63 @@ void test_a_crate_that_loses_a_corner_stays(rtti::context& ctx)
     check(parts_cleared, "the parts that broke off rest and clear away");
 }
 
-void test_the_debris_budget_clears_the_oldest(rtti::context& ctx)
+/// Breaks a wall held at the bottom with @p break_wall under a budget of 4 debris bodies, and checks that the parts
+/// past the budget never get bodies or shapes, not even for the step they broke off in.
+template<typename Break>
+void check_the_debris_budget_holds(rtti::context& ctx, const std::string& how, Break&& break_wall)
 {
-    // The budget is a project setting; the runner may have none.
-    const bool has_settings = ctx.has<settings>();
-    if(!has_settings)
-    {
-        ctx.add<settings>();
-    }
-    auto& physics_settings = ctx.get<settings>().physics;
-    const int budget = physics_settings.max_debris_bodies;
-    physics_settings.max_debris_bodies = 4;
-    {
-        destruction_fixture fx(ctx);
-        fx.spawn_ground();
-        const auto wall = make_wall(fx, 20);
-        auto e = fx.spawn_destructible("wall", {0.0f, 0.0f, 0.0f}, wall, destructible_anchors::bottom);
-        auto& comp = e.get<destructible_component>();
-        comp.set_debris_delay(0.0f);
-        comp.set_debris_lifetime(0.0f);
-        fx.begin();
-        fx.step(1);
-        comp.shatter();
-        fx.step(2);
-        const auto& runtime = comp.get_runtime();
-        require(runtime != nullptr, "the shattered wall has run-time state");
-        std::size_t bodies = 0;
-        const auto& islands = runtime->graph.get_islands();
-        for(std::size_t i = 0; i < islands.size(); ++i)
-        {
-            bodies += !islands[i].anchored && runtime->islands[i].has_body ? 1 : 0;
-        }
-        check(bodies <= 4, "no more broken-off parts hold bodies than the budget allows");
-    }
-    physics_settings.max_debris_bodies = budget;
-    if(!has_settings)
-    {
-        ctx.remove<settings>();
-    }
+    const debris_budget_scope budget(ctx, 4);
+    destruction_fixture fx(ctx);
+    fx.spawn_ground();
+    const auto wall = make_wall(fx, 20);
+    auto e = fx.spawn_destructible("wall", {0.0f, 0.0f, 0.0f}, wall, destructible_anchors::bottom);
+    auto& comp = e.get<destructible_component>();
+    comp.set_debris_delay(0.0f);
+    comp.set_debris_lifetime(0.0f);
+    fx.begin();
+    fx.step(1);
+    const int whole_bodies = fx.backend->get_world_stats().body_count;
+    break_wall(fx, comp);
+    const auto stats = fx.backend->get_world_stats();
+    const auto& runtime = comp.get_runtime();
+    require(runtime != nullptr, how + " leaves the wall run-time state");
+    const auto census = take_debris_census(*runtime);
+    require(census.cleared_parts > 0, how + " breaks off more parts than the budget holds");
+    check_eq(census.kept_parts, std::size_t(4), how + ": the budget's worth of broken-off parts get bodies");
+    check(stats.body_count <= whole_bodies + 4,
+          how + " makes no body for a part past the budget, got " + std::to_string(stats.body_count - whole_bodies) +
+              " more bodies");
+    check(census.smallest_kept >= census.largest_cleared,
+          how + ": the largest parts keep their bodies and the smaller ones clear at once");
+    // The ground's box, a shape per held piece and a shape per piece of a part that kept its body.
+    check_eq(stats.shape_count,
+             int(1 + census.held_pieces + census.kept_pieces),
+             how + ": the parts past the budget get no shapes");
+}
+
+void test_parts_past_the_debris_budget_never_get_bodies(rtti::context& ctx)
+{
+    check_the_debris_budget_holds(ctx,
+                                  "a shatter",
+                                  [](destruction_fixture& fx, destructible_component& comp)
+                                  {
+                                      comp.shatter();
+                                      fx.step(1);
+                                  });
+    // An explosion builds the bodies of what it breaks off at once, past the step.
+    check_the_debris_budget_holds(ctx,
+                                  "an explosion",
+                                  [&ctx](destruction_fixture& fx, destructible_component& /*comp*/)
+                                  {
+                                      destruction::explode(ctx,
+                                                           fx.registry,
+                                                           *fx.backend,
+                                                           {0.0f, 1.0f, 0.6f},
+                                                           1.5f,
+                                                           1.0f,
+                                                           20000.0f,
+                                                           everything);
+                                  });
 }
 
 void test_repair_makes_the_object_whole(rtti::context& ctx)
@@ -1040,6 +1296,121 @@ void test_a_broken_object_draws_its_pieces(rtti::context& ctx)
     check(!model_comp.has_pose_override(), "play end draws the model again");
 }
 
+/// The island holding every piece of GI part @p i of @p runtime's asset, or UINT32_MAX when its pieces are apart.
+auto find_part_island(const destructible_runtime& runtime, std::uint32_t i) -> std::uint32_t
+{
+    const auto& part = runtime.asset->gi_parts[i];
+    const auto& pieces = runtime.asset->gi_part_pieces;
+    const std::uint32_t island = runtime.get_island_of(pieces[part.first]);
+    for(std::uint32_t k = part.first; k < part.first + part.count; ++k)
+    {
+        if(runtime.get_island_of(pieces[k]) != island)
+        {
+            return UINT32_MAX;
+        }
+    }
+    return island;
+}
+
+/// The GI part @p i of @p runtime's asset is split from, or UINT32_MAX for a chunk's part.
+auto find_parent_part(const destructible_runtime& runtime, std::uint32_t i) -> std::uint32_t
+{
+    const auto& parts = runtime.asset->gi_parts;
+    for(std::uint32_t parent = 0; parent < parts.size(); ++parent)
+    {
+        const auto child = parts[parent].first_child;
+        if(child != UINT32_MAX && (child == i || child + 1 == i))
+        {
+            return parent;
+        }
+    }
+    return UINT32_MAX;
+}
+
+/// Whether GI should keep part @p i of @p runtime's asset: whole in one island drawn at full size, and every larger
+/// part holding it apart.
+auto is_largest_standing_part(const destructible_runtime& runtime, std::uint32_t i) -> bool
+{
+    const std::uint32_t island = find_part_island(runtime, i);
+    if(island >= runtime.drawn_islands.size() || runtime.drawn_islands[island].size < 1.0f)
+    {
+        return false;
+    }
+    for(auto parent = find_parent_part(runtime, i); parent != UINT32_MAX; parent = find_parent_part(runtime, parent))
+    {
+        if(find_part_island(runtime, parent) != UINT32_MAX)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Whether @p model_comp gives GI exactly the largest parts of @p runtime that stand whole in one island drawn at full
+/// size, each at its island's drawn frame; @p placed counts them.
+auto gives_gi_its_standing_parts(const model_component& model_comp,
+                                 const destructible_runtime& runtime,
+                                 std::size_t& placed) -> bool
+{
+    const auto* gi = model_comp.get_pose_override_gi();
+    placed = gi != nullptr ? gi->parts.size() : 0;
+    if(gi == nullptr || gi->gi_mesh != runtime.asset->gi_mesh)
+    {
+        return false;
+    }
+    const math::mat4 unstretch = math::scale(math::mat4(1.0f), 1.0f / runtime.asset->recipe.get_cut_scale());
+    std::size_t expected = 0;
+    for(std::uint32_t i = 0; i < runtime.asset->gi_parts.size(); ++i)
+    {
+        expected += is_largest_standing_part(runtime, i) ? 1 : 0;
+    }
+    for(const auto& item : gi->parts)
+    {
+        if(item.submesh >= runtime.asset->gi_parts.size() || !is_largest_standing_part(runtime, item.submesh) ||
+           item.world != runtime.drawn_islands[find_part_island(runtime, item.submesh)].frame * unstretch)
+        {
+            return false;
+        }
+    }
+    return expected == gi->parts.size();
+}
+
+void test_a_broken_object_keeps_its_standing_parts_in_gi(rtti::context& ctx)
+{
+    destruction_fixture fx(ctx);
+    fx.spawn_ground();
+    destructible_recipe recipe;
+    recipe.piece_count = 60;
+    recipe.seed = 7;
+    const auto wall = fx.make_asset({-1.0f, 0.0f, -0.15f}, {1.0f, 2.0f, 0.15f}, recipe, 0.05f);
+    auto e = fx.spawn_destructible("wall", {0.0f, 0.0f, 0.0f}, wall, destructible_anchors::bottom);
+    auto& comp = e.get<destructible_component>();
+    comp.set_material(fx.make_material(200.0f));
+    comp.set_debris_delay(0.5f);
+    comp.set_debris_lifetime(1000.0f);
+    auto& model_comp = e.emplace<model_component>();
+    fx.begin();
+    fx.step(2);
+    check(model_comp.get_pose_override_gi() == nullptr, "a whole wall gives GI its model");
+    comp.apply_damage({0.0f, 1.9f, 0.0f}, 500.0f, 0.8f, {0.0f, 20.0f, -20.0f});
+    fx.step(1);
+    const auto& runtime = *comp.get_runtime();
+    std::size_t placed = 0;
+    check(gives_gi_its_standing_parts(model_comp, runtime, placed),
+          "a broken wall gives GI the parts that stand whole, each where its island is drawn");
+    check(placed > 0 && placed < wall.asset->get_smallest_gi_part_count(),
+          "the standing wall keeps its largest whole parts in GI, fewer than its smallest parts");
+    fx.step(20);
+    check(gives_gi_its_standing_parts(model_comp, runtime, placed), "a falling part carries its GI surface along");
+    // Past the debris delay the fallen parts shrink away and leave GI.
+    fx.step(240);
+    std::size_t cleared_placed = 0;
+    check(gives_gi_its_standing_parts(model_comp, runtime, cleared_placed), "a part cleared away leaves GI");
+    check(cleared_placed <= placed, "clearing away debris adds no GI part");
+    fx.end();
+    check(model_comp.get_pose_override_gi() == nullptr, "play end gives GI the model again");
+}
+
 /// The navigation source of @p e, with how many triangles its pieces give.
 auto gather_destructible_nav(entt::handle e, std::size_t& triangles) -> std::vector<nav_source>
 {
@@ -1106,6 +1477,7 @@ void run_destruction_runtime_suite(rtti::context& ctx)
 {
     RUN_CASE(test_an_anchored_wall_stands_whole(ctx));
     RUN_CASE(test_damage_breaks_off_parts_that_fall(ctx));
+    RUN_CASE(test_the_standing_part_collides_on_its_chunks(ctx));
     RUN_CASE(test_weak_damage_breaks_nothing(ctx));
     RUN_CASE(test_a_blow_without_reach_hits_the_nearest_piece(ctx));
     RUN_CASE(test_the_parts_pushed_through_a_thick_wall_leave_together(ctx));
@@ -1116,8 +1488,10 @@ void run_destruction_runtime_suite(rtti::context& ctx)
     RUN_CASE(test_shatter_breaks_every_bond(ctx));
     RUN_CASE(test_a_chunked_crate_falls_whole_and_shatters(ctx));
     RUN_CASE(test_debris_clears_away(ctx));
+    RUN_CASE(test_a_falling_crate_that_shatters_falls_on(ctx));
+    RUN_CASE(test_a_part_that_breaks_again_moves_on_as_its_parent(ctx));
     RUN_CASE(test_a_crate_that_loses_a_corner_stays(ctx));
-    RUN_CASE(test_the_debris_budget_clears_the_oldest(ctx));
+    RUN_CASE(test_parts_past_the_debris_budget_never_get_bodies(ctx));
     RUN_CASE(test_repair_makes_the_object_whole(ctx));
     RUN_CASE(test_an_explosion_breaks_the_wall_at_once(ctx));
     RUN_CASE(test_an_explosion_throws_what_it_breaks_off(ctx));
@@ -1132,6 +1506,8 @@ void run_destruction_runtime_suite(rtti::context& ctx)
     RUN_CASE(test_an_overloaded_column_comes_down(ctx));
     RUN_CASE(test_load_flows_to_the_held_pieces(ctx));
     RUN_CASE(test_a_broken_object_draws_its_pieces(ctx));
+    RUN_CASE(test_a_broken_object_at_rest_keeps_its_pieces_placed(ctx));
+    RUN_CASE(test_a_broken_object_keeps_its_standing_parts_in_gi(ctx));
     RUN_CASE(test_navigation_reads_the_standing_pieces(ctx));
     RUN_CASE(test_bullet_keeps_destructibles_whole(ctx));
 }

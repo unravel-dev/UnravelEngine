@@ -428,6 +428,24 @@ LOAD(destructible_chunk)
 LOAD_INSTANTIATE(destructible_chunk, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(destructible_chunk, ser20::iarchive_binary_t);
 
+SAVE(destructible_gi_part)
+{
+    try_save(ar, ser20::make_nvp("first", obj.first));
+    try_save(ar, ser20::make_nvp("count", obj.count));
+    try_save(ar, ser20::make_nvp("first_child", obj.first_child));
+}
+SAVE_INSTANTIATE(destructible_gi_part, ser20::oarchive_associative_t);
+SAVE_INSTANTIATE(destructible_gi_part, ser20::oarchive_binary_t);
+
+LOAD(destructible_gi_part)
+{
+    try_load(ar, ser20::make_nvp("first", obj.first));
+    try_load(ar, ser20::make_nvp("count", obj.count));
+    try_load(ar, ser20::make_nvp("first_child", obj.first_child));
+}
+LOAD_INSTANTIATE(destructible_gi_part, ser20::iarchive_associative_t);
+LOAD_INSTANTIATE(destructible_gi_part, ser20::iarchive_binary_t);
+
 SAVE(destructible_report)
 {
     try_save(ar, ser20::make_nvp("open_edge_count", obj.open_edge_count));
@@ -477,6 +495,9 @@ SAVE(destructible)
     try_save(ar, ser20::make_nvp("report", obj.report));
     try_save(ar, ser20::make_nvp("interior_slot", obj.interior_slot));
     try_save(ar, ser20::make_nvp("pieces_mesh", obj.pieces_mesh_data));
+    try_save(ar, ser20::make_nvp("gi_parts", serialization::packed(obj.gi_parts)));
+    try_save(ar, ser20::make_nvp("gi_part_pieces", obj.gi_part_pieces));
+    try_save(ar, ser20::make_nvp("gi_mesh", obj.gi_mesh_data));
     // Changes here should be reflected in ex::get_format_version<destructible>() in asset_extensions.h
 }
 SAVE_INSTANTIATE(destructible, ser20::oarchive_associative_t);
@@ -505,6 +526,9 @@ LOAD(destructible)
     try_load(ar, ser20::make_nvp("report", obj.report));
     try_load(ar, ser20::make_nvp("interior_slot", obj.interior_slot));
     try_load(ar, ser20::make_nvp("pieces_mesh", obj.pieces_mesh_data));
+    try_load(ar, ser20::make_nvp("gi_parts", serialization::packed(obj.gi_parts)));
+    try_load(ar, ser20::make_nvp("gi_part_pieces", obj.gi_part_pieces));
+    try_load(ar, ser20::make_nvp("gi_mesh", obj.gi_mesh_data));
 }
 LOAD_INSTANTIATE(destructible, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(destructible, ser20::iarchive_binary_t);
@@ -538,6 +562,38 @@ auto load_from_file(const std::string& absolute_path, destructible::sptr& obj) -
 auto load_from_file_bin(const std::string& absolute_path, destructible::sptr& obj) -> bool
 {
     return load_compiled_file(absolute_path, "destructible", *obj);
+}
+
+auto load_piece_count_from_file_bin(const std::string& absolute_path, std::uint32_t& count) -> bool
+{
+    auto input = fs::open_readable_stream(absolute_path);
+    if(!input)
+    {
+        return false;
+    }
+    // The recipe comes first and takes a few hundred bytes; the pieces' list starts with its count.
+    constexpr size_t head_bytes = 16 * 1024;
+    return serialization::read_binary_head(*input,
+                                           head_bytes,
+                                           [&](auto& ar)
+                                           {
+                                               if(!ar.hasNextName("destructible"))
+                                               {
+                                                   return false;
+                                               }
+                                               ar.setNextName("destructible");
+                                               ar.startNode();
+                                               destructible_recipe recipe;
+                                               const bool has_pieces = try_load(ar, ser20::make_nvp("recipe", recipe)) &&
+                                                                       ar.hasNextName("pieces");
+                                               if(has_pieces)
+                                               {
+                                                   ar.setNextName("pieces");
+                                                   count = static_cast<std::uint32_t>(ar.loadListCount());
+                                               }
+                                               ar.finishNode();
+                                               return has_pieces;
+                                           });
 }
 
 } // namespace unravel

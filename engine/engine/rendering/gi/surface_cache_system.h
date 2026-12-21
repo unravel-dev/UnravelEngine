@@ -32,6 +32,7 @@ class scene;
 class mesh;
 class model;
 class model_component;
+struct pose_override_gi;
 class terrain_component;
 struct terrain_draw;
 
@@ -439,6 +440,10 @@ private:
     /// The terrains' part of the scene walk: each tile of each active terrain places the field and cards baked with it
     /// (terrain_gi.h), through the terrain's GI mesh.
     void walk_terrains(scene& scn);
+    /// A model drawn by a pose override with surfaces for GI (a broken object): each part placed at its own matrix,
+    /// with the material of its submesh's slot in @p mdl, the drawn model. @p entity_key is the entity's id in the high
+    /// 32 bits.
+    void walk_pose_override_gi(scene& scn, uint64_t entity_key, const model& mdl, const pose_override_gi& gi);
     /// What the captures of @p terrain's tiles bind for its @p surface when it has Terrain Layers, once the layers'
     /// textures are read; null otherwise. @p surface_key takes gi_source::surface_key.
     static auto make_terrain_gi_layers(const terrain_component& terrain, const material::sptr& surface, uint64_t& surface_key)
@@ -457,6 +462,32 @@ private:
         uint32_t coarse_header_index = sdf_atlas::invalid_index;
         const mesh_sdf* coarse_sdf = nullptr;
     };
+    /// The placed field of @p m's submesh @p submesh_index at the levels @p acquired took.
+    static auto make_placed_field(const mesh& m, uint32_t submesh_index, const acquired_field& acquired) -> placed_field;
+
+    /// What every placement of one drawn submesh shares: its mesh, resident field, material and cards.
+    struct submesh_surface
+    {
+        std::shared_ptr<mesh> owner;
+        uint32_t submesh_index = 0;
+        placed_field field;
+        material::sptr material;
+        material_summary summary;
+        /// Null until the submesh's cards are built.
+        std::shared_ptr<const gi_mesh_cards> cards;
+    };
+    /**
+     * @brief The surface of @p owner's submesh @p submesh_index as @p mdl draws it, its field resident at the level its
+     * bounds at @p band_transform want. Nothing for a submesh that places no field: none baked, skinned, translucent,
+     * or not resident.
+     */
+    auto acquire_submesh_surface(const model& mdl,
+                                 const std::shared_ptr<mesh>& owner,
+                                 const hpp::uuid& mesh_uid,
+                                 uint32_t submesh_index,
+                                 const math::mat4& band_transform) -> hpp::optional<submesh_surface>;
+    /// Places @p surface at @p local_to_world: its GI instance and its source for the surface cache.
+    void add_placement(scene& scn, uint64_t identity, const submesh_surface& surface, const math::mat4& local_to_world);
 
     /**
      * @brief Appends one placement of a resident field to this frame's instance list.

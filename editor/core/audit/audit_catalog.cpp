@@ -1,5 +1,7 @@
 #include "audit_catalog.h"
 
+#include <deploy/profile.h>
+
 #include <algorithm>
 
 namespace unravel::audit
@@ -818,19 +820,20 @@ auto make_rules() -> std::vector<rule>
                     severity::info,
                     area::memory | area::cpu | area::load_time,
                     rule_source::assets,
-                    "A destructible whose compile cut more pieces than the platform's guideline. Every piece keeps a "
+                    "A destructible a build cuts into more pieces than the platform's guideline. Every piece keeps a "
                     "collision hull and its bonds in memory and loads with the asset, the broken object's mesh moves a "
                     "bone for each piece, and each part that breaks off is a body the physics steps, up to Physics > "
                     "Max Debris Bodies across the scene. A phone's or a browser's processor has less time for them than "
                     "a desktop's.",
                     "Lower Pieces in the asset's recipe (Rings and Sectors for the Radial pattern, Slices for Slices, a "
                     "larger Brick Size for Bricks), or raise its Min Piece Volume so the smallest pieces join their "
-                    "neighbours.",
+                    "neighbours. A profile's Physics > Max Destructible Pieces has its deploy cut every destructible "
+                    "into no more.",
                     {{thresholds::MAX_PIECES,
                       "Most pieces",
                       "pieces",
                       "Destructibles cut into more pieces than this are reported. At 0 none are.",
-                      {2000, 300, 300}}},
+                      {2000, deployment::PHONE_MAX_DESTRUCTIBLE_PIECES, deployment::PHONE_MAX_DESTRUCTIBLE_PIECES}}},
                     true});
     list.push_back({rules::DESTRUCTIBLE_OPEN_MESH,
                     "Destructible Model With Holes",

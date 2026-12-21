@@ -43,8 +43,14 @@ auto split_assets(const asset_database::database_t& database, const asset_kind_f
     return split;
 }
 
-auto cook_variant(const std::string& key, const fs::path& compiled, const fs::path& variants, const variant_compiler& compiler)
-    -> cook_outcome
+namespace
+{
+/// Cooks the variant of @p key as cook_variant does. A reader that throws on a malformed source, such as a document
+/// that is not JSON, throws through it.
+auto cook_variant_or_throw(const std::string& key,
+                           const fs::path& compiled,
+                           const fs::path& variants,
+                           const variant_compiler& compiler) -> cook_outcome
 {
     cook_outcome outcome;
     const auto relative = get_compiled_relative_path(key);
@@ -67,6 +73,24 @@ auto cook_variant(const std::string& key, const fs::path& compiled, const fs::pa
         outcome.has_failed = true;
     }
     return outcome;
+}
+} // namespace
+
+auto cook_variant(const std::string& key, const fs::path& compiled, const fs::path& variants, const variant_compiler& compiler)
+    -> cook_outcome
+{
+    // The checks read the source too: a malformed one fails the cook wherever it throws.
+    try
+    {
+        return cook_variant_or_throw(key, compiled, variants, compiler);
+    }
+    catch(const std::exception& e)
+    {
+        APPLOG_ERROR("{0} could not be cooked: {1}.", key, e.what());
+        cook_outcome outcome;
+        outcome.has_failed = true;
+        return outcome;
+    }
 }
 
 auto cook_variants(const asset_split& assets, const fs::path& variants, const asset_cook& cook, const variant_need& needs_variant)

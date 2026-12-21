@@ -2,11 +2,15 @@
 #include "audit_facts.h"
 #include "audit_rules.h"
 
+#include <asset_compiler/asset_compiler.h>
 #include <asset_compiler/audio_compression.h>
 #include <asset_compiler/texture_target.h>
+#include <deploy/files.h>
 #include <deploy/keys.h>
+#include <deploy/profile_cache.h>
 #include <deploy/texture_variants.h>
 #include <engine/assets/impl/asset_extensions.h>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/physics/destruction/destructible.h>
 #include <engine/video/video_stream.h>
 #include <logging/logging.h>
@@ -526,7 +530,46 @@ auto describe_fewer_pieces(fracture_pattern pattern) -> const char*
     }
 }
 
-/// Reports a destructible of @p facts for each profile that ships it and whose guideline its pieces pass.
+/// The pieces of the cut @p profile's deploy cooked of the destructible at @p key, when that cut is current for the
+/// profile's Max Destructible Pieces of @p most.
+auto read_profile_cut_pieces(const fs::path& project_root, const profile_record& profile, const std::string& key, int most)
+    -> hpp::optional<std::uint32_t>
+{
+    const auto variant =
+        deployment::get_profile_destructible_folder(project_root, profile.name, deployment::CONTENT_PROTOCOL) /
+        deployment::get_compiled_relative_path(key);
+    std::uint32_t pieces = 0;
+    try
+    {
+        if(asset_compiler::is_destructible_compiled(key, variant, std::uint32_t(most)) &&
+           load_piece_count_from_file_bin(variant.string(), pieces))
+        {
+            return pieces;
+        }
+    }
+    catch(const std::exception&)
+    {
+    }
+    return hpp::nullopt;
+}
+
+/// The pieces @p profile's build cuts the destructible at @p key into, which the editor cut into @p pieces: the cut
+/// its deploy cooked when that is current, else no more than the profile's Max Destructible Pieces, which its deploy
+/// cuts it to where the recipe can cut that few.
+auto get_build_pieces(const fs::path& project_root, const profile_record& profile, const std::string& key, std::uint32_t pieces)
+    -> std::int64_t
+{
+    const int most = profile.resolved.physics.max_destructible_pieces;
+    if(most <= 0 || pieces <= std::uint32_t(most))
+    {
+        return pieces;
+    }
+    const auto cut = read_profile_cut_pieces(project_root, profile, key, most);
+    return cut ? std::int64_t(*cut) : std::int64_t(most);
+}
+
+/// Reports a destructible of @p facts for each profile that ships it and whose guideline its pieces in that profile's
+/// build pass.
 void check_destructible_pieces(rule_context& context, const asset_record& asset, const destructible_facts& facts)
 {
     for(const auto& profile : context.get_input().profiles)
@@ -536,7 +579,8 @@ void check_destructible_pieces(rule_context& context, const asset_record& asset,
             continue;
         }
         const auto limit = context.get_threshold(rules::DESTRUCTIBLE_MANY_PIECES, thresholds::MAX_PIECES, profile.platform);
-        if(limit <= 0 || static_cast<std::int64_t>(facts.pieces) <= limit)
+        const auto pieces = get_build_pieces(context.get_input().project_root, profile, asset.key, facts.pieces);
+        if(limit <= 0 || pieces <= limit)
         {
             continue;
         }
@@ -544,8 +588,10 @@ void check_destructible_pieces(rule_context& context, const asset_record& asset,
                           rules::DESTRUCTIBLE_MANY_PIECES,
                           asset,
                           profile,
-                          fmt::format("It is cut into {} pieces, over this platform's {}-piece guideline. To cut fewer, {}.",
-                                      facts.pieces,
+                          fmt::format("It is cut into {} pieces in this platform's build, over its {}-piece guideline. "
+                                      "To cut fewer, {}. A lower Physics > Max Destructible Pieces in the profile cuts "
+                                      "it into fewer in its build.",
+                                      pieces,
                                       limit,
                                       describe_fewer_pieces(facts.pattern)));
     }

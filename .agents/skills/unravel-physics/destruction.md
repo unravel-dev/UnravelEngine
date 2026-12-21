@@ -19,6 +19,37 @@ state `destructible_runtime.h`, the system `destruction_system.h`, the component
   graphics device passes `false` so no GPU buffers are made.
 - The cut is deterministic for a seed. The compile waits for the source model to compile; an
   uncompiled model fails the compile with an error.
+- Pieces per platform: a profile's `physics.max_destructible_pieces` (Max Destructible Pieces, 0 =
+  the recipe's count; phones and browsers start at 300) caps what its deploy cuts. The deploy step
+  "Cooking Destructibles" (`editor/core/deploy/destructible_variants.cpp`, the model of the foliage
+  cooks) cuts a variant into the profile's cache (`get_profile_destructible_folder`) only for a
+  destructible whose editor compile has more pieces; `cut_mesh_within` scales the recipe's counts
+  down by one share (`scale_piece_count`: radial rings and sectors, slice count, brick size, piece
+  count) and cuts again until it fits, so the layout stays the recipe's. The variant's manifest
+  carries `max_pieces=N`. The project audit's piece rule counts the pieces of each profile's build.
+- With more than one chunk, each chunk gets one hull around its pieces, unless that hull holds more
+  than 1.5 times their volume (`MAX_CHUNK_HULL_GROWTH`, a chunk bent around an opening): then its
+  pieces collide on their own hulls. A change to what the compile writes bumps
+  `get_format_version<destructible>()`, which recompiles every destructible. That version folds in
+  the mesh format's, so a change to how meshes save (or to their distance field bake) recompiles
+  destructibles too.
+- GI parts: when the source model has a distance field, the compile makes a binary tree of parts
+  per chunk: the chunk is the root (the first parts, one per chunk), and a part wider than
+  `GI_PART_SIZE` (0.5 m at the cut scale) splits at its pieces' median along its longest side, the
+  widest first, until at most `MAX_GI_PARTS` parts are unsplit. Every part, split or not, is an
+  unskinned submesh of `gi_mesh_data` with its own field and cards; the triangles are laid out
+  leaf after leaf, so a split part's submesh spans its halves' and no triangle is stored twice.
+  The mesh is in cut space (the object's space stretched by the cut scale, which the placement
+  undoes), so a field's voxels are as wide on every axis where the object is drawn. A part's
+  voxel is its longest side over `GI_PART_RESOLUTION` (8), finer where that leaves its thinnest
+  side fewer than `GI_PART_THICKNESS_VOXELS` (3, so a wall does not leak light), and never finer
+  than the model's own finest field voxel times the largest cut scale. A part's cards take its
+  slot's sidedness from the model's own cards (the cut faces follow the first slot unless the
+  recipe names an interior material), so GI finds them compiled. The tree stores about
+  twice the fields of its leaves alone, so that a mostly standing object puts a few large parts
+  into GI instead of every leaf with its cards. Parts list their pieces in `gi_part_pieces`
+  (each part one range) and never reorder the pieces: piece order is chunk order, and physics
+  depends on it.
 
 ## In play
 
@@ -42,6 +73,10 @@ state `destructible_runtime.h`, the system `destruction_system.h`, the component
   Bond health never grows back. `apply_damage_per_area` (explosions) takes its value off each
   bond times the weight, and throws what it breaks off as a blast does. Damage and a blast's
   throw fade by one rule, `get_reach_weight` (destruction_graph.h).
+- Shapes after a break (`sync_destructible_islands`): an island that holds a whole chunk with a
+  hull, none of whose pieces has a shape yet, collides on that hull, the held part as well as a
+  part that broke off; every other piece on its own hull. A chunk hull names no piece: a hit on
+  it lands on the nearest piece, and a ray reports `part` -1.
 - Islands split by breadth-first search over unbroken bonds. A part holding an anchored piece
   stays in its island, so held pieces stay one static part even with every bond broken.
   Islands that split off get dynamic bodies at once, moving as the part they left, plus their
@@ -100,8 +135,22 @@ state `destructible_runtime.h`, the system `destruction_system.h`, the component
   not static and ignores `bounds_anchor_`.
 - A bone is `T(island position) * R(island rotation) * S(scale)`; a clearing piece is scaled
   about its centre of mass.
+- `show_pieces` places the pieces only when an island's drawn frame or size, or the island
+  version, changed since the last draw (`drawn_islands`, `drawn_version`): a broken object at
+  rest gives the model no new bones, so its palettes keep their rows and it is no mover
+  (unravel-rendering, gpu-features.md "Skinned draws"). While some pieces move, the model
+  rebuilds and the palette buffer packs only the bones that changed
+  (`model_component::get_skinning_changes`).
 - `destruction::show_exploded` draws the pieces pushed apart in edit mode (the inspector's
   Explode slider); the first playing frame draws the object whole again.
+- GI: the pieces mesh is skinned, so GI places none of it. The asset's load makes the GI parts
+  mesh beside the pieces mesh (`prepare_gi_mesh`, GPU buffers for the card captures), and each
+  time the pieces are placed `show_pieces` gives the model the largest parts whose pieces all stand
+  in one island drawn at full size, at that island's frame times the inverse cut scale
+  (`model_component::set_pose_override_gi`): a part that does not stand whole gives its halves in
+  its place (`make_gi_parts`). `surface_cache_system` places
+  those parts in place of the drawn model's submeshes (identity bits 14 and 15). An unsplit part
+  that lost a piece, and debris clearing away, leave GI; a whole object keeps its model's field.
 
 ## Navigation
 

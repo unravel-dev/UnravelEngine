@@ -53,7 +53,11 @@
 #include <asset_compiler/audio_compression.h>
 #include <asset_compiler/texture_target.h>
 #include <asset_compiler/vorbis_encoder.h>
+#include <audit/audit_catalog.h>
+#include <audit/audit_config.h>
+#include <audit/audit_rules.h>
 #include <deploy/audio_variants.h>
+#include <deploy/destructible_variants.h>
 #include <deploy/foliage_variants.h>
 #include <deploy/profile.h>
 #include <deploy/profile_cache.h>
@@ -66,6 +70,7 @@
 #include <engine/audio/audio_clip.h>
 #include <engine/foliage/foliage_store.h>
 #include <engine/meta/foliage/foliage_type.hpp>
+#include <engine/meta/physics/destructible.hpp>
 #include <engine/meta/audio/audio_clip.hpp>
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/meta/assets/asset_importer_meta.hpp>
@@ -93,6 +98,7 @@ using namespace unravel::test;
 
 namespace
 {
+namespace audit = unravel::audit;
 namespace deployment = unravel::deployment;
 using unravel::deploy_settings;
 using unravel::settings;
@@ -1561,6 +1567,141 @@ void test_foliage_variants(const fs::path& root)
     fs::remove_all(editor_compiled, ec);
 }
 
+/// The folder under the tests' app protocol the destructible test writes its recipes to, and its compiled folder there.
+constexpr const char* DESTRUCTIBLE_TEST_FOLDER = "data/destructible_profile_tests";
+constexpr const char* DESTRUCTIBLE_TEST_COMPILED = "destructible_profile_tests";
+
+/// Writes a recipe of @p pieces pieces without a model to @p file, as a .destructible file: its compile cuts nothing.
+void write_destructible_recipe(const fs::path& file, std::uint32_t pieces)
+{
+    auto asset = std::make_shared<unravel::destructible>();
+    asset->recipe.piece_count = pieces;
+    fs::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    unravel::save_to_file(file.string(), asset);
+}
+
+/// Writes a compiled destructible of @p pieces pieces over @p file, leaving the manifest beside it as it was.
+void write_compiled_pieces(const fs::path& file, std::size_t pieces)
+{
+    auto asset = std::make_shared<unravel::destructible>();
+    asset->pieces.resize(pieces);
+    unravel::save_to_file_bin(file.string(), asset);
+}
+
+/// The project audit's piece issues for a destructible at @p key the editor cut into 40 pieces, shipped by an Android
+/// profile of @p root whose Max Destructible Pieces is @p limit, with a guideline of 10 pieces.
+auto audit_destructible_pieces(const fs::path& root, const std::string& key, int limit) -> std::vector<audit::issue>
+{
+    audit::input in;
+    in.project_root = root;
+    audit::asset_record asset;
+    asset.key = key;
+    audit::destructible_facts facts;
+    facts.pieces = 40;
+    asset.facts.destructible = facts;
+    in.assets = {asset};
+    audit::profile_record profile;
+    profile.name = "Android";
+    profile.platform = target_platform::android;
+    profile.deploy.deploy_target = target_platform::android;
+    profile.deploy.profile = profile.name;
+    profile.resolved.physics.max_destructible_pieces = limit;
+    deployment::content_entry entry;
+    entry.key = key;
+    entry.is_used = true;
+    entry.use = deployment::content_reason::scene;
+    profile.content.entries.push_back(entry);
+    profile.content.build_index();
+    in.profiles = {profile};
+    audit::config config;
+    const auto* rule = audit::find_rule(audit::rules::DESTRUCTIBLE_MANY_PIECES);
+    config.set_threshold(*rule, audit::thresholds::MAX_PIECES, target_platform::android, 10);
+    std::vector<audit::issue> issues;
+    audit::detail::rule_context context(in, config, issues);
+    audit::detail::check_assets(context);
+    return issues;
+}
+
+void test_destructible_variants(const fs::path& root)
+{
+    std::printf("test_destructible_variants\n");
+    constexpr const char* uid = "60000000-0000-4000-8000-000000000002";
+    const auto app_root = fs::resolve_protocol("app:/");
+    const auto source = app_root / DESTRUCTIBLE_TEST_FOLDER / "crate.destructible";
+    const auto key = std::string("app:/") + DESTRUCTIBLE_TEST_FOLDER + "/crate.destructible";
+    const auto editor_compiled = fs::resolve_protocol(ex::get_compiled_directory("app")) / DESTRUCTIBLE_TEST_COMPILED;
+    const auto editor_file = editor_compiled / "crate.destructible.asset";
+    fs::error_code ec;
+    fs::remove_all(app_root / DESTRUCTIBLE_TEST_FOLDER, ec);
+    fs::remove_all(editor_compiled, ec);
+    write_destructible_recipe(source, 40);
+    unravel::asset_database::database_t database;
+    unravel::asset_database::meta entry;
+    entry.location = key;
+    entry.meta.uid = hpp::uuid::from_string(uid).value();
+    database.emplace(entry.meta.uid, entry);
+    deploy_settings params;
+    params.profile = "Android";
+    params.deploy_target = target_platform::android;
+    settings runtime;
+    runtime.physics.max_destructible_pieces = 300;
+    const auto make_plan = [&](const deployment::left_out_assets& left_out = {})
+    {
+        return deployment::make_destructible_cook_plan(root, params, runtime, database, left_out);
+    };
+    const auto variants = deployment::get_profile_destructible_folder(root, "Android", "app");
+    const auto variant = variants / DESTRUCTIBLE_TEST_COMPILED / "crate.destructible.asset";
+
+    check(!deployment::make_destructible_cook_plan(root, params, runtime, {}, {}).has_work(),
+          "a project without destructibles and without destructible variants has no destructible cook");
+    // The editor's current file, cut into 40 pieces: the recipe has no model, so the pieces are written over it.
+    require(ac::compile_destructible(key, editor_file) && ac::is_destructible_compiled(key, editor_file),
+            "the editor's file compiles");
+    write_compiled_pieces(editor_file, 40);
+    std::uint32_t counted = 0;
+    check(unravel::load_piece_count_from_file_bin(editor_file.string(), counted) && counted == 40,
+          "the deploy reads the pieces of the editor's file from its first bytes");
+    auto plan = make_plan();
+    check(plan.max_pieces == 300 && plan.has_work(), "the plan takes the profile's Max Destructible Pieces");
+    auto report = deployment::cook_destructible_variants(plan);
+    check(report.failed.empty() && report.variants == 0 && report.compiled == 0,
+          "a destructible within the profile's limit ships the editor's file");
+
+    runtime.physics.max_destructible_pieces = 10;
+    report = deployment::cook_destructible_variants(make_plan());
+    check(report.failed.empty() && report.variants == 1 && report.compiled == 1 && is_present(variant),
+          "one the editor cut into more pieces than the limit gets a variant");
+    check(ac::is_destructible_compiled(key, variant, 10) && !ac::is_destructible_compiled(key, variant),
+          "its manifest names the limit, so it never passes for the editor's file");
+    report = deployment::cook_destructible_variants(make_plan());
+    check(report.compiled == 0 && report.variants == 1 && report.removed == 0, "a current variant is reused");
+    runtime.physics.max_destructible_pieces = 8;
+    report = deployment::cook_destructible_variants(make_plan());
+    check(report.compiled == 1 && ac::is_destructible_compiled(key, variant, 8) && count_files(variants) == 2,
+          "a lower limit cuts the variant again in place");
+    write_compiled_pieces(variant, 20);
+    const auto issues = audit_destructible_pieces(root, key, 8);
+    check(issues.size() == 1 && issues.front().message.find("cut into 20 pieces") != std::string::npos,
+          "the project audit reads the pieces of the profile's current cut, which can stay above its limit");
+    check(audit_destructible_pieces(root, key, 9).empty(),
+          "without a current cut it counts on the limit the deploy cuts to");
+    report = deployment::cook_destructible_variants(make_plan({fs::make_path_key(key)}));
+    check(report.variants == 0 && report.removed == 0 && is_present(variant),
+          "a left-out destructible is not cooked, and its variant is kept for a deploy that ships it");
+    runtime.physics.max_destructible_pieces = 0;
+    report = deployment::cook_destructible_variants(make_plan());
+    check(report.variants == 0 && report.compiled == 0 && count_files(variants) == 0,
+          "a profile without a limit ships the editor's file, its variant deleted");
+
+    write_text(source, "not a destructible");
+    runtime.physics.max_destructible_pieces = 10;
+    report = deployment::cook_destructible_variants(make_plan());
+    check(report.failed.size() == 1 && report.failed.front() == key, "a destructible that does not load fails its cook");
+    fs::remove_all(app_root / DESTRUCTIBLE_TEST_FOLDER, ec);
+    fs::remove_all(editor_compiled, ec);
+}
+
 void test_shader_cook(const fs::path& root)
 {
     std::printf("test_shader_cook\n");
@@ -1667,11 +1808,13 @@ void test_phone_runtime_values()
               phone.graphics.particles.force_half_resolution,
           "fewer reflection probe faces a frame and particles at half resolution");
     check(phone.assets.texture.default_max_size == base.assets.texture.default_max_size &&
-              phone.graphics.material_quality == base.graphics.material_quality,
-          "while the textures and the materials stay as the profile cooks them");
+              phone.graphics.material_quality == base.graphics.material_quality &&
+              phone.physics.max_destructible_pieces == base.physics.max_destructible_pieces,
+          "while the textures, the materials and the destructibles' pieces stay as the profile cooks them");
     auto android = deployment::resolve_settings(base, deployment::make_profile("Android", target_platform::android, base));
     android.assets = base.assets;
     android.graphics.material_quality = base.graphics.material_quality;
+    android.physics.max_destructible_pieces = base.physics.max_destructible_pieces;
     android.build = phone.build;
     check(android == phone, "the same values a new Android profile starts with, but for what a deploy cooks");
     auto lower = base;
@@ -1708,6 +1851,7 @@ void run_settings_profiles_suite(rtti::context& ctx)
         RUN_CASE(test_audio_variants(temp / "audio_variants"));
         RUN_CASE(test_audio_cook_other_sources(temp / "audio_sources"));
         RUN_CASE(test_foliage_variants(temp / "foliage_variants"));
+        RUN_CASE(test_destructible_variants(temp / "destructible_variants"));
         RUN_CASE(test_shader_cook(temp / "shaders"));
         RUN_CASE(test_web_profile(temp / "web"));
     }

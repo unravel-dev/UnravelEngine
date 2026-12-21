@@ -4625,7 +4625,8 @@ struct destructible_compound
 struct destructible
 {
     std::shared_ptr<const unravel::destructible> asset;
-    /// The whole object's collision while it has not broken: one shape on a static body.
+    /// The whole object's collision while it has not broken: one shape on a static body. Once the object broke it is
+    /// kept as the owner of the piece hulls its pieces' shapes take (piece_hulls).
     std::shared_ptr<destructible_compound> compound;
     b3ShapeId compound_shape{};
     /// The body of each island of the run-time state; body 0 is the whole object's.
@@ -4636,10 +4637,13 @@ struct destructible
     /// shape of its own.
     std::vector<b3ShapeId> piece_shapes;
     std::vector<uint32_t> piece_owners;
-    /// Per chunk, the one hull shape that stands in for its pieces on a broken-off part that holds them all, and that
-    /// part's island.
+    /// Per chunk, the one hull shape that stands in for its pieces on the island that holds them all, and that island.
     std::vector<b3ShapeId> chunk_shapes;
     std::vector<uint32_t> chunk_owners;
+    /// Per piece, its hull at the object's scale in a compound made already (find_scaled_piece_hulls): a shape takes it
+    /// as it is. Empty at scale 1, where the asset's own hulls fit, and where only a stretched copy fits.
+    std::vector<const b3HullData*> piece_hulls;
+    bool has_looked_for_piece_hulls{false};
     /// The scale the shapes were built at.
     math::vec3 scale{1.0f};
     /// Negative collision group of the object's small debris, which do not collide with each other.
@@ -4730,17 +4734,29 @@ auto is_same_surface(const b3SurfaceMaterial& a, const b3SurfaceMaterial& b) -> 
            a.customColor == b.customColor;
 }
 
+/// Whether a compound or a shape made at scale @p a fits an object at scale @p b.
+auto is_same_destructible_scale(const math::vec3& a, const math::vec3& b) -> bool
+{
+    return math::all(math::epsilonEqual(a, b, 1e-4f));
+}
+
+/// Whether @p scale is the one @p asset was cut at, which its compiled compound has.
+auto is_compiled_destructible_scale(const unravel::destructible& asset, const math::vec3& scale) -> bool
+{
+    return is_same_destructible_scale(scale, asset.recipe.get_cut_scale());
+}
+
 /// Builds the compound of @p asset's piece hulls at @p scale with @p surface: the compiled one when the scale is the
 /// one the asset was compiled for.
 auto make_destructible_compound(const std::shared_ptr<const unravel::destructible>& asset,
                                 const math::vec3& scale,
                                 const b3SurfaceMaterial& surface) -> std::shared_ptr<destructible_compound>
 {
+    APP_SCOPE_PERF("Physics/Box3D/Destructible Compound");
     auto made = std::make_shared<destructible_compound>();
     made->asset = asset;
     made->scale = scale;
-    const bool is_compiled_scale = math::all(math::epsilonEqual(scale, asset->recipe.get_cut_scale(), 1e-4f));
-    if(is_compiled_scale && !asset->compound_bytes.empty())
+    if(is_compiled_destructible_scale(*asset, scale) && !asset->compound_bytes.empty())
     {
         made->bytes.assign(asset->compound_bytes.data(), asset->compound_bytes.size());
     }
@@ -4785,7 +4801,7 @@ auto find_destructible_compound(world& w,
     {
         auto compound = entry.lock();
         if(compound && compound->asset.lock() == asset &&
-           math::all(math::epsilonEqual(compound->scale, scale, 1e-4f)) && is_same_surface(compound->surface, surface))
+           is_same_destructible_scale(compound->scale, scale) && is_same_surface(compound->surface, surface))
         {
             return compound;
         }
@@ -4817,6 +4833,8 @@ void release_destructible(destructible& parts)
     parts.chunk_owners.clear();
     parts.compound_shape = b3_nullShapeId;
     parts.compound.reset();
+    parts.piece_hulls.clear();
+    parts.has_looked_for_piece_hulls = false;
 }
 
 void destroy_destructible(entt::handle owner)
@@ -4855,6 +4873,48 @@ auto make_destructible_body(world& w, entt::handle owner, b3BodyType type, const
     return b3CreateBody(w.id, &def);
 }
 
+/**
+ * @brief Finds, once, the piece hulls a compound made already holds at the object's scale: the object's own compound,
+ *        kept from before it broke, or the asset's compiled one at the scale it was cut at. A shape made from one skips
+ *        the stretched copy Box3D makes of a hull at another scale. At scale 1 the asset's own hulls fit as they are.
+ */
+void find_scaled_piece_hulls(destructible& parts)
+{
+    if(parts.has_looked_for_piece_hulls)
+    {
+        return;
+    }
+    parts.has_looked_for_piece_hulls = true;
+    if(parts.scale == math::vec3(1.0f))
+    {
+        return;
+    }
+    const auto& asset = *parts.asset;
+    const auto piece_count = static_cast<uint32_t>(asset.pieces.size());
+    if(parts.compound)
+    {
+        parts.piece_hulls =
+            box3d::find_compound_piece_hulls(parts.compound->bytes.data(), parts.compound->bytes.size(), piece_count);
+    }
+    else if(is_compiled_destructible_scale(asset, parts.scale))
+    {
+        parts.piece_hulls =
+            box3d::find_compound_piece_hulls(asset.compound_bytes.data(), asset.compound_bytes.size(), piece_count);
+    }
+}
+
+/// A shape of @p hull stretched by @p scale: the hull as it is at scale 1, a stretched copy at any other.
+auto create_scaled_hull_shape(b3BodyId body, const b3ShapeDef& def, const uint8_t* hull, const math::vec3& scale)
+    -> b3ShapeId
+{
+    const auto* data = reinterpret_cast<const b3HullData*>(hull);
+    if(scale == math::vec3(1.0f))
+    {
+        return b3CreateHullShape(body, &def, data);
+    }
+    return b3CreateTransformedHullShape(body, &def, data, box3d::identity_transform(), box3d::to_b3(scale));
+}
+
 /// Gives @p piece a hull shape on @p body, at the object's scale.
 auto add_destructible_piece_shape(const destructible& parts, b3BodyId body, b3ShapeDef def, uint32_t piece) -> b3ShapeId
 {
@@ -4864,11 +4924,11 @@ auto add_destructible_piece_shape(const destructible& parts, b3BodyId body, b3Sh
         return b3_nullShapeId;
     }
     def.baseMaterial.userMaterialId = encode_destructible_piece(def.baseMaterial.userMaterialId, piece);
-    return b3CreateTransformedHullShape(body,
-                                        &def,
-                                        reinterpret_cast<const b3HullData*>(bytes),
-                                        box3d::identity_transform(),
-                                        box3d::to_b3(parts.scale));
+    if(piece < parts.piece_hulls.size() && parts.piece_hulls[piece] != nullptr)
+    {
+        return b3CreateHullShape(body, &def, parts.piece_hulls[piece]);
+    }
+    return create_scaled_hull_shape(body, def, bytes, parts.scale);
 }
 
 /**
@@ -4920,7 +4980,8 @@ auto is_island_simulated(const destructible_runtime& runtime, uint32_t index) ->
     return runtime.is_live(index) && index < runtime.islands.size();
 }
 
-/// Drops the whole object's compound once the object broke: its pieces get shapes of their own.
+/// Takes the whole object's compound shape off once the object broke: its chunks and pieces get shapes of their own.
+/// The compound stays, as the owner of the hulls those shapes take.
 void drop_destructible_compound(const destructible_runtime& runtime, destructible& parts)
 {
     if(B3_IS_NULL(parts.compound_shape))
@@ -4939,7 +5000,6 @@ void drop_destructible_compound(const destructible_runtime& runtime, destructibl
         b3DestroyShape(parts.compound_shape, false);
     }
     parts.compound_shape = b3_nullShapeId;
-    parts.compound.reset();
     std::fill(parts.piece_owners.begin(), parts.piece_owners.end(), no_destructible_island);
 }
 
@@ -4958,15 +5018,28 @@ auto is_chunk_in_island(const destructible_runtime& runtime, const destructible&
     return true;
 }
 
+/// Whether chunk @p c has a shape that leaves its body: its island split or is cleared.
+auto is_chunk_shape_leaving(const destructible_runtime& runtime, const destructible& parts, uint32_t c) -> bool
+{
+    const uint32_t owner = parts.chunk_owners[c];
+    return owner != no_destructible_island &&
+           !(is_island_simulated(runtime, owner) && is_chunk_in_island(runtime, parts, c, owner));
+}
+
+/// The island whose body piece @p p's shape belongs on: its own while it is simulated, none once it is cleared.
+auto get_wanted_piece_owner(const destructible_runtime& runtime, uint32_t p) -> uint32_t
+{
+    const uint32_t island = runtime.graph.get_island_of(p);
+    return is_island_simulated(runtime, island) ? island : no_destructible_island;
+}
+
 /// Takes away the chunk shapes whose chunk lost a piece or whose island is cleared: their pieces get shapes of their
 /// own where they are still simulated.
 void release_split_chunk_shapes(const destructible_runtime& runtime, destructible& parts)
 {
     for(uint32_t c = 0; c < parts.chunk_owners.size(); ++c)
     {
-        const uint32_t owner = parts.chunk_owners[c];
-        if(owner == no_destructible_island ||
-           (is_island_simulated(runtime, owner) && is_chunk_in_island(runtime, parts, c, owner)))
+        if(!is_chunk_shape_leaving(runtime, parts, c))
         {
             continue;
         }
@@ -4984,14 +5057,14 @@ void release_split_chunk_shapes(const destructible_runtime& runtime, destructibl
     }
 }
 
-/// Gives each broken-off part that holds a whole chunk, none of whose pieces has a shape yet, the chunk's one hull in
-/// place of a hull per piece. Marks the islands it gave shapes in @p touched.
+/// Gives each island that holds a whole chunk, none of whose pieces has a shape yet, the chunk's one hull in place of
+/// a hull per piece: the part that stands keeps a shape per chunk it did not lose a piece of, as a part that broke off
+/// does. Marks the islands it gave shapes in @p touched.
 void add_chunk_shapes(const destructible_runtime& runtime,
                       destructible& parts,
                       const destructible_shape_defs& defs,
                       std::vector<uint8_t>& touched)
 {
-    const auto& islands = runtime.graph.get_islands();
     for(uint32_t c = 0; c < parts.chunk_owners.size(); ++c)
     {
         const auto& item = parts.asset->chunks[c];
@@ -5001,10 +5074,9 @@ void add_chunk_shapes(const destructible_runtime& runtime,
             continue;
         }
         const uint32_t island = runtime.graph.get_island_of(item.first_piece);
-        const bool is_free_chunk = is_island_simulated(runtime, island) && !islands[island].anchored &&
-                                   island < parts.bodies.size() && B3_IS_NON_NULL(parts.bodies[island]) &&
-                                   is_chunk_in_island(runtime, parts, c, island);
-        if(!is_free_chunk)
+        const bool is_whole_chunk = is_island_simulated(runtime, island) && island < parts.bodies.size() &&
+                                    B3_IS_NON_NULL(parts.bodies[island]) && is_chunk_in_island(runtime, parts, c, island);
+        if(!is_whole_chunk)
         {
             continue;
         }
@@ -5021,11 +5093,7 @@ void add_chunk_shapes(const destructible_runtime& runtime,
         }
         // The chunk's hull names no piece: a hit on it lands on the piece nearest the point.
         const b3ShapeDef& def = defs.get(runtime.islands[island].is_small);
-        parts.chunk_shapes[c] = b3CreateTransformedHullShape(parts.bodies[island],
-                                                             &def,
-                                                             reinterpret_cast<const b3HullData*>(bytes),
-                                                             box3d::identity_transform(),
-                                                             box3d::to_b3(parts.scale));
+        parts.chunk_shapes[c] = create_scaled_hull_shape(parts.bodies[island], def, bytes, parts.scale);
         parts.chunk_owners[c] = island;
         std::fill(first, first + item.piece_count, island);
         touched[island] = 1;
@@ -5037,9 +5105,7 @@ void release_moved_piece_shapes(const destructible_runtime& runtime, destructibl
 {
     for(uint32_t p = 0; p < parts.piece_owners.size(); ++p)
     {
-        const uint32_t island = runtime.graph.get_island_of(p);
-        const uint32_t wanted = is_island_simulated(runtime, island) ? island : no_destructible_island;
-        if(parts.piece_owners[p] == wanted)
+        if(parts.piece_owners[p] == get_wanted_piece_owner(runtime, p))
         {
             continue;
         }
@@ -5049,6 +5115,95 @@ void release_moved_piece_shapes(const destructible_runtime& runtime, destructibl
         }
         parts.piece_shapes[p] = b3_nullShapeId;
         parts.piece_owners[p] = no_destructible_island;
+    }
+}
+
+/// A body taken out of the world while most of its shapes come off, with the velocities it goes on with.
+struct emptied_body
+{
+    b3BodyId body{};
+    b3Vec3 linear_velocity{};
+    b3Vec3 angular_velocity{};
+};
+
+/// Takes out of the world the bodies that lose more shapes than they keep. Taking a shape off a body in the world walks
+/// all of the body's contacts; out of the world it has none, so they go in one sweep however many shapes leave.
+void take_out_emptied_bodies(const destructible_runtime& runtime,
+                             const destructible& parts,
+                             std::vector<emptied_body>& emptied)
+{
+    thread_local std::vector<uint32_t> leaving;
+    leaving.assign(parts.bodies.size(), 0);
+    for(uint32_t p = 0; p < parts.piece_owners.size(); ++p)
+    {
+        const uint32_t owner = parts.piece_owners[p];
+        if(owner < leaving.size() && B3_IS_NON_NULL(parts.piece_shapes[p]) && owner != get_wanted_piece_owner(runtime, p))
+        {
+            ++leaving[owner];
+        }
+    }
+    for(uint32_t c = 0; c < parts.chunk_owners.size(); ++c)
+    {
+        if(parts.chunk_owners[c] < leaving.size() && is_chunk_shape_leaving(runtime, parts, c))
+        {
+            ++leaving[parts.chunk_owners[c]];
+        }
+    }
+    for(uint32_t i = 0; i < leaving.size(); ++i)
+    {
+        const b3BodyId body = parts.bodies[i];
+        if(leaving[i] == 0 || B3_IS_NULL(body) || !b3Body_IsValid(body) ||
+           2 * leaving[i] <= static_cast<uint32_t>(b3Body_GetShapeCount(body)))
+        {
+            continue;
+        }
+        emptied.push_back({body, b3Body_GetLinearVelocity(body), b3Body_GetAngularVelocity(body)});
+        b3Body_Disable(body);
+    }
+}
+
+/// Puts the bodies take_out_emptied_bodies took out back into the world, moving as they did.
+void put_back_emptied_bodies(const std::vector<emptied_body>& emptied)
+{
+    for(const auto& item : emptied)
+    {
+        b3Body_Enable(item.body);
+        if(b3Body_GetType(item.body) == b3_dynamicBody)
+        {
+            b3Body_SetLinearVelocity(item.body, item.linear_velocity);
+            b3Body_SetAngularVelocity(item.body, item.angular_velocity);
+        }
+    }
+}
+
+/// Takes the shapes of pieces whose island changed off the bodies that still stand.
+void release_left_shapes(const destructible_runtime& runtime, destructible& parts)
+{
+    thread_local std::vector<emptied_body> emptied;
+    emptied.clear();
+    take_out_emptied_bodies(runtime, parts, emptied);
+    release_split_chunk_shapes(runtime, parts);
+    release_moved_piece_shapes(runtime, parts);
+    put_back_emptied_bodies(emptied);
+}
+
+/// Destroys the bodies of the islands being cleared, their shapes with them: one sweep of a body's contacts, where
+/// taking its shapes off one by one walks them for each shape.
+void destroy_cleared_island_bodies(destructible_runtime& runtime, destructible& parts)
+{
+    for(uint32_t i = 0; i < parts.bodies.size(); ++i)
+    {
+        if(is_island_simulated(runtime, i))
+        {
+            continue;
+        }
+        auto& body = parts.bodies[i];
+        if(B3_IS_NON_NULL(body) && b3Body_IsValid(body))
+        {
+            b3DestroyBody(body);
+        }
+        body = b3_nullBodyId;
+        runtime.islands[i].has_body = false;
     }
 }
 
@@ -5091,6 +5246,42 @@ auto make_island_body(world& w, entt::handle owner, destructible_runtime& runtim
     return body;
 }
 
+/// Gives each simulated island that has no body one, moving as the part it broke off.
+void make_new_island_bodies(world& w, entt::handle owner, destructible_runtime& runtime, destructible& parts)
+{
+    for(uint32_t i = 0; i < parts.bodies.size(); ++i)
+    {
+        auto& body = parts.bodies[i];
+        if(is_island_simulated(runtime, i) && (B3_IS_NULL(body) || !b3Body_IsValid(body)))
+        {
+            body = make_island_body(w, owner, runtime, parts, i);
+            parts.versions[i] = UINT32_MAX;
+        }
+    }
+}
+
+/// Makes the body of each simulated island static while the island is held and dynamic once nothing holds it: the
+/// whole object's static body falls when its last hold breaks.
+void set_island_body_types(destructible_runtime& runtime, destructible& parts)
+{
+    const auto& islands = runtime.graph.get_islands();
+    for(uint32_t i = 0; i < parts.bodies.size(); ++i)
+    {
+        const b3BodyId body = parts.bodies[i];
+        if(!is_island_simulated(runtime, i) || B3_IS_NULL(body))
+        {
+            continue;
+        }
+        runtime.islands[i].has_body = true;
+        const b3BodyType wanted = islands[i].anchored ? b3_staticBody : b3_dynamicBody;
+        if(b3Body_GetType(body) != wanted)
+        {
+            b3Body_SetType(body, wanted);
+            parts.versions[i] = UINT32_MAX;
+        }
+    }
+}
+
 /**
  * @brief Makes the bodies of a destructible match the islands of its run-time state: new islands get bodies moving as
  *        the part they broke off, islands that lost pieces lose their shapes, cleared ones lose their bodies.
@@ -5114,38 +5305,13 @@ void sync_destructible_islands(world& w, entt::handle owner, destructible_compon
         runtime.built_version = runtime.version;
         return;
     }
-    release_split_chunk_shapes(runtime, parts);
-    release_moved_piece_shapes(runtime, parts);
-
-    for(uint32_t i = 0; i < island_count; ++i)
-    {
-        auto& body = parts.bodies[i];
-        const bool has_body = B3_IS_NON_NULL(body) && b3Body_IsValid(body);
-        if(!is_island_simulated(runtime, i))
-        {
-            if(has_body)
-            {
-                b3DestroyBody(body);
-            }
-            body = b3_nullBodyId;
-            runtime.islands[i].has_body = false;
-            continue;
-        }
-        if(!has_body)
-        {
-            body = make_island_body(w, owner, runtime, parts, i);
-            parts.versions[i] = UINT32_MAX;
-            continue;
-        }
-        runtime.islands[i].has_body = true;
-        // The whole object's static body falls once nothing holds it.
-        const b3BodyType wanted = islands[i].anchored ? b3_staticBody : b3_dynamicBody;
-        if(b3Body_GetType(body) != wanted)
-        {
-            b3Body_SetType(body, wanted);
-            parts.versions[i] = UINT32_MAX;
-        }
-    }
+    // New islands get their bodies first: one moves as the part it broke off, whose body may go with it being cleared.
+    make_new_island_bodies(w, owner, runtime, parts);
+    // Shapes whose body went with a cleared island are gone already: the release passes over them.
+    destroy_cleared_island_bodies(runtime, parts);
+    release_left_shapes(runtime, parts);
+    set_island_body_types(runtime, parts);
+    find_scaled_piece_hulls(parts);
 
     // The run-time state keeps the component's mass, which may have changed while playing.
     runtime.density = comp.get_mass() / parts.asset->get_total_volume();
@@ -5472,6 +5638,7 @@ void collect_destructible_hits(world& w, entt::registry& registry)
     {
         return;
     }
+    APP_SCOPE_PERF("Physics/Box3D/Destructible Hits");
     const b3ContactEvents events = b3World_GetContactEvents(w.id);
     thread_local std::vector<destructible_hit> hits;
     hits.clear();
@@ -6014,6 +6181,7 @@ void box3d_backend::sync_destructible(entt::handle entity)
     {
         return;
     }
+    APP_SCOPE_PERF("Physics/Box3D/Rebuild Destructible");
     box3d::sync_destructible_component(*world, *comp);
 }
 
@@ -6703,11 +6871,14 @@ void box3d_backend::sync_to_physics(rtti::context& ctx, delta_t step_dt)
         {
             box3d::sync_ragdoll(world, ragdoll.get_owner(), ragdoll, dt);
         });
-    registry.view<destructible_component, active_component>().each(
-        [&](auto e, auto&& destructible, auto&& active_comp)
-        {
-            box3d::sync_destructible_component(world, destructible);
-        });
+    {
+        APP_SCOPE_PERF("Physics/Box3D/Sync Destructibles");
+        registry.view<destructible_component, active_component>().each(
+            [&](auto e, auto&& destructible, auto&& active_comp)
+            {
+                box3d::sync_destructible_component(world, destructible);
+            });
+    }
 }
 
 void box3d_backend::simulate(delta_t step_dt)
@@ -6779,11 +6950,14 @@ void box3d_backend::sync_from_physics(rtti::context& ctx)
         {
             box3d::read_ragdoll(comp, ragdoll);
         });
-    registry.view<destructible_component, box3d::destructible, active_component>().each(
-        [&](auto e, auto&& comp, auto&& parts, auto&& active_comp)
-        {
-            box3d::read_destructible(comp, parts);
-        });
+    {
+        APP_SCOPE_PERF("Physics/Box3D/Read Destructibles");
+        registry.view<destructible_component, box3d::destructible, active_component>().each(
+            [&](auto e, auto&& comp, auto&& parts, auto&& active_comp)
+            {
+                box3d::read_destructible(comp, parts);
+            });
+    }
 }
 
 void box3d_backend::dispatch_contacts(rtti::context& ctx)

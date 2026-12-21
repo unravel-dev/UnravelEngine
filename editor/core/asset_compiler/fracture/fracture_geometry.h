@@ -137,4 +137,7 @@ auto triangle_overlap(const std::array<math::vec2, 3>& a, const std::array<math:
 /// Two unit vectors that make a right-handed frame with @p normal: cross(u, v) == normal.
 void plane_basis(const math::vec3& normal, math::vec3& u, math::vec3& v);
 
+/// The axis of @p size's largest component, the first of equal ones.
+auto largest_axis(const math::vec3& size) -> int;
+
 } // namespace unravel::fracture

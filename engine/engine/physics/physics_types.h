@@ -210,7 +210,8 @@ struct raycast_hit
     math::vec3 normal{};
     /// How far the cast traveled along its direction, taken as unit length, before the hit, in meters.
     float distance{};
-    /// The piece of a destructible that was hit, -1 for anything else or a broken-off part that collides as one shape.
+    /// The piece of a destructible that was hit, -1 for anything else or a group of pieces that collides as one shape
+    /// (a chunk, or a part that broke off).
     int part{-1};
 };
 

@@ -505,15 +505,6 @@ auto normalize_or(const math::vec3& direction, const math::vec3& fallback) -> ma
     return length > 1e-12f ? direction / length : fallback;
 }
 
-/// @p v stretched by @p scale: its position by the scale, its normal by the inverse, its tangent by the scale.
-auto scale_vertex(vertex v, const math::vec3& scale) -> vertex
-{
-    v.position *= scale;
-    v.normal = normalize_or(v.normal / scale, v.normal);
-    v.tangent = math::vec4(normalize_or(math::vec3(v.tangent) * scale, math::vec3(v.tangent)), v.tangent.w);
-    return v;
-}
-
 auto scale_source(const source_mesh& mesh, const math::vec3& scale) -> source_mesh
 {
     source_mesh out = mesh;
@@ -780,6 +771,15 @@ auto cut_mesh_in_own_space(const source_mesh& mesh, const destructible_recipe& r
 
 } // namespace fracture_detail
 
+auto scale_vertex(vertex v, const math::vec3& scale) -> vertex
+{
+    v.position *= scale;
+    v.normal = fracture_detail::normalize_or(v.normal / scale, v.normal);
+    v.tangent =
+        math::vec4(fracture_detail::normalize_or(math::vec3(v.tangent) * scale, math::vec3(v.tangent)), v.tangent.w);
+    return v;
+}
+
 auto cut_mesh(const source_mesh& mesh, const destructible_recipe& recipe) -> result
 {
     using namespace fracture_detail;
@@ -790,6 +790,131 @@ auto cut_mesh(const source_mesh& mesh, const destructible_recipe& recipe) -> res
     }
     auto cut = cut_mesh_in_own_space(scale_source(mesh, scale), recipe);
     unscale_result(cut, scale);
+    return cut;
+}
+
+namespace
+{
+/// The cuts a limit on the pieces tries before it keeps the fewest it got.
+constexpr int MAX_PIECE_LIMIT_CUTS = 4;
+/// The share of the limit a cut again aims at: parts of a piece that do not touch become pieces of their own, so a
+/// recipe's counts are not exactly its pieces.
+constexpr float PIECE_LIMIT_AIM = 0.9f;
+
+/// @p count times @p share, rounded, at least @p least and at most @p count.
+auto scale_count(std::uint32_t count, float share, std::uint32_t least) -> std::uint32_t
+{
+    const auto scaled = std::uint32_t(std::max(0.0f, std::round(float(count) * share)));
+    return std::min(count, std::max(least, scaled));
+}
+
+/// The sides of a brick (length, height, depth) along which a model of @p size holds more than one brick, as the
+/// bricks pattern lays them: length along the longer horizontal side, height upwards. With no size known, or no side
+/// holding more than one, the length and the height, as across a wall one brick deep.
+auto get_brick_spans(const math::vec3& size, const math::vec3& brick) -> math::bvec3
+{
+    const math::vec3 extent(std::max(size.x, size.z), size.y, std::min(size.x, size.z));
+    const auto spans = math::greaterThan(extent, brick * 1.001f);
+    return math::any(spans) ? spans : math::bvec3(true, true, false);
+}
+
+/// The size of @p mesh's bounds, stretched by @p scale as cut_mesh cuts it.
+auto get_cut_size(const source_mesh& mesh, const math::vec3& scale) -> math::vec3
+{
+    if(mesh.vertices.empty())
+    {
+        return math::vec3(0.0f);
+    }
+    math::vec3 low = mesh.vertices.front().position;
+    math::vec3 high = low;
+    for(const auto& v : mesh.vertices)
+    {
+        low = math::min(low, v.position);
+        high = math::max(high, v.position);
+    }
+    return (high - low) * math::abs(scale);
+}
+
+/// Whether @p a and @p b cut the same pieces of the same model: their counts and brick sizes are the same.
+auto cuts_same_pieces(const destructible_recipe& a, const destructible_recipe& b) -> bool
+{
+    return a.piece_count == b.piece_count && a.radial_rings == b.radial_rings && a.radial_sectors == b.radial_sectors &&
+           a.slice_count == b.slice_count && a.brick_size == b.brick_size;
+}
+} // namespace
+
+auto scale_piece_count(destructible_recipe recipe, float share, const math::vec3& size) -> destructible_recipe
+{
+    share = std::isfinite(share) ? std::clamp(share, 0.0f, 1.0f) : 1.0f;
+    switch(recipe.pattern)
+    {
+        case fracture_pattern::radial:
+        {
+            // Rings times sectors: each takes the root of the share, so the pattern keeps its proportions.
+            const float side = std::sqrt(share);
+            recipe.radial_rings = scale_count(recipe.radial_rings, side, 1);
+            recipe.radial_sectors = scale_count(recipe.radial_sectors, side, 3);
+            break;
+        }
+        case fracture_pattern::slices:
+            recipe.slice_count = scale_count(recipe.slice_count, share, 1);
+            break;
+        case fracture_pattern::bricks:
+        {
+            // Only the sides the model holds more than one brick across cut fewer when the brick grows along them.
+            const auto spans = get_brick_spans(size, recipe.brick_size);
+            const int sides = int(spans.x) + int(spans.y) + int(spans.z);
+            const float grow = std::pow(std::max(share, 1e-4f), -1.0f / float(sides));
+            for(int axis = 0; axis < 3; ++axis)
+            {
+                if(spans[axis])
+                {
+                    recipe.brick_size[axis] *= grow;
+                }
+            }
+            break;
+        }
+        case fracture_pattern::uniform:
+        case fracture_pattern::clustered:
+        default:
+            recipe.piece_count = scale_count(recipe.piece_count, share, 1);
+            break;
+    }
+    return recipe;
+}
+
+auto cut_mesh_within(const source_mesh& mesh, const destructible_recipe& recipe, std::uint32_t max_pieces) -> result
+{
+    auto cut = cut_mesh(mesh, recipe);
+    if(max_pieces == 0)
+    {
+        return cut;
+    }
+    auto last = recipe;
+    const auto size = get_cut_size(mesh, recipe.get_cut_scale());
+    float share = 1.0f;
+    for(int attempt = 0; attempt < MAX_PIECE_LIMIT_CUTS && cut.pieces.size() > max_pieces; ++attempt)
+    {
+        share *= float(max_pieces) / float(cut.pieces.size()) * PIECE_LIMIT_AIM;
+        auto fewer = scale_piece_count(recipe, share, size);
+        if(cuts_same_pieces(fewer, last))
+        {
+            break;
+        }
+        auto fewer_cut = cut_mesh(mesh, fewer);
+        if(fewer_cut.pieces.empty())
+        {
+            break;
+        }
+        cut = std::move(fewer_cut);
+        last = std::move(fewer);
+    }
+    if(cut.pieces.size() > max_pieces)
+    {
+        cut.warnings.push_back(fmt::format("This build cuts at most {} pieces, but the recipe cuts {} at its fewest.",
+                                           max_pieces,
+                                           cut.pieces.size()));
+    }
     return cut;
 }
 

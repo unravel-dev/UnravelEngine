@@ -12,7 +12,8 @@
  *   - scene rules: missing references named by entity, components a profile's limits turn off;
  *   - a mesh a Foliage Type draws without Preserve Area, one issue naming every type that draws it;
  *   - destructibles: their pieces and what their cut found read from the compiled file, one cut into more pieces than
- *     the platform's guideline, one whose model has holes, and the debris bodies phones and browsers start with;
+ *     the platform's guideline in its build (no more than the profile's Max Destructible Pieces), one whose model has
+ *     holes, and the debris bodies and piece limit phones and browsers start with;
  *   - code rules: the analysis tool on a compiled script finds every rule's pattern on the update method's path, a
  *     cached lambda is no allocation, and findings of one method and target make one issue;
  *   - deploy reports: files listed with their categories, two reports compared.
@@ -559,6 +560,18 @@ void test_destructible_piece_rule()
     check(!has_issue_for(raised_issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, crate, "Android") &&
               has_issue_for(raised_issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, crate, "Web"),
           "a guideline the project raises for one platform reports by it there alone");
+
+    // A profile's Max Destructible Pieces is what its deploy cuts every destructible into at most.
+    in.profiles[1].resolved.physics.max_destructible_pieces = 300;
+    in.profiles[2].resolved.physics.max_destructible_pieces = 400;
+    const auto limited_issues = check_with(in, &audit::detail::check_assets);
+    check(!has_issue_for(limited_issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, crate, "Android") &&
+              !has_issue_for(limited_issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, wall, "Android"),
+          "a phone profile whose deploy cuts no more than its guideline reports none");
+    const auto* wall_web = find_issue_for(limited_issues, audit::rules::DESTRUCTIBLE_MANY_PIECES, wall, "Web");
+    check(wall_web != nullptr && contains(wall_web->message, "cut into 400 pieces in this platform's build") &&
+              contains(wall_web->message, "Max Destructible Pieces"),
+          "a limit above the guideline reports the pieces its build has, and the limit to lower");
 }
 
 void test_destructible_open_mesh_rule()
@@ -669,6 +682,51 @@ void test_debris_bodies_setting()
     lower.physics.max_debris_bodies = 32;
     deployment::apply_phone_runtime_values(lower);
     check(lower.physics.max_debris_bodies == 32, "a phone's browser keeps a budget below the phone's start");
+}
+
+void test_destructible_pieces_setting()
+{
+    unravel::settings base;
+    const auto start_for = [&base](const std::string& name, target_platform platform)
+    {
+        return deployment::resolve_settings(base, deployment::make_profile(name, platform, base));
+    };
+    auto android = make_profile("Android", target_platform::android, {});
+    android.start = start_for("Android", target_platform::android);
+    auto web = make_profile("Web", target_platform::web, {});
+    web.start = start_for("Web", target_platform::web);
+    check(start_for("Desktop", target_platform::desktop).physics.max_destructible_pieces == 0 &&
+              android.start.physics.max_destructible_pieces == 300 && web.start.physics.max_destructible_pieces == 300,
+          "a desktop profile keeps every recipe's pieces, a phone and a browser profile start at 300");
+    auto kept = base;
+    kept.physics.max_destructible_pieces = 120;
+    check(deployment::resolve_settings(kept, deployment::make_profile("Android", target_platform::android, kept))
+                  .physics.max_destructible_pieces == 120,
+          "a project limit below the phone's is kept");
+
+    audit::input in;
+    android.resolved = android.start;
+    android.resolved.physics.max_destructible_pieces = 0;
+    web.resolved = web.start;
+    in.profiles = {android, web};
+    const auto issues = check_with(in, &audit::detail::check_settings);
+    const auto found = std::find_if(issues.begin(),
+                                    issues.end(),
+                                    [](const audit::issue& item)
+                                    {
+                                        return item.rule == audit::rules::COSTLIER_THAN_START &&
+                                               item.where.key == "physics/max_destructible_pieces";
+                                    });
+    require(found != issues.end(), "a phone profile without a piece limit is reported");
+    check(found->profiles == std::vector<std::string>{"Android"} &&
+              contains(found->message,
+                       "Physics > Max Destructible Pieces is 0 (no limit), where a new profile of its platform starts "
+                       "with 300."),
+          "no limit costs more than any: " + found->message);
+    check(std::count_if(issues.begin(),
+                        issues.end(),
+                        [](const audit::issue& item) { return item.where.key == "physics/max_destructible_pieces"; }) == 1,
+          "a browser profile at its start is not reported");
 }
 
 void test_texture_rules()
@@ -2648,6 +2706,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_destructible_piece_rule());
         RUN_CASE(test_destructible_open_mesh_rule());
         RUN_CASE(test_debris_bodies_setting());
+        RUN_CASE(test_destructible_pieces_setting());
         RUN_CASE(test_code_grouping());
         RUN_CASE(test_code_tool(temp / "code"));
         RUN_CASE(test_deploy_reports(temp / "deploy"));

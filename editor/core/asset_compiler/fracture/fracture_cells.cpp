@@ -20,11 +20,6 @@ constexpr std::uint32_t plane_kind_brick = 4;
 constexpr std::uint32_t max_pieces = 10000;
 constexpr std::uint32_t max_chunks = 256;
 
-auto largest_axis(const math::vec3& size) -> int
-{
-    return size.x >= size.y && size.x >= size.z ? 0 : (size.y >= size.z ? 1 : 2);
-}
-
 auto smallest_axis(const math::vec3& size) -> int
 {
     return size.x <= size.y && size.x <= size.z ? 0 : (size.y <= size.z ? 1 : 2);

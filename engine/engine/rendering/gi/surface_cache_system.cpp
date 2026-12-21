@@ -864,6 +864,11 @@ void surface_cache_system::walk_scene(scene& scn)
             {
                 return;
             }
+            if(const auto* override_gi = model_comp.get_pose_override_gi())
+            {
+                walk_pose_override_gi(scn, uint64_t(static_cast<uint32_t>(entity)) << 32u, mdl, *override_gi);
+                return;
+            }
             // LOD0 always. The field is already a coarse approximation of the surface, so
             // tracing against a simplified LOD would compound two independent approximations
             // and make occlusion depend on camera distance -- which would break world-space
@@ -898,91 +903,22 @@ void surface_cache_system::walk_scene(scene& scn)
             // from GI while still rendering normally.
             const auto& submesh_transforms = model_comp.get_submesh_transforms();
             const math::mat4& world_transform = transform_comp.get_transform_global().get_matrix();
-            const uint32_t sdf_count = mesh_ptr->get_sdf_count();
             const uint64_t entity_key = uint64_t(static_cast<uint32_t>(entity)) << 32u;
             const size_t submesh_count = mesh_ptr->get_submeshes_count();
             for(uint32_t submesh_index = 0; submesh_index < uint32_t(submesh_count); ++submesh_index)
             {
-                const auto* submesh = mesh_ptr->get_submesh(submesh_index);
-                if(submesh == nullptr)
+                // Banded at the ENTITY's transform. A submesh drawn at several node transforms is banded by the entity
+                // rather than per placement: the field is shared by all of them, so there is one level to choose, and
+                // the placements are offsets within one model rather than scattered across the world.
+                const auto surface = acquire_submesh_surface(mdl, mesh_ptr, mesh_handle.uid(), submesh_index, world_transform);
+                if(!surface)
                 {
                     continue;
                 }
-                // ONE material resolve per submesh (every instance of a submesh is drawn with the
-                // same material), decoded once per material per frame, and shared by both paths
-                // below. Hoisted above acquire_field because the material can veto the placement
-                // outright, and a vetoed submesh must not take an atlas slot.
-                const material::sptr submesh_material = resolve_submesh_material(mdl, *mesh_ptr, submesh_index);
-                const material_summary& material = summarize_material(submesh_material);
-                // THE ONE DEFINITION of "has a field", so the two paths below stay disjoint and no
-                // submesh falls through both. Skinned submeshes never place a field, even when
-                // the compiled asset carries one: the field is bind-pose geometry and pinning it
-                // to the entity's root transform drags a rigid statue through the clipmap in a
-                // pose the character is not in - deforming geometry receives GI without
-                // contributing.
-                // Translucent submeshes never occlude either: a see-through surface transmits
-                // light, so a field there blocks bounces that should pass straight through -
-                // glass that darkens the room behind it. Decided here rather than only at bake
-                // time because the material is a property of the INSTANCE (a component can
-                // override it), so the same compiled mesh may be opaque in one placement and
-                // translucent in another. A masked one stays: it is opaque wherever it is not discarded.
-                const bool has_field =
-                    submesh_index < sdf_count && !submesh->skinned && !material.is_translucent;
                 const uint64_t submesh_key = entity_key | (uint64_t(submesh_index) << 16u);
-                if(!has_field)
-                {
-                    continue;
-                }
-                // World bounds of the submesh at the ENTITY's transform. A submesh drawn at several
-                // node transforms is banded by the entity rather than per placement: the field is
-                // shared by all of them, so there is one level to choose, and the placements are
-                // offsets within one model rather than scattered across the world.
-                const math::bbox submesh_world_bounds = math::bbox::mul(submesh->bbox, world_transform);
-                const auto acquired = acquire_field(mesh_handle.uid(),
-                                                    *mesh_ptr,
-                                                    submesh_index,
-                                                    compute_wanted_mip(submesh_world_bounds));
-                const uint32_t header_index = acquired.header_index;
-                if(header_index == sdf_atlas::invalid_index)
-                {
-                    continue;
-                }
-                // The level the atlas actually took, which under pressure is not the finest one.
-                // Its bounds and voxel differ from the finest level's, and those are what the
-                // placement and the tracer must agree on.
-                const auto& sdf = mesh_ptr->get_sdf(submesh_index, acquired.mip_level);
-                const placed_field field{header_index,
-                                         &sdf,
-                                         acquired.coarse_header_index,
-                                         acquired.coarse_header_index != sdf_atlas::invalid_index
-                                             ? &mesh_ptr->get_sdf(submesh_index, acquired.coarse_mip_level)
-                                             : nullptr};
-                // Every placement of the submesh shares one card set (built on first sight).
-                const bool two_sided = submesh_material && submesh_material->get_cull_type() == cull_type::none;
-                const auto cards = gi_cards_.acquire(mesh_ptr, mesh_handle.uid(), submesh_index, two_sided);
-                // Called right after add_instance, so the placement's GI instance is the last one.
-                const auto add_gi_source = [&](uint64_t identity, const math::mat4& local_to_world)
-                {
-                    // A material reading the terrain under the mesh is captured again when that terrain changes: the
-                    // one under this placement, which the capture binds (deferred::bind_terrain_blend).
-                    const uint64_t surface_key =
-                        material.reads_terrain
-                            ? get_terrain_blend_key(scn, math::vec3(local_to_world * math::vec4(submesh->bbox.get_center(), 1.0f)))
-                            : 0;
-                    gi_sources_.push_back({identity,
-                                           uint32_t(instances_.size() - 1u),
-                                           mesh_ptr,
-                                           submesh_index,
-                                           submesh_material,
-                                           local_to_world,
-                                           cards,
-                                           nullptr,
-                                           surface_key});
-                };
                 if(!submesh_transforms.has_transforms(submesh_index))
                 {
-                    add_instance(submesh_key, field, world_transform, mesh_ptr, material);
-                    add_gi_source(submesh_key, world_transform);
+                    add_placement(scn, submesh_key, *surface, world_transform);
                     continue;
                 }
                 const size_t transform_count = submesh_transforms.get_transform_count(submesh_index);
@@ -997,12 +933,7 @@ void surface_cache_system::walk_scene(scene& scn)
                     {
                         continue;
                     }
-                    add_instance(submesh_key | (uint64_t(instance_index) & 0xFFFFu),
-                                 field,
-                                 *transform_ptr,
-                                 mesh_ptr,
-                                 material);
-                    add_gi_source(submesh_key | (uint64_t(instance_index) & 0xFFFFu), *transform_ptr);
+                    add_placement(scn, submesh_key | (uint64_t(instance_index) & 0xFFFFu), *surface, *transform_ptr);
                 }
             }
         });
@@ -1059,12 +990,7 @@ void surface_cache_system::walk_terrains(scene& scn)
                 {
                     continue;
                 }
-                const placed_field field{acquired.header_index,
-                                         &gi_mesh->get_sdf(submesh_index, acquired.mip_level),
-                                         acquired.coarse_header_index,
-                                         acquired.coarse_header_index != sdf_atlas::invalid_index
-                                             ? &gi_mesh->get_sdf(submesh_index, acquired.coarse_mip_level)
-                                             : nullptr};
+                const placed_field field = make_placed_field(*gi_mesh, submesh_index, acquired);
                 const uint64_t key = entity_key | (uint64_t(submesh_index) << 16u);
                 add_instance(key, field, world_transform, gi_mesh, material);
                 gi_sources_.push_back({key,
@@ -1078,6 +1004,103 @@ void surface_cache_system::walk_terrains(scene& scn)
                                        surface_key});
             }
         });
+}
+
+void surface_cache_system::walk_pose_override_gi(scene& scn,
+                                                 uint64_t entity_key,
+                                                 const model& mdl,
+                                                 const pose_override_gi& gi)
+{
+    // Bits 14 and 15 tell a part of a broken object from a model submesh's placement on the same entity.
+    entity_key |= 0xC000u;
+    for(const auto& part : gi.parts)
+    {
+        if(const auto surface = acquire_submesh_surface(mdl, gi.gi_mesh, gi.uid, part.submesh, part.world))
+        {
+            add_placement(scn, entity_key | (uint64_t(part.submesh) << 16u), *surface, part.world);
+        }
+    }
+}
+
+auto surface_cache_system::acquire_submesh_surface(const model& mdl,
+                                                   const std::shared_ptr<mesh>& owner,
+                                                   const hpp::uuid& mesh_uid,
+                                                   uint32_t submesh_index,
+                                                   const math::mat4& band_transform) -> hpp::optional<submesh_surface>
+{
+    const auto* submesh = owner->get_submesh(submesh_index);
+    if(submesh == nullptr)
+    {
+        return hpp::nullopt;
+    }
+    // ONE material resolve per submesh (every placement of a submesh is drawn with the same material), decoded once per
+    // material per frame. Before acquire_field because the material can veto the placement outright, and a vetoed
+    // submesh must not take an atlas slot.
+    submesh_surface surface;
+    surface.material = resolve_submesh_material(mdl, *owner, submesh_index);
+    surface.summary = summarize_material(surface.material);
+    // THE ONE DEFINITION of "has a field". Skinned submeshes never place a field, even when the compiled asset carries
+    // one: the field is bind-pose geometry and pinning it to the entity's root transform drags a rigid statue through
+    // the clipmap in a pose the character is not in - deforming geometry receives GI without contributing.
+    // Translucent submeshes never occlude either: a see-through surface transmits light, so a field there blocks
+    // bounces that should pass straight through - glass that darkens the room behind it. Decided here rather than only
+    // at bake time because the material is a property of the INSTANCE (a component can override it), so the same
+    // compiled mesh may be opaque in one placement and translucent in another. A masked one stays: it is opaque
+    // wherever it is not discarded.
+    if(submesh_index >= owner->get_sdf_count() || submesh->skinned || surface.summary.is_translucent)
+    {
+        return hpp::nullopt;
+    }
+    const auto acquired = acquire_field(mesh_uid,
+                                        *owner,
+                                        submesh_index,
+                                        compute_wanted_mip(math::bbox::mul(submesh->bbox, band_transform)));
+    if(acquired.header_index == sdf_atlas::invalid_index)
+    {
+        return hpp::nullopt;
+    }
+    surface.owner = owner;
+    surface.submesh_index = submesh_index;
+    surface.field = make_placed_field(*owner, submesh_index, acquired);
+    // Every placement of the submesh shares one card set (built on first sight).
+    surface.cards = gi_cards_.acquire(owner, mesh_uid, submesh_index, surface.summary.is_two_sided);
+    return surface;
+}
+
+void surface_cache_system::add_placement(scene& scn,
+                                         uint64_t identity,
+                                         const submesh_surface& surface,
+                                         const math::mat4& local_to_world)
+{
+    add_instance(identity, surface.field, local_to_world, surface.owner, surface.summary);
+    // A material reading the terrain under the mesh is captured again when that terrain changes: the one under this
+    // placement, which the capture binds (deferred::bind_terrain_blend).
+    const auto& bounds = surface.owner->get_submesh(surface.submesh_index)->bbox;
+    const uint64_t surface_key =
+        surface.summary.reads_terrain
+            ? get_terrain_blend_key(scn, math::vec3(local_to_world * math::vec4(bounds.get_center(), 1.0f)))
+            : 0;
+    gi_sources_.push_back({identity,
+                           uint32_t(instances_.size() - 1u),
+                           surface.owner,
+                           surface.submesh_index,
+                           surface.material,
+                           local_to_world,
+                           surface.cards,
+                           nullptr,
+                           surface_key});
+}
+
+auto surface_cache_system::make_placed_field(const mesh& m, uint32_t submesh_index, const acquired_field& acquired)
+    -> placed_field
+{
+    // The level the atlas actually took, which under pressure is not the finest one. Its bounds and voxel differ from
+    // the finest level's, and those are what the placement and the tracer must agree on.
+    return {acquired.header_index,
+            &m.get_sdf(submesh_index, acquired.mip_level),
+            acquired.coarse_header_index,
+            acquired.coarse_header_index != sdf_atlas::invalid_index ? &m.get_sdf(submesh_index, acquired.coarse_mip_level)
+                                                                    : nullptr};
 }
 
 auto surface_cache_system::get_terrain_blend_key(scene& scn, const math::vec3& at) -> uint64_t

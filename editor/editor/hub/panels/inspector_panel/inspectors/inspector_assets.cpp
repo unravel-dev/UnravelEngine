@@ -2748,6 +2748,13 @@ void draw_destructible_result(const destructible& asset)
     {
         notes.add("pieces", {false, get_destructible_uncut_text(asset)});
     }
+    if(has_pieces && asset.gi_parts.empty())
+    {
+        notes.add("gi_parts",
+                  {false,
+                   "The model bakes no distance field, so global illumination sees nothing of the object once it "
+                   "breaks."});
+    }
 
     ImGui::SeparatorText("Last Compile");
     draw_destructible_result_row(report,
@@ -2769,6 +2776,13 @@ void draw_destructible_result(const destructible& asset)
                                  "Chunks",
                                  "The groups of pieces that break off together before they break apart.",
                                  std::to_string(asset.chunks.size()));
+    draw_destructible_result_row(report,
+                                 "gi_parts",
+                                 "GI Parts",
+                                 "The smallest parts global illumination keeps of a broken object. Parts that hold "
+                                 "together stay in the lighting as one larger part, and a part leaves it when one of "
+                                 "its pieces breaks away.",
+                                 asset.gi_parts.empty() ? std::string("None") : std::to_string(asset.get_smallest_gi_part_count()));
     draw_destructible_result_row(report,
                                  "source_triangle_count",
                                  "Source Triangles",

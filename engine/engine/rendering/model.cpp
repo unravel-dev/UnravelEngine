@@ -62,7 +62,12 @@ auto get_skinning_palettes() -> skinning_palette_buffer&
 auto acquire_skinning_palettes(const std::vector<pose_mat4>& skinning_transforms, const model_submit_extras& extras)
     -> skinning_palette_buffer::model_rows
 {
-    return get_skinning_palettes().acquire_packed(extras.owner, skinning_transforms, extras.prev_skinning_transforms);
+    return get_skinning_palettes().acquire_packed(extras.owner,
+                                                  skinning_transforms,
+                                                  extras.prev_skinning_transforms,
+                                                  extras.skinning_pose_stamp,
+                                                  extras.prev_skinning_pose_stamp,
+                                                  extras.skinning_changes);
 }
 
 /// Binds the palette of skinned submesh @p index, and its previous-frame palette where the rows have one.

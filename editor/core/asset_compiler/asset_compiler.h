@@ -112,6 +112,17 @@ auto compile_foliage_instances(const fs::path& key, const fs::path& output, floa
 /// Whether `output` holds the foliage instances at `key` as compile_foliage_instances writes them now for `density`.
 auto is_foliage_instances_compiled(const fs::path& key, const fs::path& output, float density = 1.0f) -> bool;
 
+/**
+ * @brief Compiles the destructible at `key` into `output`, with a manifest beside it, its model cut into at most
+ *        `max_pieces` pieces where its recipe can cut that few (fracture::cut_mesh_within). The editor compiles its own
+ *        cache with no limit (0); a deploy cooks a profile that sets one (Physics > Max Destructible Pieces).
+ * @return False when the source does not load or the output cannot be written; the log says why.
+ */
+auto compile_destructible(const fs::path& key, const fs::path& output, std::uint32_t max_pieces = 0) -> bool;
+
+/// Whether `output` holds the destructible at `key` as compile_destructible writes it now for `max_pieces`.
+auto is_destructible_compiled(const fs::path& key, const fs::path& output, std::uint32_t max_pieces = 0) -> bool;
+
 /// Whether a game on `platform` plays a Video Clip's source file, as a browser's video element does, rather than
 /// its pictures through the GPU's decoder.
 auto keeps_video_source_file(target_platform platform) -> bool;

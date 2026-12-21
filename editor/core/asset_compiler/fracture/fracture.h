@@ -32,6 +32,17 @@ struct source_mesh
     std::vector<std::uint32_t> triangle_materials;
     /// How many material slots the mesh has. The faces a cut opens use the slot after the last.
     std::uint32_t material_count{1};
+    /// The voxel edge of the model's finest distance field, in the object's own space: the finest the GI parts bake
+    /// at. 0 when the model has no field, which gives the pieces no GI parts.
+    float gi_voxel_size{0.0f};
+    /// Whether that field is an unsigned shell (a sheet), and the shell's half thickness: the GI parts bake the same.
+    bool gi_two_sided{false};
+    float gi_two_sided_thickness{0.0f};
+    /// Whether the model's cards of each material slot are two-sided (the material the slot imported with culls no
+    /// face): the GI parts' cards are built the same.
+    std::vector<bool> gi_two_sided_slots;
+    /// Whether the model has its cards turned off: the GI parts get none either.
+    bool gi_cards_disabled{false};
 };
 
 /// One piece of a cut mesh.
@@ -91,5 +102,24 @@ struct result
  * cells on the calling thread's parallel pool.
  */
 auto cut_mesh(const source_mesh& mesh, const destructible_recipe& recipe) -> result;
+
+/**
+ * @brief @p recipe set to cut about @p share (0 to 1) of the pieces it cuts, in the same layout: the counts its pattern
+ * reads lowered (Pieces, Rings and Sectors, Slices), or its bricks grown along the sides of a model of @p size (as the
+ * recipe cuts it) that hold more than one brick; with no size, longer and taller, as for a wall. No count goes below
+ * what the pattern needs or above the recipe's.
+ */
+auto scale_piece_count(destructible_recipe recipe, float share, const math::vec3& size = math::vec3(0.0f))
+    -> destructible_recipe;
+
+/**
+ * @brief Cuts @p mesh as cut_mesh does, into at most @p max_pieces pieces where the recipe can cut that few: a recipe
+ * that cuts more is cut again with fewer, larger pieces (scale_piece_count), and a warning says so when even its
+ * fewest are more. At 0 the recipe's pieces are kept.
+ */
+auto cut_mesh_within(const source_mesh& mesh, const destructible_recipe& recipe, std::uint32_t max_pieces) -> result;
+
+/// @p v stretched by @p scale: its position by the scale, its normal by the inverse, its tangent by the scale.
+auto scale_vertex(vertex v, const math::vec3& scale) -> vertex;
 
 } // namespace unravel::fracture

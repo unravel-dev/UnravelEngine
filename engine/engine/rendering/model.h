@@ -261,6 +261,19 @@ struct pose_mat4
     std::vector<math::mat4> transforms;
 };
 
+/**
+ * @brief Where a model's skinning palettes changed from one stamp (model_component::get_skinning_pose_stamp) to the
+ * next: the palettes of to_stamp are those of from_stamp but at these bones. Only palettes whose bones a system places
+ * (a pose override) give one.
+ */
+struct skinning_palette_changes
+{
+    uint64_t from_stamp{0};
+    uint64_t to_stamp{0};
+    /// Per palette, the positions of its bones that changed, ascending.
+    std::vector<std::vector<uint32_t>> bones;
+};
+
 struct pose_transform
 {
     /**
@@ -313,6 +326,12 @@ struct model_submit_extras
     /// The model's entity: its skinned submeshes draw with the palette rows the frame gave it
     /// (skinning_palette_buffer::acquire), shared by every view. Without one they get rows of their own.
     entt::const_handle owner{};
+    /// The stamps of the model's palettes and of its previous-frame palettes (model_component::
+    /// get_skinning_pose_stamp): palettes at rest keep their rows across frames.
+    uint64_t skinning_pose_stamp{0};
+    uint64_t prev_skinning_pose_stamp{0};
+    /// Where the palettes changed since the stamp before (model_component::get_skinning_changes), or null.
+    const skinning_palette_changes* skinning_changes{nullptr};
 
     /// Velocity pass only: previous-frame transforms mirrored from the current ones. When set,
     /// the submit path uploads the matching previous transform via gfx::set_prev_world_transform

@@ -207,33 +207,41 @@ void shader_buffer::update(uint32_t first, uint32_t count, const void* data) con
     }
 }
 
-void shader_buffer::update_by_reference(uint32_t count,
+void shader_buffer::update_by_reference(uint32_t first,
+                                        uint32_t count,
                                         const void* data,
                                         bgfx::ReleaseFn release,
                                         void* user_data) const
 {
-    count = std::min(count, capacity_);
+    count = std::min(count, capacity_ - std::min(first, capacity_));
     const uint32_t element_bytes = get_element_bytes();
     const auto* bytes = static_cast<const uint8_t*>(data);
-    const uint32_t whole_rows = count / SHADER_BUFFER_TEXTURE_WIDTH;
-    const uint32_t referenced = bgfx::isValid(texture_) ? whole_rows * SHADER_BUFFER_TEXTURE_WIDTH : count;
+    // A texture takes whole rows by reference: the elements before its first whole row and after its last are copied.
+    uint32_t head = 0;
+    uint32_t referenced = count;
     if(bgfx::isValid(texture_))
     {
-        update(referenced, count - referenced, bytes + size_t(referenced) * element_bytes);
+        head = std::min(count, (SHADER_BUFFER_TEXTURE_WIDTH - first % SHADER_BUFFER_TEXTURE_WIDTH) %
+                                   SHADER_BUFFER_TEXTURE_WIDTH);
+        referenced = (count - head) / SHADER_BUFFER_TEXTURE_WIDTH * SHADER_BUFFER_TEXTURE_WIDTH;
+        update(first, head, bytes);
+        const uint32_t tail = head + referenced;
+        update(first + tail, count - tail, bytes + size_t(tail) * element_bytes);
     }
     if(referenced == 0 || !is_valid())
     {
         release(const_cast<void*>(data), user_data);
         return;
     }
-    const bgfx::Memory* memory = bgfx::makeRef(data, referenced * element_bytes, release, user_data);
+    const bgfx::Memory* memory =
+        bgfx::makeRef(bytes + size_t(head) * element_bytes, referenced * element_bytes, release, user_data);
     if(bgfx::isValid(vertex_buffer_))
     {
-        bgfx::update(vertex_buffer_, 0, memory);
+        bgfx::update(vertex_buffer_, first, memory);
     }
     else if(bgfx::isValid(index_buffer_))
     {
-        bgfx::update(index_buffer_, 0, memory);
+        bgfx::update(index_buffer_, first * get_uints_per_element(), memory);
     }
     else
     {
@@ -241,9 +249,9 @@ void shader_buffer::update_by_reference(uint32_t count,
                               0,
                               0,
                               0,
-                              0,
+                              uint16_t((first + head) / SHADER_BUFFER_TEXTURE_WIDTH),
                               uint16_t(SHADER_BUFFER_TEXTURE_WIDTH),
-                              uint16_t(whole_rows),
+                              uint16_t(referenced / SHADER_BUFFER_TEXTURE_WIDTH),
                               memory);
     }
 }

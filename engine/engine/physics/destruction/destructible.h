@@ -114,9 +114,25 @@ struct destructible_chunk
 {
     std::uint32_t first_piece{0};
     std::uint32_t piece_count{0};
-    /// The Box3D hull around all of the chunk's pieces, as a piece's; none for an object of one chunk.
+    /// The Box3D hull around all of the chunk's pieces, as a piece's. None for an object of one chunk, and none where
+    /// the hull would be much larger than the pieces, filling an opening they leave: those pieces collide on their own.
     std::uint32_t hull_offset{0};
     std::uint32_t hull_size{0};
+};
+
+/**
+ * @struct destructible_gi_part
+ * @brief Pieces GI keeps as one surface while they stand together, all of one chunk: the pieces listed in
+ * destructible::gi_part_pieces[first, first + count). Submesh i of destructible::gi_mesh is part i, with its distance
+ * field and cards. A part larger than the smallest is split in two halves, parts first_child and first_child + 1,
+ * which GI keeps in its place once it no longer stands whole.
+ */
+struct destructible_gi_part
+{
+    std::uint32_t first{0};
+    std::uint32_t count{0};
+    /// UINT32_MAX for a part that is not split.
+    std::uint32_t first_child{UINT32_MAX};
 };
 
 /**
@@ -204,6 +220,19 @@ public:
     /// The pieces mesh, made when the asset loads.
     std::shared_ptr<mesh> pieces_mesh;
 
+    /// The parts GI places for a broken object, a tree per chunk: the first parts are the chunks', one each in chunk
+    /// order, and every other part is a half of a larger one. None when the model has no distance field.
+    std::vector<destructible_gi_part> gi_parts;
+    /// The pieces of the GI parts, each piece once, in an order that makes every part's pieces one range.
+    std::vector<std::uint32_t> gi_part_pieces;
+    /// The GI parts as one mesh without bones: submesh i is part i, in the object's own space stretched by the
+    /// recipe's cut scale, with its distance field and cards. Filled when the asset compiles; moved into gi_mesh when
+    /// it loads.
+    mesh::load_data gi_mesh_data;
+    /// The GI parts mesh, made the first time an object of the asset is drawn broken, and the id GI keys it by.
+    std::shared_ptr<mesh> gi_mesh;
+    hpp::uuid gi_mesh_uid;
+
     /// Whether the asset holds pieces: its compile cut the model.
     auto has_pieces() const -> bool;
     /// Cubic meters of all pieces at scale 1, never zero.
@@ -223,6 +252,11 @@ public:
     /// Builds pieces_mesh from pieces_mesh_data. Any thread. Without @p hardware_copy the mesh holds no GPU buffers,
     /// for code that only reads it.
     auto prepare_pieces_mesh(bool hardware_copy = true) -> bool;
+    /// Builds gi_mesh from gi_mesh_data, with GPU buffers for the GI card captures unless @p hardware_copy is false.
+    /// Any thread. False for an asset without GI parts, and for one whose mesh does not load, which then has none.
+    auto prepare_gi_mesh(bool hardware_copy = true) -> bool;
+    /// How many GI parts are not split: the smallest surfaces GI keeps of a broken object.
+    auto get_smallest_gi_part_count() const -> std::size_t;
 };
 
 } // namespace unravel

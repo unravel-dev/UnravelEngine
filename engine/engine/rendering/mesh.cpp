@@ -4833,22 +4833,28 @@ bone_palette::bone_palette(uint32_t palette_size)
 auto bone_palette::get_skinning_matrices(const std::vector<math::mat4>& node_transforms,
                                          const skin_bind_data& bind_data) const -> const std::vector<math::mat4>&
 {
-    const auto& bind_list = bind_data.get_bones();
     const size_t bones_size = bones_.size();
     // Shared by every palette this thread evaluates: each entry is written below, so none keeps another model's bone.
     thread_local static std::vector<math::mat4> skinning_transforms;
     skinning_transforms.resize(bones_size);
     for(size_t i = 0; i < bones_size; ++i)
     {
-        const auto bone = bones_[i];
-        if(bone >= node_transforms.size() || bone >= bind_list.size())
-        {
-            skinning_transforms[i] = math::identity<math::mat4>();
-            continue;
-        }
-        skinning_transforms[i] = node_transforms[bone] * bind_list[bone].bind_pose_transform.get_matrix();
+        skinning_transforms[i] = get_skinning_matrix(i, node_transforms, bind_data);
     }
     return skinning_transforms;
+}
+
+auto bone_palette::get_skinning_matrix(size_t index,
+                                       const std::vector<math::mat4>& node_transforms,
+                                       const skin_bind_data& bind_data) const -> math::mat4
+{
+    const auto& bind_list = bind_data.get_bones();
+    const auto bone = bones_[index];
+    if(bone >= node_transforms.size() || bone >= bind_list.size())
+    {
+        return math::identity<math::mat4>();
+    }
+    return node_transforms[bone] * bind_list[bone].bind_pose_transform.get_matrix();
 }
 
 void bone_palette::assign_bones(const std::vector<uint32_t>& bones)

@@ -20,6 +20,8 @@ SAVE_EXTERN(destructible_bond);
 LOAD_EXTERN(destructible_bond);
 SAVE_EXTERN(destructible_chunk);
 LOAD_EXTERN(destructible_chunk);
+SAVE_EXTERN(destructible_gi_part);
+LOAD_EXTERN(destructible_gi_part);
 SAVE_EXTERN(destructible_report);
 LOAD_EXTERN(destructible_report);
 SAVE_EXTERN(destructible);
@@ -34,5 +36,11 @@ auto load_from_file(const std::string& absolute_path, destructible::sptr& obj) -
 /// Loads the compiled destructible at @p absolute_path into @p obj; false when there is no such file or it holds no
 /// destructible that loads.
 auto load_from_file_bin(const std::string& absolute_path, destructible::sptr& obj) -> bool;
+/**
+ * @brief Reads how many pieces the compiled destructible at @p absolute_path holds from the file's first bytes, for a
+ * check that needs the count and not the pieces' hulls and meshes. False when the file is missing, not a compiled
+ * destructible, or its recipe does not fit in those bytes.
+ */
+auto load_piece_count_from_file_bin(const std::string& absolute_path, std::uint32_t& count) -> bool;
 
 } // namespace unravel

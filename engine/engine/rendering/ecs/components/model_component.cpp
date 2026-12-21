@@ -30,6 +30,9 @@ std::atomic<uint64_t> last_armature_version{1};
 /// streams by registry and entity, and a scene loaded again may give another model's weights the same key.
 std::atomic<uint64_t> last_morph_weights_version{0};
 
+/// Last skinning pose stamp handed out, unique across components: one stamp is one set of palettes.
+std::atomic<uint64_t> last_skinning_pose_stamp{0};
+
 /// Marks a name without namespace that several armature nodes share.
 constexpr size_t AMBIGUOUS_ARMATURE_INDEX = std::numeric_limits<size_t>::max();
 
@@ -497,6 +500,28 @@ auto get_transforms_for_entities(const std::vector<entt::handle>& entities,
     return true;
 }
 
+/// Builds again the skinning matrices of @p palette's bones that @p moved_bones flags, in @p matrices, and lists their
+/// positions in @p changed.
+void update_moved_skinning(const bone_palette& palette,
+                           const std::vector<math::mat4>& bone_transforms,
+                           const skin_bind_data& skin_data,
+                           const std::vector<uint8_t>& moved_bones,
+                           std::vector<math::mat4>& matrices,
+                           std::vector<uint32_t>& changed)
+{
+    changed.clear();
+    const auto& palette_bones = palette.get_bones();
+    for(uint32_t k = 0; k < palette_bones.size(); ++k)
+    {
+        const uint32_t bone = palette_bones[k];
+        if(bone < moved_bones.size() && moved_bones[bone] != 0)
+        {
+            matrices[k] = palette.get_skinning_matrix(k, bone_transforms, skin_data);
+            changed.push_back(k);
+        }
+    }
+}
+
 } // namespace
 
 auto model_component::create_armature(bool force, std::vector<entt::handle>* created_roots) -> bool
@@ -627,13 +652,22 @@ auto model_component::refresh_armature_pose(const mesh& render_mesh) -> bool
     }
     pose_dirty_ = false;
     render_proxies_stale_ = false;
+    // An override's bones that moved, one flag per bone; the bone count is unchanged when nothing else changed the pose.
+    thread_local std::vector<uint8_t> moved_bones;
+    const bool tracks_moved_bones = pose_override_ && !is_pose_changed;
     if(pose_override_)
     {
         auto& transforms = bone_pose_.transforms;
         const auto& bones = pose_override_->bones;
+        moved_bones.assign(transforms.size(), 0);
         for(size_t i = 0; i < transforms.size(); ++i)
         {
-            transforms[i] = i < bones.size() ? bones[i] : math::mat4(1.0f);
+            const math::mat4 bone = i < bones.size() ? bones[i] : math::mat4(1.0f);
+            if(transforms[i] != bone)
+            {
+                transforms[i] = bone;
+                moved_bones[i] = 1;
+            }
         }
         is_pose_changed = true;
     }
@@ -642,15 +676,28 @@ auto model_component::refresh_armature_pose(const mesh& render_mesh) -> bool
     // Nothing to skin with, also when a mesh reloaded in place lost its bones: no palette is left to draw with.
     if(!skin_data.has_bones() || palettes.empty())
     {
-        is_pose_changed = is_pose_changed || !skinning_pose_.empty();
-        skinning_pose_.clear();
+        if(!skinning_pose_.empty())
+        {
+            is_pose_changed = true;
+            clear_skinning_pose();
+        }
         return is_pose_changed;
     }
 
     const size_t palette_count = palettes.size();
+    // Palettes that keep their layout change only at the moved bones: only theirs are built again, and the changes
+    // name them.
+    const bool is_partial = tracks_moved_bones && skinning_mesh_ == &render_mesh &&
+                            has_skinning_layout(palettes);
+    const uint64_t from_stamp = skinning_pose_stamp_;
+    skinning_mesh_ = &render_mesh;
 
     skinning_pose_.resize(palette_count);
-    
+    touch_skinning_pose();
+    skinning_changes_.from_stamp = is_partial ? from_stamp : 0;
+    skinning_changes_.to_stamp = is_partial ? skinning_pose_stamp_ : 0;
+    skinning_changes_.bones.resize(is_partial ? palette_count : 0);
+
     // Cache bone transforms reference to avoid repeated lookups
     const auto& bone_transforms = bone_pose_.transforms;
     const auto& bones = skin_data.get_bones();
@@ -666,7 +713,15 @@ auto model_component::refresh_armature_pose(const mesh& render_mesh) -> bool
     {
         const auto& palette = palettes[i];
         // Apply the bone palette.
-        skinning_pose_[i].transforms = palette.get_skinning_matrices(bone_transforms, skin_data);
+        if(is_partial)
+        {
+            update_moved_skinning(palette, bone_transforms, skin_data, moved_bones, skinning_pose_[i].transforms,
+                                  skinning_changes_.bones[i]);
+        }
+        else
+        {
+            skinning_pose_[i].transforms = palette.get_skinning_matrices(bone_transforms, skin_data);
+        }
 
         // Palettes map 1:1 to submeshes (bind_skin creates one per submesh, in order);
         // only skinned submeshes carry meaningful palette bones/bounds.
@@ -1157,7 +1212,7 @@ void model_component::on_create_component(entt::registry& r, entt::entity e)
     component.velocity_initialized_ = false;
     component.has_motion_ = false;
     component.prev_submesh_pose_.clear();
-    component.prev_skinning_pose_.clear();
+    component.clear_prev_skinning_pose();
     // Nor with the source's deform streams: the pass gives the copy its own.
     component.morph_deform_ = {};
     // Nor with what the source drew in place of its model.
@@ -1467,8 +1522,8 @@ void model_component::set_pose_override(const model& drawn)
     pose_override_ = std::make_shared<pose_override>();
     pose_override_->drawn = drawn;
     // The poses, palettes and bounds of the other model mean nothing to this one.
-    skinning_pose_.clear();
-    prev_skinning_pose_.clear();
+    clear_skinning_pose();
+    clear_prev_skinning_pose();
     pose_local_bounds_ = {};
     culling_bounds_local_ = {};
     captured_proxies_version_ = ~0ULL;
@@ -1489,6 +1544,25 @@ void model_component::set_pose_override_bones(const std::vector<math::mat4>& bon
     }
 }
 
+void model_component::set_pose_override_gi(const std::shared_ptr<mesh>& gi_mesh,
+                                           const hpp::uuid& uid,
+                                           const std::vector<pose_override_gi::part>& parts)
+{
+    if(!pose_override_)
+    {
+        return;
+    }
+    auto& gi = pose_override_->gi;
+    gi.gi_mesh = gi_mesh;
+    gi.uid = uid;
+    gi.parts = parts;
+}
+
+auto model_component::get_pose_override_gi() const -> const pose_override_gi*
+{
+    return pose_override_ && pose_override_->gi.gi_mesh ? &pose_override_->gi : nullptr;
+}
+
 void model_component::clear_pose_override()
 {
     if(!pose_override_)
@@ -1496,8 +1570,8 @@ void model_component::clear_pose_override()
         return;
     }
     pose_override_.reset();
-    skinning_pose_.clear();
-    prev_skinning_pose_.clear();
+    clear_skinning_pose();
+    clear_prev_skinning_pose();
     pose_local_bounds_ = {};
     culling_bounds_local_ = {};
     captured_proxies_version_ = ~0ULL;
@@ -1542,8 +1616,8 @@ void model_component::set_model(const model& model)
     if(is_mesh_changed)
     {
         // The palettes of the old mesh mean nothing to the new one, and a model with any counts as skinned.
-        skinning_pose_.clear();
-        prev_skinning_pose_.clear();
+        clear_skinning_pose();
+        clear_prev_skinning_pose();
     }
 
     // Different mesh asset - poses/proxies and captured bounds derived from the old one
@@ -1693,18 +1767,73 @@ void model_component::record_velocity_state(uint32_t frame, const math::mat4& cu
     prev_world_ = first ? current_world : recorded_world_;
     recorded_world_ = current_world;
     prev_submesh_pose_ = submesh_pose_;
-    prev_skinning_pose_ = skinning_pose_;
-    // Skinned models count as movers unconditionally: an animated palette changes every frame
-    // without necessarily touching any entity transform.
-    has_motion_ = !first && (transform_moved || !skinning_pose_.empty());
+    // The palettes are copied only after they changed: a model at rest keeps the copy it has.
+    if(prev_skinning_pose_stamp_ != skinning_pose_stamp_)
+    {
+        prev_skinning_pose_ = skinning_pose_;
+        prev_skinning_pose_stamp_ = skinning_pose_stamp_;
+    }
+    // Palettes that change without any entity transform moving (animation, bones placed by a system) are motion
+    // evidence for mark_motion, after the pose is refreshed.
+    has_motion_ = !first && transform_moved;
 }
 
 void model_component::mark_motion(bool moved)
 {
-    if(moved && velocity_initialized_)
+    const bool is_skinning_moved = skinning_pose_stamp_ != prev_skinning_pose_stamp_;
+    if((moved || is_skinning_moved) && velocity_initialized_)
     {
         has_motion_ = true;
     }
+}
+
+void model_component::touch_skinning_pose()
+{
+    skinning_pose_stamp_ = last_skinning_pose_stamp.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+void model_component::clear_skinning_pose()
+{
+    skinning_pose_.clear();
+    touch_skinning_pose();
+}
+
+void model_component::clear_prev_skinning_pose()
+{
+    prev_skinning_pose_.clear();
+    prev_skinning_pose_stamp_ = 0;
+}
+
+auto model_component::get_skinning_pose_stamp() const noexcept -> uint64_t
+{
+    return skinning_pose_stamp_;
+}
+
+auto model_component::get_prev_skinning_pose_stamp() const noexcept -> uint64_t
+{
+    return prev_skinning_pose_stamp_;
+}
+
+auto model_component::get_skinning_changes() const noexcept -> const skinning_palette_changes*
+{
+    const bool is_current = skinning_changes_.to_stamp != 0 && skinning_changes_.to_stamp == skinning_pose_stamp_;
+    return is_current ? &skinning_changes_ : nullptr;
+}
+
+auto model_component::has_skinning_layout(const std::vector<bone_palette>& palettes) const -> bool
+{
+    if(skinning_pose_.size() != palettes.size())
+    {
+        return false;
+    }
+    for(size_t i = 0; i < palettes.size(); ++i)
+    {
+        if(skinning_pose_[i].transforms.size() != palettes[i].get_bones().size())
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 auto model_component::has_motion() const -> bool
@@ -1776,6 +1905,9 @@ auto model_component::get_submit_extras(bool shadow_pass) const -> model_submit_
     extras.proxies = render_proxies_stale_ || is_grown ? nullptr : &render_proxies_;
     extras.shadow_pass = shadow_pass;
     extras.owner = get_owner();
+    extras.skinning_pose_stamp = skinning_pose_stamp_;
+    extras.prev_skinning_pose_stamp = prev_skinning_pose_stamp_;
+    extras.skinning_changes = get_skinning_changes();
     extras.morph_deform = get_morph_deform_binding();
     return extras;
 }

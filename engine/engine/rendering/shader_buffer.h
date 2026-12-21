@@ -91,12 +91,16 @@ public:
     void update(uint32_t first, uint32_t count, const void* data) const;
 
     /**
-     * @brief Hands @p count elements at @p data to the storage from the first element on, as far as it reaches,
+     * @brief Hands @p count elements at @p data to the storage from element @p first on, as far as it reaches,
      * without copying them: @p data stays untouched until @p release runs with @p user_data. bgfx runs it on its render
-     * thread; it runs at once when nothing went by reference (no storage, or a texture's elements short of one row,
-     * which are copied: a texture takes whole rows by reference and copies the rest of the last one).
+     * thread; it runs at once when nothing went by reference (no storage, or a texture's elements short of one whole
+     * row, which are copied: a texture takes whole rows by reference and copies the elements before and after them).
      */
-    void update_by_reference(uint32_t count, const void* data, bgfx::ReleaseFn release, void* user_data) const;
+    void update_by_reference(uint32_t first,
+                             uint32_t count,
+                             const void* data,
+                             bgfx::ReleaseFn release,
+                             void* user_data) const;
 
     /// Binds the storage for the next draw at @p stage.
     void bind(uint8_t stage) const;

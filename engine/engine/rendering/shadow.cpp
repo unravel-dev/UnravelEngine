@@ -2727,7 +2727,12 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
         if(batch_skinned)
         {
             // The palettes the G-buffer and every other view of this frame share.
-            const auto rows = skinning_palettes.acquire(entity, skinning_matrices, nullptr);
+            const auto rows = skinning_palettes.acquire(entity,
+                                                        skinning_matrices,
+                                                        nullptr,
+                                                        model_comp.get_skinning_pose_stamp(),
+                                                        0,
+                                                        model_comp.get_skinning_changes());
             const bool collected = model.submit_for_skinned_shadow_batching_cascaded(cascade_skinned_batch_collectors_,
                                                                                      drawNum,
                                                                                      view_mask,

@@ -3,6 +3,7 @@
 #include <engine/assets/impl/asset_extensions.h>
 
 #include <box3d/types.h>
+#include <uuid/uuid.h>
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,22 @@
 
 namespace unravel
 {
+// Named, not anonymous: a unity build joins sources and their anonymous namespaces.
+namespace destructible_detail
+{
+/// A mesh made from @p data, which it empties; null when @p data holds no vertices or does not load.
+auto load_destructible_mesh(mesh::load_data& data, bool hardware_copy) -> std::shared_ptr<mesh>
+{
+    if(data.vertex_data.empty())
+    {
+        return nullptr;
+    }
+    auto made = std::make_shared<mesh>();
+    const bool loaded = made->load_mesh(std::move(data), hardware_copy);
+    data = {};
+    return loaded ? made : nullptr;
+}
+} // namespace destructible_detail
 
 void aligned_bytes::assign(const std::uint8_t* bytes, std::size_t count)
 {
@@ -127,18 +144,31 @@ auto destructible::get_chunk_hull(std::uint32_t chunk_index) const -> const std:
 
 auto destructible::prepare_pieces_mesh(bool hardware_copy) -> bool
 {
-    if(pieces_mesh_data.vertex_data.empty())
+    pieces_mesh = destructible_detail::load_destructible_mesh(pieces_mesh_data, hardware_copy);
+    return pieces_mesh != nullptr;
+}
+
+auto destructible::prepare_gi_mesh(bool hardware_copy) -> bool
+{
+    gi_mesh = gi_parts.empty() ? nullptr : destructible_detail::load_destructible_mesh(gi_mesh_data, hardware_copy);
+    if(!gi_mesh)
     {
+        gi_parts.clear();
+        gi_part_pieces.clear();
         return false;
     }
-    auto made = std::make_shared<mesh>();
-    if(!made->load_mesh(std::move(pieces_mesh_data), hardware_copy))
-    {
-        return false;
-    }
-    pieces_mesh_data = {};
-    pieces_mesh = std::move(made);
+    gi_mesh_uid = generate_uuid();
     return true;
+}
+
+auto destructible::get_smallest_gi_part_count() const -> std::size_t
+{
+    return std::size_t(std::count_if(gi_parts.begin(),
+                                     gi_parts.end(),
+                                     [](const destructible_gi_part& part)
+                                     {
+                                         return part.first_child == UINT32_MAX;
+                                     }));
 }
 
 } // namespace unravel

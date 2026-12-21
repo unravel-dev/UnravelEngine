@@ -603,10 +603,15 @@ auto load_from_file<destructible>(tpp::thread_pool& pool, asset_handle<destructi
                 APPLOG_ERROR("The compiled destructible {} did not load.", path);
                 return nullptr;
             }
-            // The pieces mesh is built here, on the loading thread, so the first break draws at once.
+            // The pieces mesh and the GI parts mesh are built here, on the loading thread, so the first break draws
+            // at once and keeps its standing parts in the lighting.
             if(asset->has_pieces() && !asset->prepare_pieces_mesh())
             {
                 APPLOG_ERROR("The pieces of the compiled destructible {} did not load.", path);
+            }
+            if(!asset->gi_parts.empty() && !asset->prepare_gi_mesh())
+            {
+                APPLOG_ERROR("The GI parts of the compiled destructible {} did not load.", path);
             }
             return asset;
         }, mode);

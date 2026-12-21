@@ -137,6 +137,18 @@ WebGPU change, and the shader buffers and skinned draws that keep vertex shaders
 - `skinning_palette_buffer::acquire` reserves rows keyed by the owner entity; `pack_pending` fills them at the end
   of each pipeline run (`deferred::finish_run_batches`), before the editor can change the models, so the palettes
   stay unchanged until then. A draw outside a run uses `acquire_packed`.
+- Every caller passes the model's `get_skinning_pose_stamp()` (and the previous palettes' stamp): palettes an owner
+  acquires with the stamp of its last frame move to kept rows ahead of the frame's rows, packed and uploaded once.
+  A new write to `skinning_pose_` must go through `touch_skinning_pose()` / `clear_skinning_pose()`, or a model at
+  rest keeps drawing its old palettes.
+- A pose override whose bones partly moved (a broken destructible) rebuilds only those bones' skinning matrices and
+  records them (`skinning_palette_changes`, from the stamp before to the new one; `get_skinning_changes` is null
+  otherwise). Every caller passes it to `acquire`: an owner's kept rows then take only those bones, and its previous
+  palettes sit in kept rows after the current ones, brought up by the rows the last change packed. A change from a
+  stamp the buffer did not see packs the palettes whole, so a view that skipped a frame stays right.
+- A skinned model is a mover only while its palettes differ from the previous frame's (`has_motion`); the batched
+  skinned velocity draw takes instances whose previous rows differ from their current ones, and every instance of
+  a material whose World Position Offset animates.
 - One palette per submesh, at most `gfx::get_max_blend_transforms()` (128) bones; `mesh::apply_skin_to_load_data`
   splits a submesh reaching more bones into pieces whose palettes fit.
 - The skinned shaders take the blended bone matrix as affine (no divide by w), so `apply_skin_to_load_data` keeps

@@ -381,6 +381,10 @@ struct settings
         /// are cleared away first.
         int max_debris_bodies{256};
 
+        /// The most pieces a build cuts a destructible into: a deploy cuts one whose recipe makes more into fewer,
+        /// larger pieces in the same layout. 0 keeps the pieces every recipe cuts, as the host does.
+        int max_destructible_pieces{0};
+
         friend auto operator==(const physics_settings& lhs, const physics_settings& rhs) -> bool = default;
     } physics;
 

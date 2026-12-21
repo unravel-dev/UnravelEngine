@@ -2035,6 +2035,23 @@ public:
         reader_.leave();
     }
 
+    /**
+     * @brief The count of the packed list or array named next, which is stepped over unread: for a check that needs
+     *        how many elements a list holds and not the elements, such as one that reads only a document's head.
+     */
+    auto loadListCount() -> size_t
+    {
+        if(row_value())
+        {
+            serialization::tagged::detail::fail("A list inside a packed list's rows cannot be counted without reading it.");
+        }
+        search();
+        reader_.enter_list();
+        const auto count = static_cast<size_t>(reader_.top().count);
+        reader_.leave();
+        return count;
+    }
+
 private:
     /// Whether the value asked for is in the rows being read, which hold no names: the name set for it is
     /// dropped there, so it cannot be looked for after the list.

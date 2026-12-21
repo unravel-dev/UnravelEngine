@@ -13,7 +13,14 @@
  *   - an open mesh is cut without a crash and says it is open;
  *   - a cell over a concave part makes separate pieces with no bond across the gap;
  *   - small pieces join a neighbour, radial cuts run through a panel's thickness, bricks follow their size, chunks
- *     group the pieces.
+ *     group the pieces;
+ *   - a chunk keeps its hull only while the hull stays close to its pieces' volume;
+ *   - a recipe scaled to fewer pieces keeps its layout, and a cut within a limit of pieces (a profile's Max
+ *     Destructible Pieces) gives no more by every pattern, keeps a closed cube whole, and says so when the recipe
+ *     cannot cut that few;
+ *   - a model with a distance field gives GI parts that list every piece once, inside one chunk and no wider than
+ *     fracture::GI_PART_SIZE unless one piece, each with a field and cards no finer than the model's own field or its
+ *     own size allows; a model without one gives none; the parts mesh is at the cut scale.
  */
 
 #include "../tests.h"
@@ -22,6 +29,7 @@
 #include <asset_compiler/fracture/destructible_build.h>
 #include <asset_compiler/fracture/fracture.h>
 #include <engine/meta/physics/destructible.hpp>
+#include <engine/physics/backend/box3d/box3d_hull.h>
 
 #include <box3d/collision.h>
 
@@ -43,6 +51,12 @@ using namespace unravel;
 
 namespace
 {
+
+constexpr std::array<fracture_pattern, 5> ALL_PATTERNS{fracture_pattern::uniform,
+                                                      fracture_pattern::clustered,
+                                                      fracture_pattern::radial,
+                                                      fracture_pattern::slices,
+                                                      fracture_pattern::bricks};
 
 /// The same mesh with every triangle turned the other way.
 auto flip_winding(fracture::source_mesh mesh) -> fracture::source_mesh
@@ -242,12 +256,7 @@ void check_well_formed(const fracture::result& cut, float expected_volume, const
 void test_cube_by_every_pattern()
 {
     const auto cube = make_box(math::vec3(-1.0f), math::vec3(1.0f));
-    const std::array<fracture_pattern, 5> patterns{fracture_pattern::uniform,
-                                                   fracture_pattern::clustered,
-                                                   fracture_pattern::radial,
-                                                   fracture_pattern::slices,
-                                                   fracture_pattern::bricks};
-    for(const auto pattern : patterns)
+    for(const auto pattern : ALL_PATTERNS)
     {
         destructible_recipe recipe;
         recipe.pattern = pattern;
@@ -634,6 +643,417 @@ void test_compiled_destructible()
     check_eq(loaded->recipe.piece_count, 30u, "the recipe loads");
 }
 
+/// Whether @p a and @p b hold the same hull, byte for byte.
+auto is_same_hull(const b3HullData* a, const b3HullData* b) -> bool
+{
+    return a != nullptr && b != nullptr && a->byteCount == b->byteCount && std::memcmp(a, b, a->byteCount) == 0;
+}
+
+/// Whether the compound in @p bytes holds every piece hull of @p asset as Box3D stretches it to @p scale.
+auto is_compound_hull_of_every_piece(const destructible& asset, const std::uint8_t* bytes, std::size_t size, math::vec3 scale)
+    -> bool
+{
+    const auto piece_count = static_cast<std::uint32_t>(asset.pieces.size());
+    const auto hulls = box3d::find_compound_piece_hulls(bytes, size, piece_count);
+    if(hulls.size() != piece_count)
+    {
+        return false;
+    }
+    for(std::uint32_t p = 0; p < piece_count; ++p)
+    {
+        const auto* own = reinterpret_cast<const b3HullData*>(asset.get_piece_hull(p));
+        b3HullData* stretched = b3CloneAndTransformHull(own, b3Transform_identity, b3Vec3{scale.x, scale.y, scale.z});
+        const bool same = is_same_hull(hulls[p], stretched);
+        b3DestroyHull(stretched);
+        if(!same)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// How many of a destructible's chunks keep a hull, and whether each of those is close to its pieces.
+struct chunk_hull_count
+{
+    std::uint32_t kept{0};
+    bool all_close{true};
+};
+
+/// The chunk hulls of @p asset: each kept one should hold at most MAX_CHUNK_HULL_GROWTH times the volume of its pieces.
+auto count_chunk_hulls(const destructible& asset) -> chunk_hull_count
+{
+    chunk_hull_count count;
+    for(std::uint32_t c = 0; c < asset.chunks.size(); ++c)
+    {
+        const auto* hull = reinterpret_cast<const b3HullData*>(asset.get_chunk_hull(c));
+        if(hull == nullptr)
+        {
+            continue;
+        }
+        ++count.kept;
+        const auto& item = asset.chunks[c];
+        float volume = 0.0f;
+        for(std::uint32_t p = item.first_piece; p < item.first_piece + item.piece_count; ++p)
+        {
+            volume += asset.pieces[p].volume;
+        }
+        count.all_close = count.all_close && hull->volume <= fracture::MAX_CHUNK_HULL_GROWTH * volume;
+    }
+    return count;
+}
+
+void test_chunk_hulls_stay_close_to_their_pieces()
+{
+    const auto ring = make_torus(1.0f, 0.1f, 48, 16);
+    std::string error;
+    // A third of a thin ring bends around its hole: a hull around it would fill the hole.
+    destructible_recipe thirds;
+    thirds.piece_count = 60;
+    thirds.chunk_count = 3;
+    const auto wide = std::make_shared<destructible>();
+    wide->recipe = thirds;
+    require(fracture::build_destructible(fracture::cut_mesh(ring, thirds), ring, {}, *wide, error),
+            "the ring in thirds builds a destructible: " + error);
+    const auto wide_hulls = count_chunk_hulls(*wide);
+    check(wide->chunks.size() >= 2 && wide_hulls.kept < wide->chunks.size(),
+          "a chunk that bends around the ring's hole keeps no hull, " + std::to_string(wide_hulls.kept) + " of " +
+              std::to_string(wide->chunks.size()) + " kept");
+    check(wide_hulls.all_close, "every hull a chunk of the ring in thirds keeps is close to its pieces");
+
+    // Short arcs of the ring are nearly straight: their hulls fit them.
+    destructible_recipe arcs;
+    arcs.piece_count = 120;
+    arcs.chunk_count = 24;
+    const auto narrow = std::make_shared<destructible>();
+    narrow->recipe = arcs;
+    require(fracture::build_destructible(fracture::cut_mesh(ring, arcs), ring, {}, *narrow, error),
+            "the ring in arcs builds a destructible: " + error);
+    const auto narrow_hulls = count_chunk_hulls(*narrow);
+    check(narrow_hulls.kept * 2 > narrow->chunks.size(),
+          "most short arcs of the ring keep their hulls, " + std::to_string(narrow_hulls.kept) + " of " +
+              std::to_string(narrow->chunks.size()) + " kept");
+    check(narrow_hulls.all_close, "every hull a short arc keeps is close to its pieces");
+}
+
+void test_compound_holds_each_piece_hull_at_its_scale()
+{
+    const auto cube = make_box(math::vec3(-0.5f), math::vec3(0.5f));
+    destructible_recipe recipe;
+    recipe.piece_count = 40;
+    recipe.cut_scale = {4.0f, 3.0f, 0.3f};
+    const auto cut = fracture::cut_mesh(cube, recipe);
+    auto asset = std::make_shared<destructible>();
+    asset->recipe = recipe;
+    std::string error;
+    require(fracture::build_destructible(cut, cube, {}, *asset, error), "the cut builds a destructible: " + error);
+    // A broken object's pieces take these hulls as they are, in place of a stretched copy each.
+    check(is_compound_hull_of_every_piece(*asset,
+                                          asset->compound_bytes.data(),
+                                          asset->compound_bytes.size(),
+                                          recipe.get_cut_scale()),
+          "the compiled compound holds piece k's hull, stretched to the cut scale, as child of piece k");
+
+    // An object at another scale has a compound of its own made at that scale.
+    const math::vec3 other_scale{2.0f, 1.0f, 0.5f};
+    std::vector<const b3HullData*> own_hulls;
+    for(std::uint32_t p = 0; p < asset->pieces.size(); ++p)
+    {
+        own_hulls.push_back(reinterpret_cast<const b3HullData*>(asset->get_piece_hull(p)));
+    }
+    const auto made = box3d::make_piece_compound_bytes(own_hulls.data(),
+                                                       std::uint32_t(own_hulls.size()),
+                                                       b3Vec3{other_scale.x, other_scale.y, other_scale.z});
+    check(is_compound_hull_of_every_piece(*asset, made.data(), made.size(), other_scale),
+          "a compound made at another scale holds each piece's hull at that scale");
+
+    check(box3d::find_compound_piece_hulls(asset->hull_bytes.data(), asset->hull_bytes.size(), 40).empty(),
+          "bytes that hold no compound give no hulls");
+}
+
+/// Whether part @p i of @p asset's GI parts holds its halves' pieces, the lower half's first.
+auto holds_its_halves(const destructible& asset, std::size_t i) -> bool
+{
+    const auto& part = asset.gi_parts[i];
+    if(part.first_child <= i || part.first_child + 1 >= asset.gi_parts.size())
+    {
+        return false;
+    }
+    const auto& lower = asset.gi_parts[part.first_child];
+    const auto& upper = asset.gi_parts[part.first_child + 1];
+    return lower.first == part.first && upper.first == lower.first + lower.count &&
+           lower.count + upper.count == part.count;
+}
+
+/// Whether @p asset's GI parts make a tree per chunk, the chunks' parts first, each split part holding its halves'
+/// pieces, every part inside one chunk, and the parts not split holding every piece once, each no wider than
+/// fracture::GI_PART_SIZE unless it is one piece.
+auto are_gi_parts_well_formed(const destructible& asset) -> bool
+{
+    std::vector<std::uint32_t> chunk_of(asset.pieces.size(), 0);
+    std::vector<std::uint32_t> listed_count(asset.pieces.size(), 0);
+    for(std::uint32_t c = 0; c < asset.chunks.size(); ++c)
+    {
+        const auto& item = asset.chunks[c];
+        std::fill_n(chunk_of.begin() + item.first_piece, item.piece_count, c);
+    }
+    const auto& submeshes = asset.gi_mesh_data.submeshes;
+    if(submeshes.size() != asset.gi_parts.size())
+    {
+        return false;
+    }
+    const auto& pieces = asset.gi_part_pieces;
+    if(asset.gi_parts.size() < asset.chunks.size() || pieces.size() != asset.pieces.size())
+    {
+        return false;
+    }
+    for(std::size_t i = 0; i < asset.gi_parts.size(); ++i)
+    {
+        const auto& part = asset.gi_parts[i];
+        if(part.count == 0 || part.first + part.count > pieces.size() || submeshes[i].skinned)
+        {
+            return false;
+        }
+        for(std::uint32_t k = part.first; k < part.first + part.count; ++k)
+        {
+            if(pieces[k] >= asset.pieces.size() || chunk_of[pieces[k]] != chunk_of[pieces[part.first]] ||
+               (i < asset.chunks.size() && chunk_of[pieces[k]] != i))
+            {
+                return false;
+            }
+        }
+        if(part.first_child != UINT32_MAX)
+        {
+            if(!holds_its_halves(asset, i))
+            {
+                return false;
+            }
+            continue;
+        }
+        for(std::uint32_t k = part.first; k < part.first + part.count; ++k)
+        {
+            ++listed_count[pieces[k]];
+        }
+        const math::vec3 size = submeshes[i].bbox.get_dimensions();
+        const float widest = std::max({size.x, size.y, size.z});
+        if(part.count > 1 && widest > fracture::GI_PART_SIZE + 1e-4f)
+        {
+            return false;
+        }
+    }
+    return std::all_of(listed_count.begin(),
+                       listed_count.end(),
+                       [](std::uint32_t count)
+                       {
+                           return count == 1;
+                       });
+}
+
+void test_gi_parts_cover_the_pieces()
+{
+    // Pieces about 15 cm across, so a GI part holds several.
+    auto cube = make_box(math::vec3(-0.5f), math::vec3(0.5f));
+    destructible_recipe recipe;
+    recipe.piece_count = 300;
+    recipe.chunk_count = 3;
+    const auto cut = fracture::cut_mesh(cube, recipe);
+    std::string error;
+    auto plain = std::make_shared<destructible>();
+    plain->recipe = recipe;
+    require(fracture::build_destructible(cut, cube, {}, *plain, error), "the cut builds a destructible: " + error);
+    check(plain->gi_parts.empty() && plain->gi_mesh_data.submeshes.empty(),
+          "a model without a distance field gives no GI parts");
+
+    cube.gi_voxel_size = 0.05f;
+    auto asset = std::make_shared<destructible>();
+    asset->recipe = recipe;
+    require(fracture::build_destructible(cut, cube, {}, *asset, error), "the cut builds a destructible: " + error);
+    const std::size_t smallest = asset->get_smallest_gi_part_count();
+    require(smallest > 0 && smallest < fracture::MAX_GI_PARTS,
+            "a model with a distance field gives GI parts, fewer than the most an object gets");
+    check(are_gi_parts_well_formed(*asset),
+          "the GI parts make a tree per chunk whose smallest parts hold every piece once, inside one chunk and no "
+          "wider than a GI part unless one piece");
+    check(smallest < asset->pieces.size(), "small pieces share a GI part");
+    check_eq(asset->gi_parts.size(), smallest * 2 - asset->chunks.size(), "every split part keeps a surface of its own");
+    check_eq(asset->gi_mesh_data.triangle_data.size(),
+             asset->pieces_mesh_data.triangle_data.size(),
+             "the GI parts mesh holds each triangle of the pieces once: a split part spans its halves'");
+    const auto& gi = asset->gi_mesh_data;
+    bool every_part_baked = gi.submesh_sdfs.size() == asset->gi_parts.size() &&
+                            gi.submesh_cards.size() == asset->gi_parts.size();
+    for(std::size_t i = 0; every_part_baked && i < asset->gi_parts.size(); ++i)
+    {
+        every_part_baked = gi.submesh_sdfs[i].is_sampleable() && !gi.submesh_cards[i].cards.empty();
+    }
+    check(every_part_baked, "every GI part has a distance field and cards");
+    check(std::all_of(gi.submesh_sdfs.begin(),
+                      gi.submesh_sdfs.end(),
+                      [&](const mesh_sdf& field)
+                      {
+                          return field.voxel_size >= cube.gi_voxel_size * 0.99f;
+                      }),
+          "no GI part bakes finer than the model's own field");
+    bool resolution_follows_size = true;
+    for(std::size_t i = 0; i < gi.submeshes.size(); ++i)
+    {
+        const math::vec3 size = gi.submeshes[i].bbox.get_dimensions();
+        const float widest = std::max({size.x, size.y, size.z});
+        const float thinnest = std::min({size.x, size.y, size.z});
+        const float wanted = std::max(std::min(widest / fracture::GI_PART_RESOLUTION,
+                                               thinnest / fracture::GI_PART_THICKNESS_VOXELS),
+                                      cube.gi_voxel_size);
+        const float voxel = gi.submesh_sdfs[i].voxel_size;
+        resolution_follows_size = resolution_follows_size && voxel >= wanted * 0.99f && voxel <= wanted * 1.01f;
+    }
+    check(resolution_follows_size,
+          "a GI part's field resolves its longest side in a few voxels, its thinnest in at least a few, and no finer "
+          "than the model's field");
+    check(std::all_of(gi.submeshes.begin(),
+                      gi.submeshes.end(),
+                      [&](const mesh::submesh& item)
+                      {
+                          return item.data_group_id <= asset->interior_slot;
+                      }),
+          "every GI part takes a material slot of the pieces");
+    check(std::none_of(gi.submesh_cards.begin(),
+                       gi.submesh_cards.end(),
+                       [](const gi_mesh_cards& cards)
+                       {
+                           return cards.is_mostly_two_sided;
+                       }),
+          "a model whose cards are one-sided gives its GI parts one-sided cards");
+
+    const auto path = temp_path("gi.destructible.asset").string();
+    save_to_file_bin(path, asset);
+    auto loaded = std::make_shared<destructible>();
+    require(load_from_file_bin(path, loaded), "the compiled destructible loads");
+    check_eq(loaded->gi_parts.size(), asset->gi_parts.size(), "the GI parts load");
+    require(loaded->prepare_gi_mesh(false), "the GI mesh loads");
+    check_eq(loaded->gi_mesh->get_sdf_count(), std::uint32_t(asset->gi_parts.size()), "the GI mesh keeps every field");
+    check(!loaded->gi_mesh_uid.is_nil(), "the GI mesh has an id for GI to keep its fields by");
+}
+
+void test_gi_parts_are_baked_at_the_cut_scale()
+{
+    auto cube = make_box(math::vec3(-0.5f), math::vec3(0.5f));
+    cube.gi_voxel_size = 0.02f;
+    cube.gi_two_sided_slots = {true};
+    destructible_recipe recipe;
+    recipe.piece_count = 24;
+    recipe.cut_scale = {4.0f, 3.0f, 0.3f};
+    auto asset = std::make_shared<destructible>();
+    asset->recipe = recipe;
+    std::string error;
+    require(fracture::build_destructible(fracture::cut_mesh(cube, recipe), cube, {}, *asset, error),
+            "the cut builds a destructible: " + error);
+    require(!asset->gi_parts.empty(), "a stretched model gives GI parts");
+    const math::vec3 size = asset->gi_mesh_data.bbox.get_dimensions();
+    check(math::all(math::epsilonEqual(size, math::vec3(4.0f, 3.0f, 0.3f), 1e-3f)),
+          "the GI parts mesh is the object stretched by the cut scale");
+    check(std::all_of(asset->gi_mesh_data.submesh_sdfs.begin(),
+                      asset->gi_mesh_data.submesh_sdfs.end(),
+                      [](const mesh_sdf& field)
+                      {
+                          return field.voxel_size >= 4.0f * 0.02f * 0.99f;
+                      }),
+          "a stretched part bakes no finer than the model's field along its most stretched axis");
+    check(std::all_of(asset->gi_mesh_data.submesh_cards.begin(),
+                      asset->gi_mesh_data.submesh_cards.end(),
+                      [](const gi_mesh_cards& cards)
+                      {
+                          return cards.is_mostly_two_sided;
+                      }),
+          "the GI parts' cards are two-sided when the model's are, the faces the cut opened showing its material too");
+}
+
+void test_scaled_recipe_keeps_its_layout()
+{
+    destructible_recipe recipe;
+    recipe.piece_count = 40;
+    recipe.radial_rings = 6;
+    recipe.radial_sectors = 16;
+    recipe.slice_count = 12;
+    recipe.brick_size = math::vec3(0.4f, 0.2f, 0.3f);
+    bool whole_share_keeps_all = true;
+    for(const auto pattern : ALL_PATTERNS)
+    {
+        recipe.pattern = pattern;
+        const auto same = fracture::scale_piece_count(recipe, 1.0f);
+        whole_share_keeps_all = whole_share_keeps_all && same.piece_count == recipe.piece_count &&
+                                same.radial_rings == recipe.radial_rings && same.radial_sectors == recipe.radial_sectors &&
+                                same.slice_count == recipe.slice_count && same.brick_size == recipe.brick_size;
+    }
+    check(whole_share_keeps_all, "a share of 1 keeps every count of every pattern");
+
+    recipe.pattern = fracture_pattern::uniform;
+    check_eq(fracture::scale_piece_count(recipe, 0.25f).piece_count, 10u, "uniform: a quarter of the pieces");
+    recipe.pattern = fracture_pattern::radial;
+    const auto radial = fracture::scale_piece_count(recipe, 0.25f);
+    check(radial.radial_rings == 3 && radial.radial_sectors == 8,
+          "radial: half the rings and half the sectors make a quarter of the pieces");
+    check(fracture::scale_piece_count(recipe, 0.0f).radial_sectors == 3, "radial: never fewer than three sectors");
+    recipe.pattern = fracture_pattern::slices;
+    check_eq(fracture::scale_piece_count(recipe, 0.5f).slice_count, 6u, "slices: half the slabs");
+    recipe.pattern = fracture_pattern::bricks;
+    const auto bricks = fracture::scale_piece_count(recipe, 0.25f);
+    check(math::all(math::epsilonEqual(bricks.brick_size, math::vec3(0.8f, 0.4f, 0.3f), 1e-5f)),
+          "bricks: twice as long and twice as tall, as deep as before");
+    check(fracture::scale_piece_count(recipe, 2.0f).brick_size == recipe.brick_size, "a share above 1 adds no pieces");
+}
+
+void test_cut_within_a_piece_limit()
+{
+    const auto cube = make_box(math::vec3(-1.0f), math::vec3(1.0f));
+    destructible_recipe recipe;
+    recipe.piece_count = 120;
+    recipe.radial_rings = 6;
+    recipe.radial_sectors = 16;
+    recipe.slice_count = 60;
+    recipe.brick_size = math::vec3(0.2f, 0.2f, 1.2f);
+    constexpr std::uint32_t limit = 30;
+    for(const auto pattern : ALL_PATTERNS)
+    {
+        recipe.pattern = pattern;
+        const auto what = "pattern " + std::to_string(int(pattern));
+        const auto full = fracture::cut_mesh(cube, recipe);
+        require(full.pieces.size() > limit, what + ": the recipe cuts more pieces than the limit");
+        const auto within = fracture::cut_mesh_within(cube, recipe, limit);
+        check_well_formed(within, 8.0f, what + " within the limit");
+        check(within.pieces.size() <= limit && within.pieces.size() > limit / 4,
+              what + ": cut again into no more than the limit and not far fewer: " +
+                  std::to_string(within.pieces.size()) + " of " + std::to_string(full.pieces.size()));
+        check(within.warnings.empty(), what + ": a recipe that can cut that few gives no warning");
+        check_eq(fracture::cut_mesh_within(cube, recipe, 0).pieces.size(), full.pieces.size(),
+                 what + ": no limit keeps the recipe's pieces");
+    }
+
+    // A floor slab one brick tall: its bricks grow across both horizontal sides, so the first cut again fits.
+    const auto slab = make_box(math::vec3(-3.0f, -0.1f, -3.0f), math::vec3(3.0f, 0.1f, 3.0f));
+    destructible_recipe bricks;
+    bricks.pattern = fracture_pattern::bricks;
+    bricks.brick_size = math::vec3(0.4f, 0.2f, 0.2f);
+    const auto spread = fracture::scale_piece_count(bricks, 0.25f, math::vec3(6.0f, 0.2f, 6.0f));
+    check(spread.brick_size.y == bricks.brick_size.y && spread.brick_size.x > bricks.brick_size.x * 1.9f &&
+              spread.brick_size.z > bricks.brick_size.z * 1.9f,
+          "a slab's bricks grow along its length and depth, not its one-brick height");
+    const auto slab_full = fracture::cut_mesh(slab, bricks);
+    const auto slab_within = fracture::cut_mesh_within(slab, bricks, 100);
+    check(slab_full.pieces.size() > 300 && slab_within.pieces.size() <= 100 && slab_within.pieces.size() > 25 &&
+              slab_within.warnings.empty(),
+          "a slab of bricks is cut within the limit: " + std::to_string(slab_within.pieces.size()) + " of " +
+              std::to_string(slab_full.pieces.size()));
+
+    // Every chunk keeps a piece, so a limit below the chunks cannot be met.
+    recipe.pattern = fracture_pattern::uniform;
+    recipe.piece_count = 40;
+    recipe.chunk_count = 6;
+    const auto over = fracture::cut_mesh_within(cube, recipe, 2);
+    check(over.pieces.size() > 2 && over.pieces.size() < 40, "a limit the recipe cannot meet still cuts its fewest pieces");
+    check(!over.warnings.empty() && over.warnings.back().find("at most 2 pieces") != std::string::npos,
+          "and says the build's limit was not met");
+}
+
 void run_destruction_fracture_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_cube_by_every_pattern());
@@ -650,6 +1070,12 @@ void run_destruction_fracture_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_torus_caps_with_holes());
     RUN_CASE(test_large_mesh_cost());
     RUN_CASE(test_compiled_destructible());
+    RUN_CASE(test_compound_holds_each_piece_hull_at_its_scale());
+    RUN_CASE(test_chunk_hulls_stay_close_to_their_pieces());
+    RUN_CASE(test_gi_parts_cover_the_pieces());
+    RUN_CASE(test_gi_parts_are_baked_at_the_cut_scale());
+    RUN_CASE(test_scaled_recipe_keeps_its_layout());
+    RUN_CASE(test_cut_within_a_piece_limit());
 }
 
 } // namespace

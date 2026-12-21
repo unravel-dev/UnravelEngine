@@ -13,6 +13,7 @@
 #include <deploy/dependencies.h>
 #include <deploy/extras.h>
 #include <deploy/files.h>
+#include <deploy/destructible_variants.h>
 #include <deploy/foliage_variants.h>
 #include <deploy/folders.h>
 #include <deploy/icon_image.h>
@@ -68,6 +69,7 @@ constexpr const char* STEP_COOK_ENGINE_TEXTURES = "Cooking Engine Textures";
 constexpr const char* STEP_COOK_AUDIO = "Cooking Audio";
 constexpr const char* STEP_COOK_VIDEO = "Cooking Video";
 constexpr const char* STEP_COOK_FOLIAGE = "Cooking Foliage";
+constexpr const char* STEP_COOK_DESTRUCTIBLES = "Cooking Destructibles";
 constexpr const char* STEP_COOK_SHADERS = "Cooking Shaders";
 constexpr const char* STEP_COMPILE_SCRIPTS = "Compiling Scripts";
 constexpr const char* STEP_DEPENDENCIES = "Dependencies";
@@ -133,6 +135,8 @@ struct deploy_plan
     video_cook_plan video;
     /// The project's foliage instances, without the plants the profile's foliage density leaves out.
     foliage_cook_plan foliage;
+    /// The project's destructibles, cut into no more pieces than the profile's limit.
+    destructible_cook_plan destructibles;
     shader_cook_plan shaders;
     /// Android deploys only: the package built from the deployed data.
     android_package_plan android;
@@ -526,14 +530,16 @@ auto make_plan(rtti::context& ctx,
                                       left_out,
                                       asset_compiler::get_editor_audio_defaults());
     plan.foliage = make_foliage_cook_plan(get_project_root(), params, plan.runtime_settings, app_database, left_out);
+    plan.destructibles =
+        make_destructible_cook_plan(get_project_root(), params, plan.runtime_settings, app_database, left_out);
     plan.shaders = make_shader_cook_plan(get_project_root(),
                                          params,
                                          plan.runtime_settings,
                                          engine_database,
                                          app_database,
                                          left_out);
-    // The cooked prefabs, the texture, audio, video and foliage variants and the cooked shaders: no file is in two of
-    // them, so their order does not matter.
+    // The cooked prefabs, the texture, audio, video, foliage and destructible variants and the cooked shaders: no file
+    // is in two of them, so their order does not matter.
     const auto engine_shaders = plan.shaders.has_work() ? plan.shaders.protocols.front().variants : fs::path{};
     const auto app_shaders = plan.shaders.has_work() ? plan.shaders.protocols.back().variants : fs::path{};
     plan.app = make_protocol_job(am,
@@ -544,6 +550,7 @@ auto make_plan(rtti::context& ctx,
                                   plan.audio.variants,
                                   plan.video.variants,
                                   plan.foliage.variants,
+                                  plan.destructibles.variants,
                                   app_shaders},
                                  left_out);
     plan.engine = make_protocol_job(am,
@@ -995,7 +1002,8 @@ struct cook_jobs
     deploy_jobs scripts;
     /// The engine's textures and the shaders.
     deploy_jobs engine;
-    /// The project's textures, its audio, its video, its foliage, its script library and the shaders.
+    /// The project's textures, its audio, its video, its foliage, its destructibles, its script library and the
+    /// shaders.
     deploy_jobs app;
 };
 
@@ -1007,7 +1015,7 @@ auto schedule_cooks(threader& th, asset_manager& am, const std::shared_ptr<const
     const auto audio = schedule_step(th, timed(plan, {STEP_COOK_AUDIO, [plan]() { cook_audio(plan->audio); }}));
     const auto scripts = schedule_step(th, timed(plan, {STEP_COMPILE_SCRIPTS, [plan, &am]() { build_script_library(am, *plan); }}));
     cook_jobs cooks{{textures, engine_textures, audio, scripts}, {scripts}, {engine_textures}, {textures, audio, scripts}};
-    // A project without Video Clips or foliage has no step for them.
+    // A project without Video Clips, foliage or destructibles has no step for them.
     if(plan->video.has_work())
     {
         const auto video = schedule_step(th, timed(plan, {STEP_COOK_VIDEO, [plan]() { cook_videos(plan->video); }}));
@@ -1019,6 +1027,13 @@ auto schedule_cooks(threader& th, asset_manager& am, const std::shared_ptr<const
         const auto foliage = schedule_step(th, timed(plan, {STEP_COOK_FOLIAGE, [plan]() { cook_foliage(plan->foliage); }}));
         cooks.all.push_back(foliage);
         cooks.app.push_back(foliage);
+    }
+    if(plan->destructibles.has_work())
+    {
+        const auto destructibles =
+            schedule_step(th, timed(plan, {STEP_COOK_DESTRUCTIBLES, [plan]() { cook_destructibles(plan->destructibles); }}));
+        cooks.all.push_back(destructibles);
+        cooks.app.push_back(destructibles);
     }
     if(plan->shaders.has_work())
     {

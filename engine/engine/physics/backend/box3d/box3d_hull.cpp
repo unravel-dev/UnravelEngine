@@ -104,4 +104,40 @@ auto make_piece_compound_bytes(const b3HullData* const* hulls, std::uint32_t cou
     return bytes;
 }
 
+auto find_compound_piece_hulls(const std::uint8_t* bytes, std::size_t size, std::uint32_t piece_count)
+    -> std::vector<const b3HullData*>
+{
+    std::vector<const b3HullData*> hulls;
+    if(bytes == nullptr || size < sizeof(b3CompoundData))
+    {
+        return hulls;
+    }
+    const auto* compound = reinterpret_cast<const b3CompoundData*>(bytes);
+    if(compound->version != B3_COMPOUND_VERSION || compound->byteCount != static_cast<int>(size) ||
+       compound->hullOffset <= 0)
+    {
+        return hulls;
+    }
+    const b3SurfaceMaterial* materials = b3GetCompoundMaterials(compound);
+    if(materials == nullptr)
+    {
+        return hulls;
+    }
+    hulls.assign(piece_count, nullptr);
+    for(int i = 0; i < compound->hullCount; ++i)
+    {
+        const b3CompoundHull child = b3GetCompoundHull(compound, i);
+        if(child.materialIndex < 0 || child.materialIndex >= compound->materialCount)
+        {
+            continue;
+        }
+        const int piece = decode_destructible_piece(materials[child.materialIndex].userMaterialId);
+        if(piece >= 0 && static_cast<std::uint32_t>(piece) < piece_count)
+        {
+            hulls[piece] = child.hull;
+        }
+    }
+    return hulls;
+}
+
 } // namespace box3d

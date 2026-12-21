@@ -803,4 +803,9 @@ void plane_basis(const math::vec3& normal, math::vec3& u, math::vec3& v)
     v = math::cross(normal, u);
 }
 
+auto largest_axis(const math::vec3& size) -> int
+{
+    return size.x >= size.y && size.x >= size.z ? 0 : (size.y >= size.z ? 1 : 2);
+}
+
 } // namespace unravel::fracture

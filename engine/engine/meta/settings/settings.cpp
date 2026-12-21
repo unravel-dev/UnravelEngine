@@ -1309,6 +1309,18 @@ REFLECT_INLINE(settings::physics_settings)
             entt::attribute{"tooltip",
                             "How many broken-off parts of destructibles move as bodies at once across the scene. "
                             "Past it the oldest parts are cleared away first. Each one costs simulation time."},
+        })
+        .data<&settings::physics_settings::max_destructible_pieces>("max_destructible_pieces"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "max_destructible_pieces"},
+            entt::attribute{"pretty_name", "Max Destructible Pieces"},
+            entt::attribute{"min", 0},
+            entt::attribute{"max", 10000},
+            entt::attribute{"tooltip",
+                            "The most pieces a build cuts a destructible into. A deploy cuts one whose recipe makes "
+                            "more into fewer, larger pieces in the same layout. Each piece keeps a hull and a bone, "
+                            "and a part that breaks off is a body. At 0 every destructible keeps the pieces its recipe "
+                            "cuts, as in the editor."},
         });
 }
 
@@ -1321,6 +1333,7 @@ SAVE_INLINE(settings::physics_settings)
     try_save(ar, ser20::make_nvp("gravity", obj.gravity));
     try_save(ar, ser20::make_nvp("sub_steps", obj.sub_steps));
     try_save(ar, ser20::make_nvp("max_debris_bodies", obj.max_debris_bodies));
+    try_save(ar, ser20::make_nvp("max_destructible_pieces", obj.max_destructible_pieces));
 }
 
 LOAD_INLINE(settings::physics_settings)
@@ -1332,6 +1345,7 @@ LOAD_INLINE(settings::physics_settings)
     try_load(ar, ser20::make_nvp("gravity", obj.gravity));
     try_load(ar, ser20::make_nvp("sub_steps", obj.sub_steps));
     try_load(ar, ser20::make_nvp("max_debris_bodies", obj.max_debris_bodies));
+    try_load(ar, ser20::make_nvp("max_destructible_pieces", obj.max_destructible_pieces));
 }
 
 REFLECT_INLINE(settings::navigation_settings)

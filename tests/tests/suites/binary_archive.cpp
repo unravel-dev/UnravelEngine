@@ -18,6 +18,7 @@
  *   - a binary document starts with the 32 zero bytes that keep an older positional reader from reading
  *     sizes out of its header;
  *   - the start of a document reads alone: its first values, and the count of a list the bytes read cut short;
+ *     a packed list's count reads without its rows, also cut short, and what follows the list still reads;
  *     a graph material shader file's header reads from its start, and from the whole file when it is longer;
  *   - a stream that cannot seek is not checked for a document, and none of its bytes are taken;
  *   - a filtered load of a list steps over the elements it leaves out, in JSON and binary alike, and a filtered
@@ -708,6 +709,43 @@ void test_document_head_read()
     check(!has_after, "and what lies past the bytes read is absent");
 }
 
+void test_packed_list_count()
+{
+    const std::vector<math::vec4> rows(3000, math::vec4(1.0f, 2.0f, 3.0f, 4.0f));
+    std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+    serialization::write_binary(stream,
+                                [&](auto& ar)
+                                {
+                                    try_save(ar, ser20::make_nvp("rows", serialization::packed(rows)));
+                                    try_save(ar, ser20::make_nvp("after", int32_t(7)));
+                                });
+    const auto bytes = stream.str();
+
+    size_t count = 0;
+    int32_t after = 0;
+    const bool read = serialization::read_binary(bytes.data(),
+                                                 bytes.size(),
+                                                 [&](auto& ar)
+                                                 {
+                                                     ar.setNextName("rows");
+                                                     count = ar.loadListCount();
+                                                     return try_load(ar, ser20::make_nvp("after", after));
+                                                 });
+    check(read && count == 3000 && after == 7, "a packed list's count reads without its rows, and what follows still reads");
+
+    std::stringstream head(bytes, std::ios::in | std::ios::binary);
+    count = 0;
+    const bool head_read = serialization::read_binary_head(head,
+                                                           1024,
+                                                           [&](auto& ar)
+                                                           {
+                                                               ar.setNextName("rows");
+                                                               count = ar.loadListCount();
+                                                               return true;
+                                                           });
+    check(head_read && count == 3000, "and from the start of the document, which cuts its rows short");
+}
+
 /// A stream buffer over bytes that cannot seek, as a pipe is read.
 class forward_only_buffer : public std::streambuf
 {
@@ -1070,6 +1108,7 @@ void run_binary_archive_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_overstated_count_refused());
     RUN_CASE(test_empty_document_has_no_layout());
     RUN_CASE(test_throwing_save_writes_nothing());
+    RUN_CASE(test_packed_list_count());
 }
 
 } // namespace

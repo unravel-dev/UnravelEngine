@@ -56,6 +56,22 @@ struct destructible_island_state
 };
 
 /**
+ * @struct destructible_drawn_island
+ * @brief How the pieces of one island were last drawn: the island's frame at the object's scale and the size its
+ *        pieces are drawn at, 0 for gone (then the frame is all zeros).
+ */
+struct destructible_drawn_island
+{
+    math::mat4 frame{0.0f};
+    float size{0.0f};
+
+    auto operator==(const destructible_drawn_island& other) const -> bool
+    {
+        return size == other.size && frame == other.frame;
+    }
+};
+
+/**
  * @struct destructible_part_count
  * @brief The parts that broke off an object and are still there, and the pieces they hold.
  */
@@ -102,6 +118,10 @@ struct destructible_runtime
     std::vector<destructible_break> breaks;
     /// The pieces are drawn in place of the model.
     bool is_drawn_broken{false};
+    /// The islands as the pieces were last drawn, and the island version then: while every island shows as it did,
+    /// the pieces are not placed again.
+    std::vector<destructible_drawn_island> drawn_islands;
+    std::uint32_t drawn_version{0};
     /// Where the entity of a whole object that falls as one body was last placed: a script that moves it elsewhere
     /// moves the body.
     math::vec3 shown_position{0.0f};
@@ -167,6 +187,13 @@ struct destructible_runtime
     auto get_volume_scale() const -> float
     {
         return std::abs(scale.x * scale.y * scale.z);
+    }
+
+    /// The volume of island @p index at the object's scale, in cubic meters.
+    auto get_island_volume(std::size_t index) const -> float
+    {
+        const auto& all = graph.get_islands();
+        return index < all.size() ? all[index].volume * get_volume_scale() : 0.0f;
     }
 
     /// Where island @p index is now: its body's frame, or @p object's for an island that stands with the object.

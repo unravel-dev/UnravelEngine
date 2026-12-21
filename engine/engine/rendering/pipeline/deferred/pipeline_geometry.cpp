@@ -297,7 +297,12 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
             const auto* prev_skinning = velocity_run_active_ && model_comp.has_motion()
                                             ? &model_comp.get_prev_skinning_transforms()
                                             : nullptr;
-            const auto rows = skinning_palettes.acquire(entity, skinning_matrices, prev_skinning);
+            const auto rows = skinning_palettes.acquire(entity,
+                                                        skinning_matrices,
+                                                        prev_skinning,
+                                                        model_comp.get_skinning_pose_stamp(),
+                                                        model_comp.get_prev_skinning_pose_stamp(),
+                                                        model_comp.get_skinning_changes());
             bool is_drawn = model.submit_for_skinned_batching(skinned_batch_collector_,
                                                               world_transform,
                                                               submesh_transforms,
@@ -984,17 +989,7 @@ void deferred::submit_batched_velocity(gfx::render_pass& pass, const math::trans
 
     // The batches (and their prepare_batches sorting) are the ones submit_batched_geometry
     // built this frame, in both G-buffer phases; the collectors are not cleared until the end of the run.
-    // The batches of a material whose World Position Offset animates draw every instance: a still one moves too.
-    mover_batches_.clear();
-    offset_batches_.clear();
-    for(const auto* collector : {&decal_receiver_batches_, &batch_collector_})
-    {
-        for(const auto* batch : collector->get_prepared_batches())
-        {
-            (draws_animated_offsets_ && is_offset_animated(batch->key.material_ptr.get()) ? offset_batches_ : mover_batches_).push_back(batch);
-        }
-    }
-    if(mover_batches_.empty() && offset_batches_.empty())
+    if(!split_velocity_batches(decal_receiver_batches_, batch_collector_))
     {
         return;
     }
@@ -1027,6 +1022,22 @@ void deferred::submit_batched_velocity(gfx::render_pass& pass, const math::trans
     velocity_program_instanced_.program->end();
 }
 
+auto deferred::split_velocity_batches(const batch_collector& decal_receivers, const batch_collector& others) -> bool
+{
+    // The batches of a material whose World Position Offset animates draw every instance: a still one moves too.
+    mover_batches_.clear();
+    offset_batches_.clear();
+    for(const auto* collector : {&decal_receivers, &others})
+    {
+        for(const auto* batch : collector->get_prepared_batches())
+        {
+            const bool is_offset = draws_animated_offsets_ && is_offset_animated(batch->key.material_ptr.get());
+            (is_offset ? offset_batches_ : mover_batches_).push_back(batch);
+        }
+    }
+    return !mover_batches_.empty() || !offset_batches_.empty();
+}
+
 void deferred::submit_batched_skinned_velocity(gfx::render_pass& pass, const math::transform& prev_vp, const math::vec3& camera_position)
 {
     auto& program = velocity_program_skinned_instanced_;
@@ -1036,12 +1047,7 @@ void deferred::submit_batched_skinned_velocity(gfx::render_pass& pass, const mat
     }
     // The batches submit_batched_skinned_geometry drew this run, in both G-buffer phases; their instances carry the
     // previous palette rows.
-    std::vector<const batch_group*> prepared_batches(decal_receiver_skinned_batches_.get_prepared_batches().begin(),
-                                                     decal_receiver_skinned_batches_.get_prepared_batches().end());
-    prepared_batches.insert(prepared_batches.end(),
-                            skinned_batch_collector_.get_prepared_batches().begin(),
-                            skinned_batch_collector_.get_prepared_batches().end());
-    if(prepared_batches.empty())
+    if(!split_velocity_batches(decal_receiver_skinned_batches_, skinned_batch_collector_))
     {
         return;
     }
@@ -1051,23 +1057,29 @@ void deferred::submit_batched_skinned_velocity(gfx::render_pass& pass, const mat
     auto& skinning_palettes = engine::context().get_cached<renderer>().get_skinning_palettes();
     program.program->begin();
     gfx::set_uniform(program.u_prev_view_proj, prev_vp.get_matrix());
+    const auto submit_batch = [&](const auto& /*batch*/, const material& mat, uint32_t /*instance_count*/)
+    {
+        // Match the material's cull (two-sided coverage), own the depth/write bits: EQUAL test against the
+        // G-buffer depth, no depth write, color only.
+        auto* offset_program = begin_offset_velocity_program(mat, "skinned_instanced", camera_position);
+        const uint64_t cull_state = mat.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
+        bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_EQUAL | cull_state);
+        skinning_palettes.bind();
+        bgfx::submit(pass.id,
+                     offset_program != nullptr ? offset_program->native_handle() : program.program->native_handle(),
+                     0,
+                     BGFX_DISCARD_ALL);
+    };
+    // Palettes hold world matrices, so a skinned model moved exactly when its previous palettes are not its current
+    // ones (model_component::has_motion gives a model previous rows of its own only then).
     submit_prepared_batches_instanced<skinned_instance_vertex_data>(
-        prepared_batches,
-        // Every skinned model is a mover (model_component::has_motion).
+        mover_batches_,
+        [](const batch_instance& instance) { return instance.prev_palette_row != instance.palette_row; },
+        submit_batch);
+    submit_prepared_batches_instanced<skinned_instance_vertex_data>(
+        offset_batches_,
         [](const batch_instance&) { return true; },
-        [&](const auto& /*batch*/, const material& mat, uint32_t /*instance_count*/)
-        {
-            // Match the material's cull (two-sided coverage), own the depth/write bits: EQUAL test against the
-            // G-buffer depth, no depth write, color only.
-            auto* offset_program = begin_offset_velocity_program(mat, "skinned_instanced", camera_position);
-            const uint64_t cull_state = mat.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
-            bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_EQUAL | cull_state);
-            skinning_palettes.bind();
-            bgfx::submit(pass.id,
-                         offset_program != nullptr ? offset_program->native_handle() : program.program->native_handle(),
-                         0,
-                         BGFX_DISCARD_ALL);
-        });
+        submit_batch);
     program.program->end();
 }
 

@@ -3207,12 +3207,23 @@ auto compile<foliage_type>(asset_manager& am, const fs::path& key, const fs::pat
     return true;
 }
 
-template<>
-auto compile<destructible>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+namespace
+{
+/// What a compile of a destructible records in its manifest: nothing when it keeps every piece its recipe cuts, as the
+/// editor's compiles do, else the most pieces it cuts.
+auto get_destructible_compile_parameters(std::uint32_t max_pieces) -> std::string
+{
+    return max_pieces > 0 ? fmt::format("max_pieces={}", max_pieces) : std::string{};
+}
+} // namespace
+
+auto compile_destructible(const fs::path& key, const fs::path& output, std::uint32_t max_pieces) -> bool
 {
     APP_SCOPE_PERF("Compile Destructible");
     const auto absolute_path = resolve_input_file(key);
     const std::string str_input = absolute_path.string();
+    // Before the source and the model are read: an edit during the compile leaves a manifest they no longer match.
+    const auto manifest = make_manifest<destructible>(absolute_path, get_destructible_compile_parameters(max_pieces));
     auto asset = std::make_shared<destructible>();
     if(!load_from_file(str_input, asset))
     {
@@ -3240,7 +3251,7 @@ auto compile<destructible>(asset_manager& am, const fs::path& key, const fs::pat
         mesh::load_data model;
         load_from_file_bin(model_path.string(), model);
         std::string error;
-        if(!fracture::cut_destructible(std::move(model), *asset, error))
+        if(!fracture::cut_destructible(std::move(model), *asset, error, max_pieces))
         {
             APPLOG_WARNING("The destructible {0} has no pieces: {1}", str_input, error);
             asset->report.warnings.push_back(error);
@@ -3255,6 +3266,7 @@ auto compile<destructible>(asset_manager& am, const fs::path& key, const fs::pat
     }
 
     fs::error_code err;
+    fs::create_directories(output.parent_path(), err);
     asset_writer::atomic_write_file(output, [&](const fs::path& temp) -> void
     {
         save_to_file_bin(temp.string(), asset);
@@ -3264,12 +3276,23 @@ auto compile<destructible>(asset_manager& am, const fs::path& key, const fs::pat
         APPLOG_ERROR("Failed compilation of {0} -> {1} with error: {2}", str_input, output.filename().string(), err.message());
         return false;
     }
-    if(!write_manifest_file<destructible>(absolute_path, output))
+    if(!write_manifest(output, manifest))
     {
         APPLOG_ERROR("Failed to write manifest for compiled destructible: {0}", output.string());
         return false;
     }
     return true;
+}
+
+auto is_destructible_compiled(const fs::path& key, const fs::path& output, std::uint32_t max_pieces) -> bool
+{
+    return is_compiled_with<destructible>(key, output, get_destructible_compile_parameters(max_pieces));
+}
+
+template<>
+auto compile<destructible>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
+{
+    return compile_destructible(key, output);
 }
 
 namespace

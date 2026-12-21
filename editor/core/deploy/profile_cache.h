@@ -12,8 +12,8 @@
 /// The profiles' cache in the project, cache/profiles/<profile>/: the cooked texture variants in <protocol>/,
 /// laid out as the protocol's compiled folder, one file per asset and profile; the cooked shaders in
 /// shaders/<protocol>/; the audio variants in audio/<protocol>/; the video variants in video/<protocol>/; the foliage
-/// variants in foliage/<protocol>/; the last deploy's debug files in symbols/; a web profile's data as the game reads
-/// it in web/, which the build's site holds cut into chunks.
+/// variants in foliage/<protocol>/; the destructible variants in destructibles/<protocol>/; the last deploy's debug
+/// files in symbols/; a web profile's data as the game reads it in web/, which the build's site holds cut into chunks.
 /// Derived data: any of it can be deleted and is made again by the next deploy that needs it.
 namespace unravel::deployment
 {
@@ -48,6 +48,11 @@ auto get_profile_video_folder(const fs::path& project_root, const std::string& p
 /// The folder of a profile's foliage variants of a protocol, laid out as its compiled folder:
 /// cache/profiles/<profile>/foliage/<protocol>.
 auto get_profile_foliage_folder(const fs::path& project_root, const std::string& profile, const std::string& protocol) -> fs::path;
+
+/// The folder of a profile's destructible variants of a protocol, laid out as its compiled folder:
+/// cache/profiles/<profile>/destructibles/<protocol>.
+auto get_profile_destructible_folder(const fs::path& project_root, const std::string& profile, const std::string& protocol)
+    -> fs::path;
 
 /// The debug files of the profile's last deploy: its executable and the player's symbols, which a kept
 /// release takes along (cache/profiles/<profile>/symbols).

@@ -496,7 +496,10 @@ inline auto get_format_version<unravel::destructible>() -> uint64_t
     //    normal, chunks keep only their pieces and hull (hull_points holds piece corners alone), and the report drops
     //    open_mesh.
     // 4: bonds keep their normal, which measures their area at the object's scale.
-    return 4 ^ unravel::get_destructible_physics_version();
+    // 5: a chunk whose hull is much larger than its pieces keeps no hull.
+    // 6: GI parts, each with a distance field and cards in a mesh of their own. The pieces and that mesh are saved as
+    //    a mesh is, so a change to the mesh format compiles destructibles again.
+    return ((6 ^ unravel::get_destructible_physics_version()) << 32) + get_format_version<unravel::mesh>();
 }
 
 template<>

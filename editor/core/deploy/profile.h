@@ -221,6 +221,9 @@ constexpr const char* DEFAULT_PROFILE_NAME = "Desktop";
 constexpr const char* DEFAULT_ANDROID_PROFILE_NAME = "Android";
 /// The web profile a project without profiles gets.
 constexpr const char* DEFAULT_WEB_PROFILE_NAME = "Web";
+/// The most pieces a new phone or browser profile's deploy cuts a destructible into, and the project audit's guideline
+/// for those platforms: each piece keeps a hull and a bone, and each part that breaks off is a body for a slower core.
+constexpr int PHONE_MAX_DESTRUCTIBLE_PIECES = 300;
 
 /// A profile name is a folder name, as a release name is (is_valid_release_name).
 auto is_valid_profile_name(const std::string& name) -> bool;

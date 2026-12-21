@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace unravel::audit
 {
@@ -251,6 +252,25 @@ auto make_settings() -> std::vector<performance_setting>
          [](settings& to, const settings& from)
          {
              to.physics.max_debris_bodies = from.physics.max_debris_bodies;
+         }},
+        {"physics/max_destructible_pieces",
+         "Physics > Max Destructible Pieces",
+         "Each piece of a destructible keeps a collision hull and a bone that moves while it breaks, and each part "
+         "that breaks off is a body for a phone's slower core. Browsers on phones run web builds too.",
+         [](const settings& value) -> std::int64_t
+         {
+             // 0 keeps every piece the recipes cut: dearer than any limit.
+             const int pieces = value.physics.max_destructible_pieces;
+             return pieces > 0 ? static_cast<std::int64_t>(pieces) : std::numeric_limits<std::int64_t>::max();
+         },
+         [](const settings& value)
+         {
+             const int pieces = value.physics.max_destructible_pieces;
+             return pieces > 0 ? std::to_string(pieces) : std::string("0 (no limit)");
+         },
+         [](settings& to, const settings& from)
+         {
+             to.physics.max_destructible_pieces = from.physics.max_destructible_pieces;
          }},
         {"graphics/material_quality",
          "Graphics > Material Quality",

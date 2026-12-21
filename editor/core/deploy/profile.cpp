@@ -254,6 +254,15 @@ auto describe_dropped(const std::string& profile, const std::string& file, const
                        join_names(dropped));
 }
 
+/// Lowers the most pieces a deploy cuts a destructible into to a phone's, where it is higher or has no limit.
+void lower_destructible_pieces(settings::physics_settings& physics)
+{
+    if(physics.max_destructible_pieces <= 0 || physics.max_destructible_pieces > PHONE_MAX_DESTRUCTIBLE_PIECES)
+    {
+        physics.max_destructible_pieces = PHONE_MAX_DESTRUCTIBLE_PIECES;
+    }
+}
+
 /// The values a new Android profile starts with: what a phone's GPU affords at frame rate. Besides what a running game
 /// applies (apply_phone_runtime_values), what the deploy cooks: smaller textures, and the cheaper input of every
 /// Quality Switch.
@@ -266,6 +275,7 @@ void set_android_starting_values(settings& resolved)
         texture.default_max_size = ANDROID_DEFAULT_MAX_TEXTURE_SIZE;
     }
     resolved.graphics.material_quality = material_graph_quality::low;
+    lower_destructible_pieces(resolved.physics);
     apply_phone_runtime_values(resolved);
 }
 
@@ -353,6 +363,7 @@ void set_web_starting_values(settings& resolved)
     resolved.navigation.crowd_detail_distance =
         std::min(resolved.navigation.crowd_detail_distance, PHONE_CROWD_DETAIL_DISTANCE);
     resolved.physics.max_debris_bodies = std::min(resolved.physics.max_debris_bodies, PHONE_MAX_DEBRIS_BODIES);
+    lower_destructible_pieces(resolved.physics);
     // A browser culls foliage on its one thread, without indirect draws on WebGL 2.
     auto& foliage = resolved.graphics.foliage;
     foliage.density_scale = std::min(foliage.density_scale, WEB_FOLIAGE_DENSITY_SCALE);

@@ -36,6 +36,24 @@ struct shadow_caster_revision
 void bump_shadow_caster_revision(entt::registry& registry, entt::entity entity);
 
 /**
+ * @brief The surfaces GI keeps for a model drawn by a pose override, in place of the drawn model's: submeshes of a mesh
+ *        without bones, each at a world matrix of its own. A broken object gives the parts that still stand whole.
+ */
+struct pose_override_gi
+{
+    /// One placed submesh of the mesh.
+    struct part
+    {
+        uint32_t submesh{0};
+        math::mat4 world{1.0f};
+    };
+    /// The mesh, with a distance field and cards for each submesh, and the id GI keeps them by.
+    std::shared_ptr<mesh> gi_mesh;
+    hpp::uuid uid;
+    std::vector<part> parts;
+};
+
+/**
  * @brief A morph target weight a model sets, by the target's name. A target the model sets none for keeps the mesh's
  *        default weight.
  */
@@ -212,6 +230,13 @@ public:
     void set_pose_override(const model& drawn);
     /// World matrices of the drawn model's bones, bone i of its first LOD's skin. They reach the next pose refresh.
     void set_pose_override_bones(const std::vector<math::mat4>& bones);
+    /// The surfaces GI keeps while the pose override draws: @p parts of @p gi_mesh, kept by GI as @p uid. None until
+    /// set, and none again with the next override.
+    void set_pose_override_gi(const std::shared_ptr<mesh>& gi_mesh,
+                              const hpp::uuid& uid,
+                              const std::vector<pose_override_gi::part>& parts);
+    /// What set_pose_override_gi gave, or null: without a pose override GI keeps the drawn model's own surfaces.
+    auto get_pose_override_gi() const -> const pose_override_gi*;
     /// Draws the model again.
     void clear_pose_override();
     auto has_pose_override() const noexcept -> bool;
@@ -315,6 +340,19 @@ public:
     auto get_armature_version() const noexcept -> uint64_t;
     
     auto get_skinning_transforms() const -> const std::vector<pose_mat4>&;
+    /**
+     * @brief Changes whenever the skinning palettes (get_skinning_transforms) change. Stamps are unique across
+     * components, so palettes with the same stamp are the same palettes; 0 before the model was ever posed.
+     */
+    auto get_skinning_pose_stamp() const noexcept -> uint64_t;
+    /// The stamp of the previous-frame palettes (get_prev_skinning_transforms), 0 while there are none.
+    auto get_prev_skinning_pose_stamp() const noexcept -> uint64_t;
+    /**
+     * @brief Where the palettes changed from the stamp before the current one, when the bones of a pose override
+     * (set_pose_override_bones) moved and the palettes kept their layout; null otherwise. The palette buffer packs only
+     * those bones of rows it keeps.
+     */
+    auto get_skinning_changes() const noexcept -> const skinning_palette_changes*;
 
     /**
      * @brief Updates the armature of the model.
@@ -460,12 +498,13 @@ public:
 
     /**
      * @brief ORs additional motion evidence into this frame's mover flag (e.g. an armature
-     * pose refresh that ran without the owner transform changing). Safe to call repeatedly.
+     * pose refresh that ran without the owner transform changing), and palettes that differ from the previous
+     * frame's. Safe to call repeatedly.
      */
     void mark_motion(bool moved);
 
-    /// True when this model moved since the last rendered frame (or is skinned) and should be
-    /// drawn into the velocity buffer with per-object motion.
+    /// True when this model moved since the last rendered frame (its transform, its pose or its palettes) and
+    /// should be drawn into the velocity buffer with per-object motion.
     auto has_motion() const -> bool;
 
     /**
@@ -513,9 +552,17 @@ public:
 
 private:
     auto create_armature(bool force, std::vector<entt::handle>* created_roots = nullptr) -> bool;
+    /// Whether skinning_pose_ holds a matrix for every bone of each of @p palettes.
+    auto has_skinning_layout(const std::vector<bone_palette>& palettes) const -> bool;
 
     /// The body of update_armature once its gate passed, on the model's first LOD mesh.
     auto refresh_armature_pose(const mesh& render_mesh) -> bool;
+    /// Gives skinning_pose_ a new stamp: call after every write of it.
+    void touch_skinning_pose();
+    /// Empties the palettes, with a new stamp.
+    void clear_skinning_pose();
+    /// Empties the previous-frame palettes; the next velocity record copies the current ones.
+    void clear_prev_skinning_pose();
 
     /// The body of update_world_bounds, on the model's first LOD mesh.
     void refresh_world_bounds(const mesh& render_mesh, const math::transform& world_transform);
@@ -590,6 +637,7 @@ private:
     {
         model drawn;
         std::vector<math::mat4> bones;
+        pose_override_gi gi;
     };
     std::shared_ptr<pose_override> pose_override_;
     /// The model drawn: pose_override_'s, else model_.
@@ -641,6 +689,12 @@ private:
      * @brief Skinning pose per palette
      */
     std::vector<pose_mat4> skinning_pose_;
+    /// See get_skinning_pose_stamp: every write of skinning_pose_ takes a new one (touch_skinning_pose).
+    uint64_t skinning_pose_stamp_{0};
+    /// See get_skinning_changes: valid while its to_stamp is skinning_pose_stamp_.
+    skinning_palette_changes skinning_changes_;
+    /// The mesh whose bind data skinning_pose_ was built with: only the same mesh's palettes are rebuilt in part.
+    const mesh* skinning_mesh_{nullptr};
 
     /**
      * @brief Retained render proxies (cached world-space per-submesh bounds).
@@ -738,6 +792,8 @@ private:
     math::mat4 recorded_world_{1.0f};
     submesh_pose_mat4 prev_submesh_pose_;
     std::vector<pose_mat4> prev_skinning_pose_;
+    /// The stamp of the palettes prev_skinning_pose_ holds: they are copied again only once the stamps differ.
+    uint64_t prev_skinning_pose_stamp_{0};
 
     /// Render frame of the last velocity promotion (multi-invoke guard).
     uint32_t velocity_state_frame_{0};
@@ -746,7 +802,7 @@ private:
     /// prev = current so a spawn/stream-in never claims bogus motion.
     bool velocity_initialized_{false};
 
-    /// This model moved since the last rendered frame (or is skinned).
+    /// This model moved since the last rendered frame.
     bool has_motion_{false};
 
     /// See update_change_stamps. Every aspect starts pending, so a new model stamps them all on its first update.

@@ -1447,7 +1447,8 @@ void register_deploy_tools(mcp_tool_registry& registry)
              "Textures), so are audio clips (Cooking Audio: its audio default, a clip's own compression for its "
              "platform), Video Clips for a browser (Cooking Video: the source file, which the page's video element "
              "plays), Foliage components' instances (Cooking Foliage: without the plants the profile's foliage "
-             "Density Scale leaves out) and shaders for a renderer the "
+             "Density Scale leaves out), destructibles cut into fewer pieces where the profile's Physics > Max "
+             "Destructible Pieces is below what the editor cut (Cooking Destructibles) and shaders for a renderer the "
              "editor does not compile for (Cooking Shaders: WGSL and, with web_graphics webgpu_then_webgl2 or webgl2, GLSL ES for the web); all are kept in the project's "
              "cache/profiles/<profile> for its next deploys.",
          .input_schema_json =

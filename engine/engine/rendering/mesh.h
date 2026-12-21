@@ -205,6 +205,10 @@ public:
     auto get_skinning_matrices(const std::vector<math::mat4>& node_transforms, const skin_bind_data& bind_data) const
         -> const std::vector<math::mat4>&;
 
+    /// The skinning matrix of the palette's bone at @p index, as get_skinning_matrices gives it.
+    auto get_skinning_matrix(size_t index, const std::vector<math::mat4>& node_transforms, const skin_bind_data& bind_data) const
+        -> math::mat4;
+
     /**
      * @brief Assigns the specified bones to this bone palette.
      *

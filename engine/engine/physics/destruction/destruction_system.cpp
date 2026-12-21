@@ -59,10 +59,12 @@ struct scene_state
 /// Numbers the pieces meshes of every scene, so two scenes never register the same key.
 std::atomic<std::uint32_t> next_pieces_mesh_id{0};
 
-/// A broken-off part that holds a body, for the debris budget.
+/// A broken-off part that holds a body or gets one this step, for the debris budget.
 struct debris_body
 {
     float age{0.0f};
+    /// Cubic meters at the object's scale.
+    float volume{0.0f};
     destructible_component* comp{nullptr};
     std::uint32_t island{0};
 };
@@ -156,6 +158,7 @@ auto find_anchored_pieces(rtti::context& ctx,
                           const destructible& asset,
                           const destructible_frame& frame) -> std::vector<std::uint8_t>
 {
+    APP_SCOPE_PERF("Physics/Destruction/Find Anchors");
     switch(comp.get_anchors())
     {
         case destructible_anchors::bottom:
@@ -174,6 +177,7 @@ auto make_runtime(rtti::context& ctx,
                   const std::shared_ptr<destructible>& asset,
                   const destructible_frame& frame) -> std::shared_ptr<destructible_runtime>
 {
+    APP_SCOPE_PERF("Physics/Destruction/Make State");
     auto runtime = std::make_shared<destructible_runtime>();
     runtime->asset = asset;
     runtime->scale = frame.scale;
@@ -650,7 +654,6 @@ void start_new_islands(const destructible_component& comp,
     }
     free_held_launches(runtime, new_islands, standing, launch_velocities);
     carry_held_pushers(runtime, held_pushes, launch_velocities, carried);
-    const float volume_scale = runtime.get_volume_scale();
     for(const std::uint32_t index : new_islands)
     {
         const auto& island = islands[index];
@@ -669,7 +672,7 @@ void start_new_islands(const destructible_component& comp,
         {
             state.launch_velocity += get_spread_velocity(runtime, island, state.rotation);
         }
-        state.is_small = island.volume * volume_scale < comp.get_small_debris_volume();
+        state.is_small = runtime.get_island_volume(index) < comp.get_small_debris_volume();
 
         destructible_frame frame;
         frame.position = state.position;
@@ -679,7 +682,7 @@ void start_new_islands(const destructible_component& comp,
         record.position = frame.to_world(island.center_of_mass);
         record.velocity = state.velocity + state.launch_velocity;
         record.mass = runtime.get_island_mass(index);
-        record.volume = island.volume * volume_scale;
+        record.volume = runtime.get_island_volume(index);
         record.piece_count = std::uint32_t(island.pieces.size());
         runtime.breaks.push_back(record);
     }
@@ -727,6 +730,7 @@ void carry_load(const destructible_component& comp, destructible_runtime& runtim
     {
         return;
     }
+    APP_SCOPE_PERF("Physics/Destruction/Load");
     thread_local std::vector<float> weights;
     get_piece_weights(runtime, gravity, weights);
     const auto overloaded =
@@ -750,9 +754,8 @@ void start_clearing(destructible_runtime& runtime, std::uint32_t index)
     ++runtime.version;
 }
 
-/// Ages the broken-off parts of an object by a step; those that rested or lived long enough start clearing. The others
-/// that hold bodies join @p bodies.
-void age_debris(destructible_component& comp, destructible_runtime& runtime, float step_seconds, std::vector<debris_body>& bodies)
+/// Ages the broken-off parts of an object by a step; those that rested or lived long enough start clearing.
+void age_debris(destructible_component& comp, destructible_runtime& runtime, float step_seconds)
 {
     const float delay = comp.get_debris_delay();
     const float lifetime = comp.get_debris_lifetime();
@@ -770,32 +773,52 @@ void age_debris(destructible_component& comp, destructible_runtime& runtime, flo
         if(has_rested || is_expired)
         {
             start_clearing(runtime, i);
-            continue;
-        }
-        if(state.has_body)
-        {
-            bodies.push_back({state.age, &comp, i});
         }
     }
 }
 
-/// Clears the oldest broken-off parts past the project's budget of debris bodies.
-void keep_debris_budget(rtti::context& ctx, std::vector<debris_body>& bodies)
+/// Adds the broken-off parts of an object to @p bodies: those that hold bodies and those that get them when the
+/// object's bodies are next built.
+void collect_debris(destructible_component& comp, const destructible_runtime& runtime, std::vector<debris_body>& bodies)
 {
+    for(std::uint32_t i = 0; i < runtime.islands.size(); ++i)
+    {
+        if(runtime.is_debris(i))
+        {
+            bodies.push_back({runtime.islands[i].age, runtime.get_island_volume(i), &comp, i});
+        }
+    }
+}
+
+/// Clears the oldest broken-off parts of every object past the project's budget of debris bodies, and of parts as old,
+/// the smallest. Kept before bodies are built, so a part that broke off and does not fit clears before it gets one.
+void keep_debris_budget(rtti::context& ctx, entt::registry& registry)
+{
+    thread_local std::vector<debris_body> bodies;
+    bodies.clear();
+    registry.view<destructible_component, active_component>().each(
+        [&](auto /*entity*/, destructible_component& comp, active_component& /*active*/)
+        {
+            if(const auto& runtime = comp.get_runtime())
+            {
+                collect_debris(comp, *runtime, bodies);
+            }
+        });
     const int budget = ctx.has<settings>() ? ctx.get<settings>().physics.max_debris_bodies : settings::physics_settings{}.max_debris_bodies;
     const auto limit = static_cast<std::size_t>(std::max(budget, 0));
     if(bodies.size() <= limit)
     {
         return;
     }
+    // Only which parts go matters, not their order among themselves.
     const auto excess = bodies.size() - limit;
-    std::partial_sort(bodies.begin(),
-                      bodies.begin() + std::ptrdiff_t(excess),
-                      bodies.end(),
-                      [](const debris_body& a, const debris_body& b)
-                      {
-                          return a.age > b.age;
-                      });
+    std::nth_element(bodies.begin(),
+                     bodies.begin() + std::ptrdiff_t(excess - 1),
+                     bodies.end(),
+                     [](const debris_body& a, const debris_body& b)
+                     {
+                         return a.age != b.age ? a.age > b.age : a.volume < b.volume;
+                     });
     for(std::size_t i = 0; i < excess; ++i)
     {
         if(const auto& runtime = bodies[i].comp->get_runtime())
@@ -824,6 +847,7 @@ auto take_damage(rtti::context& ctx,
     {
         return false;
     }
+    APP_SCOPE_PERF("Physics/Destruction/Damage");
     auto* runtime = ensure_runtime(ctx, comp, asset);
     destructible_frame object;
     if(runtime == nullptr || !destruction::get_object_frame(comp.get_owner(), object))
@@ -960,23 +984,24 @@ auto draw_as_pieces(rtti::context& ctx,
     return true;
 }
 
-/// The world matrix of every piece: where its island is shown, at the object's scale, shrunk about its center. A piece
-/// cleared away is scaled to nothing.
-void make_piece_bones(const destructible_component& comp,
-                      const destructible_runtime& runtime,
-                      const destructible_frame& object,
-                      float step_fraction,
-                      std::vector<math::mat4>& bones)
+/// How each island of @p runtime is drawn this frame: where it is shown, at the object's scale, and how large its pieces
+/// are. An island cleared away is drawn at size 0.
+void make_drawn_islands(const destructible_component& comp,
+                        const destructible_runtime& runtime,
+                        const destructible_frame& object,
+                        float step_fraction,
+                        std::vector<destructible_drawn_island>& drawn)
 {
-    const auto& asset = *runtime.asset;
     const auto& islands = runtime.graph.get_islands();
-    thread_local std::vector<math::mat4> island_frames;
-    island_frames.resize(islands.size());
     const math::mat4 scale = math::scale(math::mat4(1.0f), runtime.scale);
+    drawn.assign(islands.size(), {});
     for(std::uint32_t i = 0; i < islands.size(); ++i)
     {
-        if(i < runtime.islands.size() && runtime.is_clearing(i) && runtime.islands[i].size <= 0.0f)
+        auto& item = drawn[i];
+        item.size = i < runtime.islands.size() ? runtime.islands[i].size : 1.0f;
+        if(item.size <= 0.0f)
         {
+            item.size = 0.0f;
             continue;
         }
         math::vec3 position = object.position;
@@ -985,27 +1010,105 @@ void make_piece_bones(const destructible_component& comp,
         {
             get_shown_pose(comp, runtime, i, step_fraction, position, rotation);
         }
-        island_frames[i] = math::translate(math::mat4(1.0f), position) * math::mat4_cast(rotation) * scale;
+        item.frame = math::translate(math::mat4(1.0f), position) * math::mat4_cast(rotation) * scale;
     }
-    const math::mat4 gone(0.0f);
+}
+
+/// The world matrix of every piece: its island's drawn frame, the piece shrunk about its center to the island's size.
+/// A piece of an island drawn at size 0 is scaled to nothing.
+void make_piece_bones(const destructible_runtime& runtime,
+                      const std::vector<destructible_drawn_island>& drawn,
+                      std::vector<math::mat4>& bones)
+{
+    const auto& asset = *runtime.asset;
     bones.resize(asset.pieces.size());
     for(std::uint32_t p = 0; p < asset.pieces.size(); ++p)
     {
         const std::uint32_t island = runtime.get_island_of(p);
-        const float size = island < runtime.islands.size() ? runtime.islands[island].size : 1.0f;
-        if(island >= islands.size() || size <= 0.0f)
+        if(island >= drawn.size() || drawn[island].size <= 0.0f)
         {
-            bones[p] = gone;
+            bones[p] = math::mat4(0.0f);
             continue;
         }
-        if(size >= 1.0f)
+        const auto& item = drawn[island];
+        if(item.size >= 1.0f)
         {
-            bones[p] = island_frames[island];
+            bones[p] = item.frame;
             continue;
         }
         const math::vec3 center = asset.pieces[p].center_of_mass;
-        bones[p] = island_frames[island] * math::translate(math::mat4(1.0f), center) *
-                   math::scale(math::mat4(1.0f), math::vec3(size)) * math::translate(math::mat4(1.0f), -center);
+        bones[p] = item.frame * math::translate(math::mat4(1.0f), center) *
+                   math::scale(math::mat4(1.0f), math::vec3(item.size)) * math::translate(math::mat4(1.0f), -center);
+    }
+}
+
+/// The island holding every piece of GI part @p i of @p runtime's asset, UINT32_MAX when they are apart. @p islands
+/// holds the answers of the parts after it, its halves among them.
+auto find_gi_part_island(const destructible_runtime& runtime, const std::vector<std::uint32_t>& islands, std::size_t i)
+    -> std::uint32_t
+{
+    const auto& asset = *runtime.asset;
+    const auto& part = asset.gi_parts[i];
+    if(part.first_child != UINT32_MAX)
+    {
+        const std::uint32_t lower = islands[part.first_child];
+        return lower == islands[part.first_child + 1] ? lower : UINT32_MAX;
+    }
+    const std::uint32_t island = runtime.get_island_of(asset.gi_part_pieces[part.first]);
+    for(std::uint32_t k = part.first + 1; k < part.first + part.count; ++k)
+    {
+        if(runtime.get_island_of(asset.gi_part_pieces[k]) != island)
+        {
+            return UINT32_MAX;
+        }
+    }
+    return island;
+}
+
+/**
+ * @brief The largest GI parts that stand whole, each at its island's drawn frame: a part whose pieces are apart gives
+ * its halves in its place, and a part that is not split and lost a piece, or is being cleared away, keeps no surface
+ * for GI. The GI mesh is at the cut scale, which the frame's scale replaces.
+ */
+void make_gi_parts(const destructible_runtime& runtime,
+                   const std::vector<destructible_drawn_island>& drawn,
+                   std::vector<pose_override_gi::part>& parts)
+{
+    const auto& asset = *runtime.asset;
+    const std::size_t count = asset.gi_parts.size();
+    // A part's halves come after it: going backwards finds their islands first, going forwards a part before them.
+    thread_local std::vector<std::uint32_t> islands;
+    islands.assign(count, UINT32_MAX);
+    for(std::size_t i = count; i-- > 0;)
+    {
+        islands[i] = find_gi_part_island(runtime, islands, i);
+    }
+    // The chunks' parts are wanted, and the halves of a wanted part that does not stand whole.
+    thread_local std::vector<bool> wanted;
+    wanted.assign(count, false);
+    std::fill_n(wanted.begin(), std::min(asset.chunks.size(), count), true);
+    const math::mat4 unstretch = math::scale(math::mat4(1.0f), 1.0f / asset.recipe.get_cut_scale());
+    parts.clear();
+    for(std::uint32_t i = 0; i < count; ++i)
+    {
+        const std::uint32_t island = islands[i];
+        if(!wanted[i])
+        {
+            continue;
+        }
+        if(island < drawn.size())
+        {
+            if(drawn[island].size >= 1.0f)
+            {
+                parts.push_back({i, drawn[island].frame * unstretch});
+            }
+            continue;
+        }
+        if(const auto child = asset.gi_parts[i].first_child; child != UINT32_MAX)
+        {
+            wanted[child] = true;
+            wanted[child + 1] = true;
+        }
     }
 }
 
@@ -1024,7 +1127,8 @@ void shrink_cleared_islands(const destructible_component& comp, destructible_run
     }
 }
 
-/// Draws an object that broke as its pieces, each where its island is shown.
+/// Draws an object that broke as its pieces, each where its island is shown. While every island shows as it was last
+/// drawn (the object at rest), the pieces keep their places and the model sees no change.
 void show_pieces(rtti::context& ctx,
                  entt::registry& registry,
                  destructible_component& comp,
@@ -1050,10 +1154,27 @@ void show_pieces(rtti::context& ctx,
         {
             return;
         }
+        // The model draws the pieces anew: none is placed yet.
+        runtime.drawn_islands.clear();
     }
+    thread_local std::vector<destructible_drawn_island> drawn;
+    make_drawn_islands(comp, runtime, object, step_fraction, drawn);
+    if(runtime.drawn_version == runtime.version && drawn == runtime.drawn_islands)
+    {
+        return;
+    }
+    APP_SCOPE_PERF("Physics/Destruction/Piece Bones");
     thread_local std::vector<math::mat4> bones;
-    make_piece_bones(comp, runtime, object, step_fraction, bones);
+    make_piece_bones(runtime, drawn, bones);
     model_comp->set_pose_override_bones(bones);
+    if(const auto& asset = *runtime.asset; asset.gi_mesh)
+    {
+        thread_local std::vector<pose_override_gi::part> gi_parts;
+        make_gi_parts(runtime, drawn, gi_parts);
+        model_comp->set_pose_override_gi(asset.gi_mesh, asset.gi_mesh_uid, gi_parts);
+    }
+    runtime.drawn_islands = drawn;
+    runtime.drawn_version = runtime.version;
 }
 
 /// What an object's breaks tell: taken from the object before any script runs, so a script that destroys it or changes
@@ -1235,10 +1356,8 @@ void end_step(rtti::context& ctx, entt::registry& registry, physics_backend& bac
     {
         return;
     }
-    thread_local std::vector<debris_body> debris;
     thread_local std::vector<destructible_component*> changed;
     thread_local std::vector<carried_pusher> carried;
-    debris.clear();
     changed.clear();
     carried.clear();
     const float gravity = math::length(backend.get_gravity());
@@ -1263,10 +1382,10 @@ void end_step(rtti::context& ctx, entt::registry& registry, physics_backend& bac
                 return;
             }
             carry_load(comp, *runtime, gravity);
-            age_debris(comp, *runtime, step_seconds, debris);
+            age_debris(comp, *runtime, step_seconds);
             changed.push_back(&comp);
         });
-    keep_debris_budget(ctx, debris);
+    keep_debris_budget(ctx, registry);
     for(auto* comp : changed)
     {
         const auto& runtime = comp->get_runtime();
@@ -1315,6 +1434,7 @@ void explode(rtti::context& ctx,
              int layer_mask)
 {
     using namespace destruction_system_detail;
+    APP_SCOPE_PERF("Physics/Destruction/Explode");
     const float full_reach = std::max(radius, 0.0f);
     const float reach = full_reach + std::max(falloff, 0.0f);
     const bool is_finite = std::isfinite(center.x) && std::isfinite(center.y) && std::isfinite(center.z) &&
@@ -1354,7 +1474,11 @@ void explode(rtti::context& ctx,
                 reached.push_back(&comp);
             }
         });
-    // The parts fly from the blast as they break off, so they get their bodies now.
+    // The parts fly from the blast as they break off, so those the budget keeps get their bodies now.
+    if(!reached.empty())
+    {
+        keep_debris_budget(ctx, registry);
+    }
     for(auto* comp : reached)
     {
         backend.sync_destructible(comp->get_owner());

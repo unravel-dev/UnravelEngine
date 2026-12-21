@@ -37,4 +37,13 @@ auto decode_destructible_piece(std::uint64_t material_id) -> int;
 auto make_piece_compound_bytes(const b3HullData* const* hulls, std::uint32_t count, b3Vec3 scale)
     -> std::vector<std::uint8_t>;
 
+/**
+ * @brief The hull of each of @p piece_count pieces inside @p bytes, the bytes of a compound make_piece_compound_bytes
+ * made: entry k is piece k's hull at the compound's scale, null for a piece the compound leaves out. The hulls are read
+ * where they are, by their offsets, so the bytes need no conversion and must outlive the result. Empty when the bytes
+ * hold no compound this Box3D reads. Any thread.
+ */
+auto find_compound_piece_hulls(const std::uint8_t* bytes, std::size_t size, std::uint32_t piece_count)
+    -> std::vector<const b3HullData*>;
+
 } // namespace box3d
