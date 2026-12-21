@@ -1,4 +1,5 @@
 #include "fog_pass.h"
+#include "gi_surface_cache_pass.h"
 #include "pass_helpers.h"
 
 #include <engine/assets/asset_manager.h>
@@ -39,6 +40,30 @@ constexpr std::uint8_t LIGHTING_NOISE_STAGE = 9;
 constexpr std::uint8_t LIGHTING_SHADOW_ATLAS_STAGE = 10;
 constexpr std::uint8_t LIGHTING_LIGHT_SHADOWS_STAGE = 11;
 constexpr std::uint8_t LIGHTING_LIGHT_MASKS_STAGE = 12;
+constexpr std::uint8_t LIGHTING_GI_BAND0_STAGE = 13;
+constexpr std::uint8_t LIGHTING_GI_BAND1_STAGE = 14;
+/// Stages of the GI fog volume's trace (fog/cs_fog_gi.eshader). The clipmap's stage 4 and the coverage's, the coarse
+/// mip's, the canopy's and the surface cache's are those of the GI tracers (gi/gi_global_sdf.sh).
+constexpr std::uint8_t GI_TRACE_BAND0_STAGE = 0;
+constexpr std::uint8_t GI_TRACE_BAND1_STAGE = 1;
+constexpr std::uint8_t GI_TRACE_DEPTH_STAGE = 2;
+constexpr std::uint8_t GI_TRACE_ENVIRONMENT_STAGE = 3;
+constexpr std::uint8_t GI_TRACE_CLIPMAP_STAGE = 4;
+constexpr std::uint8_t GI_TRACE_CLIPMAP_MIP_STAGE = 9;
+constexpr std::uint8_t GI_TRACE_CLIPMAP_COVERAGE_STAGE = 10;
+constexpr std::uint8_t GI_TRACE_SCENE_STAGE = 5;
+constexpr std::uint8_t GI_TRACE_CARDS_STAGE = 6;
+constexpr std::uint8_t GI_TRACE_OBJECT_GRID_STAGE = 7;
+constexpr std::uint8_t GI_TRACE_CANOPY_STAGE = 8;
+/// Froxels across and down a GI fog volume cell, and the most cells deep (get_gi_grid).
+constexpr std::uint32_t GI_CELL_FROXELS = 4;
+constexpr std::uint32_t GI_MAX_CELL_SLICES = 32;
+/// Cells across and down a group of the GI fog volume's trace: a tile of one slice, a thread per ray of each cell
+/// (cs_fog_gi.eshader FOG_GI_TILE).
+constexpr std::uint32_t GI_TRACE_TILE = 4;
+/// The render view's GI fog volume, traced and read within the run.
+constexpr const char* GI_BAND0_KEY = "FOG_GI_BAND0";
+constexpr const char* GI_BAND1_KEY = "FOG_GI_BAND1";
 /// Stage of the froxel light culling's masks (fog/cs_fog_cull.eshader).
 constexpr std::uint8_t CULL_MASKS_STAGE = 0;
 /// Stages of the froxel integration (fog/cs_fog_integrate.eshader).
@@ -360,6 +385,52 @@ void fog_pass::volumetric_programs::cache_uniforms()
     cache_uniform(lighting.get(), u_csm_far_distances, "u_csmFarDistances", bgfx::UniformType::Vec4);
     cache_uniform(lighting.get(), u_terrain_sun_shadow, "u_terrain_sun_shadow", bgfx::UniformType::Vec4, 3);
     cache_uniform(lighting.get(), s_terrain_sun_shadow, "s_terrain_sun_shadow", bgfx::UniformType::Sampler);
+    cache_uniform(lighting.get(), u_fog_gi, "u_fog_gi", bgfx::UniformType::Vec4);
+    cache_uniform(lighting.get(), s_fog_gi_band0, "s_fog_gi_band0", bgfx::UniformType::Sampler);
+    cache_uniform(lighting.get(), s_fog_gi_band1, "s_fog_gi_band1", bgfx::UniformType::Sampler);
+    cache_uniform(gi_trace.get(), u_fog_gi_grid, "u_fog_gi_grid", bgfx::UniformType::Vec4);
+    cache_uniform(gi_trace.get(), u_fog_gi_depth, "u_fog_gi_depth", bgfx::UniformType::Vec4);
+    cache_uniform(gi_trace.get(), s_fog_gi_depth, "s_fog_gi_depth", bgfx::UniformType::Sampler);
+    cache_uniform(gi_trace.get(), s_gi_env_sh, "s_gi_env_sh", bgfx::UniformType::Sampler);
+    cache_uniform(gi_trace.get(), s_sdf_clipmap, "s_sdf_clipmap", bgfx::UniformType::Sampler);
+    cache_uniform(gi_trace.get(), s_sdf_clipmap_coverage, "s_sdf_clipmap_coverage", bgfx::UniformType::Sampler);
+    cache_uniform(gi_trace.get(), s_sdf_clipmap_mip, "s_sdf_clipmap_mip", bgfx::UniformType::Sampler);
+    cache_uniform(gi_trace.get(),
+                  u_sdf_clipmap_levels,
+                  "u_sdf_clipmap_levels",
+                  bgfx::UniformType::Vec4,
+                  std::uint16_t(global_sdf_clipmap::level_count));
+    cache_uniform(gi_trace.get(), u_sdf_clipmap_params, "u_sdf_clipmap_params", bgfx::UniformType::Vec4);
+    cache_uniform(gi_trace.get(), u_gi_frame, "u_gi_frame", bgfx::UniformType::Vec4);
+    cache_uniform(gi_trace.get(), u_gi_settings, "u_gi_settings", bgfx::UniformType::Vec4);
+    // The surface cache's, which its sampling binder sets (gi_surface_cache_pass::bind_for_sampling): the GI passes
+    // that create them load after this one, and OpenGL links the trace only with uniforms that exist by then.
+    cache_uniform(gi_trace.get(), u_gi_hit_lighting, "u_gi_hit_lighting", bgfx::UniformType::Vec4);
+    cache_uniform(gi_trace.get(), u_gi_surface_cache, "u_gi_surface_cache", bgfx::UniformType::Vec4);
+    cache_uniform(gi_trace.get(), s_gi_card_final, "s_gi_card_final", bgfx::UniformType::Sampler);
+    cache_uniform(gi_trace.get(), s_gi_object_grid, "s_gi_object_grid", bgfx::UniformType::Sampler);
+    cache_uniform(gi_trace.get(), u_gi_object_grid_levels, "u_gi_object_grid_levels", bgfx::UniformType::Vec4, 4);
+    cache_uniform(gi_trace.get(), u_gi_object_grid_params, "u_gi_object_grid_params", bgfx::UniformType::Vec4);
+    canopy.cache_uniforms();
+}
+
+/**
+ * Binds @p farthest_depth (a pyramid of the farthest depth under each texel) at @p stage for the GI fog volume's
+ * hidden-cell test over the grid @p cells: u_fog_gi_depth = (the mip whose texels are at least a cell's screen tile,
+ * so a tile spans 2 x 2 of them at most, 0, the pyramid's size in texels). Without one the far depth stands in, which
+ * hides nothing.
+ */
+void fog_pass::volumetric_programs::bind_hidden_cells(std::uint8_t stage,
+                                                      const gfx::texture::ptr& farthest_depth,
+                                                      const volumetric_grid& cells) const
+{
+    const auto& depth = farthest_depth ? farthest_depth : default_textures::get().camera_far_depth_texture();
+    const auto size = depth->get_size();
+    const float tile = math::max(float(size.width) / float(math::max(cells.width, 1u)),
+                                 float(size.height) / float(math::max(cells.height, 1u)));
+    const float mip = math::clamp(std::ceil(std::log2(math::max(tile, 1.0f))), 0.0f, float(depth->info.numMips - 1));
+    gfx::set_texture(s_fog_gi_depth, stage, depth);
+    gfx::set_uniform(u_fog_gi_depth, math::vec4(mip, 0.0f, float(size.width), float(size.height)));
 }
 
 auto fog_pass::init(rtti::context& ctx) -> bool
@@ -370,6 +441,7 @@ auto fog_pass::init(rtti::context& ctx) -> bool
     auto cs_fog_lighting = am.get_asset<gfx::shader>("engine:/data/shaders/fog/cs_fog_lighting.eshader");
     auto cs_fog_integrate = am.get_asset<gfx::shader>("engine:/data/shaders/fog/cs_fog_integrate.eshader");
     auto cs_fog_cull = am.get_asset<gfx::shader>("engine:/data/shaders/fog/cs_fog_cull.eshader");
+    auto cs_fog_gi = am.get_asset<gfx::shader>("engine:/data/shaders/fog/cs_fog_gi.eshader");
     // Uniforms before programs (GL uniform order contract, gpu_program.h). The particle programs read the
     // u_fog_* uniforms too: the pipeline initializes this pass before it creates them.
     fog_uniforms_.cache_uniforms();
@@ -380,6 +452,8 @@ auto fog_pass::init(rtti::context& ctx) -> bool
     volumetric_.lighting = std::make_unique<gpu_program>(cs_fog_lighting);
     volumetric_.integrate = std::make_unique<gpu_program>(cs_fog_integrate);
     volumetric_.cull = std::make_unique<gpu_program>(cs_fog_cull);
+    volumetric_.gi_trace = std::make_unique<gpu_program>(cs_fog_gi);
+    volumetric_.gi_trace_one_pair = std::make_unique<gpu_program>(cs_fog_gi, "one_pair");
     return fog_program_.program->is_valid();
 }
 
@@ -414,6 +488,19 @@ auto fog_pass::get_volumetric_grid(volumetric_fog_quality quality, float aspect)
     const float safe_aspect = std::isfinite(aspect) && aspect > 0.0f ? aspect : DEFAULT_ASPECT;
     const auto columns = static_cast<std::uint32_t>(std::lround(float(preset.rows) * safe_aspect));
     return {math::clamp(columns, MIN_GRID_COLUMNS, MAX_GRID_COLUMNS), preset.rows, preset.slices};
+}
+
+auto fog_pass::get_gi_grid(const volumetric_grid& froxels) -> volumetric_grid
+{
+    return {compute_group_count(froxels.width, GI_CELL_FROXELS),
+            compute_group_count(froxels.height, GI_CELL_FROXELS),
+            math::min(froxels.depth, GI_MAX_CELL_SLICES)};
+}
+
+auto fog_pass::wants_gi_volume(const run_params& params) -> bool
+{
+    return params.config.volumetric && params.config.volumetric_gi && params.allows_volumetric &&
+           params.config.ambient_scattering > 0.0f && params.gi.runs();
 }
 
 auto fog_pass::pick_local_lights(std::vector<local_light> lights, const math::vec3& camera_position, float reach)
@@ -652,6 +739,7 @@ auto fog_pass::run_volumetric(const camera& camera, gfx::render_view& rview, con
     // Bound even without lights, which the lighting then never reads.
     const auto clusters = get_cluster_counts(grid);
     const auto light_masks = light_buffers.get_masks(clusters.get_total());
+    const gi_volume gi = run_gi_volume(camera, rview, params, grid, rays, shader);
     if(!lights.empty())
     {
         gfx::render_pass pass("Fog/Light Culling");
@@ -725,6 +813,13 @@ auto fog_pass::run_volumetric(const camera& camera, gfx::render_view& rview, con
                          terrain_shadow != nullptr ? terrain_shadow->texture : white);
         gfx::set_uniform(volumetric_.u_fog_light_info, light_info);
         gfx::set_uniform(volumetric_.u_fog_lights, packed_lights.data(), std::uint16_t(packed_lights.size()));
+        // The GI fog volume where it was traced; stand-ins keep its samplers bound while the sky lights the fog.
+        const bool has_gi = gi.band0 && gi.band1;
+        const auto& no_gi = default_textures::get().transparent_texture_3d();
+        gfx::set_texture(volumetric_.s_fog_gi_band0, LIGHTING_GI_BAND0_STAGE, has_gi ? gi.band0 : no_gi);
+        gfx::set_texture(volumetric_.s_fog_gi_band1, LIGHTING_GI_BAND1_STAGE, has_gi ? gi.band1 : no_gi);
+        gfx::set_uniform(volumetric_.u_fog_gi,
+                         math::vec4(math::max(params.gi.intensity, 0.0f), has_gi ? 1.0f : 0.0f, 0.0f, 0.0f));
         const std::uint32_t jitter_index = state.frame % JITTER_SEQUENCE_LENGTH + 1u;
         const float history_weight = has_history ? math::clamp(params.config.volumetric_history, 0.0f, MAX_HISTORY_WEIGHT) : 0.0f;
         const math::vec4 jitter(get_halton(jitter_index, 2), get_halton(jitter_index, 3), get_halton(jitter_index, 5), history_weight);
@@ -766,6 +861,71 @@ auto fog_pass::run_volumetric(const camera& camera, gfx::render_view& rview, con
     state.slice_distribution = slice_distribution;
     state.lights = lights;
     return integrated;
+}
+
+auto fog_pass::run_gi_volume(const camera& camera,
+                             gfx::render_view& rview,
+                             const run_params& params,
+                             const volumetric_grid& froxels,
+                             const std::array<math::vec4, 4>& rays,
+                             const shader_params& shader) -> gi_volume
+{
+    // The view keeps its pass whether or not it traces this frame, so the views after it keep their places; a frame
+    // that traces nothing leaves it untouched.
+    gfx::render_pass pass("Fog/GI Trace");
+    const auto& gi = params.gi;
+    const auto& program =
+        gi.quality == gi_project_settings::quality_level::epic ? volumetric_.gi_trace : volumetric_.gi_trace_one_pair;
+    if(!wants_gi_volume(params) || !begin_program(program))
+    {
+        return {};
+    }
+    const auto cells = get_gi_grid(froxels);
+    const gfx::texture_desc desc{.size = usize32_t(cells.width, cells.height),
+                                 .format = bgfx::TextureFormat::RGBA16F,
+                                 .flags = BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_UVW_CLAMP,
+                                 .depth = std::uint16_t(cells.depth),
+                                 .kind = gfx::texture_kind::tex_3d};
+    gi_volume volume{rview.tex_acquire_transient(GI_BAND0_KEY, desc), rview.tex_acquire_transient(GI_BAND1_KEY, desc)};
+    if(!volume.band0 || !volume.band1)
+    {
+        program->end();
+        return {};
+    }
+    const auto& clipmap = *gi.clipmap;
+    bgfx::setImage(GI_TRACE_BAND0_STAGE, volume.band0->native_handle(), 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
+    bgfx::setImage(GI_TRACE_BAND1_STAGE, volume.band1->native_handle(), 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
+    gfx::set_texture(volumetric_.s_gi_env_sh, GI_TRACE_ENVIRONMENT_STAGE, params.environment);
+    gfx::set_texture(volumetric_.s_sdf_clipmap, GI_TRACE_CLIPMAP_STAGE, clipmap.get_texture());
+    gfx::set_texture(volumetric_.s_sdf_clipmap_mip, GI_TRACE_CLIPMAP_MIP_STAGE, clipmap.get_mip_texture());
+    gfx::set_texture(volumetric_.s_sdf_clipmap_coverage,
+                     GI_TRACE_CLIPMAP_COVERAGE_STAGE,
+                     gi_pass::get_sdf_coverage(clipmap, gi.experiments));
+    volumetric_.canopy.bind(GI_TRACE_CANOPY_STAGE, gi.canopy, gi.experiments);
+    gi.surface_cache->bind_for_sampling(GI_TRACE_SCENE_STAGE, GI_TRACE_CARDS_STAGE, GI_TRACE_OBJECT_GRID_STAGE, true);
+    gfx::set_uniform(volumetric_.u_sdf_clipmap_levels, clipmap.get_level_params(), global_sdf_clipmap::level_count);
+    gfx::set_uniform(volumetric_.u_sdf_clipmap_params, clipmap.get_sampling_params());
+    const std::uint32_t frame = gfx::get_render_frame();
+    gfx::set_uniform(volumetric_.u_gi_frame,
+                     math::vec4(gi_pass::get_frame_index(frame),
+                                float(frame % std::uint32_t(gi::GI_PROBE_JITTER_PERIOD)),
+                                0.0f,
+                                0.0f));
+    gfx::set_uniform(volumetric_.u_gi_settings, gi.settings.data());
+    gfx::set_uniform(volumetric_.u_fog_gi_grid,
+                     math::vec4(float(cells.width), float(cells.height), float(cells.depth), 0.0f));
+    gfx::set_uniform(volumetric_.u_fog_rays, rays.data(), std::uint16_t(rays.size()));
+    volumetric_.bind_hidden_cells(GI_TRACE_DEPTH_STAGE, gi.farthest_depth, cells);
+    // The hidden cells' test turns the stored depth into view depth through the camera's projection (u_proj).
+    pass.set_view_proj(camera.get_view_relative(), camera.get_projection());
+    bind_uniforms(shader);
+    gfx::dispatch(pass.id,
+                   program->native_handle(),
+                   compute_group_count(cells.width, GI_TRACE_TILE),
+                   compute_group_count(cells.height, GI_TRACE_TILE),
+                   cells.depth);
+    program->end();
+    return volume;
 }
 
 auto fog_pass::run(const camera& camera, gfx::render_view& rview, const run_params& params) -> shader_params

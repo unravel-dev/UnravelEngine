@@ -1,0 +1,164 @@
+[variants]
+// default: two pairs of rays per cell (the Epic GI tier).
+default
+// one_pair: one pair of rays per cell (the High GI tier).
+one_pair                  FOG_GI_ONE_PAIR
+
+[code]
+/*
+ * The GI fog volume (fog_pass): a coarse grid over the volumetric fog's froxel column (u_fog_gi_grid cells spanning
+ * the same screen uv and slice coordinates), whose light the froxel lighting scatters in place of the sky's. Each cell
+ * traces rays from a point jittered inside it through the GI's global distance field, in directions that turn from
+ * frame to frame (pairs of opposite directions): a hit reads the surface cache's final lighting through the object
+ * grid, black where no card covers it or the point lies inside geometry; a miss reads the sky through the canopy.
+ * Walls therefore keep the sky out of enclosed spaces, and light that enters through an opening reaches the fog
+ * around it. The rays project into L1 SH, colour in band 0 and luminance in band 1. The volume keeps no history: the
+ * froxels' own history averages its noise.
+ *
+ * A group is a tile of FOG_GI_TILE x FOG_GI_TILE cells of one slice, with a thread per ray of each cell: a ray's march
+ * is a long chain of dependent reads, so its cell's rays run side by side and meet in shared memory.
+ *
+ * A cell whose front lies behind every surface of its screen tile (the farthest depth there, s_fog_gi_depth) is hidden
+ * from the camera: it traces nothing and stores zero with a traced share of 0, so the froxels around it renormalise by
+ * the cells that were traced.
+ *
+ * Writes absolute radiance SH: i_fog_gi_band0 = (band 0 rgb, band 1 x), i_fog_gi_band1 = (band 1 y, band 1 z, the
+ * traced share, 0).
+ */
+
+#include "../bgfx_compute.sh"
+#include "../common.sh"
+// eval_radiance_sh.
+#include "../lighting.sh"
+#include "gi/gi_common.sh"
+/// The global SDF's coverage and coarse mip (gi/sdf_clipmap.sh).
+#define SDF_CLIPMAP_COVERAGE_STAGE 10
+#define SDF_CLIPMAP_MIP_STAGE 9
+#include "gi/gi_global_sdf.sh"
+/// The canopy the rays pass through (gi/gi_canopy.sh).
+#define GI_CANOPY_STAGE 8
+#include "gi/gi_canopy.sh"
+#include "fog.sh"
+#include "fog_volume.sh"
+
+IMAGE3D_WO(i_fog_gi_band0, rgba16f, 0);
+IMAGE3D_WO(i_fog_gi_band1, rgba16f, 1);
+/// The view's depth as a pyramid of the farthest depth under each texel; the far depth when there is none, which hides
+/// nothing.
+SAMPLER2D(s_fog_gi_depth, 2);
+/// The environment SH (9 texels), absolute radiance: the sky a ray reads when it leaves the scene.
+SAMPLER2D(s_gi_env_sh, 3);
+
+/// The surface cache (gi_surface_cache.sh): hits read the cards' final lighting through the object grid when
+/// u_gi_hit_lighting.x > 0.5 (the cache is lit), black otherwise.
+BUFFER_RO(b_gi_scene, vec4, 5);
+SAMPLER2D(s_gi_card_final, 6);
+SAMPLER3D(s_gi_object_grid, 7);
+#define GI_SURFACE_CACHE_OBJECT_GRID
+#include "gi/gi_surface_cache.sh"
+uniform vec4 u_gi_hit_lighting;
+#include "gi/gi_trace_ray.sh"
+
+/// xyz = cells across, down and deep.
+uniform vec4 u_fog_gi_grid;
+/// x = the mip of s_fog_gi_depth whose texels are at least a cell's screen tile, zw = its size in texels at mip 0.
+uniform vec4 u_fog_gi_depth;
+
+/// Metres a ray starts from its point: the point is in the medium, not on a surface.
+#define FOG_GI_TRACE_START 0.02
+/// Cells across and down a group's tile (fog_pass GI_TRACE_TILE).
+#define FOG_GI_TILE 4
+/// Rays a group holds per cell, two per pair: the pairs each cell traces per frame (the variant fog_pass picks by the
+/// GI tier).
+#if FOG_GI_ONE_PAIR
+#define FOG_GI_RAY_SLOTS 2
+#else
+#define FOG_GI_RAY_SLOTS 4
+#endif
+#define FOG_GI_GROUP_THREADS (FOG_GI_TILE * FOG_GI_TILE * FOG_GI_RAY_SLOTS)
+
+/// Each ray's share of its cell's sums: band 0 rgb, and band 1 x, y, z.
+SHARED vec3 s_fog_gi_band0[FOG_GI_GROUP_THREADS];
+SHARED vec3 s_fog_gi_band1[FOG_GI_GROUP_THREADS];
+/// Spreads the cells' noise lattices apart along the slices.
+#define FOG_GI_SLICE_NOISE_OFFSET vec2(37.0, 61.0)
+
+/// Whether @p cell of the grid @p grid lies behind every surface of its screen tile.
+bool fog_gi_is_hidden(ivec3 cell, vec3 grid)
+{
+	int mip = int(u_fog_gi_depth.x);
+	vec2 size = u_fog_gi_depth.zw;
+	ivec2 mip_last = max(ivec2(size) >> mip, ivec2(1, 1)) - 1;
+	vec2 low = min(vec2(cell.xy) / grid.xy, vec2_splat(1.0)) * size;
+	vec2 high = min(vec2(cell.xy + 1) / grid.xy, vec2_splat(1.0)) * size;
+	ivec2 first = min(ivec2(low) >> mip, mip_last);
+	ivec2 last = clamp((ivec2(high) - 1) >> mip, first, mip_last);
+	// The tile spans 2 x 2 texels of the mip at most.
+	float farthest = fartherDepth(fartherDepth(texelFetch(s_fog_gi_depth, first, mip).x,
+	                                           texelFetch(s_fog_gi_depth, ivec2(last.x, first.y), mip).x),
+	                              fartherDepth(texelFetch(s_fog_gi_depth, ivec2(first.x, last.y), mip).x,
+	                                           texelFetch(s_fog_gi_depth, last, mip).x));
+	if(isFarDepth(farthest))
+	{
+		return false;
+	}
+	return fog_slice_depth(float(cell.z) / grid.z) > screenSpaceToViewSpaceDepth(farthest);
+}
+
+NUM_THREADS(FOG_GI_TILE, FOG_GI_TILE, FOG_GI_RAY_SLOTS)
+void main()
+{
+	ivec3 cell = ivec3(ivec2(gl_WorkGroupID.xy) * FOG_GI_TILE + ivec2(gl_LocalInvocationID.xy), int(gl_WorkGroupID.z));
+	int slot = int(gl_LocalInvocationID.z);
+	int lane = int(gl_LocalInvocationIndex);
+	vec3 grid = u_fog_gi_grid.xyz;
+	// Every thread reaches the barrier: a cell outside the grid or hidden adds nothing.
+	bool inside = float(cell.x) < grid.x && float(cell.y) < grid.y && float(cell.z) < grid.z;
+	bool traced = inside && !fog_gi_is_hidden(cell, grid);
+	vec3 band0 = vec3_splat(0.0);
+	vec3 band1 = vec3_splat(0.0);
+	BRANCH
+	if(traced)
+	{
+		float frame = u_gi_frame_index;
+		// A point inside the cell that moves from frame to frame (the same for each of its rays): the froxels average
+		// the cell's whole extent.
+		uvec3 random = Rand3DPCG16(ivec3(cell.x, cell.y, cell.z + int(frame) * int(grid.z)));
+		vec3 jitter = vec3(random) * (1.0 / 65536.0);
+		vec3 coord = (vec3(cell) + jitter) / grid;
+		vec3 origin = u_fog_camera.xyz + fog_grid_ray(coord.xy) * fog_slice_depth(coord.z);
+		vec2 noise_coord = vec2(cell.xy) + FOG_GI_SLICE_NOISE_OFFSET * float(cell.z);
+		GiSdfDither dither = GiSdfMakeDither(noise_coord, u_gi_frame_mod);
+		// The even slot of a pair looks along its direction, the odd one the opposite way.
+		vec2 u = SpatioTemporalNoise2D(noise_coord, frame * float(FOG_GI_RAY_SLOTS / 2) + float(slot / 2));
+		vec3 direction = GiEquiAreaSphericalMapping(u);
+		if((slot & 1) != 0)
+		{
+			direction = -direction;
+		}
+		band0 = GiTraceRay(origin, direction, FOG_GI_TRACE_START, dither).xyz / GI_CACHED_LIGHTING_PRE_EXPOSURE;
+		band1 = direction * fog_gi_luminance(band0);
+	}
+	s_fog_gi_band0[lane] = band0;
+	s_fog_gi_band1[lane] = band1;
+	barrier();
+	if(!inside || slot != 0)
+	{
+		return;
+	}
+	// The slots of one cell lie a tile's threads apart; a hidden cell's are all zero.
+	UNROLL
+	for(int other = 1; other < FOG_GI_RAY_SLOTS; ++other)
+	{
+		band0 += s_fog_gi_band0[lane + other * FOG_GI_TILE * FOG_GI_TILE];
+		band1 += s_fog_gi_band1[lane + other * FOG_GI_TILE * FOG_GI_TILE];
+	}
+	// Monte Carlo over the sphere: 4 pi / rays, times each basis function's constant.
+	float weight = 4.0 * 3.14159265359 / float(FOG_GI_RAY_SLOTS);
+	band0 *= weight * 0.282095;
+	band1 *= weight * 0.488603;
+	band0 = min(band0, vec3_splat(FOG_HALF_MAX));
+	band1 = clamp(band1, vec3_splat(-FOG_HALF_MAX), vec3_splat(FOG_HALF_MAX));
+	imageStore(i_fog_gi_band0, cell, vec4(band0, band1.x));
+	imageStore(i_fog_gi_band1, cell, vec4(band1.y, band1.z, traced ? 1.0 : 0.0, 0.0));
+}

@@ -351,7 +351,8 @@ GI ([gi.md](gi.md) holds the contracts, layouts, quality rules and measuring):
 - `gi_constants.h` / `gi_pass_constants.h` own the GI constants; their `.sh` mirrors match row for row (suite
   "gi constants").
 - A GI view owns its reflections and AO: SSR steps aside for the GI reflections, GTAO / ASSAO for the GI
-  short-range AO, and the indirect pass takes `GI_RESOLVE` over SSIL by its presence alone.
+  short-range AO, and the indirect pass takes `GI_RESOLVE` over SSIL by its presence alone. Its volumetric fog takes
+  the GI's light in place of the sky's while the Fog's Global Illumination is on ([gi.md](gi.md)).
 - `camera::get_frustum()` is TAA-jittered: a cache keyed on it never holds with TAA on; key on the unjittered
   projection.
 

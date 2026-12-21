@@ -125,8 +125,9 @@ REFLECT_INLINE(fog_pass::settings)
             entt::attribute{"min", 0.0f},
             entt::attribute{"step", 0.05f},
             entt::attribute{"group", "Scattering"},
-            entt::attribute{"tooltip", "Scale on the sky light the fog scatters. 1 is physically based; lower it "
-                                       "indoors, where the sky does not reach."},
+            entt::attribute{"tooltip", "Scale on the ambient light the fog scatters: the sky's, or in volumetric fog "
+                                       "with Global Illumination on, the light global illumination finds around it. "
+                                       "1 is physically based."},
         })
         .data<&fog_pass::settings::sky_affect>("sky_affect"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -196,6 +197,18 @@ REFLECT_INLINE(fog_pass::settings)
             entt::attribute{"group", "Volumetric"},
             entt::attribute{"tooltip", "Share of each cell's light kept from earlier frames. Higher is smoother; lower "
                                        "follows moving shadows faster but shimmers more."},
+        })
+        .data<&fog_pass::settings::volumetric_gi>("volumetric_gi"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "volumetric_gi"},
+            entt::attribute{"pretty_name", "Global Illumination"},
+            entt::attribute{"group", "Volumetric"},
+            entt::attribute{"tooltip", "Light the volumetric fog with global illumination instead of the open sky "
+                                       "where the view runs global illumination. Walls then keep sky light out of "
+                                       "rooms and caves, and light that comes in through an opening lights the fog "
+                                       "around it. Without global illumination the fog takes the sky's light. "
+                                       "Costs a few tenths of a millisecond, least where walls hide most of the "
+                                       "fog."},
         });
 }
 
@@ -217,6 +230,7 @@ SAVE_INLINE(fog_pass::settings)
     try_save(ar, ser20::make_nvp("volumetric_quality", obj.volumetric_quality));
     try_save(ar, ser20::make_nvp("volumetric_slice_uniformity", obj.volumetric_slice_uniformity));
     try_save(ar, ser20::make_nvp("volumetric_history", obj.volumetric_history));
+    try_save(ar, ser20::make_nvp("volumetric_gi", obj.volumetric_gi));
 }
 SAVE_INSTANTIATE(fog_pass::settings, ser20::oarchive_associative_t);
 SAVE_INSTANTIATE(fog_pass::settings, ser20::oarchive_binary_t);
@@ -239,6 +253,7 @@ LOAD_INLINE(fog_pass::settings)
     try_load(ar, ser20::make_nvp("volumetric_quality", obj.volumetric_quality));
     try_load(ar, ser20::make_nvp("volumetric_slice_uniformity", obj.volumetric_slice_uniformity));
     try_load(ar, ser20::make_nvp("volumetric_history", obj.volumetric_history));
+    try_load(ar, ser20::make_nvp("volumetric_gi", obj.volumetric_gi));
 }
 LOAD_INSTANTIATE(fog_pass::settings, ser20::iarchive_associative_t);
 LOAD_INSTANTIATE(fog_pass::settings, ser20::iarchive_binary_t);

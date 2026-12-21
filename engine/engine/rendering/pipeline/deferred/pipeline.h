@@ -285,6 +285,24 @@ public:
                       const run_params& rparams,
                       bool use_shadow_maps) -> fog_pass::shader_params;
 
+    /// The texture a pyramid of the farthest depth of a @p size depth is built into (@ref build_farthest_depth): R32F
+    /// for the depth's precision, a full mip chain, compute-written and read texel by texel.
+    static auto get_farthest_depth_desc(usize32_t size) -> gfx::texture_desc;
+
+    /// Builds @p pyramid (@ref get_farthest_depth_desc) from @p depth in @p views: mip 0, then the coarser mips.
+    /// @return False when it could not.
+    auto build_farthest_depth(gfx::render_view& rview,
+                              const gfx::texture::ptr& depth,
+                              const gfx::texture::ptr& pyramid,
+                              const std::array<bgfx::ViewId, 2>& views) -> bool;
+
+    /// The run's @p depth as a pyramid of the farthest depth under each texel, for the GI fog volume's cells behind
+    /// every surface of their tile: the plants' occlusion pyramid when this run built one, else a pyramid borrowed for
+    /// the run and built in @p views. Null without a depth or when it could not be built.
+    auto find_farthest_depth(gfx::render_view& rview,
+                             const gfx::texture::ptr& depth,
+                             const std::array<bgfx::ViewId, 2>& views) -> gfx::texture::ptr;
+
     /// Renders the cloud shadow map for this run into cloud_shadow_ (before the lighting passes), from the clouds in
     /// the mode @p limits allow, so the shadows match the clouds run_atmospherics_pass draws.
     void run_cloud_shadow_pass(scene& scn, const camera& camera, gfx::render_view& rview, const feature_limits& limits);
@@ -1067,8 +1085,8 @@ private:
     /// kept for their capacity.
     std::vector<const batch_group*> plain_batches_;
     std::vector<const batch_group*> material_value_batches_;
-    /// This frame's prepared batches split for the velocity pass (submit_batched_velocity): the movers' and those of a
-    /// material whose World Position Offset animates; kept for their capacity.
+    /// This frame's prepared batches split for the velocity pass (submit_batched_velocity, submit_batched_skinned_velocity):
+    /// the movers' and those of a material whose World Position Offset animates; kept for their capacity.
     std::vector<const batch_group*> mover_batches_;
     std::vector<const batch_group*> offset_batches_;
     /// The fragment shader of the velocity programs, which graph materials whose World Position Offset moves their
@@ -1515,6 +1533,9 @@ private:
     /// batches (instance stream doubled with the previous world matrix) into the velocity
     /// target, depth-tested EQUAL. Batches without movers cost nothing.
     void submit_batched_velocity(gfx::render_pass& pass, const math::transform& prev_vp, const math::vec3& camera_position);
+    /// Splits the prepared batches of @p decal_receivers and @p others into mover_batches_ and, those of a material whose
+    /// World Position Offset animates, offset_batches_. Returns whether either got any.
+    auto split_velocity_batches(const batch_collector& decal_receivers, const batch_collector& others) -> bool;
     /// Skinned batching is switched on and its G-buffer and velocity programs are usable; otherwise skinned models
     /// keep the per-draw path.
     auto is_skinned_batching_active() const -> bool;
@@ -1524,8 +1545,8 @@ private:
     /// Draws this frame's skinned batches (skinned_batch_collector_) into the G-buffer, the bones read from the
     /// skinning palette buffer.
     void submit_batched_skinned_geometry(gfx::render_pass& pass, const camera& camera);
-    /// Velocity for the skinned batches the G-buffer drew: every skinned instance is a mover, drawn with its current
-    /// and previous palette, depth-tested EQUAL.
+    /// Velocity for the skinned batches the G-buffer drew: the instances whose palettes moved and those of a material
+    /// whose World Position Offset animates, drawn with their current and previous palette, depth-tested EQUAL.
     void submit_batched_skinned_velocity(gfx::render_pass& pass, const math::transform& prev_vp, const math::vec3& camera_position);
     /// The device reads vertex storage buffers and the baked G-buffer and velocity programs are usable; otherwise
     /// baked animation draws are not drawn.
@@ -1809,6 +1830,8 @@ private:
     /// when none ran.
     gfx::texture::ptr gi_front_reflection_;
     float gi_front_max_roughness_{0.0f};
+    /// The GI this run traced, which lights its volumetric fog (run_gi_pass); none when the run has no GI.
+    fog_pass::gi_lighting fog_gi_{};
     /// The translucent_models_ run_gi_reflection_layer draws, large enough in view (scratch).
     std::vector<size_t> gi_reflection_layer_models_;
 

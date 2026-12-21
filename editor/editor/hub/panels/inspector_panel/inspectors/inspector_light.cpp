@@ -4,6 +4,7 @@
 #include <editor/editing/editing_manager.h>
 #include <engine/ecs/scene.h>
 #include <engine/rendering/cascade_placement.h>
+#include <engine/rendering/ecs/components/gi_component.h>
 #include <engine/rendering/wind.h>
 #include <string_utils/utils.h>
 
@@ -38,6 +39,20 @@ constexpr const char* CASCADE_BAR_TOOLTIP =
 constexpr const char* CASCADE_BAR_SPLITS[shadow::max_cascade_count - 1] = {"split_1", "split_2", "split_3"};
 /// Smallest gap the bar keeps between two boundaries, in metres; values it writes round to this step.
 constexpr float CASCADE_BAR_STEP = 0.1f;
+
+/// Whether a camera or a post-process volume of the scene whose entities @p registry holds turns global
+/// illumination on.
+auto has_enabled_gi_component(entt::registry& registry) -> bool
+{
+    for(auto [entity, gi] : registry.view<gi_component>().each())
+    {
+        if(gi.enabled)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 
 /// The color of cascade @p index in the light's coverage view: green, yellow, blue, red.
 auto get_cascade_bar_color(std::uint32_t index) -> ImU32
@@ -442,4 +457,25 @@ auto inspector_light_component::inspect(rtti::context& ctx,
 
     return result;
 }
+
+auto inspector_fog_component::inspect(rtti::context& ctx,
+                                      entt::meta_any& var,
+                                      const meta_any_proxy& var_proxy,
+                                      const var_info& info,
+                                      const entt::meta_custom& custom) -> inspect_result
+{
+    const auto& data = var.cast<const fog_component&>();
+    row_notes notes(var.base().data());
+    // The scene being edited: the prefab's in prefab mode.
+    auto* scene = ctx.get_cached<editing_manager>().get_active_scene(ctx);
+    if(!data.settings.volumetric && scene != nullptr && has_enabled_gi_component(*scene->registry))
+    {
+        notes.add("settings.volumetric",
+                  {false,
+                   "Only volumetric fog keeps sky light and sunlight out of rooms and caves. Without it, the fog in "
+                   "them glows as if they were open to the sky."});
+    }
+    return inspect_var_properties(ctx, var, var_proxy, info, custom);
+}
+
 } // namespace unravel

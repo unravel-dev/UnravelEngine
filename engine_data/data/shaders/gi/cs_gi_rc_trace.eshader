@@ -23,7 +23,6 @@
 #define GI_CANOPY_STAGE 12
 #include "gi/gi_canopy.sh"
 #include "gi/gi_radiance_cache_common.sh"
-#include "gi/gi_constants.sh"
 
 BUFFER_RO(b_gi_rc_traces, uint, 0);
 BUFFER_RO(b_gi_rc_tiles, uint, 1);
@@ -41,38 +40,7 @@ SAMPLER3D(s_gi_object_grid, 15);
 #define GI_SURFACE_CACHE_OBJECT_GRID
 #include "gi/gi_surface_cache.sh"
 uniform vec4 u_gi_hit_lighting;
-#define u_gi_hits_read_surface_cache (u_gi_hit_lighting.x > 0.5)
-
-/// One probe ray's cached-lighting radiance, dimmed by the canopy on the way, and hit distance
-/// (GI_RADIANCE_CACHE_NO_HIT on a miss).
-vec4 GiRcTraceRay(vec3 origin, vec3 direction, float t_min, GiSdfDither dither)
-{
-	GiSdfHit hit =
-	    GiTraceGlobalSdfDithered(origin, direction, t_min, u_gi_max_trace_distance, false, 0.0, 0.0, 1.0, dither);
-	float canopy_jitter = GiCanopyJitter(dither.coord, dither.frame_mod);
-	if(!hit.hit)
-	{
-		vec3 sky = eval_radiance_sh(s_gi_env_sh, direction) * GI_CACHED_LIGHTING_PRE_EXPOSURE *
-		           GiCanopyTransmittance(origin, direction, t_min, u_gi_max_trace_distance, canopy_jitter);
-		return vec4(sky, GI_RADIANCE_CACHE_NO_HIT);
-	}
-	vec3 radiance = vec3_splat(0.0);
-	if(hit.t > t_min)
-	{
-		// The march stops short of the surface by its expansion; the surface cache is a surface store.
-		vec3 surface = origin + direction * (hit.t + hit.hit_field);
-		BRANCH
-		if(u_gi_hits_read_surface_cache)
-		{
-			vec4 cards = GiSampleGlobalSdfHit(surface, hit.normal, 0.5 * hit.voxel, s_gi_card_final);
-			if(cards.w > 0.0)
-			{
-				radiance = cards.xyz / cards.w * GiCanopyTransmittance(origin, direction, t_min, hit.t, canopy_jitter);
-			}
-		}
-	}
-	return vec4(radiance, hit.t);
-}
+#include "gi/gi_trace_ray.sh"
 
 NUM_THREADS(8, 8, 1)
 void main()
@@ -95,7 +63,7 @@ void main()
 	int scale = u_gi_rc_probe_res / directions;
 	// The dither's screen coordinate: the probe's atlas tile x its resolution + the ray's texel.
 	GiSdfDither dither = GiSdfMakeDither(vec2(origin + texel * scale), u_gi_frame_mod);
-	vec4 ray = GiRcTraceRay(GiRcProbePosition(cell.xyz, cell.w), direction, GiRcTMin(cell.w), dither);
+	vec4 ray = GiTraceRay(GiRcProbePosition(cell.xyz, cell.w), direction, GiRcTMin(cell.w), dither);
 	for(int y = 0; y < scale; ++y)
 	{
 		for(int x = 0; x < scale; ++x)

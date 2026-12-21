@@ -22,4 +22,11 @@ vec3 fog_grid_ray(vec2 uv)
 	return mix(first_row, last_row, uv.y);
 }
 
+/// The luminance the GI fog volume's band 1 carries along each ray's direction (Rec. 709, as lighting.sh's Luminance):
+/// cs_fog_gi multiplies it in, cs_fog_lighting divides it out.
+float fog_gi_luminance(vec3 radiance)
+{
+	return dot(radiance, vec3(0.2126, 0.7152, 0.0722));
+}
+
 #endif // FOG_VOLUME_SH_HEADER_GUARD

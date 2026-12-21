@@ -39,8 +39,8 @@ auto hiz_pass::init(rtti::context& ctx) -> bool
     hiz_downsample_.program = std::make_shared<gpu_program>(cs_hiz_downsample);
     hiz_downsample_farthest_.program = std::make_shared<gpu_program>(cs_hiz_downsample, "farthest");
 
-    // The farthest variant serves the foliage occlusion test alone, which checks run's answer: without it the screen
-    // traces' pyramid still builds.
+    // The farthest variant serves the foliage occlusion test and the GI fog volume's hidden cells, which check run's
+    // answer: without it the screen traces' pyramid still builds.
     return hiz_generate_.program->is_valid() && hiz_downsample_.program->is_valid();
 }
 

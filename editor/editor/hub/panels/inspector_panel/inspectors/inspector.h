@@ -308,7 +308,9 @@ struct asset_fit_rule
  * picker follows its fit rule.
  *
  * The rows that show them are the ones inspect_property draws as one value: an enum, or a type with an inspector of
- * its own (numbers, asset fields, curves). A list, a map, a sub-object and a row a custom drawer takes show none.
+ * its own (numbers, asset fields, curves). A list, a map, a sub-object and a row a custom drawer takes show none. The
+ * rows of a sub-object are the object's rows by their path from it ("settings.volumetric"), whether the sub-object is
+ * drawn flattened, under a title or folded: inspect_property draws it from a copy, which no object's notes name.
  */
 class row_notes
 {
@@ -319,7 +321,8 @@ public:
     row_notes(const row_notes&) = delete;
     auto operator=(const row_notes&) -> row_notes& = delete;
 
-    /// Puts @p note on the row of @p property; a row shows its notes in the order they were added.
+    /// Puts @p note on the row of @p property, a sub-object's row by its path ("settings.volumetric"); a row shows
+    /// its notes in the order they were added.
     void add(std::string property, row_note note);
     /// Gives the picker of the asset row of @p property its fit rule.
     void set_fit_rule(std::string property, asset_fit_rule rule);

@@ -40,6 +40,9 @@ Contracts:
   UE), GTAO / ASSAO when the short-range AO runs. The RBUFFER / PBUFFER composition is the indirect occlusion
   contract in [SKILL.md](SKILL.md).
 - Skinned submeshes and translucent materials place no distance field: characters get GI from screen traces only.
+  A model drawn by a pose override with GI parts (`model_component::get_pose_override_gi`, a broken destructible)
+  places those parts instead: unskinned submeshes of their own mesh, each at its own matrix
+  (`surface_cache_system::walk_pose_override_gi`; skill `unravel-physics`, destruction.md).
 - A material emitting at least `GI_EMISSIVE_LIGHT_SOURCE_MIN_LUMINANCE` makes its placements emissive light
   sources: cards resident down to one texel and composed into every global SDF level however small. An emitter
   inside a non-emissive placement at most 10x its size (a bulb in its glass) loses the flag
@@ -182,6 +185,23 @@ Update gates (what refreshes each store):
   darkens its own crown in the G-buffer on top of this: a type tuned for the look without GI may want less of it.
   The reflections read no canopy (the tracer has no stage left). `gi_set_experiment_flags` bit 45
   (`experiment_no_foliage_canopy`) turns it off for A/B checks.
+- Volumetric fog: in a run that gathers GI, a volumetric fog with Global Illumination on
+  (`fog_pass::settings::volumetric_gi`, on by default; `fog_pass::wants_gi_volume`) takes its ambient light from a GI
+  fog volume in place of the sky's SH, so walls keep sky light out of rooms. `Fog/GI Trace` (`cs_fog_gi.eshader`)
+  traces the global SDF as the radiance cache's probes do (`GiTraceRay`, `gi/gi_trace_ray.sh`: the surface cache at
+  the hits, the canopy and the sky past them; change it there for both), from a cell for each 4 x 4 froxels and at
+  most 32 slices (`fog_pass::get_gi_grid`), into an L1 SH in two RGBA16F volumes that `cs_fog_lighting` reads through
+  the phase, scaled by the GI's diffuse intensity (`u_fog_gi.y` says GI, so an intensity of 0 is dark, not the sky).
+  Epic traces 4 rays a cell (variant `default`), High 2 (`one_pair`); each ray is a thread of a 4 x 4 tile group,
+  summed in group-shared memory, since the cost is the longest serial march. A cell behind the nearest surface stores
+  zero without tracing, against a farthest-depth pyramid of the view (`deferred::find_farthest_depth`): the plants'
+  occlusion pyramid when the run built one, else its own in views `Fog/Hi-Z Farthest *`, made whenever the volumetric
+  layer may run so the view layout stays fixed. A fog that scatters no ambient light traces nothing. The volume keeps
+  no history: the froxels' Temporal History smooths it over the trace's new directions each frame. Over the last tenth
+  of the Volumetric Distance (`FOG_GI_SKY_FADE_START`) the GI light fades to the sky's, which the analytic fog past it
+  keeps along with an unshadowed sun. Probe captures and views without GI keep the sky. The Fog inspector notes at the
+  Volumetric row of a scene with an enabled GI component that only volumetric fog keeps the sky out
+  (`inspector_fog_component`).
 
 Settings: per volume, `gi_settings` on the Global Illumination component (groups diffuse, reflections,
 ambient_occlusion, scene, distance_field; the quality knobs follow UE's quality formulas); per project,

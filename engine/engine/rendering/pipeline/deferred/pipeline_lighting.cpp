@@ -1569,12 +1569,63 @@ auto deferred::run_fog_pass(scene& scn,
     params.clouds.layer = cloud_shadow.layer;
     params.allows_volumetric = rparams.limits.volumetric_fog;
     params.volumes = gather_fog_volumes(scn, camera);
+    params.is_camera_cut = has_camera_cut(camera);
+    params.gi = fog_gi_;
     if(params.config.volumetric && params.allows_volumetric)
     {
         params.local_lights = gather_fog_local_lights(scn, use_shadow_maps);
+        // The depth pyramid's views are made whenever the volumetric layer may run, so the views after them keep
+        // their places whether or not the GI fog volume builds a pyramid this frame.
+        const gfx::render_pass pyramid_generate("Fog/Hi-Z Farthest Generate");
+        const gfx::render_pass pyramid_downsample("Fog/Hi-Z Farthest Downsample");
+        if(fog_pass::wants_gi_volume(params))
+        {
+            params.gi.farthest_depth =
+                find_farthest_depth(rview, params.depth, {pyramid_generate.id, pyramid_downsample.id});
+        }
     }
-    params.is_camera_cut = has_camera_cut(camera);
     return fog_pass_.run(camera, rview, params);
+}
+
+auto deferred::get_farthest_depth_desc(usize32_t size) -> gfx::texture_desc
+{
+    return {.size = size,
+            .format = bgfx::TextureFormat::R32F,
+            .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP,
+            .has_mips = true};
+}
+
+auto deferred::build_farthest_depth(gfx::render_view& rview,
+                                    const gfx::texture::ptr& depth,
+                                    const gfx::texture::ptr& pyramid,
+                                    const std::array<bgfx::ViewId, 2>& views) -> bool
+{
+    hiz_pass::run_params params;
+    params.depth_buffer = depth;
+    params.output_hiz = pyramid;
+    params.farthest = true;
+    params.views = views;
+    return hiz_pass_.run(rview, params);
+}
+
+auto deferred::find_farthest_depth(gfx::render_view& rview,
+                                   const gfx::texture::ptr& depth,
+                                   const std::array<bgfx::ViewId, 2>& views) -> gfx::texture::ptr
+{
+    // The plants drawn after their pyramid only bring the depth nearer, so a cell behind its farthest depth is
+    // behind the final depth too.
+    if(const auto* occlusion = find_foliage_occlusion())
+    {
+        return occlusion->pyramid;
+    }
+    if(!depth)
+    {
+        return {};
+    }
+    const auto& pyramid = rview.tex_acquire_transient(
+        "FARTHEST_DEPTH",
+        get_farthest_depth_desc(usize32_t(depth->info.width, depth->info.height)));
+    return build_farthest_depth(rview, depth, pyramid, views) ? pyramid : gfx::texture::ptr{};
 }
 
 void deferred::run_ssr_pass(const camera& camera,

@@ -230,7 +230,7 @@ constexpr std::array<render_feature_requirements, RENDER_FEATURE_COUNT> RENDER_F
      .key = "volumetric_fog",
      .fallback = "Fog renders without volumetric lighting.",
      .needs_compute = true,
-     .compute_bindings = 13,
+     .compute_bindings = 15,
      .images = FOG_IMAGES,
      .shader_prefixes = FOG_SHADERS},
     {.name = "Cloud shadows",

@@ -754,19 +754,10 @@ auto deferred::keep_foliage_occlusion(const run_context& run) -> const foliage_o
         return nullptr;
     }
     APP_SCOPE_PERF("Rendering/Foliage/Occlusion Pyramid");
-    // R32F for the depth's precision, a full mip chain, compute-written and read texel by texel.
-    const auto& pyramid = run.rview.tex_acquire(FOLIAGE_OCCLUSION_TEXTURE,
-                                                {.size = run.render_size,
-                                                 .format = bgfx::TextureFormat::R32F,
-                                                 .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_COMPUTE_WRITE | BGFX_SAMPLER_POINT |
-                                                          BGFX_SAMPLER_UVW_CLAMP,
-                                                 .has_mips = true});
-    hiz_pass::run_params params;
-    params.depth_buffer = gbuffer->get_texture(4);
-    params.output_hiz = pyramid;
-    params.farthest = true;
-    params.views = std::array<bgfx::ViewId, 2>{foliage_occlusion_views_->pyramid_generate, foliage_occlusion_views_->pyramid_downsample};
-    if(!hiz_pass_.run(run.rview, params))
+    const auto& pyramid = run.rview.tex_acquire(FOLIAGE_OCCLUSION_TEXTURE, get_farthest_depth_desc(run.render_size));
+    const std::array<bgfx::ViewId, 2> views{foliage_occlusion_views_->pyramid_generate,
+                                            foliage_occlusion_views_->pyramid_downsample};
+    if(!build_farthest_depth(run.rview, gbuffer->get_texture(4), pyramid, views))
     {
         run.rview.data().remove(FOLIAGE_OCCLUSION_DATA);
         return nullptr;

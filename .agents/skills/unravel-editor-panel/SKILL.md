@@ -86,7 +86,10 @@ window (`unravel-editor-mcp`), prefab editing and override paths (`unravel-prefa
   note and its fix button sit under the value, and `row_notes::draw_summary` names the warned
   rows under the component's status as links that scroll to them. The rows that show notes
   are the ones `inspect_property` draws as one value (an enum, or a type with an inspector);
-  a list, a map, a sub-object and a row a custom drawer takes show none.
+  a list, a map, a sub-object and a row a custom drawer takes show none. A sub-object's rows
+  are the component's rows by their path ("settings.volumetric", the Fog's inspector): the
+  sub-object is drawn from a copy, which no notes could name. Never give the sub-object's type
+  an inspector of its own for a note: it leaves the generic drawing, search and titles.
 - An asset row that only some assets suit gives its picker a fit rule
   (`row_notes::set_fit_rule`): the picker opens on the ones that suit and on what the row
   holds, tags the cards that suit and veils the others, which All shows, with the reason in

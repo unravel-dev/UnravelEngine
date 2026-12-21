@@ -2,6 +2,7 @@
 
 #include <engine/rendering/camera.h>
 #include <engine/rendering/gpu_program.h>
+#include <engine/rendering/pipeline/passes/gi_pass_common.h>
 #include <engine/rendering/pipeline/pre_exposure.h>
 #include <engine/terrain/terrain_sun_shadow.h>
 #include <graphics/frame_buffer.h>
@@ -18,6 +19,8 @@ namespace shadow
 {
 class shadowmap_generator;
 } // namespace shadow
+
+class gi_surface_cache_pass;
 
 /// Froxel grid resolution of the volumetric fog (fog_pass::get_volumetric_grid).
 enum class volumetric_fog_quality : std::uint8_t
@@ -67,6 +70,12 @@ enum class fog_volume_mode : std::uint8_t
  *   at each pixel's depth and continues with the analytic fog past the grid, from the same density, so the two meet
  *   without a seam.
  *
+ * - **GI** (@ref settings::volumetric_gi, @ref gi_lighting): where the view runs GI, a coarse grid over the froxel
+ *   column (@ref get_gi_grid) traces a few rays per cell each frame through the GI's global distance field, reading the
+ *   lit surface cache where they hit and the sky where they leave, into L1 SH. The froxels scatter that light in place
+ *   of the sky's, so walls keep the sky out of enclosed spaces. The froxels' history averages the grid's noise; the
+ *   analytic fog past the column keeps the sky.
+ *
  * Fog volumes (@ref fog_volume, fog_volume_component) add boxes and ellipsoids of fog: the froxels sample them, the
  * analytic fog integrates their chords, from the same profile.
  *
@@ -99,7 +108,7 @@ public:
         float start_distance = 0.0f;
         /// Scale on the sun light the fog scatters.
         float sun_scattering = 1.0f;
-        /// Scale on the sky light the fog scatters.
+        /// Scale on the ambient light the fog scatters: the sky's, or the GI's where @ref volumetric_gi takes it.
         float ambient_scattering = 1.0f;
         /// How much the fog covers the sky (0..1).
         float sky_affect = 1.0f;
@@ -118,6 +127,9 @@ public:
         /// Share of a froxel's lighting kept from the previous frames (0..0.98): higher is smoother and less noisy,
         /// lower follows moving light and shadows faster.
         float volumetric_history = 0.9f;
+        /// The volumetric fog's ambient light comes from the view's GI where it runs (the GI fog volume traced through
+        /// the GI's distance field), so walls keep the sky out; elsewhere, and past the froxels, it is the sky's.
+        bool volumetric_gi = true;
     };
 
     /// The sun the fog scatters: the strongest enabled directional light.
@@ -277,6 +289,33 @@ public:
         }
     };
 
+    /// The view's GI, which lights the volumetric fog where @ref settings::volumetric_gi asks for it.
+    struct gi_lighting
+    {
+        /// The view's global distance field; null when the view runs no GI this run.
+        const global_sdf_clipmap_gpu* clipmap = nullptr;
+        /// The lit surface cache the distance field's hits read.
+        const gi_surface_cache_pass* surface_cache = nullptr;
+        /// The canopy the rays pass through.
+        gi_canopy canopy{};
+        /// The GI's experiment toggles (gi_set_experiment_flags).
+        std::uint64_t experiments = 0;
+        /// u_gi_settings (gi_pass::make_settings_uniform): x is the farthest a ray travels.
+        std::array<float, 4> settings{};
+        /// The GI's diffuse intensity; a negative one counts as 0.
+        float intensity = 1.0f;
+        /// The GI tier: each cell traces two pairs of opposite rays a frame at Epic, one pair below.
+        gi_project_settings::quality_level quality = gi_project_settings::quality_level::epic;
+        /// The view's depth as a pyramid of the farthest depth under each texel (hiz_pass::run_params::farthest):
+        /// a cell behind every surface of its screen tile traces nothing. Null traces every cell.
+        gfx::texture::ptr farthest_depth;
+
+        auto runs() const -> bool
+        {
+            return clipmap != nullptr && surface_cache != nullptr;
+        }
+    };
+
     struct run_params
     {
         settings config{};
@@ -299,6 +338,8 @@ public:
         bool allows_volumetric = false;
         /// The camera jumped this frame: the froxels drop their history.
         bool is_camera_cut = false;
+        /// The view's GI; none lights the fog with the sky.
+        gi_lighting gi{};
     };
 
     auto init(rtti::context& ctx) -> bool;
@@ -309,6 +350,14 @@ public:
 
     /// The froxel grid of @p quality for a view of @p aspect (width / height).
     static auto get_volumetric_grid(volumetric_fog_quality quality, float aspect) -> volumetric_grid;
+
+    /// The GI fog volume's grid over the froxel grid @p froxels: a cell for each 4 x 4 froxels, rounded up, and at
+    /// most 32 cells deep (the trace maps the column's depth, not its slices, and GI light changes slowly along it).
+    static auto get_gi_grid(const volumetric_grid& froxels) -> volumetric_grid;
+
+    /// Whether the volumetric fog of @p params asks for the GI fog volume, scatters ambient light and the view runs GI
+    /// (the device and the programs decide the rest).
+    static auto wants_gi_volume(const run_params& params) -> bool;
 
     /**
      * @brief The lights of @p lights whose reach comes within @p reach metres of @p camera_position, the brightest at
@@ -363,6 +412,25 @@ private:
     auto run_volumetric(const camera& camera, gfx::render_view& rview, const run_params& params, shader_params& shader)
         -> gfx::texture::ptr;
 
+    /// The GI fog volume's two SH textures (cs_fog_gi.eshader).
+    struct gi_volume
+    {
+        gfx::texture::ptr band0;
+        gfx::texture::ptr band1;
+    };
+
+    /**
+     * @brief Traces the GI fog volume over the froxel grid @p froxels, whose corner rays are @p rays, with the GI of
+     * @p params and the fog uniforms of @p shader. Empty when the view runs no GI, the settings do not ask for it or
+     * the program is not loaded.
+     */
+    auto run_gi_volume(const camera& camera,
+                       gfx::render_view& rview,
+                       const run_params& params,
+                       const volumetric_grid& froxels,
+                       const std::array<math::vec4, 4>& rays,
+                       const shader_params& shader) -> gi_volume;
+
     struct fog_uniforms
     {
         void cache_uniforms();
@@ -404,6 +472,12 @@ private:
     {
         void cache_uniforms();
 
+        /**
+         * @brief Binds @p farthest_depth (a pyramid of the farthest depth under each texel) at @p stage for the GI fog
+         * volume's hidden-cell test over the grid @p cells. Without one every cell traces.
+         */
+        void bind_hidden_cells(std::uint8_t stage, const gfx::texture::ptr& farthest_depth, const volumetric_grid& cells) const;
+
         gfx::program::uniform_ptr u_fog_grid;
         gfx::program::uniform_ptr u_fog_jitter;
         gfx::program::uniform_ptr u_fog_rays;
@@ -430,10 +504,36 @@ private:
         /// The terrains' sun shadow map and what its reader binds (terrain_sun_shadow.sh).
         gfx::program::uniform_ptr u_terrain_sun_shadow;
         gfx::program::uniform_ptr s_terrain_sun_shadow;
+        /// The GI fog volume the lighting reads (u_fog_gi.x above 0) and the trace that writes it.
+        gfx::program::uniform_ptr u_fog_gi;
+        gfx::program::uniform_ptr s_fog_gi_band0;
+        gfx::program::uniform_ptr s_fog_gi_band1;
+        gfx::program::uniform_ptr u_fog_gi_grid;
+        gfx::program::uniform_ptr u_fog_gi_depth;
+        gfx::program::uniform_ptr s_fog_gi_depth;
+        gfx::program::uniform_ptr s_gi_env_sh;
+        gfx::program::uniform_ptr s_sdf_clipmap;
+        gfx::program::uniform_ptr s_sdf_clipmap_coverage;
+        gfx::program::uniform_ptr s_sdf_clipmap_mip;
+        gfx::program::uniform_ptr u_sdf_clipmap_levels;
+        gfx::program::uniform_ptr u_sdf_clipmap_params;
+        gfx::program::uniform_ptr u_gi_frame;
+        gfx::program::uniform_ptr u_gi_settings;
+        /// The surface cache's (gi_surface_cache_pass::bind_for_sampling sets them), held so the trace links with them.
+        gfx::program::uniform_ptr u_gi_hit_lighting;
+        gfx::program::uniform_ptr u_gi_surface_cache;
+        gfx::program::uniform_ptr s_gi_card_final;
+        gfx::program::uniform_ptr s_gi_object_grid;
+        gfx::program::uniform_ptr u_gi_object_grid_levels;
+        gfx::program::uniform_ptr u_gi_object_grid_params;
+        gi_pass::canopy_uniforms canopy;
         std::unique_ptr<gpu_program> lighting;
         std::unique_ptr<gpu_program> integrate;
         /// The point and spot lights per cluster of froxels, ahead of the lighting (cs_fog_cull.eshader).
         std::unique_ptr<gpu_program> cull;
+        /// The GI fog volume's trace (cs_fog_gi.eshader), two pairs of rays per cell, and its one-pair variant.
+        std::unique_ptr<gpu_program> gi_trace;
+        std::unique_ptr<gpu_program> gi_trace_one_pair;
     } volumetric_;
 };
 

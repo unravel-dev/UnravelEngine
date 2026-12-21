@@ -1,6 +1,7 @@
 #pragma once
 #include "inspector.h"
 
+#include <engine/rendering/ecs/components/fog_component.h>
 #include <engine/rendering/ecs/components/light_component.h>
 #include <engine/rendering/ecs/components/reflection_probe_component.h>
 
@@ -60,5 +61,18 @@ struct inspector_skylight_component : public crtp_meta_type<inspector_skylight_c
 };
 
 REFLECT_INSPECTOR_INLINE(inspector_skylight_component, skylight_component)
+
+/// A Fog: its properties, with a note on its Volumetric row in a scene that runs global illumination while the fog is
+/// not volumetric.
+struct inspector_fog_component : public crtp_meta_type<inspector_fog_component, inspector>
+{
+    auto inspect(rtti::context& ctx,
+                 entt::meta_any& var,
+                 const meta_any_proxy& var_proxy,
+                 const var_info& info,
+                 const entt::meta_custom& custom) -> inspect_result override;
+};
+
+REFLECT_INSPECTOR_INLINE(inspector_fog_component, fog_component)
 
 } // namespace unravel

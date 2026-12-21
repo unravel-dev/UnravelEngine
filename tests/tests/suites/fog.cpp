@@ -15,6 +15,7 @@
  *     albedo, and a default-constructed value is fog off;
  *   - fog_pass::get_volumetric_grid: the quality presets' grids at 16:9, a view without an aspect, and the column
  *     limits of extreme aspects;
+ *   - fog_pass::get_gi_grid: a GI fog volume cell per 4 x 4 froxels, rounded up, at most 32 cells deep;
  *   - fog_pass::pick_local_lights: lights out of the fog's reach are dropped, the brightest at the camera come first,
  *     and no more than max_local_lights are kept;
  *   - fog_pass::find_changed_lights: lights are matched by id, and a moved, dimmed or new light is marked changed;
@@ -75,6 +76,7 @@ auto make_custom_settings() -> fog_pass::settings
     settings.volumetric_quality = volumetric_fog_quality::ultra;
     settings.volumetric_slice_uniformity = 0.4f;
     settings.volumetric_history = 0.7f;
+    settings.volumetric_gi = false;
     return settings;
 }
 
@@ -132,6 +134,7 @@ void test_settings_round_trip()
             check(is_close(actual.volumetric_slice_uniformity, expected.volumetric_slice_uniformity),
                       "volumetric slice uniformity");
             check(is_close(actual.volumetric_history, expected.volumetric_history), "volumetric history");
+            check(actual.volumetric_gi == expected.volumetric_gi, "volumetric GI");
         });
     check(found, "the loaded scene has the fog component");
 }
@@ -166,6 +169,12 @@ void test_volume_blending()
     const auto volumetric_far = resolve_post_process_volumes(scn, math::vec3(12.0f, 0.0f, 0.0f), no_camera);
     check(volumetric_inside.fog.volumetric, "a dominant local volume turns the volumetric fog on");
     check(!volumetric_far.fog.volumetric, "a minor local volume leaves the global one's volumetric switch");
+
+    local.get<fog_component>().settings.volumetric_gi = false;
+    const auto gi_inside = resolve_post_process_volumes(scn, math::vec3(0.0f, 0.0f, 0.0f), no_camera);
+    const auto gi_far = resolve_post_process_volumes(scn, math::vec3(12.0f, 0.0f, 0.0f), no_camera);
+    check(!gi_inside.fog.volumetric_gi, "a dominant local volume turns the fog's GI off");
+    check(gi_far.fog.volumetric_gi, "a minor local volume leaves the global one's GI switch");
 
     local.get<fog_component>().enabled = false;
     const auto disabled = resolve_post_process_volumes(scn, math::vec3(0.0f, 0.0f, 0.0f), no_camera);
@@ -235,6 +244,15 @@ void test_volumetric_grids()
     check(panorama.width <= 512 && panorama.depth == 128, "a very wide view is capped in columns");
     const auto off = fog_pass::shader_params{};
     check(!off.is_volumetric(), "a default-constructed value has no volumetric fog");
+}
+
+void test_gi_volume_grids()
+{
+    const auto high = fog_pass::get_gi_grid(fog_pass::get_volumetric_grid(volumetric_fog_quality::high, 16.0f / 9.0f));
+    const auto ultra = fog_pass::get_gi_grid(fog_pass::get_volumetric_grid(volumetric_fog_quality::ultra, 16.0f / 9.0f));
+    check(high == fog_pass::volumetric_grid{60, 34, 32}, "high's GI volume is 60x34x32: a cell per 4x4 froxels, rounded up");
+    check(ultra == fog_pass::volumetric_grid{60, 34, 32}, "ultra's 128 slices keep 32 cells deep");
+    check(fog_pass::get_gi_grid({5, 3, 20}) == fog_pass::volumetric_grid{2, 1, 20}, "a shallow column keeps a cell per slice");
 }
 
 auto make_point_light(const math::vec3& position, float range, float candela) -> fog_pass::local_light
@@ -404,6 +422,7 @@ void run_fog_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_volume_blending());
     RUN_CASE(test_shader_params());
     RUN_CASE(test_volumetric_grids());
+    RUN_CASE(test_gi_volume_grids());
     RUN_CASE(test_local_light_picking());
     RUN_CASE(test_changed_lights());
     RUN_CASE(test_light_volumetric_intensity_round_trip());

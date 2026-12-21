@@ -232,7 +232,35 @@ auto find_drawn_row(const void* value) -> const drawn_row*
     return !drawn_row_stack.empty() && drawn_row_stack.back().value == value ? &drawn_row_stack.back() : nullptr;
 }
 
-/// A warned row as the summary names it: its group first where its own name does not hold it.
+/**
+ * Calls @p visit with each name the row of @p property of @p object goes by, until it returns true: the row's own,
+ * then, while the object is the value a row of another object draws (a sub-object, drawn from a copy of it), that
+ * owner's row by its path ("settings.volumetric"). Returns whether a call returned true.
+ */
+template<typename Visit>
+auto visit_row_names(const void* object, std::string property, Visit&& visit) -> bool
+{
+    std::size_t below = drawn_row_stack.size();
+    while(!visit(object, property))
+    {
+        // The nearest row below the last one taken whose value is the object.
+        while(below > 0 && (drawn_row_stack[below - 1].value != object || drawn_row_stack[below - 1].object == object))
+        {
+            --below;
+        }
+        if(below == 0)
+        {
+            return false;
+        }
+        const drawn_row& owner = drawn_row_stack[--below];
+        property = owner.property + "." + property;
+        object = owner.object;
+    }
+    return true;
+}
+
+/// A warned row as the summary names it: its group first where its own name does not hold it. A sub-object's row,
+/// named by its path, takes the last property's name.
 auto make_summary_row_name(const entt::meta_type& type, const std::string& property) -> std::string
 {
     // Rows drawn by name (a script's members) are named as their rows name them.
@@ -240,7 +268,17 @@ auto make_summary_row_name(const entt::meta_type& type, const std::string& prope
     {
         return string_utils::capitalize(property);
     }
-    const auto prop = type.data(entt::hashed_string{property.c_str()}.value());
+    entt::meta_data prop;
+    entt::meta_type owner = type;
+    for(const auto& name : string_utils::tokenize(property, "."))
+    {
+        prop = owner ? owner.data(entt::hashed_string{name.c_str()}.value()) : entt::meta_data{};
+        if(!prop)
+        {
+            return property;
+        }
+        owner = prop.type();
+    }
     if(!prop)
     {
         return property;
@@ -253,7 +291,13 @@ auto make_summary_row_name(const entt::meta_type& type, const std::string& prope
 void reveal_row_if_asked(const void* object, const std::string& property)
 {
     const auto& reveal = pending_row_reveal;
-    const bool is_asked = reveal.object == object && reveal.property == property && !reveal.property.empty();
+    const bool is_asked = !reveal.property.empty() &&
+                          visit_row_names(object,
+                                          property,
+                                          [&](const void* row_object, const std::string& row_property)
+                                          {
+                                              return reveal.object == row_object && reveal.property == row_property;
+                                          });
     if(is_asked && ImGui::GetFrameCount() - reveal.frame <= ROW_REVEAL_FRAMES)
     {
         ImGui::SetScrollHereY(ROW_REVEAL_Y);
@@ -327,21 +371,33 @@ void add_render_texture_row_notes(row_notes& notes,
 
 auto row_notes::find_row(const void* object, const std::string& property) -> const row*
 {
-    for(auto notes = row_notes_stack.rbegin(); notes != row_notes_stack.rend(); ++notes)
+    if(row_notes_stack.empty())
     {
-        if((*notes)->object_ != object)
-        {
-            continue;
-        }
-        for(const auto& entry : (*notes)->rows_)
-        {
-            if(entry.property == property)
-            {
-                return &entry;
-            }
-        }
+        return nullptr;
     }
-    return nullptr;
+    const row* found = nullptr;
+    visit_row_names(object,
+                    property,
+                    [&](const void* row_object, const std::string& row_property)
+                    {
+                        for(auto notes = row_notes_stack.rbegin(); notes != row_notes_stack.rend() && !found; ++notes)
+                        {
+                            if((*notes)->object_ != row_object)
+                            {
+                                continue;
+                            }
+                            for(const auto& entry : (*notes)->rows_)
+                            {
+                                if(entry.property == row_property)
+                                {
+                                    found = &entry;
+                                    break;
+                                }
+                            }
+                        }
+                        return found != nullptr;
+                    });
+    return found;
 }
 
 auto row_notes::find_notes(const void* object, const std::string& property) -> const std::vector<row_note>*

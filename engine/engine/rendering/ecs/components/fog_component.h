@@ -48,6 +48,7 @@ public:
         result.volumetric_slice_uniformity =
             std::lerp(result.volumetric_slice_uniformity, from.volumetric_slice_uniformity, contribution);
         result.volumetric_history = std::lerp(result.volumetric_history, from.volumetric_history, contribution);
+        result.volumetric_gi = contribution >= 0.5f ? from.volumetric_gi : result.volumetric_gi;
     }
 };
 

@@ -38,6 +38,21 @@ auto make_gi_clipmap_settings(const gi_settings& gi, bool compose_on_gpu, uint64
     settings.partial_updates = (experiments & gi_pass::experiment_no_sdf_partial_updates) == 0u;
     return settings;
 }
+
+/// The GI that lights the run's volumetric fog: the distance field and lit surface cache @p params traced with, after
+/// a gather that ran (its view cache and surface cache are set).
+auto make_fog_gi_lighting(const gi_run_params& params) -> fog_pass::gi_lighting
+{
+    fog_pass::gi_lighting gi;
+    gi.clipmap = &params.view_cache->get_clipmap_gpu();
+    gi.surface_cache = params.gi_surface_cache;
+    gi.canopy = params.canopy;
+    gi.experiments = params.surface_cache->get_experiment_flags();
+    gi.settings = gi_pass::make_settings_uniform(params.settings, params.is_being_edited);
+    gi.intensity = params.settings.diffuse.intensity;
+    gi.quality = params.gi_quality;
+    return gi;
+}
 } // namespace ANONYMOUS
 } // namespace
 
@@ -408,6 +423,7 @@ auto deferred::resolve_gi_settings(const run_params& rparams, gi_settings& gi) -
 auto deferred::run_gi_pass(const camera& camera, gfx::render_view& rview, const run_params& rparams) -> bool
 {
     gi_front_reflection_ = nullptr;
+    fog_gi_ = {};
     // Until this run's GI marks the radiance cache around its emitters, none of them reads it.
     set_particle_gi_emitters({});
     if(!is_camera_run(rparams))
@@ -428,6 +444,11 @@ auto deferred::run_gi_pass(const camera& camera, gfx::render_view& rview, const 
         run_gi_surface_cache(camera, rview, *params.surface_cache, gi.scene);
         result = gi_gather_pass_.run(rview, params);
         rview.data().get_or_emplace<float>(gi_resolve_scale, 1.0f) = std::max(gi.diffuse.intensity, 0.0f);
+        // The fog, later in the run, traces the same distance field and surface cache.
+        if(result)
+        {
+            fog_gi_ = ANONYMOUS::make_fog_gi_lighting(params);
+        }
         // The GI reflections run after the screen probe gather, whose rough specular they composite under the
         // traced layer.
         if(result && params.has_traced_reflections)

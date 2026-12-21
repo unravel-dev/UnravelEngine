@@ -2,9 +2,10 @@
 /*
  * Lights each froxel of the volumetric fog (fog_pass): one jittered sample per froxel per frame, its medium from the
  * height fog's density (fog.sh), lit by the sun through its shadow cascades, the terrains' sun shadow map and the
- * cloud shadow (Henyey-Greenstein phase) and by the sky SH convolved with the same phase. The result is blended with
- * the froxel's own history, reprojected with last frame's camera, so the noise of the jitter and of the single shadow
- * tap averages out without TAA.
+ * cloud shadow (Henyey-Greenstein phase) and by the ambient light convolved with the same phase: the sky SH, or where
+ * the view runs GI the GI fog volume's SH at the sample (cs_fog_gi.eshader), which keeps the sky out of enclosed
+ * spaces. The result is blended with the froxel's own history, reprojected with last frame's camera, so the noise of
+ * the jitter, of the single shadow tap and of the GI volume's few rays averages out without TAA.
  *
  * The point and spot lights (u_fog_lights) are lit at the same sample and enter the same history: each froxel
  * converges to a light's average over its extent, so neither the inverse-squared peak at a light nor a cone or shadow
@@ -43,6 +44,10 @@ SAMPLER2D(s_fog_shadow_atlas, 10);
 BUFFER_RO(b_fog_light_shadows, vec4, 11);
 // Per cluster of froxels, the lights that reach it (cs_fog_cull.eshader).
 BUFFER_RO(b_fog_light_masks, uint, 12);
+// The GI fog volume (cs_fog_gi.eshader), over the same screen uv and slice coordinates as the froxels: (band 0 rgb,
+// band 1 x) and (band 1 y, band 1 z, traced share, 0). Read only where u_fog_gi.y is 1.
+SAMPLER3D(s_fog_gi_band0, 13);
+SAMPLER3D(s_fog_gi_band1, 14);
 uniform mat4 u_shadowMapMtx0;
 uniform mat4 u_shadowMapMtx1;
 uniform mat4 u_shadowMapMtx2;
@@ -69,6 +74,13 @@ uniform mat4 u_fog_prev_view_proj;
 uniform vec4 u_fog_prev_offset;
 /// x = the sun's shadow cascades (0 = unshadowed), y = depth a linear-depth cascade stores beyond its receiver.
 uniform vec4 u_fog_shadow;
+/// x = the GI's diffuse intensity, by which the GI fog volume lights the froxels; y = 1 when the GI fog volume lights
+/// them, 0 when the sky does.
+uniform vec4 u_fog_gi;
+
+/// The share of the volumetric distance from which the GI fog volume's light fades to the sky's, reached at the
+/// column's far end: the analytic fog past the column takes the sky's, and the two meet without a step.
+#define FOG_GI_SKY_FADE_START 0.9
 
 /// Metres a froxel is pulled toward the sun before its shadow test (the medium has no surface to bias by).
 #define FOG_SHADOW_BIAS 0.1
@@ -282,10 +294,32 @@ vec3 fog_local_inscatter(vec3 offset, vec3 view_direction, uint lights, float bi
 }
 
 /**
- * The medium and the light it scatters toward the camera at the camera-relative @p offset: the sun and the sky, and the
- * point and spot lights of the mask @p lights with their falloff biased by @p bias_squared.
+ * The light the GI fog volume scatters toward the camera per unit of scattering coefficient at the grid coordinate
+ * @p coord, seen along the unit @p view_direction: its L1 SH convolved with the Henyey-Greenstein phase (band 1 scales
+ * by g), band 1's luminance carrying band 0's colour.
  */
-vec4 fog_light_froxel(vec3 offset, uint lights, float bias_squared)
+vec3 fog_gi_inscatter(vec3 coord, vec3 view_direction)
+{
+	vec4 band0 = texture3DLod(s_fog_gi_band0, coord, 0.0);
+	vec4 band1 = texture3DLod(s_fog_gi_band1, coord, 0.0);
+	// Renormalised by the share of the cells around the sample that were traced.
+	float traced = band1.z;
+	if(traced <= 0.0)
+	{
+		return vec3_splat(0.0);
+	}
+	vec3 ambient = band0.rgb * (0.282095 / traced);
+	float directional = dot(vec3(band0.w, band1.x, band1.y), view_direction) * (0.488603 * u_fog_range.w / traced);
+	float luminance = fog_gi_luminance(ambient);
+	return ambient * max(1.0 + directional / max(luminance, 1e-6), 0.0) * u_fog_gi.x;
+}
+
+/**
+ * The medium and the light it scatters toward the camera at the camera-relative @p offset, grid coordinate @p coord:
+ * the sun and the ambient light (the GI fog volume's or the sky's), and the point and spot lights of the mask
+ * @p lights with their falloff biased by @p bias_squared.
+ */
+vec4 fog_light_froxel(vec3 offset, vec3 coord, uint lights, float bias_squared)
 {
 	vec4 medium = fog_medium_at(offset);
 	if(medium.a <= 0.0)
@@ -297,7 +331,23 @@ vec4 fog_light_froxel(vec3 offset, uint lights, float bias_squared)
 	vec3 sun_direction = u_fog_sun_direction.xyz;
 	float sun_visibility = fog_sun_visibility(position, sun_direction) * CloudShadow(position, sun_direction);
 	float sun_phase = fog_phase_hg(dot(view_direction, sun_direction), u_fog_range.w);
-	vec3 light = u_fog_light.rgb * (sun_phase * sun_visibility) + u_fog_light.w * fog_sky_inscatter(s_fog_environment, view_direction);
+	// An if, not ?: (fxc evaluates both sides of one).
+	vec3 ambient;
+	if(u_fog_gi.y > 0.5)
+	{
+		ambient = fog_gi_inscatter(coord, view_direction);
+		float to_sky =
+		    saturate((fog_slice_depth(coord.z) / u_fog_volume.x - FOG_GI_SKY_FADE_START) / (1.0 - FOG_GI_SKY_FADE_START));
+		if(to_sky > 0.0)
+		{
+			ambient = mix(ambient, fog_sky_inscatter(s_fog_environment, view_direction), to_sky);
+		}
+	}
+	else
+	{
+		ambient = fog_sky_inscatter(s_fog_environment, view_direction);
+	}
+	vec3 light = u_fog_light.rgb * (sun_phase * sun_visibility) + u_fog_light.w * ambient;
 	if(lights != 0u)
 	{
 		light += fog_local_inscatter(offset, view_direction, lights, bias_squared);
@@ -349,7 +399,7 @@ void main()
 		vec3 diagonal = fog_grid_ray(next_coord.xy) * fog_slice_depth(next_coord.z) - sample_offset;
 		bias_squared = max(dot(diagonal, diagonal), LOCAL_LIGHT_DISTANCE_BIAS_SQR);
 	}
-	vec4 lit = fog_light_froxel(sample_offset, lights, bias_squared);
+	vec4 lit = fog_light_froxel(sample_offset, sample_coord, lights, bias_squared);
 	vec3 center_coord = (vec3(cell) + 0.5) / grid;
 	vec3 center = fog_grid_ray(center_coord.xy) * fog_slice_depth(center_coord.z);
 	float history_weight = u_fog_jitter.w;
