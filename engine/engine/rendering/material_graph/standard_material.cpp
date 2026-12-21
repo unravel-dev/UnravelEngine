@@ -22,9 +22,8 @@ constexpr float UNIT_SLIDER_MAX = 1.0f;
 constexpr float BUMPINESS_SLIDER_MAX = 10.0f;
 constexpr float EMISSIVE_INTENSITY_SLIDER_MAX = 100.0f;
 
-/// The Opacity Mask Clip of an opaque surface whose base color's alpha is below 1: the alpha at which the mask dithers
-/// as the PBR material dithered it (fs_material_graph_gbuffer.sh's TRANSLUCENT_DITHER_CLIP), where alpha 1 draws every
-/// pixel and alpha 0 none.
+/// The Opacity Mask Clip of an opaque surface whose base color's alpha is below 1: alpha 1 draws every pixel, alpha
+/// 0.24 and below none, and the alphas between are dithered (mg_is_alpha_clipped).
 constexpr float DITHERED_ALPHA_CLIP = 0.25f;
 
 /// The dielectric reflectance the specular solve is calibrated for, and its guard against a division by zero.

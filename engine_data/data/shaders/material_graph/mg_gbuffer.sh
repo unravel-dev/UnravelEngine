@@ -14,19 +14,26 @@
  *                               occluded highlights): marked in the subsurface attachment's alpha (EncodeGBuffer)
  */
 
-// The clip a dithered surface's alpha dithers at: alpha 1 draws every pixel, alpha 0 none, and the pixels between
-// spread over the dither pattern.
-#define TRANSLUCENT_DITHER_CLIP 0.25
+/**
+ * Whether a surface that covers the share @p alpha (0 to 1) of its pixels leaves out the pixel whose dither is
+ * @p dither: the dither's values spread evenly over 0 to 1, so the pixels drawn are the share @p alpha, alpha 1 all of
+ * them and alpha 0 none.
+ */
+bool mg_is_dithered_out(float alpha, float dither)
+{
+	return alpha <= dither;
+}
 
 /**
  * Whether the surface @p s leaves out the pixel, or the path hit, whose dither (0 to 1) is @p dither: a Dithered
- * surface by its Opacity as an alpha, a masked one (MATERIAL_OPACITY_MASK) where its Opacity Mask falls below its clip,
- * the values close to either spread over the dither.
+ * surface draws the share of its pixels its Opacity gives (mg_is_dithered_out), a masked one
+ * (MATERIAL_OPACITY_MASK) leaves out where its Opacity Mask falls below its clip, the values close to the clip spread
+ * over the dither.
  */
 bool mg_is_alpha_clipped(MaterialSurface s, float dither)
 {
 #if MATERIAL_DITHERED
-	return s.opacity_mask + 0.01 + (dither * (1.0 - TRANSLUCENT_DITHER_CLIP)) < 1.0;
+	return mg_is_dithered_out(s.opacity_mask, dither);
 #elif MATERIAL_OPACITY_MASK
 	return s.opacity_mask + 0.01 + (dither * (1.0 - s.opacity_mask_clip)) < 1.0;
 #else

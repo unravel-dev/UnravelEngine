@@ -106,7 +106,7 @@ void main()
 #if MATERIAL_FADE && !DEFERRED_GEOM_CARD_CAPTURE
 	// The Fade dithers as a Dithered surface's Opacity does; the GI's cards and impostor bakes keep the surface whole,
 	// as its shadow does.
-	alpha_discard = alpha_discard || s.fade + 0.01 + (dither * (1.0 - TRANSLUCENT_DITHER_CLIP)) < 1.0;
+	alpha_discard = alpha_discard || mg_is_dithered_out(s.fade, dither);
 #endif
 	if(alpha_discard || (distance_factor + dither < 1.0) || lod_discard)
 	{

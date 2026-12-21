@@ -75,6 +75,10 @@ draws them: skill `unravel-rendering`. Driving materials through the editor's MC
   `albedo.out.a`), so the colour's alpha, an instance's included, is the Opacity; Opaque removes that link again
   unless an Opacity Mask Clip masks by it. A linked Opacity makes an Opaque surface masked, and a masked surface draws
   its own shadow program (`draws_own_shadow`) in every shadow pass.
+- A Dithered surface's Opacity and an Opaque surface's Fade draw exactly that share of the pixels
+  (`mg_is_dithered_out` in `mg_gbuffer.sh`: alpha <= dither, the dither spread evenly over 0 to 1), as the shadow
+  caster's dither does: 0.1 draws a tenth, matching Translucent's coverage in linear light. A masked surface's Opacity
+  Mask Clip is a threshold with a dither band instead.
 - The Surface Output's Fade (`MATERIAL_FADE_PIN`) dithers an Opaque surface out where the camera sees it
   (`MATERIAL_FADE`, G-buffer only); its shadow, the GI's cards and impostor bakes keep it whole, so it is a coverage of
   no cached aspect (`render_change::none`). The Standard graph links its Base Color parameter's own alpha there
