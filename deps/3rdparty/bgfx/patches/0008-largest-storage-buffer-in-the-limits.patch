@@ -1,0 +1,226 @@
+The largest storage buffer in Caps::Limits (maxStorageBufferSize)
+
+Every backend knows how large a buffer a shader may read through one binding, and bgfx reported it nowhere. The
+engine's tracing library keeps the triangles of a whole scene in a few buffers (engine/engine/rendering/tracing/
+world_triangles.h) and simplifies or leaves out meshes to stay within it: a buffer past the limit fails to create, or
+on Vulkan loses the device.
+
+diff --git a/include/bgfx/bgfx.h b/include/bgfx/bgfx.h
+index 69e92d292..2d9c8dcf8 100644
+--- a/include/bgfx/bgfx.h
++++ b/include/bgfx/bgfx.h
+@@ -679,6 +679,8 @@ namespace bgfx
+ 			uint32_t maxTextures;             //!< Maximum number of texture handles.
+ 			uint32_t maxTextureSamplers;      //!< Maximum number of texture samplers.
+ 			uint32_t maxComputeBindings;      //!< Maximum number of compute bindings.
++			uint32_t maxStorageBufferSize;    //!< Maximum size, in bytes, of a buffer a shader reads or writes through
++			                                  ///  one binding. Zero without compute.
+ 			uint32_t maxVertexLayouts;        //!< Maximum number of vertex format layouts.
+ 			uint32_t maxVertexStreams;        //!< Maximum number of vertex streams.
+ 			uint32_t maxVertexAttributes;     //!< Maximum number of vertex attributes.
+diff --git a/include/bgfx/c99/bgfx.h b/include/bgfx/c99/bgfx.h
+index ebbd7c6f3..cd0ff5e96 100644
+--- a/include/bgfx/c99/bgfx.h
++++ b/include/bgfx/c99/bgfx.h
+@@ -724,6 +724,12 @@ typedef struct bgfx_caps_limits_s
+     uint32_t             maxTextures;        /** Maximum number of texture handles.       */
+     uint32_t             maxTextureSamplers; /** Maximum number of texture samplers.      */
+     uint32_t             maxComputeBindings; /** Maximum number of compute bindings.      */
++    
++    /**
++     * Maximum size, in bytes, of a buffer a shader reads or writes through
++     * one binding. Zero without compute.
++     */
++    uint32_t             maxStorageBufferSize;
+     uint32_t             maxVertexLayouts;   /** Maximum number of vertex format layouts. */
+     uint32_t             maxVertexStreams;   /** Maximum number of vertex streams.        */
+     uint32_t             maxVertexAttributes; /** Maximum number of vertex attributes.     */
+diff --git a/scripts/bgfx.idl b/scripts/bgfx.idl
+index ac9a9fe4b..dd5040e25 100644
+--- a/scripts/bgfx.idl
++++ b/scripts/bgfx.idl
+@@ -907,6 +907,8 @@ struct.Limits  { namespace = "Caps" }
+ 	.maxTextures             "uint32_t" --- Maximum number of texture handles.
+ 	.maxTextureSamplers      "uint32_t" --- Maximum number of texture samplers.
+ 	.maxComputeBindings      "uint32_t" --- Maximum number of compute bindings.
++	.maxStorageBufferSize    "uint32_t" --- Maximum size, in bytes, of a buffer a shader reads or writes through
++	                                    --- one binding. Zero without compute.
+ 	.maxVertexLayouts        "uint32_t" --- Maximum number of vertex format layouts.
+ 	.maxVertexStreams        "uint32_t" --- Maximum number of vertex streams.
+ 	.maxVertexAttributes     "uint32_t" --- Maximum number of vertex attributes.
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index 1cbaf899d..411f635dd 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -2226,6 +2226,7 @@ namespace bgfx
+ 		LIMITS(maxTextures);
+ 		LIMITS(maxTextureSamplers);
+ 		LIMITS(maxComputeBindings);
++		LIMITS(maxStorageBufferSize);
+ 		LIMITS(maxVertexLayouts);
+ 		LIMITS(maxVertexStreams);
+ 		LIMITS(maxVertexAttributes);
+@@ -5153,6 +5154,7 @@ namespace bgfx
+ 		g_caps.limits.maxTextures             = BGFX_CONFIG_MAX_TEXTURES;
+ 		g_caps.limits.maxTextureSamplers      = BGFX_CONFIG_MAX_TEXTURE_SAMPLERS;
+ 		g_caps.limits.maxComputeBindings      = 0;
++		g_caps.limits.maxStorageBufferSize    = 0;
+ 		g_caps.limits.maxInstanceData         = BGFX_CONFIG_MAX_INSTANCE_DATA_COUNT;
+ 		g_caps.limits.maxVertexLayouts        = BGFX_CONFIG_MAX_VERTEX_LAYOUTS;
+ 		g_caps.limits.maxVertexStreams        = 1;
+diff --git a/src/renderer_d3d11.cpp b/src/renderer_d3d11.cpp
+index 4acc9b8ae..f91d06b02 100644
+--- a/src/renderer_d3d11.cpp
++++ b/src/renderer_d3d11.cpp
+@@ -1332,6 +1332,15 @@ namespace bgfx { namespace d3d11
+ 					: D3D11_PS_CS_UAV_REGISTER_COUNT
+ 					);
+ 
++				// The largest resource Direct3D 11 promises to create: a share of the video memory between two bounds.
++				// Every buffer also gets a typed view, of at most 2^27 elements: only one of 16-byte elements (a vertex
++				// buffer) reaches the upper bound.
++				g_caps.limits.maxStorageBufferSize = uint32_t(bx::clamp<uint64_t>(
++					  uint64_t(double(m_dxgi.m_adapterDesc.DedicatedVideoMemory) * D3D11_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_B_TERM)
++					, uint64_t(D3D11_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_A_TERM) << 20
++					, uint64_t(D3D11_REQ_RESOURCE_SIZE_IN_MEGABYTES_EXPRESSION_C_TERM) << 20
++					) );
++
+ 				g_caps.limits.maxTextureSize   = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+ 				g_caps.limits.maxTextureLayers = D3D11_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
+ 				g_caps.limits.maxFBAttachments = uint8_t(bx::min(
+diff --git a/src/renderer_d3d12.cpp b/src/renderer_d3d12.cpp
+index cd6219034..d350c15c9 100644
+--- a/src/renderer_d3d12.cpp
++++ b/src/renderer_d3d12.cpp
+@@ -2078,6 +2078,19 @@ namespace bgfx { namespace d3d12
+ 				g_caps.limits.maxTextureLayers    = D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
+ 				g_caps.limits.maxFBAttachments    = bx::min<uint8_t>(16, BGFX_CONFIG_MAX_FRAME_BUFFER_ATTACHMENTS);
+ 				g_caps.limits.maxComputeBindings  = bx::min(D3D12_UAV_SLOT_COUNT, BGFX_MAX_COMPUTE_BINDINGS);
++
++				{
++					// A raw view addresses its bytes with 32 bits; a resource may have fewer.
++					D3D12_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT addressSupport = {};
++					const bool addressKnown = SUCCEEDED(m_device->CheckFeatureSupport(
++						  D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT
++						, &addressSupport
++						, sizeof(addressSupport)
++						) );
++					const uint32_t addressBits = addressKnown ? addressSupport.MaxGPUVirtualAddressBitsPerResource : 31;
++					g_caps.limits.maxStorageBufferSize = 32 <= addressBits ? UINT32_MAX : UINT32_C(1) << addressBits;
++				}
++
+ 				g_caps.limits.maxVertexStreams    = BGFX_CONFIG_MAX_VERTEX_STREAMS;
+ 				g_caps.limits.maxVertexAttributes = D3D12_IA_VERTEX_INPUT_STRUCTURE_ELEMENT_COUNT;
+ 				g_caps.limits.maxInstanceData     = bx::min<uint32_t>(g_caps.limits.maxInstanceData, g_caps.limits.maxVertexAttributes);
+diff --git a/src/renderer_gl.cpp b/src/renderer_gl.cpp
+index ad03090f4..2836d8bf9 100644
+--- a/src/renderer_gl.cpp
++++ b/src/renderer_gl.cpp
+@@ -3066,6 +3066,8 @@ namespace bgfx { namespace gl
+ 						? bx::min<uint32_t>(BGFX_MAX_COMPUTE_BINDINGS, uint32_t(maxStorageBlocks) )
+ 						: BGFX_MAX_COMPUTE_BINDINGS
+ 						;
++
++					g_caps.limits.maxStorageBufferSize = uint32_t(bx::max(glGet(GL_MAX_SHADER_STORAGE_BLOCK_SIZE), 0) );
+ 				}
+ 
+ 				g_caps.limits.maxVertexStreams   = BGFX_CONFIG_MAX_VERTEX_STREAMS;
+diff --git a/src/renderer_gl.h b/src/renderer_gl.h
+index c73d01548..04a0e9893 100644
+--- a/src/renderer_gl.h
++++ b/src/renderer_gl.h
+@@ -946,6 +946,10 @@ typedef double GLdouble;
+ #	define GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS 0x90DB
+ #endif // GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS
+ 
++#ifndef GL_MAX_SHADER_STORAGE_BLOCK_SIZE
++#	define GL_MAX_SHADER_STORAGE_BLOCK_SIZE 0x90DE
++#endif // GL_MAX_SHADER_STORAGE_BLOCK_SIZE
++
+ #ifndef GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS
+ #	define GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS 0x90DD
+ #endif // GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS
+diff --git a/src/renderer_mtl.cpp b/src/renderer_mtl.cpp
+index 39a45209b..7115a38ce 100644
+--- a/src/renderer_mtl.cpp
++++ b/src/renderer_mtl.cpp
+@@ -1092,6 +1092,7 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
+ 			// Maximum number of entries in the buffer argument table, per graphics or compute function are 31.
+ 			// It is decremented by 1 because 1 entry is used for uniforms.
+ 			g_caps.limits.maxComputeBindings = bx::min(30, BGFX_MAX_COMPUTE_BINDINGS);
++			g_caps.limits.maxStorageBufferSize = uint32_t(bx::min<uint64_t>(m_device->maxBufferLength(), UINT32_MAX) );
+ 
+ 			g_caps.supported |= m_variableRateShadingSupported
+ 				? BGFX_CAPS_VARIABLE_RATE_SHADING
+diff --git a/src/renderer_noop.cpp b/src/renderer_noop.cpp
+index c4dc7879a..ec58c18d8 100644
+--- a/src/renderer_noop.cpp
++++ b/src/renderer_noop.cpp
+@@ -65,6 +65,7 @@ namespace bgfx { namespace noop
+ 			g_caps.limits.maxTextureSize     = 16384;
+ 			g_caps.limits.maxTextureLayers   = 2048;
+ 			g_caps.limits.maxComputeBindings = g_caps.limits.maxTextureSamplers;
++			g_caps.limits.maxStorageBufferSize = UINT32_MAX;
+ 			g_caps.limits.maxFBAttachments   = BGFX_CONFIG_MAX_FRAME_BUFFER_ATTACHMENTS;
+ 			g_caps.limits.maxVertexStreams   = BGFX_CONFIG_MAX_VERTEX_STREAMS;
+ 			g_caps.limits.maxVertexAttributes = 32;
+diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
+index d25e82454..251681387 100644
+--- a/src/renderer_vk.cpp
++++ b/src/renderer_vk.cpp
+@@ -2043,13 +2043,27 @@ VK_IMPORT_INSTANCE
+ 				m_deviceShadingRateImageProperties = {};
+ 				m_deviceShadingRateImageProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR;
+ 
++				VkDeviceSize maxAllocationSize = UINT32_MAX;
++
+ 				if (vkGetPhysicalDeviceProperties2KHR) {
+ 					VkPhysicalDeviceProperties2KHR pdp2;
+ 					pdp2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+ 					pdp2.pNext = &m_deviceShadingRateImageProperties;
+ 
++					VkPhysicalDeviceMaintenance3Properties maintenance3 = {};
++					maintenance3.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES;
++					maintenance3.pNext = m_deviceShadingRateImageProperties.pNext;
++					m_deviceShadingRateImageProperties.pNext = &maintenance3;
++
+ 					vkGetPhysicalDeviceProperties2KHR(m_physicalDevice, &pdp2);
+ 					m_deviceProperties = pdp2.properties;
++
++					m_deviceShadingRateImageProperties.pNext = maintenance3.pNext;
++
++					if (0 != maintenance3.maxMemoryAllocationSize)
++					{
++						maxAllocationSize = maintenance3.maxMemoryAllocationSize;
++					}
+ 				} else
+ 				{
+ 					vkGetPhysicalDeviceProperties(m_physicalDevice, &m_deviceProperties);
+@@ -2057,6 +2071,11 @@ VK_IMPORT_INSTANCE
+ 
+ 				g_caps.vendorId = uint16_t(m_deviceProperties.vendorID);
+ 				g_caps.deviceId = uint16_t(m_deviceProperties.deviceID);
++				g_caps.limits.maxStorageBufferSize = uint32_t(bx::min<uint64_t>(
++					  m_deviceProperties.limits.maxStorageBufferRange
++					, maxAllocationSize
++					, UINT32_MAX
++					) );
+ 
+ 				BX_TRACE("Using physical device %d: %s", physicalDeviceIdx, m_deviceProperties.deviceName);
+ 
+diff --git a/src/renderer_webgpu.cpp b/src/renderer_webgpu.cpp
+index 0a96307a8..791ac8fb7 100644
+--- a/src/renderer_webgpu.cpp
++++ b/src/renderer_webgpu.cpp
+@@ -1596,6 +1596,11 @@ WGPU_IMPORT
+ 						g_caps.limits.maxTextureLayers    = m_limits.maxTextureArrayLayers;
+ 						g_caps.limits.maxTextureSamplers  = bx::min(m_limits.maxSamplersPerShaderStage, BGFX_CONFIG_MAX_TEXTURE_SAMPLERS);
+ 						g_caps.limits.maxComputeBindings  = BGFX_CONFIG_MAX_TEXTURE_SAMPLERS;
++						g_caps.limits.maxStorageBufferSize = uint32_t(bx::min<uint64_t>(
++							  m_limits.maxStorageBufferBindingSize
++							, m_limits.maxBufferSize
++							, UINT32_MAX
++							) );
+ 						g_caps.limits.maxFBAttachments    = bx::min(m_limits.maxColorAttachments, BGFX_CONFIG_MAX_FRAME_BUFFER_ATTACHMENTS);
+ 						g_caps.limits.maxVertexStreams    = bx::min(m_limits.maxVertexBuffers, BGFX_CONFIG_MAX_VERTEX_STREAMS);
+ 						g_caps.limits.maxVertexAttributes = m_limits.maxVertexAttributes;

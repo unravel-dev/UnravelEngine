@@ -1,0 +1,33 @@
+The pipeline key of a draw without vertex streams, on D3D12 and Vulkan
+
+getPipelineState and getPipeline fill a VertexLayout from the draw's first stream and hash its attributes into the
+pipeline's key. A draw without streams (bgfx::setVertexCount alone, vertices made in the shader) left it unset, so the key
+held what was on the stack: such a draw made a new pipeline nearly every frame, kept them all, and wrote each to the
+application's pipeline cache. The WebGPU renderer already clears the layout first.
+
+diff --git a/src/renderer_d3d12.cpp b/src/renderer_d3d12.cpp
+index d350c15c9..0ecc2911c 100644
+--- a/src/renderer_d3d12.cpp
++++ b/src/renderer_d3d12.cpp
+@@ -4508,6 +4508,8 @@ namespace bgfx { namespace d3d12
+ 			}
+ 
+ 			VertexLayout layout;
++			bx::memSet(&layout, 0, sizeof(layout) );
++
+ 			if (0 < _numStreams)
+ 			{
+ 				bx::memCopy(&layout, _layouts[0], sizeof(VertexLayout) );
+diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
+index 251681387..3aeff2a67 100644
+--- a/src/renderer_vk.cpp
++++ b/src/renderer_vk.cpp
+@@ -5755,6 +5755,8 @@ VK_IMPORT_DEVICE
+ 			}
+ 
+ 			VertexLayout layout;
++			bx::memSet(&layout, 0, sizeof(layout) );
++
+ 			if (0 < _numStreams)
+ 			{
+ 				bx::memCopy(&layout, _layouts[0], sizeof(VertexLayout) );
