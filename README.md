@@ -25,22 +25,35 @@ with gameplay scripted in C# on CoreCLR. It is in active development and not pro
 
 - **Rendering** - physically based deferred renderer with real-time global illumination,
   reflection probes, SSR, GTAO / ASSAO, SSIL, TAA, FXAA, bloom, auto exposure, tonemapping,
-  render scale, physical sky and clouds, and spatial post-process volumes.
+  render scale, volumetric fog, physical sky and clouds, spatial post-process volumes, and cameras
+  that render into textures or split the screen.
+- **Materials** - a node graph for surfaces, decals and post-process effects, with functions, custom
+  shader code and per-renderer material instances.
+- **Terrain and foliage** - terrain sculpting, layers and holes, and painted or rule-placed foliage
+  with impostors, wind and plants that bend under bodies.
 - **Graphics APIs** - Direct3D 11, Direct3D 12, Vulkan, OpenGL and Metal through bgfx, and WebGPU in
   the browser, with WebGL 2 where WebGPU is unavailable.
-- **Scripting** - C# on CoreCLR with hot reload; scripts open in Visual Studio Code.
-- **Animation** - animation controllers, blend spaces, humanoid retargeting and IK.
-- **Physics** - Box3D or Bullet backends.
-- **Particles, UI and audio** - particle system, HTML / CSS game UI (RmlUi) in screen and world
-  space, and 3D audio (miniaudio).
+- **Scripting** - C# on CoreCLR with hot reload, coroutines and `await`, scenes and assets that load
+  in the background, preferences and save slots; scripts open in Visual Studio Code.
+- **Animation** - animation controllers, blend spaces, layers, root motion, humanoid retargeting, IK,
+  spring bones and morph targets.
+- **Physics** - Box3D or Bullet backends. Joints, ragdolls and destructible objects need Box3D, the
+  default.
+- **Navigation** - navigation meshes that rebuild at run time, obstacles, links and crowds.
+- **Particles and video** - CPU and GPU particles with collisions, sub-emitters, ribbons and trails,
+  and video clips that play into textures.
+- **UI and audio** - HTML / CSS game UI (RmlUi) in screen and world space, 3D text, and 3D audio
+  (miniaudio).
 - **Editor** - scene editing, prefabs with overrides, asset browser and import pipeline,
-  undo / redo, play mode and a profiler.
+  undo / redo, play mode, a profiler, a project audit, content packages, and custom inspectors and
+  windows written in C#.
 - **Deploy** - one-click deploy for the desktop the editor runs on, Android and the browser, uploads
   to Steam, and per-platform settings profiles.
 - **AI tooling** - a local MCP server that lets AI assistants drive the editor.
 
 Supported formats: models through Assimp (FBX, glTF / GLB, OBJ, DAE and more), textures (PNG,
-JPG, TGA, DDS, KTX, HDR) and audio (WAV, MP3, OGG Vorbis, FLAC).
+JPG, TGA, DDS, KTX, EXR, HDR, PSD and more), audio (WAV, MP3, OGG Vorbis, FLAC) and video (MP4 and
+MOV with H.264, H.265, AV1 or VP9).
 
 ## Screenshots
 
