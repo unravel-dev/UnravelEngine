@@ -1,0 +1,18 @@
+Updates of a dynamic buffer that may hold the arguments of indirect draws, on D3D11
+
+A dynamic buffer made with BGFX_BUFFER_DRAW_INDIRECT is a default usage buffer there and not one the CPU maps, so it is not
+marked m_dynamic. update copies into it from the upload ring all the same, as into any other, but asserted that it is
+dynamic first. The other renderers update such a buffer without a word.
+
+diff --git a/src/renderer_d3d11.cpp b/src/renderer_d3d11.cpp
+--- a/src/renderer_d3d11.cpp
++++ b/src/renderer_d3d11.cpp
+@@ -4614,7 +4614,7 @@ namespace bgfx { namespace d3d11
+ 	void BufferD3D11::update(uint32_t _offset, uint32_t _size, void* _data, bool _discard)
+ 	{
+ 		ID3D11DeviceContext* deviceCtx = s_renderD3D11->m_deviceCtx;
+-		BX_ASSERT(m_dynamic, "Must be dynamic!");
++		BX_ASSERT(m_dynamic || 0 != (m_flags & BGFX_BUFFER_DRAW_INDIRECT), "Must be dynamic!");
+ 
+ #if BGFX_CONFIG_RENDERER_DIRECT3D11_USE_STAGING_BUFFER
+ 		BX_UNUSED(_discard);
