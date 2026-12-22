@@ -1,7 +1,9 @@
 #pragma once
 
 #include <bgfx/bgfx.h>
+#include <graphics/device_caps.h>
 
+#include <algorithm>
 #include <cstdint>
 
 /**
@@ -52,15 +54,21 @@ inline auto make_uint_buffer(uint32_t count) -> bgfx::DynamicIndexBufferHandle
  *
  * On Direct3D bgfx types a buffer's view by how the buffer is made: vec4 for a vertex buffer, uint for an index buffer,
  * and uvec4 for one that may hold the arguments of indirect draws. This one carries that flag for the view alone. A typed
- * view holds at most 2^27 rows there (max_uint4_view_rows).
+ * view holds at most 2^27 rows there (get_max_uint4_buffer_bytes).
  */
 inline auto make_uint4_buffer(const bgfx::Memory* rows) -> bgfx::VertexBufferHandle
 {
     return bgfx::createVertexBuffer(rows, get_vec4_layout(), BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_DRAW_INDIRECT);
 }
 
-/// The most rows a make_uint4_buffer holds on Direct3D.
-constexpr uint32_t max_uint4_view_rows = 1u << 27;
+/// The most bytes a make_uint4_buffer holds on this device.
+inline auto get_max_uint4_buffer_bytes() -> uint64_t
+{
+    constexpr uint64_t max_view_bytes = (uint64_t(1) << 27) * 4 * sizeof(uint32_t);
+    const gfx::device_caps& caps = gfx::get_device_caps();
+    const bool is_direct3d = caps.renderer == bgfx::RendererType::Direct3D11 || caps.renderer == bgfx::RendererType::Direct3D12;
+    return is_direct3d ? std::min<uint64_t>(caps.max_storage_buffer_size, max_view_bytes) : caps.max_storage_buffer_size;
+}
 
 /// Destroys a bgfx handle when it is valid and invalidates it.
 template<typename Handle>

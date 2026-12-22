@@ -10,6 +10,7 @@
 #define XXH_INLINE_ALL
 #include <filesystem/xxhash.h>
 #include <graphics/graphics.h>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -51,15 +52,6 @@ auto get_tile_key(const math::mat4& transform) -> uint64_t
         return NON_FINITE_TILE_KEY;
     }
     return (uint64_t(get_tile(transform[3].z)) << 32u) | get_tile(transform[3].x);
-}
-
-/// The largest scale of the matrix's axes: how far its mesh reaches compared to the unscaled mesh.
-auto get_max_axis_scale(const math::mat4& transform) -> float
-{
-    const float x = math::length(math::vec3(transform[0]));
-    const float y = math::length(math::vec3(transform[1]));
-    const float z = math::length(math::vec3(transform[2]));
-    return std::max(x, std::max(y, z));
 }
 
 auto get_kind_index(bool is_baked) -> size_t
@@ -447,7 +439,7 @@ void instanced_draw_list::build_draw_clusters(uint32_t draw_index)
         auto& cluster = clusters_[found->second];
         ++cluster.count_;
         const math::vec3 position(transform[3]);
-        const float reach = mesh_radius * get_max_axis_scale(transform);
+        const float reach = mesh_radius * math::get_max_axis_scale(transform);
         cluster.bounds_.add_point(position - math::vec3(reach));
         cluster.bounds_.add_point(position + math::vec3(reach));
         instance_clusters_[instance] = found->second;

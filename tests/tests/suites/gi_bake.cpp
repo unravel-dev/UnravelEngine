@@ -12,6 +12,7 @@
  */
 
 #include "../tests.h"
+#include "soup_distance.h"
 
 #include <engine/meta/rendering/gi/gi_mesh_cards.hpp>
 #include <engine/meta/rendering/gi/mesh_sdf.hpp>
@@ -221,61 +222,6 @@ void test_sphere_accuracy()
     check(outliers == 0, "no in-band sample deviates by more than two voxels");
 }
 
-/**
- * @brief Closest point on a triangle, by clamped barycentric projection.
- *
- * Deliberately a DIFFERENT formulation from the baker's Voronoi-region branches: a reference that
- * shares the implementation cannot catch a bug in it. This one projects onto the triangle plane,
- * and if the projection falls outside, takes the nearest point of the three edge segments. Slower
- * and simpler, which is exactly what a reference should be.
- */
-auto closest_point_on_triangle_reference(const math::vec3& p,
-                                         const math::vec3& a,
-                                         const math::vec3& b,
-                                         const math::vec3& c) -> math::vec3
-{
-    const auto closest_on_segment = [&](const math::vec3& s, const math::vec3& e) -> math::vec3
-    {
-        const math::vec3 se = e - s;
-        const float length_sq = math::dot(se, se);
-        if(!(length_sq > 0.0f))
-        {
-            return s;
-        }
-        const float t = math::clamp(math::dot(p - s, se) / length_sq, 0.0f, 1.0f);
-        return s + se * t;
-    };
-    const math::vec3 normal = math::cross(b - a, c - a);
-    const float normal_length_sq = math::dot(normal, normal);
-    if(normal_length_sq > 0.0f)
-    {
-        const math::vec3 projected = p - normal * (math::dot(p - a, normal) / normal_length_sq);
-        // Inside test by the sign of the three edge cross products against the face normal.
-        const bool inside = math::dot(math::cross(b - a, projected - a), normal) >= 0.0f &&
-                            math::dot(math::cross(c - b, projected - b), normal) >= 0.0f &&
-                            math::dot(math::cross(a - c, projected - c), normal) >= 0.0f;
-        if(inside)
-        {
-            return projected;
-        }
-    }
-    const math::vec3 candidates[3] = {closest_on_segment(a, b),
-                                      closest_on_segment(b, c),
-                                      closest_on_segment(c, a)};
-    math::vec3 best = candidates[0];
-    float best_sq = math::dot(p - best, p - best);
-    for(int i = 1; i < 3; ++i)
-    {
-        const float dist_sq = math::dot(p - candidates[i], p - candidates[i]);
-        if(dist_sq < best_sq)
-        {
-            best_sq = dist_sq;
-            best = candidates[i];
-        }
-    }
-    return best;
-}
-
 void test_field_is_conservative()
 {
     std::printf("test_field_is_conservative\n");
@@ -452,77 +398,6 @@ void test_sign_correctness()
 }
 
 /**
- * @brief Exact distance from a point to a triangle.
- *
- * Ground truth for an arbitrary soup, which an OPEN mesh needs: the closed-box formula stops being
- * the answer anywhere near the missing face, and that region is precisely where a shell's
- * behaviour differs from a signed field's.
- */
-auto point_triangle_distance(const math::vec3& p,
-                             const math::vec3& a,
-                             const math::vec3& b,
-                             const math::vec3& c) -> float
-{
-    const math::vec3 ab = b - a;
-    const math::vec3 ac = c - a;
-    const math::vec3 ap = p - a;
-    const float d1 = math::dot(ab, ap);
-    const float d2 = math::dot(ac, ap);
-    if(d1 <= 0.0f && d2 <= 0.0f)
-    {
-        return math::length(p - a);
-    }
-    const math::vec3 bp = p - b;
-    const float d3 = math::dot(ab, bp);
-    const float d4 = math::dot(ac, bp);
-    if(d3 >= 0.0f && d4 <= d3)
-    {
-        return math::length(p - b);
-    }
-    const float vc = d1 * d4 - d3 * d2;
-    if(vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
-    {
-        return math::length(p - (a + ab * (d1 / (d1 - d3))));
-    }
-    const math::vec3 cp = p - c;
-    const float d5 = math::dot(ab, cp);
-    const float d6 = math::dot(ac, cp);
-    if(d6 >= 0.0f && d5 <= d6)
-    {
-        return math::length(p - c);
-    }
-    const float vb = d5 * d2 - d1 * d6;
-    if(vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
-    {
-        return math::length(p - (a + ac * (d2 / (d2 - d6))));
-    }
-    const float va = d3 * d6 - d5 * d4;
-    if(va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f)
-    {
-        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return math::length(p - (b + (c - b) * w));
-    }
-    const float denom = 1.0f / (va + vb + vc);
-    return math::length(p - (a + ab * (vb * denom) + ac * (vc * denom)));
-}
-
-/// Unsigned distance from a point to a triangle soup, by brute force. Exact, and fast enough for a
-/// fixture of a handful of triangles.
-auto soup_distance(const sdf_source_geometry& geometry, const math::vec3& p) -> float
-{
-    float best = std::numeric_limits<float>::max();
-    for(size_t i = 0; i + 2 < geometry.indices.size(); i += 3)
-    {
-        best = math::min(best,
-                         point_triangle_distance(p,
-                                                 geometry.positions[geometry.indices[i + 0]],
-                                                 geometry.positions[geometry.indices[i + 1]],
-                                                 geometry.positions[geometry.indices[i + 2]]));
-    }
-    return best;
-}
-
-/**
  * @brief An unsigned SHELL's empty bricks must under-estimate, exactly as a signed field's do.
  *
  * The same tracing safety invariant as test_conservative_empty_bricks, on the case that test cannot
@@ -594,7 +469,7 @@ void test_conservative_empty_bricks_in_a_shell()
                                 origin + offset * (brick_world_size / float(samples_per_axis - 1));
                             // The field a shell actually stores, which is what a trace steps against.
                             const float truth =
-                                std::fabs(soup_distance(geometry, p) - sdf.two_sided_thickness);
+                                std::fabs(get_soup_distance(geometry.positions, geometry.indices, p) - sdf.two_sided_thickness);
                             if(stored > truth + 1e-4f)
                             {
                                 ++violations;
@@ -1942,7 +1817,7 @@ void test_sign_vote_matches_reference_rays()
         {
             const math::vec3 offset = math::vec3(local) - math::vec3(float(mesh_sdf::brick_border)) + math::vec3(0.5f);
             const math::vec3 p = origin + offset * sdf.voxel_size;
-            const double distance = double(soup_distance(f.geometry, p));
+            const double distance = double(get_soup_distance(f.geometry.positions, f.geometry.indices, p));
             if(distance > nearest && distance < farthest)
             {
                 candidates.emplace_back(p, voxels[get_stored_voxel_offset(local)] < 128u);

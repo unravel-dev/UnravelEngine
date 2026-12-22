@@ -43,8 +43,7 @@ vec3 rt_decode_octahedral(uint word)
 /// @p instance.
 rt_triangle_surface rt_load_triangle_surface(uint instance, uint primitive, vec2 barycentrics)
 {
-	rt_triangle_sections sections = rt_load_triangle_sections();
-	uint instance_row = rt_instance_row(sections, instance);
+	uint instance_row = rt_instance_row(rt_load_triangle_sections(), instance);
 	uvec3 corners = rt_load_triangle_vertices(primitive, rt_load_instance_submesh(instance_row).first_vertex);
 	vec3 weights = vec3(1.0 - barycentrics.x - barycentrics.y, barycentrics.x, barycentrics.y);
 	rt_matrix_rows object_to_world = rt_load_object_to_world(instance_row);
@@ -61,7 +60,7 @@ rt_triangle_surface rt_load_triangle_surface(uint instance, uint primitive, vec2
 	UNROLL
 	for(uint i = 0u; i < 3u; ++i)
 	{
-		uint row = rt_vertex_row(sections, i == 0u ? corners.x : (i == 1u ? corners.y : corners.z));
+		uint row = rt_vertex_row(i == 0u ? corners.x : (i == 1u ? corners.y : corners.z));
 		float weight = i == 0u ? weights.x : (i == 1u ? weights.y : weights.z);
 		// The position and the normal; the tangent, the bitangent and the first uv; the second uv and the colour.
 		uvec4 row0 = b_rt_vertices[row];

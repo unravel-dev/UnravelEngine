@@ -12,9 +12,9 @@
  * Three buffers of rows, four words each, floats and uints mixed (gpu_resource::make_uint4_buffer), at stages 0, 1 and 2
  * unless the includer sets RT_WORLD_TREES_STAGE, RT_WORLD_VERTICES_STAGE and RT_WORLD_INSTANCES_STAGE. The trees and the
  * vertices are apart because a device limits the size of each buffer:
- *   trees       the submeshes' nodes, seven rows each, then their blocks of four triangles, ten rows each
- *   vertices    the triangles, three vertex indices each, then the vertices, three rows each
- *   instances   a row of where the sections lie (rt_triangle_sections), the top tree's nodes, then eight rows per
+ *   trees       for each submesh its nodes, seven rows each, then its blocks of four triangles, ten rows each
+ *   vertices    for each submesh its triangles, three vertex indices each, then its vertices, three rows each
+ *   instances   a row that says where they start (rt_triangle_sections), the top tree's nodes, then eight rows per
  *               instance: its matrices, where its submesh's data starts, and its record
  * A tree is four-wide: a node is six rows of its children's bounds (a lane each: the minimum x, the maximum x, the
  * minimum y, ... the maximum z), then its child words. A child word is a node, or a leaf of blocks
@@ -44,7 +44,7 @@ BUFFER_RO(b_rt_instances, uvec4, RT_WORLD_INSTANCES_STAGE);
 #define RT_WORLD_EXACT 1
 
 /// Rows of a node, of a block, of an instance and of a vertex, and the rows of them that hold words: a node's children, a
-/// block's triangles, an instance's submesh and record (triangle_rows in world_triangle_rows.h).
+/// block's triangles, an instance's submesh and record (triangle_rows in traced_geometry.h and world_triangle_rows.h).
 #define RT_NODE_ROWS 7u
 #define RT_NODE_CHILDREN_ROW 6u
 #define RT_BLOCK_ROWS 10u
@@ -91,13 +91,14 @@ BUFFER_RO(b_rt_instances, uvec4, RT_WORLD_INSTANCES_STAGE);
 /// two-sided plane or leaf card, whose distances differ by rounding alone.
 #define RT_SAME_PLACE_SHARE 1e-5
 
-/// The rows of their buffers the instances, the blocks and the vertices start at, and how many instances there are.
+/// The row of their buffer the instances start at, how many there are, and the row of the trees' buffer the submeshes' rows
+/// count from. That row is the first one; the traversal adds it all the same, because D3D12 drivers compile its loop into
+/// slower code without the addition. Time the path tracer's rays before taking it out.
 struct rt_triangle_sections
 {
 	uint instances;
 	uint instance_count;
-	uint blocks;
-	uint vertices;
+	uint trees;
 };
 
 rt_triangle_sections rt_load_triangle_sections()
@@ -106,16 +107,16 @@ rt_triangle_sections rt_load_triangle_sections()
 	rt_triangle_sections sections;
 	sections.instances = row.x;
 	sections.instance_count = row.y;
-	sections.blocks = row.z;
-	sections.vertices = row.w;
+	sections.trees = row.z;
 	return sections;
 }
 
-/// Where the data of an instance's submesh starts: its numbers count from these.
+/// Where the data of an instance's submesh starts, whose numbers count from these (triangle_submesh): rows of the trees'
+/// buffer, counted from its sections' trees, a vertex and a triangle of the vertices' buffer.
 struct rt_triangle_submesh
 {
-	uint first_node;
-	uint first_block;
+	uint first_node_row;
+	uint first_block_row;
 	uint first_vertex;
 	uint first_triangle;
 };
@@ -146,8 +147,8 @@ rt_triangle_submesh rt_load_instance_submesh(uint instance_row)
 {
 	uvec4 row = b_rt_instances[instance_row + RT_INSTANCE_SUBMESH_ROW];
 	rt_triangle_submesh submesh;
-	submesh.first_node = row.x;
-	submesh.first_block = row.y;
+	submesh.first_node_row = row.x;
+	submesh.first_block_row = row.y;
 	submesh.first_vertex = row.z;
 	submesh.first_triangle = row.w;
 	return submesh;
@@ -228,16 +229,16 @@ uvec3 rt_load_triangle_vertices(uint primitive, uint first_vertex)
 	       uvec3(first_vertex, first_vertex, first_vertex);
 }
 
-/// The first row of vertex @p vertex_index (traced_mesh::vertices).
-uint rt_vertex_row(rt_triangle_sections sections, uint vertex_index)
+/// The first row of vertex @p vertex_index (make_traced_geometry).
+uint rt_vertex_row(uint vertex_index)
 {
-	return sections.vertices + vertex_index * RT_VERTEX_ROWS;
+	return vertex_index * RT_VERTEX_ROWS;
 }
 
 /// The position of vertex @p vertex_index in its mesh's space.
-vec3 rt_load_vertex_position(rt_triangle_sections sections, uint vertex_index)
+vec3 rt_load_vertex_position(uint vertex_index)
 {
-	return RT_LOAD_FLOATS(b_rt_vertices, rt_vertex_row(sections, vertex_index)).xyz;
+	return RT_LOAD_FLOATS(b_rt_vertices, rt_vertex_row(vertex_index)).xyz;
 }
 
 /// The normal of the winding of a triangle whose corners in its mesh's space are @p a, @p b and @p c, in world space by
@@ -534,8 +535,8 @@ rt_hit rt_march_triangles(rt_ray ray, rt_world_options options, rt_place passed)
 			{
 				instance = index;
 				rt_triangle_submesh submesh = rt_load_instance_submesh(instance_row);
-				first_node_row = submesh.first_node * RT_NODE_ROWS;
-				first_block_row = sections.blocks + submesh.first_block * RT_BLOCK_ROWS;
+				first_node_row = sections.trees + submesh.first_node_row;
+				first_block_row = sections.trees + submesh.first_block_row;
 				first_triangle = submesh.first_triangle;
 				kept_side = both_sides ? 0.0 : rt_kept_side(record.sides);
 				ends_search = any_hit && !record.decides;
@@ -644,12 +645,10 @@ rt_hit rt_world_march_past(rt_ray ray, rt_world_options options, rt_hit passed)
 /// The unit normal of the triangle @p hit lies on, on the side the ray met.
 vec3 rt_world_normal(rt_ray ray, rt_hit hit)
 {
-	rt_triangle_sections sections = rt_load_triangle_sections();
-	uint instance_row = rt_instance_row(sections, hit.instance);
+	uint instance_row = rt_instance_row(rt_load_triangle_sections(), hit.instance);
 	uvec3 corners = rt_load_triangle_vertices(hit.primitive, rt_load_instance_submesh(instance_row).first_vertex);
-	vec3 normal = rt_triangle_normal(rt_load_world_to_object(instance_row), rt_load_vertex_position(sections, corners.x),
-	                                 rt_load_vertex_position(sections, corners.y),
-	                                 rt_load_vertex_position(sections, corners.z));
+	vec3 normal = rt_triangle_normal(rt_load_world_to_object(instance_row), rt_load_vertex_position(corners.x),
+	                                 rt_load_vertex_position(corners.y), rt_load_vertex_position(corners.z));
 	return dot(normal, ray.direction) > 0.0 ? -normal : normal;
 }
 

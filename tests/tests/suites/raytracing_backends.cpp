@@ -13,11 +13,13 @@
  *   - the skipped triangle and the t range are honoured;
  *   - a batch answers as its rays do one by one;
  *   - a region query lists every triangle whose bounds come within reach, each once;
- *   - the native tree, as exported for a GPU traversal, finds the reference's hits through its lanes and blocks.
+ *   - the native tree, as exported for a GPU traversal, finds the reference's hits through its lanes and blocks;
+ *   - the distance from a point to that tree's triangles is the one to the nearest of them.
  * The last test prints what each backend costs per ray, for comparing them.
  */
 
 #include "../tests.h"
+#include "soup_distance.h"
 
 #include <raytracing/triangle_scene.h>
 
@@ -560,6 +562,49 @@ void test_gpu_tree_matches_brute_force()
     check(!empty.export_gpu_tree(tree), "a scene that was never built exports no tree");
 }
 
+void test_tree_distance_matches_brute_force()
+{
+    std::printf("test_tree_distance_matches_brute_force\n");
+    struct fixture
+    {
+        const char* name;
+        mesh geometry;
+    };
+    const std::array<fixture, 3> fixtures = {{
+        {"sphere", make_sphere(1.0f, 24, 36, math::vec3(0.0f))},
+        {"overlapping soup", make_soup(1500, 1.0f, 5u)},
+        {"flat grid", make_grid(16, 0.37f, math::vec3(3.0f, 1.0f, -2.0f))},
+    }};
+    std::mt19937 random(23u);
+    std::uniform_real_distribution<float> share(-0.5f, 1.5f);
+    for(const fixture& f : fixtures)
+    {
+        raytracing::triangle_scene scene;
+        raytracing::gpu_tree tree;
+        require(scene.build(f.geometry.positions, f.geometry.indices, raytracing::backend::native) && scene.export_gpu_tree(tree),
+                std::string(f.name) + ": the tree exports");
+        uint32_t wrong = 0;
+        uint32_t wrong_early = 0;
+        for(uint32_t index = 0; index < 1000; ++index)
+        {
+            const math::vec3 along(share(random), share(random), share(random));
+            const math::vec3 point = f.geometry.min + (f.geometry.max - f.geometry.min + 0.2f) * along;
+            const float nearest = get_soup_distance(f.geometry.positions, f.geometry.indices, point);
+            wrong += std::abs(raytracing::get_distance(tree, point) - nearest) < 1e-5f ? 0u : 1u;
+            // Told that half or twice the distance is enough, it still says which side of that the nearest triangle is on.
+            const float near_enough = raytracing::get_distance(tree, point, nearest * 0.5f);
+            const float far_enough = raytracing::get_distance(tree, point, nearest * 2.0f);
+            wrong_early += std::abs(near_enough - nearest) < 1e-5f && far_enough <= nearest * 2.0f + 1e-5f &&
+                                   far_enough >= nearest - 1e-5f
+                               ? 0u
+                               : 1u;
+        }
+        check_eq(wrong, 0, std::string(f.name) + ": every distance is the one to the nearest triangle");
+        check_eq(wrong_early, 0, std::string(f.name) + ": a distance that is enough ends the search on the right side of it");
+    }
+    check(std::isinf(raytracing::get_distance({}, math::vec3(0.0f))), "a tree of no triangles is nowhere near");
+}
+
 /// The leaves of @p tree that @p ray reaches before its far end, sorted: every lane it enters, down to the leaves, as a
 /// GPU traversal of a top-level tree finds its instances. Counts in @p bad_leaves the leaves that are not one block.
 auto walk_gpu_box_tree(const raytracing::gpu_tree& tree, const raytracing::ray& ray, uint32_t& bad_leaves) -> std::vector<uint32_t>
@@ -1048,6 +1093,7 @@ void run_raytracing_backends_suite(rtti::context& ctx)
     (void)ctx;
     RUN_CASE(test_closest_hits_match_brute_force());
     RUN_CASE(test_gpu_tree_matches_brute_force());
+    RUN_CASE(test_tree_distance_matches_brute_force());
     RUN_CASE(test_gpu_box_tree_matches_brute_force());
     RUN_CASE(test_shared_edges_are_watertight());
     RUN_CASE(test_skip_and_range());

@@ -1,3 +1,4 @@
+#include "lane_box.h"
 #include "scene_backend.h"
 
 #include <algorithm>
@@ -753,17 +754,6 @@ auto make_ray_frame(const math::vec3& origin, const math::vec3& direction) -> ra
 }
 
 /**
- * @brief The lanes of @p values as plain floats. Indexing a SIMD vector by a lane only known at run time compiles to a
- *        branch per possible lane, and the lanes a ray picks are unpredictable; one store makes every read a load.
- */
-auto get_lanes(const math::vec4& values) -> std::array<float, 4>
-{
-    std::array<float, 4> lanes;
-    std::memcpy(lanes.data(), &values, sizeof(lanes));
-    return lanes;
-}
-
-/**
  * @brief One bit per lane, set where @p lanes is true. Applied to a comparison of two math::vec4, the compiler fuses
  *        the two into one vector compare and one gather of the lanes' sign bits.
  */
@@ -1453,26 +1443,6 @@ private:
         }
         current = make_entry(sorted[sorted_count - 1]);
         return true;
-    }
-
-    /**
-     * @brief Squared distance from each of four boxes, given as rows of their minimum and maximum corners, to a
-     *        region: the per-axis gaps between them, squared and summed in the order math::dot sums them.
-     */
-    static auto get_gap_squared(const math::vec4& min_x,
-                                const math::vec4& min_y,
-                                const math::vec4& min_z,
-                                const math::vec4& max_x,
-                                const math::vec4& max_y,
-                                const math::vec4& max_z,
-                                const std::array<math::vec4, 3>& region_min,
-                                const std::array<math::vec4, 3>& region_max) -> std::array<float, 4>
-    {
-        const math::vec4 zero(0.0f);
-        const math::vec4 gap_x = math::max(math::max(min_x - region_max[0], region_min[0] - max_x), zero);
-        const math::vec4 gap_y = math::max(math::max(min_y - region_max[1], region_min[1] - max_y), zero);
-        const math::vec4 gap_z = math::max(math::max(min_z - region_max[2], region_min[2] - max_z), zero);
-        return get_lanes((gap_x * gap_x + gap_y * gap_y) + gap_z * gap_z);
     }
 
     /// @p lanes triangles of a leaf in lanes; fewer than four repeat the last one in the lanes left over.

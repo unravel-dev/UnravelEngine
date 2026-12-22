@@ -1,9 +1,14 @@
 #include "triangle_scene.h"
 
+#include "closest_point.h"
+#include "detail/lane_box.h"
 #include "detail/scene_backend.h"
 
 #include <algorithm>
 #include <array>
+#include <cassert>
+#include <cmath>
+#include <limits>
 #include <numeric>
 
 namespace raytracing
@@ -236,6 +241,104 @@ auto build_gpu_box_tree(hpp::span<const math::bbox> boxes) -> gpu_tree
     gpu_tree tree;
     gpu_box_tree_builder(boxes, tree).build();
     return tree;
+}
+
+namespace
+{
+
+/// Subtrees a search for the nearest triangle keeps for later: a node leaves three behind, the trees are a few dozen
+/// levels deep.
+constexpr uint32_t k_nearest_stack_size = 256;
+
+/// A child of a node, by its child word, and the square of how far the point lies from its box.
+struct near_child
+{
+    uint32_t child;
+    float distance_squared;
+};
+
+/// The children of a node, the farthest first.
+struct near_children
+{
+    std::array<near_child, gpu_tree::lanes> items;
+    uint32_t count = 0;
+};
+
+/// The children of node @p node of @p tree by how far @p point, spread over the lanes of each axis, lies from them.
+auto get_near_children(const gpu_tree& tree, uint32_t node, const std::array<math::vec4, 3>& point) -> near_children
+{
+    const math::vec4* rows = tree.node_bounds.data() + size_t(node) * gpu_tree::bounds_rows;
+    const auto distances = detail::get_gap_squared(rows[0], rows[2], rows[4], rows[1], rows[3], rows[5], point, point);
+    near_children children;
+    for(uint32_t lane = 0; lane < gpu_tree::lanes; ++lane)
+    {
+        const uint32_t child = tree.node_children[size_t(node) * gpu_tree::lanes + lane];
+        if(child != gpu_tree::empty_child)
+        {
+            children.items[children.count++] = {child, distances[lane]};
+        }
+    }
+    std::sort(children.items.begin(),
+              children.items.begin() + children.count,
+              [](const near_child& a, const near_child& b)
+              {
+                  return a.distance_squared > b.distance_squared;
+              });
+    return children;
+}
+
+/// The square of how far @p point lies from the nearest triangle of leaf @p leaf of @p tree.
+auto get_leaf_distance_squared(const gpu_tree& tree, uint32_t leaf, const math::vec3& point) -> float
+{
+    float nearest = std::numeric_limits<float>::infinity();
+    const uint32_t first = gpu_tree::get_child_index(leaf);
+    for(uint32_t block = first; block < first + gpu_tree::get_leaf_blocks(leaf); ++block)
+    {
+        const math::vec4* rows = tree.block_corners.data() + size_t(block) * gpu_tree::corner_rows;
+        for(uint32_t lane = 0; lane < gpu_tree::lanes; ++lane)
+        {
+            const math::vec3 a(rows[0][lane], rows[1][lane], rows[2][lane]);
+            const math::vec3 b(rows[3][lane], rows[4][lane], rows[5][lane]);
+            const math::vec3 c(rows[6][lane], rows[7][lane], rows[8][lane]);
+            const math::vec3 offset = point - closest_point_on_triangle(point, a, b, c).point;
+            // A triangle without an area may give no number, which std::min leaves out.
+            nearest = std::min(nearest, math::dot(offset, offset));
+        }
+    }
+    return nearest;
+}
+
+} // namespace
+
+auto get_distance(const gpu_tree& tree, const math::vec3& point, float enough) -> float
+{
+    const std::array<math::vec4, 3> point_lanes = {math::vec4(point.x), math::vec4(point.y), math::vec4(point.z)};
+    float nearest = std::numeric_limits<float>::infinity();
+    std::array<near_child, k_nearest_stack_size> stack;
+    uint32_t stack_size = 0;
+    if(!tree.node_children.empty())
+    {
+        stack[stack_size++] = {0u, 0.0f};
+    }
+    while(stack_size > 0 && nearest > enough * enough)
+    {
+        const near_child current = stack[--stack_size];
+        if(current.distance_squared >= nearest)
+        {
+            continue;
+        }
+        if(gpu_tree::get_leaf_blocks(current.child) > 0)
+        {
+            nearest = std::min(nearest, get_leaf_distance_squared(tree, current.child, point));
+            continue;
+        }
+        // The nearest child goes on the stack last, so the search looks into it first.
+        const near_children children = get_near_children(tree, current.child, point_lanes);
+        assert(stack_size + children.count <= stack.size());
+        std::copy_n(children.items.begin(), children.count, stack.begin() + stack_size);
+        stack_size += children.count;
+    }
+    return std::sqrt(nearest);
 }
 
 } // namespace raytracing

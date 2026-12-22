@@ -2435,8 +2435,12 @@ void scene_panel::draw_path_tracer_status(const ImRect& view) const
                            meshes == 1 ? "" : "es",
                            materials,
                            materials == 1 ? "" : "s");
-        tooltip = "The view shows the rendered image until every mesh of the scene is built and every material's shader "
-                  "compiled.";
+        if(meshes == 0 && materials == 0 && path_tracer_->get_scene().is_reading())
+        {
+            text = "Path Tracing: reading the scene's triangles";
+        }
+        tooltip = "The view shows the rendered image until every mesh of the scene is built and read and every material's "
+                  "shader compiled.";
     }
     else
     {
@@ -2460,13 +2464,13 @@ void scene_panel::draw_path_tracer_status(const ImRect& view) const
         const auto& loss = path_tracer_->get_scene().get_detail_loss();
         if(loss.has_any())
         {
-            text += fmt::format(" | {} mesh{} simplified, {} left out",
-                                loss.simplified_meshes,
-                                loss.simplified_meshes == 1 ? "" : "es",
-                                loss.left_out_meshes);
+            text += fmt::format(" | {} of {} submeshes simplified, {} left out",
+                                loss.simplified_submeshes,
+                                loss.submeshes,
+                                loss.left_out_submeshes);
             tooltip += fmt::format("\n\nThis image is no full reference. The scene's triangles take {} at full detail, more "
-                                   "than the path tracer may use on this GPU. The meshes that show smallest from here are "
-                                   "traced at a lower level of detail or left out.",
+                                   "than the path tracer may use on this GPU. The submeshes whose loss shows least from "
+                                   "here are traced at a lower level of detail, or left out when not even that fits.",
                                    format_bytes(loss.full.get_total(), 1));
         }
     }

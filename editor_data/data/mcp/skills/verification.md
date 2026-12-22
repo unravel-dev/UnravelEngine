@@ -39,10 +39,10 @@ order: 70
   starts over when either changes; call it without arguments to read the
   samples per pixel, and capture once they are high enough for the noise to
   settle. {"enabled":false} shows the rendered image again. A scene too large
-  for the GPU is traced with less detail: when simplified_meshes or
-  left_out_meshes is not 0, the image is no full reference. The meshes that
-  show smallest from the camera give way first, so moving closer brings a
-  mesh's detail back.
+  for the GPU is traced with less detail: when simplified_submeshes or
+  left_out_submeshes is not 0, the image is no full reference. The submeshes
+  whose loss shows least from the camera give way first, so moving closer
+  brings a submesh's detail back.
 
 ## Play mode testing (physics, animation, particles, scripts)
 

@@ -1,6 +1,6 @@
 /*
- * Validation suite for the triangles rays are traced through (engine/engine/rendering/tracing): the trees kept beside a
- * mesh, the buffers the shaders read and the choice of LODs when a scene does not fit.
+ * Validation suite for the triangles rays are traced through (engine/engine/rendering/tracing): the file kept beside a
+ * mesh, the buffers the shaders read and the choice of each submesh's LOD.
  *
  * Runs inside the unravel-tests runner:
  *   cmake --build <build-dir> --target tests
@@ -8,17 +8,22 @@
  *
  *   - a walk of the packed rows alone, as tracing/rt_world_triangles.sh reads them, finds the hits a brute-force search
  *     of the placed triangles finds, on the same instance and triangle, with mirrored and scaled placements;
- *   - the row counts, bits and values in the shader are those of world_triangle_rows.h and material_graph.h;
- *   - a mesh's LOD packs the triangles of that LOD and only the vertices it uses;
- *   - a trees file gives back what was written, and nothing for another mesh's, a damaged or a missing file;
- *   - the chosen LODs never pass the budget, keep every mesh whole while all fit, and take detail from the meshes that
- *     show smallest first.
+ *   - the row counts, bits and values in the shader are those of traced_geometry.h, world_triangle_rows.h and
+ *     material_graph.h;
+ *   - each LOD of each submesh packs its own triangles and only the vertices they use, and its error is the distance of
+ *     the farthest vertex of the full detail from its surface;
+ *   - a mesh's file gives back what was written, the coarsest LODs first, and nothing for another mesh's, a damaged or a
+ *     missing file;
+ *   - the chosen LODs never pass the budget, keep the full detail while all fits, take detail where its loss shows least,
+ *     leave no room unused, and never show a larger error for more room; an error shows by its distance and scale.
  */
 
 #include "../tests.h"
+#include "soup_distance.h"
 
 #include <engine/rendering/mesh.h>
-#include <engine/rendering/tracing/triangle_lod_choice.h>
+#include <engine/rendering/tracing/traced_mesh.h>
+#include <engine/rendering/tracing/triangle_detail.h>
 #include <engine/rendering/tracing/world_triangle_rows.h>
 
 #include <raytracing/triangle_scene.h>
@@ -32,10 +37,12 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <regex>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace unravel;
@@ -44,14 +51,21 @@ using namespace unravel::test;
 namespace
 {
 
-/// A traced mesh of @p submesh_count submeshes, each a soup of @p triangle_count small triangles.
-auto make_soup_mesh(std::mt19937& random, uint32_t submesh_count, uint32_t triangle_count) -> traced_mesh
+/// A soup of small triangles, and its rows.
+struct soup
+{
+    std::vector<uint32_t> vertices;
+    std::vector<uint32_t> indices;
+    traced_geometry geometry;
+};
+
+auto make_soup(std::mt19937& random, uint32_t triangle_count) -> soup
 {
     std::uniform_real_distribution<float> place(-2.0f, 2.0f);
     std::uniform_real_distribution<float> offset(-0.5f, 0.5f);
-    traced_mesh made;
+    soup made;
     std::vector<math::vec3> positions;
-    for(uint32_t triangle = 0; triangle < submesh_count * triangle_count; ++triangle)
+    for(uint32_t triangle = 0; triangle < triangle_count; ++triangle)
     {
         const math::vec3 center(place(random), place(random), place(random));
         for(uint32_t corner = 0; corner < 3; ++corner)
@@ -66,16 +80,11 @@ auto make_soup_mesh(std::mt19937& random, uint32_t submesh_count, uint32_t trian
         std::memcpy(words, &position, sizeof(float) * 3);
         made.vertices.insert(made.vertices.end(), std::begin(words), std::end(words));
     }
-    for(uint32_t submesh = 0; submesh < submesh_count; ++submesh)
-    {
-        traced_submesh& target = made.submeshes.emplace_back();
-        target.first_triangle = submesh * triangle_count;
-        const auto first = made.indices.begin() + ptrdiff_t(target.first_triangle) * 3;
-        const std::vector<uint32_t> indices(first, first + ptrdiff_t(triangle_count) * 3);
-        raytracing::triangle_scene scene;
-        require(scene.build(positions, indices, raytracing::backend::native) && scene.export_gpu_tree(target.tree),
-                "a soup's tree builds");
-    }
+    raytracing::triangle_scene scene;
+    raytracing::gpu_tree tree;
+    require(scene.build(positions, made.indices, raytracing::backend::native) && scene.export_gpu_tree(tree),
+            "a soup's tree builds");
+    made.geometry = make_traced_geometry(made.vertices, made.indices, tree);
     return made;
 }
 
@@ -228,7 +237,8 @@ auto walk_rows(const packed_scene& scene, const test_ray& ray) -> row_hit
             std::vector<uint32_t> stack = {0u};
             while(!stack.empty())
             {
-                const triangle_row* inner = scene.trees.data() + (submesh.words[0] + stack.back()) * triangle_rows::node;
+                const triangle_row* inner = scene.trees.data() + sections.words[2] + submesh.words[0] +
+                                            stack.back() * triangle_rows::node;
                 stack.pop_back();
                 for(uint32_t inner_lane = 0; inner_lane < raytracing::gpu_tree::lanes; ++inner_lane)
                 {
@@ -243,7 +253,7 @@ auto walk_rows(const packed_scene& scene, const test_ray& ray) -> row_hit
                         continue;
                     }
                     walk_blocks(scene,
-                                sections.words[2] + submesh.words[1] * triangle_rows::block,
+                                sections.words[2] + submesh.words[1],
                                 inner_child,
                                 submesh.words[3],
                                 local,
@@ -257,16 +267,15 @@ auto walk_rows(const packed_scene& scene, const test_ray& ray) -> row_hit
 }
 
 /// The corners of triangle @p primitive read through the vertices' buffer, whose submesh's vertices start at
-/// @p first_vertex and the buffer's vertices at row @p vertices_row.
-auto load_corners(const packed_scene& scene, uint32_t primitive, uint32_t first_vertex, uint32_t vertices_row)
-    -> std::array<math::dvec3, 3>
+/// @p first_vertex.
+auto load_corners(const packed_scene& scene, uint32_t primitive, uint32_t first_vertex) -> std::array<math::dvec3, 3>
 {
     std::array<math::dvec3, 3> corners;
     for(uint32_t corner = 0; corner < 3; ++corner)
     {
         const uint32_t word = primitive * 3 + corner;
         const uint32_t vertex = scene.vertices[word / 4].words[word % 4] + first_vertex;
-        const triangle_row& row = scene.vertices[vertices_row + vertex * triangle_rows::vertex];
+        const triangle_row& row = scene.vertices[vertex * triangle_rows::vertex];
         corners[corner] = {load_float(row, 0), load_float(row, 1), load_float(row, 2)};
     }
     return corners;
@@ -287,41 +296,42 @@ void test_packed_rows_find_the_placed_triangles()
 {
     std::printf("test_packed_rows_find_the_placed_triangles\n");
     std::mt19937 random(7u);
-    // An odd triangle count leaves a mesh's indices ending within a row, where the next mesh's start.
-    const std::vector<traced_mesh> meshes = {make_soup_mesh(random, 2, 61), make_soup_mesh(random, 1, 3), make_soup_mesh(random, 3, 40)};
-    std::vector<const traced_mesh*> traced;
-    for(const traced_mesh& mesh : meshes)
+    // Triangle counts whose indices end within a row, and before the vertices may start.
+    std::vector<soup> soups;
+    for(const uint32_t triangle_count : {61u, 1u, 3u, 40u, 122u, 5u})
     {
-        traced.push_back(&mesh);
+        soups.push_back(make_soup(random, triangle_count));
     }
-    const triangle_layout layout = place_triangles(traced);
     packed_scene scene;
-    scene.trees.resize(layout.tree_rows);
-    scene.vertices.resize(layout.vertex_rows);
-    write_triangle_trees(layout, traced, scene.trees);
-    write_triangle_vertices(layout, traced, scene.vertices);
-
-    struct placed
+    // Rows of nothing before the first, as in a pool: the numbers count from the buffers' start, not from the first soup's.
+    scene.trees.resize(5);
+    scene.vertices.resize(size_t(triangle_rows::vertex) * 7);
+    std::vector<triangle_submesh> starts;
+    for(const soup& item : soups)
     {
-        uint32_t mesh = 0;
-        uint32_t submesh = 0;
-    };
-    std::vector<placed> placements;
-    std::vector<triangle_instance> instances;
-    for(uint32_t index = 0; index < 24; ++index)
-    {
-        const uint32_t mesh = index % uint32_t(meshes.size());
-        const math::mat4 world = make_placement(random, index % 2 == 1);
-        for(uint32_t submesh = 0; submesh < uint32_t(meshes[mesh].submeshes.size()); ++submesh)
-        {
-            triangle_instance& instance = instances.emplace_back();
-            instance.submesh = layout.submeshes[mesh][submesh];
-            instance.world = world;
-            instance.bounds = math::bbox::mul(math::bbox(math::vec3(-3.0f), math::vec3(3.0f)), world);
-            placements.push_back({mesh, submesh});
-        }
+        const traced_extent& extent = item.geometry.extent;
+        check(extent.tree_rows == item.geometry.trees.size() &&
+                  size_t(extent.vertex_slots) * triangle_rows::vertex == item.geometry.vertices.size(),
+              "a geometry has the rows its extent says");
+        starts.push_back(place_triangle_submesh(extent,
+                                                uint32_t(scene.trees.size()),
+                                                uint32_t(scene.vertices.size() / triangle_rows::vertex)));
+        scene.trees.insert(scene.trees.end(), item.geometry.trees.begin(), item.geometry.trees.end());
+        scene.vertices.insert(scene.vertices.end(), item.geometry.vertices.begin(), item.geometry.vertices.end());
     }
-    scene.instances = make_triangle_instance_rows(layout, instances);
+
+    std::vector<uint32_t> placed_soups;
+    std::vector<triangle_instance> instances;
+    for(uint32_t index = 0; index < 48; ++index)
+    {
+        const uint32_t which = index % uint32_t(soups.size());
+        triangle_instance& instance = instances.emplace_back();
+        instance.submesh = starts[which];
+        instance.world = make_placement(random, index % 2 == 1);
+        instance.bounds = math::bbox::mul(math::bbox(math::vec3(-3.0f), math::vec3(3.0f)), instance.world);
+        placed_soups.push_back(which);
+    }
+    scene.instances = make_triangle_instance_rows(instances);
     check_eq(scene.instances[0].words[1], instances.size(), "the instances' buffer counts them");
 
     std::uniform_real_distribution<double> place(-20.0, 20.0);
@@ -338,29 +348,25 @@ void test_packed_rows_find_the_placed_triangles()
         reference.t = std::numeric_limits<double>::infinity();
         for(uint32_t instance = 0; instance < uint32_t(instances.size()); ++instance)
         {
-            const traced_mesh& mesh = meshes[placements[instance].mesh];
-            const traced_submesh& submesh = mesh.submeshes[placements[instance].submesh];
+            const soup& item = soups[placed_soups[instance]];
+            const triangle_submesh& start = instances[instance].submesh;
             const math::dmat4 inverse = glm::inverse(math::dmat4(instances[instance].world));
             const test_ray local{math::dvec3(inverse * math::dvec4(ray.origin, 1.0)),
                                  math::dvec3(inverse * math::dvec4(ray.direction, 0.0))};
-            const uint32_t triangle_count = uint32_t(mesh.indices.size() / 3 / mesh.submeshes.size());
-            for(uint32_t triangle = 0; triangle < triangle_count; ++triangle)
+            for(uint32_t triangle = 0; triangle < uint32_t(item.indices.size() / 3); ++triangle)
             {
-                const auto corners = load_corners(scene,
-                                                  layout.submeshes[placements[instance].mesh][placements[instance].submesh].first_triangle + triangle,
-                                                  instances[instance].submesh.first_vertex,
-                                                  uint32_t(layout.vertices));
+                const auto corners = load_corners(scene, start.first_triangle + triangle, start.first_vertex);
                 for(uint32_t corner = 0; corner < 3; ++corner)
                 {
                     float expected[3] = {};
-                    const uint32_t vertex = mesh.indices[(submesh.first_triangle + triangle) * 3 + corner];
-                    std::memcpy(expected, mesh.vertices.data() + size_t(vertex) * traced_vertex_words, sizeof(expected));
+                    const uint32_t vertex = item.indices[size_t(triangle) * 3 + corner];
+                    std::memcpy(expected, item.vertices.data() + size_t(vertex) * traced_vertex_words, sizeof(expected));
                     wrong_corners += corners[corner] == math::dvec3(expected[0], expected[1], expected[2]) ? 0u : 1u;
                 }
                 const double t = intersect_triangle(local, corners[0], corners[1], corners[2]);
                 if(t < reference.t)
                 {
-                    reference = {true, t, instance, instances[instance].submesh.first_triangle + triangle};
+                    reference = {true, t, instance, start.first_triangle + triangle};
                 }
             }
         }
@@ -380,15 +386,8 @@ void test_packed_rows_find_the_placed_triangles()
 void test_empty_scene_rows()
 {
     std::printf("test_empty_scene_rows\n");
-    const triangle_layout layout = place_triangles({});
-    check(layout.tree_rows == 0 && layout.vertex_rows == 0, "no meshes take no rows");
-    const auto rows = make_triangle_instance_rows(layout, {});
+    const auto rows = make_triangle_instance_rows({});
     check(rows.size() > 1 && rows[0].words[1] == 0, "an empty scene has a root and says it holds no instance");
-    // A mesh whose submesh has no tree (a skinned one) keeps its place.
-    traced_mesh skinned;
-    skinned.submeshes.resize(2);
-    const std::vector<const traced_mesh*> traced = {&skinned};
-    check_eq(place_triangles(traced).submeshes[0].size(), 2, "submeshes without a tree are counted");
 }
 
 /// The value of `#define name value` in @p source, its u suffix left out; UINT32_MAX when it is missing.
@@ -447,7 +446,7 @@ void test_shader_layout_matches()
     instance.blend = material_blend_mode::additive;
     instance.bounds = math::bbox(math::vec3(-1.0f), math::vec3(1.0f));
     const std::vector<triangle_instance> instances = {instance};
-    const auto rows = make_triangle_instance_rows({}, instances);
+    const auto rows = make_triangle_instance_rows(instances);
     const triangle_row* first = rows.data() + rows[0].words[0];
     const triangle_row& submesh = first[get_define(triangles, "RT_INSTANCE_SUBMESH_ROW")];
     const triangle_row& record = first[get_define(triangles, "RT_INSTANCE_RECORD_ROW")];
@@ -463,7 +462,7 @@ void test_shader_layout_matches()
 #endif
 }
 
-/// A grid of @p size x @p size squares in one submesh, a hill so that its LODs keep more than two triangles.
+/// A grid of @p size x @p size squares in two submeshes, a hill so that its LODs keep more than two triangles.
 auto make_hill_data(uint32_t size) -> mesh::load_data
 {
     mesh::load_data data;
@@ -498,64 +497,123 @@ auto make_hill_data(uint32_t size) -> mesh::load_data
     }
     data.triangle_count = uint32_t(data.triangle_data.size());
     data.material_count = 1;
-    auto& submesh = data.submeshes.emplace_back();
-    submesh.data_group_id = 0;
-    submesh.vertex_start = 0;
-    submesh.vertex_count = data.vertex_count;
-    submesh.face_start = 0;
-    submesh.face_count = data.triangle_count;
-    submesh.bbox = data.bbox;
+    // Two submeshes, the second a third of the hill.
+    const uint32_t first_faces = data.triangle_count - data.triangle_count / 3;
+    for(const auto& [face_start, face_count] : {std::pair<uint32_t, uint32_t>{0u, first_faces},
+                                                std::pair<uint32_t, uint32_t>{first_faces, data.triangle_count - first_faces}})
+    {
+        auto& submesh = data.submeshes.emplace_back();
+        submesh.data_group_id = 0;
+        submesh.vertex_start = 0;
+        submesh.vertex_count = data.vertex_count;
+        submesh.face_start = int32_t(face_start);
+        submesh.face_count = face_count;
+        submesh.bbox = data.bbox;
+    }
     return data;
 }
 
-auto get_position(const mesh& source, const uint8_t* vertices, uint32_t vertex) -> math::vec3
+auto get_position(mesh& source, uint32_t vertex) -> math::vec3
 {
     float unpacked[4] = {};
-    bgfx::vertexUnpack(unpacked, bgfx::Attrib::Position, source.get_vertex_format(), vertices, vertex);
+    bgfx::vertexUnpack(unpacked, bgfx::Attrib::Position, source.get_vertex_format(), source.get_system_vb(), vertex);
     return {unpacked[0], unpacked[1], unpacked[2]};
+}
+
+/// A hill of @p size x @p size squares with its LODs.
+void load_hill(uint32_t size, mesh& out)
+{
+    mesh::load_data data = make_hill_data(size);
+    mesh::generate_lods_for_load_data(data, mesh::generate_default_lod_configs(data, 0.01f));
+    require(!data.lods.empty(), "the hill has LODs");
+    require(out.load_mesh(std::move(data), false), "the hill loads");
+}
+
+/// The corners of LOD @p lod of submesh @p index of @p source, as the mesh has them.
+auto get_mesh_corners(mesh& source, uint32_t index, uint32_t lod) -> std::vector<math::vec3>
+{
+    const mesh::submesh* submesh = source.get_submesh(index, lod);
+    std::vector<math::vec3> corners;
+    for(size_t corner = 0; corner < size_t(submesh->face_count) * 3; ++corner)
+    {
+        const uint32_t vertex = source.get_system_ib(lod)[size_t(submesh->face_start) * 3 + corner];
+        corners.push_back(get_position(source, vertex));
+    }
+    return corners;
+}
+
+/// How far the farthest of @p points lies from the triangles @p corners.
+auto measure_by_brute_force(const std::vector<math::vec3>& points, const std::vector<math::vec3>& corners) -> float
+{
+    std::vector<uint32_t> indices(corners.size());
+    std::iota(indices.begin(), indices.end(), 0u);
+    float farthest = 0.0f;
+    for(const math::vec3& point : points)
+    {
+        farthest = std::max(farthest, get_soup_distance(corners, indices, point));
+    }
+    return farthest;
 }
 
 void test_mesh_lods_are_packed()
 {
     std::printf("test_mesh_lods_are_packed\n");
-    mesh::load_data data = make_hill_data(48);
-    mesh::generate_lods_for_load_data(data, mesh::generate_default_lod_configs(data, 0.01f));
-    require(!data.lods.empty(), "the hill has LODs");
     mesh source;
-    require(source.load_mesh(std::move(data), false), "the hill loads");
-    uint64_t previous_bytes = std::numeric_limits<uint64_t>::max();
-    for(uint32_t lod = 0; lod < source.get_lod_count(); ++lod)
+    load_hill(48, source);
+    const traced_mesh traced = build_traced_mesh(source);
+    require(traced.submeshes.size() == 2 && traced.geometries.size() == 2, "each submesh of the hill is there");
+    for(uint32_t index = 0; index < 2; ++index)
     {
-        const std::string name = "LOD " + std::to_string(lod);
-        const traced_mesh traced = build_traced_mesh(source, lod);
-        const uint32_t vertex_count = uint32_t(traced.vertices.size() / traced_vertex_words);
-        check_eq(traced.indices.size(), size_t(source.get_lod_face_count(lod)) * 3, name + ": its triangles are the LOD's");
-        std::vector<bool> is_vertex_used(vertex_count, false);
-        uint32_t wrong_positions = 0;
-        for(size_t corner = 0; corner < traced.indices.size(); ++corner)
+        const auto& lods = traced.submeshes[index].lods;
+        require(lods.size() > 2, "each has LODs");
+        const std::vector<math::vec3> full_detail = get_mesh_corners(source, index, 0);
+        uint32_t mesh_lod = 0;
+        for(uint32_t lod = 0; lod < uint32_t(lods.size()); ++lod, ++mesh_lod)
         {
-            const uint32_t vertex = traced.indices[corner];
-            require(vertex < vertex_count, name + ": its indices are within its vertices");
-            is_vertex_used[vertex] = true;
-            math::vec3 packed(0.0f);
-            std::memcpy(&packed, traced.vertices.data() + size_t(vertex) * traced_vertex_words, sizeof(float) * 3);
-            wrong_positions += packed == get_position(source, source.get_system_vb(), source.get_system_ib(lod)[corner]) ? 0u : 1u;
+            const std::string name = "submesh " + std::to_string(index) + " LOD " + std::to_string(lod);
+            // A LOD of the mesh in which the submesh takes no less room is not among them.
+            while(source.get_submesh(index, mesh_lod)->face_count != lods[lod].triangle_count)
+            {
+                require(++mesh_lod < source.get_lod_count(), name + ": its triangles are those of a LOD of the mesh");
+            }
+            const std::vector<math::vec3> corners = get_mesh_corners(source, index, mesh_lod);
+            const traced_geometry& geometry = traced.geometries[index][lod];
+            const uint32_t vertex_count = geometry.extent.vertex_slots - geometry.extent.first_vertex_slot;
+            std::vector<bool> is_vertex_used(vertex_count, false);
+            uint32_t wrong_positions = 0;
+            for(size_t corner = 0; corner < corners.size(); ++corner)
+            {
+                const uint32_t vertex = geometry.vertices[corner / 4].words[corner % 4];
+                require(vertex < vertex_count, name + ": its indices are within its vertices");
+                is_vertex_used[vertex] = true;
+                math::vec3 packed(0.0f);
+                std::memcpy(&packed,
+                            &geometry.vertices[(size_t(geometry.extent.first_vertex_slot) + vertex) * triangle_rows::vertex],
+                            sizeof(float) * 3);
+                wrong_positions += packed == corners[corner] ? 0u : 1u;
+            }
+            check_eq(wrong_positions, 0, name + ": every corner is where the mesh has it");
+            const auto unused = std::count(is_vertex_used.begin(), is_vertex_used.end(), false);
+            check_eq(size_t(unused), 0, name + ": it packs only the vertices it uses");
+            const float expected_error = measure_by_brute_force(full_detail, corners);
+            std::printf("  %s: %u triangles, %u vertices, %llu bytes, error %.4f (brute force %.4f)\n",
+                        name.c_str(),
+                        lods[lod].triangle_count,
+                        vertex_count,
+                        (unsigned long long)lods[lod].extent.get_bytes().get_total(),
+                        double(lods[lod].error),
+                        double(expected_error));
+            const float previous_error = lod > 0 ? lods[lod - 1].error : 0.0f;
+            check(std::abs(lods[lod].error - std::max(expected_error, previous_error)) < 1e-4f,
+                  name + ": its error is how far the farthest vertex of the full detail lies from it");
+            check(lod == 0 || lods[lod].extent.get_bytes().get_total() < lods[lod - 1].extent.get_bytes().get_total(),
+                  name + ": it takes less than the LOD before it");
+            for(const math::vec3& corner : corners)
+            {
+                require(traced.submeshes[index].bounds.contains_point(corner), name + ": its submesh's bounds hold it");
+            }
         }
-        check_eq(wrong_positions, 0, name + ": every corner is where the mesh has it");
-        const auto unused = std::count(is_vertex_used.begin(), is_vertex_used.end(), false);
-        check_eq(size_t(unused), 0, name + ": it packs only the vertices it uses");
-        check(traced.submeshes.size() == 1 && !traced.submeshes[0].tree.node_children.empty(), name + ": its submesh has a tree");
-        const uint64_t bytes = get_triangle_bytes(traced).get_total();
-        std::printf("  %s: %zu triangles, %u vertices, %llu bytes\n",
-                    name.c_str(),
-                    traced.indices.size() / 3,
-                    vertex_count,
-                    (unsigned long long)bytes);
-        check(bytes < previous_bytes, name + ": it takes less than the LOD before it");
-        previous_bytes = bytes;
-        const std::vector<const traced_mesh*> alone = {&traced};
-        const triangle_layout layout = place_triangles(alone);
-        check_eq(bytes, (layout.tree_rows + layout.vertex_rows) * sizeof(triangle_row), name + ": its bytes are those it takes placed");
+        check(lods.front().error == 0.0f && lods.back().error > 0.0f, "the full detail has no error, the coarsest LOD one");
     }
 }
 
@@ -565,123 +623,289 @@ void test_skinned_mesh_packs_nothing()
     mesh::load_data data = make_hill_data(4);
     data.submeshes.front().skinned = true;
     mesh source;
-    require(source.load_mesh(std::move(data), false), "the skinned hill loads");
-    const traced_mesh traced = build_traced_mesh(source, 0);
-    check(traced.submeshes.size() == 1 && traced.submeshes[0].tree.node_children.empty(), "a skinned submesh keeps its place without a tree");
-    check_eq(get_triangle_bytes(traced).get_total(), 0, "and takes no room");
+    require(source.load_mesh(std::move(data), false), "the hill with a skinned submesh loads");
+    const traced_mesh traced = build_traced_mesh(source);
+    require(traced.submeshes.size() == 2, "a skinned submesh keeps its place");
+    check(traced.submeshes[0].lods.empty() && traced.submeshes[1].lods.size() == 1, "without a LOD, beside one that has its own");
 }
 
-void test_tree_files()
+/// The rows of LOD @p lod of submesh @p index as @p source gives them; empty when it does not.
+auto read_rows(const traced_mesh& source, uint32_t index, uint32_t lod) -> traced_geometry
 {
-    std::printf("test_tree_files\n");
-    std::mt19937 random(3u);
-    const traced_mesh written = make_soup_mesh(random, 2, 50);
+    traced_geometry read;
+    read.extent = source.submeshes[index].lods[lod].extent;
+    read.trees.resize(read.extent.tree_rows);
+    read.vertices.resize(size_t(read.extent.vertex_slots) * triangle_rows::vertex);
+    return read_traced_geometry(source, index, lod, read.trees, read.vertices) ? read : traced_geometry{};
+}
+
+auto are_rows_same(const std::vector<triangle_row>& a, const std::vector<triangle_row>& b) -> bool
+{
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(triangle_row)) == 0;
+}
+
+/// Checks that @p read holds what @p written holds.
+void check_same_mesh(const traced_mesh& read, const traced_mesh& written, const std::string& name)
+{
+    require(read.submeshes.size() == written.submeshes.size(), name + ": its submeshes are all there");
+    uint32_t wrong_lods = 0;
+    uint32_t wrong_rows = 0;
+    for(uint32_t index = 0; index < uint32_t(written.submeshes.size()); ++index)
+    {
+        const auto& lods = written.submeshes[index].lods;
+        require(read.submeshes[index].lods.size() == lods.size(), name + ": every LOD is there");
+        for(uint32_t lod = 0; lod < uint32_t(lods.size()); ++lod)
+        {
+            const traced_lod& a = read.submeshes[index].lods[lod];
+            wrong_lods += a.error == lods[lod].error && a.triangle_count == lods[lod].triangle_count ? 0u : 1u;
+            const traced_geometry rows = read_rows(read, index, lod);
+            const traced_geometry& expected = written.geometries[index][lod];
+            wrong_rows += are_rows_same(rows.trees, expected.trees) && are_rows_same(rows.vertices, expected.vertices) ? 0u : 1u;
+        }
+    }
+    check_eq(wrong_lods, 0, name + ": the LODs say what was written");
+    check_eq(wrong_rows, 0, name + ": the rows are those written");
+}
+
+void test_mesh_files()
+{
+    std::printf("test_mesh_files\n");
+    mesh source;
+    load_hill(16, source);
+    const traced_mesh built = build_traced_mesh(source);
     const fs::path folder = temp_path("world_triangles");
     fs::error_code ec;
     fs::create_directories(folder, ec);
-    const fs::path file = folder / "rock.fbx.asset.path_trace";
+    const fs::path file = folder / get_traced_mesh_file("rock.fbx.asset");
+    fs::remove(file, ec);
+    check(file.filename() == "rock.fbx.asset.path_trace", "a mesh's file lies beside its compiled one");
     check(!read_traced_mesh_file(file, "a"), "a missing file gives nothing");
-    write_traced_mesh_file(file, "a", written);
-    const auto read = read_traced_mesh_file(file, "a");
-    require(read.has_value(), "a written file reads back");
-    check(read->vertices == written.vertices && read->indices == written.indices, "its vertices and triangles are those written");
-    bool are_trees_same = read->submeshes.size() == written.submeshes.size();
-    for(size_t index = 0; are_trees_same && index < written.submeshes.size(); ++index)
+    check(write_traced_mesh_file(file, "a", built), "a mesh is written");
     {
-        const auto& a = read->submeshes[index];
-        const auto& b = written.submeshes[index];
-        are_trees_same = a.first_triangle == b.first_triangle && a.tree.node_bounds == b.tree.node_bounds &&
-                         a.tree.node_children == b.tree.node_children && a.tree.block_corners == b.tree.block_corners &&
-                         a.tree.block_triangles == b.tree.block_triangles;
+        const auto read = read_traced_mesh_file(file, "a");
+        require(read.has_value() && !read->file.empty() && read->geometries.empty(), "a written file is read as it is asked for");
+        check_same_mesh(*read, built, "a file");
+        check(!read_traced_mesh_file(file, "b"), "the file of another mesh gives nothing");
+        uint64_t coarsest_end = 0;
+        uint64_t finer_start = std::numeric_limits<uint64_t>::max();
+        for(const traced_submesh& submesh : read->submeshes)
+        {
+            coarsest_end = std::max(coarsest_end, submesh.lods.back().file_offset);
+            finer_start = std::min(finer_start, submesh.lods[submesh.lods.size() - 2].file_offset);
+        }
+        check(coarsest_end < finer_start, "the coarsest LOD of every submesh comes before the finer ones");
+        // Another mesh takes the file's place, as a new import does.
+        mesh other;
+        load_hill(12, other);
+        check(write_traced_mesh_file(file, "c", build_traced_mesh(other)), "a file that is in use is replaced");
+        check(read_rows(*read, 0, 0).trees.empty(), "a mesh whose file was replaced does not take the new one's rows");
+        remove_damaged_file(*read);
+        check(fs::exists(file, ec), "nor has it removed as damaged");
     }
-    check(are_trees_same, "its trees are those written");
-    check(!read_traced_mesh_file(file, "b"), "the trees of another mesh give nothing");
-    fs::resize_file(file, fs::file_size(file) / 2, ec);
-    check(!ec && !read_traced_mesh_file(file, "a"), "a damaged file gives nothing");
-    check(get_traced_mesh_file("a.asset", 0) == "a.asset.path_trace" && get_traced_mesh_file("a.asset", 2) == "a.asset.lod2.path_trace",
-          "each LOD has a file of its own");
+    const uintmax_t size = fs::file_size(file, ec);
+    {
+        const auto open = read_traced_mesh_file(file, "c");
+        require(open.has_value(), "the file that took its place is read");
+        fs::resize_file(file, size - 1, ec);
+        const bool is_first_last = open->submeshes[0].lods[0].file_offset > open->submeshes[1].lods[0].file_offset;
+        check(!ec && read_rows(*open, is_first_last ? 0u : 1u, 0).trees.empty(), "rows cut off while the file is open are not given");
+        check(!read_rows(*open, 0, uint32_t(open->submeshes[0].lods.size() - 1)).trees.empty(), "those before the cut still are");
+        const fs::path moved = temp_path("world_triangles_moved");
+        fs::remove_all(moved, ec);
+        fs::rename(folder, moved, ec);
+        check(!ec, "the folder of a mesh in use can be renamed");
+        fs::rename(moved, folder, ec);
+    }
+    check(!read_traced_mesh_file(file, "c"), "a file cut short gives nothing");
+    fs::resize_file(file, 10, ec);
+    check(!ec && !read_traced_mesh_file(file, "c"), "nor does one cut within its start");
+    check(write_traced_mesh_file(file, "a", built), "a damaged file is written anew");
+    const auto damaged = read_traced_mesh_file(file, "a");
+    require(damaged.has_value(), "and read");
+    remove_damaged_file(*damaged);
+    check(!fs::exists(file, ec), "a file that is found damaged later is removed");
+
+    const traced_mesh first = load_or_build_traced_mesh(source, file);
+    check(!first.file.empty(), "a mesh that was built is read from the file written for it");
+    check_same_mesh(first, built, "a mesh built and written");
+    const auto written_time = fs::last_write_time(file, ec);
+    check_same_mesh(load_or_build_traced_mesh(source, file), built, "a mesh read again");
+    check(fs::last_write_time(file, ec) == written_time, "a file that holds the mesh is not written again");
+    const traced_mesh kept = load_or_build_traced_mesh(source, {});
+    check(kept.file.empty(), "without a file a mesh stays in memory");
+    check_same_mesh(kept, built, "a mesh in memory");
 }
 
-/// A mesh of @p bytes at full detail, a quarter of that in each further one of @p lod_count LODs.
-auto make_demand(uint64_t bytes, uint32_t lod_count, int importance) -> triangle_demand
+/// A submesh of @p lod_count LODs, the full detail of @p size rows and slots, each further one a quarter of the one before,
+/// with errors of 0, 1, 2, 4, ... Its bounds are as large as its errors' unit.
+auto make_submesh(uint32_t size, uint32_t lod_count) -> traced_submesh
 {
-    triangle_demand demand;
-    demand.importance = importance;
+    traced_submesh made;
+    made.bounds = math::bbox(math::vec3(0.0f), math::vec3(1.0f));
     for(uint32_t lod = 0; lod < lod_count; ++lod)
     {
-        demand.lods.push_back({bytes / 2, bytes - bytes / 2});
-        bytes /= 4;
+        traced_lod& added = made.lods.emplace_back();
+        added.error = lod > 0 ? float(1u << (lod - 1)) : 0.0f;
+        added.extent.tree_rows = std::max(size, 1u);
+        added.extent.vertex_slots = std::max(size, 1u);
+        size /= 4;
     }
-    return demand;
+    return made;
 }
 
-auto get_chosen_bytes(const std::vector<triangle_demand>& demands, const std::vector<uint32_t>& lods) -> triangle_bytes
+/// Room for @p buffer_size rows of trees and slots of vertices in each buffer, and @p total_size in both.
+auto make_budget(uint64_t buffer_size, uint64_t total_size) -> triangle_budget
+{
+    // A slot is three rows.
+    return {buffer_size * triangle_rows::vertex * sizeof(triangle_row), total_size * 4 * sizeof(triangle_row)};
+}
+
+auto get_chosen_bytes(const std::vector<detail_demand>& demands, const std::vector<uint32_t>& lods) -> triangle_bytes
 {
     triangle_bytes sum;
     for(size_t index = 0; index < demands.size(); ++index)
     {
-        sum += lods[index] != triangle_lod_left_out ? demands[index].lods[lods[index]] : triangle_bytes{};
+        sum += lods[index] != triangle_lod_left_out ? demands[index].submesh->lods[lods[index]].extent.get_bytes() : triangle_bytes{};
     }
     return sum;
 }
 
-void test_lods_are_chosen_within_the_budget()
+void test_errors_show_by_distance_and_scale()
 {
-    std::printf("test_lods_are_chosen_within_the_budget\n");
-    using lods = std::vector<uint32_t>;
+    std::printf("test_errors_show_by_distance_and_scale\n");
+    const math::bbox box(math::vec3(-1.0f), math::vec3(1.0f));
+    const math::mat4 there = glm::translate(math::mat4(1.0f), math::vec3(0.0f, 0.0f, 11.0f));
+    const math::vec3 view(0.0f);
+    check(std::abs(get_shown_unit(box, there, view) - 0.1f) < 1e-6f, "a metre shows as large as the nearest point of its bounds has it");
+    const math::mat4 stretched = glm::scale(glm::translate(math::mat4(1.0f), math::vec3(0.0f, 0.0f, 11.0f)), math::vec3(-3.0f, 1.0f, 1.0f));
+    check(std::abs(get_shown_unit(box, stretched, view) - 0.3f) < 1e-6f, "scaled by its largest axis, mirrored or not");
+    const float inside = get_shown_unit(box, math::mat4(1.0f), view);
+    check(std::isfinite(inside) && inside >= get_shown_unit(box, there, view), "and from within its bounds no more than up close");
+    const traced_submesh submesh = make_submesh(64, 4);
+    const traced_submesh untraced;
     constexpr uint32_t out = triangle_lod_left_out;
-    const triangle_budget thousand{1000, 1000};
-    const std::vector<triangle_demand> fitting = {make_demand(400, 3, 0), make_demand(600, 3, 5)};
-    check(choose_triangle_lods(fitting, thousand) == lods{0, 0}, "meshes that all fit keep their full detail");
-    check(choose_triangle_lods({}, thousand).empty(), "no meshes need no choice");
-    const std::vector<triangle_demand> tight = {make_demand(800, 3, 0), make_demand(800, 3, 5)};
-    check(choose_triangle_lods(tight, thousand) == lods{1, 0}, "the mesh that shows smaller gives up detail");
-    const std::vector<triangle_demand> even = {make_demand(800, 3, 2), make_demand(800, 3, 2)};
-    check(choose_triangle_lods(even, thousand) == lods{0, 1}, "of two that show alike the one that came first keeps its detail");
-    const std::vector<triangle_demand> plain = {make_demand(800, 1, 0), make_demand(800, 1, 5)};
-    check(choose_triangle_lods(plain, thousand) == lods{out, 0}, "without LODs the mesh that shows smaller is left out");
-    const std::vector<triangle_demand> giant = {make_demand(5000, 1, 9), make_demand(300, 1, 1), make_demand(300, 1, 0)};
-    check(choose_triangle_lods(giant, thousand) == lods{out, 0, 0}, "a mesh that never fits leaves the room to the others");
-    const std::vector<triangle_demand> trees = {{{{900, 100}, {200, 20}}, 1}, {{{900, 100}, {200, 20}}, 0}};
-    check(choose_triangle_lods(trees, {1200, 4000}) == lods{0, 1}, "one full buffer limits what the total still has room for");
-    check(choose_triangle_lods(fitting, {0, 0}) == lods{out, out}, "a device without storage buffers holds nothing");
+    check(get_shown_error({&submesh, 2.0f}, 0) == 0.0f && get_shown_error({&submesh, 2.0f}, 2) == 4.0f, "an error shows by its unit");
+    check(std::isinf(get_shown_error({&submesh, 2.0f}, out)) && get_shown_error({&untraced, 2.0f}, out) == 0.0f,
+          "a submesh left out shows an infinite one, unless rays do not meet it");
 
+    using lods = std::vector<uint32_t>;
+    const std::vector<detail_demand> demands = {{&submesh, 8.0f}, {&submesh, 1.0f}, {&submesh, 0.25f}, {&untraced, 9.0f}};
+    check(!shows_better(demands, lods{3, 2, 1, out}, lods{3, 2, 1, out}), "the same choice shows nothing better");
+    check(shows_better(demands, lods{3, 3, 0, out}, lods{3, 0, 3, out}), "one submesh's gain at another's small loss does, whatever stays bad");
+    check(!shows_better(demands, lods{3, 0, 3, out}, lods{3, 3, 0, out}), "the way back does not");
+    const std::vector<detail_demand> alike = {{&submesh, 1.0f}, {&submesh, 0.9f}};
+    check(!shows_better(alike, lods{3, 2}, lods{2, 3}), "a gain of less than a quarter does not");
+    check(shows_better(demands, lods{0, 0, out, out}, lods{0, 1, 3, out}), "what was left out coming in does");
+    traced_submesh flat = make_submesh(64, 2);
+    flat.lods[1].error = 0.0f;
+    const std::vector<detail_demand> flats = {{&flat, 1.0f}, {&flat, 2.0f}};
+    check(!shows_better(flats, lods{0, 1}, lods{1, 0}), "a change where nothing showed an error does not");
+}
+
+void test_detail_is_chosen_where_it_shows()
+{
+    std::printf("test_detail_is_chosen_where_it_shows\n");
+    using chosen = std::vector<uint32_t>;
+    constexpr uint32_t out = triangle_lod_left_out;
+    const traced_submesh whole = make_submesh(800, 3);
+    const traced_submesh half = make_submesh(400, 3);
+    const traced_submesh single = make_submesh(800, 1);
+    const traced_submesh untraced;
+    const triangle_budget thousand = make_budget(1000, 1000);
+    const triangle_budget roomy = make_budget(2000, 2000);
+    const std::vector<detail_demand> pair = {{&whole, 1.0f}, {&whole, 5.0f}};
+    check(choose_triangle_detail(pair, roomy, 0.0f) == chosen{0, 0}, "submeshes that all fit keep their full detail");
+    check(choose_triangle_detail({}, thousand, 0.0f).empty(), "no submeshes need no choice");
+    check(choose_triangle_detail(pair, thousand, 0.0f) == chosen{1, 0}, "the one whose loss shows less gives up detail");
+    const std::vector<detail_demand> even = {{&whole, 2.0f}, {&whole, 2.0f}};
+    check(choose_triangle_detail(even, thousand, 0.0f) == chosen{0, 1}, "of two that show alike the one that came first keeps its detail");
+    const std::vector<detail_demand> plain = {{&single, 1.0f}, {&single, 5.0f}};
+    check(choose_triangle_detail(plain, thousand, 0.0f) == chosen{out, 0}, "without LODs the one that shows smaller is left out");
+    const std::vector<detail_demand> with_untraced = {{&untraced, 9.0f}, {&half, 1.0f}};
+    check(choose_triangle_detail(with_untraced, thousand, 0.0f) == chosen{out, 0}, "one that rays do not meet is left out");
+    check(choose_triangle_detail(with_untraced, make_budget(200, 200), 0.0f) == chosen{out, 1}, "also when not all fits");
+    check(choose_triangle_detail(pair, roomy, 1.5f) == chosen{1, 0}, "an error that shows less than wanted stays");
+    check(choose_triangle_detail(pair, roomy, 20.0f) == chosen{2, 2}, "and so do all of them for a large one");
+    traced_submesh flat = make_submesh(400, 3);
+    flat.lods[1].error = 0.0f;
+    flat.lods[2].error = 0.0f;
+    const std::vector<detail_demand> flats = {{&flat, 1.0f}, {&single, 9.0f}};
+    check(choose_triangle_detail(flats, roomy, 0.0f) == chosen{0, 0}, "a wanted error of 0 is the full detail of a flat submesh too");
+    check(choose_triangle_detail(flats, make_budget(1210, 1210), 0.0f) == chosen{0, 0} &&
+              choose_triangle_detail(flats, make_budget(950, 950), 0.0f) == chosen{1, 0},
+          "or as much of it as fits");
+    check(choose_triangle_detail(flats, roomy, 0.1f) == chosen{2, 0}, "any other takes the coarsest LOD without an error");
+    traced_submesh deep = make_submesh(400, 2);
+    deep.lods[0].extent.tree_rows = 2700;
+    deep.lods[1].extent.tree_rows = 600;
+    const std::vector<detail_demand> trees = {{&deep, 2.0f}, {&deep, 1.0f}};
+    check(choose_triangle_detail(trees, make_budget(1200, 9000), 0.0f) == chosen{0, 1}, "one full buffer limits what the total still has room for");
+    check(choose_triangle_detail(pair, {0, 0}, 0.0f) == chosen{out, out}, "a device without storage buffers holds nothing");
+}
+
+/// The largest error @p demands show at the LODs @p lods.
+auto get_largest_error(const std::vector<detail_demand>& demands, const std::vector<uint32_t>& lods) -> float
+{
+    float largest = 0.0f;
+    for(size_t index = 0; index < demands.size(); ++index)
+    {
+        largest = std::max(largest, get_shown_error(demands[index], lods[index]));
+    }
+    return largest;
+}
+
+void test_choices_stay_within_the_budget()
+{
+    std::printf("test_choices_stay_within_the_budget\n");
     std::mt19937 random(11u);
     uint32_t over_budget = 0;
     uint32_t wasted = 0;
+    uint32_t left_out_early = 0;
+    uint32_t worse_with_more = 0;
     uint32_t simplified = 0;
     uint32_t left_out = 0;
     for(uint32_t round = 0; round < 2000; ++round)
     {
-        std::vector<triangle_demand> demands(1 + random() % 12);
-        for(triangle_demand& demand : demands)
+        std::vector<traced_submesh> submeshes(1 + random() % 12);
+        std::vector<detail_demand> demands;
+        for(traced_submesh& submesh : submeshes)
         {
-            demand = make_demand(1 + random() % 10000, 1 + random() % 5, int(random() % 4));
+            submesh = make_submesh(1 + random() % 10000, 1 + random() % 5);
+            demands.push_back({&submesh, float(1 + random() % 64) / 8.0f});
         }
-        const triangle_budget budget{1 + random() % 20000, 1 + random() % 40000};
-        const auto chosen = choose_triangle_lods(demands, budget);
+        const uint64_t buffer_size = 1 + random() % 20000;
+        const uint64_t total_size = 1 + random() % 20000;
+        const triangle_budget budget = make_budget(buffer_size, total_size);
+        const auto chosen = choose_triangle_detail(demands, budget, 0.0f);
         const triangle_bytes used = get_chosen_bytes(demands, chosen);
         over_budget += budget.holds(used) ? 0u : 1u;
+        const bool has_left_out = std::count(chosen.begin(), chosen.end(), triangle_lod_left_out) > 0;
+        triangle_bytes coarsest;
         for(size_t index = 0; index < demands.size(); ++index)
         {
-            simplified += chosen[index] != out && chosen[index] > 0 ? 1u : 0u;
-            left_out += chosen[index] == out ? 1u : 0u;
-            if(chosen[index] == 0)
+            const auto& lods = submeshes[index].lods;
+            coarsest += lods.back().extent.get_bytes();
+            const uint32_t lod = chosen[index];
+            simplified += lod != triangle_lod_left_out && lod > 0 ? 1u : 0u;
+            left_out += lod == triangle_lod_left_out ? 1u : 0u;
+            if(lod != triangle_lod_left_out && lod > 0)
             {
-                continue;
+                triangle_bytes more = used;
+                more -= lods[lod].extent.get_bytes();
+                more += lods[lod - 1].extent.get_bytes();
+                wasted += budget.holds(more) ? 1u : 0u;
             }
-            // Its next finer LOD, or the coarsest one of a mesh left out, does not fit in the room that is left.
-            const auto& sizes = demands[index].lods;
-            triangle_bytes more = used;
-            more -= chosen[index] == out ? triangle_bytes{} : sizes[chosen[index]];
-            more += chosen[index] == out ? sizes.back() : sizes[chosen[index] - 1];
-            wasted += budget.holds(more) ? 1u : 0u;
         }
+        left_out_early += has_left_out && budget.holds(coarsest) ? 1u : 0u;
+        const auto with_more = choose_triangle_detail(demands, make_budget(buffer_size * 3 / 2, total_size * 3 / 2), 0.0f);
+        worse_with_more += get_largest_error(demands, with_more) > get_largest_error(demands, chosen) ? 1u : 0u;
     }
-    std::printf("  2000 scenes: %u meshes simplified, %u left out\n", simplified, left_out);
+    std::printf("  2000 scenes: %u submeshes simplified, %u left out\n", simplified, left_out);
     check(simplified > 500 && left_out > 500, "the scenes meaningfully pass their budgets");
     check_eq(over_budget, 0, "no choice passes its budget");
-    check_eq(wasted, 0, "no mesh that gave something up had the room for it");
+    check_eq(wasted, 0, "no submesh that gave detail up had the room for its next finer LOD");
+    check_eq(left_out_early, 0, "nothing is left out while the coarsest LODs fit");
+    check_eq(worse_with_more, 0, "more room never shows a larger error");
 }
 
 void run_world_triangles_suite(rtti::context& ctx)
@@ -692,8 +916,10 @@ void run_world_triangles_suite(rtti::context& ctx)
     RUN_CASE(test_shader_layout_matches());
     RUN_CASE(test_mesh_lods_are_packed());
     RUN_CASE(test_skinned_mesh_packs_nothing());
-    RUN_CASE(test_tree_files());
-    RUN_CASE(test_lods_are_chosen_within_the_budget());
+    RUN_CASE(test_mesh_files());
+    RUN_CASE(test_errors_show_by_distance_and_scale());
+    RUN_CASE(test_detail_is_chosen_where_it_shows());
+    RUN_CASE(test_choices_stay_within_the_budget());
 }
 
 } // namespace

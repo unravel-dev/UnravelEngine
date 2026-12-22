@@ -123,7 +123,7 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 | `gi constants / reference oracle` | GI constants in C++ against the shader mirror, the reference tracer, GI shader compiles |
 | `gi bake / sdf / clipmap` | surface cache bake, distance fields, clipmap invariants |
 | `raytracing backends` | the engine's BVH and Embree (`engine/core/raytracing`) on every backend the build has |
-| `world triangles` | the triangles rays are traced through (`engine/engine/rendering/tracing`): a walk of the packed buffers against brute force, the shader's rows and bits, the trees of a mesh's LODs and their files, the LODs chosen when a scene does not fit |
+| `world triangles` | the triangles rays are traced through (`engine/engine/rendering/tracing`): a walk of the packed buffers against brute force, the shader's rows and bits, each submesh's LODs, their measured errors and the file they are read from, the LOD chosen for each submesh when a scene does not fit |
 | `mesh shapes` | the built-in shapes (`engine_data/data/meshes`, `engine/engine/rendering/mesh_shape.h`), their compile, and how an image lies on them: upright and unmirrored from outside on every face of the cubes and down the round sides |
 | `mesh skinning` | baking a skin into mesh load data |
 | `skinning palettes` | the CPU side of the skinning palette buffer |

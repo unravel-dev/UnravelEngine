@@ -124,6 +124,13 @@ struct gpu_tree
 auto build_gpu_box_tree(hpp::span<const math::bbox> boxes) -> gpu_tree;
 
 /**
+ * @brief How far @p point lies from the nearest triangle of @p tree; infinity for a tree of none.
+ *
+ * The search ends at the first triangle within @p enough: a result up to that says only that one is so near.
+ */
+auto get_distance(const gpu_tree& tree, const math::vec3& point, float enough = 0.0f) -> float;
+
+/**
  * @brief A triangle mesh prepared for closest-hit ray queries on the CPU, by one of the @ref backend ray tracers.
  *
  * Triangles are two-sided for intersection; which side a ray hit is the caller's to decide, from @ref get_normal,

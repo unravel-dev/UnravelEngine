@@ -244,15 +244,10 @@ auto get_graph_material_shader_files(const fs::path& synced_path) -> std::vector
     return files;
 }
 
-/// The files the trees over a mesh's LODs are kept in beside its compiled file @p synced_path.
+/// The file that keeps a mesh as rays meet it beside its compiled file @p synced_path.
 auto get_mesh_tree_files(const fs::path& synced_path) -> std::vector<fs::path>
 {
-    std::vector<fs::path> files;
-    for(uint32_t lod = 0; lod < mesh::get_max_lod_count(); ++lod)
-    {
-        files.emplace_back(get_traced_mesh_file(remove_meta_tag(synced_path).string(), lod));
-    }
-    return files;
+    return {get_traced_mesh_file(remove_meta_tag(synced_path).string())};
 }
 
 /// The file a Video Clip's data lies in beside its compiled file @p synced_path.
