@@ -47,6 +47,11 @@ struct triangle_bytes
     {
         return trees + vertices;
     }
+    /// Whether @p bytes fit into these, buffer by buffer.
+    auto holds(const triangle_bytes& bytes) const -> bool
+    {
+        return bytes.trees <= trees && bytes.vertices <= vertices;
+    }
     auto operator+=(const triangle_bytes& other) -> triangle_bytes&;
     auto operator-=(const triangle_bytes& other) -> triangle_bytes&;
 };
@@ -69,6 +74,13 @@ struct traced_extent
     auto get_bytes() const -> triangle_bytes;
 };
 
+/// Where a traced_geometry lies in the buffers: the first of its rows and slots.
+struct triangle_place
+{
+    uint32_t tree_row = 0;
+    uint32_t vertex_slot = 0;
+};
+
 /// Where the data of a submesh starts in the buffers.
 struct triangle_submesh
 {
@@ -81,10 +93,8 @@ struct triangle_submesh
     uint32_t first_triangle = 0;
 };
 
-/// Where a traced_geometry of @p extent starts whose room is from row @p tree_row of the trees' buffer on and from slot
-/// @p vertex_slot of the vertices' buffer on.
-ENGINE_EXPORT auto place_triangle_submesh(const traced_extent& extent, uint32_t tree_row, uint32_t vertex_slot)
-    -> triangle_submesh;
+/// Where the parts of a traced_geometry of @p extent start that lies at @p place.
+ENGINE_EXPORT auto place_triangle_submesh(const traced_extent& extent, const triangle_place& place) -> triangle_submesh;
 
 /**
  * @brief Triangles as rays meet and shade them, whole in themselves: every number in them counts from their own first

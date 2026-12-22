@@ -68,4 +68,7 @@ struct triangle_instance
 /// The instances' buffer: its sections, a tree over @p instances and the instances.
 ENGINE_EXPORT auto make_triangle_instance_rows(hpp::span<const triangle_instance> instances) -> std::vector<triangle_row>;
 
+/// Has instance @p instance of @p rows (make_triangle_instance_rows) stand for @p submesh, another LOD of what it stood for.
+ENGINE_EXPORT void set_instance_submesh(std::vector<triangle_row>& rows, uint32_t instance, const triangle_submesh& submesh);
+
 } // namespace unravel

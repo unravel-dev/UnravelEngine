@@ -223,12 +223,15 @@ Update gates (what refreshes each store):
   packing (`traced_geometry.h`, `world_triangle_rows.h`) and the rows of `tracing/rt_world_triangles.sh` change together
   (suite "world triangles"), and a change to it raises `traced_mesh_file_version`. The
   trees and the vertices are two buffers because each has the device's largest size to itself
-  (`device_caps::max_storage_buffer_size`, bgfx patch 0008). Shaders read whole rows of them through a typed uvec4 view
-  (`gpu_resource::make_uint4_buffer`): raw `Load4` cost the path tracer 15 to 20% on D3D12, since D3D promises it no
+  (`device_caps::max_storage_buffer_size`, bgfx patch 0008). They are a pool of fixed size (`triangle_pool`) that LODs enter
+  and leave one by one: `triangle_residency` keeps what is wanted, held and on its way, and touches neither the device nor
+  files, so its suite runs it on plain memory; `world_triangles` keeps the scene and the choice. A LOD stays until the one
+  that replaces it is there, 16 MiB are uploaded a frame, and a pool whose gaps are too small is filled anew. Shaders read
+  whole rows through a typed uvec4 view (`gpu_resource::make_uint4_buffer`, `make_dynamic_uint4_buffer` for the pool): raw `Load4` cost the path tracer 15 to 20% on D3D12, since D3D promises it no
   row alignment. A scene past the buffers' size or half the GPU's memory is traced with less detail
   (`choose_triangle_detail`): every submesh keeps its coarsest LOD and the room left goes where the error shows most from
-  the view; `get_detail_loss` says what was given up. When only the view asks for another choice, the scene is traced as it
-  was until that is read. A LOD's error is how far the full detail's vertices lie from its
+  the view; `get_detail_loss` says what the traced submeshes lack at the moment, also while finer LODs are still read.
+  A LOD's error is how far the full detail's vertices lie from its
   surface, measured when it is built: the importer's own error weighs normals and UVs in and is relative to the submesh's
   size, 3 to 5 times more than the surface moves. A ray that goes on through a surface continues with `rt_trace_world_past`, which gives every
   surface once and in the same order on each backend.

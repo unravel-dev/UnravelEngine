@@ -3,6 +3,7 @@
 #include <engine/assets/impl/asset_reader.h>
 #include <engine/ecs/components/transform_component.h>
 #include <engine/ecs/scene.h>
+#include <engine/profiler/profiler.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/gpu_resource_utils.h>
 #include <engine/rendering/material_graph/graph_material.h>
@@ -30,17 +31,13 @@ namespace unravel
 namespace
 {
 
-/// The render frames bgfx takes at most to give the memory of a destroyed buffer back: the frame that destroys it is
-/// rendered after the one being built, and the GPU finishes the frames before it first.
-constexpr uint32_t release_frames = 6;
-/// The render frames between two tries to make buffers bgfx had no handle for.
-constexpr uint32_t retry_frames = 120;
+/// What a frame uploads into the pool at most, one LOD of a submesh at least.
+constexpr uint64_t max_upload_bytes = uint64_t(16) * 1024 * 1024;
+/// What is read and not uploaded yet at most, one LOD of a submesh at least: some frames' worth, so a frame never waits.
+constexpr uint64_t max_read_ahead_bytes = 4 * max_upload_bytes;
 /// The updates a view holds still for before the LODs are chosen again for it, while not everything is traced at full
-/// detail: a choice for each step of a moving camera would upload the scene each time.
+/// detail: a choice for each step of a moving camera would read much of the scene each time.
 constexpr uint32_t view_settle_updates = 20;
-/// The part of the room left free when not all fits, one in this many: the memory a device may use falls a little now and
-/// then, and what is traced should still fit then.
-constexpr uint64_t spare_room_divisor = 8;
 /// The sides of its triangles rays meet a submesh drawn with a material of culling @p cull from: the ones the culling
 /// keeps, by the mesh's own winding, so a mirroring placement keeps its outside.
 auto get_triangle_sides(cull_type cull) -> triangle_sides
@@ -74,19 +71,16 @@ auto get_compiled_mesh_file(const asset_handle<mesh>& handle) -> fs::path
     return compiled;
 }
 
-/// The rows @p backing holds.
-auto get_rows(const gfx::eviction::backing_buffer& backing) -> triangle_row*
+/// Room for @p bytes of rows.
+auto make_rows(uint64_t bytes) -> gfx::eviction::backing_buffer
 {
-    return reinterpret_cast<triangle_row*>(backing->data());
+    return std::make_shared<std::vector<std::uint8_t>>(size_t(bytes));
 }
 
-/// A static buffer of the rows in @p backing for compute reads; bgfx holds them until it has uploaded them.
-auto create_row_buffer(const gfx::eviction::backing_buffer& backing) -> bgfx::VertexBufferHandle
+/// The rows @p backing has room for.
+auto get_rows(const gfx::eviction::backing_buffer& backing) -> hpp::span<triangle_row>
 {
-    gfx::eviction::reclaim_for(backing->size());
-    const auto buffer = gpu_resource::make_uint4_buffer(gfx::eviction::make_backing_ref(backing));
-    gfx::eviction::note_pending_allocation(backing->size());
-    return buffer;
+    return {reinterpret_cast<triangle_row*>(backing->data()), backing->size() / sizeof(triangle_row)};
 }
 
 void log_detail_loss(const world_triangles::detail_loss& loss)
@@ -104,61 +98,75 @@ void log_detail_loss(const world_triangles::detail_loss& loss)
 
 world_triangles::~world_triangles()
 {
-    cancel_reading();
-    release_buffers();
+    finished_reads_->is_cancelled = true;
+    gpu_resource::destroy_handle(instance_buffer_);
 }
 
 void world_triangles::update(rtti::context& ctx, scene& scn, const layer_mask& render_mask, const math::vec3& view_position)
 {
+    APP_SCOPE_PERF("Rendering/Scene Triangles Update");
     take_opened_meshes();
     collect_submeshes(ctx, scn, render_mask);
     drop_unused_meshes();
     follow_view(view_position);
-    auto& pool = *ctx.get_cached<threader>().pool;
-    const triangle_budget budget = get_device_triangle_budget();
-    const bool is_needed = needs_choice(budget);
-    if(is_needed || may_show_better())
+    if(get_building_meshes() == 0)
     {
-        if(get_building_meshes() > 0)
-        {
-            return;
-        }
-        if(choose_detail(budget, is_needed))
-        {
-            if(is_needed)
-            {
-                release_buffers();
-            }
-            start_reading(pool);
-        }
+        update_choice();
     }
-    if(follow_reading(pool))
+    take_read_lods();
+    start_reading(*ctx.get_cached<threader>().pool);
+    if(!pool_.make_when_due())
+    {
+        return;
+    }
+    residency_.place_rows(max_upload_bytes,
+                          [&](const triangle_place& place, const triangle_rows_backing& rows)
+                          {
+                              pool_.upload(place, rows);
+                          });
+    if(!is_choice_due_ && !is_waiting())
     {
         upload_instances();
     }
 }
 
+/// Sees to a pool of the size the scene needs and to the LODs it is to hold, once every mesh is open.
+void world_triangles::update_choice()
+{
+    if(is_choice_due_)
+    {
+        full_bytes_ = get_full_bytes();
+    }
+    const triangle_budget budget = get_device_triangle_budget();
+    const bool is_pool_due = needs_other_pool(pool_.get_capacity(), full_bytes_, budget);
+    if(is_pool_due)
+    {
+        pool_.resize(get_pool_size(full_bytes_, budget, pool_.get_capacity()));
+        residency_.reset(pool_.get_capacity());
+    }
+    const bool is_needed = is_choice_due_ || is_pool_due;
+    if(is_needed || may_show_better())
+    {
+        choose_detail(is_needed);
+    }
+}
+
 auto world_triangles::is_ready() const -> bool
 {
-    return has_geometry() && bgfx::isValid(instance_buffer_) && !is_choice_due_ && get_building_meshes() == 0;
+    return pool_.is_valid() && bgfx::isValid(instance_buffer_) && !is_choice_due_ && get_building_meshes() == 0 && !is_waiting();
 }
 
-auto world_triangles::has_geometry() const -> bool
+/// Whether a submesh the scene shows waits for its first LOD.
+auto world_triangles::is_waiting() const -> bool
 {
-    return bgfx::isValid(tree_buffer_) && bgfx::isValid(vertex_buffer_);
-}
-
-/// Lets the buffers go. The next geometry waits for their memory: a scene may take all the room there is, once.
-void world_triangles::release_buffers()
-{
-    if(has_geometry())
-    {
-        upload_frame_ = gfx::get_render_frame() + release_frames;
-    }
-    gpu_resource::destroy_handle(tree_buffer_);
-    gpu_resource::destroy_handle(vertex_buffer_);
-    // Its rows say where the submeshes were.
-    gpu_resource::destroy_handle(instance_buffer_);
+    return !residency_.is_settled() && std::any_of(submeshes_.begin(),
+                                                   submeshes_.end(),
+                                                   [](const placed_submesh& item)
+                                                   {
+                                                       const resident_submesh& submesh = item.source->resident->submeshes[item.submesh];
+                                                       return submesh.wanted != triangle_lod_left_out &&
+                                                              submesh.held == triangle_lod_left_out;
+                                                   });
 }
 
 auto world_triangles::get_building_meshes() const -> uint32_t
@@ -173,7 +181,7 @@ auto world_triangles::get_building_meshes() const -> uint32_t
 
 auto world_triangles::is_reading() const -> bool
 {
-    return reading_.valid() && !has_geometry();
+    return get_building_meshes() == 0 && !residency_.is_settled();
 }
 
 auto world_triangles::get_instance_count() const -> uint32_t
@@ -193,8 +201,7 @@ auto world_triangles::get_revision() const -> uint64_t
 
 void world_triangles::bind(uint8_t first_stage) const
 {
-    bgfx::setBuffer(first_stage + 0, tree_buffer_, bgfx::Access::Read);
-    bgfx::setBuffer(first_stage + 1, vertex_buffer_, bgfx::Access::Read);
+    pool_.bind(first_stage);
     bgfx::setBuffer(first_stage + 2, instance_buffer_, bgfx::Access::Read);
 }
 
@@ -206,7 +213,11 @@ auto world_triangles::get_materials() const -> const std::vector<material::sptr>
 void world_triangles::open_mesh(tpp::thread_pool& pool, mesh_entry& entry, const fs::path& compiled_file)
 {
     const std::shared_ptr<mesh> source = entry.source;
-    const fs::path file = compiled_file.empty() ? fs::path() : fs::path(get_traced_mesh_file(compiled_file.string()));
+    fs::path file = compiled_file.empty() ? fs::path() : fs::path(get_traced_mesh_file(compiled_file.string()));
+    if(std::find(unusable_files_.begin(), unusable_files_.end(), file) != unusable_files_.end())
+    {
+        file.clear();
+    }
     // The job reads the mesh; the continuation, on this thread, holds it until the job ends and lets it go here, whenever
     // the entry goes: a mesh frees GPU buffers when its last holder releases it.
     entry.job = pool.schedule("Mesh Triangle Trees",
@@ -222,7 +233,7 @@ void world_triangles::open_mesh(tpp::thread_pool& pool, mesh_entry& entry, const
                     .share();
 }
 
-/// Takes the meshes opened since, once none is being opened: each take reads and uploads the whole geometry again.
+/// Takes the meshes opened since, once none is being opened: what is chosen for one depends on them all.
 void world_triangles::take_opened_meshes()
 {
     const auto is_unfinished = [](const auto& item)
@@ -237,9 +248,7 @@ void world_triangles::take_opened_meshes()
     {
         if(entry.job.valid())
         {
-            entry.traced = entry.job.get();
-            entry.places.assign(entry.traced->submeshes.size(), {});
-            entry.chosen_places = entry.places;
+            entry.resident = residency_.add_mesh(entry.job.get());
             entry.job = {};
             is_choice_due_ = true;
         }
@@ -294,7 +303,7 @@ void world_triangles::collect_submeshes(rtti::context& ctx, scene& scn, const la
             }
             const model& mdl = model_comp.get_drawn_model();
             mesh_entry* entry = find_or_add_mesh(pool, mdl.get_lod(0));
-            if(entry != nullptr && entry->traced != nullptr)
+            if(entry != nullptr && entry->resident != nullptr)
             {
                 place_submeshes(*entry, mdl, model_comp, transform_comp.get_transform_global().get_matrix());
             }
@@ -334,7 +343,7 @@ void world_triangles::place_submeshes(mesh_entry& entry,
                                       const model_component& component,
                                       const math::mat4& world)
 {
-    const auto& traced = entry.traced->submeshes;
+    const auto& traced = entry.resident->traced->submeshes;
     const auto& pose = component.get_submesh_transforms();
     for(uint32_t submesh = 0; submesh < uint32_t(traced.size()); ++submesh)
     {
@@ -357,10 +366,19 @@ void world_triangles::drop_unused_meshes()
 {
     for(auto it = meshes_.begin(); it != meshes_.end();)
     {
-        const bool is_used = it->second.is_used;
-        is_choice_due_ = is_choice_due_ || !is_used;
-        it = is_used ? std::next(it) : meshes_.erase(it);
+        it = it->second.is_used ? std::next(it) : forget_mesh(it);
     }
+}
+
+/// Takes @p mesh out, the pool included, and returns the one after it.
+auto world_triangles::forget_mesh(mesh_map::iterator mesh) -> mesh_map::iterator
+{
+    if(mesh->second.resident != nullptr)
+    {
+        residency_.remove_mesh(*mesh->second.resident);
+    }
+    is_choice_due_ = true;
+    return meshes_.erase(mesh);
 }
 
 /// Counts the updates the view has held still for, up to one past those it takes to settle.
@@ -370,18 +388,10 @@ void world_triangles::follow_view(const math::vec3& view_position)
     view_position_ = view_position;
 }
 
-/// Whether the LODs are to be chosen again for @p budget: the meshes changed, what is traced no longer fits, or there is a
-/// quarter more room for submeshes that gave up detail.
-auto world_triangles::needs_choice(const triangle_budget& budget) const -> bool
-{
-    return is_choice_due_ || !budget.holds(detail_loss_.traced) ||
-           (detail_loss_.has_any() && budget.total_bytes / 5 > chosen_bytes_ / 4);
-}
-
 /// Whether submeshes that gave up detail may get some back because the view moved and has just settled.
 auto world_triangles::may_show_better() const -> bool
 {
-    return detail_loss_.has_any() && still_updates_ == view_settle_updates;
+    return chosen_loss_.has_any() && still_updates_ == view_settle_updates;
 }
 
 auto world_triangles::get_full_bytes() const -> triangle_bytes
@@ -389,7 +399,7 @@ auto world_triangles::get_full_bytes() const -> triangle_bytes
     triangle_bytes full;
     for(const auto& [key, entry] : meshes_)
     {
-        for(const traced_submesh& submesh : entry.traced->submeshes)
+        for(const traced_submesh& submesh : entry.resident->traced->submeshes)
         {
             full += submesh.lods.empty() ? triangle_bytes{} : submesh.lods.front().extent.get_bytes();
         }
@@ -421,7 +431,7 @@ auto world_triangles::make_demands(const std::vector<mesh_entry*>& entries) cons
     for(mesh_entry* entry : entries)
     {
         entry->first_demand = demands.size();
-        for(const traced_submesh& submesh : entry->traced->submeshes)
+        for(const traced_submesh& submesh : entry->resident->traced->submeshes)
         {
             demands.push_back({&submesh});
         }
@@ -434,299 +444,244 @@ auto world_triangles::make_demands(const std::vector<mesh_entry*>& entries) cons
     return demands;
 }
 
-/// Chooses the LOD each submesh is traced at within @p budget. Whether that is another choice than the last one and, unless
-/// it @p is_needed, one worth reading the scene again for.
-auto world_triangles::choose_detail(const triangle_budget& budget, bool is_needed) -> bool
+/// Chooses the LOD each submesh is traced at. A choice that is not @p is_needed, for a view that settled, is taken only when it
+/// shows better.
+void world_triangles::choose_detail(bool is_needed)
 {
     const std::vector<mesh_entry*> entries = get_meshes_by_arrival();
     const std::vector<detail_demand> demands = make_demands(entries);
-    triangle_budget room = budget;
-    if(!budget.holds(get_full_bytes()))
-    {
-        room.total_bytes -= room.total_bytes / spare_room_divisor;
-    }
-    const std::vector<uint32_t> lods = choose_triangle_detail(demands, room, 0.0f);
+    const std::vector<uint32_t> lods =
+        choose_triangle_detail(demands, get_choice_room(pool_.get_capacity(), full_bytes_), 0.0f);
     std::vector<uint32_t> last_lods;
-    std::size_t hash = lods.size();
+    last_lods.reserve(lods.size());
     for(const mesh_entry* entry : entries)
     {
-        utils::hash_combine(hash, entry->arrival);
-        for(const submesh_place& place : entry->chosen_places)
+        for(const resident_submesh& submesh : entry->resident->submeshes)
         {
-            last_lods.push_back(place.lod);
+            last_lods.push_back(submesh.wanted);
         }
     }
-    utils::hash_combine(hash, XXH3_64bits(lods.data(), lods.size() * sizeof(uint32_t)));
-    is_choice_due_ = false;
-    chosen_bytes_ = budget.total_bytes;
-    if(hash == choice_hash_)
+    if(is_needed || shows_better(demands, last_lods, lods))
     {
-        return false;
+        is_choice_due_ = false;
+        take_choice(entries, lods);
     }
-    if(!is_needed && !shows_better(demands, last_lods, lods))
-    {
-        return false;
-    }
-    choice_hash_ = hash;
-    take_choice(entries, lods);
-    return true;
 }
 
-/// Gives every submesh of @p entries its place in the next buffers for the LODs @p lods, in the order of make_demands, and
-/// counts what they gave up.
+/// Has the pool hold LOD @p lods of every submesh of @p entries, in the order of make_demands, and says what they gave up.
 void world_triangles::take_choice(const std::vector<mesh_entry*>& entries, const std::vector<uint32_t>& lods)
 {
-    detail_loss_ = {};
-    detail_loss_.full = get_full_bytes();
-    uint32_t tree_row = 0;
-    uint32_t vertex_slot = 0;
     for(mesh_entry* entry : entries)
     {
-        for(size_t index = 0; index < entry->chosen_places.size(); ++index)
+        for(uint32_t index = 0; index < uint32_t(entry->resident->submeshes.size()); ++index)
         {
-            const auto& traced = entry->traced->submeshes[index].lods;
-            submesh_place& place = entry->chosen_places[index];
-            place = {lods[entry->first_demand + index], tree_row, vertex_slot};
+            residency_.want(*entry->resident, index, lods[entry->first_demand + index]);
+        }
+    }
+    const detail_loss before = std::exchange(chosen_loss_, count_loss(&resident_submesh::wanted));
+    const bool has_changed = chosen_loss_.simplified_submeshes != before.simplified_submeshes ||
+                             chosen_loss_.left_out_submeshes != before.left_out_submeshes;
+    if(has_changed && chosen_loss_.has_any())
+    {
+        log_detail_loss(chosen_loss_);
+    }
+}
+
+/// What the submeshes lack at the LODs @p lod names: the ones that are wanted, or the ones the pool holds.
+auto world_triangles::count_loss(uint32_t resident_submesh::*lod) const -> detail_loss
+{
+    detail_loss loss;
+    loss.full = full_bytes_;
+    for(const auto& [key, entry] : meshes_)
+    {
+        for(size_t index = 0; index < entry.resident->submeshes.size(); ++index)
+        {
+            const auto& traced = entry.resident->traced->submeshes[index].lods;
+            const uint32_t level = entry.resident->submeshes[index].*lod;
             if(traced.empty())
             {
                 continue;
             }
-            ++detail_loss_.submeshes;
-            if(place.lod == triangle_lod_left_out)
+            ++loss.submeshes;
+            if(level == triangle_lod_left_out)
             {
-                ++detail_loss_.left_out_submeshes;
+                ++loss.left_out_submeshes;
                 continue;
             }
-            const traced_extent& extent = traced[place.lod].extent;
-            tree_row += extent.tree_rows;
-            vertex_slot += extent.vertex_slots;
-            detail_loss_.simplified_submeshes += place.lod > 0 ? 1u : 0u;
-            detail_loss_.traced += extent.get_bytes();
+            loss.simplified_submeshes += level > 0 ? 1u : 0u;
+            loss.traced += traced[level].extent.get_bytes();
         }
     }
-    if(detail_loss_.has_any())
-    {
-        log_detail_loss(detail_loss_);
-    }
+    return loss;
 }
 
-/// Reads @p reads, which take @p bytes, into rows of their own, unless it @p is_cancelled. From a pool thread; it spreads
-/// over the background pool.
-auto world_triangles::read_geometry(const std::vector<geometry_read>& reads,
-                                    const triangle_bytes& bytes,
-                                    const std::atomic<bool>& is_cancelled) -> geometry_rows
+/// Reads @p requests into @p finished, one by one as they are done. From a pool thread; it spreads over the background pool.
+void world_triangles::read_lods(finished_reads& finished, const std::vector<lod_request>& requests)
 {
-    // A buffer is never empty.
-    const auto make_rows = [](uint64_t row_bytes)
-    {
-        return std::make_shared<std::vector<std::uint8_t>>(std::max<size_t>(size_t(row_bytes), sizeof(triangle_row)));
-    };
-    geometry_rows rows;
-    rows.trees = make_rows(bytes.trees);
-    rows.vertices = make_rows(bytes.vertices);
-    std::vector<uint8_t> is_read(reads.size(), 0u);
     const poolstl::background_scope background;
-    poolstl::for_each_par_if(true,
-                             poolstl::iota_iter<size_t>(0),
-                             poolstl::iota_iter<size_t>(reads.size()),
-                             [&](size_t index)
+    poolstl::for_each_par_if(requests.size() > 1,
+                             requests.begin(),
+                             requests.end(),
+                             [&](const lod_request& request)
                              {
-                                 if(is_cancelled)
+                                 if(finished.is_cancelled)
                                  {
                                      return;
                                  }
-                                 const geometry_read& read = reads[index];
-                                 const submesh_place& place = read.place;
-                                 const traced_extent& extent = read.source->submeshes[read.submesh].lods[place.lod].extent;
-                                 is_read[index] = read_traced_geometry(
-                                     *read.source,
-                                     read.submesh,
-                                     place.lod,
-                                     {get_rows(rows.trees) + place.tree_row, extent.tree_rows},
-                                     {get_rows(rows.vertices) + size_t(place.vertex_slot) * triangle_rows::vertex,
-                                      size_t(extent.vertex_slots) * triangle_rows::vertex});
+                                 const triangle_bytes bytes = request.get_extent().get_bytes();
+                                 lod_rows read{request, {make_rows(bytes.trees), make_rows(bytes.vertices)}};
+                                 if(!read_traced_geometry(*request.mesh->traced,
+                                                          request.submesh,
+                                                          request.lod,
+                                                          get_rows(read.rows.trees),
+                                                          get_rows(read.rows.vertices)))
+                                 {
+                                     read.rows = {};
+                                 }
+                                 finished.items.enqueue(std::move(read));
                              });
-    for(size_t index = 0; index < reads.size(); ++index)
-    {
-        if(is_read[index] == 0u)
-        {
-            rows.damaged.push_back(reads[index].source);
-        }
-    }
-    return rows;
 }
 
+/// Has the thread pool read what comes next, so that some is always ready.
 void world_triangles::start_reading(tpp::thread_pool& pool)
 {
-    std::vector<geometry_read> reads;
-    for(const mesh_entry* entry : get_meshes_by_arrival())
+    std::vector<lod_request> requests = residency_.take_requests(max_read_ahead_bytes);
+    if(requests.empty())
     {
-        for(uint32_t index = 0; index < uint32_t(entry->chosen_places.size()); ++index)
-        {
-            if(entry->chosen_places[index].lod != triangle_lod_left_out)
-            {
-                reads.push_back({entry->traced, index, entry->chosen_places[index]});
-            }
-        }
-    }
-    cancel_reading();
-    is_reading_cancelled_ = std::make_shared<std::atomic<bool>>(false);
-    reading_ = pool.schedule("Scene Triangles",
-                             [reads = std::move(reads), bytes = detail_loss_.traced, is_cancelled = is_reading_cancelled_]()
-                             {
-                                 return read_geometry(reads, bytes, *is_cancelled);
-                             })
-                   .share();
-}
-
-/// Lets go of what is being read; its job ends early.
-void world_triangles::cancel_reading()
-{
-    if(is_reading_cancelled_ != nullptr)
-    {
-        *is_reading_cancelled_ = true;
-    }
-    reading_ = {};
-}
-
-/// Puts what was chosen into the buffers once it is read and their memory is free. Whether they hold the scene: as it was
-/// until then, when only the view asked for another choice.
-auto world_triangles::follow_reading(tpp::thread_pool& pool) -> bool
-{
-    if(has_geometry())
-    {
-        if(!reading_.valid() || !reading_.is_ready())
-        {
-            return true;
-        }
-        release_buffers();
-    }
-    if(!reading_.valid())
-    {
-        // The buffers could not be made the last time.
-        start_reading(pool);
-    }
-    if(!reading_.is_ready() || gfx::get_render_frame() < upload_frame_)
-    {
-        return false;
-    }
-    upload_geometry();
-    return has_geometry();
-}
-
-/// Makes the geometry's buffers from what was read for them.
-void world_triangles::upload_geometry()
-{
-    const geometry_rows rows = reading_.get();
-    reading_ = {};
-    if(!rows.damaged.empty())
-    {
-        reopen_damaged_meshes(rows);
         return;
     }
-    tree_buffer_ = create_row_buffer(rows.trees);
-    vertex_buffer_ = create_row_buffer(rows.vertices);
-    if(!has_geometry())
+    pool.schedule("Scene Triangles",
+                  [finished = finished_reads_, requests = std::move(requests)]()
+                  {
+                      read_lods(*finished, requests);
+                  });
+}
+
+void world_triangles::take_read_lods()
+{
+    lod_rows read;
+    while(finished_reads_->items.try_dequeue(read))
     {
-        APPLOG_ERROR("The buffers of the scene's triangles could not be made, so ray tracing tries again shortly.");
-        gpu_resource::destroy_handle(tree_buffer_);
-        gpu_resource::destroy_handle(vertex_buffer_);
-        upload_frame_ = gfx::get_render_frame() + retry_frames;
-        return;
-    }
-    for(auto& [key, entry] : meshes_)
-    {
-        entry.places = entry.chosen_places;
+        const std::shared_ptr<resident_mesh> mesh = read.request.mesh;
+        const bool is_damaged = read.rows.trees == nullptr;
+        residency_.add_rows(std::move(read));
+        if(is_damaged && !mesh->is_removed)
+        {
+            reopen_damaged_mesh(*mesh);
+        }
     }
 }
 
-/// Removes the files that could not be read for @p rows, and forgets their meshes: the next update opens them again.
-void world_triangles::reopen_damaged_meshes(const geometry_rows& rows)
+/// Forgets the mesh @p damaged, whose file no longer gives what it was opened with, and its file: the next update opens it
+/// again. When that does not help either, it is built and kept in memory.
+void world_triangles::reopen_damaged_mesh(const resident_mesh& damaged)
 {
-    for(auto it = meshes_.begin(); it != meshes_.end();)
-    {
-        const std::shared_ptr<const traced_mesh>& traced = it->second.traced;
-        if(std::find(rows.damaged.begin(), rows.damaged.end(), traced) == rows.damaged.end())
-        {
-            ++it;
-            continue;
-        }
-        APPLOG_WARNING("The file {} could not be read, so the mesh it keeps for ray tracing is opened again.",
-                       traced->file.generic_string());
-        remove_damaged_file(*traced);
-        it = meshes_.erase(it);
-    }
+    APPLOG_WARNING("The file {} could not be read, so the mesh it keeps for ray tracing is opened again.",
+                   damaged.traced->file.generic_string());
+    const fs::path& file = damaged.traced->file;
+    const bool is_first_time = std::find(damaged_files_.begin(), damaged_files_.end(), file) == damaged_files_.end();
+    (is_first_time ? damaged_files_ : unusable_files_).push_back(file);
+    remove_damaged_file(*damaged.traced);
+    const auto found = std::find_if(meshes_.begin(),
+                                    meshes_.end(),
+                                    [&](const auto& item)
+                                    {
+                                        return item.second.resident.get() == &damaged;
+                                    });
+    forget_mesh(found);
+    // They name the mesh.
     submeshes_.clear();
-    is_choice_due_ = true;
-    upload_frame_ = gfx::get_render_frame() + retry_frames;
 }
 
-/// A hash of what the instances' buffer is made from.
-auto world_triangles::hash_instances() const -> std::size_t
+auto world_triangles::hash_instances() const -> instance_hashes
 {
-    std::size_t hash = submeshes_.size();
+    instance_hashes hashes{submeshes_.size(), 0};
     for(const material_traits& traits : material_traits_)
     {
-        utils::hash_combine(hash, uint32_t(traits.sides));
-        utils::hash_combine(hash, uint32_t(traits.mask));
-        utils::hash_combine(hash, uint32_t(traits.blend));
-        utils::hash_combine(hash, traits.decides);
+        utils::hash_combine(hashes.placements, uint32_t(traits.sides));
+        utils::hash_combine(hashes.placements, uint32_t(traits.mask));
+        utils::hash_combine(hashes.placements, uint32_t(traits.blend));
+        utils::hash_combine(hashes.placements, traits.decides);
     }
     for(const placed_submesh& item : submeshes_)
     {
-        utils::hash_combine(hash, item.source->arrival);
-        utils::hash_combine(hash, item.submesh);
-        const submesh_place& place = item.source->places[item.submesh];
-        utils::hash_combine(hash, place.lod);
-        utils::hash_combine(hash, place.tree_row);
-        utils::hash_combine(hash, place.vertex_slot);
-        utils::hash_combine(hash, item.material_slot);
-        utils::hash_combine(hash, XXH3_64bits(&item.world, sizeof(item.world)));
+        const resident_submesh& submesh = item.source->resident->submeshes[item.submesh];
+        utils::hash_combine(hashes.placements, item.source->arrival);
+        utils::hash_combine(hashes.placements, item.submesh);
+        utils::hash_combine(hashes.placements, submesh.held != triangle_lod_left_out);
+        utils::hash_combine(hashes.placements, item.material_slot);
+        utils::hash_combine(hashes.placements, XXH3_64bits(&item.world, sizeof(item.world)));
+        utils::hash_combine(hashes.places, submesh.held);
+        utils::hash_combine(hashes.places, submesh.place.tree_row);
+        utils::hash_combine(hashes.places, submesh.place.vertex_slot);
     }
-    return hash;
+    return hashes;
 }
 
-/// The instances of the submeshes that are traced.
+/// The instances of the submeshes that are traced, all but where the pool holds them (place_instances).
 auto world_triangles::make_instances() const -> std::vector<triangle_instance>
 {
     std::vector<triangle_instance> instances;
     instances.reserve(submeshes_.size());
     for(const placed_submesh& item : submeshes_)
     {
-        const submesh_place& place = item.source->places[item.submesh];
-        if(place.lod == triangle_lod_left_out)
+        const resident_mesh& mesh = *item.source->resident;
+        if(mesh.submeshes[item.submesh].held == triangle_lod_left_out)
         {
             continue;
         }
-        const traced_submesh& submesh = item.source->traced->submeshes[item.submesh];
         const material_traits& traits = material_traits_[item.material_slot];
         triangle_instance& instance = instances.emplace_back();
-        instance.submesh = place_triangle_submesh(submesh.lods[place.lod].extent, place.tree_row, place.vertex_slot);
         instance.material_slot = item.material_slot;
         instance.sides = traits.sides;
         instance.decides = traits.decides;
         instance.mask = traits.mask;
         instance.blend = traits.blend;
         instance.world = item.world;
-        instance.bounds = math::bbox::mul(submesh.bounds, item.world);
+        instance.bounds = math::bbox::mul(mesh.traced->submeshes[item.submesh].bounds, item.world);
     }
     return instances;
 }
 
+/// Writes where the pool holds each submesh into its instance of @p rows, which were made for the same submeshes.
+void world_triangles::place_instances(std::vector<triangle_row>& rows) const
+{
+    uint32_t instance = 0;
+    for(const placed_submesh& item : submeshes_)
+    {
+        const resident_mesh& mesh = *item.source->resident;
+        const resident_submesh& submesh = mesh.submeshes[item.submesh];
+        if(submesh.held != triangle_lod_left_out)
+        {
+            const traced_extent& extent = mesh.traced->submeshes[item.submesh].lods[submesh.held].extent;
+            set_instance_submesh(rows, instance++, place_triangle_submesh(extent, submesh.place));
+        }
+    }
+}
+
 void world_triangles::upload_instances()
 {
-    const std::size_t hash = hash_instances();
-    if(hash == instance_hash_ && bgfx::isValid(instance_buffer_))
+    const instance_hashes hashes = hash_instances();
+    const bool are_rows_current = !instance_rows_.empty() && hashes.placements == instance_hashes_.placements;
+    if(are_rows_current && hashes.places == instance_hashes_.places && bgfx::isValid(instance_buffer_))
     {
         return;
     }
-    const std::vector<triangle_instance> instances = make_instances();
+    if(!are_rows_current)
+    {
+        // The tree over the instances, whose bounds hold every LOD.
+        const std::vector<triangle_instance> instances = make_instances();
+        instance_rows_ = make_triangle_instance_rows(instances);
+        instance_count_ = uint32_t(instances.size());
+    }
+    place_instances(instance_rows_);
+    const auto bytes = uint32_t(instance_rows_.size() * sizeof(triangle_row));
     gpu_resource::destroy_handle(instance_buffer_);
-    const std::vector<triangle_row> rows = make_triangle_instance_rows(instances);
-    instance_buffer_ = create_row_buffer(
-        gfx::eviction::make_backing(rows.data(), uint32_t(rows.size() * sizeof(triangle_row))));
-    instance_hash_ = hash;
-    instance_count_ = uint32_t(instances.size());
+    gfx::eviction::reclaim_for(bytes);
+    instance_buffer_ = gpu_resource::make_uint4_buffer(bgfx::copy(instance_rows_.data(), bytes));
+    gfx::eviction::note_pending_allocation(bytes);
+    instance_hashes_ = hashes;
+    detail_loss_ = count_loss(&resident_submesh::held);
     ++revision_;
 }
 

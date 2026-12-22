@@ -61,13 +61,21 @@ inline auto make_uint4_buffer(const bgfx::Memory* rows) -> bgfx::VertexBufferHan
     return bgfx::createVertexBuffer(rows, get_vec4_layout(), BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_DRAW_INDIRECT);
 }
 
-/// The most bytes a make_uint4_buffer holds on this device.
+/// An empty make_uint4_buffer of @p row_count rows whose rows bgfx::update changes a part at a time.
+inline auto make_dynamic_uint4_buffer(uint32_t row_count) -> bgfx::DynamicVertexBufferHandle
+{
+    return bgfx::createDynamicVertexBuffer(row_count, get_vec4_layout(), BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_DRAW_INDIRECT);
+}
+
+/// The most bytes such a buffer holds on this device, less the row bgfx adds to a dynamic one.
 inline auto get_max_uint4_buffer_bytes() -> uint64_t
 {
     constexpr uint64_t max_view_bytes = (uint64_t(1) << 27) * 4 * sizeof(uint32_t);
     const gfx::device_caps& caps = gfx::get_device_caps();
     const bool is_direct3d = caps.renderer == bgfx::RendererType::Direct3D11 || caps.renderer == bgfx::RendererType::Direct3D12;
-    return is_direct3d ? std::min<uint64_t>(caps.max_storage_buffer_size, max_view_bytes) : caps.max_storage_buffer_size;
+    const uint64_t most = is_direct3d ? std::min<uint64_t>(caps.max_storage_buffer_size, max_view_bytes) : caps.max_storage_buffer_size;
+    constexpr uint64_t row_bytes = 4 * sizeof(uint32_t);
+    return most > row_bytes ? most / row_bytes * row_bytes - row_bytes : 0;
 }
 
 /// Destroys a bgfx handle when it is valid and invalidates it.

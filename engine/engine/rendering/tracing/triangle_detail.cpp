@@ -1,7 +1,5 @@
 #include "triangle_detail.h"
 
-#include <engine/rendering/gpu_resource_utils.h>
-#include <graphics/eviction.h>
 #include <math/matrix_scale.hpp>
 
 #include <algorithm>
@@ -15,8 +13,6 @@ namespace unravel
 namespace
 {
 
-/// The part of the device's memory the scene's triangles may take: one in this many.
-constexpr uint64_t traced_memory_divisor = 2;
 /// The nearest a view counts as, in metres: from inside a submesh's bounds its errors would show infinitely large.
 constexpr float nearest_view_distance = 0.1f;
 /// The share the largest error of what changes falls to when another choice shows better (shows_better).
@@ -50,10 +46,10 @@ auto get_full_bytes(hpp::span<const detail_demand> demands) -> triangle_bytes
     return full;
 }
 
-/// What a choice has taken of a budget so far.
-struct detail_room
+/// What a choice has taken of its room so far.
+struct detail_usage
 {
-    const triangle_budget& budget;
+    const triangle_bytes& room;
     triangle_bytes used;
 
     /// Takes @p more in place of @p less when that fits.
@@ -62,14 +58,14 @@ struct detail_room
         triangle_bytes sum = used;
         sum -= less;
         sum += more;
-        const bool fits = budget.holds(sum);
+        const bool fits = room.holds(sum);
         used = fits ? sum : used;
         return fits;
     }
 };
 
 /// Every demand at its coarsest LOD, the ones that show largest first; one that finds no room is left out.
-auto take_coarsest_lods(hpp::span<const detail_demand> demands, detail_room& room) -> std::vector<uint32_t>
+auto take_coarsest_lods(hpp::span<const detail_demand> demands, detail_usage& usage) -> std::vector<uint32_t>
 {
     std::vector<size_t> largest_first(demands.size());
     std::iota(largest_first.begin(), largest_first.end(), size_t(0));
@@ -83,7 +79,7 @@ auto take_coarsest_lods(hpp::span<const detail_demand> demands, detail_room& roo
     for(const size_t index : largest_first)
     {
         const auto& sizes = demands[index].submesh->lods;
-        if(!sizes.empty() && room.try_swap({}, sizes.back().extent.get_bytes()))
+        if(!sizes.empty() && usage.try_swap({}, sizes.back().extent.get_bytes()))
         {
             lods[index] = uint32_t(sizes.size() - 1);
         }
@@ -92,11 +88,6 @@ auto take_coarsest_lods(hpp::span<const detail_demand> demands, detail_room& roo
 }
 
 } // namespace
-
-auto triangle_budget::holds(const triangle_bytes& bytes) const -> bool
-{
-    return bytes.trees <= buffer_bytes && bytes.vertices <= buffer_bytes && bytes.get_total() <= total_bytes;
-}
 
 auto get_shown_unit(const math::bbox& bounds, const math::mat4& world, const math::vec3& view_position) -> float
 {
@@ -128,15 +119,15 @@ auto shows_better(hpp::span<const detail_demand> demands, hpp::span<const uint32
     return last_error > 0.0f && next_error <= last_error * better_error_share;
 }
 
-auto choose_triangle_detail(hpp::span<const detail_demand> demands, const triangle_budget& budget, float wanted_error)
+auto choose_triangle_detail(hpp::span<const detail_demand> demands, const triangle_bytes& room, float wanted_error)
     -> std::vector<uint32_t>
 {
-    if(wanted_error <= 0.0f && budget.holds(get_full_bytes(demands)))
+    if(wanted_error <= 0.0f && room.holds(get_full_bytes(demands)))
     {
         return take_full_detail(demands);
     }
-    detail_room room{budget, {}};
-    std::vector<uint32_t> lods = take_coarsest_lods(demands, room);
+    detail_usage usage{room, {}};
+    std::vector<uint32_t> lods = take_coarsest_lods(demands, usage);
 
     // By shown error, then by shown size, then the one that came first.
     using candidate = std::pair<float, size_t>;
@@ -173,23 +164,13 @@ auto choose_triangle_detail(hpp::span<const detail_demand> demands, const triang
         const auto& sizes = demands[index].submesh->lods;
         const uint32_t lod = lods[index];
         // One that does not fit stays as it is: what room is left may still do for others.
-        if(room.try_swap(sizes[lod].extent.get_bytes(), sizes[lod - 1].extent.get_bytes()))
+        if(usage.try_swap(sizes[lod].extent.get_bytes(), sizes[lod - 1].extent.get_bytes()))
         {
             lods[index] = lod - 1;
             add_candidate(index);
         }
     }
     return lods;
-}
-
-auto get_device_triangle_budget() -> triangle_budget
-{
-    triangle_budget budget;
-    budget.buffer_bytes = gpu_resource::get_max_uint4_buffer_bytes();
-    const uint64_t device_bytes = gfx::eviction::current_budget().hard_limit_bytes;
-    // Without a budget the device's memory is not known.
-    budget.total_bytes = device_bytes > 0 ? device_bytes / traced_memory_divisor : budget.buffer_bytes * 2;
-    return budget;
 }
 
 } // namespace unravel

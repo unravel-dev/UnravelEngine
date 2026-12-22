@@ -14,7 +14,11 @@
  *     the farthest vertex of the full detail from its surface;
  *   - a mesh's file gives back what was written, the coarsest LODs first, and nothing for another mesh's, a damaged or a
  *     missing file;
- *   - the chosen LODs never pass the budget, keep the full detail while all fits, take detail where its loss shows least,
+ *   - ranges of a buffer are handed out without overlap, wherever there is a gap, and all of it when nothing was given back;
+ *   - a pool's size follows what the scene needs and the device allows, does not flip, and seldom changes while a scene loads;
+ *   - whatever is wanted, read late, lost or dropped in between, the pool ends up holding the rows of every LOD that is
+ *     wanted, never two in one place, without more read ahead or uploaded a frame than allowed;
+ *   - the chosen LODs never pass their room, keep the full detail while all fits, take detail where its loss shows least,
  *     leave no room unused, and never show a larger error for more room; an error shows by its distance and scale.
  */
 
@@ -24,6 +28,9 @@
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/tracing/traced_mesh.h>
 #include <engine/rendering/tracing/triangle_detail.h>
+#include <engine/rendering/tracing/triangle_pool.h>
+#include <engine/rendering/tracing/triangle_residency.h>
+#include <engine/rendering/free_ranges.h>
 #include <engine/rendering/tracing/world_triangle_rows.h>
 
 #include <raytracing/triangle_scene.h>
@@ -313,9 +320,8 @@ void test_packed_rows_find_the_placed_triangles()
         check(extent.tree_rows == item.geometry.trees.size() &&
                   size_t(extent.vertex_slots) * triangle_rows::vertex == item.geometry.vertices.size(),
               "a geometry has the rows its extent says");
-        starts.push_back(place_triangle_submesh(extent,
-                                                uint32_t(scene.trees.size()),
-                                                uint32_t(scene.vertices.size() / triangle_rows::vertex)));
+        starts.push_back(place_triangle_submesh(
+            extent, {uint32_t(scene.trees.size()), uint32_t(scene.vertices.size() / triangle_rows::vertex)}));
         scene.trees.insert(scene.trees.end(), item.geometry.trees.begin(), item.geometry.trees.end());
         scene.vertices.insert(scene.vertices.end(), item.geometry.vertices.begin(), item.geometry.vertices.end());
     }
@@ -753,11 +759,10 @@ auto make_submesh(uint32_t size, uint32_t lod_count) -> traced_submesh
     return made;
 }
 
-/// Room for @p buffer_size rows of trees and slots of vertices in each buffer, and @p total_size in both.
-auto make_budget(uint64_t buffer_size, uint64_t total_size) -> triangle_budget
+/// Room for @p tree_rows rows of trees and @p vertex_slots slots of vertices.
+auto make_room(uint64_t tree_rows, uint64_t vertex_slots) -> triangle_bytes
 {
-    // A slot is three rows.
-    return {buffer_size * triangle_rows::vertex * sizeof(triangle_row), total_size * 4 * sizeof(triangle_row)};
+    return {tree_rows * sizeof(triangle_row), vertex_slots * triangle_rows::vertex * sizeof(triangle_row)};
 }
 
 auto get_chosen_bytes(const std::vector<detail_demand>& demands, const std::vector<uint32_t>& lods) -> triangle_bytes
@@ -811,8 +816,8 @@ void test_detail_is_chosen_where_it_shows()
     const traced_submesh half = make_submesh(400, 3);
     const traced_submesh single = make_submesh(800, 1);
     const traced_submesh untraced;
-    const triangle_budget thousand = make_budget(1000, 1000);
-    const triangle_budget roomy = make_budget(2000, 2000);
+    const triangle_bytes thousand = make_room(1000, 1000);
+    const triangle_bytes roomy = make_room(2000, 2000);
     const std::vector<detail_demand> pair = {{&whole, 1.0f}, {&whole, 5.0f}};
     check(choose_triangle_detail(pair, roomy, 0.0f) == chosen{0, 0}, "submeshes that all fit keep their full detail");
     check(choose_triangle_detail({}, thousand, 0.0f).empty(), "no submeshes need no choice");
@@ -823,7 +828,7 @@ void test_detail_is_chosen_where_it_shows()
     check(choose_triangle_detail(plain, thousand, 0.0f) == chosen{out, 0}, "without LODs the one that shows smaller is left out");
     const std::vector<detail_demand> with_untraced = {{&untraced, 9.0f}, {&half, 1.0f}};
     check(choose_triangle_detail(with_untraced, thousand, 0.0f) == chosen{out, 0}, "one that rays do not meet is left out");
-    check(choose_triangle_detail(with_untraced, make_budget(200, 200), 0.0f) == chosen{out, 1}, "also when not all fits");
+    check(choose_triangle_detail(with_untraced, make_room(200, 200), 0.0f) == chosen{out, 1}, "also when not all fits");
     check(choose_triangle_detail(pair, roomy, 1.5f) == chosen{1, 0}, "an error that shows less than wanted stays");
     check(choose_triangle_detail(pair, roomy, 20.0f) == chosen{2, 2}, "and so do all of them for a large one");
     traced_submesh flat = make_submesh(400, 3);
@@ -831,16 +836,16 @@ void test_detail_is_chosen_where_it_shows()
     flat.lods[2].error = 0.0f;
     const std::vector<detail_demand> flats = {{&flat, 1.0f}, {&single, 9.0f}};
     check(choose_triangle_detail(flats, roomy, 0.0f) == chosen{0, 0}, "a wanted error of 0 is the full detail of a flat submesh too");
-    check(choose_triangle_detail(flats, make_budget(1210, 1210), 0.0f) == chosen{0, 0} &&
-              choose_triangle_detail(flats, make_budget(950, 950), 0.0f) == chosen{1, 0},
+    check(choose_triangle_detail(flats, make_room(1210, 1210), 0.0f) == chosen{0, 0} &&
+              choose_triangle_detail(flats, make_room(950, 950), 0.0f) == chosen{1, 0},
           "or as much of it as fits");
     check(choose_triangle_detail(flats, roomy, 0.1f) == chosen{2, 0}, "any other takes the coarsest LOD without an error");
     traced_submesh deep = make_submesh(400, 2);
     deep.lods[0].extent.tree_rows = 2700;
     deep.lods[1].extent.tree_rows = 600;
     const std::vector<detail_demand> trees = {{&deep, 2.0f}, {&deep, 1.0f}};
-    check(choose_triangle_detail(trees, make_budget(1200, 9000), 0.0f) == chosen{0, 1}, "one full buffer limits what the total still has room for");
-    check(choose_triangle_detail(pair, {0, 0}, 0.0f) == chosen{out, out}, "a device without storage buffers holds nothing");
+    check(choose_triangle_detail(trees, make_room(3600, 9000), 0.0f) == chosen{0, 1}, "one full buffer limits what the other still has room for");
+    check(choose_triangle_detail(pair, {}, 0.0f) == chosen{out, out}, "a device without storage buffers holds nothing");
 }
 
 /// The largest error @p demands show at the LODs @p lods.
@@ -854,11 +859,11 @@ auto get_largest_error(const std::vector<detail_demand>& demands, const std::vec
     return largest;
 }
 
-void test_choices_stay_within_the_budget()
+void test_choices_stay_within_their_room()
 {
-    std::printf("test_choices_stay_within_the_budget\n");
+    std::printf("test_choices_stay_within_their_room\n");
     std::mt19937 random(11u);
-    uint32_t over_budget = 0;
+    uint32_t over_room = 0;
     uint32_t wasted = 0;
     uint32_t left_out_early = 0;
     uint32_t worse_with_more = 0;
@@ -873,12 +878,12 @@ void test_choices_stay_within_the_budget()
             submesh = make_submesh(1 + random() % 10000, 1 + random() % 5);
             demands.push_back({&submesh, float(1 + random() % 64) / 8.0f});
         }
-        const uint64_t buffer_size = 1 + random() % 20000;
-        const uint64_t total_size = 1 + random() % 20000;
-        const triangle_budget budget = make_budget(buffer_size, total_size);
-        const auto chosen = choose_triangle_detail(demands, budget, 0.0f);
+        const uint64_t tree_rows = 1 + random() % 20000;
+        const uint64_t vertex_slots = 1 + random() % 20000;
+        const triangle_bytes room = make_room(tree_rows, vertex_slots);
+        const auto chosen = choose_triangle_detail(demands, room, 0.0f);
         const triangle_bytes used = get_chosen_bytes(demands, chosen);
-        over_budget += budget.holds(used) ? 0u : 1u;
+        over_room += room.holds(used) ? 0u : 1u;
         const bool has_left_out = std::count(chosen.begin(), chosen.end(), triangle_lod_left_out) > 0;
         triangle_bytes coarsest;
         for(size_t index = 0; index < demands.size(); ++index)
@@ -893,19 +898,458 @@ void test_choices_stay_within_the_budget()
                 triangle_bytes more = used;
                 more -= lods[lod].extent.get_bytes();
                 more += lods[lod - 1].extent.get_bytes();
-                wasted += budget.holds(more) ? 1u : 0u;
+                wasted += room.holds(more) ? 1u : 0u;
             }
         }
-        left_out_early += has_left_out && budget.holds(coarsest) ? 1u : 0u;
-        const auto with_more = choose_triangle_detail(demands, make_budget(buffer_size * 3 / 2, total_size * 3 / 2), 0.0f);
+        left_out_early += has_left_out && room.holds(coarsest) ? 1u : 0u;
+        const auto with_more = choose_triangle_detail(demands, make_room(tree_rows * 3 / 2, vertex_slots * 3 / 2), 0.0f);
         worse_with_more += get_largest_error(demands, with_more) > get_largest_error(demands, chosen) ? 1u : 0u;
     }
     std::printf("  2000 scenes: %u submeshes simplified, %u left out\n", simplified, left_out);
-    check(simplified > 500 && left_out > 500, "the scenes meaningfully pass their budgets");
-    check_eq(over_budget, 0, "no choice passes its budget");
+    check(simplified > 500 && left_out > 500, "the scenes meaningfully pass their room");
+    check_eq(over_room, 0, "no choice passes its room");
     check_eq(wasted, 0, "no submesh that gave detail up had the room for its next finer LOD");
     check_eq(left_out_early, 0, "nothing is left out while the coarsest LODs fit");
     check_eq(worse_with_more, 0, "more room never shows a larger error");
+}
+
+void test_ranges_never_overlap()
+{
+    std::printf("test_ranges_never_overlap\n");
+    std::mt19937 random(31u);
+    constexpr uint32_t count = 5003;
+    free_ranges ranges(count);
+    check_eq(ranges.get_count(), count, "it has the units it was made with");
+    std::vector<std::pair<uint32_t, uint32_t>> held;
+    std::vector<bool> is_taken(count, false);
+    // Marks a run and counts the units that were already so, or lie past the end.
+    const auto mark = [&](uint32_t first, uint32_t size, bool value)
+    {
+        uint32_t wrong = 0;
+        for(uint32_t unit = first; unit < first + size; ++unit)
+        {
+            const bool is_wrong = unit >= count || is_taken[unit] == value;
+            wrong += is_wrong ? 1u : 0u;
+            if(!is_wrong)
+            {
+                is_taken[unit] = value;
+            }
+        }
+        return wrong;
+    };
+    const auto has_gap = [&](uint32_t size)
+    {
+        uint32_t run = 0;
+        return std::any_of(is_taken.begin(),
+                           is_taken.end(),
+                           [&](bool value)
+                           {
+                               run = value ? 0u : run + 1u;
+                               return run >= size;
+                           });
+    };
+    uint32_t wrong_units = 0;
+    uint32_t wrong_used = 0;
+    uint32_t refused = 0;
+    uint32_t wrongly_answered = 0;
+    for(uint32_t round = 0; round < 4000; ++round)
+    {
+        if(!held.empty() && random() % 5 < 2)
+        {
+            std::swap(held[random() % held.size()], held.back());
+            const auto [first, size] = held.back();
+            held.pop_back();
+            ranges.free(first, size);
+            wrong_units += mark(first, size, false);
+        }
+        else
+        {
+            const uint32_t size = 1 + random() % 300;
+            const bool is_possible = has_gap(size);
+            const auto first = ranges.allocate(size);
+            refused += first ? 0u : 1u;
+            wrongly_answered += first.has_value() == is_possible ? 0u : 1u;
+            if(first)
+            {
+                held.emplace_back(*first, size);
+                wrong_units += mark(*first, size, true);
+            }
+        }
+        wrong_used += ranges.get_used() == uint32_t(std::count(is_taken.begin(), is_taken.end(), true)) ? 0u : 1u;
+    }
+    std::printf("  4000 changes, %zu held at the end, %u refused\n", held.size(), refused);
+    check(refused > 100, "it meaningfully runs full");
+    check_eq(wrong_units, 0, "nothing handed out overlaps or lies outside");
+    check_eq(wrongly_answered, 0, "a run is found exactly when there is a gap for it");
+    check_eq(wrong_used, 0, "it says how many units are taken");
+    free_ranges fresh(count);
+    uint32_t left = count;
+    bool is_all_given = true;
+    while(left > 0)
+    {
+        const uint32_t size = std::min(left, uint32_t(1 + random() % 300));
+        is_all_given = is_all_given && fresh.allocate(size).has_value();
+        left -= size;
+    }
+    check(is_all_given && !fresh.allocate(1), "a fresh one gives all of its units, in runs of any size, and no more");
+}
+
+void test_pool_size_follows_the_scene()
+{
+    std::printf("test_pool_size_follows_the_scene\n");
+    constexpr uint64_t mib = 1024 * 1024;
+    const triangle_budget device{2048 * mib, 4000 * mib};
+    const triangle_bytes sponza{285 * mib, 207 * mib};
+    const triangle_bytes size = get_pool_size(sponza, device, {});
+    check(size.holds(sponza) && size.get_total() < sponza.get_total() * 3 / 2, "a pool holds its scene and some spare");
+    check(size.trees % sizeof(triangle_row) == 0 && size.vertices % (triangle_rows::vertex * sizeof(triangle_row)) == 0, "in whole rows and slots");
+    check(needs_other_pool({}, sponza, device) && !needs_other_pool(size, sponza, device), "a scene without a pool needs one, and that one does");
+    check(!needs_other_pool(size, {290 * mib, 210 * mib}, device), "so it does when the scene grows into the spare");
+    const triangle_bytes larger{400 * mib, 300 * mib};
+    check(needs_other_pool(size, larger, device) && get_pool_size(larger, device, size).trees >= size.trees * 2,
+          "a scene that outgrows it needs one of twice the size");
+    check(!needs_other_pool(size, {100 * mib, 80 * mib}, device) && needs_other_pool(size, {30 * mib, 20 * mib}, device),
+          "a smaller scene keeps it, a far smaller one does not");
+    check(needs_other_pool({}, {}, device) && !needs_other_pool(size, {}, device), "an empty scene keeps the pool there is");
+
+    const triangle_bytes giant{9000 * mib, 3000 * mib};
+    const triangle_bytes most = get_pool_size(giant, device, {});
+    check(device.holds(most) && most.get_total() > device.total_bytes * 3 / 4, "a giant scene gets nearly all the budget");
+    check(!needs_other_pool(most, giant, device), "and does not ask for another pool");
+    check(!needs_other_pool(most, giant, {2048 * mib, 3800 * mib}), "also when the budget falls a little");
+    check(needs_other_pool(most, giant, {2048 * mib, 2000 * mib}), "but when it falls a lot");
+    const triangle_budget tight{2048 * mib, 1143 * mib};
+    const triangle_bytes first = get_pool_size({400 * mib, 288 * mib}, tight, {});
+    const triangle_bytes grown{510 * mib, 370 * mib};
+    check(!first.holds(grown) && needs_other_pool(first, grown, tight) && get_pool_size(grown, tight, first).holds(grown),
+          "a scene that grew gets a pool that holds it whenever there is one, however little larger");
+    const triangle_bytes lopsided{1800 * mib, 1300 * mib};
+    check(get_pool_size(lopsided, {2048 * mib, 3600 * mib}, {}).holds(lopsided), "a scene that just fits is held whole, whichever buffer is near its limit");
+    const triangle_budget narrow{100 * mib, 4000 * mib};
+    const triangle_bytes narrowed = get_pool_size(sponza, narrow, {});
+    check(narrow.holds(narrowed) && !needs_other_pool(narrowed, sponza, narrow), "no buffer is larger than the device allows");
+    const triangle_bytes room = get_choice_room(most, giant);
+    check(room.trees < most.trees && room.vertices < most.vertices && most.holds(room), "a scene that does not fit leaves some of its pool free");
+    check(get_choice_room(size, sponza).holds(size), "one that fits may take all of it");
+
+    std::mt19937 random(5u);
+    uint32_t flips = 0;
+    uint32_t past_budget = 0;
+    uint32_t cut_short = 0;
+    for(uint32_t round = 0; round < 5000; ++round)
+    {
+        const auto draw = [&]()
+        {
+            // Whole rows and slots, as every scene takes.
+            return make_room(uint64_t(random()) / 16 * (random() % 4), uint64_t(random()) / 48 * (random() % 4));
+        };
+        const triangle_budget budget{mib + uint64_t(random()), 2 * mib + uint64_t(random()) * 2};
+        const triangle_bytes full = draw();
+        const triangle_bytes made = get_pool_size(full, budget, get_pool_size(draw(), budget, {}));
+        past_budget += budget.holds(made) ? 0u : 1u;
+        const uint64_t allowed = budget.total_bytes - budget.total_bytes / 8;
+        const bool is_possible = full.trees <= budget.buffer_bytes && full.vertices <= budget.buffer_bytes && full.get_total() <= allowed;
+        cut_short += is_possible && !made.holds(full) ? 1u : 0u;
+        flips += needs_other_pool(made, full, budget) && made.get_total() / 4 <= get_pool_size(full, budget, made).get_total() ? 1u : 0u;
+    }
+    check_eq(past_budget, 0, "no pool is past its budget");
+    check_eq(cut_short, 0, "every scene that can be held whole is");
+    check_eq(flips, 0, "a pool of the size a scene gets never asks for another one at once");
+
+    triangle_bytes pool;
+    uint32_t pools = 0;
+    for(uint64_t wave = 0; wave <= 50; ++wave)
+    {
+        const triangle_bytes arrived{sponza.trees * wave / 50, sponza.vertices * wave / 50};
+        if(needs_other_pool(pool, arrived, device))
+        {
+            pool = get_pool_size(arrived, device, pool);
+            ++pools;
+        }
+    }
+    std::printf("  a scene of 492 MiB that comes in 50 waves gets %u pools, the last one of %llu MiB\n",
+                pools,
+                (unsigned long long)(pool.get_total() / mib));
+    check(pool.holds(sponza) && pools <= 8, "a scene that comes bit by bit gets few pools on the way");
+}
+
+/// A mesh of @p submesh_count submeshes with up to four LODs each, sizes drawn from @p random; the last submesh has none.
+auto make_streamed_mesh(std::mt19937& random, uint32_t submesh_count) -> std::shared_ptr<const traced_mesh>
+{
+    auto made = std::make_shared<traced_mesh>();
+    for(uint32_t index = 0; index < submesh_count; ++index)
+    {
+        traced_submesh& submesh = made->submeshes.emplace_back();
+        uint32_t size = 40 + random() % 400;
+        const uint32_t lod_count = index + 1 == submesh_count ? 0 : 1 + random() % 4;
+        for(uint32_t lod = 0; lod < lod_count; ++lod)
+        {
+            traced_lod& added = submesh.lods.emplace_back();
+            added.extent.tree_rows = size + random() % 8;
+            added.extent.vertex_slots = size / 2 + 1;
+            size /= 2;
+        }
+    }
+    return made;
+}
+
+/// Rows for @p request whose bytes tell them from those of every other LOD.
+auto make_marked_rows(const lod_request& request) -> triangle_rows_backing
+{
+    const triangle_bytes bytes = request.get_extent().get_bytes();
+    const auto mark = uint8_t(std::hash<const void*>()(request.mesh.get()) / 64 * 31 + request.submesh * 7 + request.lod + 1);
+    return {std::make_shared<std::vector<uint8_t>>(size_t(bytes.trees), mark),
+            std::make_shared<std::vector<uint8_t>>(size_t(bytes.vertices), uint8_t(mark ^ 0x5a))};
+}
+
+/// A pool in plain memory behind a triangle_residency, whose reads take as long as the test likes.
+struct streamed_scene
+{
+    static constexpr uint64_t row_bytes = sizeof(triangle_row);
+    static constexpr uint64_t slot_bytes = triangle_rows::vertex * row_bytes;
+    static constexpr uint64_t max_ahead = 60000;
+    static constexpr uint64_t max_upload = 20000;
+
+    triangle_residency residency;
+    std::vector<uint8_t> trees;
+    std::vector<uint8_t> vertices;
+    std::vector<std::shared_ptr<resident_mesh>> meshes;
+    std::vector<lod_request> reading;
+    uint32_t requests = 0;
+    uint32_t over_ahead = 0;
+    uint32_t over_upload = 0;
+    uint32_t lost_while_replaced = 0;
+
+    explicit streamed_scene(const triangle_bytes& capacity)
+        : trees(size_t(capacity.trees))
+        , vertices(size_t(capacity.vertices))
+    {
+        residency.reset(capacity);
+    }
+
+    /// One frame, in which each read ends with a chance of one in @p slowness; one in @p damage of those gives no rows.
+    void run_frame(std::mt19937& random, uint32_t slowness, uint32_t damage)
+    {
+        uint64_t ahead = 0;
+        for(lod_request& request : residency.take_requests(max_ahead))
+        {
+            reading.push_back(std::move(request));
+            ++requests;
+        }
+        for(const lod_request& request : reading)
+        {
+            ahead += request.get_extent().get_bytes().get_total();
+        }
+        over_ahead += ahead > max_ahead && reading.size() > 1 ? 1u : 0u;
+        for(size_t index = 0; index < reading.size();)
+        {
+            if(random() % slowness != 0)
+            {
+                ++index;
+                continue;
+            }
+            const bool is_damaged = damage > 0 && random() % damage == 0;
+            residency.add_rows({reading[index], is_damaged ? triangle_rows_backing{} : make_marked_rows(reading[index])});
+            reading.erase(reading.begin() + ptrdiff_t(index));
+        }
+        uint64_t uploaded = 0;
+        uint32_t uploads = 0;
+        residency.place_rows(max_upload,
+                             [&](const triangle_place& place, const triangle_rows_backing& rows)
+                             {
+                                 std::copy(rows.trees->begin(), rows.trees->end(), trees.begin() + ptrdiff_t(place.tree_row * row_bytes));
+                                 std::copy(rows.vertices->begin(), rows.vertices->end(), vertices.begin() + ptrdiff_t(place.vertex_slot * slot_bytes));
+                                 uploaded += rows.trees->size() + rows.vertices->size();
+                                 ++uploads;
+                             });
+        over_upload += uploads > 1 && uploaded > max_upload ? 1u : 0u;
+    }
+
+    /// The submeshes whose rows in the pool are not those of the LOD it says it holds.
+    auto count_wrong_rows() const -> uint32_t
+    {
+        uint32_t wrong = 0;
+        for(const auto& mesh : meshes)
+        {
+            for(uint32_t index = 0; index < uint32_t(mesh->submeshes.size()); ++index)
+            {
+                const resident_submesh& submesh = mesh->submeshes[index];
+                if(submesh.held == triangle_lod_left_out)
+                {
+                    continue;
+                }
+                const triangle_rows_backing rows = make_marked_rows({mesh, index, submesh.held});
+                const bool is_same =
+                    std::equal(rows.trees->begin(), rows.trees->end(), trees.begin() + ptrdiff_t(submesh.place.tree_row * row_bytes)) &&
+                    std::equal(rows.vertices->begin(), rows.vertices->end(), vertices.begin() + ptrdiff_t(submesh.place.vertex_slot * slot_bytes));
+                wrong += is_same ? 0u : 1u;
+            }
+        }
+        return wrong;
+    }
+
+    auto count_not_held() const -> uint32_t
+    {
+        uint32_t missing = 0;
+        for(const auto& mesh : meshes)
+        {
+            for(const resident_submesh& submesh : mesh->submeshes)
+            {
+                missing += submesh.held == submesh.wanted ? 0u : 1u;
+            }
+        }
+        return missing;
+    }
+
+    /// Wants a random LOD of every submesh with a chance of one in @p chance, as far as all that is wanted takes no more than
+    /// @p room.
+    void want_some(std::mt19937& random, uint32_t chance, const triangle_bytes& room)
+    {
+        triangle_bytes wanted;
+        for(const auto& mesh : meshes)
+        {
+            for(uint32_t index = 0; index < uint32_t(mesh->submeshes.size()); ++index)
+            {
+                const auto& lods = mesh->traced->submeshes[index].lods;
+                uint32_t lod = mesh->submeshes[index].wanted;
+                if(!lods.empty() && random() % chance == 0)
+                {
+                    lod = random() % 6 == 0 ? triangle_lod_left_out : random() % uint32_t(lods.size());
+                }
+                triangle_bytes sum = wanted;
+                sum += lod == triangle_lod_left_out ? triangle_bytes{} : lods[lod].extent.get_bytes();
+                lod = room.holds(sum) ? lod : triangle_lod_left_out;
+                wanted = room.holds(sum) ? sum : wanted;
+                residency.want(*mesh, index, lod);
+            }
+        }
+    }
+};
+
+void test_wanted_lods_come_into_the_pool()
+{
+    std::printf("test_wanted_lods_come_into_the_pool\n");
+    std::mt19937 random(77u);
+    const triangle_bytes capacity = make_room(3000, 1700);
+    streamed_scene scene(capacity);
+    triangle_bytes room = capacity;
+    room.trees -= room.trees / 8;
+    room.vertices -= room.vertices / 8;
+    uint32_t wrong_rows = 0;
+    uint32_t not_settled = 0;
+    uint32_t not_held = 0;
+    uint32_t vanished = 0;
+    uint32_t needless_requests = 0;
+    for(uint32_t round = 0; round < 300; ++round)
+    {
+        if(scene.meshes.size() < 3 || (random() % 4 == 0 && scene.meshes.size() < 9))
+        {
+            scene.meshes.push_back(scene.residency.add_mesh(make_streamed_mesh(random, 2 + random() % 5)));
+        }
+        else if(random() % 5 == 0)
+        {
+            const size_t gone = random() % scene.meshes.size();
+            scene.residency.remove_mesh(*scene.meshes[gone]);
+            scene.meshes.erase(scene.meshes.begin() + ptrdiff_t(gone));
+        }
+        if(random() % 25 == 0)
+        {
+            scene.residency.reset(capacity);
+        }
+        scene.want_some(random, 1 + random() % 4, room);
+        const uint32_t slowness = 1 + random() % 6;
+        const uint32_t frames = random() % 3 == 0 ? 200 : random() % 12;
+        for(uint32_t frame = 0; frame < frames; ++frame)
+        {
+            scene.run_frame(random, slowness, round % 3 == 0 ? 10u : 0u);
+            wrong_rows += scene.count_wrong_rows();
+        }
+        if(frames == 200)
+        {
+            not_settled += scene.residency.is_settled() ? 0u : 1u;
+            not_held += scene.count_not_held();
+            const uint32_t before = scene.requests;
+            scene.run_frame(random, 1, 0);
+            needless_requests += scene.requests - before;
+        }
+    }
+    // While nothing else changes, a submesh keeps what it has until what replaces it is there, given room for both.
+    streamed_scene roomy(make_room(30000, 17000));
+    roomy.meshes.push_back(roomy.residency.add_mesh(make_streamed_mesh(random, 12)));
+    for(uint32_t round = 0; round < 40; ++round)
+    {
+        for(uint32_t index = 0; index + 1 < 12; ++index)
+        {
+            roomy.residency.want(*roomy.meshes[0], index, random() % uint32_t(roomy.meshes[0]->traced->submeshes[index].lods.size()));
+        }
+        for(uint32_t frame = 0; frame < 30; ++frame)
+        {
+            roomy.run_frame(random, 3, 0);
+            const auto& submeshes = roomy.meshes[0]->submeshes;
+            vanished += round > 0 ? uint32_t(std::count_if(submeshes.begin(), submeshes.end() - 1, [](const resident_submesh& item) { return item.held == triangle_lod_left_out; })) : 0u;
+        }
+    }
+    std::printf("  300 rounds, %u reads\n", scene.requests);
+    check(scene.requests > 500, "the scene meaningfully changes");
+    check_eq(wrong_rows, 0, "at any time the pool holds the rows of the LODs it says, whatever moved in between");
+    check_eq(not_settled, 0, "given time it settles");
+    check_eq(not_held, 0, "and then holds every LOD that is wanted");
+    check_eq(needless_requests, 0, "and reads nothing more");
+    check_eq(vanished, 0, "a submesh is there until the LOD that replaces it is");
+    check_eq(scene.over_ahead + roomy.over_ahead, 0, "no more is read ahead than allowed");
+    check_eq(scene.over_upload + roomy.over_upload, 0, "no more is uploaded a frame than allowed");
+}
+
+void test_missing_submeshes_are_read_first()
+{
+    std::printf("test_missing_submeshes_are_read_first\n");
+    traced_mesh sizes;
+    sizes.submeshes = {make_submesh(400, 3), make_submesh(400, 3), make_submesh(80, 1)};
+    triangle_residency residency;
+    residency.reset(make_room(4000, 4000));
+    const auto mesh = residency.add_mesh(std::make_shared<const traced_mesh>(sizes));
+    const auto run = [&]()
+    {
+        for(;;)
+        {
+            const auto requests = residency.take_requests(1u << 30);
+            if(requests.empty())
+            {
+                break;
+            }
+            for(const lod_request& request : requests)
+            {
+                residency.add_rows({request, make_marked_rows(request)});
+            }
+            residency.place_rows(1u << 30, [](const triangle_place&, const triangle_rows_backing&) {});
+        }
+    };
+    residency.want(*mesh, 0, 2);
+    residency.want(*mesh, 1, 0);
+    run();
+    check(residency.is_settled() && mesh->submeshes[0].held == 2 && mesh->submeshes[1].held == 0, "two submeshes are in the pool");
+    residency.want(*mesh, 0, 0);
+    residency.want(*mesh, 1, 2);
+    residency.want(*mesh, 2, 0);
+    const auto requests = residency.take_requests(1u << 30);
+    require(requests.size() == 3, "all three changes are read");
+    check(requests[0].submesh == 2 && requests[1].submesh == 1 && requests[2].submesh == 0,
+          "the one the pool holds nothing of first, then the one that gives room back, then the one that takes more");
+    residency.want(*mesh, 0, 1);
+    const auto again = residency.take_requests(1u << 30);
+    check(again.size() == 1 && again[0].submesh == 0 && again[0].lod == 1, "another choice reads only what it changes");
+    for(const lod_request& request : requests)
+    {
+        residency.add_rows({request, make_marked_rows(request)});
+    }
+    residency.place_rows(1u << 30, [](const triangle_place&, const triangle_rows_backing&) {});
+    check(mesh->submeshes[0].held == 2 && mesh->submeshes[1].held == 2 && mesh->submeshes[2].held == 0,
+          "what was read for the choice before is not taken where it changed");
+    residency.add_rows({again[0], make_marked_rows(again[0])});
+    residency.place_rows(1u << 30, [](const triangle_place&, const triangle_rows_backing&) {});
+    check(mesh->submeshes[0].held == 1 && residency.is_settled(), "and what was read for the new one is");
+    residency.remove_mesh(*mesh);
+    check_eq(residency.get_used().get_total(), 0, "a mesh that is taken out leaves nothing in the pool");
 }
 
 void run_world_triangles_suite(rtti::context& ctx)
@@ -917,9 +1361,13 @@ void run_world_triangles_suite(rtti::context& ctx)
     RUN_CASE(test_mesh_lods_are_packed());
     RUN_CASE(test_skinned_mesh_packs_nothing());
     RUN_CASE(test_mesh_files());
+    RUN_CASE(test_ranges_never_overlap());
+    RUN_CASE(test_pool_size_follows_the_scene());
+    RUN_CASE(test_wanted_lods_come_into_the_pool());
+    RUN_CASE(test_missing_submeshes_are_read_first());
     RUN_CASE(test_errors_show_by_distance_and_scale());
     RUN_CASE(test_detail_is_chosen_where_it_shows());
-    RUN_CASE(test_choices_stay_within_the_budget());
+    RUN_CASE(test_choices_stay_within_their_room());
 }
 
 } // namespace

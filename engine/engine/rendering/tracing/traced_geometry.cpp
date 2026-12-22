@@ -24,13 +24,13 @@ auto traced_extent::get_bytes() const -> triangle_bytes
     return {uint64_t(tree_rows) * sizeof(triangle_row), uint64_t(vertex_slots) * triangle_rows::vertex * sizeof(triangle_row)};
 }
 
-auto place_triangle_submesh(const traced_extent& extent, uint32_t tree_row, uint32_t vertex_slot) -> triangle_submesh
+auto place_triangle_submesh(const traced_extent& extent, const triangle_place& place) -> triangle_submesh
 {
     triangle_submesh placed;
-    placed.first_node_row = tree_row;
-    placed.first_block_row = tree_row + extent.first_block_row;
-    placed.first_vertex = vertex_slot + extent.first_vertex_slot;
-    placed.first_triangle = vertex_slot * triangles_per_slot;
+    placed.first_node_row = place.tree_row;
+    placed.first_block_row = place.tree_row + extent.first_block_row;
+    placed.first_vertex = place.vertex_slot + extent.first_vertex_slot;
+    placed.first_triangle = place.vertex_slot * triangles_per_slot;
     return placed;
 }
 

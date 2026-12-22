@@ -2,6 +2,8 @@
 #include <engine/engine_export.h>
 
 #include "triangle_detail.h"
+#include "triangle_pool.h"
+#include "triangle_residency.h"
 #include "world_triangle_rows.h"
 
 #include <engine/layers/layer_mask.h>
@@ -9,7 +11,7 @@
 
 #include <bgfx/bgfx.h>
 #include <context/context.hpp>
-#include <graphics/eviction.h>
+#include <concurrency/concurrentqueue.h>
 #include <threadpp/thread_pool.h>
 
 #include <atomic>
@@ -27,7 +29,7 @@ class model_component;
 
 /**
  * @brief The scene's own triangles as rays meet them: RT_BACKEND_TRIANGLES of the tracing library
- *        (tracing/rt_world_triangles.sh). A two-level tree over every model, in three GPU buffers.
+ *        (tracing/rt_world_triangles.sh). A two-level tree over every model, in a pool of two buffers and one of instances.
  *
  * Each LOD of each submesh is traced on its own, through its own tree. The first time a model shows a mesh, the thread pool
  * opens the file beside its compiled mesh that keeps them (load_or_build_traced_mesh), or builds them and writes that file
@@ -37,15 +39,17 @@ class model_component;
  * Rays meet each submesh at full detail while all of them fit (get_device_triangle_budget). Past that every submesh keeps its
  * coarsest LOD and the room left goes where the error shows most from the view (choose_triangle_detail). Submeshes are left
  * out only when not even the coarsest LODs fit. A mesh without LODs, and a model whose LODs are meshes of their own, has one
- * detail. What is chosen is read on the thread pool, then replaces the buffers; when only the view asked for it, the scene is
- * traced as it was meanwhile.
+ * detail.
+ *
+ * What is chosen and not in the pool yet is read on the thread pool and comes in a part a frame (triangle_residency); a
+ * submesh is traced as it was until its next LOD is there. A mesh that comes or goes moves nothing else.
  *
  * The owner updates it before anything traces and, while it is ready, binds it for each dispatch that does.
  */
 class ENGINE_EXPORT world_triangles
 {
 public:
-    /// What the submeshes gave up to fit.
+    /// How what is traced falls short of the scene at full detail.
     struct detail_loss
     {
         /// Submeshes traced at a coarser LOD, and submeshes left out, of all rays could meet.
@@ -76,19 +80,20 @@ public:
     void update(rtti::context& ctx, scene& scn, const layer_mask& render_mask, const math::vec3& view_position);
 
     /// Whether the buffers and the materials are those of the scene of the last update; not while meshes are still
-    /// being opened or read, nor while the geometry's buffers make room for new ones.
+    /// being opened, nor while a submesh waits for its first LOD.
     auto is_ready() const -> bool;
 
     /// Meshes still being opened: read from their files, or built.
     auto get_building_meshes() const -> uint32_t;
 
-    /// Whether the scene waits for its geometry to be read.
+    /// Whether the pool does not hold all that is to be traced yet: submeshes, or finer LODs of them.
     auto is_reading() const -> bool;
 
     /// Instances the top tree holds.
     auto get_instance_count() const -> uint32_t;
 
-    /// What the submeshes gave up to fit; nothing while all of them are traced at full detail.
+    /// What the traced submeshes lack: nothing while all of them are traced at full detail. When the scene fits, only until
+    /// it is read (is_reading).
     auto get_detail_loss() const -> const detail_loss&;
 
     /// Changes whenever update uploads something new: an image traced at another revision shows another scene.
@@ -102,15 +107,6 @@ public:
     auto get_materials() const -> const std::vector<material::sptr>&;
 
 private:
-    /// The LOD a submesh is traced at, and where the buffers hold it.
-    struct submesh_place
-    {
-        /// Of its traced_submesh's LODs, or triangle_lod_left_out.
-        uint32_t lod = triangle_lod_left_out;
-        uint32_t tree_row = 0;
-        uint32_t vertex_slot = 0;
-    };
-
     /// A mesh the scene shows.
     struct mesh_entry
     {
@@ -118,10 +114,8 @@ private:
         std::shared_ptr<mesh> source;
         /// Valid while it is opened.
         tpp::shared_future<std::shared_ptr<const traced_mesh>> job;
-        std::shared_ptr<const traced_mesh> traced;
-        /// Per submesh: where the buffers hold it, and where they will once what was chosen last is read.
-        std::vector<submesh_place> places;
-        std::vector<submesh_place> chosen_places;
+        /// What the pool holds of it, once it is open.
+        std::shared_ptr<resident_mesh> resident;
         /// Counts up in the order the meshes came, so what is chosen for them never depends on where they lie in memory.
         uint64_t arrival = 0;
         /// Its first submesh's place among the demands of the last choice.
@@ -129,22 +123,15 @@ private:
         bool is_used = false;
     };
 
-    /// A submesh on its way into the buffers.
-    struct geometry_read
+    /// What the pool threads read, for the main thread to take.
+    struct finished_reads
     {
-        std::shared_ptr<const traced_mesh> source;
-        uint32_t submesh = 0;
-        submesh_place place;
+        moodycamel::ConcurrentQueue<lod_rows> items;
+        /// No one takes them any more.
+        std::atomic<bool> is_cancelled{false};
     };
 
-    /// The rows of both buffers, as bytes.
-    struct geometry_rows
-    {
-        gfx::eviction::backing_buffer trees;
-        gfx::eviction::backing_buffer vertices;
-        /// The meshes whose files no longer gave what they were opened with.
-        std::vector<std::shared_ptr<const traced_mesh>> damaged;
-    };
+    using mesh_map = std::unordered_map<const mesh*, mesh_entry>;
 
     /// A submesh of a mesh, drawn with a material somewhere in the scene.
     struct placed_submesh
@@ -164,37 +151,48 @@ private:
         bool decides = false;
     };
 
+    /// Of what the instances' buffer is made from.
+    struct instance_hashes
+    {
+        /// The submeshes that are traced, where they stand and with which materials.
+        std::size_t placements = 0;
+        /// Where the pool holds them.
+        std::size_t places = 0;
+    };
+
     static auto get_material_traits(const material* mat) -> material_traits;
-    static auto read_geometry(const std::vector<geometry_read>& reads,
-                              const triangle_bytes& bytes,
-                              const std::atomic<bool>& is_cancelled) -> geometry_rows;
-    static void open_mesh(tpp::thread_pool& pool, mesh_entry& entry, const fs::path& compiled_file);
+    static void read_lods(finished_reads& finished, const std::vector<lod_request>& requests);
+    void open_mesh(tpp::thread_pool& pool, mesh_entry& entry, const fs::path& compiled_file);
     void take_opened_meshes();
     void collect_submeshes(rtti::context& ctx, scene& scn, const layer_mask& render_mask);
     auto find_or_add_mesh(tpp::thread_pool& pool, const asset_handle<mesh>& handle) -> mesh_entry*;
     void place_submeshes(mesh_entry& entry, const model& mdl, const model_component& component, const math::mat4& world);
     void drop_unused_meshes();
+    auto forget_mesh(mesh_map::iterator mesh) -> mesh_map::iterator;
     void follow_view(const math::vec3& view_position);
-    auto needs_choice(const triangle_budget& budget) const -> bool;
     auto may_show_better() const -> bool;
-    auto choose_detail(const triangle_budget& budget, bool is_needed) -> bool;
+    void update_choice();
+    void choose_detail(bool is_needed);
     auto make_demands(const std::vector<mesh_entry*>& entries) const -> std::vector<detail_demand>;
     void take_choice(const std::vector<mesh_entry*>& entries, const std::vector<uint32_t>& lods);
+    auto count_loss(uint32_t resident_submesh::*lod) const -> detail_loss;
     auto get_full_bytes() const -> triangle_bytes;
     auto get_meshes_by_arrival() -> std::vector<mesh_entry*>;
-    auto has_geometry() const -> bool;
-    void release_buffers();
     void start_reading(tpp::thread_pool& pool);
-    void cancel_reading();
-    auto follow_reading(tpp::thread_pool& pool) -> bool;
-    void upload_geometry();
-    void reopen_damaged_meshes(const geometry_rows& rows);
-    auto hash_instances() const -> std::size_t;
+    void take_read_lods();
+    void reopen_damaged_mesh(const resident_mesh& damaged);
+    auto is_waiting() const -> bool;
+    auto hash_instances() const -> instance_hashes;
     auto make_instances() const -> std::vector<triangle_instance>;
+    void place_instances(std::vector<triangle_row>& rows) const;
     void upload_instances();
     auto get_material_slot(const material::sptr& mat) -> uint32_t;
 
-    std::unordered_map<const mesh*, mesh_entry> meshes_;
+    mesh_map meshes_;
+    /// The files that were found damaged, which one attempt is made to replace.
+    std::vector<fs::path> damaged_files_;
+    /// Those found damaged again: their meshes are kept in memory.
+    std::vector<fs::path> unusable_files_;
     uint64_t arrivals_ = 0;
     std::vector<placed_submesh> submeshes_;
     std::vector<material::sptr> materials_;
@@ -203,28 +201,24 @@ private:
 
     /// Meshes came or went since the LODs were chosen.
     bool is_choice_due_ = true;
-    /// The bytes the triangles could take when the LODs were chosen.
-    uint64_t chosen_bytes_ = 0;
-    /// What was chosen: a hash of the LOD of every submesh.
-    std::size_t choice_hash_ = 0;
+    /// What the scene takes at full detail.
+    triangle_bytes full_bytes_;
     detail_loss detail_loss_;
+    /// The submeshes the last choice simplified and left out, to say so once.
+    detail_loss chosen_loss_;
     /// The view of the last update and the updates it has held still for.
     math::vec3 view_position_{0.0f};
     uint32_t still_updates_ = 0;
 
-    /// What the instances' buffer holds (hash_instances), to upload only a change.
-    std::size_t instance_hash_ = 0;
+    /// What the instances' buffer holds, to upload only a change.
+    std::vector<triangle_row> instance_rows_;
+    instance_hashes instance_hashes_;
     uint32_t instance_count_ = 0;
     uint64_t revision_ = 0;
 
-    /// The first render frame that may make the geometry's buffers: the memory of those released before is free then.
-    uint32_t upload_frame_ = 0;
-    /// What was chosen while it is read, until the buffers hold it.
-    tpp::shared_future<geometry_rows> reading_;
-    /// Tells the job behind reading_ that no one waits for it.
-    std::shared_ptr<std::atomic<bool>> is_reading_cancelled_;
-    bgfx::VertexBufferHandle tree_buffer_{bgfx::kInvalidHandle};
-    bgfx::VertexBufferHandle vertex_buffer_{bgfx::kInvalidHandle};
+    triangle_pool pool_;
+    triangle_residency residency_;
+    std::shared_ptr<finished_reads> finished_reads_ = std::make_shared<finished_reads>();
     bgfx::VertexBufferHandle instance_buffer_{bgfx::kInvalidHandle};
 };
 

@@ -2468,10 +2468,17 @@ void scene_panel::draw_path_tracer_status(const ImRect& view) const
                                 loss.simplified_submeshes,
                                 loss.submeshes,
                                 loss.left_out_submeshes);
-            tooltip += fmt::format("\n\nThis image is no full reference. The scene's triangles take {} at full detail, more "
-                                   "than the path tracer may use on this GPU. The submeshes whose loss shows least from "
-                                   "here are traced at a lower level of detail, or left out when not even that fits.",
-                                   format_bytes(loss.full.get_total(), 1));
+            if(path_tracer_->get_scene().is_reading())
+            {
+                tooltip += "\n\nThis image is no full reference yet: finer detail is still being read.";
+            }
+            else
+            {
+                tooltip += fmt::format("\n\nThis image is no full reference. The scene's triangles take {} at full detail, more "
+                                       "than the path tracer may use on this GPU. The submeshes whose loss shows least from "
+                                       "here are traced at a lower level of detail, or left out when not even that fits.",
+                                       format_bytes(loss.full.get_total(), 1));
+            }
         }
     }
     const float padding = panel_toolbar::get_overlay_padding();
