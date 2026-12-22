@@ -16,6 +16,7 @@
 #include <bx/string.h>
 #include <concurrency/parallel.h>
 #include <graphics/graphics.h>
+#include <graphics/render_pass.h>
 #include <logging/logging.h>
 
 #define XXH_INLINE_ALL
@@ -35,9 +36,12 @@ namespace
 constexpr uint64_t max_upload_bytes = uint64_t(16) * 1024 * 1024;
 /// What is read and not uploaded yet at most, one LOD of a submesh at least: some frames' worth, so a frame never waits.
 constexpr uint64_t max_read_ahead_bytes = 4 * max_upload_bytes;
+/// What a frame moves within each buffer of the pool at most, one LOD of a submesh at least.
+constexpr uint64_t max_move_bytes = max_upload_bytes;
 /// The updates a view holds still for before the LODs are chosen again for it, while not everything is traced at full
 /// detail: a choice for each step of a moving camera would read much of the scene each time.
 constexpr uint32_t view_settle_updates = 20;
+
 /// The sides of its triangles rays meet a submesh drawn with a material of culling @p cull from: the ones the culling
 /// keeps, by the mesh's own winding, so a mirroring placement keeps its outside.
 auto get_triangle_sides(cull_type cull) -> triangle_sides
@@ -115,6 +119,9 @@ void world_triangles::update(rtti::context& ctx, scene& scn, const layer_mask& r
     }
     take_read_lods();
     start_reading(*ctx.get_cached<threader>().pool);
+    // Every frame, also without a move: the times of the passes after it are told apart by their order.
+    const gfx::render_pass move_pass("Scene Triangles Moves");
+    move_pass.touch();
     if(!pool_.make_when_due())
     {
         return;
@@ -124,6 +131,7 @@ void world_triangles::update(rtti::context& ctx, scene& scn, const layer_mask& r
                           {
                               pool_.upload(place, rows);
                           });
+    pool_.move(move_pass.id, residency_.close_gaps(max_move_bytes));
     if(!is_choice_due_ && !is_waiting())
     {
         upload_instances();
@@ -163,9 +171,7 @@ auto world_triangles::is_waiting() const -> bool
                                                    submeshes_.end(),
                                                    [](const placed_submesh& item)
                                                    {
-                                                       const resident_submesh& submesh = item.source->resident->submeshes[item.submesh];
-                                                       return submesh.wanted != triangle_lod_left_out &&
-                                                              submesh.held == triangle_lod_left_out;
+                                                       return item.source->resident->submeshes[item.submesh].is_missing();
                                                    });
 }
 
@@ -394,6 +400,7 @@ auto world_triangles::may_show_better() const -> bool
     return chosen_loss_.has_any() && still_updates_ == view_settle_updates;
 }
 
+/// What the pool holds with every submesh at full detail.
 auto world_triangles::get_full_bytes() const -> triangle_bytes
 {
     triangle_bytes full;
@@ -401,7 +408,7 @@ auto world_triangles::get_full_bytes() const -> triangle_bytes
     {
         for(const traced_submesh& submesh : entry.resident->traced->submeshes)
         {
-            full += submesh.lods.empty() ? triangle_bytes{} : submesh.lods.front().extent.get_bytes();
+            full += get_resident_bytes(submesh, 0);
         }
     }
     return full;
@@ -458,7 +465,7 @@ void world_triangles::choose_detail(bool is_needed)
     {
         for(const resident_submesh& submesh : entry->resident->submeshes)
         {
-            last_lods.push_back(submesh.wanted);
+            last_lods.push_back(submesh.get_wanted_lod());
         }
     }
     if(is_needed || shows_better(demands, last_lods, lods))
@@ -478,7 +485,7 @@ void world_triangles::take_choice(const std::vector<mesh_entry*>& entries, const
             residency_.want(*entry->resident, index, lods[entry->first_demand + index]);
         }
     }
-    const detail_loss before = std::exchange(chosen_loss_, count_loss(&resident_submesh::wanted));
+    const detail_loss before = std::exchange(chosen_loss_, count_loss(&resident_submesh::get_wanted_lod));
     const bool has_changed = chosen_loss_.simplified_submeshes != before.simplified_submeshes ||
                              chosen_loss_.left_out_submeshes != before.left_out_submeshes;
     if(has_changed && chosen_loss_.has_any())
@@ -487,29 +494,29 @@ void world_triangles::take_choice(const std::vector<mesh_entry*>& entries, const
     }
 }
 
-/// What the submeshes lack at the LODs @p lod names: the ones that are wanted, or the ones the pool holds.
-auto world_triangles::count_loss(uint32_t resident_submesh::*lod) const -> detail_loss
+/// What the submeshes lack at the LODs @p get_lod gives: the ones that are wanted, or the ones that are traced.
+auto world_triangles::count_loss(uint32_t (resident_submesh::*get_lod)() const) const -> detail_loss
 {
     detail_loss loss;
-    loss.full = full_bytes_;
     for(const auto& [key, entry] : meshes_)
     {
         for(size_t index = 0; index < entry.resident->submeshes.size(); ++index)
         {
-            const auto& traced = entry.resident->traced->submeshes[index].lods;
-            const uint32_t level = entry.resident->submeshes[index].*lod;
-            if(traced.empty())
+            const traced_submesh& traced = entry.resident->traced->submeshes[index];
+            const uint32_t level = (entry.resident->submeshes[index].*get_lod)();
+            if(traced.lods.empty())
             {
                 continue;
             }
             ++loss.submeshes;
+            loss.full += traced.lods.front().extent.get_bytes();
             if(level == triangle_lod_left_out)
             {
                 ++loss.left_out_submeshes;
                 continue;
             }
             loss.simplified_submeshes += level > 0 ? 1u : 0u;
-            loss.traced += traced[level].extent.get_bytes();
+            loss.traced += traced.lods[level].extent.get_bytes();
         }
     }
     return loss;
@@ -608,12 +615,12 @@ auto world_triangles::hash_instances() const -> instance_hashes
         const resident_submesh& submesh = item.source->resident->submeshes[item.submesh];
         utils::hash_combine(hashes.placements, item.source->arrival);
         utils::hash_combine(hashes.placements, item.submesh);
-        utils::hash_combine(hashes.placements, submesh.held != triangle_lod_left_out);
+        utils::hash_combine(hashes.placements, submesh.get_traced_lod() != triangle_lod_left_out);
         utils::hash_combine(hashes.placements, item.material_slot);
         utils::hash_combine(hashes.placements, XXH3_64bits(&item.world, sizeof(item.world)));
-        utils::hash_combine(hashes.places, submesh.held);
-        utils::hash_combine(hashes.places, submesh.place.tree_row);
-        utils::hash_combine(hashes.places, submesh.place.vertex_slot);
+        utils::hash_combine(hashes.places, submesh.get_traced_lod());
+        utils::hash_combine(hashes.places, submesh.get_traced_place().tree_row);
+        utils::hash_combine(hashes.places, submesh.get_traced_place().vertex_slot);
     }
     return hashes;
 }
@@ -626,7 +633,7 @@ auto world_triangles::make_instances() const -> std::vector<triangle_instance>
     for(const placed_submesh& item : submeshes_)
     {
         const resident_mesh& mesh = *item.source->resident;
-        if(mesh.submeshes[item.submesh].held == triangle_lod_left_out)
+        if(mesh.submeshes[item.submesh].get_traced_lod() == triangle_lod_left_out)
         {
             continue;
         }
@@ -651,10 +658,10 @@ void world_triangles::place_instances(std::vector<triangle_row>& rows) const
     {
         const resident_mesh& mesh = *item.source->resident;
         const resident_submesh& submesh = mesh.submeshes[item.submesh];
-        if(submesh.held != triangle_lod_left_out)
+        const uint32_t lod = submesh.get_traced_lod();
+        if(lod != triangle_lod_left_out)
         {
-            const traced_extent& extent = mesh.traced->submeshes[item.submesh].lods[submesh.held].extent;
-            set_instance_submesh(rows, instance++, place_triangle_submesh(extent, submesh.place));
+            set_instance_submesh(rows, instance++, place_triangle_submesh(mesh.get_extent(item.submesh, lod), submesh.get_traced_place()));
         }
     }
 }
@@ -681,7 +688,7 @@ void world_triangles::upload_instances()
     instance_buffer_ = gpu_resource::make_uint4_buffer(bgfx::copy(instance_rows_.data(), bytes));
     gfx::eviction::note_pending_allocation(bytes);
     instance_hashes_ = hashes;
-    detail_loss_ = count_loss(&resident_submesh::held);
+    detail_loss_ = count_loss(&resident_submesh::get_traced_lod);
     ++revision_;
 }
 

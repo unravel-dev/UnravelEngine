@@ -35,8 +35,23 @@ struct detail_demand
 /// choose_triangle_detail: the submesh is left out.
 constexpr uint32_t triangle_lod_left_out = std::numeric_limits<uint32_t>::max();
 
+/// The LODs the buffers hold of a submesh, or triangle_lod_left_out: its coarsest one, so that there is always something to
+/// trace, and beside it the one it is traced at when that is a finer one.
+struct resident_lods
+{
+    uint32_t coarsest = triangle_lod_left_out;
+    uint32_t finer = triangle_lod_left_out;
+};
+
+/// Those of @p submesh while it is traced at LOD @p lod: none for triangle_lod_left_out, nor of a submesh that rays do not
+/// meet.
+ENGINE_EXPORT auto get_resident_lods(const traced_submesh& submesh, uint32_t lod) -> resident_lods;
+
+/// The room they take.
+ENGINE_EXPORT auto get_resident_bytes(const traced_submesh& submesh, uint32_t lod) -> triangle_bytes;
+
 /**
- * @brief The LOD each of @p demands gets within the @p room of both buffers, or triangle_lod_left_out.
+ * @brief The LOD each of @p demands gets within the @p room of both buffers (get_resident_bytes), or triangle_lod_left_out.
  *
  * Every submesh is in at its coarsest LOD, as far as those fit, the ones that show largest first. The room left goes to the
  * LOD that shows the largest error, again and again, until none shows more than @p wanted_error or no finer LOD fits. With a

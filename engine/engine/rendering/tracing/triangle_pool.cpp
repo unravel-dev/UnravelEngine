@@ -25,6 +25,8 @@ constexpr uint64_t min_pool_buffer_bytes = uint64_t(4) * 1024 * 1024;
 constexpr uint64_t budget_spare_divisor = 8;
 /// The part of a pool a choice leaves free when the scene does not fit, one in this many (get_choice_room).
 constexpr uint64_t choice_spare_divisor = 8;
+/// The bytes that pass at once when rows move.
+constexpr uint64_t passage_bytes = uint64_t(1024) * 1024;
 
 /// The render frames bgfx takes at most to give the memory of a destroyed buffer back: the frame that destroys it is
 /// rendered after the one being built, and the GPU finishes the frames before it first.
@@ -114,6 +116,11 @@ auto get_choice_room(const triangle_bytes& capacity, const triangle_bytes& full)
     return {capacity.trees - capacity.trees / choice_spare_divisor, capacity.vertices - capacity.vertices / choice_spare_divisor};
 }
 
+auto triangle_move::get_bytes() const -> uint64_t
+{
+    return row_count * row_bytes;
+}
+
 triangle_pool::~triangle_pool()
 {
     release();
@@ -132,10 +139,12 @@ auto triangle_pool::make_when_due() -> bool
     {
         return is_valid();
     }
-    gfx::eviction::reclaim_for(capacity_.get_total());
+    const uint64_t bytes = capacity_.get_total() + passage_bytes;
+    gfx::eviction::reclaim_for(bytes);
     trees_ = gpu_resource::make_dynamic_uint4_buffer(uint32_t(capacity_.trees / row_bytes));
     vertices_ = gpu_resource::make_dynamic_uint4_buffer(uint32_t(capacity_.vertices / row_bytes));
-    gfx::eviction::note_pending_allocation(capacity_.get_total());
+    passage_ = gpu_resource::make_dynamic_uint4_buffer(uint32_t(passage_bytes / row_bytes));
+    gfx::eviction::note_pending_allocation(bytes);
     if(!is_valid())
     {
         APPLOG_ERROR("The buffers of the scene's triangles could not be made, so ray tracing tries again shortly.");
@@ -149,11 +158,12 @@ void triangle_pool::release()
 {
     gpu_resource::destroy_handle(trees_);
     gpu_resource::destroy_handle(vertices_);
+    gpu_resource::destroy_handle(passage_);
 }
 
 auto triangle_pool::is_valid() const -> bool
 {
-    return bgfx::isValid(trees_) && bgfx::isValid(vertices_);
+    return bgfx::isValid(trees_) && bgfx::isValid(vertices_) && bgfx::isValid(passage_);
 }
 
 auto triangle_pool::get_capacity() const -> const triangle_bytes&
@@ -165,6 +175,24 @@ void triangle_pool::upload(const triangle_place& place, const triangle_rows_back
 {
     bgfx::update(trees_, place.tree_row, gfx::eviction::make_backing_ref(rows.trees));
     bgfx::update(vertices_, place.vertex_slot * triangle_rows::vertex, gfx::eviction::make_backing_ref(rows.vertices));
+}
+
+void triangle_pool::move(bgfx::ViewId view, hpp::span<const triangle_move> moves)
+{
+    for(const triangle_move& item : moves)
+    {
+        const bgfx::DynamicVertexBufferHandle buffer = item.buffer == triangle_move::buffer_kind::trees ? trees_ : vertices_;
+        const uint64_t bytes = item.get_bytes();
+        // From the front on: what a part covers at its new place has moved already.
+        for(uint64_t done = 0; done < bytes; done += passage_bytes)
+        {
+            const auto from = uint32_t(item.from_row * row_bytes + done);
+            const auto to = uint32_t(item.to_row * row_bytes + done);
+            const auto size = uint32_t(std::min(bytes - done, passage_bytes));
+            bgfx::blit(view, bgfx::BufferRegion{.handle = passage_}, bgfx::BufferRegion{.handle = buffer, .offset = from, .size = size});
+            bgfx::blit(view, bgfx::BufferRegion{.handle = buffer, .offset = to}, bgfx::BufferRegion{.handle = passage_, .size = size});
+        }
+    }
 }
 
 void triangle_pool::bind(uint8_t first_stage) const

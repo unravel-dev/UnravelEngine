@@ -5,6 +5,7 @@
 
 #include <bgfx/bgfx.h>
 #include <graphics/eviction.h>
+#include <hpp/span.hpp>
 
 #include <cstdint>
 
@@ -60,6 +61,23 @@ struct triangle_rows_backing
     gfx::eviction::backing_buffer vertices;
 };
 
+/// Rows of a buffer of the pool that go to a lower place in the same buffer, which may overlap the one they had.
+struct ENGINE_EXPORT triangle_move
+{
+    enum class buffer_kind : uint8_t
+    {
+        trees,
+        vertices
+    };
+
+    buffer_kind buffer = buffer_kind::trees;
+    uint32_t from_row = 0;
+    uint32_t to_row = 0;
+    uint32_t row_count = 0;
+
+    auto get_bytes() const -> uint64_t;
+};
+
 class ENGINE_EXPORT triangle_pool
 {
 public:
@@ -83,6 +101,10 @@ public:
     /// Writes @p rows to @p place. The draws and dispatches of this frame read them already.
     void upload(const triangle_place& place, const triangle_rows_backing& rows);
 
+    /// Copies the rows of @p moves on the GPU, one move after another, at the start of the view @p view: after everything this
+    /// frame uploads, and before the dispatches and draws of that view.
+    void move(bgfx::ViewId view, hpp::span<const triangle_move> moves);
+
     /// Binds the trees at @p first_stage and the vertices at the stage after it, for the next dispatch or draw.
     void bind(uint8_t first_stage) const;
 
@@ -94,6 +116,8 @@ private:
     uint32_t make_frame_ = 0;
     bgfx::DynamicVertexBufferHandle trees_{bgfx::kInvalidHandle};
     bgfx::DynamicVertexBufferHandle vertices_{bgfx::kInvalidHandle};
+    /// What moves passes through it: the GPU copies nothing within one buffer.
+    bgfx::DynamicVertexBufferHandle passage_{bgfx::kInvalidHandle};
 };
 
 } // namespace unravel

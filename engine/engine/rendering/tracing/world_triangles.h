@@ -41,8 +41,9 @@ class model_component;
  * out only when not even the coarsest LODs fit. A mesh without LODs, and a model whose LODs are meshes of their own, has one
  * detail.
  *
- * What is chosen and not in the pool yet is read on the thread pool and comes in a part a frame (triangle_residency); a
- * submesh is traced as it was until its next LOD is there. A mesh that comes or goes moves nothing else.
+ * What is chosen and not in the pool yet is read on the thread pool and comes in a part a frame (triangle_residency). The
+ * coarsest LODs come first and stay, so rays are traced through them until finer ones are there; a submesh keeps a finer LOD
+ * until its next one is. When no gap of the pool is large enough for what comes, the GPU moves a part of what it holds.
  *
  * The owner updates it before anything traces and, while it is ready, binds it for each dispatch that does.
  */
@@ -56,7 +57,7 @@ public:
         uint32_t simplified_submeshes = 0;
         uint32_t left_out_submeshes = 0;
         uint32_t submeshes = 0;
-        /// What every submesh would take at full detail, and what they take.
+        /// What the pool would hold with every submesh at full detail, and what it holds (get_resident_bytes).
         triangle_bytes full;
         triangle_bytes traced;
 
@@ -175,7 +176,7 @@ private:
     void choose_detail(bool is_needed);
     auto make_demands(const std::vector<mesh_entry*>& entries) const -> std::vector<detail_demand>;
     void take_choice(const std::vector<mesh_entry*>& entries, const std::vector<uint32_t>& lods);
-    auto count_loss(uint32_t resident_submesh::*lod) const -> detail_loss;
+    auto count_loss(uint32_t (resident_submesh::*get_lod)() const) const -> detail_loss;
     auto get_full_bytes() const -> triangle_bytes;
     auto get_meshes_by_arrival() -> std::vector<mesh_entry*>;
     void start_reading(tpp::thread_pool& pool);
@@ -201,7 +202,7 @@ private:
 
     /// Meshes came or went since the LODs were chosen.
     bool is_choice_due_ = true;
-    /// What the scene takes at full detail.
+    /// What the pool would hold with the whole scene at full detail.
     triangle_bytes full_bytes_;
     detail_loss detail_loss_;
     /// The submeshes the last choice simplified and left out, to say so once.

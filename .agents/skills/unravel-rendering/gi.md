@@ -215,26 +215,31 @@ Update gates (what refreshes each store):
   before it. The world representation packs its own hit for the list (`rt_pack_world_hit`), and
   `rt_surface_cache_radiance` (`tracing/rt_hit_radiance.sh`) lights it. The cards take their tolerance from the hit's
   `cell_size`; an exact representation has none, and its hits take `RT_EXACT_HIT_TOLERANCE` (no GI pass traces one yet).
-- Triangles: `world_triangles` (`engine/engine/rendering/tracing/`) holds the scene for `RT_BACKEND_TRIANGLES`, which the
-  editor's path tracer traces. Each LOD of each submesh is whole in itself (`traced_geometry`), with a tree of its own, and
-  can lie anywhere in the buffers. They are built the first time a tracer meets the mesh and kept in one file beside its
-  compiled file (`traced_mesh`, `get_traced_mesh_file`), which is read a LOD of a submesh at a time and open only
-  meanwhile (Windows moves no folder that holds an open file); no deploy ships it. The
-  packing (`traced_geometry.h`, `world_triangle_rows.h`) and the rows of `tracing/rt_world_triangles.sh` change together
-  (suite "world triangles"), and a change to it raises `traced_mesh_file_version`. The
-  trees and the vertices are two buffers because each has the device's largest size to itself
-  (`device_caps::max_storage_buffer_size`, bgfx patch 0008). They are a pool of fixed size (`triangle_pool`) that LODs enter
-  and leave one by one: `triangle_residency` keeps what is wanted, held and on its way, and touches neither the device nor
-  files, so its suite runs it on plain memory; `world_triangles` keeps the scene and the choice. A LOD stays until the one
-  that replaces it is there, 16 MiB are uploaded a frame, and a pool whose gaps are too small is filled anew. Shaders read
-  whole rows through a typed uvec4 view (`gpu_resource::make_uint4_buffer`, `make_dynamic_uint4_buffer` for the pool): raw `Load4` cost the path tracer 15 to 20% on D3D12, since D3D promises it no
-  row alignment. A scene past the buffers' size or half the GPU's memory is traced with less detail
-  (`choose_triangle_detail`): every submesh keeps its coarsest LOD and the room left goes where the error shows most from
-  the view; `get_detail_loss` says what the traced submeshes lack at the moment, also while finer LODs are still read.
-  A LOD's error is how far the full detail's vertices lie from its
-  surface, measured when it is built: the importer's own error weighs normals and UVs in and is relative to the submesh's
-  size, 3 to 5 times more than the surface moves. A ray that goes on through a surface continues with `rt_trace_world_past`, which gives every
-  surface once and in the same order on each backend.
+- Triangles: `world_triangles` (`engine/engine/rendering/tracing/`) holds the scene for `RT_BACKEND_TRIANGLES`, which
+  the editor's path tracer traces. Each LOD of each submesh is whole in itself (`traced_geometry`), with a tree of its
+  own, and can lie anywhere in the buffers. They are built the first time a tracer meets the mesh and kept in one file
+  beside its compiled file (`traced_mesh`, `get_traced_mesh_file`), which is read a LOD of a submesh at a time and open
+  only meanwhile (Windows moves no folder that holds an open file); no deploy ships it. The packing
+  (`traced_geometry.h`, `world_triangle_rows.h`) and the rows of `tracing/rt_world_triangles.sh` change together (suite
+  "world triangles"), and a change to it raises `traced_mesh_file_version`. The trees and the vertices are two buffers
+  because each has the device's largest size to itself (`device_caps::max_storage_buffer_size`, bgfx patch 0008). They
+  are a pool of fixed size (`triangle_pool`) that LODs enter and leave one by one: `triangle_residency` keeps what is
+  wanted, held and on its way, and touches neither the device nor files, so its suite runs it on plain memory;
+  `world_triangles` keeps the scene and the choice. Each submesh's coarsest LOD comes first and stays beside a finer one
+  (`get_resident_lods`), so there is always something to trace; a finer LOD stays until the one that replaces it is
+  there. 16 MiB are uploaded a frame. When no gap is large enough, the GPU moves LODs down until one is
+  (`free_ranges::make_gap`, `triangle_pool::move`): a LOD's rows hold no address, only its instances' rows do. A
+  buffer's uploads land at the start of the frame and its moves in the view after, so nothing is uploaded in the same
+  frame to what a move leaves. All that is wanted at a time must fit the pool: the choice counts both LODs
+  (`get_resident_bytes`). Shaders read whole rows through a typed uvec4 view (`gpu_resource::make_uint4_buffer`,
+  `make_dynamic_uint4_buffer` for the pool): raw `Load4` cost the path tracer 15 to 20% on D3D12, since D3D promises it
+  no row alignment. A scene past the buffers' size or half the GPU's memory is traced with less detail
+  (`choose_triangle_detail`): every submesh keeps its coarsest LOD and the room left goes where the error shows most
+  from the view; `get_detail_loss` says what the traced submeshes lack at the moment, also while finer LODs are still
+  read. A LOD's error is how far the full detail's vertices lie from its surface, measured when it is built: the
+  importer's own error weighs normals and UVs in and is relative to the submesh's size, 3 to 5 times more than the
+  surface moves. A ray that goes on through a surface continues with `rt_trace_world_past`, which gives every surface
+  once and in the same order on each backend.
 - Mesh field tables: the placements, field headers, instance grid and brick indirection are sections of one buffer
   (`mesh_sdf_tables`), so a reader of the fields (`gi/sdf_common.sh`) binds two stages, the brick atlas at 0 and the
   tables at 1. Their owners keep the contents and say what changed; `surface_cache_system::bind_sdf_instances` binds

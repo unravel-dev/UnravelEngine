@@ -41,7 +41,7 @@ auto get_full_bytes(hpp::span<const detail_demand> demands) -> triangle_bytes
     triangle_bytes full;
     for(const detail_demand& demand : demands)
     {
-        full += demand.submesh->lods.empty() ? triangle_bytes{} : demand.submesh->lods.front().extent.get_bytes();
+        full += get_resident_bytes(*demand.submesh, 0);
     }
     return full;
 }
@@ -93,6 +93,27 @@ auto get_shown_unit(const math::bbox& bounds, const math::mat4& world, const mat
 {
     const float distance = math::length(math::bbox::mul(bounds, world).closest_point(view_position) - view_position);
     return math::get_max_axis_scale(world) / std::max(distance, nearest_view_distance);
+}
+
+auto get_resident_lods(const traced_submesh& submesh, uint32_t lod) -> resident_lods
+{
+    const auto lod_count = uint32_t(submesh.lods.size());
+    if(lod >= lod_count)
+    {
+        return {};
+    }
+    return {lod_count - 1, lod + 1 < lod_count ? lod : triangle_lod_left_out};
+}
+
+auto get_resident_bytes(const traced_submesh& submesh, uint32_t lod) -> triangle_bytes
+{
+    const resident_lods held = get_resident_lods(submesh, lod);
+    triangle_bytes bytes;
+    for(const uint32_t level : {held.coarsest, held.finer})
+    {
+        bytes += level != triangle_lod_left_out ? submesh.lods[level].extent.get_bytes() : triangle_bytes{};
+    }
+    return bytes;
 }
 
 auto get_shown_error(const detail_demand& demand, uint32_t lod) -> float
@@ -161,10 +182,10 @@ auto choose_triangle_detail(hpp::span<const detail_demand> demands, const triang
     {
         const size_t index = candidates.top().second;
         candidates.pop();
-        const auto& sizes = demands[index].submesh->lods;
+        const traced_submesh& submesh = *demands[index].submesh;
         const uint32_t lod = lods[index];
         // One that does not fit stays as it is: what room is left may still do for others.
-        if(usage.try_swap(sizes[lod].extent.get_bytes(), sizes[lod - 1].extent.get_bytes()))
+        if(usage.try_swap(get_resident_bytes(submesh, lod), get_resident_bytes(submesh, lod - 1)))
         {
             lods[index] = lod - 1;
             add_candidate(index);
