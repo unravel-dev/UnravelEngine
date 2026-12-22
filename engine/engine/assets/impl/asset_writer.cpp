@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include <filesystem/shared_file.h>
 #include <logging/logging.h>
 
 namespace unravel
@@ -246,42 +247,18 @@ auto sync_file(const fs::path& temp, fs::error_code& ec) noexcept -> bool
 }
 
 //------------------------------------------------------------------------------
-// Atomically rename src -> dst, overwriting dst if it exists.
+// Atomically rename src -> dst, overwriting dst if it exists, also while someone reads it
+// (fs::shared_read_file): they go on reading the old file.
 //------------------------------------------------------------------------------
 auto atomic_rename_file(const fs::path& src, const fs::path& dst, fs::error_code& ec) noexcept -> bool
 {
     ec.clear();
-    fs::rename(src, dst, ec);
+    fs::rename_over(src, dst, ec);
     return !ec;
 }
 
 namespace
 {
-
-//------------------------------------------------------------------------------
-// Retry fs::rename a few times with exponential backoff. On Windows, rename can
-// fail transiently when AV scanners, indexers, or other processes hold the
-// destination open with restrictive sharing modes. Most of those are released
-// within a few hundred milliseconds.
-//------------------------------------------------------------------------------
-auto atomic_rename_with_retry(const fs::path& src,
-                              const fs::path& dst,
-                              fs::error_code& ec,
-                              int max_retries = 5,
-                              int base_delay_ms = 10) noexcept -> bool
-{
-    for(int i = 0; i < max_retries; ++i)
-    {
-        ec.clear();
-        fs::rename(src, dst, ec);
-        if(!ec)
-        {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(base_delay_ms * (1 << i)));
-    }
-    return false;
-}
 
 #ifdef _WIN32
 //------------------------------------------------------------------------------
@@ -621,8 +598,8 @@ auto make_long_temp_path(const fs::path& dst, fs::path& out, fs::error_code& ec)
 // Atomically copy src -> dst via:
 //   1) copy_file(src, temp)
 //   2) flush temp to disk
-//   3) atomic rename(temp, dst) — retried, since transient locks on Windows
-//      (AV, indexers, file watchers) often fail the first call
+//   3) atomic_rename_file(temp, dst), which waits a moment for a file held open
+//      (AV, indexers, file watchers)
 //
 // The RAII guard removes the temp file on any early return.
 //------------------------------------------------------------------------------
@@ -673,7 +650,7 @@ auto atomic_copy_file(const fs::path& from, const fs::path& to, fs::error_code& 
         return false;
     }
 
-    if(!atomic_rename_with_retry(temp, dst, ec))
+    if(!atomic_rename_file(temp, dst, ec))
     {
         return false;
     }
@@ -734,7 +711,7 @@ void atomic_write_file(const fs::path& target,
         return;
     }
 
-    if(!atomic_rename_with_retry(temp, dst, ec))
+    if(!atomic_rename_file(temp, dst, ec))
     {
         return;
     }
