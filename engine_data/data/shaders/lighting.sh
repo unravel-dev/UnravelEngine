@@ -282,9 +282,9 @@ GBufferDataColorAndAO DecodeGBufferColorAndAOLod(
     float lod)
 {
     GBufferDataColorAndAO data;
-    vec4 data0 = texture2DLod(colorTex, texcoord, lod);   // base_color (sRGB-encoded), ao
+    vec4 data0 = texture2DLod(colorTex, texcoord, lod);   // base_color (linear from the sRGB target), ao
 
-    data.base_color = srgb_to_linear(data0.xyz);
+    data.base_color = data0.xyz;
     data.ambient_occlusion = data0.w;
 
     return data;
