@@ -246,7 +246,7 @@ void main()
 	float depth01 = texelFetch(s_gi_depth, GiReflectionTargetTexel(pixel), 0).x;
 	vec3 position = GiWorldFromDepth(GiPixelUv(pixel), depth01);
 	vec3 origin = position + GI_SURFACE_BIAS * direction;
-	float resume_voxel = SdfSampleClipmapLevels(position + screen * direction).voxel_size;
+	float resume_voxel = rt_world_cell_size(position + screen * direction);
 	float t_start = max(screen - GI_REFLECTION_SDF_PULLBACK_HALF_VOXELS * 0.5 * resume_voxel, 0.0);
 	float step_noise = mix(GI_REFLECTION_SDF_STEP_DITHER, 1.0 / GI_REFLECTION_SDF_STEP_DITHER,
 	                       InterleavedGradientNoise(vec2(pixel), u_gi_frame_mod));

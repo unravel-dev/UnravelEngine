@@ -1,5 +1,4 @@
 #include "path_tracer_materials.h"
-#include "path_tracer_scene.h"
 
 #include <asset_compiler/asset_compiler.h>
 #include <engine/assets/asset_manager.h>
@@ -173,7 +172,9 @@ void path_tracer_materials::update(rtti::context& ctx, const std::vector<materia
         auto next = make_slot(materials[index], graphs[index]);
         has_changed = has_changed || next.key != slots_[index].key;
         slots_[index] = std::move(next);
-        if((pt_get_instance_flags(materials[index].get()) & pt_instance_flags::shadow_decided) != 0)
+        // Asked of the material itself, as its instances' records are: one without code of its own decides too.
+        const auto* graph = materials[index] ? materials[index]->safe_cast<graph_material>() : nullptr;
+        if(graph != nullptr && graph->has_partial_coverage())
         {
             shadow_slots_.push_back(uint32_t(index));
         }

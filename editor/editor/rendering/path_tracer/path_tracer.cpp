@@ -326,10 +326,10 @@ void path_tracer::set_traced_share(float share)
 
 auto path_tracer::is_preparing() const -> bool
 {
-    return !scene_.is_ready() || scene_.get_building_meshes() > 0 || materials_.get_compiling_count() > 0;
+    return !scene_.is_ready() || materials_.get_compiling_count() > 0;
 }
 
-auto path_tracer::get_scene() const -> const path_tracer_scene&
+auto path_tracer::get_scene() const -> const world_triangles&
 {
     return scene_;
 }
@@ -974,7 +974,7 @@ auto path_tracer::render(rtti::context& ctx, const rendering::lit_image& lit) ->
     {
         return nullptr;
     }
-    scene_.update(ctx, lit.scn, lit.render_mask);
+    scene_.update(ctx, lit.scn, lit.render_mask, lit.cam.get_position());
     materials_.update(ctx, scene_.get_materials());
     if(is_preparing() || !begin_programs())
     {

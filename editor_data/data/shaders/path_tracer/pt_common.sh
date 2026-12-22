@@ -10,7 +10,7 @@
  * cs_pt_hit_records, which writes each hit's record at its place, the misses last), lets each material draw the range
  * of its own hits (path_tracer_materials), and shades the sorted hits (cs_pt_shade), which queues the paths that go on
  * and the shadow rays they cast. Shadow rays take rounds of their own (cs_pt_trace's shadow variant): one that meets
- * a surface whose material decides whether it stops it (PT_INSTANCE_SHADOW_DECIDED in pt_scene.sh) is sorted and drawn
+ * a surface whose material decides whether it stops it (rt_triangle_instance.decides) is sorted and drawn
  * like a hit, and the next round (cs_pt_trace's shadow_resolve variant) traces it on from there when the surface lets
  * it through.
  *
@@ -48,13 +48,13 @@
 #define PT_PATH_SHADOW_FAR 22u
 #define PT_PATH_SHADOW_LIGHT 23u
 /// The shadow round whose random numbers (PT_DIMENSION_SHADOW_DITHER, PT_DIMENSION_SHADOW_PASS) decide the surface the
-/// shadow ray waits at: the round that found it, or for the other sheet of a place it passed (pt_scene.sh's
-/// pt_is_same_place) the round that decided the first sheet.
+/// shadow ray waits at: the round that found it, or for the other sheet of a place it passed (rt_is_same_place) the round
+/// that decided the first sheet.
 #define PT_PATH_SHADOW_ROUND 26u
 /// The density the BxDF drew the path's direction with at the surface it last scattered off (cs_pt_shade.eshader's
 /// pt_scatter_density); 0 for a camera ray, which no light sample shares.
 #define PT_PATH_SCATTER_DENSITY 27u
-/// 1 where the shadow ray meets and passes surfaces as paths do (pt_scene.sh's pt_trace and pt_mean_passed): the sky's
+/// 1 where the shadow ray meets and passes surfaces as paths do (cs_pt_trace.eshader, pt_mean_passed): the sky's
 /// (cs_pt_shade.eshader's pt_sample_sky), so its light and the scattered rays that escape to the sky add up; 0 for a
 /// light's.
 #define PT_PATH_SHADOW_AS_PATH 28u
@@ -113,7 +113,7 @@
 /// Threads of a kernel's group.
 #define PT_GROUP_SIZE 64
 
-/// The stages the kernels bind their buffers at (pt_*_stage in path_tracer.cpp): the scene's take 0 to 3
+/// The stages the kernels bind their buffers at (pt_*_stage in path_tracer.cpp): the scene's take 0 to 2
 /// (pt_scene.sh) and the hit records MG_PATH_HIT_STAGE.
 #define PT_PATHS_STAGE 4
 #define PT_HITS_STAGE 5
@@ -342,20 +342,6 @@ vec2 pt_random2(pt_sampler numbers, uint dimension)
     uint index = pt_shuffled_index(numbers.sample_index, seed);
     return vec2(pt_fraction(pt_scramble(index, pt_hash(seed))),
                 pt_fraction(pt_scramble(pt_sobol_second_reversed(index), pt_hash(seed + 1u))));
-}
-
-/// The unit vector of an octahedral word (path_tracer_mesh's pt_encode_octahedral): two 16-bit signed components.
-vec3 pt_decode_octahedral(uint word)
-{
-    vec2 p = vec2(float(int(word << 16u) >> 16), float(int(word) >> 16)) * (1.0 / 32767.0);
-    p = clamp(p, vec2_splat(-1.0), vec2_splat(1.0));
-    vec3 v = vec3(p, 1.0 - abs(p.x) - abs(p.y));
-    if(v.z < 0.0)
-    {
-        vec2 folded = vec2_splat(1.0) - abs(v.yx);
-        v.xy = vec2(v.x >= 0.0 ? folded.x : -folded.x, v.y >= 0.0 ? folded.y : -folded.y);
-    }
-    return normalize(v);
 }
 
 #endif // PT_COMMON_SH_HEADER_GUARD

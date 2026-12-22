@@ -56,6 +56,7 @@
 
 #include <engine/rendering/gi/gi_mesh_cards.h>
 #include <engine/rendering/gi/mesh_sdf_source.h>
+#include <engine/rendering/tracing/traced_mesh.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/profiler/profiler.h>
 
@@ -2014,14 +2015,9 @@ auto get_graph_material_path_hit_shader_file(const std::string& compiled_materia
     return get_graph_material_shader_file(compiled_material_path, ".path_hit" + renderer_extension);
 }
 
-auto get_mesh_path_tracer_file(const std::string& compiled_mesh_path) -> std::string
-{
-    return compiled_mesh_path + ".path_trace";
-}
-
 auto is_path_tracer_file(const fs::path& file) -> bool
 {
-    return file.extension() == ".path_trace" || file.stem().extension() == ".path_hit";
+    return file.extension() == traced_mesh_extension || file.stem().extension() == ".path_hit";
 }
 
 auto compile_graph_material_path_hit_shader(const material_graph& graph,

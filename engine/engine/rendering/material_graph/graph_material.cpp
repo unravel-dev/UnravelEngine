@@ -757,6 +757,11 @@ auto graph_material::casts_shadow() const -> bool
     return is_cast && binding_.domain == material_domain::surface;
 }
 
+auto graph_material::has_partial_coverage() const -> bool
+{
+    return uses_opacity_mask() || is_translucent();
+}
+
 auto graph_material::is_shadow_animated() const -> bool
 {
     const bool is_animated = ((binding_.uses_opacity_mask || binding_.casts_forward_shadow) && binding_.is_opacity_mask_animated) ||

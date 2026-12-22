@@ -74,8 +74,8 @@ public:
     /// their stride @p records_stride.
     void set_records_uniform(uint32_t records_stride) const;
 
-    /// The draws submit makes of @p set: every slot, or the slots whose materials decide shadows (pt_instance_flags::
-    /// shadow_decided), the only ones a shadow ray waits on.
+    /// The draws submit makes of @p set: every slot, or the slots whose materials decide shadows
+    /// (graph_material::has_partial_coverage), the only ones a shadow ray waits on.
     auto get_draw_count(path_tracer_draw_set set) const -> uint32_t;
 
     /**

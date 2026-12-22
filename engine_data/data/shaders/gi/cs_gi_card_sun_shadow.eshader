@@ -60,8 +60,8 @@ float GiCardSunVisibility(vec3 position, vec3 normal, vec3 to_sun, bool reads_te
 		return 1.0;
 	}
 	float bias = GI_CARD_SUN_SHADOW_RAY_BIAS * (1.0 + 2.0 * saturate(1.0 - n_dot_l));
-	rt_world_options options = rt_world_default_options();
-	options.flags |= RT_FLAG_SKIP_START_SURFACES | RT_FLAG_UNRESOLVED_BLOCKS;
+	rt_world_options options = rt_world_leave_surface(rt_world_default_options(), normal);
+	options.flags |= RT_FLAG_UNRESOLVED_BLOCKS;
 	options.surface_reach = GI_CARD_SUN_SHADOW_SURFACE_REACH;
 	BRANCH
 	if(rt_world_occluded(rt_make_ray(position + to_sun * bias, to_sun, 0.0, GI_DIRECTIONAL_SHADOW_DISTANCE), options))

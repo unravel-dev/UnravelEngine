@@ -67,12 +67,8 @@ auto compile_graph_material_shader(const fs::path& key,
 auto get_graph_material_path_hit_shader_file(const std::string& compiled_material_path, const std::string& renderer_extension)
     -> std::string;
 
-/// The file beside the compiled mesh at @p compiled_mesh_path where the editor's path tracer keeps the trees it built
-/// over the mesh, for the next time it traces it.
-auto get_mesh_path_tracer_file(const std::string& compiled_mesh_path) -> std::string;
-
 /// Whether @p file is one the editor's path tracer keeps beside a compiled asset (get_graph_material_path_hit_shader_file,
-/// get_mesh_path_tracer_file): the editor alone reads them, so a deploy ships none.
+/// get_traced_mesh_file): no game reads them, so a deploy ships none.
 auto is_path_tracer_file(const fs::path& file) -> bool;
 
 /**

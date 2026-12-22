@@ -430,6 +430,50 @@ inline auto get_sdf_coverage(const global_sdf_clipmap_gpu& clipmap, uint64_t exp
     return use_coverage ? coverage : default_textures::get().white_texture_3d();
 }
 
+/// The uniforms of a shader that reads the global distance field (gi/sdf_clipmap.sh), traced through it or not.
+struct global_sdf_uniforms : uniforms_cache
+{
+    /// Where every shader reads the field itself.
+    static constexpr uint8_t field_stage = 4;
+
+    gfx::program::uniform_ptr s_sdf_clipmap;
+    gfx::program::uniform_ptr s_sdf_clipmap_coverage;
+    gfx::program::uniform_ptr s_sdf_clipmap_mip;
+    gfx::program::uniform_ptr u_sdf_clipmap_levels;
+    gfx::program::uniform_ptr u_sdf_clipmap_params;
+
+    /// Registers them, before the programs that read them are made (uniforms_cache's order contract).
+    void cache_uniforms()
+    {
+        cache_uniform(nullptr, s_sdf_clipmap, "s_sdf_clipmap", bgfx::UniformType::Sampler);
+        cache_uniform(nullptr, s_sdf_clipmap_coverage, "s_sdf_clipmap_coverage", bgfx::UniformType::Sampler);
+        cache_uniform(nullptr, s_sdf_clipmap_mip, "s_sdf_clipmap_mip", bgfx::UniformType::Sampler);
+        cache_uniform(nullptr,
+                      u_sdf_clipmap_levels,
+                      "u_sdf_clipmap_levels",
+                      bgfx::UniformType::Vec4,
+                      uint16_t(global_sdf_clipmap::level_count));
+        cache_uniform(nullptr, u_sdf_clipmap_params, "u_sdf_clipmap_params", bgfx::UniformType::Vec4);
+    }
+
+    /// Binds @p clipmap, its coverage under @p experiments (get_sdf_coverage) at @p coverage_stage, the shader's
+    /// SDF_CLIPMAP_COVERAGE_STAGE, and its coarse mip at @p mip_stage, the shader's SDF_CLIPMAP_MIP_STAGE.
+    void bind(const global_sdf_clipmap_gpu& clipmap, uint64_t experiments, uint8_t coverage_stage, uint8_t mip_stage) const
+    {
+        bind_without_mip(clipmap, experiments, coverage_stage);
+        gfx::set_texture(s_sdf_clipmap_mip, mip_stage, clipmap.get_mip_texture());
+    }
+
+    /// As bind, for a shader that defines no SDF_CLIPMAP_MIP_STAGE.
+    void bind_without_mip(const global_sdf_clipmap_gpu& clipmap, uint64_t experiments, uint8_t coverage_stage) const
+    {
+        gfx::set_texture(s_sdf_clipmap, field_stage, clipmap.get_texture());
+        gfx::set_texture(s_sdf_clipmap_coverage, coverage_stage, get_sdf_coverage(clipmap, experiments));
+        gfx::set_uniform(u_sdf_clipmap_levels, clipmap.get_level_params(), global_sdf_clipmap::level_count);
+        gfx::set_uniform(u_sdf_clipmap_params, clipmap.get_sampling_params());
+    }
+};
+
 /// Experiment toggles (gi_set_experiment_flags) of the motion the reprojecting GI shaders read (gi_motion.sh):
 /// every surface reprojects as static (the velocity buffer unread), and no screen hit counts as moving (no fast
 /// update).

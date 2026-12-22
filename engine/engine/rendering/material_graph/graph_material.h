@@ -265,6 +265,10 @@ public:
     /// The material casts a shadow: an opaque surface, or one of the translucency pass whose Cast Shadow is Dithered.
     auto casts_shadow() const -> bool;
 
+    /// Whether the surface is there differs from point to point: by its Opacity Mask (a Discard node's included), or by the
+    /// Opacity of a Dithered or see-through one. A ray that meets its geometry asks the material what stops it.
+    auto has_partial_coverage() const -> bool;
+
     /// What the material draws: a surface of a mesh, a decal, or a post-process pass (its graph's output node).
     auto get_domain() const -> material_domain;
     /// Decals: the channels the decal writes (material_decal_write_bits).

@@ -74,12 +74,6 @@ void gi_reflection_pass::uniforms::cache_uniforms()
     cache_uniform(nullptr, u_gi_settings, "u_gi_settings", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_prev_view_proj, "u_gi_prev_view_proj", bgfx::UniformType::Mat4);
     cache_uniform(nullptr, u_pre_exposure, "u_pre_exposure", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr,
-                  u_sdf_clipmap_levels,
-                  "u_sdf_clipmap_levels",
-                  bgfx::UniformType::Vec4,
-                  global_sdf_clipmap::level_count);
-    cache_uniform(nullptr, u_sdf_clipmap_params, "u_sdf_clipmap_params", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, s_gi_depth, "s_gi_depth", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_normal, "s_gi_normal", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_hiz, "s_gi_hiz", bgfx::UniformType::Sampler);
@@ -87,9 +81,6 @@ void gi_reflection_pass::uniforms::cache_uniforms()
     cache_uniform(nullptr, s_gi_prev_depth, "s_gi_prev_depth", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_env_sh, "s_gi_env_sh", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_probe_layer, "s_gi_probe_layer", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, s_sdf_clipmap, "s_sdf_clipmap", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, s_sdf_clipmap_coverage, "s_sdf_clipmap_coverage", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, s_sdf_clipmap_mip, "s_sdf_clipmap_mip", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_reflection_ray, "s_gi_reflection_ray", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_reflection_radiance, "s_gi_reflection_radiance", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_reflection_hit, "s_gi_reflection_hit", bgfx::UniformType::Sampler);
@@ -112,6 +103,7 @@ void gi_reflection_pass::uniforms::cache_uniforms()
     cache_uniform(nullptr, u_gi_reflection_history_region, "u_gi_reflection_history_region", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, s_gi_scene_depth, "s_gi_scene_depth", bgfx::UniformType::Sampler);
     motion.cache_uniforms();
+    global_sdf.cache_uniforms();
 }
 
 auto gi_reflection_pass::init(rtti::context& ctx) -> bool
@@ -340,14 +332,10 @@ void gi_reflection_pass::run_feedback(const layer_run& layer, const frame_target
     gfx::set_texture(uniforms_.s_gi_depth, 2, layer.depth);
     feedback->bind(3, 5);
     gfx::set_texture(uniforms_.s_gi_reflection_radiance, 6, targets.radiance);
-    gfx::set_texture(uniforms_.s_sdf_clipmap, 4, clipmap_gpu.get_texture());
-    gfx::set_texture(uniforms_.s_sdf_clipmap_mip, 9, clipmap_gpu.get_mip_texture());
-    gfx::set_texture(uniforms_.s_sdf_clipmap_coverage, 10, gi_pass::get_sdf_coverage(clipmap_gpu, experiments_));
+    uniforms_.global_sdf.bind(clipmap_gpu, experiments_, 10, 9);
     gfx::set_texture(uniforms_.s_gi_reflection_tiles, 12, targets.tiles_write);
     gather.gi_surface_cache->bind_for_sampling(13, 14, 15, true);
     set_frame_uniforms(layer, targets);
-    gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
-    gfx::set_uniform(uniforms_.u_sdf_clipmap_params, clipmap_gpu.get_sampling_params());
     const math::uvec2 jitter = gi_surface_cache_feedback::get_tile_jitter(gfx::get_render_frame());
     const math::vec4 feedback_params(float(jitter.x),
                                      float(jitter.y),
@@ -382,9 +370,7 @@ void gi_reflection_pass::run_world(const layer_run& layer, const frame_targets& 
     bind_image(1, targets.hit, bgfx::Access::ReadWrite, bgfx::TextureFormat::R32F);
     gfx::set_texture(uniforms_.s_gi_reflection_ray, 2, targets.ray);
     gfx::set_texture(uniforms_.s_gi_depth, 3, layer.depth);
-    gfx::set_texture(uniforms_.s_sdf_clipmap, 4, clipmap_gpu.get_texture());
-    gfx::set_texture(uniforms_.s_sdf_clipmap_coverage, 10, gi_pass::get_sdf_coverage(clipmap_gpu, experiments_));
-    gfx::set_texture(uniforms_.s_sdf_clipmap_mip, 9, clipmap_gpu.get_mip_texture());
+    uniforms_.global_sdf.bind(clipmap_gpu, experiments_, 10, 9);
     gfx::set_texture(uniforms_.s_gi_prev_color, 5, has_prev_color ? gather.prev_color : black);
     gfx::set_texture(uniforms_.s_gi_prev_depth, 6, gather.prev_depth ? gather.prev_depth : black);
     gfx::set_texture(uniforms_.s_gi_env_sh, 7, gather.irradiance_sh ? gather.irradiance_sh : black);
@@ -400,8 +386,6 @@ void gi_reflection_pass::run_world(const layer_run& layer, const frame_targets& 
     {
         uniforms_.motion.bind(11, gather.velocity, *gather.cam, experiments_);
     }
-    gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
-    gfx::set_uniform(uniforms_.u_sdf_clipmap_params, clipmap_gpu.get_sampling_params());
     rays.dispatch(pass.id, *program);
     program->end();
 }

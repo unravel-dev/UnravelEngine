@@ -175,8 +175,6 @@ private:
         gfx::program::uniform_ptr u_gi_trace;
         gfx::program::uniform_ptr u_gi_temporal;
         gfx::program::uniform_ptr u_pre_exposure;
-        gfx::program::uniform_ptr u_sdf_clipmap_levels;
-        gfx::program::uniform_ptr u_sdf_clipmap_params;
         gfx::program::uniform_ptr u_gi_hit_lighting;
         gfx::program::uniform_ptr s_gi_depth;
         gfx::program::uniform_ptr s_gi_normal;
@@ -190,10 +188,7 @@ private:
         gfx::program::uniform_ptr s_gi_probe_filtered;
         gfx::program::uniform_ptr s_gi_probe_sh;
         gfx::program::uniform_ptr s_gi_history;
-        gfx::program::uniform_ptr s_sdf_clipmap;
-        gfx::program::uniform_ptr s_sdf_clipmap_coverage;
         gfx::program::uniform_ptr s_gi_rc_final;
-        gfx::program::uniform_ptr s_sdf_clipmap_mip;
         gfx::program::uniform_ptr u_gi_options;
         gfx::program::uniform_ptr u_gi_settings;
         gfx::program::uniform_ptr u_gi_ray_gen;
@@ -210,6 +205,7 @@ private:
         gi_pass::motion_uniforms motion;
         /// The canopy the far-field stages' rays pass through (gi_canopy.sh).
         gi_pass::canopy_uniforms canopy;
+        gi_pass::global_sdf_uniforms global_sdf;
 
         void cache_uniforms();
     } uniforms_;

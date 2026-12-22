@@ -19,12 +19,14 @@
  *   face normal   3  the triangle's normal by its winding, in world space, unit: the side its front faces look out of
  *   view          3  unit vector from the hit back along the ray
  *   uv0, uv1      2  each
- *   color         1  the vertex colour, RGBA8 (mg_pack_color)
+ *   color         1  the vertex colour, RGBA8 (packed_color.sh)
  *   object       12  the object to world transform as the G-buffer's vertex shader packs it (v_object0..2): each axis
  *                    with one component of the position
  *   screen uv     2  the path's pixel on the view, 0 to 1 from the top-left corner
  *   dither        1  a random number, 0 to 1, that a Dithered or masked surface clips by (mg_is_alpha_clipped)
  */
+
+#include "packed_color.sh"
 
 #define MG_PATH_HIT_POSITION 0u
 #define MG_PATH_HIT_NORMAL 3u
@@ -98,18 +100,5 @@ ivec2 mg_path_hit_texel(uint place)
 		_buffer[MG_PATH_HIT_AT(_place, (_word) + 2u)] = floatBitsToUint(mg_stored4.z);                                 \
 		_buffer[MG_PATH_HIT_AT(_place, (_word) + 3u)] = floatBitsToUint(mg_stored4.w);                                 \
 	}
-
-/// The RGBA8 word of @p color, each channel in [0, 1], red in the low byte.
-uint mg_pack_color(vec4 color)
-{
-	uvec4 bytes = uvec4(saturate(color) * 255.0 + vec4_splat(0.5));
-	return bytes.x | (bytes.y << 8u) | (bytes.z << 16u) | (bytes.w << 24u);
-}
-
-/// The colour of the RGBA8 word @p word (mg_pack_color).
-vec4 mg_unpack_color(uint word)
-{
-	return vec4(float(word & 0xffu), float((word >> 8u) & 0xffu), float((word >> 16u) & 0xffu), float(word >> 24u)) * (1.0 / 255.0);
-}
 
 #endif // MG_PATH_HIT_SH_HEADER_GUARD

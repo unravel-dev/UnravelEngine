@@ -1163,7 +1163,10 @@ void register_viewport_tools(mcp_tool_registry& registry)
              "samples every frame while the camera and the scene hold still and starts over when either changes; "
              "exposure, bloom and the tone curve apply to it as to the rendered image. Returns whether it is on, the "
              "most samples a pixel has (samples_per_pixel), the instances it traces, the meshes still being prepared for it and the "
-             "materials whose shaders it still compiles (the rendered image shows until those are ready). "
+             "materials whose shaders it still compiles (the rendered image shows until those are ready). A scene whose "
+             "triangles do not fit the GPU is traced with less detail: simplified_meshes says how many meshes are traced "
+             "at a lower level of detail and left_out_meshes how many are left out, and the image is a full reference "
+             "only when both are 0. "
              "traced_share (0 to 1, the panel's divider) is the share of the view, from its left edge, that shows "
              "the path traced image; the rendered image shows right of it, and the samples stay. A pixel stops "
              "taking samples once its noise, in steps of an 8-bit display value, falls below noise_threshold (0: "
@@ -1206,7 +1209,7 @@ void register_viewport_tools(mcp_tool_registry& registry)
                  return {.text = R"({"ok":true,"enabled":false})", .is_error = false};
              }
              return {.text = fmt::format(
-                         R"({{"ok":true,"enabled":true,"traced_share":{},"noise_threshold":{},"min_samples":{},"show_samples":{},"samples_per_pixel":{},"active_share":{},"converged":{},"instances":{},"building_meshes":{},"compiling_materials":{}}})",
+                         R"({{"ok":true,"enabled":true,"traced_share":{},"noise_threshold":{},"min_samples":{},"show_samples":{},"samples_per_pixel":{},"active_share":{},"converged":{},"instances":{},"building_meshes":{},"compiling_materials":{},"simplified_meshes":{},"left_out_meshes":{}}})",
                          panel.get_path_tracer_share(),
                          applied.noise_threshold,
                          applied.min_samples,
@@ -1216,7 +1219,9 @@ void register_viewport_tools(mcp_tool_registry& registry)
                          tracer->is_converged(),
                          tracer->get_scene().get_instance_count(),
                          tracer->get_scene().get_building_meshes(),
-                         tracer->get_materials().get_compiling_count()),
+                         tracer->get_materials().get_compiling_count(),
+                         tracer->get_scene().get_detail_loss().simplified_meshes,
+                         tracer->get_scene().get_detail_loss().left_out_meshes),
                      .is_error = false};
          },
          .mutates_scene = false,

@@ -14,6 +14,7 @@
 #include <editor/editing/picking_manager.h>
 #include <editor/imgui/integration/imgui_notify.h>
 #include <editor/editing/thumbnail_manager.h>
+#include <editor/format/format_bytes.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>
 #include <editor/shortcuts.h>
 
@@ -2424,7 +2425,7 @@ void scene_panel::draw_path_tracer_status(const ImRect& view) const
         return;
     }
     std::string text;
-    const char* tooltip = nullptr;
+    std::string tooltip;
     if(path_tracer_->is_preparing())
     {
         const uint32_t meshes = path_tracer_->get_scene().get_building_meshes();
@@ -2456,6 +2457,18 @@ void scene_panel::draw_path_tracer_status(const ImRect& view) const
         tooltip = "Samples add up while the camera, the scene and its lighting stay as they are. A change starts the "
                   "image over. A pixel stops taking samples once its noise falls below the threshold in the path "
                   "tracer's settings, and the image is done when no pixel takes more.";
+        const auto& loss = path_tracer_->get_scene().get_detail_loss();
+        if(loss.has_any())
+        {
+            text += fmt::format(" | {} mesh{} simplified, {} left out",
+                                loss.simplified_meshes,
+                                loss.simplified_meshes == 1 ? "" : "es",
+                                loss.left_out_meshes);
+            tooltip += fmt::format("\n\nThis image is no full reference. The scene's triangles take {} at full detail, more "
+                                   "than the path tracer may use on this GPU. The meshes that show smallest from here are "
+                                   "traced at a lower level of detail or left out.",
+                                   format_bytes(loss.full.get_total(), 1));
+        }
     }
     const float padding = panel_toolbar::get_overlay_padding();
     const ImVec2 text_size = ImGui::CalcTextSize(text.c_str());
@@ -2466,7 +2479,7 @@ void scene_panel::draw_path_tracer_status(const ImRect& view) const
     {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(text.c_str());
-        ImGui::SetItemTooltip("%s", tooltip);
+        ImGui::SetItemTooltip("%s", tooltip.c_str());
     }
     panel_toolbar::end_overlay();
 }

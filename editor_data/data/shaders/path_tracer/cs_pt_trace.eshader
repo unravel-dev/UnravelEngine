@@ -12,9 +12,9 @@ shadow_resolve    PT_TRACE_SHADOWS PT_RESOLVE_SHADOWS
  * The default variant: the nearest surface along each path's ray, or nothing, counted by its material slot (a miss in
  * the misses' bucket) for cs_pt_sort.eshader.
  * The shadow variant: whether anything stops each shadow ray within the stretch left of it. A ray nothing stops adds
- * its light to its path's. One a surface stops whose material decides (PT_INSTANCE_SHADOW_DECIDED) goes into the
+ * its light to its path's. One a surface stops whose material decides (rt_triangle_instance.decides) goes into the
  * round's pending queue (u_pt_layout.z), counted by that material's slot, and its next round goes on from the surface
- * (pt_is_hit_before: the other sheet of that place comes next and draws the same numbers);
+ * (rt_trace_world_past: the other sheet of that place comes next and draws the same numbers);
  * one any other surface stops is in shadow, and so is one any surface stops in the bounce's last round (PT_NO_QUEUE):
  * it met as many surfaces whose materials decide as there are rounds.
  * The shadow_resolve variant, one thread per place of the sorted pending queue the round before filled
@@ -40,15 +40,26 @@ SAMPLER2D(s_pt_hit_emissive, PT_HIT_EMISSIVE_STAGE);
 #endif
 
 /// Writes @p hit as path @p path's hit.
-void pt_store_hit(uint path, pt_hit hit)
+void pt_store_hit(uint path, rt_hit hit)
 {
 	b_pt_hits[PT_AT(path, PT_HIT_INSTANCE)] = hit.instance;
-	b_pt_hits[PT_AT(path, PT_HIT_TRIANGLE)] = hit.triangle_index;
+	b_pt_hits[PT_AT(path, PT_HIT_TRIANGLE)] = hit.primitive;
 	b_pt_hits[PT_AT(path, PT_HIT_BARYCENTRICS)] = floatBitsToUint(hit.barycentrics.x);
 	b_pt_hits[PT_AT(path, PT_HIT_BARYCENTRICS + 1u)] = floatBitsToUint(hit.barycentrics.y);
 }
 
 #if PT_TRACE_SHADOWS
+/// How a shadow ray meets the scene: a light's from both sides of every triangle, for matter stops light whichever way it
+/// faces, past the surfaces that cast no shadow in the raster either; one that meets surfaces as paths do
+/// (@p meets_as_path) as a path's ray, those surfaces and the sides each material keeps.
+rt_world_options pt_make_shadow_options(bool meets_as_path)
+{
+	rt_world_options options = rt_world_default_options();
+	options.flags = RT_FLAG_NO_NORMAL | RT_FLAG_ANY_HIT | (meets_as_path ? 0u : RT_FLAG_BOTH_SIDES);
+	options.mask = meets_as_path ? RT_MASK_ALL : RT_MASK_SHADOW_CASTER;
+	return options;
+}
+
 /**
  * Traces path @p path's shadow ray over the stretch left of it. Gives the slot of the surface whose material decides
  * that stopped it, its hit stored and the ray's stretch starting there, or PT_INVALID: nothing stopped it, and its light
@@ -60,36 +71,39 @@ uint pt_trace_shadow(uint path)
 	vec3 direction = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_SHADOW_DIRECTION);
 	float t_near = uintBitsToFloat(b_pt_paths[PT_AT(path, PT_PATH_SHADOW_NEAR)]);
 	float t_far = uintBitsToFloat(b_pt_paths[PT_AT(path, PT_PATH_SHADOW_FAR)]);
+	rt_ray ray = rt_make_ray(origin, direction, t_near, t_far);
+	rt_world_options options = pt_make_shadow_options(b_pt_paths[PT_AT(path, PT_PATH_SHADOW_AS_PATH)] != 0u);
 #if PT_RESOLVE_SHADOWS
 	// The surface the round before stopped it at, where it starts, which it passes.
-	pt_hit passed = pt_make_hit(t_near, b_pt_hits[PT_AT(path, PT_HIT_INSTANCE)], b_pt_hits[PT_AT(path, PT_HIT_TRIANGLE)]);
-	passed.slack = pt_place_slack(passed.instance, origin, direction);
-	uint round = PT_SHADOW_STEP;
+	rt_hit passed = rt_make_triangle_hit(t_near, b_pt_hits[PT_AT(path, PT_HIT_INSTANCE)],
+	                                     b_pt_hits[PT_AT(path, PT_HIT_TRIANGLE)]);
+	rt_hit hit = rt_trace_world_past(ray, options, passed);
 #else
-	pt_hit passed = pt_make_hit(t_near, PT_INVALID, PT_INVALID);
-	uint round = 0u;
+	rt_hit hit = rt_trace_world(ray, options);
 #endif
-	bool meets_as_path = b_pt_paths[PT_AT(path, PT_PATH_SHADOW_AS_PATH)] != 0u;
-	pt_hit hit = pt_trace(origin, direction, passed, t_far, true, meets_as_path);
-	if(hit.instance == PT_INVALID)
+	if(!hit.found)
 	{
 		vec3 light = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_LIGHT) + PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_SHADOW_LIGHT);
 		PT_STORE_VEC3(b_pt_paths, path, PT_PATH_LIGHT, light)
 		return PT_INVALID;
 	}
-	uvec4 record = pt_instance_record(hit.instance);
-	if((record.w & PT_INSTANCE_SHADOW_DECIDED) == 0u || PT_QUEUE_OUT >= PT_QUEUES)
+	rt_triangle_instance instance = rt_load_triangle_instance(hit.instance);
+	if(!instance.decides || PT_QUEUE_OUT >= PT_QUEUES)
 	{
 		return PT_INVALID;
 	}
 	pt_store_hit(path, hit);
 	b_pt_paths[PT_AT(path, PT_PATH_SHADOW_NEAR)] = floatBitsToUint(hit.t);
+#if PT_RESOLVE_SHADOWS
 	// The other sheet of the place it passed draws the numbers that decided the first.
-	if(!pt_is_same_place(hit, passed))
+	if(!rt_is_same_place(ray, hit, passed))
 	{
-		b_pt_paths[PT_AT(path, PT_PATH_SHADOW_ROUND)] = round;
+		b_pt_paths[PT_AT(path, PT_PATH_SHADOW_ROUND)] = PT_SHADOW_STEP;
 	}
-	return record.y;
+#else
+	b_pt_paths[PT_AT(path, PT_PATH_SHADOW_ROUND)] = 0u;
+#endif
+	return instance.material_slot;
 }
 #endif
 
@@ -108,8 +122,7 @@ bool pt_is_let_through(uint path, uint place)
 	{
 		return u >= surface.w;
 	}
-	uvec4 record = pt_instance_record(b_pt_hits[PT_AT(path, PT_HIT_INSTANCE)]);
-	uint blend = (record.w >> PT_INSTANCE_BLEND_SHIFT) & PT_INSTANCE_BLEND_MASK;
+	uint blend = rt_load_triangle_instance(b_pt_hits[PT_AT(path, PT_HIT_INSTANCE)]).blend;
 	vec3 passed = pt_mean_passed(blend, surface.w, surface.xyz);
 	float chance = min(max(passed.x, max(passed.y, passed.z)), 1.0);
 	if(u >= chance)
@@ -143,12 +156,14 @@ void main()
 		path = b_pt_queues[PT_QUEUE_AT(PT_QUEUE_IN, index)];
 		vec3 origin = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_ORIGIN);
 		vec3 direction = PT_LOAD_VEC3(b_pt_paths, path, PT_PATH_DIRECTION);
-		pt_hit hit = pt_trace(origin, direction, pt_make_hit(0.0, PT_INVALID, PT_INVALID), PT_FAR, false, false);
+		rt_world_options options = rt_world_default_options();
+		options.flags = RT_FLAG_NO_NORMAL;
+		rt_hit hit = rt_trace_world(rt_make_ray(origin, direction, 0.0, PT_FAR), options);
 		pt_store_hit(path, hit);
 		bucket = PT_MISS_BUCKET;
-		if(hit.instance != PT_INVALID)
+		if(hit.found)
 		{
-			bucket = pt_instance_record(hit.instance).y;
+			bucket = rt_load_triangle_instance(hit.instance).material_slot;
 		}
 #endif
 	}

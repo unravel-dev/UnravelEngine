@@ -10,7 +10,7 @@
 #include "common.sh"
 #include "pt_common.sh"
 #include "pt_scene.sh"
-#include "pt_surface.sh"
+#include "tracing/rt_triangle_surface.sh"
 #include "pt_queues.sh"
 
 BUFFER_RO(b_pt_paths, uint, PT_PATHS_STAGE);
@@ -40,7 +40,7 @@ void main()
 		bucket = PT_MISS_BUCKET;
 		if(instance != PT_INVALID)
 		{
-			bucket = pt_instance_record(instance).y;
+			bucket = rt_load_triangle_instance(instance).material_slot;
 		}
 	}
 	uint place;
@@ -56,9 +56,9 @@ void main()
 	}
 	vec2 barycentrics = vec2(uintBitsToFloat(b_pt_hits[PT_AT(path, PT_HIT_BARYCENTRICS)]),
 	                         uintBitsToFloat(b_pt_hits[PT_AT(path, PT_HIT_BARYCENTRICS + 1u)]));
-	pt_surface surface = pt_get_surface(instance, b_pt_hits[PT_AT(path, PT_HIT_TRIANGLE)], barycentrics);
+	rt_triangle_surface surface = rt_load_triangle_surface(instance, b_pt_hits[PT_AT(path, PT_HIT_TRIANGLE)], barycentrics);
 	vec3 normal = pt_normalize_or(surface.normal, surface.geometric_normal);
-	// A mesh without tangents has the fallback axes (path_tracer_mesh); a degenerate blend of them gets the normal's.
+	// A mesh without tangents has the fallback axes (traced_mesh.h); a degenerate blend of them gets the normal's.
 	vec3 tangent = pt_normalize_or(surface.tangent, vec3(1.0, 0.0, 0.0));
 	vec3 bitangent = pt_normalize_or(surface.bitangent, vec3(0.0, 1.0, 0.0));
 	uint pixel = b_pt_paths[PT_AT(path, PT_PATH_PIXEL)];
@@ -77,9 +77,7 @@ void main()
 	vec2 screen_uv = (vec2(float(pixel % PT_IMAGE_WIDTH), float(pixel / PT_IMAGE_WIDTH)) + vec2_splat(0.5)) / u_pt_frame.xy;
 	// The instance's rows of its object to world matrix, packed as the G-buffer's vertex shader packs them: each
 	// column (an axis) with one component of the position.
-	vec4 row0 = pt_instance_row(instance, 0u);
-	vec4 row1 = pt_instance_row(instance, 1u);
-	vec4 row2 = pt_instance_row(instance, 2u);
+	rt_matrix_rows world = surface.object_to_world;
 
 	MG_STORE_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_POSITION, surface.position)
 	MG_STORE_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_NORMAL, normal)
@@ -89,10 +87,10 @@ void main()
 	MG_STORE_RECORD_VEC3(b_pt_hit_records, place, MG_PATH_HIT_VIEW, -normalize(direction))
 	MG_STORE_RECORD_VEC2(b_pt_hit_records, place, MG_PATH_HIT_UV0, surface.uv0)
 	MG_STORE_RECORD_VEC2(b_pt_hit_records, place, MG_PATH_HIT_UV1, surface.uv1)
-	b_pt_hit_records[MG_PATH_HIT_AT(place, MG_PATH_HIT_COLOR)] = mg_pack_color(surface.color);
-	MG_STORE_RECORD_VEC4(b_pt_hit_records, place, MG_PATH_HIT_OBJECT, vec4(row0.x, row1.x, row2.x, row0.w))
-	MG_STORE_RECORD_VEC4(b_pt_hit_records, place, MG_PATH_HIT_OBJECT + 4u, vec4(row0.y, row1.y, row2.y, row1.w))
-	MG_STORE_RECORD_VEC4(b_pt_hit_records, place, MG_PATH_HIT_OBJECT + 8u, vec4(row0.z, row1.z, row2.z, row2.w))
+	b_pt_hit_records[MG_PATH_HIT_AT(place, MG_PATH_HIT_COLOR)] = packColorRGBA8(surface.color);
+	MG_STORE_RECORD_VEC4(b_pt_hit_records, place, MG_PATH_HIT_OBJECT, vec4(world.row0.x, world.row1.x, world.row2.x, world.row0.w))
+	MG_STORE_RECORD_VEC4(b_pt_hit_records, place, MG_PATH_HIT_OBJECT + 4u, vec4(world.row0.y, world.row1.y, world.row2.y, world.row1.w))
+	MG_STORE_RECORD_VEC4(b_pt_hit_records, place, MG_PATH_HIT_OBJECT + 8u, vec4(world.row0.z, world.row1.z, world.row2.z, world.row2.w))
 	MG_STORE_RECORD_VEC2(b_pt_hit_records, place, MG_PATH_HIT_SCREEN_UV, screen_uv)
 	pt_sampler numbers = pt_make_sampler(pixel, b_pt_paths[PT_AT(path, PT_PATH_SAMPLE)], PT_BOUNCE);
 	b_pt_hit_records[MG_PATH_HIT_AT(place, MG_PATH_HIT_DITHER)] = floatBitsToUint(pt_random1(numbers, dither_dimension));

@@ -48,7 +48,6 @@ constexpr std::uint8_t GI_TRACE_BAND0_STAGE = 0;
 constexpr std::uint8_t GI_TRACE_BAND1_STAGE = 1;
 constexpr std::uint8_t GI_TRACE_DEPTH_STAGE = 2;
 constexpr std::uint8_t GI_TRACE_ENVIRONMENT_STAGE = 3;
-constexpr std::uint8_t GI_TRACE_CLIPMAP_STAGE = 4;
 constexpr std::uint8_t GI_TRACE_CLIPMAP_MIP_STAGE = 9;
 constexpr std::uint8_t GI_TRACE_CLIPMAP_COVERAGE_STAGE = 10;
 constexpr std::uint8_t GI_TRACE_SCENE_STAGE = 5;
@@ -392,15 +391,6 @@ void fog_pass::volumetric_programs::cache_uniforms()
     cache_uniform(gi_trace.get(), u_fog_gi_depth, "u_fog_gi_depth", bgfx::UniformType::Vec4);
     cache_uniform(gi_trace.get(), s_fog_gi_depth, "s_fog_gi_depth", bgfx::UniformType::Sampler);
     cache_uniform(gi_trace.get(), s_gi_env_sh, "s_gi_env_sh", bgfx::UniformType::Sampler);
-    cache_uniform(gi_trace.get(), s_sdf_clipmap, "s_sdf_clipmap", bgfx::UniformType::Sampler);
-    cache_uniform(gi_trace.get(), s_sdf_clipmap_coverage, "s_sdf_clipmap_coverage", bgfx::UniformType::Sampler);
-    cache_uniform(gi_trace.get(), s_sdf_clipmap_mip, "s_sdf_clipmap_mip", bgfx::UniformType::Sampler);
-    cache_uniform(gi_trace.get(),
-                  u_sdf_clipmap_levels,
-                  "u_sdf_clipmap_levels",
-                  bgfx::UniformType::Vec4,
-                  std::uint16_t(global_sdf_clipmap::level_count));
-    cache_uniform(gi_trace.get(), u_sdf_clipmap_params, "u_sdf_clipmap_params", bgfx::UniformType::Vec4);
     cache_uniform(gi_trace.get(), u_gi_frame, "u_gi_frame", bgfx::UniformType::Vec4);
     cache_uniform(gi_trace.get(), u_gi_settings, "u_gi_settings", bgfx::UniformType::Vec4);
     // The surface cache's, which its sampling binder sets (gi_surface_cache_pass::bind_for_sampling): the GI passes
@@ -412,6 +402,7 @@ void fog_pass::volumetric_programs::cache_uniforms()
     cache_uniform(gi_trace.get(), u_gi_object_grid_levels, "u_gi_object_grid_levels", bgfx::UniformType::Vec4, 4);
     cache_uniform(gi_trace.get(), u_gi_object_grid_params, "u_gi_object_grid_params", bgfx::UniformType::Vec4);
     canopy.cache_uniforms();
+    global_sdf.cache_uniforms();
 }
 
 /**
@@ -896,15 +887,9 @@ auto fog_pass::run_gi_volume(const camera& camera,
     bgfx::setImage(GI_TRACE_BAND0_STAGE, volume.band0->native_handle(), 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
     bgfx::setImage(GI_TRACE_BAND1_STAGE, volume.band1->native_handle(), 0, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
     gfx::set_texture(volumetric_.s_gi_env_sh, GI_TRACE_ENVIRONMENT_STAGE, params.environment);
-    gfx::set_texture(volumetric_.s_sdf_clipmap, GI_TRACE_CLIPMAP_STAGE, clipmap.get_texture());
-    gfx::set_texture(volumetric_.s_sdf_clipmap_mip, GI_TRACE_CLIPMAP_MIP_STAGE, clipmap.get_mip_texture());
-    gfx::set_texture(volumetric_.s_sdf_clipmap_coverage,
-                     GI_TRACE_CLIPMAP_COVERAGE_STAGE,
-                     gi_pass::get_sdf_coverage(clipmap, gi.experiments));
+    volumetric_.global_sdf.bind(clipmap, gi.experiments, GI_TRACE_CLIPMAP_COVERAGE_STAGE, GI_TRACE_CLIPMAP_MIP_STAGE);
     volumetric_.canopy.bind(GI_TRACE_CANOPY_STAGE, gi.canopy, gi.experiments);
     gi.surface_cache->bind_for_sampling(GI_TRACE_SCENE_STAGE, GI_TRACE_CARDS_STAGE, GI_TRACE_OBJECT_GRID_STAGE, true);
-    gfx::set_uniform(volumetric_.u_sdf_clipmap_levels, clipmap.get_level_params(), global_sdf_clipmap::level_count);
-    gfx::set_uniform(volumetric_.u_sdf_clipmap_params, clipmap.get_sampling_params());
     const std::uint32_t frame = gfx::get_render_frame();
     gfx::set_uniform(volumetric_.u_gi_frame,
                      math::vec4(gi_pass::get_frame_index(frame),

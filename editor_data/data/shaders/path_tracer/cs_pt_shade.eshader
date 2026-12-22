@@ -30,7 +30,7 @@
  * third bounce on, Russian roulette ends paths that carry little.
  *
  * How much of a surface is there (the emissive target's alpha, fs_material_graph_path_hit.sh) decides, by its blend
- * (PT_BLEND_*), whether the path stops at it or goes on through it from its far side, which takes one of the path's
+ * (RT_BLEND_*), whether the path stops at it or goes on through it from its far side, which takes one of the path's
  * bounces. Each choice is random and weighted so that the mean is the raster's blend: an opaque surface clipped there
  * is passed; a Translucent one is a whole surface with the chance of its Opacity; a Premultiplied one adds its light
  * and covers what is behind by its Opacity; an Additive one adds its light scaled by its Opacity over what is behind;
@@ -94,25 +94,6 @@ struct pt_bxdf
     vec3 view_ts;
     float specular_share;
 };
-
-/**
- * A ray's start just off the surface at @p p, along the unit @p n: a few float steps of the position away (Wachter and
- * Binder's offset), so a ray never hits the surface it leaves at any distance from the origin.
- */
-vec3 pt_offset_ray(vec3 p, vec3 n)
-{
-    const float near_origin = 1.0 / 32.0;
-    const float float_scale = 1.0 / 65536.0;
-    const float int_scale = 256.0;
-    ivec3 steps = ivec3(n * int_scale);
-    vec3 stepped = vec3(uintBitsToFloat(floatBitsToUint(p.x) + uint(p.x < 0.0 ? -steps.x : steps.x)),
-                        uintBitsToFloat(floatBitsToUint(p.y) + uint(p.y < 0.0 ? -steps.y : steps.y)),
-                        uintBitsToFloat(floatBitsToUint(p.z) + uint(p.z < 0.0 ? -steps.z : steps.z)));
-    vec3 nudged = p + n * float_scale;
-    return vec3(abs(p.x) < near_origin ? nudged.x : stepped.x,
-                abs(p.y) < near_origin ? nudged.y : stepped.y,
-                abs(p.z) < near_origin ? nudged.z : stepped.z);
-}
 
 /// GGX's distribution at perceptual @p roughness for the unit half vector @p half_ts in the surface's frame.
 float pt_distribution(vec3 half_ts, float roughness)
@@ -438,7 +419,7 @@ vec3 pt_sample_lights(uint path, pt_bxdf s, vec3 position, vec3 facing_normal, v
     casts = total > 0.0;
     if(casts)
     {
-        PT_STORE_VEC3(b_pt_paths, path, PT_PATH_SHADOW_ORIGIN, pt_offset_ray(position, facing_normal))
+        PT_STORE_VEC3(b_pt_paths, path, PT_PATH_SHADOW_ORIGIN, rt_offset_from_surface(position, facing_normal))
         PT_STORE_VEC3(b_pt_paths, path, PT_PATH_SHADOW_DIRECTION, chosen.L)
         b_pt_paths[PT_AT(path, PT_PATH_SHADOW_NEAR)] = floatBitsToUint(0.0);
         b_pt_paths[PT_AT(path, PT_PATH_SHADOW_FAR)] = floatBitsToUint(chosen.distance);
@@ -459,7 +440,7 @@ struct pt_choice
     bool is_clip;
 };
 
-/// The choice at a surface of blend @p blend (PT_BLEND_*) that is there by @p coverage, whose emission is @p emissive,
+/// The choice at a surface of blend @p blend (RT_BLEND_*) that is there by @p coverage, whose emission is @p emissive,
 /// by the uniform number @p u.
 pt_choice pt_choose(uint blend, float coverage, vec3 emissive, float u)
 {
@@ -468,26 +449,26 @@ pt_choice pt_choose(uint blend, float coverage, vec3 emissive, float u)
     choice.scatters = true;
     choice.weight = vec3_splat(1.0);
     choice.is_clip = false;
-    if(blend == PT_BLEND_OPAQUE)
+    if(pt_is_in_g_buffer(blend))
     {
         choice.scatters = coverage >= 0.5;
         choice.light_weight = choice.scatters ? 1.0 : 0.0;
         choice.is_clip = !choice.scatters;
     }
-    else if(blend == PT_BLEND_TRANSLUCENT)
+    else if(blend == RT_BLEND_TRANSLUCENT)
     {
         // The whole surface where its Opacity covers what is behind, what is behind elsewhere.
         choice.scatters = u < coverage;
         choice.light_weight = choice.scatters ? 1.0 : 0.0;
     }
-    else if(blend == PT_BLEND_PREMULTIPLIED)
+    else if(blend == RT_BLEND_PREMULTIPLIED)
     {
         // Its light whatever its Opacity, and what is behind by what its Opacity leaves.
         float chance = coverage >= 1.0 ? 1.0 : max(coverage, PT_PREMULTIPLIED_MIN_SCATTER);
         choice.scatters = u < chance;
         choice.weight = vec3_splat(choice.scatters ? 1.0 / chance : (1.0 - coverage) / (1.0 - chance));
     }
-    else if(blend == PT_BLEND_ADDITIVE)
+    else if(blend == RT_BLEND_ADDITIVE)
     {
         // Its light scaled by its Opacity, and all of what is behind.
         float chance = 0.5 * coverage;
@@ -500,7 +481,7 @@ pt_choice pt_choose(uint blend, float coverage, vec3 emissive, float u)
         // What is behind, tinted by its colour where its Opacity covers it.
         choice.light_weight = 0.0;
         choice.scatters = false;
-        choice.weight = pt_mean_passed(PT_BLEND_MODULATE, coverage, emissive);
+        choice.weight = pt_mean_passed(RT_BLEND_MODULATE, coverage, emissive);
     }
     return choice;
 }
@@ -555,7 +536,7 @@ void pt_shade(uint path, uint place, out bool continues, out bool casts)
     vec3 facing_normal = dot(face_normal, direction) < 0.0 ? face_normal : -face_normal;
     GBufferDataEmissive emissive = DecodeGBufferEmissiveTexel(texel, s_pt_hit_emissive);
     float coverage = texelFetch(s_pt_hit_emissive, texel, 0).w;
-    uint blend = (pt_instance_record(instance).w >> PT_INSTANCE_BLEND_SHIFT) & PT_INSTANCE_BLEND_MASK;
+    uint blend = rt_load_triangle_instance(instance).blend;
     pt_sampler numbers = PT_PATH_SAMPLER(b_pt_paths, path);
     pt_choice choice = pt_choose(blend, coverage, emissive.emissive_color, pt_random1(numbers, PT_DIMENSION_BLEND));
 
@@ -594,7 +575,7 @@ void pt_shade(uint path, uint place, out bool continues, out bool casts)
     if(!choice.scatters)
     {
         // On through the surface, from its far side, along the same ray.
-        PT_STORE_VEC3(b_pt_paths, path, PT_PATH_ORIGIN, pt_offset_ray(position, -facing_normal))
+        PT_STORE_VEC3(b_pt_paths, path, PT_PATH_ORIGIN, rt_offset_from_surface(position, -facing_normal))
         PT_STORE_VEC3(b_pt_paths, path, PT_PATH_THROUGHPUT, throughput * choice.weight)
         b_pt_paths[PT_AT(path, PT_PATH_RAY)] = pt_passed_ray(ray, choice.is_clip);
         continues = true;
@@ -634,7 +615,7 @@ void pt_shade(uint path, uint place, out bool continues, out bool casts)
         }
         throughput /= chance;
     }
-    PT_STORE_VEC3(b_pt_paths, path, PT_PATH_ORIGIN, pt_offset_ray(position, facing_normal))
+    PT_STORE_VEC3(b_pt_paths, path, PT_PATH_ORIGIN, rt_offset_from_surface(position, facing_normal))
     PT_STORE_VEC3(b_pt_paths, path, PT_PATH_DIRECTION, L)
     PT_STORE_VEC3(b_pt_paths, path, PT_PATH_THROUGHPUT, throughput)
     b_pt_paths[PT_AT(path, PT_PATH_RAY)] = PT_RAY_SCATTERED;

@@ -109,12 +109,6 @@ void gi_gather_pass::uniforms::cache_uniforms()
     cache_uniform(nullptr, u_gi_trace, "u_gi_trace", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_temporal, "u_gi_temporal", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_pre_exposure, "u_pre_exposure", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr,
-                  u_sdf_clipmap_levels,
-                  "u_sdf_clipmap_levels",
-                  bgfx::UniformType::Vec4,
-                  global_sdf_clipmap::level_count);
-    cache_uniform(nullptr, u_sdf_clipmap_params, "u_sdf_clipmap_params", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_hit_lighting, "u_gi_hit_lighting", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, s_gi_depth, "s_gi_depth", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_normal, "s_gi_normal", bgfx::UniformType::Sampler);
@@ -128,9 +122,6 @@ void gi_gather_pass::uniforms::cache_uniforms()
     cache_uniform(nullptr, s_gi_probe_filtered, "s_gi_probe_filtered", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_probe_sh, "s_gi_probe_sh", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_history, "s_gi_history", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, s_sdf_clipmap, "s_sdf_clipmap", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, s_sdf_clipmap_coverage, "s_sdf_clipmap_coverage", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, s_sdf_clipmap_mip, "s_sdf_clipmap_mip", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_rc_final, "s_gi_rc_final", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, u_gi_options, "u_gi_options", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_settings, "u_gi_settings", bgfx::UniformType::Vec4);
@@ -146,6 +137,7 @@ void gi_gather_pass::uniforms::cache_uniforms()
     cache_uniform(nullptr, s_gi_probe_moving, "s_gi_probe_moving", bgfx::UniformType::Sampler);
     motion.cache_uniforms();
     canopy.cache_uniforms();
+    global_sdf.cache_uniforms();
 }
 
 gi_gather_pass::~gi_gather_pass()
@@ -591,10 +583,8 @@ void gi_gather_pass::bind_trace_inputs(const gi_run_params& params,
     gfx::set_texture(uniforms_.s_gi_hiz, 1, has_hiz ? params.hiz : params.g_buffer->get_texture(4));
     gfx::set_texture(uniforms_.s_gi_prev_color, 2, has_prev_color ? params.prev_color : black);
     gfx::set_texture(uniforms_.s_gi_env_sh, 3, params.irradiance_sh ? params.irradiance_sh : black);
-    gfx::set_texture(uniforms_.s_sdf_clipmap, 4, clipmap_gpu.get_texture());
+    uniforms_.global_sdf.bind(clipmap_gpu, experiments_, 10, 9);
     gfx::set_texture(uniforms_.s_gi_prev_depth, 6, params.prev_depth ? params.prev_depth : black);
-    gfx::set_texture(uniforms_.s_sdf_clipmap_coverage, 10, gi_pass::get_sdf_coverage(clipmap_gpu, experiments_));
-    gfx::set_texture(uniforms_.s_sdf_clipmap_mip, 9, clipmap_gpu.get_mip_texture());
     bind_radiance_cache(radiance_cache_ready);
     gfx::set_texture(uniforms_.s_gi_ray_info, 11, targets.ray_info);
     bind_motion(params, 12);
@@ -612,8 +602,6 @@ void gi_gather_pass::bind_trace_inputs(const gi_run_params& params,
                             0.0f};
     gfx::set_uniform(uniforms_.u_gi_trace, trace);
     gfx::set_uniform(uniforms_.u_pre_exposure, params.pre_exposure.to_uniform().data());
-    gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
-    gfx::set_uniform(uniforms_.u_sdf_clipmap_params, clipmap_gpu.get_sampling_params());
 }
 
 void gi_gather_pass::run_composite(const frame_layout& layout, const probe_targets& targets)

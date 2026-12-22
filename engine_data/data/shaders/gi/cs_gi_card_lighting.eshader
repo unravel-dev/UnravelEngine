@@ -86,9 +86,6 @@ SHARED vec3 s_tile_min[GI_CARD_TILE_TEXELS];
 SHARED vec3 s_tile_max[GI_CARD_TILE_TEXELS];
 SHARED uint s_tile_lights[GI_CARD_CULL_WORDS];
 
-/// The global SDF shadow ray bias in voxel extents: scales the start offset and is a local light's end offset.
-#define GI_GLOBAL_SDF_SHADOW_RAY_BIAS 1.0
-
 /// How far along @p to_light from @p position the distance field answers a directional light's shadow ray: its whole
 /// length, less where the ray leaves the field's outermost level (around the camera); nothing from outside it, or
 /// while the field is not there.
@@ -107,18 +104,11 @@ float GiShadowRayFieldReach(vec3 position, vec3 to_light)
 	return min(SdfClipmapLevelExit(outermost, position, inverse_direction), GI_DIRECTIONAL_SHADOW_DISTANCE);
 }
 
-/// The shadow ray's start offset in voxel extents: 1x the bias facing the light, up to 3x at grazing angles.
-float GiShadowRayBias(vec3 normal, vec3 to_light)
-{
-	return GI_GLOBAL_SDF_SHADOW_RAY_BIAS * (1.0 + 2.0 * saturate(1.0 - dot(normal, to_light)));
-}
-
 float GiShadowVisibility(vec3 position, vec3 normal, vec3 to_light, float light_distance, bool is_local)
 {
 	float t_max = is_local ? light_distance : GI_DIRECTIONAL_SHADOW_DISTANCE;
-	rt_world_options options = rt_world_default_options();
-	options.start_bias = GiShadowRayBias(normal, to_light);
-	options.end_bias = is_local ? GI_GLOBAL_SDF_SHADOW_RAY_BIAS : 0.0;
+	rt_world_options options = rt_world_leave_surface(rt_world_default_options(), normal);
+	options.ends_on_surface = is_local;
 	rt_ray ray = rt_make_ray(position, to_light, 0.0, t_max);
 	BRANCH
 	if(rt_world_occluded(ray, options))

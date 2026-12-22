@@ -423,6 +423,7 @@ auto make_device_caps(const bgfx::Caps& caps) -> device_caps
     result.renders_in_tiles = UNRAVEL_PLATFORM_ANDROID != 0;
     result.max_compute_bindings =
         static_cast<std::uint8_t>(std::min<std::uint32_t>(caps.limits.maxComputeBindings, UINT8_MAX));
+    result.max_storage_buffer_size = caps.limits.maxStorageBufferSize;
     result.max_storage_textures_per_stage = result.max_compute_bindings;
     result.max_texture_size = caps.limits.maxTextureSize;
     result.max_texture_layers = caps.limits.maxTextureLayers;
@@ -594,7 +595,8 @@ auto describe_device_caps(const device_caps& caps) -> std::string
     std::snprintf(device_id, sizeof(device_id), "0x%04x", caps.device_id);
     std::string text = std::string(bgfx::getRendererName(caps.renderer)) + " on " + get_vendor_name(caps.vendor_id) +
                        " (device " + device_id + "): compute " + (caps.has_compute ? "yes" : "no") +
-                       ", compute bindings " + std::to_string(caps.max_compute_bindings) + ", storage images per stage " +
+                       ", compute bindings " + std::to_string(caps.max_compute_bindings) + ", largest storage buffer " +
+                       std::to_string(caps.max_storage_buffer_size / (1024u * 1024u)) + " MiB, storage images per stage " +
                        std::to_string(caps.max_storage_textures_per_stage) + ", read-write images " +
                        (caps.has_image_read_write ? "yes" : "no") + ", indirect draws " +
                        (caps.has_draw_indirect ? "yes" : "no") + ", indirect dispatches " +

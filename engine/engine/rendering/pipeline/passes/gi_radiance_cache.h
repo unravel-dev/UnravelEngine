@@ -154,20 +154,16 @@ private:
         gfx::program::uniform_ptr u_gi_probes;
         gfx::program::uniform_ptr u_gi_view;
         gfx::program::uniform_ptr u_gi_settings;
-        gfx::program::uniform_ptr u_sdf_clipmap_levels;
-        gfx::program::uniform_ptr u_sdf_clipmap_params;
         gfx::program::uniform_ptr u_gi_hit_lighting;
         gfx::program::uniform_ptr s_gi_probe_records;
         gfx::program::uniform_ptr s_gi_env_sh;
         gfx::program::uniform_ptr s_gi_rc_radiance;
         gfx::program::uniform_ptr s_gi_rc_final;
-        gfx::program::uniform_ptr s_sdf_clipmap;
-        gfx::program::uniform_ptr s_sdf_clipmap_coverage;
-        gfx::program::uniform_ptr s_sdf_clipmap_mip;
         gfx::program::uniform_ptr u_gi_rc_points;
         gfx::program::uniform_ptr u_gi_rc_sh_params;
         /// The canopy the probes' rays pass through (gi_canopy.sh).
         gi_pass::canopy_uniforms canopy;
+        gi_pass::global_sdf_uniforms global_sdf;
 
         void cache_uniforms();
     } uniforms_;

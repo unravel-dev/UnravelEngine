@@ -193,8 +193,6 @@ private:
         gfx::program::uniform_ptr u_gi_settings;
         gfx::program::uniform_ptr u_gi_prev_view_proj;
         gfx::program::uniform_ptr u_pre_exposure;
-        gfx::program::uniform_ptr u_sdf_clipmap_levels;
-        gfx::program::uniform_ptr u_sdf_clipmap_params;
         gfx::program::uniform_ptr s_gi_depth;
         gfx::program::uniform_ptr s_gi_normal;
         gfx::program::uniform_ptr s_gi_hiz;
@@ -202,9 +200,6 @@ private:
         gfx::program::uniform_ptr s_gi_prev_depth;
         gfx::program::uniform_ptr s_gi_env_sh;
         gfx::program::uniform_ptr s_gi_probe_layer;
-        gfx::program::uniform_ptr s_sdf_clipmap;
-        gfx::program::uniform_ptr s_sdf_clipmap_coverage;
-        gfx::program::uniform_ptr s_sdf_clipmap_mip;
         gfx::program::uniform_ptr s_gi_reflection_ray;
         gfx::program::uniform_ptr s_gi_reflection_radiance;
         gfx::program::uniform_ptr s_gi_reflection_hit;
@@ -225,6 +220,7 @@ private:
         gfx::program::uniform_ptr s_gi_scene_depth;
         /// The velocity buffer for the screen trace and the temporal (gi_motion.sh).
         gi_pass::motion_uniforms motion;
+        gi_pass::global_sdf_uniforms global_sdf;
 
         void cache_uniforms();
     } uniforms_;

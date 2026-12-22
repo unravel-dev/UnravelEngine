@@ -28,6 +28,7 @@
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/renderer.h>
+#include <engine/rendering/tracing/traced_mesh.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/scripting/script.h>
 
@@ -243,10 +244,15 @@ auto get_graph_material_shader_files(const fs::path& synced_path) -> std::vector
     return files;
 }
 
-/// The file the editor's path tracer keeps a mesh's trees in beside its compiled file @p synced_path.
-auto get_mesh_path_tracer_files(const fs::path& synced_path) -> std::vector<fs::path>
+/// The files the trees over a mesh's LODs are kept in beside its compiled file @p synced_path.
+auto get_mesh_tree_files(const fs::path& synced_path) -> std::vector<fs::path>
 {
-    return {asset_compiler::get_mesh_path_tracer_file(remove_meta_tag(synced_path).string())};
+    std::vector<fs::path> files;
+    for(uint32_t lod = 0; lod < mesh::get_max_lod_count(); ++lod)
+    {
+        files.emplace_back(get_traced_mesh_file(remove_meta_tag(synced_path).string(), lod));
+    }
+    return files;
 }
 
 /// The file a Video Clip's data lies in beside its compiled file @p synced_path.
@@ -264,7 +270,7 @@ auto get_compiled_files_beside() -> files_beside_t
 {
     if constexpr(std::is_same_v<T, mesh>)
     {
-        return get_mesh_path_tracer_files;
+        return get_mesh_tree_files;
     }
     else if constexpr(std::is_same_v<T, material>)
     {

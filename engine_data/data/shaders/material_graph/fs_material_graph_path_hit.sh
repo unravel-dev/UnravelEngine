@@ -38,7 +38,7 @@ void main()
 	MaterialInputs i;
 	i.uv0 = MG_LOAD_RECORD_VEC2(b_mg_path_hits, place, MG_PATH_HIT_UV0);
 	i.uv1 = MG_LOAD_RECORD_VEC2(b_mg_path_hits, place, MG_PATH_HIT_UV1);
-	i.color0 = mg_unpack_color(b_mg_path_hits[MG_PATH_HIT_AT(place, MG_PATH_HIT_COLOR)]);
+	i.color0 = unpackColorRGBA8(b_mg_path_hits[MG_PATH_HIT_AT(place, MG_PATH_HIT_COLOR)]);
 	i.world_position = MG_LOAD_RECORD_VEC3(b_mg_path_hits, place, MG_PATH_HIT_POSITION);
 	i.vertex_normal = vertex_normal;
 	i.tangent = tangent;

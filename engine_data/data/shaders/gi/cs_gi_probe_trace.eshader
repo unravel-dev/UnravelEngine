@@ -262,9 +262,8 @@ GiScreenRay GiTraceScreenRay(vec3 position, vec3 normal, vec2 uv, float depth01,
 		BRANCH
 		if(u_gi_hits_read_surface_cache)
 		{
-			float voxel = SdfSampleClipmapLevels(trace_world).voxel_size;
 			rt_ray field_ray = rt_make_ray(trace_world, direction, 0.0, 0.0);
-			rt_hit field_hit = rt_make_hit_without_normal(0.0, 0.0, voxel, RT_NO_INSTANCE);
+			rt_hit field_hit = rt_make_hit_without_normal(0.0, 0.0, rt_world_cell_size(trace_world), RT_NO_INSTANCE);
 			field_hit.normal = rt_world_normal(field_ray, field_hit);
 			result.radiance = GiCachedToView(rt_surface_cache_radiance(field_ray, field_hit, s_gi_card_final).xyz);
 		}

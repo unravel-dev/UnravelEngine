@@ -1,4 +1,4 @@
-#include "path_tracer_mesh.h"
+#include "traced_mesh.h"
 
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/meta/core/math/vector.hpp>
@@ -6,7 +6,6 @@
 
 #include <bgfx/bgfx.h>
 #include <filesystem/file_fingerprint.h>
-#include <hpp/optional.hpp>
 #include <filesystem/pack.h>
 #include <logging/logging.h>
 #include <serialization/binary_archive.h>
@@ -18,6 +17,7 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 
 namespace raytracing
@@ -43,26 +43,26 @@ LOAD(gpu_tree)
 
 namespace unravel
 {
-SAVE(pt_submesh)
+SAVE(traced_submesh)
 {
     try_save(ar, ser20::make_nvp("first_triangle", obj.first_triangle));
     try_save(ar, ser20::make_nvp("tree", obj.tree));
 }
 
-LOAD(pt_submesh)
+LOAD(traced_submesh)
 {
     try_load(ar, ser20::make_nvp("first_triangle", obj.first_triangle));
     try_load(ar, ser20::make_nvp("tree", obj.tree));
 }
 
-SAVE(pt_mesh)
+SAVE(traced_mesh)
 {
     try_save(ar, ser20::make_nvp("vertices", obj.vertices));
     try_save(ar, ser20::make_nvp("indices", obj.indices));
     try_save(ar, ser20::make_nvp("submeshes", obj.submeshes));
 }
 
-LOAD(pt_mesh)
+LOAD(traced_mesh)
 {
     try_load(ar, ser20::make_nvp("vertices", obj.vertices));
     try_load(ar, ser20::make_nvp("indices", obj.indices));
@@ -73,7 +73,7 @@ namespace
 {
 
 /// What one vertex attribute of a mesh unpacks to, or @p fallback when its layout has no such attribute.
-struct pt_attribute_reader
+struct traced_attribute_reader
 {
     const bgfx::VertexLayout& layout;
     const uint8_t* vertices;
@@ -92,7 +92,7 @@ struct pt_attribute_reader
 
 /// A basis vector of unit length from what vertexUnpack gives for it: the mesh layout packs normals, tangents and
 /// bitangents as signed integers (asInt), which unpack to -1..1.
-auto pt_to_basis_vector(const math::vec4& unpacked) -> math::vec3
+auto to_traced_basis_vector(const math::vec4& unpacked) -> math::vec3
 {
     const math::vec3 v(unpacked);
     const float length = math::length(v);
@@ -100,8 +100,8 @@ auto pt_to_basis_vector(const math::vec4& unpacked) -> math::vec3
 }
 
 /// The unit vector @p v encoded as encodeNormalOctahedron (shaderlib.sh) does, before its move to 0..1: two 16-bit
-/// signed components in one word, which pt_decode_octahedral (pt_common.sh) reads.
-auto pt_encode_octahedral(const math::vec3& v) -> uint32_t
+/// signed components in one word, which rt_decode_octahedral (tracing/rt_triangle_surface.sh) reads.
+auto encode_octahedral(const math::vec3& v) -> uint32_t
 {
     const float sum = std::abs(v.x) + std::abs(v.y) + std::abs(v.z);
     math::vec2 p = sum > 0.0f ? math::vec2(v.x, v.y) / sum : math::vec2(0.0f);
@@ -113,60 +113,83 @@ auto pt_encode_octahedral(const math::vec3& v) -> uint32_t
     return math::packSnorm2x16(p);
 }
 
-/// Packs @p source's vertices into @p out and returns their positions, which the trees are built over.
-auto pt_pack_vertices(mesh& source, pt_mesh& out) -> std::vector<math::vec3>
+/// The vertices of @p source that @p indices use, in the order they are packed in, and @p indices counted through them.
+auto take_used_vertices(const mesh& source, std::vector<uint32_t>& indices) -> std::vector<uint32_t>
 {
-    const uint8_t* vertices = source.get_system_vb();
+    constexpr uint32_t not_taken = std::numeric_limits<uint32_t>::max();
     const uint32_t count = source.get_vertex_count();
-    if(vertices == nullptr || count == 0)
+    std::vector<uint32_t> places(count, not_taken);
+    std::vector<uint32_t> taken;
+    for(uint32_t& index : indices)
     {
-        return {};
+        // An index past the vertices would read past the mesh.
+        const uint32_t vertex = std::min(index, count - 1u);
+        uint32_t& place = places[vertex];
+        if(place == not_taken)
+        {
+            place = uint32_t(taken.size());
+            taken.push_back(vertex);
+        }
+        index = place;
     }
-    const pt_attribute_reader reader{source.get_vertex_format(), vertices};
+    return taken;
+}
+
+/// Packs the vertices @p taken of @p source into @p out and returns their positions, which the trees are built over.
+auto pack_traced_vertices(mesh& source, const std::vector<uint32_t>& taken, traced_mesh& out) -> std::vector<math::vec3>
+{
+    const traced_attribute_reader reader{source.get_vertex_format(), source.get_system_vb()};
     // A mesh without a normal, tangent or bitangent gets +z, +x or +y.
     const math::vec4 z_axis(0.0f, 0.0f, 1.0f, 0.0f);
     const math::vec4 x_axis(1.0f, 0.0f, 0.0f, 0.0f);
     const math::vec4 y_axis(0.0f, 1.0f, 0.0f, 0.0f);
-    std::vector<math::vec3> positions(count);
-    out.vertices.resize(size_t(count) * pt_vertex_words);
-    for(uint32_t vertex = 0; vertex < count; ++vertex)
+    std::vector<math::vec3> positions(taken.size());
+    out.vertices.resize(taken.size() * traced_vertex_words);
+    for(size_t place = 0; place < taken.size(); ++place)
     {
-        positions[vertex] = math::vec3(reader.read(bgfx::Attrib::Position, vertex, math::vec4(0.0f)));
-        const math::vec3 normal = pt_to_basis_vector(reader.read(bgfx::Attrib::Normal, vertex, z_axis));
-        const math::vec3 tangent = pt_to_basis_vector(reader.read(bgfx::Attrib::Tangent, vertex, x_axis));
-        const math::vec3 bitangent = pt_to_basis_vector(reader.read(bgfx::Attrib::Bitangent, vertex, y_axis));
+        const uint32_t vertex = taken[place];
+        positions[place] = math::vec3(reader.read(bgfx::Attrib::Position, vertex, math::vec4(0.0f)));
+        const math::vec3 normal = to_traced_basis_vector(reader.read(bgfx::Attrib::Normal, vertex, z_axis));
+        const math::vec3 tangent = to_traced_basis_vector(reader.read(bgfx::Attrib::Tangent, vertex, x_axis));
+        const math::vec3 bitangent = to_traced_basis_vector(reader.read(bgfx::Attrib::Bitangent, vertex, y_axis));
         const math::vec4 uv0 = reader.read(bgfx::Attrib::TexCoord0, vertex, math::vec4(0.0f));
         const math::vec4 uv1 = reader.read(bgfx::Attrib::TexCoord1, vertex, uv0);
         const math::vec4 color = reader.read(bgfx::Attrib::Color0, vertex, math::vec4(1.0f));
-        uint32_t* word = out.vertices.data() + size_t(vertex) * pt_vertex_words;
-        word[0] = math::floatBitsToUint(positions[vertex].x);
-        word[1] = math::floatBitsToUint(positions[vertex].y);
-        word[2] = math::floatBitsToUint(positions[vertex].z);
-        word[3] = pt_encode_octahedral(normal);
-        word[4] = pt_encode_octahedral(tangent);
-        word[5] = pt_encode_octahedral(bitangent);
+        uint32_t* word = out.vertices.data() + place * traced_vertex_words;
+        word[0] = math::floatBitsToUint(positions[place].x);
+        word[1] = math::floatBitsToUint(positions[place].y);
+        word[2] = math::floatBitsToUint(positions[place].z);
+        word[3] = encode_octahedral(normal);
+        word[4] = encode_octahedral(tangent);
+        word[5] = encode_octahedral(bitangent);
         word[6] = math::floatBitsToUint(uv0.x);
         word[7] = math::floatBitsToUint(uv0.y);
         word[8] = math::floatBitsToUint(uv1.x);
         word[9] = math::floatBitsToUint(uv1.y);
         word[10] = math::packUnorm4x8(color);
+        word[11] = 0;
     }
     return positions;
 }
 
-/// Builds the tree of each submesh of @p source that is not skinned over @p positions, into @p out.
-void pt_build_submesh_trees(mesh& source, const std::vector<math::vec3>& positions, pt_mesh& out)
+/// Whether rays meet @p submesh: they pass a skinned one, whose triangles move every frame.
+auto is_traced(const mesh::submesh* submesh) -> bool
+{
+    return submesh != nullptr && !submesh->skinned && submesh->face_start >= 0;
+}
+
+/// Builds the tree of each submesh of LOD @p lod of @p source that is not skinned over @p positions, into @p out.
+void build_traced_submesh_trees(mesh& source, uint32_t lod, const std::vector<math::vec3>& positions, traced_mesh& out)
 {
     const uint32_t triangle_count = uint32_t(out.indices.size() / 3);
     std::vector<uint32_t> submesh_indices;
-    const auto submesh_count = uint32_t(source.get_submeshes_count(0));
+    const auto submesh_count = uint32_t(source.get_submeshes_count(lod));
     out.submeshes.resize(submesh_count);
     for(uint32_t index = 0; index < submesh_count; ++index)
     {
-        const mesh::submesh* submesh = source.get_submesh(index, 0);
-        pt_submesh& target = out.submeshes[index];
-        if(submesh == nullptr || submesh->skinned || submesh->face_start < 0 ||
-           uint32_t(submesh->face_start) + submesh->face_count > triangle_count)
+        const mesh::submesh* submesh = source.get_submesh(index, lod);
+        traced_submesh& target = out.submeshes[index];
+        if(!is_traced(submesh) || uint32_t(submesh->face_start) + submesh->face_count > triangle_count)
         {
             continue;
         }
@@ -181,29 +204,30 @@ void pt_build_submesh_trees(mesh& source, const std::vector<math::vec3>& positio
     }
 }
 
-/// The version of what a trees file holds: a new one whenever build_pt_mesh builds something else from the same mesh
+/// The version of what a trees file holds: a new one whenever build_traced_mesh builds something else from the same mesh
 /// (the vertex packing, the tree layout, the tree builder), so files written before read as missing.
-constexpr uint32_t pt_mesh_file_version = 1;
+constexpr uint32_t traced_mesh_file_version = 3;
 
 /**
- * @brief A fingerprint of what build_pt_mesh reads of @p source: its vertices and their layout, its first LOD's
- *        triangles and submeshes. A trees file holds the fingerprint of the mesh it was built from.
+ * @brief A fingerprint of what build_traced_mesh reads of @p source: its vertices and their layout, the triangles and
+ *        submeshes of its LOD @p lod. A trees file holds the fingerprint of the mesh it was built from.
  */
-auto pt_get_mesh_fingerprint(mesh& source) -> std::string
+auto get_traced_mesh_fingerprint(mesh& source, uint32_t lod) -> std::string
 {
     const bgfx::VertexLayout& layout = source.get_vertex_format();
     const uint8_t* vertices = source.get_system_vb();
-    const uint32_t* indices = source.get_system_ib(0);
-    std::vector<uint32_t> table = {source.get_vertex_count(), source.get_face_count(), layout.getStride(), layout.m_hash};
-    for(uint32_t index = 0; index < uint32_t(source.get_submeshes_count(0)); ++index)
+    const uint32_t* indices = source.get_system_ib(lod);
+    const uint32_t face_count = source.get_lod_face_count(lod);
+    std::vector<uint32_t> table = {lod, source.get_vertex_count(), face_count, layout.getStride(), layout.m_hash};
+    for(uint32_t index = 0; index < uint32_t(source.get_submeshes_count(lod)); ++index)
     {
-        const mesh::submesh* submesh = source.get_submesh(index, 0);
+        const mesh::submesh* submesh = source.get_submesh(index, lod);
         table.push_back(submesh != nullptr ? uint32_t(submesh->face_start) : 0u);
         table.push_back(submesh != nullptr ? submesh->face_count : 0u);
         table.push_back(submesh != nullptr && submesh->skinned ? 1u : 0u);
     }
     const size_t vertex_bytes = vertices != nullptr ? size_t(source.get_vertex_count()) * layout.getStride() : 0;
-    const size_t index_bytes = indices != nullptr ? size_t(source.get_face_count()) * 3 * sizeof(uint32_t) : 0;
+    const size_t index_bytes = indices != nullptr ? size_t(face_count) * 3 * sizeof(uint32_t) : 0;
     const std::string parts[] = {fs::hash_bytes_fingerprint(vertices, vertex_bytes),
                                  fs::hash_bytes_fingerprint(indices, index_bytes)};
     return fs::combine_file_fingerprints(fs::hash_bytes_fingerprint(table.data(), table.size() * sizeof(uint32_t)),
@@ -211,16 +235,21 @@ auto pt_get_mesh_fingerprint(mesh& source) -> std::string
                                          std::size(parts));
 }
 
-/// The trees of the mesh whose fingerprint is @p fingerprint, from @p file; nothing when the file holds another mesh's,
-/// another version's or is missing or damaged.
-auto pt_read_mesh_file(const fs::path& file, const std::string& fingerprint) -> hpp::optional<pt_mesh>
+} // namespace
+
+auto get_traced_mesh_file(const std::string& compiled_mesh_path, uint32_t lod) -> std::string
+{
+    return compiled_mesh_path + (lod > 0 ? ".lod" + std::to_string(lod) : std::string()) + traced_mesh_extension;
+}
+
+auto read_traced_mesh_file(const fs::path& file, const std::string& fingerprint) -> hpp::optional<traced_mesh>
 {
     const auto bytes = fs::read_readable_file(file);
     if(!bytes.is_found())
     {
         return {};
     }
-    pt_mesh read;
+    traced_mesh read;
     const bool is_loaded = serialization::read_binary(bytes.data,
                                                       bytes.size,
                                                       [&](ser20::iarchive_binary_t& ar)
@@ -229,7 +258,7 @@ auto pt_read_mesh_file(const fs::path& file, const std::string& fingerprint) -> 
                                                           std::string stored_fingerprint;
                                                           try_load(ar, ser20::make_nvp("version", version));
                                                           try_load(ar, ser20::make_nvp("fingerprint", stored_fingerprint));
-                                                          return version == pt_mesh_file_version &&
+                                                          return version == traced_mesh_file_version &&
                                                                  stored_fingerprint == fingerprint &&
                                                                  try_load(ar, ser20::make_nvp("mesh", read));
                                                       });
@@ -240,20 +269,18 @@ auto pt_read_mesh_file(const fs::path& file, const std::string& fingerprint) -> 
     return read;
 }
 
-/// Writes @p built, the trees of the mesh whose fingerprint is @p fingerprint, to @p file, whole or not at all.
-void pt_write_mesh_file(const fs::path& file, const std::string& fingerprint, const pt_mesh& built)
+void write_traced_mesh_file(const fs::path& file, const std::string& fingerprint, const traced_mesh& built)
 {
     fs::error_code ec;
-    bool is_written = false;
     asset_writer::atomic_write_file(
         file,
         [&](const fs::path& temp)
         {
             std::ofstream stream(temp, std::ios::binary);
-            is_written = serialization::write_binary(stream,
+            const bool is_written = serialization::write_binary(stream,
                                                      [&](ser20::oarchive_binary_t& ar)
                                                      {
-                                                         return try_save(ar, ser20::make_nvp("version", pt_mesh_file_version)) &&
+                                                         return try_save(ar, ser20::make_nvp("version", traced_mesh_file_version)) &&
                                                                 try_save(ar, ser20::make_nvp("fingerprint", fingerprint)) &&
                                                                 try_save(ar, ser20::make_nvp("mesh", built));
                                                      });
@@ -263,47 +290,47 @@ void pt_write_mesh_file(const fs::path& file, const std::string& fingerprint, co
             }
         },
         ec);
-    if(ec || !is_written)
+    if(ec)
     {
-        APPLOG_WARNING("The path tracer could not keep the trees it built in {0}.", file.generic_string());
+        APPLOG_WARNING("The trees built over a mesh's triangles could not be saved in {0}, so they are built again the next time.",
+                       file.generic_string());
     }
 }
 
-} // namespace
-
-auto load_or_build_pt_mesh(mesh& source, const fs::path& cache_file) -> pt_mesh
+auto load_or_build_traced_mesh(mesh& source, uint32_t lod, const fs::path& file) -> traced_mesh
 {
-    if(cache_file.empty())
+    if(file.empty())
     {
-        return build_pt_mesh(source);
+        return build_traced_mesh(source, lod);
     }
-    const std::string fingerprint = pt_get_mesh_fingerprint(source);
-    if(auto cached = pt_read_mesh_file(cache_file, fingerprint))
+    const std::string fingerprint = get_traced_mesh_fingerprint(source, lod);
+    if(auto kept = read_traced_mesh_file(file, fingerprint))
     {
-        return std::move(*cached);
+        return std::move(*kept);
     }
-    pt_mesh built = build_pt_mesh(source);
-    pt_write_mesh_file(cache_file, fingerprint, built);
+    traced_mesh built = build_traced_mesh(source, lod);
+    write_traced_mesh_file(file, fingerprint, built);
     return built;
 }
 
-auto build_pt_mesh(mesh& source) -> pt_mesh
+auto build_traced_mesh(mesh& source, uint32_t lod) -> traced_mesh
 {
-    pt_mesh out;
-    const std::vector<math::vec3> positions = pt_pack_vertices(source, out);
-    const uint32_t* indices = source.get_system_ib(0);
-    const uint32_t vertex_count = uint32_t(out.vertices.size() / pt_vertex_words);
-    if(indices == nullptr || vertex_count == 0)
+    traced_mesh out;
+    const uint32_t* indices = source.get_system_ib(lod);
+    const auto& submeshes = source.get_submeshes(lod);
+    if(indices == nullptr || source.get_system_vb() == nullptr || source.get_vertex_count() == 0)
     {
         return out;
     }
-    out.indices.assign(indices, indices + size_t(source.get_face_count()) * 3);
-    // An index past the vertices would read another mesh's data on the GPU.
-    for(uint32_t& index : out.indices)
+    if(std::none_of(submeshes.begin(), submeshes.end(), is_traced))
     {
-        index = std::min(index, vertex_count - 1u);
+        out.submeshes.resize(submeshes.size());
+        return out;
     }
-    pt_build_submesh_trees(source, positions, out);
+    out.indices.assign(indices, indices + size_t(source.get_lod_face_count(lod)) * 3);
+    const std::vector<uint32_t> taken = take_used_vertices(source, out.indices);
+    const std::vector<math::vec3> positions = pack_traced_vertices(source, taken, out);
+    build_traced_submesh_trees(source, lod, positions, out);
     return out;
 }
 

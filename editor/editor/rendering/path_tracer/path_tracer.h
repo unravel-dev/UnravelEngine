@@ -1,12 +1,12 @@
 #pragma once
 
 #include "path_tracer_materials.h"
-#include "path_tracer_scene.h"
 
 #include <engine/rendering/gpu_light_buffer.h>
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/pipeline/lit_image.h>
 #include <engine/rendering/pipeline/passes/buffer_clear.h>
+#include <engine/rendering/tracing/world_triangles.h>
 
 #include <bgfx/bgfx.h>
 #include <context/context.hpp>
@@ -58,7 +58,8 @@ struct path_tracer_settings
  * the GPU's frame time within a budget, and stops between steps, or between the draws of one, when its draws and
  * dispatches would pass a budget of their own: a scene of very many materials then takes a pass over several
  * frames. The image shown is each pixel's mean, pre-exposed as the lit image is, so exposure, bloom and the tone curve
- * apply as they do to the raster. The sums start over when the camera, the image's size, the scene, its lights, the
+ * apply as they do to the raster. A scene too large for the GPU is traced with less detail (world_triangles), which
+ * get_scene tells. The sums start over when the camera, the image's size, the scene, its lights, the
  * sky, a material's shader, values or textures, or a kernel changes. Until every mesh of the scene is built and every
  * material's shader compiled, the view keeps its lit image. Kernels and buffers:
  * editor_data/data/shaders/path_tracer/pt_common.sh.
@@ -103,7 +104,7 @@ public:
     auto is_preparing() const -> bool;
 
     /// The scene as it is traced, for its progress.
-    auto get_scene() const -> const path_tracer_scene&;
+    auto get_scene() const -> const world_triangles&;
 
     /// The materials' shaders, for their progress.
     auto get_materials() const -> const path_tracer_materials&;
@@ -289,7 +290,7 @@ private:
     void resolve_paths(uint16_t view_id, const wave& paths) const;
     auto compose(const rendering::lit_image& lit) -> gfx::frame_buffer::ptr;
 
-    path_tracer_scene scene_;
+    world_triangles scene_;
     path_tracer_materials materials_;
     kernel kernel_;
     buffer_clear clear_;

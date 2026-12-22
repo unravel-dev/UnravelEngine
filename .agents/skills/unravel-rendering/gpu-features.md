@@ -20,7 +20,8 @@ WebGPU change, and the shader buffers and skinned draws that keep vertex shaders
   `can_render_to(format, samples)`, `can_generate_mips(format)`, `can_filter(format)`, and the flags
   `has_compute`, `has_draw_indirect`, `has_dispatch_indirect` (follows `has_compute`: bgfx checks compute for
   it), `has_image_read_write`, `has_blend_independent`, `has_vertex_storage_buffers`, `has_depth_blit`, with
-  `max_compute_bindings` and `max_storage_textures_per_stage`.
+  `max_compute_bindings`, `max_storage_textures_per_stage` and `max_storage_buffer_size` (bgfx patch 0008: the bytes
+  of the largest buffer one binding reads).
 - Video decoding: `has_video_decode` and `can_decode_video(codec, bit_depth, chroma)` from bgfx's per-codec bits.
   bgfx opens the GPU's decoder only when `bgfx::Init::videoDecode` is set at start: `boot_config::video_decode`,
   on in the editor and in a deployed game that ships a Video Clip. D3D12, D3D11, Vulkan (with the driver's video

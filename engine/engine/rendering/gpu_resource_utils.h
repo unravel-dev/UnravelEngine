@@ -46,6 +46,22 @@ inline auto make_uint_buffer(uint32_t count) -> bgfx::DynamicIndexBufferHandle
     return bgfx::createDynamicIndexBuffer(count, BGFX_BUFFER_COMPUTE_READ_WRITE | BGFX_BUFFER_INDEX32);
 }
 
+/**
+ * @brief A static buffer of rows of four words, floats and uints mixed, that compute shaders read whole rows of
+ *        (BUFFER_RO(name, uvec4, stage)).
+ *
+ * On Direct3D bgfx types a buffer's view by how the buffer is made: vec4 for a vertex buffer, uint for an index buffer,
+ * and uvec4 for one that may hold the arguments of indirect draws. This one carries that flag for the view alone. A typed
+ * view holds at most 2^27 rows there (max_uint4_view_rows).
+ */
+inline auto make_uint4_buffer(const bgfx::Memory* rows) -> bgfx::VertexBufferHandle
+{
+    return bgfx::createVertexBuffer(rows, get_vec4_layout(), BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_DRAW_INDIRECT);
+}
+
+/// The most rows a make_uint4_buffer holds on Direct3D.
+constexpr uint32_t max_uint4_view_rows = 1u << 27;
+
 /// Destroys a bgfx handle when it is valid and invalidates it.
 template<typename Handle>
 void destroy_handle(Handle& handle)

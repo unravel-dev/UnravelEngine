@@ -17,6 +17,8 @@
 
 /// rt_hit.instance of a representation whose surfaces belong to no instance (a field composed of many), and of a miss.
 #define RT_NO_INSTANCE 0xffffffffu
+/// rt_hit.primitive of a representation without primitives, and of a miss.
+#define RT_NO_PRIMITIVE 0xffffffffu
 
 /// A ray from origin along the unit direction, traced over [t_min, t_max].
 struct rt_ray
@@ -46,6 +48,10 @@ struct rt_hit
 	float cell_size;
 	/// Found: the instance the surface belongs to, or RT_NO_INSTANCE.
 	uint instance;
+	/// Found: the triangle hit, or RT_NO_PRIMITIVE.
+	uint primitive;
+	/// Found: where on the triangle, as the weights of its second and third corner; 0 without one.
+	vec2 barycentrics;
 };
 
 /// The ray from @p origin along the unit @p direction over [@p t_min, @p t_max].
@@ -70,6 +76,8 @@ rt_hit rt_make_miss(rt_ray ray)
 	hit.normal = vec3(0.0, 1.0, 0.0);
 	hit.cell_size = 0.0;
 	hit.instance = RT_NO_INSTANCE;
+	hit.primitive = RT_NO_PRIMITIVE;
+	hit.barycentrics = vec2_splat(0.0);
 	return hit;
 }
 
@@ -86,7 +94,39 @@ rt_hit rt_make_hit_without_normal(float t, float surface_offset, float cell_size
 	hit.normal = vec3(0.0, 1.0, 0.0);
 	hit.cell_size = cell_size;
 	hit.instance = instance;
+	hit.primitive = RT_NO_PRIMITIVE;
+	hit.barycentrics = vec2_splat(0.0);
 	return hit;
+}
+
+/// A hit on triangle @p primitive of @p instance that stopped at @p t, without its normal: a stored hit of an exact
+/// representation read back, at no particular point of the triangle.
+rt_hit rt_make_triangle_hit(float t, uint instance, uint primitive)
+{
+	rt_hit hit = rt_make_hit_without_normal(t, 0.0, 0.0, instance);
+	hit.primitive = primitive;
+	return hit;
+}
+
+/**
+ * @p p moved just off the surface it lies on, along that surface's unit normal @p n: a few float steps of the position
+ * away (Wachter and Binder's offset), so a ray from there never hits the surface it leaves in an exact representation, at any
+ * distance from the origin. For a ray stored for a later dispatch; one traced at once says that it starts on a surface
+ * (rt_world_leave_surface in tracing/rt_world.sh).
+ */
+vec3 rt_offset_from_surface(vec3 p, vec3 n)
+{
+	const float near_origin = 1.0 / 32.0;
+	const float float_scale = 1.0 / 65536.0;
+	const float int_scale = 256.0;
+	ivec3 steps = ivec3(n * int_scale);
+	vec3 stepped = vec3(uintBitsToFloat(floatBitsToUint(p.x) + uint(p.x < 0.0 ? -steps.x : steps.x)),
+	                    uintBitsToFloat(floatBitsToUint(p.y) + uint(p.y < 0.0 ? -steps.y : steps.y)),
+	                    uintBitsToFloat(floatBitsToUint(p.z) + uint(p.z < 0.0 ? -steps.z : steps.z)));
+	vec3 nudged = p + n * float_scale;
+	return vec3(abs(p.x) < near_origin ? nudged.x : stepped.x,
+	            abs(p.y) < near_origin ? nudged.y : stepped.y,
+	            abs(p.z) < near_origin ? nudged.z : stepped.z);
 }
 
 /// The point of @p ray at distance @p t.

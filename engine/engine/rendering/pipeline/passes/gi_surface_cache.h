@@ -354,8 +354,6 @@ private:
         gfx::program::uniform_ptr u_gi_debug2;
         gfx::program::uniform_ptr u_gi_debug3;
         gfx::program::uniform_ptr s_gi_debug_values;
-        gfx::program::uniform_ptr u_sdf_clipmap_levels;
-        gfx::program::uniform_ptr u_sdf_clipmap_params;
         gfx::program::uniform_ptr u_gpu_light_params;
         gfx::program::uniform_ptr s_gi_capture_rt0;
         gfx::program::uniform_ptr s_gi_capture_rt1;
@@ -373,11 +371,9 @@ private:
         gfx::program::uniform_ptr s_gi_radiosity_sh_g;
         gfx::program::uniform_ptr s_gi_radiosity_sh_b;
         mesh_sdf_uniforms mesh_fields;
-        gfx::program::uniform_ptr s_sdf_clipmap;
-        gfx::program::uniform_ptr s_sdf_clipmap_coverage;
         /// The canopy the radiosity rays pass through (gi_canopy.sh).
         gi_pass::canopy_uniforms canopy;
-        gfx::program::uniform_ptr s_sdf_clipmap_mip;
+        gi_pass::global_sdf_uniforms global_sdf;
         gfx::program::uniform_ptr u_terrain_sun_shadow;
         gfx::program::uniform_ptr s_terrain_sun_shadow;
         gfx::program::uniform_ptr u_gi_card_sun;

@@ -52,6 +52,9 @@ struct device_caps
     bool renders_in_tiles{};
     /// The resources a compute dispatch binds: stages at or above it are not bound.
     std::uint8_t max_compute_bindings{};
+    /// The bytes of the largest buffer a shader reads or writes through one binding, 0 without compute. On Direct3D a
+    /// typed view (BUFFER_RO) ends at 2^27 elements besides, and Direct3D 11 makes one of every buffer.
+    std::uint32_t max_storage_buffer_size{};
     /// The storage images one shader stage binds. bgfx reports no such limit (its WebGPU backend reports 16 compute
     /// bindings whatever the device allows), so a native device takes its compute bindings and a browser's comes from
     /// the page's WebGPU device.

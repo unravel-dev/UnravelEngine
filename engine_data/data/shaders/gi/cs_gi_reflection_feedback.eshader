@@ -22,7 +22,9 @@
 /// The global SDF's coverage (gi/sdf_clipmap.sh).
 #define SDF_CLIPMAP_COVERAGE_STAGE 10
 #define SDF_CLIPMAP_MIP_STAGE 9
-#include "gi/gi_global_sdf.sh"
+/// The representation the distance-field stage traces: its hits are rebuilt here.
+#define RT_WORLD_BACKEND RT_BACKEND_GLOBAL_SDF
+#include "tracing/rt_world.sh"
 
 SAMPLER2D(s_gi_reflection_ray, 0);
 /// The distance-field stage's encoded hit distance and radiance (a = 1 at a distance-field hit).
@@ -38,6 +40,7 @@ SAMPLER2D(s_gi_card_final, 14);
 SAMPLER3D(s_gi_object_grid, 15);
 #define GI_SURFACE_CACHE_OBJECT_GRID
 #include "gi/gi_surface_cache.sh"
+#include "tracing/rt_hit_radiance.sh"
 
 /// xy = this frame's texel in each feedback tile, z = the hash table's index mask (its size - 1).
 uniform vec4 u_gi_feedback;
@@ -137,11 +140,12 @@ void main()
 	vec3 position = GiWorldFromDepth(GiPixelUv(pixel), depth01);
 	vec3 origin = position + GI_SURFACE_BIAS * direction;
 	float hit_t = abs(texelFetch(s_gi_reflection_hit, trace_coord, 0).x);
-	vec3 surface = origin + direction * hit_t;
-	float voxel = SdfSampleClipmapLevels(surface).voxel_size;
-	vec3 normal = GiGlobalSdfNormal(surface, voxel, -direction);
+	rt_ray world_ray = rt_make_ray(origin, direction, 0.0, hit_t);
+	vec3 surface = rt_ray_at(world_ray, hit_t);
+	rt_hit hit = rt_make_hit_without_normal(hit_t, 0.0, rt_world_cell_size(surface), RT_NO_INSTANCE);
+	vec3 normal = rt_world_normal(world_ray, hit);
 	// The cards the hit samples (GiSampleGlobalSdfHit, facing the field's normal), the one of largest weight kept.
-	float voxel_extent = 0.5 * voxel;
+	float voxel_extent = 0.5 * rt_hit_tolerance(hit);
 	vec4 ids = GiObjectGridInstances(surface + normal * voxel_extent);
 	float bias = GI_GLOBAL_SDF_SURFACE_CACHE_BIAS * u_gi_object_grid_params.y * voxel_extent;
 	vec4 best = vec4_splat(0.0);

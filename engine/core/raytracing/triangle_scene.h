@@ -89,6 +89,21 @@ struct gpu_tree
         }
     }
 
+    /// The bounds of all it holds: of the root's children.
+    auto get_bounds() const -> math::bbox
+    {
+        math::bbox bounds;
+        for(uint32_t lane = 0; lane < lanes && !node_children.empty(); ++lane)
+        {
+            if(node_children[lane] != empty_child)
+            {
+                bounds.add_point({node_bounds[0][lane], node_bounds[2][lane], node_bounds[4][lane]});
+                bounds.add_point({node_bounds[1][lane], node_bounds[3][lane], node_bounds[5][lane]});
+            }
+        }
+        return bounds;
+    }
+
     /// Per node, one lane per child: the minimum x, the maximum x, the minimum y, ... the maximum z.
     std::vector<math::vec4> node_bounds;
     /// Per node, its four child words.

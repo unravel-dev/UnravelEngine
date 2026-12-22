@@ -187,9 +187,12 @@ Update gates (what refreshes each store):
   (`experiment_no_foliage_canopy`) turns it off for A/B checks.
 - World traces: a ray through the world goes through the world API (`tracing/rt_world.sh`: `rt_trace_world`,
   `rt_world_occluded`), never through a march of its own. The includer names the representation (`RT_WORLD_BACKEND`):
-  the global distance field (`RT_BACKEND_GLOBAL_SDF`, `tracing/rt_world_global_sdf.sh`) or the placed meshes' own
+  the global distance field (`RT_BACKEND_GLOBAL_SDF`, `tracing/rt_world_global_sdf.sh`), the placed meshes' own
   fields (`RT_BACKEND_MESH_SDF`, `tracing/rt_world_mesh_sdf.sh`: the cards' Detail Sun Shadows, the card coverage
-  view), and says per ray what it needs in `rt_world_options`. `rt_hit.t` is where the march stopped, short of the
+  view) or the scene's triangles (`RT_BACKEND_TRIANGLES`, below), and says per ray what it needs in `rt_world_options`:
+  what the ray means (it starts on a surface of this normal, `rt_world_leave_surface`; it ends on one,
+  `ends_on_surface`), never a representation's own offset, which each backend derives. `rt_hit.t` is where the march
+  stopped, short of the
   surface: a read of the surface cache takes `rt_hit_position`, and `rt_hit.cell_size` is the answering voxel. A trace
   that shades its hit in a later pass asks for no normal (`RT_FLAG_NO_NORMAL`) and calls `rt_world_normal` there. A
   backend computes the normal after its march loop, never inside it. A shadow or visibility ray calls
@@ -211,11 +214,22 @@ Update gates (what refreshes each store):
   cannot rebuild from it. `rt_append_list_slot` holds barriers: every thread of the group reaches it, so no pass returns
   before it. The world representation packs its own hit for the list (`rt_pack_world_hit`), and
   `rt_surface_cache_radiance` (`tracing/rt_hit_radiance.sh`) lights it. The cards take their tolerance from the hit's
-  `cell_size`: a hit of 0 cell size (an exact representation) reads black there until it brings a tolerance of its own.
+  `cell_size`; an exact representation has none, and its hits take `RT_EXACT_HIT_TOLERANCE` (no GI pass traces one yet).
+- Triangles: `world_triangles` (`engine/engine/rendering/tracing/`) holds the scene for `RT_BACKEND_TRIANGLES`, which the
+  editor's path tracer traces. A mesh's trees (`traced_mesh`) are built the first time a tracer meets it and kept beside
+  its compiled file, a file per LOD (`get_traced_mesh_file`); no deploy ships them. The packing of the three buffers
+  (`world_triangle_rows.h`) and the rows of `tracing/rt_world_triangles.sh` change together (suite "world triangles"). The
+  trees and the vertices are two buffers because each has the device's largest size to itself
+  (`device_caps::max_storage_buffer_size`, bgfx patch 0008). Shaders read whole rows of them through a typed uvec4 view
+  (`gpu_resource::make_uint4_buffer`): raw `Load4` cost the path tracer 15 to 20% on D3D12, since D3D promises it no
+  row alignment. A scene past the buffers' size or half the GPU's memory is traced with less detail
+  (`triangle_lod_choice.h`): meshes that show small from the view take a coarser LOD of their own or are left out, and
+  `get_detail_loss` says so. A ray that goes on through a surface continues with `rt_trace_world_past`, which gives every
+  surface once and in the same order on each backend.
 - Mesh field tables: the placements, field headers, instance grid and brick indirection are sections of one buffer
   (`mesh_sdf_tables`), so a reader of the fields (`gi/sdf_common.sh`) binds two stages, the brick atlas at 0 and the
   tables at 1. Their owners keep the contents and say what changed; `surface_cache_system::bind_sdf_instances` binds
-  them for every pass.
+  them for every pass, as `gi_pass::global_sdf_uniforms` binds the global field.
 - Volumetric fog: in a run that gathers GI, a volumetric fog with Global Illumination on
   (`fog_pass::settings::volumetric_gi`, on by default; `fog_pass::wants_gi_volume`) takes its ambient light from a GI
   fog volume in place of the sky's SH, so walls keep sky light out of rooms. `Fog/GI Trace` (`cs_fog_gi.eshader`)
@@ -375,6 +389,7 @@ What the user judges:
 | SDF bake, clipmap | `engine/engine/rendering/gi/mesh_sdf_baker.h`, `engine/engine/rendering/gi/global_sdf_clipmap.h` |
 | Ray tracing API: world, screen, light of a hit | `engine_data/data/shaders/tracing/rt_ray.sh`, `engine_data/data/shaders/tracing/rt_world.sh`, `engine_data/data/shaders/tracing/rt_screen.sh`, `engine_data/data/shaders/tracing/rt_hit_radiance.sh` |
 | Ray lists between passes | `engine/engine/rendering/tracing/ray_list.h`, `engine_data/data/shaders/tracing/rt_ray_list.sh` |
+| Triangles of the scene | `engine/engine/rendering/tracing/world_triangles.h`, `engine/engine/rendering/tracing/world_triangle_rows.h`, `engine_data/data/shaders/tracing/rt_world_triangles.sh` |
 | Mesh field tables | `engine/engine/rendering/gi/mesh_sdf_tables.h`, `engine/engine/rendering/gi/sdf_atlas.h` |
 | Shader core | `engine_data/data/shaders/gi/sdf_common.sh`, `engine_data/data/shaders/gi/gi_surface_cache.sh`, `engine_data/data/shaders/gi/cs_gi_probe_trace.eshader` |
 | Debug views, temporal probe | `engine/engine/rendering/pipeline/passes/gi_visualize_pass.h`, `engine/engine/rendering/pipeline/passes/temporal_probe_pass.h` |

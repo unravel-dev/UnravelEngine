@@ -230,12 +230,6 @@ void gi_surface_cache::uniforms::cache_uniforms()
     cache_uniform(nullptr, u_gi_hit_lighting, "u_gi_hit_lighting", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_debug, "u_gi_debug", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_debug2, "u_gi_debug2", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr,
-                  u_sdf_clipmap_levels,
-                  "u_sdf_clipmap_levels",
-                  bgfx::UniformType::Vec4,
-                  uint16_t(global_sdf_clipmap::level_count));
-    cache_uniform(nullptr, u_sdf_clipmap_params, "u_sdf_clipmap_params", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gpu_light_params, "u_gpu_light_params", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, s_gi_capture_rt0, "s_gi_capture_rt0", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_capture_rt1, "s_gi_capture_rt1", bgfx::UniformType::Sampler);
@@ -260,10 +254,8 @@ void gi_surface_cache::uniforms::cache_uniforms()
     cache_uniform(nullptr, s_gi_radiosity_sh_g, "s_gi_radiosity_sh_g", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_radiosity_sh_b, "s_gi_radiosity_sh_b", bgfx::UniformType::Sampler);
     mesh_fields.cache_uniforms();
-    cache_uniform(nullptr, s_sdf_clipmap, "s_sdf_clipmap", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, s_sdf_clipmap_coverage, "s_sdf_clipmap_coverage", bgfx::UniformType::Sampler);
     canopy.cache_uniforms();
-    cache_uniform(nullptr, s_sdf_clipmap_mip, "s_sdf_clipmap_mip", bgfx::UniformType::Sampler);
+    global_sdf.cache_uniforms();
     cache_uniform(nullptr, u_terrain_sun_shadow, "u_terrain_sun_shadow", bgfx::UniformType::Vec4, 3);
     cache_uniform(nullptr, s_terrain_sun_shadow, "s_terrain_sun_shadow", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, u_gi_card_sun, "u_gi_card_sun", bgfx::UniformType::Vec4);
@@ -1191,9 +1183,7 @@ void gi_surface_cache::dispatch_direct(const lighting_inputs& inputs,
     gfx::set_texture(uniforms_.s_gi_card_emissive, 12, emissive_atlas_);
     gfx::set_texture(uniforms_.s_gi_card_indirect, 13, indirect_atlas_);
     gfx::set_texture(uniforms_.s_gi_card_normal, 3, normal_atlas_);
-    gfx::set_texture(uniforms_.s_sdf_clipmap, 4, clipmap_gpu.get_texture());
-    gfx::set_texture(uniforms_.s_sdf_clipmap_coverage, 10, gi_pass::get_sdf_coverage(clipmap_gpu, experiment_flags_));
-    gfx::set_texture(uniforms_.s_sdf_clipmap_mip, 14, clipmap_gpu.get_mip_texture());
+    uniforms_.global_sdf.bind(clipmap_gpu, experiment_flags_, 10, 14);
     if(light_buffer.is_valid())
     {
         bgfx::setBuffer(5, light_buffer.get_buffer(), bgfx::Access::Read);
@@ -1231,8 +1221,6 @@ void gi_surface_cache::dispatch_direct(const lighting_inputs& inputs,
     }
     bgfx::setBuffer(8, light_tile_buffer_, bgfx::Access::Read);
     bgfx::setBuffer(9, scene_buffer_, bgfx::Access::Read);
-    gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
-    gfx::set_uniform(uniforms_.u_sdf_clipmap_params, clipmap_gpu.get_sampling_params());
     gfx::set_uniform(uniforms_.u_gi_surface_cache, get_surface_cache_params());
     const math::vec4 lighting(float(first), float(count), float(light_tile_words_base_), get_store_frame_index());
     gfx::set_uniform(uniforms_.u_gi_card_lighting, lighting);
@@ -1266,9 +1254,7 @@ void gi_surface_cache::dispatch_radiosity(const lighting_inputs& inputs, uint32_
         gfx::set_texture(uniforms_.s_gi_card_depth, 1, depth_atlas_);
         gfx::set_texture(uniforms_.s_gi_card_normal, 2, normal_atlas_);
         gfx::set_texture(uniforms_.s_gi_env_sh, 3, environment);
-        gfx::set_texture(uniforms_.s_sdf_clipmap, 4, clipmap_gpu.get_texture());
-        gfx::set_texture(uniforms_.s_sdf_clipmap_coverage, 10, gi_pass::get_sdf_coverage(clipmap_gpu, experiment_flags_));
-        gfx::set_texture(uniforms_.s_sdf_clipmap_mip, 9, clipmap_gpu.get_mip_texture());
+        uniforms_.global_sdf.bind(clipmap_gpu, experiment_flags_, 10, 9);
         bgfx::setBuffer(5, light_tile_buffer_, bgfx::Access::Read);
         bgfx::setBuffer(6, scene_buffer_, bgfx::Access::Read);
         gfx::set_texture(uniforms_.s_gi_card_final, 7, final_atlas_);
@@ -1276,8 +1262,6 @@ void gi_surface_cache::dispatch_radiosity(const lighting_inputs& inputs, uint32_
         // cs_gi_radiosity_trace.eshader's GI_CANOPY_STAGE.
         constexpr uint8_t canopy_stage = 12;
         uniforms_.canopy.bind(canopy_stage, inputs.canopy, experiment_flags_);
-        gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
-        gfx::set_uniform(uniforms_.u_sdf_clipmap_params, clipmap_gpu.get_sampling_params());
         gfx::set_uniform(uniforms_.u_gi_surface_cache, get_surface_cache_params());
         gfx::set_uniform(uniforms_.u_gi_card_lighting, lighting);
         gfx::set_uniform(uniforms_.u_gi_radiosity, radiosity);
@@ -1443,14 +1427,11 @@ auto gi_surface_cache::run_debug(const debug_params& params) -> bool
     if(params.view_cache != nullptr && params.view_cache->get_clipmap_gpu().is_valid())
     {
         const auto& clipmap_gpu = params.view_cache->get_clipmap_gpu();
-        gfx::set_texture(uniforms_.s_sdf_clipmap, 4, clipmap_gpu.get_texture());
-        gfx::set_texture(uniforms_.s_sdf_clipmap_coverage, 11, gi_pass::get_sdf_coverage(clipmap_gpu, experiment_flags_));
-        gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
-        gfx::set_uniform(uniforms_.u_sdf_clipmap_params, clipmap_gpu.get_sampling_params());
+        uniforms_.global_sdf.bind_without_mip(clipmap_gpu, experiment_flags_, 11);
     }
     else
     {
-        gfx::set_texture(uniforms_.s_sdf_clipmap_coverage, 11, default_textures::get().white_texture_3d());
+        gfx::set_texture(uniforms_.global_sdf.s_sdf_clipmap_coverage, 11, default_textures::get().white_texture_3d());
     }
     bgfx::setBuffer(9, scene_buffer_, bgfx::Access::Read);
     gfx::set_texture(uniforms_.s_gi_card_final, 7, final_atlas_);

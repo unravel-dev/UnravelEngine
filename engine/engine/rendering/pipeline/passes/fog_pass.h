@@ -512,11 +512,6 @@ private:
         gfx::program::uniform_ptr u_fog_gi_depth;
         gfx::program::uniform_ptr s_fog_gi_depth;
         gfx::program::uniform_ptr s_gi_env_sh;
-        gfx::program::uniform_ptr s_sdf_clipmap;
-        gfx::program::uniform_ptr s_sdf_clipmap_coverage;
-        gfx::program::uniform_ptr s_sdf_clipmap_mip;
-        gfx::program::uniform_ptr u_sdf_clipmap_levels;
-        gfx::program::uniform_ptr u_sdf_clipmap_params;
         gfx::program::uniform_ptr u_gi_frame;
         gfx::program::uniform_ptr u_gi_settings;
         /// The surface cache's (gi_surface_cache_pass::bind_for_sampling sets them), held so the trace links with them.
@@ -527,6 +522,7 @@ private:
         gfx::program::uniform_ptr u_gi_object_grid_levels;
         gfx::program::uniform_ptr u_gi_object_grid_params;
         gi_pass::canopy_uniforms canopy;
+        gi_pass::global_sdf_uniforms global_sdf;
         std::unique_ptr<gpu_program> lighting;
         std::unique_ptr<gpu_program> integrate;
         /// The point and spot lights per cluster of froxels, ahead of the lighting (cs_fog_cull.eshader).

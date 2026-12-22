@@ -23,6 +23,9 @@
 
 #include "gi/sdf_common.sh"
 
+/// Hits lie within the acceptance distance of a field's surface.
+#define RT_WORLD_EXACT 0
+
 /// Steps of one instance's march in one cell of the grid before it gives up. The includer may set its own.
 #ifndef RT_MESH_SDF_MAX_STEPS
 #define RT_MESH_SDF_MAX_STEPS 64
@@ -82,7 +85,7 @@ void rt_mesh_sdf_test_instance(int index, rt_ray ray, rt_world_options options, 
 	bool leaving = false;
 	float leave_best = -1e8;
 	int leave_steps = 0;
-	if((options.flags & RT_FLAG_SKIP_START_SURFACES) != 0u)
+	if((options.flags & RT_FLAG_SKIP_START_SURFACES) != 0u || options.starts_on_surface)
 	{
 		leaving = rt_mesh_sdf_starts_on_surface(inst, header, ray.origin, local_origin, reach);
 	}
