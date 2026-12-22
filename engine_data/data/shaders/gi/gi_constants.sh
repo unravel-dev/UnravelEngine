@@ -9,7 +9,7 @@
  * Units and justifications live with the table in the header; this file is deliberately bare.
  */
 
-#define GI_SDF_GRID_PARAMS_VEC4                2
+#define GI_SDF_PARAMS_VEC4                     4
 #define GI_EMISSIVE_LIGHT_SOURCE_MIN_LUMINANCE 0.05
 #define GI_CLIPMAP_EDIT_THROTTLE_FRAMES        8
 #define GI_CLIPMAP_PARTIAL_UPDATES_PER_FRAME   2

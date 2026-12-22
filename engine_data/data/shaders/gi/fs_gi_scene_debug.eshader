@@ -47,13 +47,13 @@ vec2 v_texcoord0
  * In a tile (u_gi_debug3.xy > 0: an overview's tile) the view fills the tile, whose corners are rounded.
  */
 
+#include "../bgfx_compute.sh"
 #include "../common.sh"
 #include "../sampling.sh"
 #include "../lighting.sh"
 #include "../tonemapping/tonemapping.sh"
 /// The global SDF's coverage (gi/sdf_clipmap.sh).
 #define SDF_CLIPMAP_COVERAGE_STAGE 11
-#include "gi/sdf_common.sh"
 
 BUFFER_RO(b_gi_scene, vec4, 9);
 SAMPLER2D(s_gi_card_direct, 5);
@@ -79,10 +79,18 @@ SAMPLER2D(s_gi_env_sh, 15);
 #include "gi/gi_surface_cache.sh"
 #include "gi/gi_surface_cache_lighting.sh"
 #include "gi/gi_pass_constants.sh"
-#include "gi/gi_global_sdf.sh"
+/// The coverage view traces the placements' own fields, the other views the global distance field.
+#if GI_SCENE_DEBUG_COVERAGE
+#define RT_WORLD_BACKEND RT_BACKEND_MESH_SDF
+#define RT_MESH_SDF_MAX_STEPS 256
+#else
+#define RT_WORLD_BACKEND RT_BACKEND_GLOBAL_SDF
+#endif
+#include "tracing/rt_world.sh"
+#include "gi/sdf_clipmap.sh"
 #include "gi/gi_visualize.sh"
 
-/// x = mode, y = max trace distance, z = max steps, w = trace surface bias (voxels).
+/// x = mode, y = max trace distance, zw unused.
 uniform vec4 u_gi_debug;
 /// x = viewport aspect (width / height), y = the view's exposure for the lighting views, z = flags (bit 0: the object
 /// grid colouring of the scene views' hits; bit 1: the scene views tint hits by 1 - the global SDF's coverage in
@@ -94,8 +102,10 @@ uniform vec4 u_gi_debug3;
 
 /// The card sampling bias for mesh distance-field hits (20 cm).
 #define GI_MESH_SDF_SURFACE_CACHE_BIAS 0.2
-/// SdfTraceInstances step relaxation for the coverage view (plain sphere tracing).
-#define GI_DEBUG_STEP_RELAXATION 1.0
+/// The coverage view hits a mesh's surface within this share of its voxels, growing by the slope per metre so a grazing
+/// ray ends on a far floor.
+#define GI_DEBUG_SURFACE_REACH 0.5
+#define GI_DEBUG_CONE_SLOPE 1.0
 /// The scene views' march dithers its step factor between this and 1.
 #define GI_DEBUG_MIN_STEP_FACTOR 0.8
 /// The lighting updates views reach blue this many frames after a page's update.
@@ -129,8 +139,9 @@ struct GiDebugHit
 	bool hit;
 	vec3 position;
 	vec3 normal;
+	/// The placement hit, -1 where the global distance field answered.
 	int instance;
-	/// Voxel size of the clipmap level that answered a global distance-field hit.
+	/// Voxel size of the field that answered.
 	float voxel;
 };
 
@@ -142,37 +153,26 @@ void GiDebugCameraRay(vec2 uv, out vec3 origin, out vec3 direction)
 	direction = normalize(mul(u_invView, vec4(clipToView(clip), 0.0)).xyz);
 }
 
-/// The placements' mesh distance fields traced from the camera (the coverage view).
-GiDebugHit GiTraceMeshSdfView(vec2 uv)
-{
-	vec3 origin;
-	vec3 direction;
-	GiDebugCameraRay(uv, origin, direction);
-	SdfRayHit hit = SdfTraceInstances(origin, direction, 0.0, u_gi_debug.y, int(u_gi_debug.z),
-	                                  u_gi_debug.w, GI_DEBUG_STEP_RELAXATION, true);
-	GiDebugHit result;
-	result.hit = hit.hit;
-	result.position = origin + direction * (hit.t + hit.hit_field);
-	result.normal = dot(hit.normal, direction) > 0.0 ? -hit.normal : hit.normal;
-	result.instance = hit.instance_index;
-	result.voxel = 0.0;
-	return result;
-}
-
-/// The global distance field traced from the camera, the step factor dithered per pixel.
-GiDebugHit GiTraceGlobalSdfView(vec2 uv, vec2 pixel)
+/// The view's world representation traced from the camera, the global field's step factor dithered per pixel.
+GiDebugHit GiTraceView(vec2 uv, vec2 pixel)
 {
 	vec3 origin;
 	vec3 direction;
 	GiDebugCameraRay(uv, origin, direction);
 	float step_factor = mix(GI_DEBUG_MIN_STEP_FACTOR, 1.0, InterleavedGradientNoise(pixel));
-	GiSdfHit hit = GiTraceGlobalSdfStepped(origin, direction, 0.0, u_gi_debug.y, false, 0.0, 0.0, step_factor);
+	rt_ray ray = rt_make_ray(origin, direction, 0.0, u_gi_debug.y);
+	rt_world_options options = rt_world_default_options();
+	options.flags |= RT_FLAG_SKIP_START_SURFACES;
+	options.step_scale = step_factor;
+	options.surface_reach = GI_DEBUG_SURFACE_REACH;
+	options.cone_slope = GI_DEBUG_CONE_SLOPE;
+	rt_hit hit = rt_trace_world(ray, options);
 	GiDebugHit result;
-	result.hit = hit.hit;
-	result.position = origin + direction * (hit.t + hit.hit_field);
+	result.hit = hit.found;
+	result.position = rt_hit_position(ray, hit);
 	result.normal = dot(hit.normal, direction) > 0.0 ? -hit.normal : hit.normal;
-	result.instance = -1;
-	result.voxel = hit.voxel;
+	result.instance = int(hit.instance);
+	result.voxel = hit.cell_size;
 	return result;
 }
 
@@ -419,7 +419,7 @@ vec4 GiSampleSceneHit(GiDebugHit hit, int mode)
 /// The scene views (every mode but 1, 2 and 5).
 vec4 GiSceneView(vec2 uv, vec2 pixel, int mode)
 {
-	GiDebugHit hit = GiTraceGlobalSdfView(uv, pixel);
+	GiDebugHit hit = GiTraceView(uv, pixel);
 	vec3 value = vec3_splat(0.0);
 	BRANCH
 	if(!hit.hit)
@@ -514,9 +514,9 @@ vec4 GiCoverageColor(int stage)
 }
 
 /// Why each mesh distance-field hit is or is not covered by its placement's cards (see mode 2).
-vec4 GiCoverageView(vec2 uv)
+vec4 GiCoverageView(vec2 uv, vec2 pixel)
 {
-	GiDebugHit hit = GiTraceMeshSdfView(uv);
+	GiDebugHit hit = GiTraceView(uv, pixel);
 	if(!hit.hit)
 	{
 		return vec4_splat(0.0);
@@ -535,7 +535,7 @@ vec4 GiCoverageView(vec2 uv)
 /// The furthest card stage over the placements the object grid lists at each global distance-field hit (mode 5).
 vec4 GiObjectGridView(vec2 uv, vec2 pixel)
 {
-	GiDebugHit hit = GiTraceGlobalSdfView(uv, pixel);
+	GiDebugHit hit = GiTraceView(uv, pixel);
 	if(!hit.hit)
 	{
 		return vec4_splat(0.0);
@@ -585,17 +585,15 @@ void main()
 	{
 		discard;
 	}
+	// The view's pixel this uv falls in, also inside a tile, so a tile dithers as the whole view does.
+	vec2 pixel = floor(uv * u_gi_debug3.zw) + 0.5;
 #if GI_SCENE_DEBUG_ATLAS
 	gl_FragColor = GiAtlasView(uv);
 #elif GI_SCENE_DEBUG_COVERAGE
-	gl_FragColor = GiCoverageView(uv);
-#else
-	// The view's pixel this uv falls in, also inside a tile, so a tile dithers as the whole view does.
-	vec2 pixel = floor(uv * u_gi_debug3.zw) + 0.5;
-#if GI_SCENE_DEBUG_OBJECT_GRID
+	gl_FragColor = GiCoverageView(uv, pixel);
+#elif GI_SCENE_DEBUG_OBJECT_GRID
 	gl_FragColor = GiObjectGridView(uv, pixel);
 #else
 	gl_FragColor = GiSceneView(uv, pixel, int(u_gi_debug.x + 0.5));
-#endif
 #endif
 }

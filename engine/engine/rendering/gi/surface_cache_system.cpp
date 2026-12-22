@@ -8,7 +8,6 @@
 
 #include <engine/rendering/gi/gi_constants.h>
 #include <engine/rendering/gi/gi_hash.h>
-#include <engine/rendering/gpu_resource_utils.h>
 
 #include <algorithm>
 #include <cmath>
@@ -121,21 +120,10 @@ auto surface_cache_system::deinit(rtti::context& ctx) -> bool
     clipmap_instances_.clear();
     clipmap_keepalive_.clear();
     residency_.clear();
-    if(bgfx::isValid(instance_buffer_))
-    {
-        bgfx::destroy(instance_buffer_);
-        instance_buffer_ = {bgfx::kInvalidHandle};
-    }
-    instance_buffer_capacity_ = 0;
     instance_data_.clear();
-    if(bgfx::isValid(grid_buffer_))
-    {
-        bgfx::destroy(grid_buffer_);
-        grid_buffer_ = {bgfx::kInvalidHandle};
-    }
-    grid_capacity_ = 0;
     grid_bounds_.clear();
-    grid_params_.fill(0.0f);
+    grid_data_.clear();
+    tables_.shutdown();
     light_buffer_.shutdown();
     atlas_.shutdown();
     return true;
@@ -600,20 +588,9 @@ void surface_cache_system::add_instance(uint64_t identity,
     clipmap_instances_.push_back(clipmap_instance);
 }
 
-void surface_cache_system::upload_instance_grid()
+void surface_cache_system::build_instance_grid()
 {
-    APP_SCOPE_PERF("GI/SurfaceCache/Upload Instance Grid");
-    // The grid is a pure function of the instance set (bounds are part of the packed data the
-    // fingerprint covers), so an unchanged fingerprint means an identical grid: skip the CPU
-    // rebuild and the multi-megabyte re-upload. Without this a static scene would re-stage the
-    // whole structure every frame, which on a large scene alone keeps the Vulkan backend
-    // allocating staging memory continuously.
-    if(grid_uploaded_fingerprint_ == instance_fingerprint_ && grid_.is_valid() &&
-       bgfx::isValid(grid_buffer_))
-    {
-        return;
-    }
-    grid_uploaded_fingerprint_ = instance_fingerprint_;
+    APP_SCOPE_PERF("GI/SurfaceCache/Build Instance Grid");
     grid_bounds_.clear();
     grid_bounds_.reserve(instances_.size());
     for(const auto& inst : instances_)
@@ -621,59 +598,38 @@ void surface_cache_system::upload_instance_grid()
         grid_bounds_.push_back(inst.world_bounds);
     }
     grid_.build(grid_bounds_);
-    // w of the second vec4 gates the whole tier. Zeroed first so every early-out below leaves the
-    // grid switched off rather than pointing a tracer at a stale structure -- a tracer that walks
-    // last frame's cells finds last frame's instances, which is worse than not culling at all.
-    grid_params_.fill(0.0f);
-    const auto ensure_capacity = [](bgfx::DynamicIndexBufferHandle& buffer,
-                                    uint32_t& capacity,
-                                    uint32_t required) -> void
-    {
-        if(bgfx::isValid(buffer) && required <= capacity)
-        {
-            return;
-        }
-        if(bgfx::isValid(buffer))
-        {
-            bgfx::destroy(buffer);
-        }
-        // Grow with slack, so a scene gaining a few instances per frame does not recreate the
-        // buffer every frame.
-        capacity = required + required / 2u + 64u;
-        buffer = bgfx::createDynamicIndexBuffer(capacity, BGFX_BUFFER_COMPUTE_READ | BGFX_BUFFER_INDEX32);
-    };
+    grid_data_.clear();
     if(!grid_.is_valid())
     {
-        // The passes bind the grid whether or not it is switched on (as the instance buffer), so
-        // an empty scene still gets a buffer; the zeroed parameters keep every tracer out of it.
-        ensure_capacity(grid_buffer_, grid_capacity_, 1u);
         return;
     }
     const auto& offsets = grid_.get_cell_offsets();
     const auto& cell_instances = grid_.get_cell_instances();
-    // One buffer, one upload: the offsets then the instance list (sdf_common.sh b_sdf_grid).
-    grid_upload_.clear();
-    grid_upload_.reserve(offsets.size() + cell_instances.size());
-    grid_upload_.insert(grid_upload_.end(), offsets.begin(), offsets.end());
-    grid_upload_.insert(grid_upload_.end(), cell_instances.begin(), cell_instances.end());
-    ensure_capacity(grid_buffer_, grid_capacity_, math::max(uint32_t(grid_upload_.size()), 1u));
-    if(!bgfx::isValid(grid_buffer_))
+    grid_data_.reserve(offsets.size() + cell_instances.size());
+    grid_data_.insert(grid_data_.end(), offsets.begin(), offsets.end());
+    grid_data_.insert(grid_data_.end(), cell_instances.begin(), cell_instances.end());
+}
+
+void surface_cache_system::upload_sdf_tables(bool are_instances_changed)
+{
+    APP_SCOPE_PERF("GI/SurfaceCache/Upload Tables");
+    using section = mesh_sdf_tables::section;
+    mesh_sdf_tables::section_contents contents{};
+    const auto set = [&](section which, const auto& words, uint32_t dirty_begin, uint32_t dirty_end)
     {
-        return;
-    }
-    bgfx::update(grid_buffer_, 0, bgfx::copy(grid_upload_.data(), uint32_t(grid_upload_.size() * sizeof(uint32_t))));
-    const auto& origin = grid_.get_origin();
-    const auto& dim = grid_.get_dim();
-    grid_params_[0] = origin.x;
-    grid_params_[1] = origin.y;
-    grid_params_[2] = origin.z;
-    grid_params_[3] = grid_.get_cell_size();
-    grid_params_[4] = float(dim.x);
-    grid_params_[5] = float(dim.y);
-    grid_params_[6] = float(dim.z);
-    // The instance list's base entry doubles as the enable flag (the offsets hold at least
-    // the terminator, so it is never zero for a valid grid).
-    grid_params_[7] = float(offsets.size());
+        static_assert(sizeof(words[0]) == sizeof(uint32_t), "the tables hold 32-bit words");
+        contents[size_t(which)] = {words.data(), uint32_t(words.size()), dirty_begin, dirty_end};
+    };
+    const auto set_whole = [&](section which, const auto& words, bool is_changed)
+    {
+        set(which, words, 0u, is_changed ? uint32_t(words.size()) : 0u);
+    };
+    const auto fields = atlas_.take_table_changes();
+    set_whole(section::instances, instance_data_, are_instances_changed);
+    set_whole(section::headers, atlas_.get_header_data(), fields.are_headers_changed);
+    set_whole(section::grid, grid_data_, are_instances_changed);
+    set(section::indirection, atlas_.get_indirection_data(), fields.indirection_begin, fields.indirection_end);
+    tables_.update(contents);
 }
 
 void surface_cache_system::clear_enclosed_emissive_light_sources()
@@ -719,9 +675,9 @@ void surface_cache_system::clear_enclosed_emissive_light_sources()
     }
 }
 
-void surface_cache_system::upload_instances()
+auto surface_cache_system::pack_instances() -> bool
 {
-    APP_SCOPE_PERF("GI/SurfaceCache/Upload Instances");
+    APP_SCOPE_PERF("GI/SurfaceCache/Pack Instances");
     clear_enclosed_emissive_light_sources();
     // The clipmap compose reads these flags too: an entry with other flags is another entry (its hash), so a cull or
     // emissive change recomposes the field.
@@ -793,35 +749,13 @@ void surface_cache_system::upload_instances()
             fingerprint = (fingerprint ^ bytes[i]) * gi_hash::FNV64_PRIME;
         }
     }
-    const uint32_t required_vec4 = math::max(uint32_t(instance_data_.size() / 4u), 1u);
-    bool recreated = false;
-    if(!bgfx::isValid(instance_buffer_) || required_vec4 > instance_buffer_capacity_)
-    {
-        if(bgfx::isValid(instance_buffer_))
-        {
-            bgfx::destroy(instance_buffer_);
-        }
-        // Grow with slack so a scene gaining a few instances per frame does not recreate the
-        // buffer every frame.
-        instance_buffer_capacity_ = required_vec4 + required_vec4 / 2u + 64u;
-        instance_buffer_ = bgfx::createDynamicVertexBuffer(instance_buffer_capacity_,
-                                                           gpu_resource::get_vec4_layout(),
-                                                           BGFX_BUFFER_COMPUTE_READ);
-        recreated = true;
-    }
-    // Re-upload only what changed: a static scene keeps its instance set byte-identical frame
-    // to frame, and re-staging it anyway is pure allocator pressure (see upload_instance_grid).
-    if(!instance_data_.empty() && (recreated || fingerprint != instance_fingerprint_))
-    {
-        bgfx::update(instance_buffer_,
-                     0,
-                     bgfx::copy(instance_data_.data(), uint32_t(instance_data_.size() * sizeof(float))));
-    }
-    if(fingerprint != instance_fingerprint_)
+    const bool is_changed = fingerprint != instance_fingerprint_;
+    if(is_changed)
     {
         ++content_revision_;
     }
     instance_fingerprint_ = fingerprint;
+    return is_changed;
 }
 
 auto surface_cache_system::summarize_material(const material::sptr& mat) -> const material_summary&
@@ -1156,21 +1090,28 @@ auto surface_cache_system::make_terrain_gi_layers(const terrain_component& terra
     return layers;
 }
 
-void surface_cache_system::bind_sdf_instances(const gfx::program::uniform_ptr& s_sdf_atlas,
-                                              const gfx::program::uniform_ptr& u_sdf_grid_params,
-                                              const gfx::program::uniform_ptr& u_sdf_params) const
+void surface_cache_system::bind_sdf_instances(const mesh_sdf_uniforms& uniforms) const
 {
-    gfx::set_texture(s_sdf_atlas, 0, atlas_.get_atlas_texture());
-    bgfx::setBuffer(1, atlas_.get_header_buffer(), bgfx::Access::Read);
-    bgfx::setBuffer(2, atlas_.get_indirection_buffer(), bgfx::Access::Read);
-    bgfx::setBuffer(3, instance_buffer_, bgfx::Access::Read);
-    bgfx::setBuffer(12, grid_buffer_, bgfx::Access::Read);
-    gfx::set_uniform(u_sdf_grid_params, get_grid_params(), gi::GI_SDF_GRID_PARAMS_VEC4);
-    const math::vec4 sdf_params(float(atlas_.get_atlas_brick_dim()),
-                                float(atlas_.get_atlas_voxel_dim()),
-                                float(instances_.size()),
-                                0.0f);
-    gfx::set_uniform(u_sdf_params, sdf_params);
+    using section = mesh_sdf_tables::section;
+    gfx::set_texture(uniforms.s_sdf_atlas, 0, atlas_.get_atlas_texture());
+    tables_.bind(1);
+    // Zeros switch the grid off (sdf_common.sh u_sdf_grid_enabled): the readers then test every instance, where a
+    // stale grid would list last frame's.
+    std::array<math::vec4, gi::GI_SDF_PARAMS_VEC4> params{};
+    if(!grid_data_.empty())
+    {
+        params[0] = math::vec4(grid_.get_origin(), grid_.get_cell_size());
+        params[1] = math::vec4(math::vec3(grid_.get_dim()), float(grid_.get_cell_offsets().size()));
+    }
+    params[2] = math::vec4(float(atlas_.get_atlas_brick_dim()),
+                           float(atlas_.get_atlas_voxel_dim()),
+                           float(instances_.size()),
+                           0.0f);
+    params[3] = math::vec4(float(tables_.get_first_row(section::headers)),
+                           float(tables_.get_first_row(section::grid)),
+                           float(tables_.get_first_row(section::indirection)),
+                           0.0f);
+    gfx::set_uniform(uniforms.u_sdf_params, params.data(), uint16_t(params.size()));
 }
 
 void surface_cache_system::update_global_lighting_state(scene& scn)
@@ -1265,8 +1206,13 @@ void surface_cache_system::update_world(scene& scn)
     light_buffer_.update(scn, gpu_light_buffer::intensity_kind::indirect);
     update_global_lighting_state(scn);
     atlas_.flush();
-    upload_instances();
-    upload_instance_grid();
+    const bool are_instances_changed = pack_instances();
+    // The grid is a function of the instances alone.
+    if(are_instances_changed || grid_data_.empty())
+    {
+        build_instance_grid();
+    }
+    upload_sdf_tables(are_instances_changed);
     // The cascade is deliberately NOT composed here. It is centred on a viewer, so it belongs to
     // the camera rather than to the world -- see surface_cache_view.
 }

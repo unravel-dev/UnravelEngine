@@ -16,6 +16,7 @@
 
 #include "bgfx_compute.sh"
 #include "gi/sdf_common.sh"
+#include "gi/sdf_clipmap.sh"
 #include "gi/gi_pass_constants.sh"
 
 IMAGE3D_WO(s_gi_object_grid_out, rgba16, 5);
@@ -84,14 +85,17 @@ void main()
 				for(int cx = lo.x; cx <= hi.x; ++cx)
 				{
 					uint grid_cell = uint(cx + cy * dim_x + cz * dim_xy);
-					uint candidate_begin = b_sdf_grid[grid_cell] + u_sdf_grid_instance_base;
-					uint candidate_end = b_sdf_grid[grid_cell + 1u] + u_sdf_grid_instance_base;
-					for(uint candidate = candidate_begin; candidate < candidate_end; ++candidate)
+					uvec2 candidates = SdfLoadGridCell(grid_cell);
+					for(uint candidate = candidates.x; candidate < candidates.y; ++candidate)
 					{
-						int index = int(b_sdf_grid[candidate]);
+						int index = SdfLoadGridInstance(candidate);
 						uint id = uint(index) + 1u;
 						// An instance listed in several grid cells is met more than once.
 						if(id == best.x || id == best.y || id == best.z || id == best.w)
+						{
+							continue;
+						}
+						if(SdfInstanceBoundsDistance(index, center) >= best_distance.w)
 						{
 							continue;
 						}
@@ -102,11 +106,6 @@ void main()
 						                                 0.5 * cell_size,
 						                                 GI_GLOBAL_SDF_MIN_OBJECT_RADIUS * u_gi_object_grid_origin.w,
 						                                 GI_GLOBAL_SDF_MIN_OBJECT_RADIUS_VOXELS * u_gi_object_grid_origin.w))
-						{
-							continue;
-						}
-						vec3 clamped = clamp(center, inst.world_bounds_min, inst.world_bounds_max);
-						if(length(center - clamped) >= best_distance.w)
 						{
 							continue;
 						}

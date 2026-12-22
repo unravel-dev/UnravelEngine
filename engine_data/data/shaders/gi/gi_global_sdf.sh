@@ -2,71 +2,20 @@
 #define __GI_GLOBAL_SDF_SH__
 
 /*
- * The GI's global distance field march over the global SDF clipmap (gi/sdf_clipmap.sh, stage 4 and its uniforms).
+ * Queries of the global distance field clipmap (gi/sdf_clipmap.sh, stage 4 and its uniforms) shared by its march
+ * (tracing/rt_world_global_sdf.sh, the world API's RT_BACKEND_GLOBAL_SDF) and by the passes that read the field
+ * directly: a hit's normal, a sample's coverage, the stretch of a ray one level answers and the step a saturated
+ * sample may take.
  *
- * The surface is expanded by up to GI_GLOBAL_SDF_EXPAND_VOXELS of a voxel, ramping in over
- * GI_GLOBAL_SDF_EXPAND_RAMP_VOXELS of either the ray's travel from its biased start (diffuse rays: errs
- * toward occlusion) or the largest distance the ray has kept from any surface (the radiance cache's probe
- * rays: no expansion until the ray has left the surfaces around its origin). A sample under the expansion
- * is a hit. The hit is pulled back by the expansion and hit_field carries the distance from there to the surface
- * estimate, so a reader of a surface store can step onto the surface.
- *
- * Each level has a budget of GI_GLOBAL_SDF_MAX_STEPS: a ray that spends it in one level continues from where it
- * leaves that level; past the last level it is a miss.
- * The march keeps the stretch of the ray one level answers unblended (GiGlobalSdfLevelSpanEnd) and samples that
- * level there without searching for it; the samples are the searched ones exactly, the search and the cross-fade run
- * only at level edges.
- * Where the answering level reads saturated, the ray steps by that level's coarse mip (SDF_CLIPMAP_MIP_STAGE), which
- * holds the level's own objects, so a step never passes one the level shows; an includer without the mip steps by the
- * level alone.
- *
- * Coverage: where only two-sided meshes are near (coverage 0, gi/sdf_clipmap.sh), the expansion shrinks to
- * GI_GLOBAL_SDF_NOT_COVERED_EXPAND_SCALE, the min step grows by GI_GLOBAL_SDF_NOT_COVERED_MIN_STEP_SCALE, and a
- * dithered trace (the screen probes', the radiance cache's) hits there only when its per-step and per-trace noise pass
- * GI_GLOBAL_SDF_DITHER_STEP_THRESHOLD and GI_GLOBAL_SDF_DITHER_TRACE_THRESHOLD: foliage and curtains let part of
- * the light through. The includer defines SDF_CLIPMAP_COVERAGE_STAGE to bind the coverage; without it everything is
- * covered.
- *
- * Needs only the clipmap: stages 0-3 and 12 stay free for the includer.
+ * Needs only the clipmap: every other stage stays free for the includer.
  */
 
 #include "gi/sdf_clipmap.sh"
 #include "gi/gi_pass_constants.sh"
-#include "sampling.sh"
-
-/// The distance below which a sample's coverage can change the march: the largest min step it may take.
-#define GI_GLOBAL_SDF_COVERAGE_REACH_VOXELS (GI_GLOBAL_SDF_MIN_STEP_VOXELS * GI_GLOBAL_SDF_NOT_COVERED_MIN_STEP_SCALE)
 
 /// The margin, in voxels of each box's level, a level span keeps from the box edges it is cut at: far above the
 /// rounding of a march position, so every sample inside the span reads the level search's answer.
 #define GI_GLOBAL_SDF_SPAN_MARGIN_VOXELS 0.05
-
-/// A trace's dithered transparency in uncovered space: its noise coordinate (a per-ray texel position) and
-/// frame % 8, or disabled.
-struct GiSdfDither
-{
-	vec2 coord;
-	float frame_mod;
-	bool enabled;
-};
-
-GiSdfDither GiSdfNoDither()
-{
-	GiSdfDither dither;
-	dither.coord = vec2_splat(0.0);
-	dither.frame_mod = 0.0;
-	dither.enabled = false;
-	return dither;
-}
-
-GiSdfDither GiSdfMakeDither(vec2 coord, float frame_mod)
-{
-	GiSdfDither dither;
-	dither.coord = coord;
-	dither.frame_mod = frame_mod;
-	dither.enabled = true;
-	return dither;
-}
 
 /// The coverage at a march sample @p s taken at @p p (1 without the coverage binding).
 float GiGlobalSdfCoverage(SdfClipmapSample s, vec3 p)
@@ -77,20 +26,6 @@ float GiGlobalSdfCoverage(SdfClipmapSample s, vec3 p)
 	return 1.0;
 #endif
 }
-
-struct GiSdfHit
-{
-	bool hit;
-	/// Ray parameter of the hit (pulled back by the expansion), or the end of the march.
-	float t;
-	/// Distance from the pulled-back hit to the surface estimate along the ray.
-	float hit_field;
-	/// Field gradient at the hit (unit length); left at +y under GI_GLOBAL_SDF_DEFER_HIT_NORMAL, whose includer
-	/// computes it (GiGlobalSdfNormal at origin + direction t) where it shades the hit.
-	vec3 normal;
-	/// Voxel size of the clipmap level that answered the hit.
-	float voxel;
-};
 
 /// The one level every sample within @p reach of @p p reads, unblended, or SDF_CLIPMAP_LEVEL_COUNT when a sample
 /// there could read another level or a cross-fade: @p p's finest level holds it deeper than its cross-fade band plus
@@ -259,160 +194,6 @@ float GiGlobalSdfEmptySpaceStep(SdfClipmapSample field, vec3 p)
 #else
 	return field.distance;
 #endif
-}
-
-/**
- * The march with voxel-relative start and end biases, both in voxel extents (half
- * voxels) of the level answering each sample: the ray starts no earlier than @p voxel_relative_bias extents,
- * ends @p voxel_relative_end_bias extents short of @p t_max, and the ray-time expansion ramps in from the
- * biased start, so a ray leaving a surface at a grazing angle does not find that surface under a full
- * expansion at its first sample. Each step advances @p step_factor times the distance, at
- * least GI_GLOBAL_SDF_MIN_STEP_VOXELS.
- */
-GiSdfHit GiTraceGlobalSdfDithered(vec3 origin,
-                                  vec3 direction,
-                                  float t_min,
-                                  float t_max,
-                                  bool expand_by_ray_time,
-                                  float voxel_relative_bias,
-                                  float voxel_relative_end_bias,
-                                  float step_factor,
-                                  GiSdfDither dither)
-{
-	GiSdfHit result;
-	result.hit = false;
-	result.t = t_max;
-	result.hit_field = 0.0;
-	result.normal = vec3(0.0, 1.0, 0.0);
-	result.voxel = 0.0;
-	if(!u_sdf_clipmap_enabled || t_min >= t_max)
-	{
-		return result;
-	}
-	float t = t_min;
-	float max_distance = 0.0;
-	float trace_noise = InterleavedGradientNoise(dither.coord, dither.frame_mod);
-	bool has_ray_budget = (u_sdf_clipmap_experiments & 2) != 0;
-	bool has_level_spans = (u_sdf_clipmap_experiments & 8) == 0;
-	vec3 inverse_direction = vec3_splat(1.0) / (sign(direction) * max(abs(direction), vec3_splat(1e-8)) +
-	                                            vec3(equal(direction, vec3_splat(0.0))) * 1e-8);
-	int level = -1;
-	int level_steps = 0;
-	// The march only moves forward, so a span holds from the step it is found at to its end.
-	int span_level = 0;
-	float span_end = -1.0;
-	LOOP
-	for(int step = 0; step < GI_GLOBAL_SDF_MAX_STEPS * SDF_CLIPMAP_LEVEL_COUNT; ++step)
-	{
-		if(t > t_max || (has_ray_budget && step >= GI_GLOBAL_SDF_MAX_STEPS))
-		{
-			return result;
-		}
-		vec3 p = origin + direction * t;
-		SdfClipmapSample field = GiGlobalSdfMarchSample(p, t, span_level, span_end);
-		BRANCH
-		if(has_level_spans && t > span_end && field.index < SDF_CLIPMAP_LEVEL_COUNT && field.blend <= 0.0)
-		{
-			span_level = field.index;
-			span_end = GiGlobalSdfLevelSpanEnd(field.index, origin, inverse_direction, t);
-		}
-		if(field.index != level)
-		{
-			level = field.index;
-			level_steps = 0;
-		}
-		float d = field.distance;
-		float voxel = field.voxel_size;
-		float ray_bias = voxel_relative_bias * 0.5 * voxel;
-		if(t < ray_bias)
-		{
-			// The level's biased start; a coarser level there restarts at its own, larger bias.
-			t = ray_bias;
-			continue;
-		}
-		if(t > t_max - voxel_relative_end_bias * 0.5 * voxel)
-		{
-			return result;
-		}
-		max_distance = max(max_distance, d);
-		float coverage = 1.0;
-		BRANCH
-		if(d * step_factor < GI_GLOBAL_SDF_COVERAGE_REACH_VOXELS * voxel)
-		{
-			coverage = GiGlobalSdfCoverage(field, p);
-		}
-		float expand_progress = expand_by_ray_time ? t - ray_bias : max_distance;
-		float expand = GI_GLOBAL_SDF_EXPAND_VOXELS * voxel *
-		               saturate(expand_progress / max(GI_GLOBAL_SDF_EXPAND_RAMP_VOXELS * voxel, 1e-4)) *
-		               mix(GI_GLOBAL_SDF_NOT_COVERED_EXPAND_SCALE, GI_GLOBAL_SDF_COVERED_EXPAND_SCALE, coverage);
-		bool solid = true;
-		BRANCH
-		if(dither.enabled && coverage < 1.0)
-		{
-			float step_noise =
-			    InterleavedGradientNoise(dither.coord, dither.frame_mod * float(GI_GLOBAL_SDF_MAX_STEPS) + float(level_steps));
-			solid = step_noise * (1.0 - coverage) <= GI_GLOBAL_SDF_DITHER_STEP_THRESHOLD &&
-			        trace_noise * (1.0 - coverage) <= GI_GLOBAL_SDF_DITHER_TRACE_THRESHOLD;
-		}
-		if(d < expand && solid)
-		{
-			result.hit = true;
-			result.t = max(t + d - expand, 0.0);
-			result.hit_field = max(t + d - result.t, 0.0);
-#ifndef GI_GLOBAL_SDF_DEFER_HIT_NORMAL
-			result.normal = GiGlobalSdfNormal(origin + direction * result.t, voxel, -direction);
-#endif
-			result.voxel = voxel;
-			return result;
-		}
-		float step_distance = d;
-		BRANCH
-		if(d >= (u_sdf_clipmap_encode_range - 0.5) * voxel)
-		{
-			step_distance = GiGlobalSdfEmptySpaceStep(field, p);
-		}
-		float min_step = GI_GLOBAL_SDF_MIN_STEP_VOXELS * voxel *
-		                 mix(GI_GLOBAL_SDF_NOT_COVERED_MIN_STEP_SCALE, 1.0, coverage);
-		t += max(step_distance * step_factor, min_step);
-		++level_steps;
-		if(level_steps >= GI_GLOBAL_SDF_MAX_STEPS && level < SDF_CLIPMAP_LEVEL_COUNT)
-		{
-			// The level's budget is spent: continue where the ray leaves it, in the next level.
-			t = max(t, SdfClipmapLevelExit(level, origin, inverse_direction) + GI_GLOBAL_SDF_LEVEL_EXIT_VOXELS * voxel);
-			level_steps = 0;
-		}
-	}
-	return result;
-}
-
-GiSdfHit GiTraceGlobalSdfStepped(vec3 origin,
-                                 vec3 direction,
-                                 float t_min,
-                                 float t_max,
-                                 bool expand_by_ray_time,
-                                 float voxel_relative_bias,
-                                 float voxel_relative_end_bias,
-                                 float step_factor)
-{
-	return GiTraceGlobalSdfDithered(origin, direction, t_min, t_max, expand_by_ray_time, voxel_relative_bias,
-	                                   voxel_relative_end_bias, step_factor, GiSdfNoDither());
-}
-
-GiSdfHit GiTraceGlobalSdfBiased(vec3 origin,
-                                vec3 direction,
-                                float t_min,
-                                float t_max,
-                                bool expand_by_ray_time,
-                                float voxel_relative_bias,
-                                float voxel_relative_end_bias)
-{
-	return GiTraceGlobalSdfStepped(origin, direction, t_min, t_max, expand_by_ray_time, voxel_relative_bias,
-	                                  voxel_relative_end_bias, 1.0);
-}
-
-GiSdfHit GiTraceGlobalSdf(vec3 origin, vec3 direction, float t_min, float t_max, bool expand_by_ray_time)
-{
-	return GiTraceGlobalSdfBiased(origin, direction, t_min, t_max, expand_by_ray_time, 0.0, 0.0);
 }
 
 #endif // __GI_GLOBAL_SDF_SH__

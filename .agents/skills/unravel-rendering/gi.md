@@ -61,9 +61,9 @@ Contracts:
   ends where the next level would not be materially smaller.
 - Walls thinner than the global SDF voxel (19.8 cm at level 0) are where light leaks; a sealed room must stay
   black at every wall thickness the test scenes hold.
-- Screen traces read Hi-Z texels at uv x textureSize(mip); `cs_hiz_downsample.eshader` takes 3 texels along an
-  odd dimension to stay conservative. A screen trace that skips walls near the lower or right edge points at the
-  Hi-Z mapping first.
+- Screen traces (`tracing/rt_screen.sh`) read a Hi-Z level at uv x its size, level 0's halved and rounded down, as the
+  texture's; `cs_hiz_downsample.eshader` takes 3 texels along an odd dimension to stay conservative. A screen trace
+  that skips walls near the lower or right edge points at the Hi-Z mapping first.
 - `camera::get_frustum()` is TAA-jittered: a cache keyed on it never holds with TAA on. Key caches on the
   unjittered projection (`get_projection_unjittered`).
 - A GPU readback in the frame loop drains the GPU: `hi_res_reflection_pages` (project setting, off by default)
@@ -141,7 +141,7 @@ Update gates (what refreshes each store):
 - Card sun shadows: with Detail Sun Shadows (the GI volume's Scene group, `scene_settings::detail_sun_shadows`, off by
   default) the scene sun's shadow on the cards is a pass of its own before each direct lighting dispatch
   (`cs_gi_card_sun_shadow`, GI/Card Sun Shadow): per relit texel facing the sun one ray through the meshes' own
-  distance fields (`SdfTraceInstances`, the instance grid, 200 m, a mesh stops it within a quarter of its voxels),
+  distance fields (`RT_BACKEND_MESH_SDF`, 200 m, a mesh stops it within a quarter of its voxels),
   ground beyond that from the terrain sun shadow map, a byte per texel in a mask (`gi_card_sun_shadow.sh`, 16 words
   per 8 x 8 tile). The card lighting's `detail_sun` variant reads the mask on stage 15 in place of the terrain map,
   times the canopy, and traces no global SDF ray for the sun. At 19.8 cm voxels expanded by half a voxel that ray
@@ -177,7 +177,7 @@ Update gates (what refreshes each store):
   edit re-plans the column on the CPU; the GPU rebuilds only when the planned cells' content, the box, a component's
   world, density or hidden plants, a type's mesh or a kernel changes, with buffers that last one build. A device
   whose foliage stores are textures has none. Plants under `FOLIAGE_GI_MIN_HEIGHT` stay out. The screen probes'
-  far-field and hit stages, the radiance cache's probe rays and the cards' radiosity rays multiply what they find by
+  far-field stage, the radiance cache's probe rays and the cards' radiosity rays multiply what they find by
   `GiCanopyTransmittance` (`gi/gi_canopy.sh`: a sample a texel up to 8 over the stretch between the canopies'
   heights, from the mip whose texels match the stride; an includer that defines no `GI_CANOPY_STAGE` passes freely),
   and the card direct lighting dims every shadowed light by it. A viewer's new canopy relights the cards whose
@@ -185,6 +185,37 @@ Update gates (what refreshes each store):
   darkens its own crown in the G-buffer on top of this: a type tuned for the look without GI may want less of it.
   The reflections read no canopy (the tracer has no stage left). `gi_set_experiment_flags` bit 45
   (`experiment_no_foliage_canopy`) turns it off for A/B checks.
+- World traces: a ray through the world goes through the world API (`tracing/rt_world.sh`: `rt_trace_world`,
+  `rt_world_occluded`), never through a march of its own. The includer names the representation (`RT_WORLD_BACKEND`):
+  the global distance field (`RT_BACKEND_GLOBAL_SDF`, `tracing/rt_world_global_sdf.sh`) or the placed meshes' own
+  fields (`RT_BACKEND_MESH_SDF`, `tracing/rt_world_mesh_sdf.sh`: the cards' Detail Sun Shadows, the card coverage
+  view), and says per ray what it needs in `rt_world_options`. `rt_hit.t` is where the march stopped, short of the
+  surface: a read of the surface cache takes `rt_hit_position`, and `rt_hit.cell_size` is the answering voxel. A trace
+  that shades its hit in a later pass asks for no normal (`RT_FLAG_NO_NORMAL`) and calls `rt_world_normal` there. A
+  backend computes the normal after its march loop, never inside it. A shadow or visibility ray calls
+  `rt_world_occluded`, which stops at the first hit. A change to a march that should change no image is checked on the
+  compiled binaries (the DXBC of every includer stays the same bytes) or on the views that repeat exactly: card
+  coverage, object grid, geometry normals, GI Scene Direct.
+- Screen traces: a ray through the depth buffer goes through the screen API (`tracing/rt_screen.sh`), for the GI, SSR,
+  SSIL and contact shadows alike. `rt_trace_screen` walks the Hi-Z; it ends a ray just short of the screen's edges and
+  of the far plane, so the sky is never a hit and no texel needs a clamp. Without a hit, the ray is free up to
+  `rt_screen_hit.position` and nothing is known past it: the next stage takes over there, or at `last_free` when the
+  caller rejects a hit. `rt_next_screen_sample` walks a depth buffer in equal steps and leaves the verdict on each sample
+  to the caller's loop (contact shadows, the reflections' distant trace). The march's loop is sensitive: a texture size
+  query, a clamp or one more value carried around it costs SSR and SSIL several percent, so time those two after a
+  change to it.
+- Ray lists: a compute pass hands the rays it leaves unanswered, or the hits it leaves unlit, to the next one through
+  `tracing/rt_ray_list.sh` and `ray_list` (`engine/engine/rendering/tracing/`): the probe gather's screen, far-field and
+  hit passes, and the reflections' screen and distance-field passes, which share one list (`gi_run_params::trace_rays`:
+  the reflections run once the gather has spent its rays). An entry is the ray's trace texel and what the next pass
+  cannot rebuild from it. `rt_append_list_slot` holds barriers: every thread of the group reaches it, so no pass returns
+  before it. The world representation packs its own hit for the list (`rt_pack_world_hit`), and
+  `rt_surface_cache_radiance` (`tracing/rt_hit_radiance.sh`) lights it. The cards take their tolerance from the hit's
+  `cell_size`: a hit of 0 cell size (an exact representation) reads black there until it brings a tolerance of its own.
+- Mesh field tables: the placements, field headers, instance grid and brick indirection are sections of one buffer
+  (`mesh_sdf_tables`), so a reader of the fields (`gi/sdf_common.sh`) binds two stages, the brick atlas at 0 and the
+  tables at 1. Their owners keep the contents and say what changed; `surface_cache_system::bind_sdf_instances` binds
+  them for every pass.
 - Volumetric fog: in a run that gathers GI, a volumetric fog with Global Illumination on
   (`fog_pass::settings::volumetric_gi`, on by default; `fog_pass::wants_gi_volume`) takes its ambient light from a GI
   fog volume in place of the sky's SH, so walls keep sky light out of rooms. `Fog/GI Trace` (`cs_fog_gi.eshader`)
@@ -342,6 +373,9 @@ What the user judges:
 | Tiers, budgets, shared helpers | `engine/engine/rendering/pipeline/passes/gi_pass_common.h` |
 | Constants, settings | `engine/engine/rendering/gi/gi_pass_constants.h`, `engine/engine/rendering/gi/gi_settings.h`, `engine/engine/rendering/gi/gi_project_settings.h` |
 | SDF bake, clipmap | `engine/engine/rendering/gi/mesh_sdf_baker.h`, `engine/engine/rendering/gi/global_sdf_clipmap.h` |
+| Ray tracing API: world, screen, light of a hit | `engine_data/data/shaders/tracing/rt_ray.sh`, `engine_data/data/shaders/tracing/rt_world.sh`, `engine_data/data/shaders/tracing/rt_screen.sh`, `engine_data/data/shaders/tracing/rt_hit_radiance.sh` |
+| Ray lists between passes | `engine/engine/rendering/tracing/ray_list.h`, `engine_data/data/shaders/tracing/rt_ray_list.sh` |
+| Mesh field tables | `engine/engine/rendering/gi/mesh_sdf_tables.h`, `engine/engine/rendering/gi/sdf_atlas.h` |
 | Shader core | `engine_data/data/shaders/gi/sdf_common.sh`, `engine_data/data/shaders/gi/gi_surface_cache.sh`, `engine_data/data/shaders/gi/cs_gi_probe_trace.eshader` |
 | Debug views, temporal probe | `engine/engine/rendering/pipeline/passes/gi_visualize_pass.h`, `engine/engine/rendering/pipeline/passes/temporal_probe_pass.h` |
 | Tests | `tests/tests/suites/gi_bake.cpp`, `tests/tests/suites/gi_oracle.cpp` |

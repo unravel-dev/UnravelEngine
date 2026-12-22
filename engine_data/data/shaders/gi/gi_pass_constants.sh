@@ -23,6 +23,7 @@
 #define GI_SCREEN_TRACE_HISTORY_DEPTH_TEST   0.005
 #define GI_SCREEN_TRACE_MISS_OFFSET          0.02
 #define GI_TRACE_RESUME_PULLBACK             0.1
+#define GI_TRACE_RAY_STRIDE                  5
 #define GI_SURFACE_BIAS                      0.05
 #define GI_MAX_TRACE_DISTANCE                200.0
 #define GI_FILTER_PASSES                     3

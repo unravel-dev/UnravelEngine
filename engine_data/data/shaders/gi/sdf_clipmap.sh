@@ -4,9 +4,7 @@
 /*
  * The global SDF clipmap: the cascaded distance field every tracer and every cage reader
  * samples. Its sampler is stage 4 and its uniforms are filled by global_sdf_clipmap_gpu, the
- * single owner. sdf_common.sh includes this for the tracers; a consumer that only needs the
- * cascade (the GI global SDF march, gi_global_sdf.sh) includes this alone and keeps
- * stages 0-3 for its own resources.
+ * single owner. The meshes' own fields are gi/sdf_common.sh, at stages of their own.
  */
 
 #include "../bgfx_compute.sh"

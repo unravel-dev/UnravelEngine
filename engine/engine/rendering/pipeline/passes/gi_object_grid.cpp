@@ -40,13 +40,7 @@ void gi_object_grid::uniforms::cache_uniforms()
     cache_uniform(nullptr, u_gi_object_grid_levels, "u_gi_object_grid_levels", bgfx::UniformType::Vec4, 4);
     cache_uniform(nullptr, u_gi_object_grid_params, "u_gi_object_grid_params", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, s_gi_object_grid, "s_gi_object_grid", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, s_sdf_atlas, "s_sdf_atlas", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, u_sdf_params, "u_sdf_params", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr,
-                  u_sdf_grid_params,
-                  "u_sdf_grid_params",
-                  bgfx::UniformType::Vec4,
-                  uint16_t(gi::GI_SDF_GRID_PARAMS_VEC4));
+    mesh_fields.cache_uniforms();
     cache_uniform(nullptr, s_sdf_clipmap, "s_sdf_clipmap", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, u_sdf_clipmap_params, "u_sdf_clipmap_params", bgfx::UniformType::Vec4);
 }
@@ -211,7 +205,7 @@ void gi_object_grid::update(const surface_cache_system& gi_scene, const surface_
         const float voxel_extent = 0.5f * lvl.voxel_size;
         const float reach = object_grid_diagonal * 0.5f * cell_size + object_grid_range_voxel_extents * voxel_extent;
         program_->begin();
-        gi_scene.bind_sdf_instances(uniforms_.s_sdf_atlas, uniforms_.u_sdf_grid_params, uniforms_.u_sdf_params);
+        gi_scene.bind_sdf_instances(uniforms_.mesh_fields);
         // The level just composed: cells far from every surface skip their instance walk.
         const auto& clipmap_gpu = view_cache.get_clipmap_gpu();
         gfx::set_texture(uniforms_.s_sdf_clipmap, 4, clipmap_gpu.get_texture());

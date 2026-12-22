@@ -4,8 +4,9 @@ vec2 v_texcoord0
 [code]
 #include "../common.sh"
 #include "../lighting.sh"
-#include "../hiz_trace.sh"
 #include "../sampling.sh"
+#include "../screen_pass_uv.sh"
+#include "tracing/rt_screen.sh"
 
 SAMPLER2D(s_color, 0);
 SAMPLER2D(s_normal, 1);
@@ -38,7 +39,6 @@ uniform vec4 u_ssr_frame_params;
 
 uniform mat4 u_prev_view_proj;
 
-#define BASE_LOD           0
 #define HAMMERSLEY_SAMPLES 16
 #define HAMMERSLEY_TYPE 1
 #define MAX_ROUGHNESS 0.6
@@ -46,9 +46,11 @@ uniform mat4 u_prev_view_proj;
 // single deterministic mirror ray; keep in step with GI_REFLECTION_MIRROR_ROUGHNESS, which
 // gates the GI reflection tier the same way.
 #define SSR_MIRROR_ROUGHNESS 0.06
+/// How far a ray runs, in metres: past any far clip, so only the screen's edge and the far plane end it.
+#define SSR_MAX_TRACE_DISTANCE 1.0e7
 
 
-// Stochastic Screen-Space Reflections: GGX-sampled rays marched through the Hi-Z pyramid.
+// Stochastic Screen-Space Reflections: GGX-sampled rays traced through the Hi-Z (tracing/rt_screen.sh).
 
 float GetRoughnessFade(float roughness)
 {
@@ -73,7 +75,7 @@ vec2 WorldToScreenPrevious(vec3 ws_pos)
 
 vec2 ComputePreviousFrameUV(vec2 uv, float z)
 {
-    vec3 vs_pos = HizComputeViewspacePosition(uv, z);
+    vec3 vs_pos = computeViewSpacePosition(uv, z);
     vec4 ws_pos = mul(u_invView, vec4(vs_pos, 1.0));
 
     return WorldToScreenPrevious(ws_pos.xyz);
@@ -102,88 +104,31 @@ vec4 SampleScreenColor(vec2 uv, float z)
     return vec4(prev_color, motion_aware_edge_fade);
 }
 
-// SSR-specific hit validation with roughness/facing fade
-float ValidateHit(vec3 ss_hit_pos, vec2 uv, vec3 vs_ray_origin, float roughness, vec2 screen_size)
+/// How far the reflection found at @p hit (@p vs_hit in view space) is trusted, for a ray from @p vs_ray_origin: the
+/// hit's own confidence, faded at the screen's border and toward the camera.
+float ValidateHit(rt_screen_hit hit, vec3 vs_hit, vec3 vs_ray_origin, float depth_tolerance)
 {
-    BRANCH
-    if(any(lessThan(ss_hit_pos.xy, vec2_splat(0.0))) || any(greaterThan(ss_hit_pos.xy, vec2_splat(1.0))))
-        return 0.0;
-
-    vec2 manhattan_dist = abs(ss_hit_pos.xy - uv);
-    vec2 inv_screen_size = rcp(screen_size);
-	
-    BRANCH
-    if(all(lessThan(manhattan_dist, inv_screen_size * 0.5)))
-        return 0.0;
-
-    float surface_z = HizFetchDepth(s_hiz, screen_size * ss_hit_pos.xy, BASE_LOD);
-
-    BRANCH
-    if(isFarDepth(surface_z))
-        return 0.0;
-
-
-    vec3 vs_hit_pos = HizComputeViewspacePosition(ss_hit_pos.xy, ss_hit_pos.z);
-    vec3 vs_ray_dir = vs_hit_pos - vs_ray_origin;
-
-    vec2 full_res_uv = ss_hit_pos.xy;
-    GBufferDataNormalMetalRoughness normal_data = DecodeGBufferNormalMetalRoughness(full_res_uv, s_normal);
-
+    GBufferDataNormalMetalRoughness normal_data = DecodeGBufferNormalMetalRoughnessLod(hit.position.xy, s_normal, 0.0);
     vec3 vs_normal = mul(u_view, vec4(normal_data.world_normal, 0.0)).xyz;
-    float dot_prod = dot(vs_ray_dir, vs_normal);
-	
-    if(dot_prod > 0)
-    {
-        return 0.0;
-    }
+    vec3 vs_ray_dir = vs_hit - vs_ray_origin;
+    // Full confidence up to half the tolerance: the trace finds the crossing to within a texel of depth slope, and a
+    // ramp from 0 would show that error as a reflection half blended over the layer beneath it.
+    float confidence =
+        rt_screen_hit_confidence(hit, vs_hit, vs_ray_dir, vs_normal, 0.5 * depth_tolerance, depth_tolerance);
 
-    vec3 vs_hit_surface = HizComputeViewspacePosition(ss_hit_pos.xy, surface_z);
-    float dist = length(vs_hit_pos - vs_hit_surface);
+    // One band for all four edges, only as wide as the transition where rays leave the screen needs: reflections from
+    // deeper inside show at full strength.
+    float edge_fade = rt_screen_border_fade(hit.position.xy, vec2_splat(max(u_screen_edge_fade, 1e-3)));
 
-    float depth_tolerance = u_depth_tolerance + mix(0.0, u_roughness_depth_tolerance, roughness);
-    // Dead zone at half the tolerance: the Hi-Z march reconstructs hits with a small,
-    // unavoidable error (mip-cell quantisation, depth slope within the landing texel),
-    // and a ZERO-based ramp converted that error into a permanent confidence haircut on
-    // perfectly valid hits - half the tolerance in error still composited at 50%, which
-    // read as the whole SSR image "semi-blended" over the GI reflection layer beneath.
-    // Error under half the tolerance is full confidence; the upper half stays the fade.
-    float confidence = 1.0 - smoothstep(0.5 * depth_tolerance, depth_tolerance, dist);
-
-    // ONE border band for all four edges (u_screen_edge_fade; the retired
-    // fade_in_start/fade_in_end pair was fed as PER-AXIS widths by accident - X faded
-    // over 0.1 of the screen while Y faded over 0.2 - and the wide bands taxed every
-    // reflection sourced near the frame border: a foreground object at the screen's edge
-    // mirrored at half strength). The band only exists to soften the transition where
-    // rays leave the screen; hits deeper than it composite at full strength.
-    vec2 fade_in = vec2_splat(max(u_screen_edge_fade, 1e-3));
-    vec2 border = smoothstep(vec2_splat(0.0), fade_in, ss_hit_pos.xy) *
-                  (1.0 - smoothstep(1.0 - fade_in, vec2_splat(1.0), ss_hit_pos.xy));
-
-    float edge_fade = border.x * border.y;
-
-    // Camera-facing fade, ANGULAR. The original form dotted two UNNORMALIZED view-space
-    // vectors (meters^2 scale): any ray heading away from the camera clamped to full
-    // strength while any ray heading back toward it - a wall mirror reflecting foreground
-    // objects, the most common mirror content - collapsed to the knob's floor, compositing
-    // validated front-facing screen hits at ~10% over the coarse GI reflection layer
-    // (measured: the reflected menu sign ghosting, its ground shadow visible through it).
-    // The backface rejection above already guarantees the stored color at the hit is the
-    // face the ray sees, so toward-camera hits are LEGITIMATE reflections; the only
-    // genuinely un-sampleable direction is the cone straight back at the camera itself
-    // (reflections of the camera's own position - occluded space with no color). The knob
-    // now sets that dead cone's width: 0 disables the fade, 0.1 (the default) fades only
-    // the last ~37 degrees toward the exact view axis, 1 fades across the whole
-    // toward-camera hemisphere (the old behavior's intent).
-    // The width floor keeps smoothstep's edges distinct (equal edges are undefined) - a
-    // zero knob degenerates to "no fade" through it.
+    // The cone straight back at the camera has no colour on screen (what a mirror facing the camera shows lies behind
+    // the camera): the knob is that cone's width. 0 disables the fade, 0.1 fades the last ~37 degrees toward the view
+    // axis, 1 the whole hemisphere toward the camera. Other hits toward the camera are sound, since the confidence
+    // leaves out surfaces that face away. The floor keeps smoothstep's edges apart.
     float facing = dot(normalize(vs_ray_origin), normalize(vs_ray_dir));
     float mirror_fade =
         smoothstep(-1.0, -1.0 + 2.0 * clamp(u_facing_reflections_fading, 1e-3, 1.0), facing);
 
-    // NO roughness fade here: the composite pass already applies GetRoughnessVisibility
-    // to the blend alpha, and multiplying it per-ray too SQUARED the SSR -> GI handoff
-    // band - a 0.45-rough surface composited at 25% instead of the designed 50%. The
-    // trace's own roughness handling is the early-out above the cutoff.
+    // The composite fades by roughness (GetRoughnessVisibility); a second fade here would square it.
     return clamp(confidence * mirror_fade * edge_fade, 0.0, 1.0);
 }
 
@@ -249,7 +194,7 @@ vec3 GenerateReflectionRay(vec3 V, vec3 N, float roughness, vec2 texCoord, uint 
 void main()
 {
     vec2 half_uv = v_texcoord0;
-    vec2 uv = HizScreenPassToFullResUV(half_uv, u_ssr_resolution_scale, vec2(u_hiz_width, u_hiz_height));
+    vec2 uv = ScreenPassToFullResUv(half_uv, u_ssr_resolution_scale, vec2(u_hiz_width, u_hiz_height));
     GBufferDataNormalMetalRoughness normalData = DecodeGBufferNormalMetalRoughness(uv, s_normal);
 
     float metallic = normalData.metallic;
@@ -264,8 +209,7 @@ void main()
         return;
     }
 
-    vec2 base_depth_resolution = HizGetDepthMipResolution(s_hiz, BASE_LOD);
-    float surface_z = HizFetchDepth(s_hiz, base_depth_resolution * uv, BASE_LOD);
+    float surface_z = texelFetch(s_hiz, ivec2(uv * vec2(u_hiz_width, u_hiz_height)), 0).x;
 
     // Skip sky / background pixels. Without this the trace runs over depth==far
     // pixels using garbage normals/positions and produces unstable samples that
@@ -282,7 +226,7 @@ void main()
     vec3 vs_normal = mul(u_view, vec4(normalData.world_normal, 0.0)).xyz;
 
     vec3 ss_ray_origin = vec3(uv, surface_z);
-    vec3 vs_ray_origin = HizComputeViewspacePosition(ss_ray_origin.xy, ss_ray_origin.z);
+    vec3 vs_ray_origin = computeViewSpacePosition(ss_ray_origin.xy, ss_ray_origin.z);
     vec3 vs_ray_dir = normalize(vs_ray_origin);
 
     uint num_rays = uint(1);
@@ -314,44 +258,42 @@ void main()
                                          1.0 - smoothstep(0.2, 0.8, roughness)));
     max_iterations = min(max_iterations, adaptive_max_iterations);
 
+    // How far behind a surface, in metres, a ray of this pixel still meets it.
+    float depth_tolerance = u_depth_tolerance + u_roughness_depth_tolerance * roughness;
+    rt_screen_options trace_options = rt_make_screen_options(s_hiz, max_iterations, depth_tolerance, 0.0);
+    // PREV_SCENE_HDR was written under last frame's pre-exposure; the correction
+    // brings it to this frame's.
+    float history_scale = u_brightness * u_history_pre_exposure_correction;
+
     LOOP for(uint i = uint(0); i < num_rays; ++i)
     {
         vec3 vs_reflected_dir = GenerateReflectionRay(-vs_ray_dir, vs_normal, roughness, uv, i, num_rays, frame_number);
-        vec3 ss_ray_dir = HizProjectVsDirToSsDir(vs_ray_origin, vs_reflected_dir, ss_ray_origin);
-
-        vec3 ss_hit_pos;
-        bool valid_hit = HizHierarchicalRaymarch(s_hiz,
-                                                 ss_ray_origin,
-                                                 ss_ray_dir,
-                                                 base_depth_resolution,
-                                                 BASE_LOD,
-                                                 max_iterations,
-                                                 ss_hit_pos);
+        rt_ray view_ray = rt_make_ray(vs_ray_origin, vs_reflected_dir, 0.0, SSR_MAX_TRACE_DISTANCE);
+        rt_screen_ray screen_ray = rt_make_screen_ray_from_pixel(ss_ray_origin, view_ray);
+        rt_screen_hit hit = rt_trace_screen(s_hiz, screen_ray, trace_options);
 
         BRANCH
-        if(valid_hit)
+        if(hit.found)
         {
-            float confidence = ValidateHit(ss_hit_pos, uv, vs_ray_origin, roughness, base_depth_resolution);
+            vec3 vs_hit = computeViewSpacePosition(hit.position.xy, hit.position.z);
+            float confidence = ValidateHit(hit, vs_hit, vs_ray_origin, depth_tolerance);
 
-            vec4 sample_color = SampleScreenColor(ss_hit_pos.xy, ss_hit_pos.z);
-
-            // PREV_SCENE_HDR was written under last frame's pre-exposure; the correction
-            // brings it to this frame's.
-            sample_color.rgb *= u_brightness * u_history_pre_exposure_correction;
-
-            float sample_confidence = max(confidence, 0.0);
-            sample_color.a *= sample_confidence;
-            // CONFIDENCE-WEIGHTED colour: misses and low-confidence rays must lower
-            // COVERAGE (alpha), never darken the image - the old unweighted /num_rays
-            // mean mixed black into the colour wherever any ray missed, a dimmed washed
-            // reflection even at full composite alpha.
-            output_color.rgb += sample_color.rgb * sample_color.a;
-            output_color.a += sample_color.a;
-            total_weight += sample_color.a;
-            // View-space ray length to the accepted hit, weighted like the colour so the
-            // stored mean matches what the accumulated image actually shows.
-            vec3 vs_hit = HizComputeViewspacePosition(ss_hit_pos.xy, ss_hit_pos.z);
-            total_hit_t += length(vs_hit - vs_ray_origin) * sample_color.a;
+            BRANCH
+            if(confidence > 0.0)
+            {
+                vec4 sample_color = SampleScreenColor(hit.position.xy, hit.position.z);
+                sample_color.rgb *= history_scale;
+                sample_color.a *= confidence;
+                // CONFIDENCE-WEIGHTED colour: misses and low-confidence rays must lower
+                // COVERAGE (alpha), never darken the image: a plain mean over the rays would mix
+                // black into the colour wherever a ray misses.
+                output_color.rgb += sample_color.rgb * sample_color.a;
+                output_color.a += sample_color.a;
+                total_weight += sample_color.a;
+                // View-space ray length to the accepted hit, weighted like the colour so the
+                // stored mean matches what the accumulated image actually shows.
+                total_hit_t += length(vs_hit - vs_ray_origin) * sample_color.a;
+            }
         }
     }
 

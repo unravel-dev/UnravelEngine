@@ -4,7 +4,7 @@ vec2 v_texcoord0
 [code]
 #include "../common.sh"
 #include "../lighting.sh"
-#include "../hiz_trace.sh"
+#include "../screen_pass_uv.sh"
 #include "../pre_exposure.sh"
 #include "../velocity/velocity_encoding.sh"
 
@@ -49,7 +49,7 @@ uniform vec4 u_fade_params;
 // its neighbourhood box and loses only the release's tail. y unused.
 #define u_content_lag_ceiling     u_fade_params.x
 // Per-axis (full_dim / pass_dim) ratio. Scalar scale is wrong at odd full-res dims; see
-// HizScreenPassToFullResUV docs in hiz_trace.sh.
+// screen_pass_uv.sh.
 #define u_ssr_resolution_scale    u_fade_params.zw
 
 uniform mat4 u_prev_view_proj;
@@ -94,16 +94,11 @@ vec2 WorldToScreenPrevious(vec3 ws_pos)
     return prev_clip.xy * 0.5 + 0.5;
 }
 
-vec3 ComputeViewspacePosition(vec2 uv, float z)
-{
-    return computeViewSpacePosition(uv, z);
-}
-
 // Function to compute previous frame UV coordinates for temporal reprojection
 vec2 ComputePreviousFrameUV(vec2 uv, float z)
 {
     // Reconstruct world position from current UV and depth
-    vec3 vs_pos = ComputeViewspacePosition(uv, z);
+    vec3 vs_pos = computeViewSpacePosition(uv, z);
     vec4 ws_pos = mul(u_invView, vec4(vs_pos, 1.0));
     return WorldToScreenPrevious(ws_pos.xyz);
 }
@@ -270,7 +265,7 @@ SsrTemporalResult ApplyTemporalAccumulation(
     BRANCH
     if(u_velocity_available > 0.5 && curr_t > 0.0)
     {
-        vec3 vs_pos = ComputeViewspacePosition(uv, surface_z);
+        vec3 vs_pos = computeViewSpacePosition(uv, surface_z);
         vec3 ws_pos = mul(u_invView, vec4(vs_pos, 1.0)).xyz;
         vec3 cam_pos = mul(u_invView, vec4(0.0, 0.0, 0.0, 1.0)).xyz;
         vec3 view_dir = normalize(cam_pos - ws_pos);
@@ -337,7 +332,7 @@ void main()
 {
     vec2 half_uv = v_texcoord0;
     vec2 depth_dim = vec2(textureSize(s_depth, 0));
-    vec2 full_uv = HizScreenPassToFullResUV(half_uv, u_ssr_resolution_scale, depth_dim);
+    vec2 full_uv = ScreenPassToFullResUv(half_uv, u_ssr_resolution_scale, depth_dim);
 
     // Sample current frame SSR result (half-res texture; same normalized UV as G-buffer extent)
     vec4 curr_ssr = texture2D(s_ssr_curr, half_uv);

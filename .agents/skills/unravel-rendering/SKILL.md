@@ -119,8 +119,9 @@ Backends (OpenGL breaks first; the other backends hide these):
   `get_morph_bounds_padding` (each target's reach times its weight's size) and its submeshes are culled by that box
   alone (`get_submit_extras` withholds the proxies), as for World Position Offset. The editor's raycasts
   (`scene_raycast.cpp`) test the morphed positions through `apply_morph_position_deltas`, the CPU deform's own sums.
-- A compute shader reads or writes a vertex buffer through `BUFFER_RAW_*` and `rawLoad*` / `rawStore*`: D3D11 gives a
-  vertex buffer only a float4 typed view. bgfx updates no `BGFX_BUFFER_COMPUTE_WRITE` buffer from the CPU.
+- A compute shader reads or writes a vertex buffer through `BUFFER_RAW_*` and `rawLoad*` / `rawStore*`: on D3D bgfx gives
+  a vertex buffer only a float4 typed view, a 32-bit index buffer only a uint one (a table of four-word rows: `Load4`
+  there, `uvec4` elsewhere, `SdfLoadTableRow`). bgfx updates no `BGFX_BUFFER_COMPUTE_WRITE` buffer from the CPU.
 
 Pipeline, targets and draws:
 
@@ -213,26 +214,24 @@ Pipeline, targets and draws:
   light-side plane, 1 twice the shadow distance away, `shadowmap_generator`'s bias matrix), past it ground at any
   distance, combined with `min`. In the deferred light the nearer ground blends in across the last cascade, from its
   split (half the shadow distance at the nearest) to the shadow distance (`fs_pbr_lighting.sh`,
-  `PBR_TERRAIN_NEAR_GROUND_START`): that cascade's texels lose a forest's shadows on itself and the
-  ground around it, which the map's canopy holds, and a receiver must reach the shadow distance shadowed as past it,
-  or the Last Border fade shows as a line that moves with the camera. A change to the cascades' depth range, bias
-  matrix or caster culling (casters kept up
-  to the shadow distance along the light) changes that reach; a probe capture's cascades hold no terrain, so its sun
-  counts the map at any distance. The GI cards' sunlight multiplies in ground past the distance field's stretch of its
-  shadow ray (200 m, less where the ray leaves the field's outermost level; the field holds every terrain; with
-  Detail Sun Shadows the meshes' own fields over 200 m, [gi.md](gi.md)), finding
-  the sun by its record in the GPU light buffer; a new map relights the cards like a new cloud shadow. Forward
-  materials and lit particles have no stage left for the map (the user kept them on cascades), and the directional
-  PCF-compare light programs now use all 16 sampler stages. The map's size and the passes a frame builds of it are
-  project settings (`graphics.terrain`: Sun Shadows Off / 512 / 1024 / 2048, Sun Shadow Passes Per Frame; phones and
-  browsers start at 1024 and 2 at most, which the project audit compares). They are the project's for every view, one
-  map serving every view of a scene. Off, no map is built (terrain_system lets every map go at once), the lights and
-  the fog keep their cascades alone (a probe capture's cascades hold no terrain, so its terrain shadows go) and the GI
-  cards the distance field's stretch of the ray. The height grid also takes the far canopy of the view that builds the
-  map (the first each frame): its shell, every crown standing (`vs_terrain` far_canopy_position, an eye
-  TERRAIN_SUN_SHADOW_CANOPY_EYE past its square), so distant forests shadow the ground beside them; the canopy map's key and
-  square are part of the grid's key, so the grid draws again when that view's canopy map moves (256 m) or its plants
-  change.
+  `PBR_TERRAIN_NEAR_GROUND_START`): that cascade's texels lose a forest's shadows on itself and the ground around it,
+  which the map's canopy holds, and a receiver must reach the shadow distance shadowed as past it, or the Last Border
+  fade shows as a line that moves with the camera. A change to the cascades' depth range, bias matrix or caster
+  culling (casters kept up to the shadow distance along the light) changes that reach; a probe capture's cascades hold
+  no terrain, so its sun counts the map at any distance. The GI cards' sunlight multiplies in ground past the distance
+  field's stretch of its shadow ray (200 m, less where the ray leaves the field's outermost level; the field holds
+  every terrain; with Detail Sun Shadows the meshes' own fields over 200 m, [gi.md](gi.md)), finding the sun by its
+  record in the GPU light buffer; a new map relights the cards like a new cloud shadow. Forward materials and lit
+  particles have no stage left for the map (the user kept them on cascades), and the directional PCF-compare light
+  programs now use all 16 sampler stages. The map's size and the passes a frame builds of it are project settings
+  (`graphics.terrain`: Sun Shadows Off / 512 / 1024 / 2048, Sun Shadow Passes Per Frame; phones and browsers start at
+  1024 and 2 at most, which the project audit compares). They are the project's for every view, one map serving every
+  view of a scene. Off, no map is built (terrain_system lets every map go at once), the lights and the fog keep their
+  cascades alone (a probe capture's cascades hold no terrain, so its terrain shadows go) and the GI cards the distance
+  field's stretch of the ray. The height grid also takes the far canopy of the view that builds the map (the first
+  each frame): its shell, every crown standing (`vs_terrain` far_canopy_position, an eye TERRAIN_SUN_SHADOW_CANOPY_EYE
+  past its square), so distant forests shadow the ground beside them; the canopy map's key and square are part of the
+  grid's key, so the grid draws again when that view's canopy map moves (256 m) or its plants change.
 - An overlay that must win over coplanar geometry (the editor grid) biases by a few ulps plus a fraction of a
   pixel of depth slope (`max(abs(dFdx(d)), abs(dFdy(d)))`), not a constant in device depth; check D3D and GL.
 - The World Normal debug view writes the normal unremapped: surfaces facing -x, -y or -z read black.
@@ -497,5 +496,5 @@ Indirect occlusion contract (each indirect term takes only the occlusion it has 
 | Feature requirements | `engine/engine/rendering/render_feature_support.h` |
 | Shadows | `engine/engine/rendering/shadow.h`, `engine/engine/rendering/light.h` |
 | Renderer, launch options | `engine/engine/rendering/renderer.cpp` |
-| Shared shader code | `engine_data/data/shaders/lighting.sh`, `engine_data/data/shaders/fs_pbr_lighting.sh`, `engine_data/data/shaders/shaderlib.sh` |
+| Shared shader code, ray tracing API ([gi.md](gi.md)) | `engine_data/data/shaders/tracing/rt_world.sh`, `engine_data/data/shaders/tracing/rt_screen.sh`, `engine_data/data/shaders/lighting.sh`, `engine_data/data/shaders/fs_pbr_lighting.sh`, `engine_data/data/shaders/shaderlib.sh` |
 | Debug views, stats overlay | `editor/editor/hub/panels/visualization_modes.h`, `editor/editor/hub/panels/viewport_stats_overlay.cpp` |

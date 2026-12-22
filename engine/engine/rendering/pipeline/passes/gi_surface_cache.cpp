@@ -76,9 +76,6 @@ constexpr size_t max_direct_occluder_changes = 256;
 constexpr size_t max_direct_occluder_tests = 4096;
 /// The capture camera for the G-buffer shader's distance dither sits this far in front of the card.
 constexpr float capture_far_eye_distance = 1.0e5f;
-/// The debug views' mesh distance-field march (the coverage view): its step count and surface bias.
-constexpr float debug_max_steps = 256.0f;
-constexpr float debug_surface_bias = 0.5f;
 /// Updates between surface cache stats lines in the log.
 constexpr uint32_t stats_log_period = 300;
 /// A viewer's record serves the frame it was made in and the next: a camera that rendered last frame still counts.
@@ -233,12 +230,6 @@ void gi_surface_cache::uniforms::cache_uniforms()
     cache_uniform(nullptr, u_gi_hit_lighting, "u_gi_hit_lighting", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_debug, "u_gi_debug", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_debug2, "u_gi_debug2", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr, u_sdf_params, "u_sdf_params", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr,
-                  u_sdf_grid_params,
-                  "u_sdf_grid_params",
-                  bgfx::UniformType::Vec4,
-                  uint16_t(gi::GI_SDF_GRID_PARAMS_VEC4));
     cache_uniform(nullptr,
                   u_sdf_clipmap_levels,
                   "u_sdf_clipmap_levels",
@@ -268,7 +259,7 @@ void gi_surface_cache::uniforms::cache_uniforms()
     cache_uniform(nullptr, s_gi_radiosity_sh_r, "s_gi_radiosity_sh_r", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_radiosity_sh_g, "s_gi_radiosity_sh_g", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_gi_radiosity_sh_b, "s_gi_radiosity_sh_b", bgfx::UniformType::Sampler);
-    cache_uniform(nullptr, s_sdf_atlas, "s_sdf_atlas", bgfx::UniformType::Sampler);
+    mesh_fields.cache_uniforms();
     cache_uniform(nullptr, s_sdf_clipmap, "s_sdf_clipmap", bgfx::UniformType::Sampler);
     cache_uniform(nullptr, s_sdf_clipmap_coverage, "s_sdf_clipmap_coverage", bgfx::UniformType::Sampler);
     canopy.cache_uniforms();
@@ -1161,8 +1152,8 @@ void gi_surface_cache::dispatch_sun_shadow(const lighting_inputs& inputs,
 {
     const auto& light_buffer = inputs.gi_scene->get_light_buffer();
     gfx::render_pass pass("GI/Card Sun Shadow");
-    // cs_gi_card_sun_shadow.eshader's stages: the placed fields at 0-3 and 12 (surface_cache_system::bind_sdf_instances).
-    inputs.gi_scene->bind_sdf_instances(uniforms_.s_sdf_atlas, uniforms_.u_sdf_grid_params, uniforms_.u_sdf_params);
+    // cs_gi_card_sun_shadow.eshader's stages: the placed fields at 0 and 1 (surface_cache_system::bind_sdf_instances).
+    inputs.gi_scene->bind_sdf_instances(uniforms_.mesh_fields);
     gfx::set_texture(uniforms_.s_gi_card_normal, 4, normal_atlas_);
     bgfx::setBuffer(5, light_buffer.get_buffer(), bgfx::Access::Read);
     gfx::set_uniform(uniforms_.u_gpu_light_params, math::vec4(float(light_buffer.get_light_count()), 0.0f, 0.0f, 0.0f));
@@ -1448,7 +1439,7 @@ auto gi_surface_cache::run_debug(const debug_params& params) -> bool
         bgfx::setViewScissor(pass.id, x, y, width, height);
     }
     pass.set_view_proj(params.cam->get_view(), params.cam->get_projection());
-    gi_scene.bind_sdf_instances(uniforms_.s_sdf_atlas, uniforms_.u_sdf_grid_params, uniforms_.u_sdf_params);
+    gi_scene.bind_sdf_instances(uniforms_.mesh_fields);
     if(params.view_cache != nullptr && params.view_cache->get_clipmap_gpu().is_valid())
     {
         const auto& clipmap_gpu = params.view_cache->get_clipmap_gpu();
@@ -1482,7 +1473,7 @@ auto gi_surface_cache::run_debug(const debug_params& params) -> bool
     gfx::set_texture(uniforms_.s_gi_env_sh,
                      15,
                      params.environment_sh ? params.environment_sh : default_textures::get().black_texture());
-    const math::vec4 debug(float(params.mode), params.max_trace_distance, debug_max_steps, debug_surface_bias);
+    const math::vec4 debug(float(params.mode), params.max_trace_distance, 0.0f, 0.0f);
     gfx::set_uniform(uniforms_.u_gi_debug, debug);
     const uint32_t debug_flags = (params.mode == debug_mode::object_grid ? 1u : 0u) |
                                  ((experiment_flags_ & experiment_show_sdf_coverage) != 0u ? 2u : 0u);

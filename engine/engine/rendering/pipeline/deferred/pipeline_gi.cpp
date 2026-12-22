@@ -474,6 +474,7 @@ auto deferred::run_gi_pass(const camera& camera, gfx::render_view& rview, const 
         // SSIL release theirs the same way). They are rebuilt when GI comes back.
         gi_surface_cache_pass_.release_targets();
         gi_gather_pass_.release_resources();
+        gi_trace_rays_.release();
         rview.data().remove(surface_cache_view::view_key);
         release_gi_reflection_layer(rview);
     }
@@ -494,6 +495,7 @@ auto deferred::make_gi_run_params(const camera& camera, gfx::render_view& rview,
 {
     gi_run_params params;
     params.settings = gi;
+    params.trace_rays = &gi_trace_rays_;
     params.g_buffer = rview.fbo_find("GBUFFER");
     // Still the PREVIOUS frame's depth at this point: the snapshot happens later in the
     // frame, which is exactly what temporal reprojection needs to validate history.

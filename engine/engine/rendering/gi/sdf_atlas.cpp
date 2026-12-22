@@ -3,12 +3,12 @@
 #include <cmath>
 
 #include <engine/profiler/profiler.h>
-#include <engine/rendering/gpu_resource_utils.h>
 
 #include <logging/logging.h>
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace unravel
 {
@@ -70,13 +70,7 @@ auto sdf_atlas::init(const settings& settings) -> bool
     }
     total_brick_slots_ = brick_dim * brick_dim * brick_dim;
     next_brick_slot_ = 0;
-    // One header worth of zeros so the handles are always valid to bind before any field is
-    // resident. ensure_buffer_capacity grows them from here.
-    header_data_.assign(4u * header_vec4_count, 0.0f);
-    indirection_data_.assign(1, 0u);
-    indirection_dirty_min_ = 0;
-    indirection_dirty_max_ = 1;
-    ensure_buffer_capacity();
+    reset_tables();
     APPLOG_INFO("[SurfaceCache] SDF brick atlas ready: {}^3 bricks ({}^3 voxels, {} MB).",
                 brick_dim,
                 voxel_dim,
@@ -86,16 +80,6 @@ auto sdf_atlas::init(const settings& settings) -> bool
 
 void sdf_atlas::shutdown()
 {
-    if(bgfx::isValid(header_buffer_))
-    {
-        bgfx::destroy(header_buffer_);
-        header_buffer_ = {bgfx::kInvalidHandle};
-    }
-    if(bgfx::isValid(indirection_buffer_))
-    {
-        bgfx::destroy(indirection_buffer_);
-        indirection_buffer_ = {bgfx::kInvalidHandle};
-    }
     atlas_texture_.reset();
     header_data_.clear();
     indirection_data_.clear();
@@ -106,11 +90,7 @@ void sdf_atlas::shutdown()
     next_brick_slot_ = 0;
     total_brick_slots_ = 0;
     brick_dim_ = 0;
-    header_capacity_vec4_ = 0;
-    indirection_capacity_ = 0;
-    headers_dirty_ = false;
-    indirection_dirty_min_ = 0;
-    indirection_dirty_max_ = 0;
+    table_changes_ = {};
     pending_bricks_.clear();
     pending_brick_voxels_.clear();
 }
@@ -161,11 +141,7 @@ auto sdf_atlas::grow() -> bool
     fields_.clear();
     free_field_indices_.clear();
     free_indirection_ranges_.clear();
-    header_data_.assign(4u * header_vec4_count, 0.0f);
-    indirection_data_.assign(1, 0u);
-    headers_dirty_ = true;
-    indirection_dirty_min_ = 0;
-    indirection_dirty_max_ = uint32_t(indirection_data_.size());
+    reset_tables();
     pending_bricks_.clear();
     pending_brick_voxels_.clear();
     frame_upload_bytes_ = 0;
@@ -361,14 +337,10 @@ void sdf_atlas::mark_indirection_dirty(uint32_t offset, uint32_t count)
     {
         return;
     }
-    if(indirection_dirty_min_ >= indirection_dirty_max_)
-    {
-        indirection_dirty_min_ = offset;
-        indirection_dirty_max_ = offset + count;
-        return;
-    }
-    indirection_dirty_min_ = std::min(indirection_dirty_min_, offset);
-    indirection_dirty_max_ = std::max(indirection_dirty_max_, offset + count);
+    auto& changes = table_changes_;
+    const bool is_first = changes.indirection_begin >= changes.indirection_end;
+    changes.indirection_begin = is_first ? offset : std::min(changes.indirection_begin, offset);
+    changes.indirection_end = is_first ? offset + count : std::max(changes.indirection_end, offset + count);
 }
 
 auto sdf_atlas::has_upload_budget(const mesh_sdf& sdf) const -> bool
@@ -521,7 +493,7 @@ auto sdf_atlas::upload(const mesh_sdf& sdf) -> uint32_t
     header[17] = surface.max.y;
     header[18] = surface.max.z;
     header[19] = 0.0f;
-    headers_dirty_ = true;
+    table_changes_.are_headers_changed = true;
     // The indirection span was marked dirty by allocate_indirection; the writes above landed
     // inside that same span.
     return header_index;
@@ -551,7 +523,7 @@ void sdf_atlas::release(uint32_t header_index)
     free_field_indices_.push_back(header_index);
     float* header = header_data_.data() + size_t(header_index) * 4u * header_vec4_count;
     std::fill(header, header + 4u * header_vec4_count, 0.0f);
-    headers_dirty_ = true;
+    table_changes_.are_headers_changed = true;
     // The report's tally describes a MOMENT, not the session. Freeing bricks changes what will fit,
     // so a total accumulated before that says nothing about what is short now -- and leaving the
     // doubling schedule where it was would silence the report right through the next genuine
@@ -564,45 +536,8 @@ void sdf_atlas::release(uint32_t header_index)
     ++release_generation_;
 }
 
-void sdf_atlas::ensure_buffer_capacity()
-{
-    const uint32_t required_headers = uint32_t(header_data_.size() / 4u);
-    if(!bgfx::isValid(header_buffer_) || required_headers > header_capacity_vec4_)
-    {
-        if(bgfx::isValid(header_buffer_))
-        {
-            bgfx::destroy(header_buffer_);
-        }
-        // Grow with slack so a scene loading many distinct meshes does not recreate the
-        // buffer once per mesh.
-        header_capacity_vec4_ = required_headers + required_headers / 2u + 64u;
-        header_buffer_ = bgfx::createDynamicVertexBuffer(header_capacity_vec4_,
-                                                         gpu_resource::get_vec4_layout(),
-                                                         BGFX_BUFFER_COMPUTE_READ);
-        headers_dirty_ = true;
-    }
-    const uint32_t required_indirection = uint32_t(indirection_data_.size());
-    if(!bgfx::isValid(indirection_buffer_) || required_indirection > indirection_capacity_)
-    {
-        if(bgfx::isValid(indirection_buffer_))
-        {
-            bgfx::destroy(indirection_buffer_);
-        }
-        indirection_capacity_ = required_indirection + required_indirection / 2u + 4096u;
-        indirection_buffer_ = bgfx::createDynamicIndexBuffer(indirection_capacity_,
-                                                             BGFX_BUFFER_COMPUTE_READ |
-                                                                 BGFX_BUFFER_INDEX32);
-        // A fresh buffer holds nothing: the whole master copy must go up, not just this
-        // frame's span.
-        indirection_dirty_min_ = 0;
-        indirection_dirty_max_ = required_indirection;
-    }
-}
-
 void sdf_atlas::flush()
 {
-    // Flush runs once per frame (end of surface_cache_system::update_world), which makes it
-    // the upload budget's frame boundary.
     frame_upload_bytes_ = 0;
     if(!is_valid())
     {
@@ -611,27 +546,19 @@ void sdf_atlas::flush()
         return;
     }
     flush_pending_bricks();
-    ensure_buffer_capacity();
-    if(headers_dirty_ && !header_data_.empty())
-    {
-        bgfx::update(header_buffer_,
-                     0,
-                     bgfx::copy(header_data_.data(), uint32_t(header_data_.size() * sizeof(float))));
-        headers_dirty_ = false;
-    }
-    if(indirection_dirty_min_ < indirection_dirty_max_ && !indirection_data_.empty())
-    {
-        // Only the touched span: the full table reaches millions of entries on a big scene,
-        // and re-uploading all of it once per frame while fields stream in would outweigh the
-        // bricks themselves.
-        const uint32_t begin = indirection_dirty_min_;
-        const uint32_t count = indirection_dirty_max_ - begin;
-        bgfx::update(indirection_buffer_,
-                     begin,
-                     bgfx::copy(indirection_data_.data() + begin, count * uint32_t(sizeof(uint32_t))));
-        indirection_dirty_min_ = 0;
-        indirection_dirty_max_ = 0;
-    }
+}
+
+void sdf_atlas::reset_tables()
+{
+    // One header worth of zeros: header 0 reads as an empty field before any is resident.
+    header_data_.assign(4u * header_vec4_count, 0.0f);
+    indirection_data_.assign(1, 0u);
+    table_changes_ = {true, 0u, 1u};
+}
+
+auto sdf_atlas::take_table_changes() -> table_changes
+{
+    return std::exchange(table_changes_, {});
 }
 
 auto sdf_atlas::get_stats() const -> stats

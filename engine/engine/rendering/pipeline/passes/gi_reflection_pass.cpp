@@ -33,6 +33,9 @@ constexpr uint32_t feedback_tile_texels = 16;
 /// The stage cs_gi_reflection_temporal.eshader declares the GPU pre-exposure at (PRE_EXPOSURE_STAGE). The screen trace
 /// takes pre_exposure.sh's default, the distance-field stage reads it from the environment SH (s_gi_env_sh).
 constexpr uint8_t temporal_pre_exposure_stage = 7;
+/// The stages of the rays the screen trace leaves to the distance-field stage, in each (b_gi_reflection_rays).
+constexpr uint8_t rays_screen_stage = 4;
+constexpr uint8_t rays_world_stage = 12;
 /// The variant of the reflection shaders that traces the front layer (gi_reflection_common.sh).
 constexpr const char* front_variant = "front";
 /// The prefixes of the render view's names of each run's targets and trace state.
@@ -105,7 +108,6 @@ void gi_reflection_pass::uniforms::cache_uniforms()
                   "s_gi_reflection_tiles_history",
                   bgfx::UniformType::Sampler);
     cache_uniform(nullptr, u_gi_feedback, "u_gi_feedback", bgfx::UniformType::Vec4);
-    cache_uniform(nullptr, u_gi_reflection_resolve, "u_gi_reflection_resolve", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_reflection_region, "u_gi_reflection_region", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, u_gi_reflection_history_region, "u_gi_reflection_history_region", bgfx::UniformType::Vec4);
     cache_uniform(nullptr, s_gi_scene_depth, "s_gi_scene_depth", bgfx::UniformType::Sampler);
@@ -134,6 +136,7 @@ auto gi_reflection_pass::init(rtti::context& ctx) -> bool
     // Optional: without it the reflections read every card's locked mip.
     programs_.feedback = load("cs_gi_reflection_feedback", gfx::shader::DEFAULT_VARIANT);
     load_set(front_programs_, front_variant);
+    ray_list_kernels_.init(ctx);
     if(!has_programs() && gi_pass::is_supported())
     {
         APPLOG_WARNING("[GI] Reflection programs failed to load; traced reflections are unavailable for this run.");
@@ -157,12 +160,12 @@ auto gi_reflection_pass::program_set::is_valid() const -> bool
 
 auto gi_reflection_pass::has_programs() const -> bool
 {
-    return programs_.is_valid();
+    return programs_.is_valid() && ray_list_kernels_.is_ready();
 }
 
 auto gi_reflection_pass::has_front_programs() const -> bool
 {
-    return front_programs_.is_valid();
+    return front_programs_.is_valid() && ray_list_kernels_.is_ready();
 }
 
 auto gi_reflection_pass::get_max_roughness_to_trace(const gi_settings::reflection_settings& settings) -> float
@@ -247,7 +250,7 @@ void gi_reflection_pass::set_frame_uniforms(const layer_run& layer, const frame_
                                       ((experiments_ & experiment_show_trace_types) != 0u ? 2u : 0u) |
                                       ((experiments_ & gi_pass::experiment_all_reflection_tiles) != 0u ? 4u : 0u) |
                                       (distant_screen_traces ? 8u : 0u);
-    const float reflection[4] = {has_hiz ? float(gather.hiz->info.numMips) : 1.0f,
+    const float reflection[4] = {gi_pass::get_reflection_reconstruction_min_weight(gather.reflection_quality),
                                  float(reflection_flags),
                                  get_max_roughness_to_trace(gather.settings.reflections),
                                  targets.has_history && layer.prev_depth ? 1.0f : 0.0f};
@@ -258,11 +261,6 @@ void gi_reflection_pass::set_frame_uniforms(const layer_run& layer, const frame_
         layer.rough_specular_scale,
         layer.rough_specular ? 1.0f : 0.0f};
     gfx::set_uniform(uniforms_.u_gi_reflection_quality, quality);
-    const float resolve[4] = {gi_pass::get_reflection_reconstruction_min_weight(gather.reflection_quality),
-                              0.0f,
-                              0.0f,
-                              0.0f};
-    gfx::set_uniform(uniforms_.u_gi_reflection_resolve, resolve);
     gfx::set_uniform(uniforms_.u_gi_settings,
                      gi_pass::make_settings_uniform(gather.settings, gather.is_being_edited).data());
     gfx::set_uniform(uniforms_.u_gi_prev_view_proj, gather.cam->get_prev_view_projection_unjittered().get_matrix());
@@ -301,7 +299,12 @@ void gi_reflection_pass::run_screen(const layer_run& layer, const frame_targets&
     const auto& program = layer.programs->screen;
     gfx::render_pass pass(layer.is_front ? "GI/Front Reflections Screen Trace" : "GI/Reflections Screen Trace");
     pass.set_view_proj(gather.cam->get_view(), gather.cam->get_projection_unjittered());
+    const auto groups = get_trace_groups(layer);
+    auto& rays = *gather.trace_rays;
+    rays.reserve(groups.x * groups.y * group_edge * group_edge, 1);
+    ray_list_kernels_.clear(pass.id, rays);
     program->begin();
+    rays.bind(rays_screen_stage, bgfx::Access::ReadWrite);
     bind_image(0, targets.ray, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
     bind_image(1, targets.radiance, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
     bind_image(2, targets.hit, bgfx::Access::Write, bgfx::TextureFormat::R32F);
@@ -315,7 +318,6 @@ void gi_reflection_pass::run_screen(const layer_run& layer, const frame_targets&
     // The hits' motion: the opaque scene's velocity buffer in either run.
     uniforms_.motion.bind(13, gather.velocity, *gather.cam, experiments_);
     gather.pre_exposure.bind();
-    const auto groups = get_trace_groups(layer);
     gfx::dispatch(pass.id, program->native_handle(), groups.x, groups.y, 1);
     program->end();
 }
@@ -372,7 +374,10 @@ void gi_reflection_pass::run_world(const layer_run& layer, const frame_targets& 
     const auto& program = layer.programs->world;
     gfx::render_pass pass(layer.is_front ? "GI/Front Reflections Distance Field" : "GI/Reflections Distance Field");
     pass.set_view_proj(gather.cam->get_view(), gather.cam->get_projection_unjittered());
+    const auto& rays = *gather.trace_rays;
+    ray_list_kernels_.write_arguments(pass.id, rays);
     program->begin();
+    rays.bind(rays_world_stage, bgfx::Access::Read);
     bind_image(0, targets.radiance, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
     bind_image(1, targets.hit, bgfx::Access::ReadWrite, bgfx::TextureFormat::R32F);
     gfx::set_texture(uniforms_.s_gi_reflection_ray, 2, targets.ray);
@@ -384,7 +389,6 @@ void gi_reflection_pass::run_world(const layer_run& layer, const frame_targets& 
     gfx::set_texture(uniforms_.s_gi_prev_depth, 6, gather.prev_depth ? gather.prev_depth : black);
     gfx::set_texture(uniforms_.s_gi_env_sh, 7, gather.irradiance_sh ? gather.irradiance_sh : black);
     gfx::set_texture(uniforms_.s_gi_probe_layer, 8, layer.probe_output);
-    gfx::set_texture(uniforms_.s_gi_reflection_tiles, 12, targets.tiles_write);
     gather.gi_surface_cache->bind_for_sampling(13, 14, 15, true);
     set_frame_uniforms(layer, targets);
     if(layer.is_front)
@@ -398,8 +402,7 @@ void gi_reflection_pass::run_world(const layer_run& layer, const frame_targets& 
     }
     gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
     gfx::set_uniform(uniforms_.u_sdf_clipmap_params, clipmap_gpu.get_sampling_params());
-    const auto groups = get_trace_groups(layer);
-    gfx::dispatch(pass.id, program->native_handle(), groups.x, groups.y, 1);
+    rays.dispatch(pass.id, *program);
     program->end();
 }
 
@@ -474,7 +477,8 @@ auto gi_reflection_pass::run(gfx::render_view& rview, const run_params& params) 
     APP_SCOPE_PERF("Rendering/GI/Reflections");
     const auto* gather = params.gather;
     if(!has_programs() || gather == nullptr || !gather->g_buffer || !gather->cam || !gather->view_cache ||
-       gather->gi_surface_cache == nullptr || !params.traced_output || !params.probe_output)
+       gather->gi_surface_cache == nullptr || gather->trace_rays == nullptr || !params.traced_output ||
+       !params.probe_output)
     {
         return false;
     }

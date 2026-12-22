@@ -3,9 +3,9 @@
  * Radiance cache probe trace: one 8x8 group per trace tile. Each probe direction is an equal-area texel centre
  * (fixed, no jitter); the ray marches the global SDF from TMin (the cell diagonal) with the surface expansion
  * ramping in over the distance the ray keeps from surfaces, with dithered transparency where only two-sided meshes
- * are near (gi_global_sdf.sh; the screen probes' cache computes no irradiance). A hit reads the surface cache
- * through the object grid, facing the field's normal (turned toward the ray, the lookup would take a thin wall's far
- * face), black when no card covers it or the ray starts inside geometry; a miss reads the sky. A probe traced at a
+ * are near (tracing/rt_world_global_sdf.sh; the screen probes' cache computes no irradiance). A hit reads the surface
+ * cache through the object grid, facing the field's normal (turned toward the ray, the lookup would take a thin wall's
+ * far face), black when no card covers it or the ray starts inside geometry; a miss reads the sky. A probe traced at a
  * quarter of the rays fills 2x2 texels per ray. Writes the persistent source atlas (cached lighting) and the
  * hit-distance atlas.
  */
@@ -18,7 +18,8 @@
 /// The global SDF's coverage (gi/sdf_clipmap.sh).
 #define SDF_CLIPMAP_COVERAGE_STAGE 10
 #define SDF_CLIPMAP_MIP_STAGE 9
-#include "gi/gi_global_sdf.sh"
+#define RT_WORLD_BACKEND RT_BACKEND_GLOBAL_SDF
+#include "tracing/rt_world.sh"
 /// The canopy the probes' rays pass through (gi/gi_canopy.sh).
 #define GI_CANOPY_STAGE 12
 #include "gi/gi_canopy.sh"
@@ -62,8 +63,8 @@ void main()
 	ivec2 origin = GiRcProbeTileOrigin(probe, u_gi_rc_probe_res);
 	int scale = u_gi_rc_probe_res / directions;
 	// The dither's screen coordinate: the probe's atlas tile x its resolution + the ray's texel.
-	GiSdfDither dither = GiSdfMakeDither(vec2(origin + texel * scale), u_gi_frame_mod);
-	vec4 ray = GiTraceRay(GiRcProbePosition(cell.xyz, cell.w), direction, GiRcTMin(cell.w), dither);
+	vec2 noise_coord = vec2(origin + texel * scale);
+	vec4 ray = GiTraceRay(GiRcProbePosition(cell.xyz, cell.w), direction, GiRcTMin(cell.w), noise_coord);
 	for(int y = 0; y < scale; ++y)
 	{
 		for(int x = 0; x < scale; ++x)

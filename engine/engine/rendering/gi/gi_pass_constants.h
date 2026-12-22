@@ -54,7 +54,7 @@
     X(GI_SCREEN_TRACE_RELATIVE_THICKNESS, 0.02f,                                                   \
       "ratio", "a probe screen ray's crossing is a hit when the ray lies at most this share of"    \
       " the surface's linear depth behind the depth buffer; deeper, it passed behind the surface"  \
-      " and rewinds to the last point it proved free (gi_screen_trace.sh)")                        \
+      " and rewinds to the last point it proved free (tracing/rt_screen.sh)")                      \
     X(GI_SCREEN_TRACE_HISTORY_DEPTH_TEST, 0.005f,                                                  \
       "device z", "a probe screen hit reads last frame's colour only where last frame's device"    \
       " depth at its reprojection agrees within this x lerp(0.5, 2, noise); a hit that fails"      \
@@ -67,6 +67,10 @@
     X(GI_TRACE_RESUME_PULLBACK, 0.1f,                                                              \
       "m", "each tracing stage of the screen probes resumes 10 cm (2 x GI_SURFACE_BIAS)"           \
       " before the distance the previous stage vouched for, so consecutive stages overlap")        \
+    X(GI_TRACE_RAY_STRIDE, 5,                                                                      \
+      "uints", "one ray the probe trace's screen pass leaves to its far-field pass: its key, then"  \
+      " the distance the screen vouched for or, once traced, its stored hit and the canopy's"      \
+      " share (cs_gi_probe_trace.eshader)")                                                        \
     X(GI_SURFACE_BIAS, 0.05f,                                                                      \
       "m", "distance-field stage origin offset: the probe position moves this far along the ray"   \
       " and along the normal (the reflections: along the ray only), off the surface it sits on")   \
@@ -127,7 +131,8 @@
     X(GI_GLOBAL_SDF_EXPAND_VOXELS, 0.5f,                                                           \
       "voxels", "surface expansion of the global SDF march, in voxels of the level answering a"    \
       " sample: a sample this close to a surface is a hit, pulled back by the expansion; larger"   \
-      " errs toward occlusion, smaller lets rays pass closer to surfaces (gi_global_sdf.sh)")      \
+      " errs toward occlusion, smaller lets rays pass closer to surfaces"                          \
+      " (tracing/rt_world_global_sdf.sh)")                                                         \
     X(GI_GLOBAL_SDF_EXPAND_RAMP_VOXELS, 1.0f,                                                      \
       "voxels", "the expansion ramps in from zero over this many voxels of the ray's travel from"  \
       " its biased start (diffuse rays) or of the largest distance it has kept from any surface"   \

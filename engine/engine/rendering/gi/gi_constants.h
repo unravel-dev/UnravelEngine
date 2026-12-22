@@ -18,9 +18,10 @@
 // clang-format off
 #define GI_CONSTANTS_TABLE(X)                                                                      \
     /* --- instances --- */                                                                        \
-    X(GI_SDF_GRID_PARAMS_VEC4, 2,                                                                  \
-      "vec4s", "derived: u_sdf_grid_params - [0] grid origin + cell size, [1] cell counts + the"   \
-      " instance base")                                                                            \
+    X(GI_SDF_PARAMS_VEC4, 4,                                                                       \
+      "vec4s", "derived: u_sdf_params - [0] grid origin + cell size, [1] cell counts + the"        \
+      " instance base, [2] atlas bricks, atlas voxels, instance count, [3] the first rows of the"  \
+      " headers, the grid and the indirection in the tables")                                      \
     X(GI_EMISSIVE_LIGHT_SOURCE_MIN_LUMINANCE, 0.05f,                                               \
       "radiance luminance", "tuned: a material emitting at least this marks its placements as"     \
       " emissive light sources, derived from the material rather than authored, which the GI"      \

@@ -144,6 +144,8 @@ GLSL (OpenGL 4.3; shaderc writes it without validating, so the driver rejects it
   `partition`, `active`, `precision`, `resource` (glslang accepts `packed`; NVIDIA's driver does not).
 - `rsqrt` (write `inversesqrt`), an expression in a layout id (`NUM_THREADS` takes literals), an image at stage 8+.
 - Matrix elements by index: GLSL reads `m[column][row]` of the memory HLSL reads `m[row][column]`.
+- `a || b` and `a && b` become a branch in the GLSL when `b` reads a struct member: in a hot loop, or where the output
+  must stay the same, copy the member into a local first.
 
 GLSL ES (WebGL 2, validated only by the browser):
 

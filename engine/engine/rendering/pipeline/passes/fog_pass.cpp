@@ -43,7 +43,7 @@ constexpr std::uint8_t LIGHTING_LIGHT_MASKS_STAGE = 12;
 constexpr std::uint8_t LIGHTING_GI_BAND0_STAGE = 13;
 constexpr std::uint8_t LIGHTING_GI_BAND1_STAGE = 14;
 /// Stages of the GI fog volume's trace (fog/cs_fog_gi.eshader). The clipmap's stage 4 and the coverage's, the coarse
-/// mip's, the canopy's and the surface cache's are those of the GI tracers (gi/gi_global_sdf.sh).
+/// mip's, the canopy's and the surface cache's are those of the GI tracers (tracing/rt_world_global_sdf.sh).
 constexpr std::uint8_t GI_TRACE_BAND0_STAGE = 0;
 constexpr std::uint8_t GI_TRACE_BAND1_STAGE = 1;
 constexpr std::uint8_t GI_TRACE_DEPTH_STAGE = 2;

@@ -2,12 +2,12 @@
 
 #include <engine/rendering/gi/gi_pass_constants.h>
 #include <engine/rendering/gpu_program.h>
-#include <engine/rendering/pipeline/passes/buffer_clear.h>
 #include <engine/rendering/pipeline/passes/gi_run_params.h>
 #include <engine/rendering/pipeline/passes/gi_adaptive_probes.h>
 #include <engine/rendering/pipeline/passes/gi_pass_common.h>
 #include <engine/rendering/pipeline/passes/gi_radiance_cache.h>
 #include <engine/rendering/pipeline/passes/gi_short_range_ao_pass.h>
+#include <engine/rendering/tracing/ray_list.h>
 
 #include <graphics/graphics.h>
 #include <graphics/render_view.h>
@@ -73,11 +73,12 @@ public:
     static auto uses_short_range_ao(const gi_settings::ambient_occlusion_settings& settings) -> bool;
     auto has_short_range_ao() const -> bool;
 
-    /// Frees what the gather keeps across views (the radiance cache) when GI turns off for its camera; the per-view
-    /// targets go with the render view's idle collection.
+    /// Frees what the gather keeps across views (the radiance cache, the trace's hits) when GI turns off for its camera;
+    /// the per-view targets go with the render view's idle collection.
     void release_resources()
     {
         radiance_cache_.release_resources();
+        trace_hits_.release();
         // Its buffers are gone: no reader binds them until a gather updates the cache again.
         is_radiance_cache_ready_ = false;
     }
@@ -333,14 +334,6 @@ private:
                    const frame_layout& layout,
                    const probe_targets& targets,
                    bool radiance_cache_ready);
-    /// The rays the trace's screen pass can leave to its far-field pass this frame (cs_gi_probe_trace.eshader
-    /// b_gi_trace_rays: a count, then trace_ray_stride uints per ray) and the far-field hits it leaves to the hit
-    /// pass (b_gi_trace_hits: a count, then one ray slot per hit), grown to @p rays when smaller.
-    void ensure_trace_rays(uint32_t rays);
-    /// Writes the indirect arguments of a pass with one thread per entry of @p rays (its first uint counts them).
-    void dispatch_trace_args(uint16_t view_id,
-                             bgfx::DynamicIndexBufferHandle rays,
-                             bgfx::IndirectBufferHandle args) const;
     /// The trace programs' inputs: every stage but the output (5) and the uniforms.
     void bind_trace_inputs(const gi_run_params& params,
                            const frame_layout& layout,
@@ -380,17 +373,10 @@ private:
                                        const gi_short_range_ao_pass::frame_targets& short_range_ao);
 
     gpu_program::ptr place_program_;
-    /// cs_gi_trace_far_field_args.eshader: the far-field and hit passes' dispatch arguments.
-    gpu_program::ptr far_field_args_program_;
-    /// See ensure_trace_rays, and the far-field and hit passes' indirect dispatch arguments.
-    bgfx::DynamicIndexBufferHandle trace_rays_{bgfx::kInvalidHandle};
-    bgfx::DynamicIndexBufferHandle trace_hits_{bgfx::kInvalidHandle};
-    uint32_t trace_rays_capacity_ = 0;
-    bgfx::IndirectBufferHandle far_field_args_{bgfx::kInvalidHandle};
-    bgfx::IndirectBufferHandle hit_args_{bgfx::kInvalidHandle};
-    /// Zeroes the ray and hit counts ahead of the passes that append to them (the GPU writes those buffers, so no CPU
-    /// update may).
-    buffer_clear ray_count_clear_;
+    ray_list_kernels ray_list_kernels_;
+    /// The hits the trace's far-field pass leaves to the hit pass (cs_gi_probe_trace.eshader b_gi_trace_hits); the rays
+    /// its screen pass leaves to the far-field pass are gi_run_params::trace_rays.
+    ray_list trace_hits_;
     /// One program set per tracing resolution, 4 x 4, 8 x 8 and 16 x 16 rays (get_probe_programs).
     std::array<probe_programs, 3> probe_programs_;
     /// This frame's set (run).

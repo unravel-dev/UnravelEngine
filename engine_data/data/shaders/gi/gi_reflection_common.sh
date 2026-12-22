@@ -6,21 +6,22 @@
  * tier, or for one pixel of each 2 x 2 block at the high tier and at the lowest reflection quality
  * (GiReflectionTracePixel); per trace texel:
  *  - the ray buffer: xyz = the traced direction, w = its cone angle 1 / pdf, 0 where the pixel traces no ray;
- *  - the trace hit: the distance the trace ended at, negative for a hit (GiEncodeRayDistance), +0 where the
- *    pixel traces no ray;
+ *  - the trace hit: the distance the trace ended at, negative for a hit (GiEncodeRayDistance);
  *  - the trace radiance: rgb pre-exposed, clamped to GI_REFLECTION_MAX_RAY_INTENSITY.
+ * The hit and the radiance of a pixel that traces no ray are not written: read its ray first.
  * The resolve and the denoisers run per pixel; they average in L / (1 + Y / GI_REFLECTION_DENOISER_TONEMAP_RANGE).
  */
 
 #include "gi/gi_common.sh"
 
-/// x = Hi-Z mip count, y = flags (1: the screen traces run, 2: the traces paint their type instead of radiance, 4: the
+/// x = the least the neighbouring rays weigh in a pixel's resolve over the pixel's own
+/// (gi_pass::get_reflection_reconstruction_min_weight), y = flags (1: the screen traces run, 2: the traces paint their type instead of radiance, 4: the
 /// screen pass marks every tile as tracing, 8: the distance-field pass's misses trace the screen again from where the
 /// distance field ends), z = the roughness the traced reflections end at (the gi_component's Max Roughness To Trace),
 /// w > 0 when the denoiser histories hold last frame.
 uniform vec4 u_gi_reflection;
 
-#define u_gi_reflection_hiz_mip_count      int(u_gi_reflection.x)
+#define u_gi_reflection_resolve_min_weight u_gi_reflection.x
 #define u_gi_reflection_screen_traces      ((int(u_gi_reflection.y) & 1) != 0)
 /// The trace type debug view: screen hits red, distance-field hits green (yellow when lit by last frame's
 /// scene colour), distant screen hits magenta, misses blue.
@@ -102,6 +103,14 @@ ivec2 GiReflectionHistoryTexel(ivec2 pixel)
 	return pixel;
 }
 #endif
+
+/// @p color scaled so its largest channel is at most GI_REFLECTION_MAX_RAY_INTENSITY.
+vec3 GiClampRayIntensity(vec3 color)
+{
+	float max_channel = max(max(color.x, color.y), color.z);
+	return max_channel > GI_REFLECTION_MAX_RAY_INTENSITY ? color * (GI_REFLECTION_MAX_RAY_INTENSITY / max_channel)
+	                                                         : color;
+}
 
 /// The trace buffers' size: the view over the downsample factor, rounded up.
 ivec2 GiReflectionTraceSize()

@@ -31,7 +31,9 @@ detail_sun GI_CARD_DETAIL_SUN_SHADOW
 /// The global SDF's coverage (gi/sdf_clipmap.sh).
 #define SDF_CLIPMAP_COVERAGE_STAGE 10
 #define SDF_CLIPMAP_MIP_STAGE 14
-#include "gi/gi_global_sdf.sh"
+#define RT_WORLD_BACKEND RT_BACKEND_GLOBAL_SDF
+#include "tracing/rt_world.sh"
+#include "gi/sdf_clipmap.sh"
 #include "gi/gpu_lights.sh"
 /// The canopy a light passes through to a card.
 #define GI_CANOPY_STAGE 6
@@ -114,16 +116,17 @@ float GiShadowRayBias(vec3 normal, vec3 to_light)
 float GiShadowVisibility(vec3 position, vec3 normal, vec3 to_light, float light_distance, bool is_local)
 {
 	float t_max = is_local ? light_distance : GI_DIRECTIONAL_SHADOW_DISTANCE;
-	float end_bias = is_local ? GI_GLOBAL_SDF_SHADOW_RAY_BIAS : 0.0;
-	GiSdfHit hit = GiTraceGlobalSdfBiased(position, to_light, 0.0, t_max, true, GiShadowRayBias(normal, to_light),
-	                                            end_bias);
+	rt_world_options options = rt_world_default_options();
+	options.start_bias = GiShadowRayBias(normal, to_light);
+	options.end_bias = is_local ? GI_GLOBAL_SDF_SHADOW_RAY_BIAS : 0.0;
+	rt_ray ray = rt_make_ray(position, to_light, 0.0, t_max);
 	BRANCH
-	if(hit.hit)
+	if(rt_world_occluded(ray, options))
 	{
 		return 0.0;
 	}
 	// The canopy at its mean along the way: direct lighting keeps no history to average a jitter over.
-	return GiCanopyTransmittance(position, to_light, 0.0, t_max, 0.5);
+	return GiCanopyTransmittance(ray, t_max, 0.5);
 }
 
 /// The shadowed Lambert irradiance of light @p light_index (@p light) at a card texel: a local light's capsule gives
@@ -165,7 +168,8 @@ vec3 GiCardLightIrradiance(GpuLight light, int light_index, vec3 position, vec3 
 		BRANCH
 		if(visibility > 0.0)
 		{
-			visibility *= GiCanopyTransmittance(position, to_light, 0.0, GI_DIRECTIONAL_SHADOW_DISTANCE, 0.5);
+			visibility *= GiCanopyTransmittance(rt_make_ray(position, to_light, 0.0, GI_DIRECTIONAL_SHADOW_DISTANCE),
+			                                    GI_DIRECTIONAL_SHADOW_DISTANCE, 0.5);
 		}
 		return light.color * (light.intensity * attenuation * n_dot_l * visibility);
 	}

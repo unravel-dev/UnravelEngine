@@ -133,9 +133,6 @@ GiResolveCenter GiResolveUpsampledTraces(ivec2 pixel)
 	return center;
 }
 
-/// x = the minimum weight of the neighbouring rays over the pixel's own (gi_pass::get_reflection_reconstruction_min_weight).
-uniform vec4 u_gi_reflection_resolve;
-
 NUM_THREADS(8, 8, 1)
 void main()
 {
@@ -204,7 +201,7 @@ void main()
 		}
 		// The neighbours weigh at least the tier's minimum share of the pixel's own ray (0 at the epic tier,
 		// 1 at high).
-		float min_weight = u_gi_reflection_resolve.x * sum.weight;
+		float min_weight = u_gi_reflection_resolve_min_weight * sum.weight;
 		if(neighbours.weight > 1e-6 && min_weight > neighbours.weight)
 		{
 			neighbours.radiance *= min_weight / neighbours.weight;

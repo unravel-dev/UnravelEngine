@@ -19,6 +19,7 @@
 
 #include "bgfx_compute.sh"
 #include "gi/sdf_common.sh"
+#include "gi/sdf_clipmap.sh"
 #include "gi/gi_pass_constants.sh"
 
 IMAGE3D_WO(s_clipmap_out, r8, 5);
@@ -116,29 +117,14 @@ void main()
 				for(int cx = lo.x; cx <= hi.x; ++cx)
 				{
 					uint cell = uint(cx + cy * dim_x + cz * dim_xy);
-					uint candidate_begin = b_sdf_grid[cell] + u_sdf_grid_instance_base;
-					uint candidate_end = b_sdf_grid[cell + 1u] + u_sdf_grid_instance_base;
-					for(uint candidate = candidate_begin; candidate < candidate_end; ++candidate)
+					uvec2 candidates = SdfLoadGridCell(cell);
+					for(uint candidate = candidates.x; candidate < candidates.y; ++candidate)
 					{
-						int index = int(b_sdf_grid[candidate]);
-						SdfInstance inst = SdfLoadInstance(index);
-						BRANCH
-						if(u_compose_gi)
-						{
-							if(!SdfGiCascadeKeepsInstance(inst,
-							                                 u_compose_voxel_size,
-							                                 GI_GLOBAL_SDF_MIN_OBJECT_RADIUS * u_clipmap_compose_scale.x,
-							                                 GI_GLOBAL_SDF_MIN_OBJECT_RADIUS_VOXELS * u_clipmap_compose_scale.x))
-							{
-								continue;
-							}
-						}
-						// Cheap reject before the field lookup: outside the instance's bounds the
+						int index = SdfLoadGridInstance(candidate);
+						// Cheap reject before the record and the field: outside the instance's bounds the
 						// distance to those bounds is already a valid conservative answer, and
 						// usually a worse one than what another instance contributes.
-						vec3 clamped_to_bounds =
-						    clamp(world_position, inst.world_bounds_min, inst.world_bounds_max);
-						float to_bounds = length(world_position - clamped_to_bounds);
+						float to_bounds = SdfInstanceBoundsDistance(index, world_position);
 						// Guarded on nearest being non-negative, exactly as the CPU composer is:
 						// to_bounds is zero inside any bounds and never negative, so once the
 						// voxel is inside some instance this would skip every remaining candidate
@@ -150,6 +136,18 @@ void main()
 						if(nearest >= 0.0 && to_bounds > reject_distance)
 						{
 							continue;
+						}
+						SdfInstance inst = SdfLoadInstance(index);
+						BRANCH
+						if(u_compose_gi)
+						{
+							if(!SdfGiCascadeKeepsInstance(inst,
+							                                 u_compose_voxel_size,
+							                                 GI_GLOBAL_SDF_MIN_OBJECT_RADIUS * u_clipmap_compose_scale.x,
+							                                 GI_GLOBAL_SDF_MIN_OBJECT_RADIUS_VOXELS * u_clipmap_compose_scale.x))
+							{
+								continue;
+							}
 						}
 						SdfHeader header = SdfLoadHeader(inst.header_index);
 						vec3 local_position =

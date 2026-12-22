@@ -12,6 +12,8 @@
  * sum of its samples is the extinction's integral over the whole stretch and no crown between two samples goes unseen.
  */
 
+#include "tracing/rt_ray.sh"
+
 /// The most samples a ray takes through the canopy, spread evenly over its stretch inside it.
 #define GI_CANOPY_STEPS 8
 
@@ -34,10 +36,10 @@ float GiCanopyJitter(vec2 _coord, float _frame_mod)
 	return fract(ign16x16(_coord) + _frame_mod * 0.618034);
 }
 
-/// The share of the light carried along @p _direction (unit length) from @p _origin between distances @p _t0 and
-/// @p _t1 that the canopy lets through: a sample a texel, at most GI_CANOPY_STEPS, over the part of the stretch inside
-/// the box and between the canopies' heights, the first @p _jitter (0 to 1) of a step in.
-float GiCanopyTransmittance(vec3 _origin, vec3 _direction, float _t0, float _t1, float _jitter)
+/// The share of the light carried along @p _ray from its start to @p _t_end that the canopy lets through: a sample a
+/// texel, at most GI_CANOPY_STEPS, over the part of the stretch inside the box and between the canopies' heights, the
+/// first @p _jitter (0 to 1) of a step in.
+float GiCanopyTransmittance(rt_ray _ray, float _t_end, float _jitter)
 {
 #ifdef GI_CANOPY_STAGE
 	BRANCH
@@ -46,15 +48,15 @@ float GiCanopyTransmittance(vec3 _origin, vec3 _direction, float _t0, float _t1,
 		return 1.0;
 	}
 	// The ray in the box's unit space, and the stretch of it inside the box and between the canopies' heights.
-	vec3 origin = (_origin - u_gi_canopy_box_min.xyz) * u_gi_canopy_box_scale.xyz;
-	vec3 direction = _direction * u_gi_canopy_box_scale.xyz;
+	vec3 origin = (_ray.origin - u_gi_canopy_box_min.xyz) * u_gi_canopy_box_scale.xyz;
+	vec3 direction = _ray.direction * u_gi_canopy_box_scale.xyz;
 	vec3 inverse = 1.0 / max(abs(direction), vec3_splat(1e-12)) * sign(direction + vec3_splat(1e-30));
 	vec3 to_low = (vec3(0.0, u_gi_canopy_params.z, 0.0) - origin) * inverse;
 	vec3 to_high = (vec3(1.0, u_gi_canopy_params.w, 1.0) - origin) * inverse;
 	vec3 enters = min(to_low, to_high);
 	vec3 leaves = max(to_low, to_high);
-	float t_start = max(_t0, max(enters.x, max(enters.y, enters.z)));
-	float t_end = min(_t1, min(leaves.x, min(leaves.y, leaves.z)));
+	float t_start = max(_ray.t_min, max(enters.x, max(enters.y, enters.z)));
+	float t_end = min(_t_end, min(leaves.x, min(leaves.y, leaves.z)));
 	BRANCH
 	if(!(t_end > t_start))
 	{

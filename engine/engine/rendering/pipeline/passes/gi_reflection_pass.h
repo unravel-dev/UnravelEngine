@@ -3,6 +3,7 @@
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/pipeline/passes/gi_pass_common.h>
 #include <engine/rendering/pipeline/passes/gi_run_params.h>
+#include <engine/rendering/tracing/ray_list.h>
 
 #include <graphics/render_view.h>
 #include <graphics/texture.h>
@@ -217,8 +218,6 @@ private:
         gfx::program::uniform_ptr s_gi_reflection_tiles_history;
         /// The surface cache feedback (cs_gi_reflection_feedback.eshader): the tile jitter and the table's mask.
         gfx::program::uniform_ptr u_gi_feedback;
-        /// The resolve's minimum neighbour weight (cs_gi_reflection_resolve.eshader).
-        gfx::program::uniform_ptr u_gi_reflection_resolve;
         /// The front layer's dispatch region this frame and last frame (gi_reflection_common.sh).
         gfx::program::uniform_ptr u_gi_reflection_region;
         gfx::program::uniform_ptr u_gi_reflection_history_region;
@@ -323,6 +322,8 @@ private:
 
     program_set programs_;
     program_set front_programs_;
+    /// For the rays the screen trace leaves to the distance-field stage of the same layer (gi_run_params::trace_rays).
+    ray_list_kernels ray_list_kernels_;
 
     /// This frame's experiment toggles (enum experiment).
     uint64_t experiments_ = 0;

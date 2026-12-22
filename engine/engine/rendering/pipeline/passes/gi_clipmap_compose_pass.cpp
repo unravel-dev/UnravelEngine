@@ -5,7 +5,6 @@
 
 #include <engine/assets/asset_manager.h>
 #include <engine/profiler/profiler.h>
-#include <engine/rendering/gi/gi_constants.h>
 
 #include <logging/logging.h>
 
@@ -301,9 +300,7 @@ void gi_clipmap_compose_pass::dispatch_compose_bricks(gfx::render_pass& pass,
     const auto& lvl = clipmap.get_level(level);
     const auto& clipmap_settings = clipmap.get_settings();
     const uint32_t resolution = clipmap_settings.resolution;
-    surface_cache.bind_sdf_instances(compose_program_.s_sdf_atlas,
-                                     compose_program_.u_sdf_grid_params,
-                                     compose_program_.u_sdf_params);
+    surface_cache.bind_sdf_instances(compose_program_.mesh_fields);
     // Stage 5 is the clipmap as an IMAGE here, where the tracing passes bind it as a sampler at
     // stage 4. Writing the level in place is what avoids a staging copy and the per-level
     // update_texture_3d the CPU path pays.

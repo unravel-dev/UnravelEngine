@@ -29,7 +29,7 @@
 #include "../bgfx_compute.sh"
 #include "../common.sh"
 #include "../lighting.sh"
-#include "../hiz_trace.sh"
+#include "../screen_pass_uv.sh"
 
 SAMPLER2D(s_ssr_input, 0);
 IMAGE2D_WO(i_ssr_output, rgba16f, 1);
@@ -77,9 +77,9 @@ void main()
 	vec2 depth_dim = vec2(textureSize(s_depth, 0));
 	// Per-axis scale: scalar (depth_dim.x / size.x) misses the Y axis when odd full-res W
 	// and even full-res H produce different X and Y ratios, which corrupts gbuffer fetches
-	// for half-res edge rows. See HizScreenPassToFullResUV docs in hiz_trace.sh.
+	// for half-res edge rows. See screen_pass_uv.sh.
 	vec2 resolution_scale = depth_dim / max(vec2(size), vec2_splat(1.0));
-	vec2 full_uv_center = HizScreenPassToFullResUV(uv, resolution_scale, depth_dim);
+	vec2 full_uv_center = ScreenPassToFullResUv(uv, resolution_scale, depth_dim);
 
 	vec4 center = texelFetch(s_ssr_input, coord, 0);
 
@@ -155,7 +155,7 @@ void main()
 			float kw = kernel_weight(dx, dy);
 			vec4  s  = texelFetch(s_ssr_input, sc, 0);
 			vec2  suv = (vec2(sc) + 0.5) * texel_size;
-			vec2  full_uv_s = HizScreenPassToFullResUV(suv, resolution_scale, depth_dim);
+			vec2  full_uv_s = ScreenPassToFullResUv(suv, resolution_scale, depth_dim);
 
 			float sd = DecodeGBufferDepthLod(full_uv_s, s_depth, 0.0).depth01;
 			float dw = exp(-abs(center_depth - sd) / max(u_depth_sigma, 1e-6));

@@ -1,0 +1,21 @@
+[code]
+/*
+ * The indirect dispatch arguments of a pass over a ray list (tracing/rt_ray_list.sh): the groups its entries fill, in
+ * rows of RT_RAY_LIST_ROW_GROUPS; none for an empty list.
+ */
+
+#include "bgfx_compute.sh"
+#include "../common.sh"
+#include "tracing/rt_ray_list.sh"
+
+BUFFER_RO(b_rt_ray_list, uint, 0);
+BUFFER_RW(b_rt_ray_list_args, uvec4, 1);
+
+NUM_THREADS(1, 1, 1)
+void main()
+{
+	uint group_size = uint(RT_RAY_LIST_GROUP);
+	uint groups = (b_rt_ray_list[0] + group_size - 1u) / group_size;
+	uint row = uint(RT_RAY_LIST_ROW_GROUPS);
+	dispatchIndirect(b_rt_ray_list_args, 0u, min(groups, row), (groups + row - 1u) / row, 1u);
+}

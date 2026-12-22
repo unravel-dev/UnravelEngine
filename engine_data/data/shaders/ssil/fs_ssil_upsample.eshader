@@ -22,7 +22,6 @@ vec2 v_texcoord0
 
 #include "../common.sh"
 #include "../lighting.sh"
-#include "../hiz_trace.sh"
 
 SAMPLER2D(s_ssil_input, 0); // low-res (trace-res) denoised SSIL
 SAMPLER2D(s_normal, 1);     // full-res G-buffer normal
@@ -114,7 +113,7 @@ void main()
 
             // The low-res tap centre UV already maps to the centre of its full-res block,
             // so it is the correct geometry-guide UV. Snapping it through
-            // HizScreenPassToFullResUV would bias the lookup by +0.5px relative to the tap.
+            // ScreenPassToFullResUv would bias the lookup by +0.5px relative to the tap.
             vec2 guide_uv = (vec2(tc) + vec2_splat(0.5)) / lr_dim;
 
             float gd = DecodeGBufferDepth(guide_uv, s_depth).depth01;

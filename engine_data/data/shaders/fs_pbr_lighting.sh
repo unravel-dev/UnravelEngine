@@ -9,6 +9,7 @@
 #define SM_ATLAS 1
 #endif
 #include "shadowmaps/common_shadow.sh"
+#include "tracing/rt_screen.sh"
 
 SAMPLER2D(s_tex0, 0);
 SAMPLER2D(s_tex1, 1);
@@ -747,8 +748,8 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
 
 // ---- Contact shadows ----------------------------------------------------------------------
 // Screen-space march along the light through the depth buffer, for the occluders the shadow
-// map cannot resolve (object bases, crevices, fine detail): a perspective-correct march in uv +
-// device depth, point-sampled depth, binary hit with a tolerance tied to the per-step depth
+// map cannot resolve (object bases, crevices, fine detail): a walk in equal steps
+// (tracing/rt_screen.sh), binary hit with a tolerance tied to the per-step depth
 // travel, border vignette, dither integrated by TAA, plus a receiver-plane test: the
 // receiver's own plane is rebuilt from its depth neighbours, so a planar receiver never
 // shadows itself at any light elevation, view angle or distance (no N.L mask, no view-
@@ -783,15 +784,6 @@ ShadowTerms CalculateShadowTerms(vec3 world_position, vec3 world_normal, vec3 li
 #define CONTACT_SHADOW_DISTANCE_FADE 0.2
 // The march is skipped where the shadow map already leaves less than this.
 #define CONTACT_SHADOW_SKIP_BELOW 0.001
-
-// uv + device depth of a view-space point, the space the march is affine in.
-vec3 contactProjectToScreen(vec3 vs_pos)
-{
-    vec4 clip = mul(u_proj, vec4(vs_pos, 1.0));
-    vec3 ss = clipTransform(clip.xyz / clip.w);
-    ss.xy = ss.xy * 0.5 + 0.5;
-    return ss;
-}
 
 // Linear depth of a depth-buffer texel, clamped into the texture.
 float contactTexelDepth(sampler2D depthTex, ivec2 texel, ivec2 max_texel)
@@ -850,18 +842,16 @@ float ContactShadow(sampler2D depthTex, ivec2 origin_texel, float origin_device_
     if(ray_len <= 0.0) return 1.0;
 
     vec3 ss_origin = vec3(origin_uv, origin_device_depth);
-    vec3 ss_end = contactProjectToScreen(vs_origin + vs_light_dir * ray_len);
-    float ray_px = length((ss_end.xy - ss_origin.xy) * depth_size_f);
+    vec3 ss_ray = rt_view_to_screen(vs_origin + vs_light_dir * ray_len) - ss_origin;
+    float ray_px = length(ss_ray.xy * depth_size_f);
     if(ray_px < 1.0) return 1.0;
     if(ray_px > CONTACT_SHADOW_MAX_PIXELS)
     {
         ray_len *= CONTACT_SHADOW_MAX_PIXELS / ray_px;
-        ss_end = contactProjectToScreen(vs_origin + vs_light_dir * ray_len);
-        ray_px = length((ss_end.xy - ss_origin.xy) * depth_size_f);
+        ss_ray = rt_view_to_screen(vs_origin + vs_light_dir * ray_len) - ss_origin;
+        ray_px = length(ss_ray.xy * depth_size_f);
     }
-    vec3 ss_ray = ss_end - ss_origin;
     int steps = int(clamp(ceil(ray_px / CONTACT_SHADOW_PIXELS_PER_STEP), float(CONTACT_SHADOW_MIN_STEPS), float(CONTACT_SHADOW_MAX_STEPS)));
-    float inv_steps = 1.0 / float(steps);
 
     // Receiver plane from the depth buffer. d(texel) is the view-space direction with z = 1
     // through a texel centre: affine in the texel index, with per-texel derivatives from the
@@ -894,14 +884,12 @@ float ContactShadow(sampler2D depthTex, ivec2 origin_texel, float origin_device_
     float dither = interleavedGradientNoise(screen_pos + u_contact_shadow.w * vec2(47.17, 17.31)) - 0.5;
     float z_prev = z0;
     float hit_t = -1.0;
-    LOOP for(int i = 0; i < steps; i++)
+    rt_screen_walk walk = rt_begin_screen_walk(depth_size, ss_origin, ss_ray, steps, dither);
+    LOOP while(rt_next_screen_sample(depthTex, walk))
     {
-        float t = (float(i) + 1.0 + dither) * inv_steps;
-        vec3 ss_pos = ss_origin + ss_ray * t;
-        if(any(lessThan(ss_pos.xy, vec2_splat(0.0))) || any(greaterThan(ss_pos.xy, vec2_splat(1.0)))) break;
-        ivec2 texel = min(ivec2(floor(ss_pos.xy * depth_size_f)), max_texel);
-        float z_ray = screenSpaceToViewSpaceDepth(ss_pos.z);
-        float z_scene = contactTexelDepth(depthTex, texel, max_texel);
+        ivec2 texel = walk.texel;
+        float z_ray = screenSpaceToViewSpaceDepth(walk.position.z);
+        float z_scene = screenSpaceToViewSpaceDepth(walk.surface_depth);
         // A float depth's step is relative where depth falls with distance and absolute where clip z passes
         // through -1..1 first (WebGL 2, OpenGL without clip control): growth with z or z^2, the larger taken.
         float z_ratio = z_scene / z0;
@@ -937,7 +925,7 @@ float ContactShadow(sampler2D depthTex, ivec2 origin_texel, float origin_device_
                 float span_y = min(abs(z_u - z_scene), abs(z_scene - z_d));
                 if(behind > CONTACT_SHADOW_OCCLUDER_SPAN_PX * max(span_x, span_y))
                 {
-                    hit_t = t;
+                    hit_t = walk.t;
                     break;
                 }
             }
@@ -946,10 +934,8 @@ float ContactShadow(sampler2D depthTex, ivec2 origin_texel, float origin_device_
     if(hit_t < 0.0) return 1.0;
 
     float occlusion = 1.0 - smoothstep(CONTACT_SHADOW_FADE_START, 1.0, hit_t);
-    // Screen-border vignette on the hit position: hits fade out within 1/12 of the screen of each border.
-    vec2 hit_ndc = (ss_origin.xy + ss_ray.xy * hit_t) * 2.0 - 1.0;
-    vec2 vignette = max(6.0 * abs(hit_ndc) - 5.0, vec2_splat(0.0));
-    occlusion *= saturate(1.0 - dot(vignette, vignette));
+    // Hits fade out within 1/12 of the screen of each border.
+    occlusion *= rt_screen_vignette(walk.position.xy, 6.0, 5.0);
     occlusion *= distance_fade * saturate(u_contact_shadow.z);
     // A subsurface receiver's occluder may be its own material, which lets light through with the
     // distance crossed (the hit distance stands for that thickness).

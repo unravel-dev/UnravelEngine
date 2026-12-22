@@ -4,6 +4,7 @@
 
 #include <engine/rendering/gi/gi_project_settings.h>
 #include <engine/rendering/gi/gi_scene.h>
+#include <engine/rendering/gi/mesh_sdf_tables.h>
 #include <engine/rendering/gpu_program.h>
 #include <engine/rendering/pipeline/passes/gi_pass_common.h>
 #include <engine/rendering/pipeline/passes/gi_surface_cache_feedback.h>
@@ -353,8 +354,6 @@ private:
         gfx::program::uniform_ptr u_gi_debug2;
         gfx::program::uniform_ptr u_gi_debug3;
         gfx::program::uniform_ptr s_gi_debug_values;
-        gfx::program::uniform_ptr u_sdf_params;
-        gfx::program::uniform_ptr u_sdf_grid_params;
         gfx::program::uniform_ptr u_sdf_clipmap_levels;
         gfx::program::uniform_ptr u_sdf_clipmap_params;
         gfx::program::uniform_ptr u_gpu_light_params;
@@ -373,7 +372,7 @@ private:
         gfx::program::uniform_ptr s_gi_radiosity_sh_r;
         gfx::program::uniform_ptr s_gi_radiosity_sh_g;
         gfx::program::uniform_ptr s_gi_radiosity_sh_b;
-        gfx::program::uniform_ptr s_sdf_atlas;
+        mesh_sdf_uniforms mesh_fields;
         gfx::program::uniform_ptr s_sdf_clipmap;
         gfx::program::uniform_ptr s_sdf_clipmap_coverage;
         /// The canopy the radiosity rays pass through (gi_canopy.sh).

@@ -20,7 +20,8 @@
 /// The global SDF's coverage (gi/sdf_clipmap.sh).
 #define SDF_CLIPMAP_COVERAGE_STAGE 10
 #define SDF_CLIPMAP_MIP_STAGE 9
-#include "gi/gi_global_sdf.sh"
+#define RT_WORLD_BACKEND RT_BACKEND_GLOBAL_SDF
+#include "tracing/rt_world.sh"
 /// The canopy the radiosity rays pass through (gi/gi_canopy.sh).
 #define GI_CANOPY_STAGE 12
 #include "gi/gi_canopy.sh"
@@ -39,6 +40,7 @@ SAMPLER3D(s_gi_object_grid, 8);
 #define GI_SURFACE_CACHE_OBJECT_GRID
 #include "gi/gi_surface_cache.sh"
 #include "gi/gi_surface_cache_lighting.sh"
+#include "tracing/rt_hit_radiance.sh"
 #include "gi/gi_radiosity_common.sh"
 
 /// x = first tile of this dispatch, y = tile count, z = the float4 the tile words start at, w = the frame index.
@@ -84,27 +86,24 @@ void main()
 	    GiDecodeCardNormal(texelFetch(s_gi_card_normal, probe_texel, 0).xy, card.axis_x, card.axis_y, card.axis_z);
 	vec3 direction = GiRadiosityRayDirection(normal, cell_origin / spacing, trace_texel, t0.w);
 	vec3 origin = position + normal * GI_RADIOSITY_SURFACE_BIAS + direction * GI_RADIOSITY_SURFACE_BIAS;
-	GiSdfHit hit = GiTraceGlobalSdf(origin, direction, GI_RADIOSITY_MIN_TRACE_DISTANCE,
-	                                      GI_RADIOSITY_MAX_TRACE_DISTANCE, true);
+	rt_ray world_ray = rt_make_ray(origin, direction, GI_RADIOSITY_MIN_TRACE_DISTANCE, GI_RADIOSITY_MAX_TRACE_DISTANCE);
+	rt_hit hit = rt_trace_world(world_ray, rt_world_default_options());
 	vec3 radiance = vec3_splat(0.0);
 	// The canopy dims what the ray finds on the way.
 	float canopy_jitter = GiCanopyJitter(vec2(out_texel), u_gi_card_lighting.w);
 	BRANCH
-	if(hit.hit)
+	if(hit.found)
 	{
-		vec3 surface = origin + direction * (hit.t + hit.hit_field);
-		float voxel_extent = 0.5 * hit.voxel;
-		vec4 cards = GiSampleGlobalSdfHit(surface, hit.normal, voxel_extent, s_gi_card_final);
+		vec4 cards = rt_surface_cache_radiance(world_ray, hit, s_gi_card_final);
 		if(cards.w > 0.0)
 		{
-			radiance = cards.xyz / cards.w * smoothstep(1.5 * voxel_extent, 2.0 * voxel_extent, hit.t) *
-			           GiCanopyTransmittance(origin, direction, GI_RADIOSITY_MIN_TRACE_DISTANCE, hit.t, canopy_jitter);
+			radiance = cards.xyz * rt_self_lighting_fade(hit) * GiCanopyTransmittance(world_ray, hit.t, canopy_jitter);
 		}
 	}
 	else
 	{
 		radiance = eval_radiance_sh(s_gi_env_sh, direction) *
-		           GiCanopyTransmittance(origin, direction, GI_RADIOSITY_MIN_TRACE_DISTANCE, GI_RADIOSITY_MAX_TRACE_DISTANCE, canopy_jitter);
+		           GiCanopyTransmittance(world_ray, GI_RADIOSITY_MAX_TRACE_DISTANCE, canopy_jitter);
 	}
 	float brightest = max(radiance.x, max(radiance.y, radiance.z));
 	if(brightest > u_gi_radiosity_max_ray_intensity)

@@ -15,11 +15,6 @@
 #include "sampling.sh"
 #include "gi/gi_equal_area_mapping.sh"
 
-/// The probe trace's far-field pass (cs_gi_probe_trace.eshader): threads per group, and groups per row of its indirect
-/// dispatch (below the 65535 groups an axis takes).
-#define GI_TRACE_FAR_FIELD_GROUP 64
-#define GI_TRACE_FAR_FIELD_ROW_GROUPS 32768
-
 /// x = frame index, y = frame % GI_PROBE_JITTER_PERIOD, zw = this frame's placement jitter in pixels.
 uniform vec4 u_gi_frame;
 /// x, y = uniform probe counts, z = downsample factor in pixels, w = rows of the probe atlas (the uniform probes'

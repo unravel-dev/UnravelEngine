@@ -739,6 +739,7 @@ protected:
     gi_clipmap_compose_pass gi_clipmap_compose_pass_{}; ///< The global distance field's GPU composition
     temporal_probe_pass temporal_probe_pass_{};
     gi_gather_pass gi_gather_pass_{}; ///< The GI screen probe gather: the indirect diffuse
+    ray_list gi_trace_rays_{}; ///< The rays the GI's trace stages leave to each other (gi_run_params::trace_rays)
     gi_surface_cache_pass gi_surface_cache_pass_{}; ///< The surface cache: cards, atlases and captures
     gi_reflection_pass gi_reflection_pass_{}; ///< The GI reflections, with the screen probe gather
     gi_visualize_pass gi_visualize_pass_{}; ///< The GI debug views

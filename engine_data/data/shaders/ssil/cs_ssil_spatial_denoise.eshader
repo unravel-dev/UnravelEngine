@@ -19,7 +19,6 @@
 #include "../bgfx_compute.sh"
 #include "../common.sh"
 #include "../lighting.sh"
-#include "../hiz_trace.sh"
 
 SAMPLER2D(s_ssil_input, 0);
 IMAGE2D_WO(i_ssil_output, rgba16f, 1);
@@ -129,7 +128,7 @@ void main()
     vec2 uv = (vec2(coord) + 0.5) * texel_size;
     // The pixel-centre UV already maps to the centre of the block this sample covers,
     // so it is the correct geometry-guide UV at any trace resolution. Snapping it through
-    // HizScreenPassToFullResUV biases the lookup by +0.5px relative to the SSIL samples,
+    // ScreenPassToFullResUv biases the lookup by +0.5px relative to the SSIL samples,
     // which compounds across the widening denoise passes into a view-dependent shift.
     vec2 full_uv_center = uv;
 

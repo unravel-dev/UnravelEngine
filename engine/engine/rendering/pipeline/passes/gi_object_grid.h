@@ -2,6 +2,7 @@
 
 #include <engine/engine_export.h>
 
+#include <engine/rendering/gi/mesh_sdf_tables.h>
 #include <engine/rendering/gpu_program.h>
 
 #include <base/basetypes.hpp>
@@ -79,9 +80,7 @@ private:
         gfx::program::uniform_ptr u_gi_object_grid_levels;
         gfx::program::uniform_ptr u_gi_object_grid_params;
         gfx::program::uniform_ptr s_gi_object_grid;
-        gfx::program::uniform_ptr s_sdf_atlas;
-        gfx::program::uniform_ptr u_sdf_params;
-        gfx::program::uniform_ptr u_sdf_grid_params;
+        mesh_sdf_uniforms mesh_fields;
         gfx::program::uniform_ptr s_sdf_clipmap;
         gfx::program::uniform_ptr u_sdf_clipmap_params;
     };

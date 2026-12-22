@@ -4,9 +4,9 @@
 
 #include <engine/engine_export.h>
 #include <engine/rendering/gi/gi_card_library.h>
-#include <engine/rendering/gi/gi_constants.h>
 #include <engine/rendering/gi/global_sdf_clipmap.h>
 #include <engine/rendering/gi/global_sdf_clipmap_gpu.h>
+#include <engine/rendering/gi/mesh_sdf_tables.h>
 #include <engine/rendering/gi/sdf_atlas.h>
 #include <engine/rendering/gi/sdf_instance_grid.h>
 // For material::sptr, which is a nested typedef and so needs the complete type.
@@ -59,7 +59,7 @@ public:
         math::mat4 local_to_world{1.0f};
         ///< World-space bounds of the field, for broad-phase rejection.
         math::bbox world_bounds{};
-        ///< Index into the atlas header buffer.
+        ///< Index into the atlas's headers.
         uint32_t header_index = sdf_atlas::invalid_index;
         ///< The chain's coarsest level when it is resident beside a finer @ref header_index, else @ref header_index:
         ///< the GI cascade reads distances beyond the finer level's band from it (SdfInstanceStandaloneDistance in
@@ -135,11 +135,10 @@ public:
         return atlas_;
     }
 
-    /// Binds what a tracer of the placed fields reads (gi/sdf_common.sh): the brick atlas at stage 0, its header and
-    /// indirection tables at 1 and 2, the instance list at 3, the cull grid at 12, and their uniforms.
-    void bind_sdf_instances(const gfx::program::uniform_ptr& s_sdf_atlas,
-                            const gfx::program::uniform_ptr& u_sdf_grid_params,
-                            const gfx::program::uniform_ptr& u_sdf_params) const;
+    /// Binds what a reader of the placed fields needs (gi/sdf_common.sh): the brick atlas at stage 0, the tables
+    /// (mesh_sdf_tables) at stage 1, and their uniforms. The one owner of the grid every reader walks: a pass that
+    /// addressed it differently would find other instances, geometry that occludes in one pass and not in another.
+    void bind_sdf_instances(const mesh_sdf_uniforms& uniforms) const;
 
     /// @p scn is the scene this frame's world state describes. update_world serves one scene per frame: a pass of
     /// another scene must not read the buffers.
@@ -153,13 +152,6 @@ public:
         return light_buffer_;
     }
 
-
-    /// Per-frame instance list packed for the tracer. Owned here rather than by a pass, since
-    /// every pass that traces needs the same one and packing it twice would be wasted work.
-    auto get_instance_buffer() const -> bgfx::DynamicVertexBufferHandle
-    {
-        return instance_buffer_;
-    }
 
     /// vec4 elements per packed instance. Must match SDF_INSTANCE_STRIDE in gi/sdf_common.sh: the two affine
     /// transforms (three rows each), the bounds with the header and the scale, the flags with the axis scales, and
@@ -191,29 +183,6 @@ public:
     auto get_instance_order_hash() const -> uint64_t
     {
         return instance_order_hash_;
-    }
-
-    /// The instance cull grid as the tracers bind it (sdf_common.sh stage 12): the CSR offsets
-    /// (one per cell plus a terminator) followed by the instance indices the cells refer to;
-    /// the instance base rides get_grid_params()[7].
-    auto get_grid_buffer() const -> bgfx::DynamicIndexBufferHandle
-    {
-        return grid_buffer_;
-    }
-
-    /**
-     * @brief The two vec4s every tracer binds to address the cull grid.
-     *
-     * [0] = grid origin xyz, cell size w. [1] = cell counts xyz, w = the instance list's base
-     * entry in the grid buffer (the offset count), non-zero when the grid is usable. Built here
-     * for the same reason the clipmap's sampling parameters are: several
-     * passes traverse this grid and any disagreement between them changes which instances a ray
-     * finds, which does not fail loudly -- it just means some geometry stops occluding for one
-     * pass and not another.
-     */
-    auto get_grid_params() const -> const float*
-    {
-        return grid_params_.data();
     }
 
     /**
@@ -513,12 +482,14 @@ private:
 
 
     /**
-     * @brief Packs the instance list into the layout SdfLoadInstance expects and uploads it.
+     * @brief Packs the instance list into the layout SdfLoadInstance expects.
+     * @return Whether it changed since the last frame. A static scene packs the same bytes every frame: only a change
+     *         is uploaded, since staging megabytes a frame would keep the Vulkan backend allocating.
      *
      * Transforms are written as the three rows of an affine 3x4 rather than as a mat4, so the
      * GPU side has no matrix-convention ambiguity to get wrong. See the note in sdf_common.sh.
      */
-    void upload_instances();
+    auto pack_instances() -> bool;
     /// Clears instance::is_emissive_light_source on emitters enclosed by another placement (a bulb in its lamp glass).
     void clear_enclosed_emissive_light_sources();
 
@@ -564,19 +535,19 @@ private:
     /// mid-compose would otherwise dangle.
     std::vector<std::shared_ptr<mesh>> clipmap_keepalive_;
     /**
-     * @brief Rebuilds the instance cull grid and uploads it.
+     * @brief Rebuilds the instance cull grid (@ref grid_, @ref grid_data_).
      *
-     * Rebuilt in full whenever the instance fingerprint changes. The grid holds no state worth
+     * Rebuilt in full whenever the packed instances change. The grid holds no state worth
      * carrying forward, so there is nothing to invalidate: an identical instance set means an
      * identical grid, and anything else rebuilds from scratch.
      */
-    void upload_instance_grid();
+    void build_instance_grid();
 
-    /// Packed instance data and its GPU mirror, rebuilt each frame. Uploaded only when the
-    /// fingerprint over the packed bytes changes: a static scene keeps it byte-identical, and
-    /// re-staging megabytes per frame anyway would keep the Vulkan backend allocating continuously.
-    bgfx::DynamicVertexBufferHandle instance_buffer_{bgfx::kInvalidHandle};
-    uint32_t instance_buffer_capacity_ = 0;
+    /// Brings the GPU tables up to this frame's resident fields, and to the instances and their grid when
+    /// @p are_instances_changed.
+    void upload_sdf_tables(bool are_instances_changed);
+
+    /// Packed instance data, rebuilt each frame (@ref pack_instances).
     std::vector<float> instance_data_;
     /// FNV-1a over @ref instance_data_ as last packed (the light buffer's convention).
     uint64_t instance_fingerprint_ = 0;
@@ -584,19 +555,17 @@ private:
     uint64_t content_revision_ = 1;
     /// See @ref get_instance_order_hash.
     uint64_t instance_order_hash_ = 0;
-    /// The instance fingerprint the grid was last built and uploaded for.
-    uint64_t grid_uploaded_fingerprint_ = 0;
     /// Broad-phase over @ref instances_, so a ray tests the instances near it rather than all of
-    /// them. Rebuilt whenever the instance fingerprint changes.
+    /// them.
     sdf_instance_grid grid_;
     std::vector<math::bbox> grid_bounds_;
     /// Non-emissive placement bounds of this frame (clear_enclosed_emissive_light_sources), kept to reuse the allocation.
     std::vector<math::bbox> enclosure_candidate_bounds_;
-    bgfx::DynamicIndexBufferHandle grid_buffer_{bgfx::kInvalidHandle};
-    uint32_t grid_capacity_ = 0;
-    /// The offsets and instance indices concatenated for the one-buffer upload.
-    std::vector<uint32_t> grid_upload_;
-    std::array<float, 4u * gi::GI_SDF_GRID_PARAMS_VEC4> grid_params_{};
+    /// The grid's section of the tables: the offsets, then the instance indices the cells refer to. Empty without a
+    /// usable grid.
+    std::vector<uint32_t> grid_data_;
+    /// The GPU's instances, headers, grid and indirection.
+    mesh_sdf_tables tables_;
     uint64_t experiment_flags_ = 0;
 
     /// A change of the sun or sky by more than this factor either way is global.

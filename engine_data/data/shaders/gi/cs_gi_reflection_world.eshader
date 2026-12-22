@@ -6,8 +6,8 @@ front               GI_REFLECTION_FRONT_LAYER
 
 [code]
 /*
- * Reflections, the global distance-field stage. Runs for every trace texel the screen trace did not answer, from the
- * pixel it traces (GiReflectionTracePixel).
+ * Reflections, the global distance-field stage. Runs for every ray the screen trace did not answer
+ * (b_gi_reflection_rays, tracing/rt_ray_list.sh), from the pixel its trace texel traces (GiReflectionTracePixel).
  *
  * The ray restarts from the pixel moved GI_SURFACE_BIAS along itself, GI_REFLECTION_SDF_PULLBACK_HALF_VOXELS
  * voxel extents (of the clipmap level where the screen trace ended) before the distance the screen vouched for,
@@ -31,15 +31,19 @@ SAMPLER2D(s_gi_env_sh, 7);
 #include "../common.sh"
 // eval_radiance_sh.
 #include "../lighting.sh"
-#define GI_REFLECTION_TILES_STAGE 12
 #include "gi/gi_reflection_common.sh"
 #include "gi/gi_screen_trace.sh"
 /// The global SDF's coverage (gi/sdf_clipmap.sh).
 #define SDF_CLIPMAP_COVERAGE_STAGE 10
 #define SDF_CLIPMAP_MIP_STAGE 9
-#include "gi/gi_global_sdf.sh"
+#define RT_WORLD_BACKEND RT_BACKEND_GLOBAL_SDF
+#include "tracing/rt_world.sh"
+#include "gi/sdf_clipmap.sh"
 #include "gi/gi_pre_exposure.sh"
 
+/// The rays the screen trace left, one uint each: the trace texel's key.
+BUFFER_RO(b_gi_reflection_rays, uint, 12);
+#include "tracing/rt_ray_list.sh"
 IMAGE2D_WO(s_gi_reflection_radiance_out, rgba16f, 0);
 /// The screen trace's encoded distance in, this stage's out.
 IMAGE2D_RW(s_gi_reflection_hit_rw, r32f, 1);
@@ -61,6 +65,7 @@ SAMPLER3D(s_gi_object_grid, 15);
 #define GI_SURFACE_CACHE_OBJECT_GRID
 #define GI_SURFACE_CACHE_HI_RES
 #include "gi/gi_surface_cache.sh"
+#include "tracing/rt_hit_radiance.sh"
 
 /// x > 0.5 when the surface cache holds lighting.
 uniform vec4 u_gi_hit_lighting;
@@ -85,12 +90,11 @@ vec4 GiReflectionSceneColorAtHit(ivec2 pixel, vec3 hit_world, vec3 hit_normal)
 	{
 		return vec4_splat(0.0);
 	}
-	vec2 ndc = clip.xy / clip.w;
-	if(any(greaterThanEqual(abs(ndc), vec2_splat(1.0))))
+	vec2 uv = rt_clip_to_screen(clip).xy;
+	if(any(lessThanEqual(uv, vec2_splat(0.0))) || any(greaterThanEqual(uv, vec2_splat(1.0))))
 	{
 		return vec4_splat(0.0);
 	}
-	vec2 uv = clipToUv(ndc * 0.5 + 0.5);
 	ivec2 size = ivec2(u_gi_view_size);
 	ivec2 texel = clamp(ivec2(uv * u_gi_view_size), ivec2(0, 0), size - ivec2(1, 1));
 	float scene_depth01 = texelFetch(s_gi_scene_depth, texel, 0).x;
@@ -157,48 +161,39 @@ vec4 GiReflectionDistantScreenTrace(ivec2 pixel, vec3 origin, vec3 direction)
 	{
 		return vec4_splat(0.0);
 	}
-	vec4 start_clip = mul(u_viewProj, vec4(ray.xyz, 1.0));
+	rt_screen_ray screen_ray = rt_make_screen_ray(rt_make_ray(ray.xyz, direction, 0.0, ray.w),
+	                                              GI_REFLECTION_DISTANT_TRACE_NEAR_STOP);
 	// A start off screen never meets anything on it.
-	if(start_clip.w < 0.0 || any(greaterThan(abs(start_clip.xy), vec2_splat(start_clip.w))))
+	if(!screen_ray.valid)
 	{
 		return vec4_splat(0.0);
 	}
-	// The ray in screen uv and device depth, ending short of the near plane, cut at the screen's edge; the tolerance
-	// from the depth change of moving the trace length straight away from the camera.
+	// The steps share the stretch on screen. The tolerance comes from the depth change of moving the trace length
+	// straight away from the camera.
 	float view_depth = mul(u_view, vec4(ray.xyz, 1.0)).z;
-	float view_direction_z = mul(u_view, vec4(direction, 0.0)).z;
-	float trace_length = view_direction_z < 0.0
-	                         ? min(-GI_REFLECTION_DISTANT_TRACE_NEAR_STOP * view_depth / view_direction_z, ray.w)
-	                         : ray.w;
-	vec3 start = GiProjectToScreen(ray.xyz);
-	vec3 delta = GiProjectToScreen(ray.xyz + direction * trace_length) - start;
-	vec4 depth_clip = start_clip + mul(u_proj, vec4(0.0, 0.0, trace_length, 0.0));
-	float depth_reference = depth_clip.z / depth_clip.w;
-	delta *= min(GiScreenExit(start.xy, delta.xy), 1.0);
-	float steps = float(GI_REFLECTION_DISTANT_TRACE_STEPS);
-	float tolerance =
-	    max(abs(delta.z), depthInFrontBy(start.z, depth_reference) * GI_REFLECTION_DISTANT_TRACE_SLOPE_TOLERANCE) / steps;
-	vec3 step_uvz = delta / steps;
+	float depth_reference = rt_view_to_screen(vec3(0.0, 0.0, view_depth + screen_ray.world_length)).z;
+	vec3 delta = screen_ray.end - screen_ray.start;
+	delta *= rt_screen_exit(screen_ray.start, delta);
+	float tolerance = max(abs(delta.z), depthInFrontBy(screen_ray.start.z, depth_reference) *
+	                                        GI_REFLECTION_DISTANT_TRACE_SLOPE_TOLERANCE) /
+	                  float(GI_REFLECTION_DISTANT_TRACE_STEPS);
 	float noise = InterleavedGradientNoise(vec2(pixel) + 0.5, u_gi_frame_mod);
-	vec3 ray_uvz = start + step_uvz * noise;
-	ivec2 size = ivec2(u_gi_view_size);
+	rt_screen_walk walk = rt_begin_screen_walk(ivec2(u_gi_view_size), screen_ray.start, delta,
+	                                           GI_REFLECTION_DISTANT_TRACE_STEPS, noise);
 	float last_difference = 0.0;
 	bool is_hit = false;
 	vec3 hit_uvz = vec3_splat(0.0);
 	LOOP
-	for(int i = 1; i <= GI_REFLECTION_DISTANT_TRACE_STEPS; ++i)
+	while(rt_next_screen_sample(s_gi_scene_depth, walk))
 	{
-		vec3 sample_uvz = ray_uvz + step_uvz * float(i);
-		ivec2 texel = clamp(ivec2(sample_uvz.xy * u_gi_view_size), ivec2(0, 0), size - ivec2(1, 1));
-		float scene_depth = texelFetch(s_gi_scene_depth, texel, 0).x;
 		// In front of the depth buffer > 0; a hit lies behind it by less than twice the tolerance, not on the far plane.
-		float difference = depthInFrontBy(sample_uvz.z, scene_depth);
+		float difference = depthInFrontBy(walk.position.z, walk.surface_depth);
 		BRANCH
-		if(abs(difference + tolerance) < tolerance && !isFarDepth(scene_depth))
+		if(abs(difference + tolerance) < tolerance && !isFarDepth(walk.surface_depth))
 		{
 			// The crossing between this sample and the last (where the depth difference's linear fit is 0).
 			float crossing = saturate(last_difference / (last_difference - difference));
-			hit_uvz = ray_uvz + step_uvz * (float(i - 1) + crossing);
+			hit_uvz = walk.position - walk.delta * walk.inverse_steps * (1.0 - crossing);
 			is_hit = true;
 			break;
 		}
@@ -235,24 +230,17 @@ vec3 GiReflectionSkyRadiance(ivec2 pixel, vec3 direction)
 #endif
 }
 
-NUM_THREADS(8, 8, 1)
+NUM_THREADS(RT_RAY_LIST_GROUP, 1, 1)
 void main()
 {
-	ivec2 trace_coord = ivec2(gl_GlobalInvocationID.xy) + GiReflectionTraceOrigin();
-	if(any(greaterThanEqual(trace_coord, GiReflectionTraceSize())))
+	uint index = rt_list_thread(gl_WorkGroupID, gl_LocalInvocationIndex);
+	if(index >= b_gi_reflection_rays[0])
 	{
 		return;
 	}
-	vec4 ray = GiReflectionTraceRay(s_gi_reflection_ray, trace_coord);
-	if(ray.w <= 0.0)
-	{
-		return;
-	}
+	ivec2 trace_coord = rt_unpack_texel_key(b_gi_reflection_rays[rt_list_slot(index, 1)]);
+	vec4 ray = texelFetch(s_gi_reflection_ray, trace_coord, 0);
 	float screen = imageLoad(s_gi_reflection_hit_rw, trace_coord).x;
-	if(screen < 0.0)
-	{
-		return;
-	}
 	ivec2 pixel = GiReflectionTracePixel(trace_coord);
 	vec3 direction = normalize(ray.xyz);
 	float depth01 = texelFetch(s_gi_depth, GiReflectionTargetTexel(pixel), 0).x;
@@ -263,26 +251,26 @@ void main()
 	float step_noise = mix(GI_REFLECTION_SDF_STEP_DITHER, 1.0 / GI_REFLECTION_SDF_STEP_DITHER,
 	                       InterleavedGradientNoise(vec2(pixel), u_gi_frame_mod));
 	float step_factor = mix(step_noise, 1.0, saturate(ray.w / GI_REFLECTION_SDF_STEP_DITHER_CONE));
-	GiSdfHit hit = GiTraceGlobalSdfStepped(origin, direction, t_start, u_gi_max_trace_distance, false, 0.0, 0.0,
-	                                             step_factor);
+	rt_ray world_ray = rt_make_ray(origin, direction, t_start, u_gi_max_trace_distance);
+	rt_world_options options = rt_world_default_options();
+	options.flags |= RT_FLAG_SKIP_START_SURFACES;
+	options.step_scale = step_factor;
+	rt_hit hit = rt_trace_world(world_ray, options);
 	vec3 radiance = vec3_splat(0.0);
 	float hit_distance = u_gi_max_trace_distance;
-	float field_hit = hit.hit ? 1.0 : 0.0;
+	float field_hit = hit.found ? 1.0 : 0.0;
 	BRANCH
-	if(hit.hit)
+	if(hit.found)
 	{
 		hit_distance = hit.t;
 		// The on-screen colour answers the hit when it can be trusted; only then are the cards, the expensive lookup,
 		// skipped (the order changes no result).
-		vec4 scene_color = GiReflectionSceneColorAtHit(pixel, origin + direction * hit.t, hit.normal);
+		vec4 scene_color = GiReflectionSceneColorAtHit(pixel, rt_ray_at(world_ray, hit.t), hit.normal);
 		radiance = scene_color.xyz;
 		BRANCH
 		if(scene_color.w <= 0.5 && u_gi_hit_lighting.x > 0.5)
 		{
-			// The march stops short of the surface by its expansion; the cards are a surface store.
-			vec3 surface = origin + direction * (hit.t + hit.hit_field);
-			vec4 cards = GiSampleGlobalSdfHit(surface, hit.normal, 0.5 * hit.voxel, s_gi_card_final);
-			radiance = cards.w > 0.0 ? GiCachedToView(cards.xyz / cards.w) : vec3_splat(0.0);
+			radiance = GiCachedToView(rt_surface_cache_radiance(world_ray, hit, s_gi_card_final).xyz);
 		}
 		if(u_gi_reflection_show_trace_types)
 		{
@@ -298,18 +286,13 @@ void main()
 			distant = GiReflectionDistantScreenTrace(pixel, origin, direction);
 		}
 		// A distant hit keeps the maximum hit distance: the resolve sees it as far away.
-		hit.hit = distant.w > 0.5;
-		radiance = hit.hit ? distant.xyz : GiReflectionSkyRadiance(pixel, direction);
+		hit.found = distant.w > 0.5;
+		radiance = hit.found ? distant.xyz : GiReflectionSkyRadiance(pixel, direction);
 		if(u_gi_reflection_show_trace_types)
 		{
-			radiance = (hit.hit ? vec3(0.5, 0.0, 0.5) : vec3(0.0, 0.0, 0.5)) * u_pre_exposure_value;
+			radiance = (hit.found ? vec3(0.5, 0.0, 0.5) : vec3(0.0, 0.0, 0.5)) * u_pre_exposure_value;
 		}
 	}
-	float max_channel = max(max(radiance.x, radiance.y), radiance.z);
-	if(max_channel > GI_REFLECTION_MAX_RAY_INTENSITY)
-	{
-		radiance *= GI_REFLECTION_MAX_RAY_INTENSITY / max_channel;
-	}
-	imageStore(s_gi_reflection_radiance_out, trace_coord, vec4(radiance, field_hit));
-	imageStore(s_gi_reflection_hit_rw, trace_coord, vec4(GiEncodeRayDistance(hit_distance, hit.hit), 0.0, 0.0, 0.0));
+	imageStore(s_gi_reflection_radiance_out, trace_coord, vec4(GiClampRayIntensity(radiance), field_hit));
+	imageStore(s_gi_reflection_hit_rw, trace_coord, vec4(GiEncodeRayDistance(hit_distance, hit.found), 0.0, 0.0, 0.0));
 }

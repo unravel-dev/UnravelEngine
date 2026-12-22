@@ -15,11 +15,12 @@ namespace unravel
 /**
  * @brief GPU residency for baked mesh distance fields.
  *
- * Holds three parallel resources the tracer samples:
+ * Holds what the tracer samples:
  *   - a 3D brick atlas, one @ref mesh_sdf::brick_stride ^ 3 tile per resident brick;
- *   - an indirection buffer, holding every resident field's brick table back to back, with
+ *   - an indirection table, holding every resident field's brick table back to back, with
  *     surface entries rewritten from mesh-local brick indices to absolute atlas slots;
- *   - a header buffer describing each field's bounds, voxel size and indirection offset.
+ *   - a header table describing each field's bounds, voxel size and indirection offset.
+ * The two tables reach the GPU in the buffer of the placements they belong to (mesh_sdf_tables).
  *
  * Bricks are allocated individually from a free list rather than in contiguous runs. Nothing
  * requires a field's bricks to be adjacent -- the indirection entry carries an absolute slot
@@ -32,7 +33,7 @@ public:
     /// Returned by @ref upload when the field cannot be made resident.
     static constexpr uint32_t invalid_index = 0xFFFFFFFFu;
 
-    /// Floats per header in @ref get_header_buffer, as vec4 elements.
+    /// vec4 elements per header in @ref get_header_data.
     static constexpr uint32_t header_vec4_count = 5;
 
     struct settings
@@ -133,10 +134,9 @@ public:
     void release(uint32_t header_index);
 
     /**
-     * @brief Pushes any pending header / indirection changes to the GPU.
+     * @brief Pushes the bricks @ref upload queued to the atlas texture.
      *
-     * Called once per frame before the tracer runs: the bricks @ref upload queued go to the atlas
-     * texture, then the header and indirection tables to their buffers.
+     * Called once per frame before the tracer runs, which makes it the upload budget's frame boundary.
      */
     void flush();
 
@@ -179,15 +179,30 @@ public:
      */
     auto grow() -> bool;
 
-    auto get_header_buffer() const -> bgfx::DynamicVertexBufferHandle
+    /// The fields' headers, @ref header_vec4_count vec4 each.
+    auto get_header_data() const -> const std::vector<float>&
     {
-        return header_buffer_;
+        return header_data_;
     }
 
-    auto get_indirection_buffer() const -> bgfx::DynamicIndexBufferHandle
+    /// The fields' brick tables, an entry per brick.
+    auto get_indirection_data() const -> const std::vector<uint32_t>&
     {
-        return indirection_buffer_;
+        return indirection_data_;
     }
+
+    /// What changed in the tables since they were last taken.
+    struct table_changes
+    {
+        bool are_headers_changed = false;
+        ///< The changed indirection entries [begin, end). A range, because the table reaches millions of entries on a
+        ///< big scene and uploading all of it every frame while fields stream in would outweigh the bricks.
+        uint32_t indirection_begin = 0;
+        uint32_t indirection_end = 0;
+    };
+
+    /// The changes since the last call, for the caller to upload.
+    auto take_table_changes() -> table_changes;
 
     auto get_stats() const -> stats;
 
@@ -229,26 +244,20 @@ private:
     void flush_pending_bricks();
     /// The offset of @p count entries, or @ref invalid_index once the table's end is past what a header can address.
     auto allocate_indirection(uint32_t count) -> uint32_t;
+    /// Empties the header and indirection tables, whose fields are gone.
+    void reset_tables();
     /// Widens the dirty indirection span to cover [offset, offset + count).
     void mark_indirection_dirty(uint32_t offset, uint32_t count);
-    /// Recreates a buffer when the master copy has outgrown it. Dynamic buffers cannot be
-    /// grown by update() alone -- a write past the allocated size is silently dropped, which
-    /// leaves the shader reading zeros and is invisible until the traced result is wrong.
-    void ensure_buffer_capacity();
 
     settings settings_{};
     /// Current bricks per axis. Starts at settings::atlas_brick_dim and rises through @ref grow.
     uint32_t brick_dim_ = 0;
     gfx::texture::ptr atlas_texture_;
-    /// vec4 elements; @ref header_vec4_count per field.
-    bgfx::DynamicVertexBufferHandle header_buffer_{bgfx::kInvalidHandle};
-    /// uint32 elements.
-    bgfx::DynamicIndexBufferHandle indirection_buffer_{bgfx::kInvalidHandle};
 
-    /// Master copies. The headers are re-uploaded whole when dirty; the indirection table, which
-    /// reaches millions of entries, by its dirty span.
     std::vector<float> header_data_;
     std::vector<uint32_t> indirection_data_;
+    /// What @ref take_table_changes hands out next.
+    table_changes table_changes_{};
     /// Running totals for the atlas-full report, so the warning can name the shortfall rather
     /// than repeat itself once per refused mesh.
     /// Restarted by @ref release and @ref grow. 64-bit, and that is not paranoia: in a scene that
@@ -275,17 +284,6 @@ private:
     std::vector<uint8_t> pending_brick_voxels_;
     /// The indirection table passed what a header can address and refused a field (reported once).
     bool has_reported_indirection_limit_ = false;
-    /// Allocated GPU capacity, in elements (vec4 for headers, uint32 for indirection).
-    uint32_t header_capacity_vec4_ = 0;
-    uint32_t indirection_capacity_ = 0;
-    bool headers_dirty_ = false;
-    /// Dirty SPAN of @ref indirection_data_ (entries, [min, max)), empty when min >= max.
-    /// A range rather than a flag because the table reaches millions of entries on a big
-    /// scene, and re-uploading all of it once per frame while fields stream in would make the
-    /// warmup's frames tens of megabytes heavier than the bricks they carry.
-    uint32_t indirection_dirty_min_ = 0;
-    uint32_t indirection_dirty_max_ = 0;
-
     /// A released field's indirection region, available for reuse.
     struct indirection_range
     {

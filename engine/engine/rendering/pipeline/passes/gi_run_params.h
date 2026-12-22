@@ -7,6 +7,7 @@
 #include <engine/rendering/gi/surface_cache_system.h>
 #include <engine/rendering/gi/surface_cache_view.h>
 #include <engine/rendering/pipeline/pre_exposure.h>
+#include <engine/rendering/tracing/ray_list.h>
 
 #include <graphics/frame_buffer.h>
 #include <graphics/texture.h>
@@ -60,6 +61,9 @@ struct gi_run_params
     surface_cache_system* surface_cache{};
     /// This camera's global distance field.
     surface_cache_view* view_cache{};
+    /// The rays a trace stage leaves to the one after it: the probe gather's, then the reflections', which run once the
+    /// gather has spent its own.
+    ray_list* trace_rays{};
     /// The canopy the rays that leave the screen pass through; none lets them through freely.
     gi_canopy canopy{};
     /// The view's scene-colour pre-exposure: every GI target is in pre-exposed space.

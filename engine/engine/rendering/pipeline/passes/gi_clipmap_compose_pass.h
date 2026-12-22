@@ -1,5 +1,6 @@
 #pragma once
 
+#include <engine/rendering/gi/mesh_sdf_tables.h>
 #include <engine/rendering/gi/surface_cache_system.h>
 #include <engine/rendering/gi/surface_cache_view.h>
 #include <engine/rendering/gpu_program.h>
@@ -61,10 +62,8 @@ private:
         gfx::program::uniform_ptr u_clipmap_compose_scale;
         /// The dispatch's boxes in the brick table (gi/brick_dispatch.sh).
         gfx::program::uniform_ptr u_brick_dispatch;
-        gfx::program::uniform_ptr u_sdf_params;
-        gfx::program::uniform_ptr u_sdf_grid_params;
         gfx::program::uniform_ptr u_sdf_clipmap_params;
-        gfx::program::uniform_ptr s_sdf_atlas;
+        mesh_sdf_uniforms mesh_fields;
 
         void cache_uniforms()
         {
@@ -78,10 +77,8 @@ private:
                           bgfx::UniformType::Vec4);
             cache_uniform(program.get(), u_clipmap_compose_scale, "u_clipmap_compose_scale", bgfx::UniformType::Vec4);
             cache_uniform(program.get(), u_brick_dispatch, "u_brick_dispatch", bgfx::UniformType::Vec4);
-            cache_uniform(program.get(), u_sdf_params, "u_sdf_params", bgfx::UniformType::Vec4);
-            cache_uniform(program.get(), u_sdf_grid_params, "u_sdf_grid_params", bgfx::UniformType::Vec4, gi::GI_SDF_GRID_PARAMS_VEC4);
             cache_uniform(program.get(), u_sdf_clipmap_params, "u_sdf_clipmap_params", bgfx::UniformType::Vec4);
-            cache_uniform(program.get(), s_sdf_atlas, "s_sdf_atlas", bgfx::UniformType::Sampler);
+            mesh_fields.cache_uniforms();
         }
 
         auto is_valid() const -> bool

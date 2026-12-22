@@ -23,6 +23,7 @@
 #include <engine/rendering/gi/mesh_ray_tracing.h>
 #include <engine/rendering/gi/mesh_sdf_baker.h>
 #include <engine/rendering/gi/mesh_sdf_source.h>
+#include <engine/rendering/gi/mesh_sdf_tables.h>
 #include <engine/rendering/gi/sdf_instance_grid.h>
 #include <engine/rendering/pipeline/passes/gi_pass_common.h>
 // The generator templates the mirrored doubled sheet is built from.
@@ -1005,6 +1006,48 @@ void test_gpu_addressing_matches_cpu()
     check_gpu_addressing_matches_cpu(make_open_box(math::vec3(0.5f)), settings, "open box");
 }
 
+/// The sections of the one buffer the tracers read the placed fields through (mesh_sdf_tables): each begins on a row,
+/// none reaches into the next, and contents that grow into the spare room keep every section where it is.
+void test_sdf_tables_sections()
+{
+    std::printf("test_sdf_tables_sections\n");
+    using tables = mesh_sdf_tables;
+    tables::section_contents contents{};
+    const uint32_t counts[] = {400u, 20u, 1003u, 1u};
+    for(size_t i = 0; i < contents.size(); ++i)
+    {
+        contents[i].count = counts[i];
+    }
+    const auto placements = tables::place_sections(contents, {});
+    uint32_t end = 0;
+    for(size_t i = 0; i < placements.size(); ++i)
+    {
+        const auto label = "section " + std::to_string(i);
+        check(placements[i].first_row == end, label + " begins where the one before it ends");
+        check(placements[i].row_count * tables::words_per_row > contents[i].count, label + " has room to grow");
+        end = placements[i].first_row + placements[i].row_count;
+    }
+    check(tables::fits(placements, contents), "the contents the sections were placed for fit");
+    constexpr auto grid = size_t(tables::section::grid);
+    auto grown = contents;
+    grown[grid].count = placements[grid].row_count * tables::words_per_row;
+    check(tables::fits(placements, grown), "a section may fill its room");
+    ++grown[grid].count;
+    check(!tables::fits(placements, grown), "a word past its room places the sections again");
+    const auto larger = tables::place_sections(grown, placements);
+    check(tables::fits(larger, grown), "and then it fits");
+    check(larger[grid].row_count > placements[grid].row_count, "the outgrown section gets a larger room");
+    const auto after_shrinking = tables::place_sections(contents, larger);
+    for(size_t i = 0; i < larger.size(); ++i)
+    {
+        const auto label = "section " + std::to_string(i);
+        check(i == grid || larger[i].row_count == placements[i].row_count, label + " keeps the room it had");
+        check(after_shrinking[i].row_count == larger[i].row_count, label + " gives up no room when it shrinks");
+    }
+    const auto empty = tables::place_sections({}, {});
+    check(empty.back().first_row > 0u && empty.back().row_count > 0u, "a scene without fields has a buffer to bind");
+}
+
 void test_serialization_round_trip()
 {
     std::printf("test_serialization_round_trip\n");
@@ -1478,7 +1521,7 @@ void test_engine_plane_primitive_bakes_flat()
 
 namespace
 {
-/// CPU transcription of the shader's per-instance sphere trace (SdfTestInstance), with the
+/// CPU transcription of the shader's per-instance sphere trace (rt_mesh_sdf_test_instance), with the
 /// launch-surface suppression switchable so the test can demonstrate the failure it fixes.
 /// Identity transform, unit scale: the fixture geometry is authored in world space.
 struct instance_trace_result
@@ -2869,7 +2912,7 @@ void test_clipmap_compose_shader_transcription_matches_cpu()
     clipmap_settings.max_levels_per_update = global_sdf_clipmap::level_count;
     clipmap.init(clipmap_settings);
     clipmap.update(instances, math::vec3(0.0f));
-    // The tracer's grid, built exactly as surface_cache_system::upload_instance_grid builds it:
+    // The tracer's grid, built exactly as surface_cache_system::build_instance_grid builds it:
     // from RAW world bounds, over the instances' own extent. Reproducing that is the whole point --
     // the dispatch reads this grid, not one sized for composition.
     std::vector<math::bbox> raw_bounds;
@@ -3419,7 +3462,7 @@ void test_instance_grid_never_misses_an_instance()
 }
 
 /**
- * @brief Transcription of the grid walk in SdfTraceInstances, expressed the way the shader does.
+ * @brief Transcription of the grid walk in rt_world_march, expressed the way the shader does.
  *
  * The shader cannot reuse sdf_instance_grid, so its traversal is a second implementation of the
  * same algorithm -- and it is written with vector masks and step() where the CPU uses scalar
@@ -3492,7 +3535,7 @@ auto simulate_shader_grid_walk(const sdf_instance_grid& grid,
         {
             break;
         }
-        // Mirrors the early exit in SdfTraceInstances: once a hit is known, a cell that only begins
+        // Mirrors the early exit in rt_world_march: once a hit is known, a cell that only begins
         // beyond it cannot hold anything nearer. With walk_no_hit this can never fire, so the
         // set-equality test above still exercises the full traversal.
         if(t_step > hit_t)
@@ -3679,13 +3722,12 @@ auto simulate_shader_grid_walk_segments(const sdf_instance_grid& grid,
 /**
  * @brief Clamping each instance test to its cell must lose no coverage, and must remove duplication.
  *
- * `SdfTraceInstances` used to hand every instance the WHOLE ray's [t_min, t_max] in every cell it
- * appears in. An instance is listed in each cell its bounds touch, so a submesh spanning ten cells
- * was sphere-traced ten times over the identical range from the identical start -- and the
- * per-instance broad phase only rejects the repeats once a hit exists, so the waste was worst for
- * rays that do NOT hit early, which is the grazing case that already dominated this tier.
+ * An instance is listed in each cell its bounds touch, so handing it the WHOLE ray's [t_min, t_max] in
+ * every cell would sphere trace a submesh spanning ten cells ten times over the identical range -- and
+ * the per-instance broad phase only rejects the repeats once a hit exists, so the waste is worst for
+ * rays that do NOT hit early, the grazing case that dominates this walk (rt_world_march).
  *
- * Clamping each test to the cell's own segment fixes that, and rests on one invariant: the segments
+ * Clamping each test to the cell's own segment avoids that, and rests on one invariant: the segments
  * are disjoint, contiguous and visited in increasing t, so their union still covers the instance's
  * whole overlap with the ray. This asserts exactly that -- a GAP would let a surface fall between
  * two cells and go unhit, which in a shadow ray reads as light through a wall.
@@ -6321,6 +6363,7 @@ void run_gi_bake_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_thin_wall());
     RUN_CASE(test_inverted_winding_is_corrected());
     RUN_CASE(test_gpu_addressing_matches_cpu());
+    RUN_CASE(test_sdf_tables_sections());
     RUN_CASE(test_bounds_entry_is_not_a_hit());
     RUN_CASE(test_trace_from_outside_hits_the_surface_not_the_bounds());
     RUN_CASE(test_open_mesh_does_not_produce_inside_regions());

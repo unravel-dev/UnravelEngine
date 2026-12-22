@@ -2,9 +2,9 @@
 /*
  * The cards' sun shadow mask (gi/gi_card_sun_shadow.sh), one 8x8 group per tile of a card direct lighting dispatch,
  * before it. Per covered texel facing the scene's sun: a shadow ray through the placed meshes' own distance fields
- * (gi/sdf_common.sh, the instance grid's walk), each as fine as its mesh was baked, so an opening narrower than the
+ * (tracing/rt_world_mesh_sdf.sh), each as fine as its mesh was baked, so an opening narrower than the
  * global distance field resolves stays open. The ray starts GI_CARD_SUN_SHADOW_RAY_BIAS toward the sun, up to three
- * times that at grazing angles, and a mesh stops it within GI_CARD_SUN_SHADOW_SURFACE_BIAS of its voxels; a march that
+ * times that at grazing angles, and a mesh stops it within GI_CARD_SUN_SHADOW_SURFACE_REACH of its voxels; a march that
  * runs out of steps counts as shadowed. The terrains past the ray's stretch shadow it from their sun shadow map
  * (terrain_sun_shadow.sh) when the map is of this sun. A texel the sun cannot reach keeps 1: the lighting adds
  * nothing for it.
@@ -13,7 +13,8 @@
 #include "bgfx_compute.sh"
 #include "../common.sh"
 #include "gi/gi_pass_constants.sh"
-#include "gi/sdf_common.sh"
+#define RT_WORLD_BACKEND RT_BACKEND_MESH_SDF
+#include "tracing/rt_world.sh"
 #include "gi/gpu_lights.sh"
 #include "gi/gi_card_sun_shadow.sh"
 
@@ -44,9 +45,7 @@ uniform vec4 u_gi_card_sun;
 #define GI_CARD_SUN_SHADOW_RAY_BIAS 0.02
 /// A mesh's field stops the ray within this share of its voxels, so a ray passing close by fine detail such as a
 /// capital stays lit.
-#define GI_CARD_SUN_SHADOW_SURFACE_BIAS 0.25
-/// The march's steps per mesh and grid cell.
-#define GI_CARD_SUN_SHADOW_MAX_STEPS 64
+#define GI_CARD_SUN_SHADOW_SURFACE_REACH 0.25
 #define GI_CARD_TILE_TEXELS 64
 
 SHARED uint s_sun_shadow[GI_SUN_SHADOW_TILE_WORDS];
@@ -61,16 +60,11 @@ float GiCardSunVisibility(vec3 position, vec3 normal, vec3 to_sun, bool reads_te
 		return 1.0;
 	}
 	float bias = GI_CARD_SUN_SHADOW_RAY_BIAS * (1.0 + 2.0 * saturate(1.0 - n_dot_l));
-	SdfRayHit hit = SdfTraceInstances(position + to_sun * bias,
-	                                  to_sun,
-	                                  0.0,
-	                                  GI_DIRECTIONAL_SHADOW_DISTANCE,
-	                                  GI_CARD_SUN_SHADOW_MAX_STEPS,
-	                                  GI_CARD_SUN_SHADOW_SURFACE_BIAS,
-	                                  0.0,
-	                                  false);
+	rt_world_options options = rt_world_default_options();
+	options.flags |= RT_FLAG_SKIP_START_SURFACES | RT_FLAG_UNRESOLVED_BLOCKS;
+	options.surface_reach = GI_CARD_SUN_SHADOW_SURFACE_REACH;
 	BRANCH
-	if(hit.hit || hit.exhausted)
+	if(rt_world_occluded(rt_make_ray(position + to_sun * bias, to_sun, 0.0, GI_DIRECTIONAL_SHADOW_DISTANCE), options))
 	{
 		return 0.0;
 	}

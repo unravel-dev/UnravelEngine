@@ -56,10 +56,6 @@ constexpr uint8_t trace_canopy_stage = 12;
 constexpr uint8_t trace_rays_screen_stage = 3;
 constexpr uint8_t trace_rays_far_field_stage = 1;
 constexpr uint8_t trace_hits_stage = 2;
-constexpr uint8_t trace_args_count_stage = 0;
-constexpr uint8_t trace_args_output_stage = 1;
-/// The uints per ray of b_gi_trace_rays (cs_gi_probe_trace.eshader GI_TRACE_RAY_STRIDE).
-constexpr uint32_t trace_ray_stride = 5;
 
 /// The variant of a probe program: @p pass (cs_gi_probe_trace.eshader's far_field, say) at @p resolution, each empty when
 /// the program has none.
@@ -155,10 +151,6 @@ void gi_gather_pass::uniforms::cache_uniforms()
 gi_gather_pass::~gi_gather_pass()
 {
     gi_pass::destroy_handle(visualized_traces_);
-    gi_pass::destroy_handle(trace_rays_);
-    gi_pass::destroy_handle(trace_hits_);
-    gi_pass::destroy_handle(far_field_args_);
-    gi_pass::destroy_handle(hit_args_);
 }
 
 auto gi_gather_pass::init(rtti::context& ctx) -> bool
@@ -175,7 +167,6 @@ auto gi_gather_pass::init(rtti::context& ctx) -> bool
         return std::make_shared<gpu_program>(shader, variant);
     };
     place_program_ = load("cs_gi_probe_place");
-    far_field_args_program_ = load("cs_gi_trace_far_field_args");
     for(size_t i = 0; i < probe_programs_.size(); ++i)
     {
         const std::string resolution = probe_resolution_variants[i];
@@ -194,7 +185,7 @@ auto gi_gather_pass::init(rtti::context& ctx) -> bool
         programs.trace_visualize_far = load("cs_gi_probe_trace", get_probe_variant("visualize_far", resolution));
     }
     adaptive_probes_.init(ctx);
-    ray_count_clear_.init(ctx);
+    ray_list_kernels_.init(ctx);
     if(!has_programs() && gi_pass::is_supported())
     {
         APPLOG_WARNING("[GI] Screen probe gather programs failed to load; the screen probe gather is "
@@ -222,9 +213,8 @@ auto gi_gather_pass::has_programs() const -> bool
                                                 {
                                                     return programs.is_valid();
                                                 });
-    return place_program_ && place_program_->is_valid() && far_field_args_program_ &&
-           far_field_args_program_->is_valid() && has_probe_programs && adaptive_probes_.has_programs() &&
-           ray_count_clear_.is_ready();
+    return place_program_ && place_program_->is_valid() && has_probe_programs && adaptive_probes_.has_programs() &&
+           ray_list_kernels_.is_ready();
 }
 
 auto gi_gather_pass::get_probe_programs(uint32_t trace_resolution) const -> const probe_programs&
@@ -501,79 +491,48 @@ void gi_gather_pass::run_adaptive_probes(const gi_run_params& params,
     adaptive_probes_.run(inputs);
 }
 
-void gi_gather_pass::ensure_trace_rays(uint32_t rays)
-{
-    const uint32_t count = 1u + trace_ray_stride * rays;
-    if(bgfx::isValid(trace_rays_) && trace_rays_capacity_ >= count)
-    {
-        return;
-    }
-    gi_pass::destroy_handle(trace_rays_);
-    gi_pass::destroy_handle(trace_hits_);
-    trace_rays_ = gi_pass::make_uint_buffer(count);
-    trace_hits_ = gi_pass::make_uint_buffer(1u + rays);
-    trace_rays_capacity_ = count;
-}
-
-void gi_gather_pass::dispatch_trace_args(uint16_t view_id,
-                                         bgfx::DynamicIndexBufferHandle rays,
-                                         bgfx::IndirectBufferHandle args) const
-{
-    far_field_args_program_->begin();
-    bgfx::setBuffer(trace_args_count_stage, rays, bgfx::Access::Read);
-    bgfx::setBuffer(trace_args_output_stage, args, bgfx::Access::ReadWrite);
-    gfx::dispatch(view_id, far_field_args_program_->native_handle(), 1, 1, 1);
-    far_field_args_program_->end();
-}
-
 void gi_gather_pass::run_trace(const gi_run_params& params,
                                const frame_layout& layout,
                                const probe_targets& targets,
                                bool radiance_cache_ready)
 {
-    const uint32_t rays_per_probe = layout.trace_resolution * layout.trace_resolution;
-    ensure_trace_rays(layout.probes_x * layout.atlas_rows * rays_per_probe);
-    if(!bgfx::isValid(far_field_args_))
-    {
-        far_field_args_ = bgfx::createIndirectBuffer(1);
-        hit_args_ = bgfx::createIndirectBuffer(1);
-    }
+    const uint32_t rays = layout.probes_x * layout.atlas_rows * layout.trace_resolution * layout.trace_resolution;
+    auto& trace_rays = *params.trace_rays;
+    trace_rays.reserve(rays, uint32_t(GI_TRACE_RAY_STRIDE));
+    trace_hits_.reserve(rays, 1);
     {
         gfx::render_pass pass("GI/Probe Trace Screen");
         pass.set_view_proj(params.cam->get_view(), params.cam->get_projection_unjittered());
-        // The ray count starts at zero, cleared ahead of the trace in its own view.
-        ray_count_clear_.dispatch(pass.id, trace_rays_, 0, 1);
+        ray_list_kernels_.clear(pass.id, trace_rays);
         programs_->trace->begin();
         bind_trace_inputs(params, layout, targets, radiance_cache_ready);
         bind_image(trace_output_stage, targets.trace_radiance, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
-        bgfx::setBuffer(trace_rays_screen_stage, trace_rays_, bgfx::Access::ReadWrite);
+        trace_rays.bind(trace_rays_screen_stage, bgfx::Access::ReadWrite);
         params.pre_exposure.bind(trace_screen_pre_exposure_stage);
         adaptive_probes_.dispatch(pass.id, *programs_->trace, gi_adaptive_probes::args_group_per_probe);
         programs_->trace->end();
     }
     gfx::render_pass pass("GI/Probe Trace Far Field");
     pass.set_view_proj(params.cam->get_view(), params.cam->get_projection_unjittered());
-    ray_count_clear_.dispatch(pass.id, trace_hits_, 0, 1);
-    dispatch_trace_args(pass.id, trace_rays_, far_field_args_);
+    ray_list_kernels_.clear(pass.id, trace_hits_);
+    ray_list_kernels_.write_arguments(pass.id, trace_rays);
     programs_->trace_far_field->begin();
     bind_trace_inputs(params, layout, targets, radiance_cache_ready);
     uniforms_.canopy.bind(trace_canopy_stage, params.canopy, experiments_);
     bind_image(trace_output_stage, targets.trace_radiance, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
-    bgfx::setBuffer(trace_rays_far_field_stage, trace_rays_, bgfx::Access::ReadWrite);
-    bgfx::setBuffer(trace_hits_stage, trace_hits_, bgfx::Access::ReadWrite);
-    gfx::dispatch_indirect(pass.id, programs_->trace_far_field->native_handle(), far_field_args_, 0, 1);
+    trace_rays.bind(trace_rays_far_field_stage, bgfx::Access::ReadWrite);
+    trace_hits_.bind(trace_hits_stage, bgfx::Access::ReadWrite);
+    trace_rays.dispatch(pass.id, *programs_->trace_far_field);
     programs_->trace_far_field->end();
-    // One thread per distance-field hit the far-field pass compacted, not per far ray.
     gfx::render_pass hit_pass("GI/Probe Trace Hits");
     hit_pass.set_view_proj(params.cam->get_view(), params.cam->get_projection_unjittered());
-    dispatch_trace_args(hit_pass.id, trace_hits_, hit_args_);
+    ray_list_kernels_.write_arguments(hit_pass.id, trace_hits_);
     programs_->trace_hit_shade->begin();
     bind_trace_inputs(params, layout, targets, radiance_cache_ready);
-    uniforms_.canopy.bind(trace_canopy_stage, params.canopy, experiments_);
     bind_image(trace_output_stage, targets.trace_radiance, bgfx::Access::Write, bgfx::TextureFormat::RGBA16F);
-    bgfx::setBuffer(trace_rays_far_field_stage, trace_rays_, bgfx::Access::Read);
-    bgfx::setBuffer(trace_hits_stage, trace_hits_, bgfx::Access::Read);
-    gfx::dispatch_indirect(hit_pass.id, programs_->trace_hit_shade->native_handle(), hit_args_, 0, 1);
+    trace_rays.bind(trace_rays_far_field_stage, bgfx::Access::Read);
+    trace_hits_.bind(trace_hits_stage, bgfx::Access::Read);
+    trace_hits_.dispatch(hit_pass.id, *programs_->trace_hit_shade);
     programs_->trace_hit_shade->end();
 }
 
@@ -641,8 +600,7 @@ void gi_gather_pass::bind_trace_inputs(const gi_run_params& params,
     bind_motion(params, 12);
     bind_surface_cache(params);
     set_layout_uniforms(layout);
-    const float trace[4] = {has_hiz ? float(params.hiz->info.numMips) : 1.0f,
-                            screen_traces ? 1.0f : 0.0f,
+    const float trace[4] = {screen_traces ? 1.0f : 0.0f,
                             radiance_cache_ready ? 1.0f : 0.0f,
                             float(((experiments_ & experiment_skip_near_field) != 0u ? 2u : 0u) |
                                   ((experiments_ & experiment_show_sdf_bias) != 0u ? 4u : 0u) |
@@ -650,7 +608,8 @@ void gi_gather_pass::bind_trace_inputs(const gi_run_params& params,
                                   ((experiments_ & experiment_keep_stage_low) != 0u ? 16u : 0u) |
                                   ((experiments_ & experiment_keep_stage_high) != 0u ? 32u : 0u) |
                                   ((experiments_ & experiment_rejected_hits_vouch_nothing) != 0u ? 64u : 0u) |
-                                  ((experiments_ & experiment_show_sdf_start) != 0u ? 128u : 0u))};
+                                  ((experiments_ & experiment_show_sdf_start) != 0u ? 128u : 0u)),
+                            0.0f};
     gfx::set_uniform(uniforms_.u_gi_trace, trace);
     gfx::set_uniform(uniforms_.u_pre_exposure, params.pre_exposure.to_uniform().data());
     gfx::set_uniform(uniforms_.u_sdf_clipmap_levels, clipmap_gpu.get_level_params(), global_sdf_clipmap::level_count);
@@ -809,7 +768,7 @@ void gi_gather_pass::publish_short_range_ao(gfx::render_view& rview,
 auto gi_gather_pass::run(gfx::render_view& rview, const gi_run_params& params) -> gfx::texture::ptr
 {
     APP_SCOPE_PERF("Rendering/GI/Gather");
-    if(!has_programs() || !params.g_buffer || !params.cam || !params.view_cache)
+    if(!has_programs() || !params.g_buffer || !params.cam || !params.view_cache || params.trace_rays == nullptr)
     {
         return {};
     }

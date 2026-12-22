@@ -34,7 +34,8 @@ one_pair                  FOG_GI_ONE_PAIR
 /// The global SDF's coverage and coarse mip (gi/sdf_clipmap.sh).
 #define SDF_CLIPMAP_COVERAGE_STAGE 10
 #define SDF_CLIPMAP_MIP_STAGE 9
-#include "gi/gi_global_sdf.sh"
+#define RT_WORLD_BACKEND RT_BACKEND_GLOBAL_SDF
+#include "tracing/rt_world.sh"
 /// The canopy the rays pass through (gi/gi_canopy.sh).
 #define GI_CANOPY_STAGE 8
 #include "gi/gi_canopy.sh"
@@ -128,7 +129,6 @@ void main()
 		vec3 coord = (vec3(cell) + jitter) / grid;
 		vec3 origin = u_fog_camera.xyz + fog_grid_ray(coord.xy) * fog_slice_depth(coord.z);
 		vec2 noise_coord = vec2(cell.xy) + FOG_GI_SLICE_NOISE_OFFSET * float(cell.z);
-		GiSdfDither dither = GiSdfMakeDither(noise_coord, u_gi_frame_mod);
 		// The even slot of a pair looks along its direction, the odd one the opposite way.
 		vec2 u = SpatioTemporalNoise2D(noise_coord, frame * float(FOG_GI_RAY_SLOTS / 2) + float(slot / 2));
 		vec3 direction = GiEquiAreaSphericalMapping(u);
@@ -136,7 +136,7 @@ void main()
 		{
 			direction = -direction;
 		}
-		band0 = GiTraceRay(origin, direction, FOG_GI_TRACE_START, dither).xyz / GI_CACHED_LIGHTING_PRE_EXPOSURE;
+		band0 = GiTraceRay(origin, direction, FOG_GI_TRACE_START, noise_coord).xyz / GI_CACHED_LIGHTING_PRE_EXPOSURE;
 		band1 = direction * fog_gi_luminance(band0);
 	}
 	s_fog_gi_band0[lane] = band0;
