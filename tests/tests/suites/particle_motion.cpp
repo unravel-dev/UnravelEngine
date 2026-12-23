@@ -584,6 +584,39 @@ void test_turbulence()
     ps_soa::destroy_emitter(stormy_run.handle);
 }
 
+/// How far the turbulence pushes a particle in the world is what a local-space emitter's transform makes of it: under a
+/// skew, more than its longest axis says.
+void test_turbulence_reach_under_skew()
+{
+    constexpr float strength = 0.75f;
+    auto calm = base_desc();
+    calm.emission.use_fixed_seed = true;
+    calm.emission.random_seed = 9u;
+    calm.motion.space = ps_soa::simulation_space::local;
+    auto stormy = calm;
+    stormy.motion.turbulence_strength = strength;
+    stormy.motion.turbulence_frequency = 2.0f;
+    const math::mat4 slanted = math::scale(math::mat4(1.0f), math::vec3(3.0f, 1.0f, 1.0f)) *
+                               math::rotate(math::mat4(1.0f), math::radians(45.0f), math::vec3(0.0f, 0.0f, 1.0f));
+    const auto get_bounds = [&slanted](const ps_soa::emitter_desc& desc)
+    {
+        auto run = make_run(256, desc);
+        run.transform.current = math::transform(slanted);
+        for(int i = 0; i < 30; ++i)
+        {
+            step(run, k_frame_seconds);
+        }
+        math::bbox bounds;
+        ps_soa::get_aabb(run.handle, bounds);
+        ps_soa::destroy_emitter(run.handle);
+        return bounds;
+    };
+    // The same particles with and without it: the bounds differ by its reach alone.
+    const float reach = get_bounds(stormy).max.x - get_bounds(calm).max.x;
+    const float farthest = 2.0f * strength * 3.0f;
+    check(reach >= farthest - 1.0e-3f, "a skewed emitter's bounds hold its turbulence: " + std::to_string(reach) + " of " + std::to_string(farthest) + " m");
+}
+
 /// The parameters of @p desc at @p age with its forces as the emitter fills them for a world-space emitter at the
 /// origin: the speeds, the axis and @p target.
 auto make_force_params(const ps_soa::emitter_desc& desc, float age, const math::vec3& target) -> ps_soa::emitter_eval_params
@@ -3307,6 +3340,7 @@ void run_particle_motion_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_bursts_and_distance());
     RUN_CASE(test_shapes());
     RUN_CASE(test_turbulence());
+    RUN_CASE(test_turbulence_reach_under_skew());
     RUN_CASE(test_forces());
     RUN_CASE(test_force_bounds_hold_every_particle());
     RUN_CASE(test_force_rows());

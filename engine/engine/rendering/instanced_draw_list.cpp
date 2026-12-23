@@ -447,7 +447,7 @@ void instanced_draw_list::build_draw_clusters(uint32_t draw_index)
         auto& cluster = clusters_[found->second];
         ++cluster.count_;
         const math::vec3 position(transform[3]);
-        const float reach = mesh_radius * math::get_max_axis_scale(transform);
+        const float reach = mesh_radius * math::get_largest_stretch(transform);
         cluster.bounds_.add_point(position - math::vec3(reach));
         cluster.bounds_.add_point(position + math::vec3(reach));
         instance_clusters_[instance] = found->second;

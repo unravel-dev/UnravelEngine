@@ -601,6 +601,88 @@ void test_foliage_trunks_block()
     check(!hidden_query.is_walkable(math::vec3(8.0f, 0.0f, 8.0f)), "the other still blocks");
 }
 
+/// How many vertices of @p triangles lie inside @p box.
+auto count_vertices_within(const nav_triangles& triangles, const math::bbox& box) -> size_t
+{
+    size_t count = 0;
+    for(size_t v = 0; v < triangles.get_vertex_count(); ++v)
+    {
+        const float* at = &triangles.vertices[v * 3];
+        count += box.contains_point(math::vec3(at[0], at[1], at[2])) ? 1u : 0u;
+    }
+    return count;
+}
+
+void test_stretched_foliage_reaches_every_tile()
+{
+    auto store = std::make_shared<foliage_store>();
+    std::vector<foliage_placement> placements;
+    for(int z = 0; z < 16; ++z)
+    {
+        for(int x = 0; x < 16; ++x)
+        {
+            foliage_placement plant;
+            plant.position = math::vec3(float(x) * 8.0f + 0.5f, 0.0f, float(z) * 8.0f + 0.5f);
+            placements.push_back(plant);
+        }
+    }
+    store->add(placements);
+    auto plants = std::make_shared<nav_foliage_plants>();
+    plants->store = store;
+    foliage_collision_shape trunk;
+    trunk.kind = foliage_collision::trunk;
+    trunk.trunk = math::bbox(math::vec3(-1.0f, 0.0f, -1.0f), math::vec3(1.0f, 2.0f, 1.0f));
+    trunk.reach = math::length(math::vec3(1.0f, 2.0f, 1.0f));
+    plants->shapes.push_back(trunk);
+    plants->hull_meshes.resize(1);
+    nav_source source;
+    source.kind = nav_source_kind::foliage;
+    source.foliage = plants;
+
+    struct placed_component
+    {
+        const char* name;
+        math::mat4 world;
+    };
+    const math::mat4 one(1.0f);
+    const placed_component cases[] = {
+        {"as it is", one},
+        {"stretched", math::scale(one, math::vec3(1.0f, 1.0f, 5.0f))},
+        {"turned under a stretched parent",
+         math::scale(one, math::vec3(4.0f, 3.0f, 0.5f)) * math::rotate(one, 0.785f, math::vec3(0.0f, 1.0f, 0.0f))},
+        {"leaning", math::scale(one, math::vec3(1.0f, 3.0f, 1.0f)) * math::rotate(one, 0.6f, math::vec3(0.0f, 0.0f, 1.0f))}};
+    for(const auto& item : cases)
+    {
+        source.world = item.world;
+        nav_triangles all;
+        extract_nav_triangles({source}, math::bbox(math::vec3(-2000.0f), math::vec3(2000.0f)), all);
+        require(all.get_triangle_count() >= placements.size(), "a box round everything holds every trunk");
+        math::bbox reach;
+        for(size_t v = 0; v < all.get_vertex_count(); ++v)
+        {
+            reach.add_point(math::vec3(all.vertices[v * 3], all.vertices[v * 3 + 1], all.vertices[v * 3 + 2]));
+        }
+        // Tiles over the whole of it: each must hold what the box round everything holds there.
+        constexpr int tiles = 40;
+        const math::vec3 step = (reach.max - reach.min) / float(tiles);
+        int short_tiles = 0;
+        for(int z = 0; z < tiles; ++z)
+        {
+            for(int x = 0; x < tiles; ++x)
+            {
+                const math::vec3 low(reach.min.x + float(x) * step.x, reach.min.y - 1.0f, reach.min.z + float(z) * step.z);
+                const math::bbox tile(low, math::vec3(low.x + step.x, reach.max.y + 1.0f, low.z + step.z));
+                nav_triangles found;
+                extract_nav_triangles({source}, tile, found);
+                short_tiles += count_vertices_within(found, tile) == count_vertices_within(all, tile) ? 0 : 1;
+            }
+        }
+        check(short_tiles == 0,
+              "every tile holds the trunks that reach it, the component " + std::string(item.name) + ": " + std::to_string(short_tiles) +
+                  " of " + std::to_string(tiles * tiles) + " miss some");
+    }
+}
+
 void test_scheduler_keeps_the_latest()
 {
     const auto config = make_standard_config();
@@ -1245,6 +1327,7 @@ void run_navigation_build_suite(rtti::context& ctx)
     RUN_CASE(test_convex_mesh_colliders_are_solid());
     RUN_CASE(test_terrain_holes_stay_open());
     RUN_CASE(test_foliage_trunks_block());
+    RUN_CASE(test_stretched_foliage_reaches_every_tile());
     RUN_CASE(test_scheduler_keeps_the_latest());
     RUN_CASE(test_two_volumes_stitch());
     RUN_CASE(test_world_grows());

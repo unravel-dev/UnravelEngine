@@ -92,7 +92,7 @@ auto take_coarsest_lods(hpp::span<const detail_demand> demands, detail_usage& us
 auto get_shown_unit(const math::bbox& bounds, const math::mat4& world, const math::vec3& view_position) -> float
 {
     const float distance = math::length(math::bbox::mul(bounds, world).closest_point(view_position) - view_position);
-    return math::get_max_axis_scale(world) / std::max(distance, nearest_view_distance);
+    return math::get_largest_stretch(world) / std::max(distance, nearest_view_distance);
 }
 
 auto get_resident_lods(const traced_submesh& submesh, uint32_t lod) -> resident_lods

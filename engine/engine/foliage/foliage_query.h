@@ -61,11 +61,12 @@ struct foliage_query_params
 /// The world matrix of @p component's entity: the space its store's plants are in.
 ENGINE_EXPORT auto get_foliage_component_world(const foliage_component& component) -> math::mat4;
 
-/// The largest scale @p world gives a length: a plant's world scale is its scale times this.
+/// The length of @p world's longest axis: a plant's world scale is its scale times this.
 ENGINE_EXPORT auto get_foliage_world_max_scale(const math::mat4& world) -> float;
 
-/// The smallest scale @p world gives a length, above 0: a world radius divided by it reaches every component-space
-/// point the world circle holds, however unevenly the axes are scaled.
+/// The smallest scale @p world gives a length in any direction, above 0: a world radius divided by it reaches every
+/// component-space point the world circle holds, however unevenly the axes are scaled and whether or not they are at
+/// right angles.
 ENGINE_EXPORT auto get_foliage_world_min_scale(const math::mat4& world) -> float;
 
 /// Whether the plant with id @p id is drawn at all: not thinned at @p density (foliage_thinning_rank), and not among

@@ -1402,6 +1402,44 @@ auto make_scale(float x, float y, float z) -> math::mat4
     return math::scale(math::mat4(1.0f), math::vec3(x, y, z));
 }
 
+/// Direction @p index of @p count spread evenly over the sphere.
+auto make_even_direction(int index, int count) -> math::vec3
+{
+    const float z = 1.0f - 2.0f * (float(index) + 0.5f) / float(count);
+    const float ring = std::sqrt(1.0f - z * z);
+    const float angle = float(index) * 2.3999632f;
+    return {ring * std::cos(angle), ring * std::sin(angle), z};
+}
+
+void test_largest_stretch()
+{
+    std::printf("test_largest_stretch\n");
+    const auto measure = [](const math::mat4& transform) -> float
+    {
+        constexpr int steps = 40000;
+        float largest = 0.0f;
+        for(int i = 0; i < steps; ++i)
+        {
+            largest = std::max(largest, math::length(math::mat3(transform) * make_even_direction(i, steps)));
+        }
+        return largest;
+    };
+    const math::mat4 turn = make_rotation(20.0f, 35.0f, 10.0f);
+    check_near(math::get_largest_stretch(turn * make_scale(3.0f, 0.5f, -2.0f)), 3.0f, 1e-5f, "without shear: the longest axis");
+    check_near(math::get_largest_stretch(turn), 1.0f, 1e-6f, "a turn stretches nothing");
+    check_near(math::get_largest_stretch(make_scale(0.0f, 0.0f, 0.0f)), 0.0f, 0.0f, "nor does a transform of no size");
+    const math::mat4 slanted[] = {make_scale(3.0f, 1.0f, 1.0f) * make_rotation(0.0f, 0.0f, 45.0f),
+                                  make_scale(1.0f, 4.0f, 0.5f) * make_rotation(30.0f, 50.0f, 70.0f) * make_scale(1.0f, 2.0f, 3.0f),
+                                  make_scale(-2.0f, 1.0f, 1.0f) * make_rotation(10.0f, 25.0f, 40.0f),
+                                  make_scale(20.0f, 1.0f, 1.0f) * make_rotation(35.264f, 0.0f, 45.0f)};
+    for(const auto& transform : slanted)
+    {
+        const float ratio = math::get_largest_stretch(transform) / measure(transform);
+        check(ratio >= 1.0f - 1e-5f, "under shear: never shorter than the truth (" + std::to_string(ratio) + ")");
+        check(ratio <= 1.317f, "under shear: at most a third longer (" + std::to_string(ratio) + ")");
+    }
+}
+
 void test_distance_scale()
 {
     std::printf("test_distance_scale\n");
@@ -1414,10 +1452,7 @@ void test_distance_scale()
         float largest = 0.0f;
         for(int i = 0; i < steps; ++i)
         {
-            const float z = 1.0f - 2.0f * (float(i) + 0.5f) / float(steps);
-            const float ring = std::sqrt(1.0f - z * z);
-            const float angle = float(i) * 2.3999632f;
-            const math::vec3 offset = math::vec3(ring * std::cos(angle), ring * std::sin(angle), z) / scale;
+            const math::vec3 offset = make_even_direction(i, steps) / scale;
             largest = std::max(largest, 1.0f / math::length(math::mat3(transform) * offset));
         }
         return largest;
@@ -1607,6 +1642,7 @@ void run_transform_math_suite(rtti::context& /*ctx*/)
         RUN_CASE(test_vec3_from_vec4_ignores_w());
         RUN_CASE(test_frustum_far_from_origin());
         RUN_CASE(test_frustum_labels_follow_geometry());
+        RUN_CASE(test_largest_stretch());
         RUN_CASE(test_distance_scale());
         RUN_CASE(test_placed_box_radius());
         RUN_CASE(test_light_frame_follows_the_global_axes());

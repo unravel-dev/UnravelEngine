@@ -11,6 +11,7 @@
 #include <engine/rendering/material_graph/graph_material.h>
 
 #include <hpp/optional.hpp>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -1149,7 +1150,7 @@ void deferred::add_foliage_shadow_caster(const foliage_component& component, fol
             offset = std::max(offset, type.offset_margin);
         }
     }
-    const float plant_scale = std::max(draw.input.store->get_max_scale(), 1.0f) * get_foliage_world_max_scale(draw.world);
+    const float plant_scale = std::max(draw.input.store->get_max_scale(), 1.0f) * math::get_largest_stretch(draw.world);
     const float stretch = draw.wind.shadow_distance + reach * plant_scale + offset;
     const math::vec3 outer(swing * plant_scale);
     const math::bbox swaying_bounds(math::max(bounds.min - outer, eye - math::vec3(stretch)),

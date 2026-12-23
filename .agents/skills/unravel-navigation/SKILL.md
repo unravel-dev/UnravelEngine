@@ -37,6 +37,9 @@ Mesh and files
   saved scene's.
 - A `.nav` change bumps `nav_data::FORMAT_VERSION` and keeps the static asserts that tie the
   stored layout to every player's: the file is read on desktop, phone and browser alike.
+- A baked tile is built again only when its hash changes, and the hash covers what its sources hold, not how a tile
+  reads them. A change that makes another mesh of the same sources mixes a revision into the hash of the sources it
+  touches (`NAV_UNEVEN_FOLIAGE_REVISION` in `nav_sources.cpp`), or baked meshes keep the old result.
 
 Play
 

@@ -84,6 +84,7 @@
 #include <engine/engine.h>
 #include <engine/meta/ecs/components/foliage_component.hpp>
 #include <engine/meta/ecs/components/wind_component.hpp>
+#include <engine/navigation/nav_sources.h>
 #include <engine/physics/backend/physics_backend.h>
 #include <engine/physics/ecs/components/character_controller_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
@@ -2976,6 +2977,24 @@ void test_query()
               "a turned, unevenly scaled component's plants are found as a walk over every plant finds them");
     }
 
+    // A component turned under a stretched parent: between its axes it is narrower than along either, and the query
+    // still reaches every plant a walk finds.
+    const math::mat4 slanted_world = math::scale(math::mat4(1.0f), math::vec3(4.0f, 3.0f, 0.5f)) *
+                                     math::rotate(math::mat4(1.0f), 0.785f, math::vec3(0.0f, 1.0f, 0.0f));
+    const math::vec3 slanted_centre = math::vec3(slanted_world * math::vec4(centre, 1.0f));
+    for(const auto shape : {foliage_query_shape::sphere, foliage_query_shape::column})
+    {
+        size_t expected = 0;
+        for(const auto& item : get_query_reference(store, slanted_world, slanted_centre, shape))
+        {
+            expected += item.first <= 20.0f * 20.0f ? 1u : 0u;
+        }
+        const auto found = query_foliage(store, slanted_world, make_query(slanted_centre, 20.0f, 100000, shape));
+        check(found.size() == expected && expected > 0,
+              "a component turned under a stretched parent gives every plant a walk finds: " + std::to_string(found.size()) + " of " +
+                  std::to_string(expected));
+    }
+
     // A tilted component: a world column slants through its cells, and still finds every plant a walk finds.
     const math::mat4 tilted = math::rotate(math::mat4(1.0f), 1.2f, math::vec3(1.0f, 0.0f, 0.0f));
     const math::vec3 tilted_centre = math::vec3(tilted * math::vec4(centre, 1.0f));
@@ -5648,6 +5667,57 @@ void test_collision_backend(rtti::context& ctx, physics_backend_type type, const
     backend->deinit();
 }
 
+/// The nav mesh counts a component's plants wherever they reach: each is as large as the component's longest axis makes
+/// it, along the short ones too.
+void test_nav_bounds_hold_plants(rtti::context& ctx)
+{
+    const auto trunk_mesh = make_collision_mesh("nav_bounds_tree", COLLISION_TRUNK);
+    require(static_cast<bool>(trunk_mesh), "the collision test mesh is made");
+    auto& am = ctx.get_cached<asset_manager>();
+    auto tree = std::make_shared<foliage_type>();
+    tree->mesh_asset = trunk_mesh;
+    tree->collision = foliage_collision::trunk;
+    const std::string type_key = "engine:/embedded/foliage_test/nav_bounds_tree.foliage";
+    const std::string store_key = "engine:/embedded/foliage_test/nav_bounds.finst";
+    am.unload_asset<foliage_type>(type_key);
+    am.unload_asset<foliage_store>(store_key);
+    auto store = std::make_shared<foliage_store>();
+    std::vector<foliage_placement> plants = {make_plant(math::vec3(2.0f, 0.0f, 0.0f)), make_plant(math::vec3(9.0f, 0.0f, 5.0f))};
+    store->add(plants);
+
+    auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
+    auto forest = scene::create_entity(registry, "nav bounds forest");
+    forest.get<transform_component>().set_scale_global(math::vec3(1.0f, 1.0f, 4.0f));
+    (void)forest.get_or_emplace<active_component>();
+    auto& component = forest.emplace<foliage_component>();
+    component.set_types({am.get_asset_from_instance<foliage_type>(type_key, tree)});
+    component.set_store(am.get_asset_from_instance<foliage_store>(store_key, store));
+
+    std::vector<nav_source> sources;
+    nav_gather_settings settings;
+    settings.wait_for_assets = true;
+    gather_nav_sources(forest, settings, sources);
+    const auto source = std::find_if(sources.begin(),
+                                     sources.end(),
+                                     [](const nav_source& item)
+                                     {
+                                         return item.kind == nav_source_kind::foliage;
+                                     });
+    require(source != sources.end(), "the plants are gathered for the nav mesh");
+    const auto trunk = source->foliage->shapes.front().trunk;
+    bool holds = trunk.is_populated();
+    for(const auto& plant : store->decode_cell(0))
+    {
+        const math::mat4 matrix = get_foliage_plant_matrix(foliage_to_world(source->world, plant));
+        for(const auto& corner : trunk.get_corners())
+        {
+            holds = holds && source->bounds.contains_point(math::vec3(matrix * math::vec4(corner, 1.0f)), 1e-3f);
+        }
+    }
+    check(holds, "the bounds of a stretched component's plants hold each plant's trunk");
+    scene::destroy_entity(forest);
+}
+
 /// The colliders follow the bodies: the plants near a ball collide and the far ones do not; the ball moved away takes
 /// them along; a felled tree and a type that stops colliding lose theirs.
 void test_collision_follows_bodies(rtti::context& ctx)
@@ -5829,6 +5899,7 @@ void run_foliage_suite(rtti::context& ctx)
     RUN_CASE(test_collision_colliders());
     RUN_CASE(test_collision_backend(ctx, physics_backend_type::box3d, "Box3D"));
     RUN_CASE(test_collision_backend(ctx, physics_backend_type::bullet, "Bullet"));
+    RUN_CASE(test_nav_bounds_hold_plants(ctx));
     RUN_CASE(test_collision_follows_bodies(ctx));
     RUN_CASE(test_far_impostor_shaders());
 }

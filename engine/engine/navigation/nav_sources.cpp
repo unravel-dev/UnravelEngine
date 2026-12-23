@@ -20,6 +20,7 @@
 #include <engine/terrain/terrain_data.h>
 
 #include <engine/navigation/nav_hash.h>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <array>
@@ -463,6 +464,30 @@ auto get_nav_foliage_snapshot(const foliage_store& store) -> std::shared_ptr<con
     return snapshot;
 }
 
+/// How far, in world metres, the collision shapes of @p plants reach at most from where a plant stands in @p world: a
+/// plant is scaled alike along every axis, by the component's longest (foliage_to_world).
+auto get_nav_plant_reach(const nav_foliage_plants& plants, const math::mat4& world) -> float
+{
+    float reach = 0.0f;
+    for(const auto& shape : plants.shapes)
+    {
+        reach = std::max(reach, shape.reach);
+    }
+    return reach * std::max(plants.store->get_max_scale(), plants.store->get_thinned_max_scale()) * get_foliage_world_max_scale(world);
+}
+
+/// Part of the hash of a component that leans or is scaled unevenly: raised when the way its tiles find their plants
+/// changes, so those tiles build again and every other component's stay as they are.
+constexpr uint32_t NAV_UNEVEN_FOLIAGE_REVISION = 1;
+
+/// Whether @p world keeps a component's up axis pointing up and scales it alike in every direction.
+auto is_even_foliage_world(const math::mat4& world) -> bool
+{
+    constexpr float rounding = 0.9999f;
+    const float longest = get_foliage_world_max_scale(world);
+    return world[1].y >= longest * rounding && get_foliage_world_min_scale(world) >= longest * rounding;
+}
+
 /// Appends the colliding plants of a Foliage component. Returns 1 while its palette, store or a hull mesh loads.
 auto gather_foliage_source(entt::handle entity, bool wait, std::vector<nav_source>& out) -> uint32_t
 {
@@ -512,27 +537,28 @@ auto gather_foliage_source(entt::handle entity, bool wait, std::vector<nav_sourc
     source.kind = nav_source_kind::foliage;
     source.world = get_foliage_component_world(*component);
 
-    // The plants' reach: their cells' boxes grown by the largest shape at the largest scale.
-    float reach = 0.0f;
-    for(const auto& shape : plants->shapes)
-    {
-        reach = std::max(reach, shape.reach);
-    }
-    reach *= std::max(store->get_max_scale(), store->get_thinned_max_scale());
     math::bbox local;
     uint64_t hash = mix_nav_value(0, plants->density);
     const auto& cells = store->get_cells();
     for(size_t i = 0; i < cells.size(); ++i)
     {
-        local.add_point(cells[i].box_min - math::vec3(reach));
-        local.add_point(cells[i].box_min + cells[i].box_size + math::vec3(reach));
+        local.add_point(cells[i].box_min);
+        local.add_point(cells[i].box_min + cells[i].box_size);
         hash = mix_nav_value(hash, store->get_cell_hash(i));
     }
     if(!local.is_populated())
     {
         return 0;
     }
+    // Where the plants stand, grown by how far they reach from there.
     source.bounds = transform_bounds(source.world, local);
+    const math::vec3 reach(get_nav_plant_reach(*plants, source.world));
+    source.bounds.min -= reach;
+    source.bounds.max += reach;
+    if(!is_even_foliage_world(source.world))
+    {
+        hash = mix_nav_value(hash, NAV_UNEVEN_FOLIAGE_REVISION);
+    }
     for(const auto& shape : plants->shapes)
     {
         hash = mix_nav_value(hash, shape.key);
@@ -894,18 +920,19 @@ void extract_foliage(const nav_source& source, const math::bbox& box, triangle_s
 {
     const nav_foliage_plants& plants = *source.foliage;
     const foliage_store& store = *plants.store;
-    const math::vec3 world_centre = box.get_center();
-    const math::vec3 world_half = box.get_extents();
-    const math::vec3 local_centre(glm::inverse(source.world) * math::vec4(world_centre, 1.0f));
-    float reach = 0.0f;
-    for(const auto& shape : plants.shapes)
+    // The plants that meet the box stand in it grown by their reach. Seen from the component, whose axes may lean or not
+    // be at right angles, that box covers the ground as far as its farthest corner lies from its centre across it.
+    const math::mat4 to_local = glm::inverse(source.world);
+    const math::vec3 local_centre(to_local * math::vec4(box.get_center(), 1.0f));
+    math::mat4 to_ground = to_local;
+    to_ground[0].y = to_ground[1].y = to_ground[2].y = 0.0f;
+    const float radius =
+        math::get_placed_box_radius(to_ground, box.get_extents() + math::vec3(get_nav_plant_reach(plants, source.world)));
+    if(!std::isfinite(radius))
     {
-        reach = std::max(reach, shape.reach);
+        // A component scaled flat has no inverse: its plants block nothing, as they collide with nothing.
+        return;
     }
-    reach *= std::max(store.get_max_scale(), store.get_thinned_max_scale());
-    const float radius = std::sqrt(world_half.x * world_half.x + world_half.z * world_half.z) /
-                             get_foliage_world_min_scale(source.world) +
-                         reach;
     const std::unordered_set<uint32_t>* hidden = plants.hidden.empty() ? nullptr : &plants.hidden;
     std::vector<std::unique_ptr<physics_hull>> hulls(plants.shapes.size());
     const auto& cells = store.get_cells();

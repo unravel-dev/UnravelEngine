@@ -17,6 +17,7 @@
 #include <graphics/graphics.h>
 #include <hpp/small_vector.hpp>
 #include <logging/logging.h>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <array>
@@ -598,8 +599,7 @@ public:
         float reach = get_top_speed() * params_.trail_length;
         if(has_feature(emitter_feature(params_.flags), emitter_feature::local_space))
         {
-            const math::mat3 axes(params_.local_to_world);
-            reach *= get_max_axis_scale(math::vec3(math::length(axes[0]), math::length(axes[1]), math::length(axes[2])));
+            reach *= math::get_largest_stretch(params_.local_to_world);
         }
         return reach + params_.turbulence.w;
     }
@@ -1823,6 +1823,7 @@ private:
     {
         const math::vec3 scale = transform.current.get_scale();
         emitter_eval_params params;
+        params.local_to_world = transform.current;
         const scale_curve_widths widths = get_scale_curve_widths(desc.appearance.size_over_life);
         params.opacity = desc.appearance.opacity;
         params.intensity = desc.appearance.color_intensity;
@@ -1889,8 +1890,9 @@ private:
             // unit-bounded samples moves a particle at most twice the strength.
             const float features_to_tiles = 1.0f / float(particle_noise_cells);
             const float peak = luts_ ? luts_->ranges.turbulence_peak : 1.0f;
-            // A local-space emitter's scale stretches the field's push in the world.
-            const float reach_scale = desc.motion.space == simulation_space::local ? get_max_axis_scale(scale) : 1.0f;
+            // A local-space emitter's transform stretches the field's push in the world.
+            const float reach_scale =
+                desc.motion.space == simulation_space::local ? math::get_largest_stretch(params.local_to_world) : 1.0f;
             params.turbulence = math::vec4(desc.motion.turbulence_strength,
                                            math::max(desc.motion.turbulence_frequency, 0.0f) * features_to_tiles,
                                            desc.motion.turbulence_speed * features_to_tiles,
@@ -1899,7 +1901,6 @@ private:
                                              particle_random(seed_, k_noise_offset_salt + 1u),
                                              particle_random(seed_, k_noise_offset_salt + 2u));
         }
-        params.local_to_world = transform.current;
         bake_forces(desc, features, transform, scale, params);
         // Sizes follow the scale's magnitude: a mirrored emitter draws its particles at full size.
         const math::vec3 magnitude = math::abs(scale);
@@ -1996,7 +1997,8 @@ private:
         const float live_life = history_.get_shortest_life();
         const float shortest_life = math::max(live_life > 0.0f ? math::min(live_life, authored_life) : authored_life, k_min_particle_lifespan);
         float speed = math::abs(params.forces.x) * ranges.orbit_factor_max * radius +
-                      math::abs(params.forces.y) * ranges.radial_factor_max * world_scale;
+                      math::abs(params.forces.y) * ranges.radial_factor_max *
+                          (is_local ? math::get_largest_stretch(params.local_to_world) : 1.0f);
         if(params.forces.z != 0.0f)
         {
             speed += distance * ranges.converge_slope_max / shortest_life;

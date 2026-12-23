@@ -9,10 +9,25 @@ namespace math
 {
 using namespace glm;
 
-/// The largest scale of the matrix's axes: how far what it places reaches compared to the unscaled thing.
-inline auto get_max_axis_scale(const mat4& transform) -> float
+/// The most the matrix stretches a length in any direction, never too short: what reaches r from a point reaches at most
+/// r times this once placed. Without shear it is the length of the longest axis. Shear leans the axes toward each other,
+/// and between two that lean the matrix stretches more than along either: it is then up to a third more than the true
+/// stretch, which would take an eigenvalue. Asked of every instance drawn: no branch, one square root, and the products
+/// written out.
+inline auto get_largest_stretch(const mat4& transform) -> float
 {
-    return std::max({length(vec3(transform[0])), length(vec3(transform[1])), length(vec3(transform[2]))});
+    const auto& x = transform[0];
+    const auto& y = transform[1];
+    const auto& z = transform[2];
+    const float yz = std::abs(y.x * z.x + y.y * z.y + y.z * z.z);
+    const float xz = std::abs(x.x * z.x + x.y * z.y + x.z * z.z);
+    const float xy = std::abs(x.x * y.x + x.y * y.y + x.z * y.z);
+    // The square of the stretch is the largest eigenvalue of the axes' Gram matrix, which is at most the largest sum of
+    // one of its rows.
+    const float x_row = x.x * x.x + x.y * x.y + x.z * x.z + xy + xz;
+    const float y_row = y.x * y.x + y.y * y.y + y.z * y.z + xy + yz;
+    const float z_row = z.x * z.x + z.y * z.y + z.z * z.z + xz + yz;
+    return std::sqrt(std::max(x_row, std::max(y_row, z_row)));
 }
 
 /// The smallest eigenvalue of the symmetric 3x3 matrix with this @p diagonal and the elements (yz, xz, xy) beside it, in

@@ -2,6 +2,7 @@
 
 #include <engine/ecs/components/transform_component.h>
 #include <engine/foliage/ecs/components/foliage_component.h>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -204,8 +205,7 @@ auto get_foliage_world_max_scale(const math::mat4& world) -> float
 
 auto get_foliage_world_min_scale(const math::mat4& world) -> float
 {
-    const math::vec3 scales = get_query_axis_scales(world);
-    return std::max(std::min({scales.x, scales.y, scales.z}), 1e-6f);
+    return std::max(math::get_distance_scale(world).smallest, 1e-6f);
 }
 
 auto foliage_to_world(const math::mat4& world, const foliage_placement& placement) -> foliage_world_instance

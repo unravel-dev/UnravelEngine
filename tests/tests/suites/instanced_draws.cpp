@@ -7,7 +7,7 @@
  *
  * These pin:
  *   - instances are grouped into one cluster per draw and 8 m ground tile, each counting its instances;
- *   - a cluster's bounds hold its instances' meshes, scale included;
+ *   - a cluster's bounds hold its instances' meshes, scale and skew included;
  *   - matrices handed over unaligned (a script's array) are copied exactly;
  *   - clusters are placed in tile order; the runs of neighbouring tiles merge into one draw, tiles apart stay apart;
  *   - every instance is packed once with its matrix; only draws with last frame's matrices add velocity runs, and
@@ -119,6 +119,45 @@ void test_clusters_by_tile(const instanced_draw_list::draw_settings& settings)
     check(velocity_runs.empty(), "instances without last frame's matrices add no velocity runs");
     list.clear();
     check(list.get_clusters().empty(), "clear empties the frame");
+}
+
+/// Whether @p bounds hold the corners of a 1 m cube @p transform places.
+auto holds_cube(const math::bbox& bounds, const math::mat4& transform) -> bool
+{
+    for(const auto& corner : math::bbox(math::vec3(-0.5f), math::vec3(0.5f)).get_corners())
+    {
+        if(!bounds.contains_point(math::vec3(transform * math::vec4(corner, 1.0f)), 1e-4f))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+void test_skewed_instances_stay_in_bounds(const instanced_draw_list::draw_settings& settings)
+{
+    const auto turn = [](float degrees, const math::vec3& axis)
+    {
+        return math::rotate(math::mat4(1.0f), math::radians(degrees), axis);
+    };
+    const auto stretch = [](float x, float y, float z)
+    {
+        return math::scale(math::mat4(1.0f), math::vec3(x, y, z));
+    };
+    // Turned, then stretched: the axes lean toward each other, and a corner between them lies past what either reaches.
+    const math::mat4 shapes[] = {stretch(3.0f, 1.0f, 1.0f) * turn(45.0f, math::vec3(0.0f, 0.0f, 1.0f)),
+                                 stretch(1.0f, 1.0f, 6.0f) * turn(45.0f, math::vec3(0.0f, 1.0f, 0.0f)),
+                                 stretch(-4.0f, 1.0f, 1.0f) * turn(35.0f, math::vec3(0.0f, 0.7071068f, 0.7071068f)) *
+                                     turn(45.0f, math::vec3(1.0f, 0.0f, 0.0f))};
+    for(const auto& shape : shapes)
+    {
+        const math::mat4 transform = math::translate(math::mat4(1.0f), math::vec3(20.0f, 0.5f, 20.0f)) * shape;
+        instanced_draw_list list;
+        list.add(settings, {&transform, 1}, {});
+        const auto& clusters = list.get_clusters();
+        check(clusters.size() == 1u && holds_cube(clusters.front().get_mesh_bounds(), transform),
+              "a cluster's bounds hold an instance whose axes are not at right angles");
+    }
 }
 
 void test_tile_order(const instanced_draw_list::draw_settings& settings)
@@ -335,6 +374,7 @@ void run_instanced_draws_suite(rtti::context& /*ctx*/)
 {
     const auto settings = make_settings();
     RUN_CASE(test_clusters_by_tile(settings));
+    RUN_CASE(test_skewed_instances_stay_in_bounds(settings));
     RUN_CASE(test_unaligned_copy(settings));
     RUN_CASE(test_tile_order(settings));
     RUN_CASE(test_velocity_packs_movers(settings));
