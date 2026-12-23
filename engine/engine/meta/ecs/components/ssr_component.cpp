@@ -216,7 +216,10 @@ REFLECT_INLINE(ssr_pass::fidelityfx_ssr_settings)
             entt::attribute{"pretty_name", "Depth Tolerance"},
             entt::attribute{"min", 0.01f},
             entt::attribute{"max", 2.0f},
-            entt::attribute{"tooltip", "Depth tolerance for hit validation"},
+            entt::attribute{"tooltip",
+                            "How far behind a surface, in metres, a reflected ray may pass and still show it. The slope "
+                            "of surfaces seen at a flat angle is added on its own. Higher values fill gaps beside "
+                            "reflected objects, but stretch the objects into places they do not reflect in."},
         })
         .data<&fidelityfx_settings::brightness>("brightness"_hs)
         .custom<entt::attributes>(entt::attributes{

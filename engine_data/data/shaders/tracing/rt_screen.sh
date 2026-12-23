@@ -119,6 +119,10 @@ float rt_screen_exit(vec3 start, vec3 delta)
 	return saturate(min(min(t_x, t_y), t_far));
 }
 
+/// The thickness of a trace whose caller judges how deep a ray passes behind the surface (rt_screen_hit_confidence):
+/// every surface the ray passes behind is a hit.
+#define RT_SCREEN_ANY_THICKNESS 1.0e6
+
 /// How rt_trace_screen runs.
 struct rt_screen_options
 {
@@ -255,6 +259,29 @@ float rt_screen_vignette(vec2 uv, float scale, float offset)
 {
 	vec2 v = saturate(scale * abs(uv * 2.0 - 1.0) - offset);
 	return saturate(1.0 - dot(v, v));
+}
+
+/// How much the view depth of the surface at @p hit changes from its texel to the next, in metres. A ray that meets the
+/// surface stops up to that far behind the texel's depth: centimetres close by, metres on a floor or a ceiling seen from
+/// afar at a flat angle. Along an axis where both neighbours lie on the same side of the texel (a pole in front of a
+/// wall) the texel shows no slope, and the change is 0. @p hiz is the pyramid the ray was traced through.
+float rt_screen_depth_step(sampler2D hiz, rt_screen_hit hit)
+{
+	ivec2 last = textureSize(hiz, 0) - ivec2(1, 1);
+	ivec2 texel = ivec2(hit.position.xy * vec2(last + ivec2(1, 1)));
+	vec4 neighbours = vec4(texelFetch(hiz, ivec2(max(texel.x - 1, 0), texel.y), 0).x,
+	                       texelFetch(hiz, ivec2(texel.x, max(texel.y - 1, 0)), 0).x,
+	                       texelFetch(hiz, ivec2(min(texel.x + 1, last.x), texel.y), 0).x,
+	                       texelFetch(hiz, ivec2(texel.x, min(texel.y + 1, last.y)), 0).x);
+	// View depth from device depth, through the inverse projection, which holds for an orthographic view too.
+	vec2 per_depth = mul(u_invProj, vec4(0.0, 0.0, 1.0, 0.0)).zw;
+	vec2 at_zero = mul(u_invProj, vec4(0.0, 0.0, 0.0, 1.0)).zw;
+	vec4 view_z = (neighbours * per_depth.x + at_zero.x) / (neighbours * per_depth.y + at_zero.y);
+	float surface_z = (hit.surface_depth * per_depth.x + at_zero.x) / (hit.surface_depth * per_depth.y + at_zero.y);
+	vec2 before = vec2_splat(surface_z) - view_z.xy;
+	vec2 after = view_z.zw - vec2_splat(surface_z);
+	vec2 change = min(abs(before), abs(after)) * step(vec2_splat(0.0), before * after);
+	return change.x + change.y;
 }
 
 /// How far a hit can be trusted, in [0, 1], for a caller that takes the image at the hit for what the ray meets:

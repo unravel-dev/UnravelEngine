@@ -111,10 +111,18 @@ float ValidateHit(rt_screen_hit hit, vec3 vs_hit, vec3 vs_ray_origin, float dept
     GBufferDataNormalMetalRoughness normal_data = DecodeGBufferNormalMetalRoughnessLod(hit.position.xy, s_normal, 0.0);
     vec3 vs_normal = mul(u_view, vec4(normal_data.world_normal, 0.0)).xyz;
     vec3 vs_ray_dir = vs_hit - vs_ray_origin;
-    // Full confidence up to half the tolerance: the trace finds the crossing to within a texel of depth slope, and a
-    // ramp from 0 would show that error as a reflection half blended over the layer beneath it.
+    // Full confidence up to half the tolerance: a ramp from 0 would show a small gap as a reflection half blended over
+    // the layer beneath it.
     float confidence =
         rt_screen_hit_confidence(hit, vs_hit, vs_ray_dir, vs_normal, 0.5 * depth_tolerance, depth_tolerance);
+    BRANCH
+    if(confidence < 1.0)
+    {
+        // The gap may be the surface's own slope, which reads the texels around the hit.
+        float depth_step = rt_screen_depth_step(s_hiz, hit);
+        confidence = rt_screen_hit_confidence(hit, vs_hit, vs_ray_dir, vs_normal, 0.5 * depth_tolerance + depth_step,
+                                              depth_tolerance + depth_step);
+    }
 
     // One band for all four edges, only as wide as the transition where rays leave the screen needs: reflections from
     // deeper inside show at full strength.
@@ -258,9 +266,10 @@ void main()
                                          1.0 - smoothstep(0.2, 0.8, roughness)));
     max_iterations = min(max_iterations, adaptive_max_iterations);
 
-    // How far behind a surface, in metres, a ray of this pixel still meets it.
+    // How far behind a surface, in metres, a ray of this pixel still meets it, on top of the surface's own depth step.
+    // The hit's confidence judges it.
     float depth_tolerance = u_depth_tolerance + u_roughness_depth_tolerance * roughness;
-    rt_screen_options trace_options = rt_make_screen_options(s_hiz, max_iterations, depth_tolerance, 0.0);
+    rt_screen_options trace_options = rt_make_screen_options(s_hiz, max_iterations, RT_SCREEN_ANY_THICKNESS, 0.0);
     // PREV_SCENE_HDR was written under last frame's pre-exposure; the correction
     // brings it to this frame's.
     float history_scale = u_brightness * u_history_pre_exposure_correction;

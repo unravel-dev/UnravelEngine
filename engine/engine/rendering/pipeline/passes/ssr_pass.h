@@ -40,7 +40,7 @@ public:
 
         int max_steps = 64;                             ///< Maximum ray marching steps for hierarchical traversal
         int max_rays = 4;                              ///< Maximum rays for rough surfaces (future: cone tracing)
-        float depth_tolerance = 0.1f;                   ///< Depth tolerance for hit validation
+        float depth_tolerance = 0.1f;                   ///< Metres a ray may pass behind a surface it meets, on top of its slope
         float brightness = 1.0f;                        ///< Reflection brightness multiplier
         /// Width of the ANGULAR dead cone toward the exact view axis where SSR fades out
         /// (reflections of the camera's own position - occluded space with no color).
