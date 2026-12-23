@@ -1019,7 +1019,7 @@ void test_fewest_units_move_for_a_gap()
             end += gaps.back();
             if(index < run_count)
             {
-                runs.push_back({end, end, 1 + random() % 30});
+                runs.push_back({end, end, uint32_t(1 + random() % 30)});
                 end += runs.back().count;
             }
         }

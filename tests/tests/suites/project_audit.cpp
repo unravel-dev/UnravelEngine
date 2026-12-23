@@ -2573,7 +2573,7 @@ void test_code_tool(const fs::path& folder)
     // What a cache makes once is not a per-frame cost: an entry a lookup missed, a slot left empty until first use, and
     // the engine's own cached wrappers.
     const std::string cached = "CacheProbe.OnUpdate";
-    check(find_findings(code, audit::rules::CODE_OBJECT, cached).empty(), "the list a cache makes on a miss and the one a ??= makes are not reported");
+    check(find_findings(code, audit::rules::CODE_OBJECT, cached).empty(), "the lists a cache makes on a miss and on first use are not reported");
     check(!has_finding(code, audit::rules::CODE_ALLOCATING_CALL, cached, "ModelComponent.GetMaterialInstance") &&
               !has_finding(code, audit::rules::CODE_ALLOCATING_CALL, cached, "AudioSourceComponent.clip") &&
               !has_finding(code, audit::rules::CODE_ALLOCATING_CALL, cached, "UIDocumentComponent.document") &&
