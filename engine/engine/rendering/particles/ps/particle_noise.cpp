@@ -102,6 +102,24 @@ particle_noise::particle_noise()
     {
         value *= scale;
     }
+    // Between voxel centres the field changes along each axis by a mix of the steps between neighbours: at most the
+    // largest step of each axis, and a diagonal of one tile runs along each by its share of the length.
+    math::vec3 largest_step(0.0f);
+    for(int32_t z = 0; z < k_size; ++z)
+    {
+        for(int32_t y = 0; y < k_size; ++y)
+        {
+            for(int32_t x = 0; x < k_size; ++x)
+            {
+                const math::vec3& here = voxel(x, y, z);
+                const math::vec3 steps(math::length(voxel(x + 1, y, z) - here),
+                                       math::length(voxel(x, y + 1, z) - here),
+                                       math::length(voxel(x, y, z + 1) - here));
+                largest_step = math::max(largest_step, steps);
+            }
+        }
+    }
+    steepest_scroll_ = (largest_step.x + largest_step.y + largest_step.z) * float(k_size) / std::sqrt(3.0f);
 }
 
 auto particle_noise::voxel(int32_t x, int32_t y, int32_t z) const -> const math::vec3&
@@ -127,6 +145,11 @@ auto particle_noise::sample(const math::vec3& uvw) const -> math::vec3
         result += voxel(x0 + dx, y0 + dy, z0 + dz) * weight;
     }
     return result;
+}
+
+auto particle_noise::get_steepest_scroll() const -> float
+{
+    return steepest_scroll_;
 }
 
 auto particle_noise::get_voxels() const -> const std::vector<math::vec3>&

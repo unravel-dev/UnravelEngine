@@ -2,12 +2,30 @@
 
 #include "particle_eval.h"
 
+#include <cmath>
+
 namespace unravel
 {
 namespace ps_soa
 {
 namespace
 {
+
+/// How far a particle's own path moves it, before the forces, in motion_bounds_params::velocity_seconds of its velocity,
+/// at most: by its launch, whichever way that went, and by the acceleration, along it either way.
+struct velocity_reach
+{
+    float launch = 0.0f;
+    math::vec3 acceleration{0.0f};
+};
+
+/// The longest a particle living @p lifespan seconds has gained speed for, drag taken off.
+auto get_longest_push(float lifespan, const motion_bounds_params& params) -> float
+{
+    const float earliest = params.has_ease ? params.ranges.ease_min * lifespan : 0.0f;
+    const float latest = params.has_ease ? params.ranges.ease_max * lifespan : lifespan;
+    return math::max(math::abs(drag_lambda(params.drag, earliest)), math::abs(drag_lambda(params.drag, latest)));
+}
 
 /// Farthest the launch velocity carries a particle living @p lifespan seconds, per unit of speed.
 auto launch_reach(float lifespan, const motion_bounds_params& params) -> float
@@ -16,9 +34,7 @@ auto launch_reach(float lifespan, const motion_bounds_params& params) -> float
     {
         return lifespan * params.ranges.speed_integral_max;
     }
-    const float earliest = params.has_ease ? params.ranges.ease_min * lifespan : 0.0f;
-    const float latest = params.has_ease ? params.ranges.ease_max * lifespan : lifespan;
-    return math::max(math::abs(drag_lambda(params.drag, earliest)), math::abs(drag_lambda(params.drag, latest)));
+    return get_longest_push(lifespan, params);
 }
 
 /// Largest distance factor of the acceleration over a life (gamma is convex and 0 at birth).
@@ -33,16 +49,39 @@ auto acceleration_reach(float lifespan, const motion_bounds_params& params) -> f
     return math::max(gamma(earliest), gamma(latest));
 }
 
+/// What @p history's particles reach along the velocity of their own paths.
+auto get_velocity_reach(const spawn_history& history, float longest_life, const motion_bounds_params& params) -> velocity_reach
+{
+    velocity_reach reach;
+    if(params.velocity_seconds <= 0.0f)
+    {
+        return reach;
+    }
+    // An easing that starts backward runs the drag backward too: the particle is faster there than at its launch.
+    const float backward = params.has_ease ? math::min(params.ranges.ease_min * longest_life, 0.0f) : 0.0f;
+    const float launch_factor = params.has_speed_curve ? params.ranges.speed_factor_max : std::exp(-params.drag * backward);
+    const float seconds = params.velocity_seconds * (params.has_ease ? params.ranges.ease_rate_max : 1.0f);
+    reach.launch = history.get_max_speed() * launch_factor * seconds;
+    reach.acceleration = params.acceleration * (get_longest_push(longest_life, params) * seconds);
+    return reach;
+}
+
 /**
  * @brief Widens @p bounds, which hold the particles' own paths, to where the emitter's forces carry them over a life of
- * @p longest_life seconds at most: the box of the cylinder about the force axis that holds them, and the target they
- * converge on, since a particle on its way lies between where it would be and the target.
+ * @p longest_life seconds at most, and to @p reach along the velocity they have there: the box of the cylinder about the
+ * force axis that holds them, and the target they converge on, since a particle on its way lies between where it would
+ * be and the target.
+ *
+ * A point along the velocity of an orbit lies on the tangent of the particle's circle, on a circle that is larger by the
+ * hypotenuse of the two. The orbit turns the velocity of the particle's own path too, any way across the axis; what
+ * runs along the axis stays along it.
  *
  * An orbit turns a particle all the way round the axis. The radial force moves it along the direction its path
  * segment started in: outward by its reach, and toward the axis no further than the segment started from it, which
  * is within the cylinder of the paths on whichever side of the axis the path has gone to since.
  */
-auto widen_by_forces(const math::bbox& bounds, float longest_life, const motion_bounds_params& params) -> math::bbox
+auto widen_by_forces(const math::bbox& bounds, float longest_life, const velocity_reach& reach, const motion_bounds_params& params)
+    -> math::bbox
 {
     math::bbox widened = bounds;
     if(params.orbits || params.moves_radially)
@@ -64,6 +103,13 @@ auto widen_by_forces(const math::bbox& bounds, float longest_life, const motion_
         const float outward = params.radial_out_per_second * longest_life;
         const float inward = math::min(params.radial_in_per_second * longest_life, radius);
         radius += math::max(outward, inward);
+        const float turned = params.orbit_rate * params.velocity_seconds;
+        const float along = math::dot(reach.acceleration, params.force_axis);
+        radius = radius * math::sqrt(1.0f + turned * turned) + params.radial_rate * params.velocity_seconds + reach.launch +
+                 math::length(reach.acceleration - params.force_axis * along);
+        const float rise = reach.launch + math::abs(along);
+        lowest -= rise;
+        highest += rise;
         // A cylinder's box reaches its radius x the share of each direction that lies across its axis.
         const math::vec3 across = math::sqrt(math::max(math::vec3(1.0f) - params.force_axis * params.force_axis, math::vec3(0.0f)));
         const math::vec3 low_end = params.force_origin + params.force_axis * lowest;
@@ -71,9 +117,20 @@ auto widen_by_forces(const math::bbox& bounds, float longest_life, const motion_
         widened.min = math::min(low_end, high_end) - across * radius;
         widened.max = math::max(low_end, high_end) + across * radius;
     }
+    else
+    {
+        const math::vec3 way = math::vec3(reach.launch) + math::abs(reach.acceleration);
+        widened.min -= way;
+        widened.max += way;
+    }
     if(params.converges)
     {
+        // The blend moves a particle by its share of the way to the target, along each direction.
+        const math::vec3 way = math::max(math::abs(params.force_target - widened.min), math::abs(params.force_target - widened.max));
+        const math::vec3 blended = way * (params.converge_rate * params.velocity_seconds);
         widened.add_point(params.force_target);
+        widened.min -= blended;
+        widened.max += blended;
     }
     return widened;
 }
@@ -105,7 +162,7 @@ auto compute_unseen_bounce_bounds(const spawn_history& history, const math::bbox
     // New particles reach as far from where they appear.
     bounds.add_point(spawn_region.min - math::vec3(longest_reach));
     bounds.add_point(spawn_region.max + math::vec3(longest_reach));
-    return widen_by_forces(bounds, longest_life, params);
+    return widen_by_forces(bounds, longest_life, velocity_reach{}, params);
 }
 
 } // namespace
@@ -144,6 +201,16 @@ auto spawn_history::get_shortest_life() const -> float
         }
     }
     return shortest;
+}
+
+auto spawn_history::get_max_speed() const -> float
+{
+    float speed = 0.0f;
+    for(const auto& bucket : buckets_)
+    {
+        speed = math::max(speed, bucket.max_speed);
+    }
+    return speed;
 }
 
 auto spawn_history::get_max_size() const -> float
@@ -205,12 +272,12 @@ auto compute_motion_bounds(const spawn_history& history, const math::bbox& spawn
         const math::vec3 reach(math::length(drift) + params.force_speed * longest_life);
         bounds.min -= reach;
         bounds.max += reach;
-        return widen_by_forces(bounds, longest_life, params);
+        return widen_by_forces(bounds, longest_life, velocity_reach{}, params);
     }
     // The acceleration moves every particle the same way: stretch the box toward where it carries them.
     bounds.min += math::min(drift, math::vec3(0.0f));
     bounds.max += math::max(drift, math::vec3(0.0f));
-    return widen_by_forces(bounds, longest_life, params);
+    return widen_by_forces(bounds, longest_life, get_velocity_reach(history, longest_life, params), params);
 }
 
 } // namespace ps_soa

@@ -29,6 +29,9 @@ public:
     /// filtered fetch.
     auto sample(const math::vec3& uvw) const -> math::vec3;
 
+    /// The most the field changes per tile along its diagonal, the way turbulence scrolls it.
+    auto get_steepest_scroll() const -> float;
+
     /// Voxels in x-fastest order.
     auto get_voxels() const -> const std::vector<math::vec3>&;
 
@@ -36,6 +39,7 @@ private:
     auto voxel(int32_t x, int32_t y, int32_t z) const -> const math::vec3&;
 
     std::vector<math::vec3> voxels_;
+    float steepest_scroll_ = 0.0f;
 };
 
 /// The one noise volume every emitter shares (built on first use).

@@ -30,6 +30,8 @@ public:
     void add(double time, const math::vec3& position, float speed, float lifespan, float size, float whole_life);
     /// Largest particle of the live buckets (0 when empty).
     auto get_max_size() const -> float;
+    /// Fastest launch of the live buckets' particles (0 when empty).
+    auto get_max_speed() const -> float;
     /// Shortest lifetime, from birth, of the live buckets' particles (0 when empty).
     auto get_shortest_life() const -> float;
     /// Drops the buckets whose particles are all dead at @p now.
@@ -80,11 +82,21 @@ struct motion_bounds_params
     math::vec3 force_axis{0.0f, 1.0f, 0.0f};
     math::vec3 force_target{0.0f};
     float force_speed = 0.0f;
+    /// How far along its velocity the bounds hold a particle, both ways, in seconds of that velocity: where the ends of
+    /// a sprite stretched by its motion are. 0 holds the particle's centre alone. Not for particles that bounce, which
+    /// can leave their surface moving any way.
+    float velocity_seconds = 0.0f;
+    /// The fastest the orbit turns, in radians per second, the radial force moves, in metres per second, and the
+    /// converge blend grows, per second.
+    float orbit_rate = 0.0f;
+    float radial_rate = 0.0f;
+    float converge_rate = 0.0f;
 };
 
 /**
  * @brief Bounds, in simulation space, of every particle spawned in @p history (with @p spawn_region,
- * where new ones appear, added). Sizes are not included.
+ * where new ones appear, added), and of the points motion_bounds_params::velocity_seconds along its velocity. Sizes are
+ * not included.
  */
 auto compute_motion_bounds(const spawn_history& history, const math::bbox& spawn_region, const motion_bounds_params& params)
     -> math::bbox;

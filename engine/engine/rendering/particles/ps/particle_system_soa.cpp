@@ -578,24 +578,25 @@ public:
         return longest_life;
     }
 
-    /// The fastest launch of the particles spawned lately, in the simulation space's lengths per second.
-    auto get_fastest_launch() const -> float
-    {
-        float launch = 0.0f;
-        for(const auto& bucket : history_.get_buckets())
-        {
-            launch = math::max(launch, bucket.max_speed);
-        }
-        return launch;
-    }
-
     /// The fastest a particle can move in the world, in metres per second: its launch at the speed curve's peak, stretched
     /// as a local-space emitter's transform stretches its path, plus what the acceleration adds over a life, at the
     /// easing's fastest rate, and what the forces add.
     auto get_top_speed() const -> float
     {
-        return get_fastest_launch() * get_simulation_stretch(params_) * params_.speed_bound.x +
+        return history_.get_max_speed() * get_simulation_stretch(params_) * params_.speed_bound.x +
                get_world_acceleration(params_) * get_longest_life() * params_.speed_bound.y + params_.force_speed;
+    }
+
+    /// The fastest the turbulence's scroll moves a particle in the world, in metres per second (evaluate_particle).
+    auto get_turbulence_speed() const -> float
+    {
+        if(params_.turbulence.w <= 0.0f)
+        {
+            return 0.0f;
+        }
+        const float change = get_particle_noise().get_steepest_scroll() * math::abs(params_.turbulence.z);
+        // The reach is of two samples that differ by all they can, and so is the change over a velocity step at most.
+        return 0.5f * params_.turbulence.w * math::min(change, 2.0f / turbulence_velocity_step);
     }
 
     /// The longest a trail of the emitter can be in the world, in metres: what the fastest particle covers in the
@@ -1993,18 +1994,23 @@ private:
             distance = math::max(distance, math::length(is_local ? basis * to_target : to_target));
         }
         const lut_ranges ranges = luts_ ? luts_->ranges : lut_ranges{};
-        // The shortest life a live particle has: what the emitter gives, or less where a burst or a contact cut it.
-        const float authored_life = math::min(desc.motion.lifetime.min, desc.motion.lifetime.max);
-        const float live_life = history_.get_shortest_life();
-        const float shortest_life = math::max(live_life > 0.0f ? math::min(live_life, authored_life) : authored_life, k_min_particle_lifespan);
         params.force_speed = (math::abs(params.forces.x) * ranges.orbit_factor_max * radius +
                               math::abs(params.forces.y) * ranges.radial_factor_max) *
                                  get_simulation_stretch(params) +
                              get_turned_speed_gain(params);
         if(params.forces.z != 0.0f)
         {
-            params.force_speed += distance * ranges.converge_slope_max / shortest_life;
+            params.force_speed += distance * ranges.converge_slope_max / get_shortest_life(desc);
         }
+    }
+
+    /// The shortest life a live particle has, in seconds: what the emitter gives, or less where a burst or a contact cut
+    /// it.
+    auto get_shortest_life(const emitter_desc& desc) const -> float
+    {
+        const float authored_life = math::min(desc.motion.lifetime.min, desc.motion.lifetime.max);
+        const float live_life = history_.get_shortest_life();
+        return math::max(live_life > 0.0f ? math::min(live_life, authored_life) : authored_life, k_min_particle_lifespan);
     }
 
     /// The most a length of @p params' simulation space is stretched on its way to the world: 1 for a world-space emitter.
@@ -2035,7 +2041,7 @@ private:
         }
         const float largest = math::get_largest_stretch(params.local_to_world);
         const float smallest = math::get_distance_scale(params.local_to_world).smallest;
-        const float launch = get_fastest_launch() * math::max(largest - smallest, 0.0f);
+        const float launch = history_.get_max_speed() * math::max(largest - smallest, 0.0f);
         const math::vec3 along = params.force_axis * math::dot(params.acceleration, params.force_axis);
         const float turned = math::min(math::length(params.acceleration) * largest,
                                        math::length(math::mat3(params.local_to_world) * along) +
@@ -2463,19 +2469,24 @@ private:
         return true;
     }
 
-    /// The world-space box the particles' centres stay in along their paths.
-    auto compute_center_bounds(const emitter_desc& desc, emitter_feature features, const emitter_transform_state& transform) -> math::bbox
+    /// The simulation-space box new particles appear in.
+    static auto get_spawn_region(const emitter_desc& desc, const math::transform& world) -> math::bbox
     {
-        const math::transform& world = transform.current;
         const math::bbox unit = get_unit_spawn_region(desc.emission);
         const math::vec3 corner_a = (desc.emission.shape_position + unit.min) * desc.emission.shape_scale;
         const math::vec3 corner_b = (desc.emission.shape_position + unit.max) * desc.emission.shape_scale;
         math::bbox region(math::min(corner_a, corner_b), math::max(corner_a, corner_b));
-        const bool is_local = desc.motion.space == simulation_space::local;
-        if(!is_local)
+        if(desc.motion.space != simulation_space::local)
         {
             region.mul(world);
         }
+        return region;
+    }
+
+    /// How the emitter's particles move, for the box of their paths.
+    auto make_motion_bounds_params(const emitter_desc& desc, emitter_feature features) const -> motion_bounds_params
+    {
+        const bool is_local = desc.motion.space == simulation_space::local;
         motion_bounds_params motion;
         motion.acceleration = params_.acceleration;
         motion.drag = params_.drag;
@@ -2502,7 +2513,20 @@ private:
             // Read for bounces off scene surfaces alone, which only world-space particles make: the world's lengths are
             // the simulation's then.
             motion.force_speed = params_.force_speed;
+            motion.orbit_rate = math::abs(params_.forces.x) * motion.ranges.orbit_factor_max;
+            motion.radial_rate = radial * motion.ranges.radial_factor_max;
+            motion.converge_rate = motion.converges ? motion.ranges.converge_slope_max / get_shortest_life(desc) : 0.0f;
         }
+        return motion;
+    }
+
+    /// The world-space box the particles' centres stay in along their paths.
+    auto compute_center_bounds(const emitter_desc& desc, emitter_feature features, const emitter_transform_state& transform) -> math::bbox
+    {
+        const math::transform& world = transform.current;
+        const bool is_local = desc.motion.space == simulation_space::local;
+        const math::bbox region = get_spawn_region(desc, world);
+        motion_bounds_params motion = make_motion_bounds_params(desc, features);
         math::bbox bounds = compute_motion_bounds(history_, region, motion);
         // The reach of bounces the CPU does not see grows with the forces' speed: that speed is measured from the
         // paths without them, or the box would feed itself.
@@ -2522,6 +2546,14 @@ private:
             bounds.mul(world);
         }
         return bounds;
+    }
+
+    /// Whether the stretched sprites' long sides lie along how their particles move when the bounds are made: no spin turns
+    /// them, and no bounce turns the particles, which one found later in the frame, or on the GPU, does after that.
+    auto stretches_along_known_paths(const emitter_desc& desc) const -> bool
+    {
+        const math::vec2 none(0.0f);
+        return params_.rotation == none && params_.spin == none && desc.motion.collision != collision_mode::bounce;
     }
 
     void update_bounds(const emitter_desc& desc, emitter_feature features, const emitter_transform_state& transform)
@@ -2560,15 +2592,29 @@ private:
             size *= math::max(desc.appearance.size_by_speed_multiplier.min, desc.appearance.size_by_speed_multiplier.max);
         }
         size *= params_.system_scale;
+        const float axis_peak = has_feature(features, emitter_feature::size_axis_curve) && luts_ ? luts_->ranges.size_axis_peak : 1.0f;
         math::vec2 quad(size);
         if(desc.render.render_mode == render_mode::stretched)
         {
-            quad.y = size * params_.stretch_length_scale + get_top_speed() * params_.stretch_speed_scale;
+            quad.y = size * params_.stretch_length_scale + get_turbulence_speed() * params_.stretch_speed_scale;
+            if(stretches_along_known_paths(desc))
+            {
+                motion_bounds_params motion = make_motion_bounds_params(desc, features);
+                // Half the length the speed adds, pushed by the pivot, lies each way along the velocity.
+                motion.velocity_seconds =
+                    0.5f * math::abs(params_.stretch_speed_scale * params_.size_axes.y) * axis_peak * params_.pivot_pad;
+                bounds = compute_motion_bounds(history_, get_spawn_region(desc, transform.current), motion);
+                if(desc.motion.space == simulation_space::local)
+                {
+                    bounds.mul(transform.current);
+                }
+            }
+            else
+            {
+                quad.y += get_top_speed() * params_.stretch_speed_scale;
+            }
         }
-        if(has_feature(features, emitter_feature::size_axis_curve) && luts_)
-        {
-            quad *= luts_->ranges.size_axis_peak;
-        }
+        quad *= axis_peak;
         // The cull radius holds the turbulence's reach too.
         const float extent = get_particle_cull_radius(quad, params_);
         bounds.min -= math::vec3(extent);

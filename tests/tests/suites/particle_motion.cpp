@@ -543,6 +543,19 @@ void test_turbulence()
     const math::vec3 probe(0.31f, 0.72f, 0.13f);
     check(math::length(noise.sample(probe) - noise.sample(probe + math::vec3(1.0f, -1.0f, 2.0f))) < 1.0e-5f,
           "the turbulence noise tiles");
+    // Lines along the scroll's direction, from points spread over the tile.
+    constexpr float span = 1.0f / 256.0f;
+    float steepest = 0.0f;
+    for(uint32_t i = 0; i < 20000; ++i)
+    {
+        const math::vec3 from = math::fract(math::vec3(0.7548777f, 0.5698403f, 0.3247180f) * float(i));
+        const math::vec3 to = from + math::vec3(ps_soa::turbulence_scroll_axis * span);
+        steepest = math::max(steepest, math::length(noise.sample(to) - noise.sample(from)) / span);
+    }
+    const float allowed = noise.get_steepest_scroll();
+    check(allowed >= steepest * 0.999f && allowed <= steepest * 3.0f,
+          "the turbulence noise changes by at most " + std::to_string(allowed) + " a tile along its scroll, and does by " +
+              std::to_string(steepest));
     constexpr float strength = 0.75f;
     auto calm = base_desc();
     calm.emission.use_fixed_seed = true;
@@ -678,7 +691,9 @@ auto measure_top_speed(ps_soa::emitter_desc desc, const math::vec3& scale, const
     desc.emission.shape_scale = math::vec3(0.01f);
     desc.motion.space = ps_soa::simulation_space::local;
     desc.render.render_mode = ps_soa::render_mode::stretched;
-    // Sprites of no width, as long as their speed alone makes them.
+    // Sprites of no width, as long as their speed alone makes them, turned across the motion: they may lie any way, so
+    // the bounds grow by the top speed's length on every side.
+    desc.render.start_rotation = frange_t(90.0f, 90.0f);
     desc.appearance.size_axes = math::vec3(0.0f, 1.0f, 1.0f);
     desc.render.stretch_length_scale = 0.0f;
     speed_outcome outcome;
@@ -750,6 +765,185 @@ void test_top_speed_of_an_unevenly_scaled_emitter()
     homing.motion.orbit_speed = 45.0f;
     homing.motion.force_axis = math::vec3(1.0f, 0.0f, 0.0f);
     check_speed(measure_top_speed(homing, flat, math::vec3(0.0f), math::vec3(0.0f, 5.0f, 0.0f)), 3.0f, "an orbit on the way to a target");
+}
+
+/// The box of the ends of @p run's stretched sprites, each along its particle's velocity in the world.
+auto get_sprite_ends(const emitter_run& run) -> math::bbox
+{
+    std::vector<ps_soa::particle_state> states;
+    std::vector<float> sizes;
+    ps_soa::get_particle_states(run.handle, states);
+    ps_soa::get_particle_sizes(run.handle, sizes);
+    math::bbox ends;
+    ends.reset();
+    for(size_t i = 0; i < states.size(); ++i)
+    {
+        const float speed = math::length(states[i].velocity);
+        const float length = sizes[i] * run.desc.render.stretch_length_scale + speed * run.desc.render.stretch_speed_scale;
+        const math::vec3 half = speed > 1.0e-6f ? states[i].velocity * (0.5f * length / speed) : math::vec3(0.0f);
+        ends.add_point(states[i].position - half);
+        ends.add_point(states[i].position + half);
+    }
+    return ends;
+}
+
+/// The bounds of a stretched emitter hold its sprites from end to end, whatever moves its particles: every mix of the
+/// forces, gravity, drag, an easing, a speed curve, turbulence and bounces, in both simulation spaces, unevenly scaled and
+/// turning.
+void test_stretched_bounds_hold_every_sprite()
+{
+    constexpr uint32_t mixes = 512;
+    const math::vec3 scales[] = {math::vec3(1.0f), math::vec3(4.0f, 1.0f, 0.5f), math::vec3(3.0f, 0.1f, 3.0f), math::vec3(-0.5f, 2.0f, 1.0f)};
+    const math::vec3 axes[] = {math::vec3(0.0f, 1.0f, 0.0f), math::vec3(1.0f, 1.0f, 0.0f), math::vec3(1.0f, -2.0f, 3.0f)};
+    float farthest = 0.0f;
+    uint32_t farthest_mix = 0;
+    for(uint32_t mix = 0; mix < mixes; ++mix)
+    {
+        const auto has = [mix](uint32_t bit)
+        {
+            return (mix & (1u << bit)) != 0u;
+        };
+        auto desc = base_desc();
+        desc.emission.use_fixed_seed = true;
+        desc.emission.random_seed = mix + 1u;
+        desc.emission.direction_spread = 30.0f;
+        desc.emission.shape_scale = math::vec3(1.0f, 0.5f, 2.0f);
+        desc.emission.shape_position = has(6) ? math::vec3(1.5f, 0.0f, 0.5f) : math::vec3(0.0f);
+        desc.motion.space = has(0) ? ps_soa::simulation_space::local : ps_soa::simulation_space::world;
+        desc.motion.start_speed = frange_t(1.0f, 4.0f);
+        desc.motion.orbit_speed = has(1) ? 200.0f : 0.0f;
+        desc.motion.radial_speed = has(2) ? (has(6) ? -2.0f : 2.0f) : 0.0f;
+        desc.motion.converge = has(3);
+        desc.motion.gravity_scale = has(4) ? 1.0f : 0.0f;
+        desc.motion.drag = has(5) && !has(6) ? 1.5f : 0.0f;
+        desc.motion.motion_easing = has(5) && has(6) ? bx::Easing::OutBack : bx::Easing::Linear;
+        desc.motion.force_axis = axes[mix % 3u];
+        if(has(5) && has(4))
+        {
+            desc.motion.speed_over_life = math::gradient<float>();
+            desc.motion.speed_over_life.add_point(2.0f, 0.0f);
+            desc.motion.speed_over_life.add_point(-0.5f, 1.0f);
+        }
+        if(has(7))
+        {
+            // Slow particles, so what the turbulence adds to their speed is not lost in the rest.
+            desc.motion.start_speed = frange_t(0.0f, 0.2f);
+            desc.motion.turbulence_strength = 0.5f;
+            desc.motion.turbulence_frequency = 1.0f;
+            desc.motion.turbulence_speed = 8.0f;
+        }
+        if(has(8))
+        {
+            desc.motion.collision = ps_soa::collision_mode::bounce;
+            desc.motion.restitution = 0.9f;
+            desc.motion.max_bounces = 4;
+            desc.motion.collision_planes = {math::vec4(0.0f, 1.0f, 0.0f, -1.0f), math::vec4(-0.8f, 0.6f, 0.0f, -4.0f)};
+        }
+        desc.render.render_mode = ps_soa::render_mode::stretched;
+        desc.render.stretch_length_scale = 1.0f;
+        desc.render.stretch_speed_scale = 0.4f;
+        auto run = make_run(128, desc);
+        run.transform.current.set_scale(scales[(mix / 2u) % 4u]);
+        for(int frame = 0; frame < 150; ++frame)
+        {
+            const float t = float(frame) * k_frame_seconds;
+            run.transform.current.set_position(math::vec3(2.0f * t, 0.0f, 0.0f));
+            run.transform.current.set_rotation(math::angleAxis(t * 0.9f, math::normalize(math::vec3(1.0f, 2.0f, 0.5f))));
+            run.transform.converge_target = math::vec3(6.0f - 2.0f * t, 4.0f, 3.0f * std::sin(t));
+            step(run, k_frame_seconds);
+            const math::bbox ends = get_sprite_ends(run);
+            if(ps_soa::get_num_particles(run.handle) == 0)
+            {
+                continue;
+            }
+            math::bbox bounds;
+            ps_soa::get_aabb(run.handle, bounds);
+            const math::vec3 outside = math::max(bounds.min - ends.min, ends.max - bounds.max);
+            const float reach = math::max(outside.x, math::max(outside.y, outside.z));
+            if(reach > farthest)
+            {
+                farthest = reach;
+                farthest_mix = mix;
+            }
+        }
+        ps_soa::destroy_emitter(run.handle);
+    }
+    check(farthest <= 2.0e-3f,
+          "a stretched emitter's bounds hold its sprites: in mix " + std::to_string(farthest_mix) + " one reaches " +
+              std::to_string(farthest) + " m past them");
+}
+
+/// The bounds of a stretched emitter are not much larger than what its sprites cover: they grow along each direction by
+/// what the particles move along it, not by the top speed every way.
+void test_stretched_bounds_stay_close_to_the_sprites()
+{
+    struct close_case
+    {
+        const char* name;
+        float orbit;
+        float gravity;
+        ps_soa::simulation_space space;
+        math::vec3 scale;
+        math::vec3 axis;
+        float most;
+    };
+    const math::vec3 up(0.0f, 1.0f, 0.0f);
+    const math::vec3 tilted(1.0f, 1.0f, 0.0f);
+    const auto world = ps_soa::simulation_space::world;
+    const auto local = ps_soa::simulation_space::local;
+    const close_case cases[] = {
+        {"an orbit on an unevenly scaled emitter", 270.0f, 0.0f, local, math::vec3(4.0f, 1.0f, 1.0f), tilted, 1.25f},
+        {"an orbit in the world", 270.0f, 0.0f, world, math::vec3(1.0f), tilted, 1.25f},
+        {"a fall", 0.0f, 1.0f, world, math::vec3(1.0f), tilted, 1.25f},
+        {"a fall from a flattened emitter", 0.0f, 1.0f, local, math::vec3(3.0f, 0.1f, 3.0f), tilted, 1.25f},
+        {"a fall along the axis of an orbit on a flattened emitter", 270.0f, 1.0f, local, math::vec3(1.0f, 0.1f, 1.0f), up, 1.25f},
+    };
+    for(const auto& close : cases)
+    {
+        auto desc = base_desc();
+        desc.emission.use_fixed_seed = true;
+        desc.emission.random_seed = 5u;
+        desc.emission.particles_per_second = 100.0f;
+        desc.emission.shape_scale = math::vec3(0.1f);
+        desc.emission.shape_position = math::vec3(0.0f, 0.0f, 20.0f);
+        desc.motion.space = close.space;
+        desc.motion.lifetime = frange_t(2.0f, 2.0f);
+        desc.motion.start_speed = frange_t(0.0f, 0.0f);
+        desc.motion.gravity_scale = close.gravity;
+        desc.motion.orbit_speed = close.orbit;
+        desc.motion.force_axis = close.axis;
+        desc.appearance.size_axes = math::vec3(0.0f, 1.0f, 1.0f);
+        desc.render.render_mode = ps_soa::render_mode::stretched;
+        desc.render.stretch_length_scale = 0.0f;
+        desc.render.stretch_speed_scale = 0.5f;
+        auto run = make_run(512, desc);
+        run.transform.current.set_scale(close.scale);
+        math::bbox covered;
+        covered.reset();
+        for(int frame = 0; frame < 400; ++frame)
+        {
+            step(run, k_frame_seconds);
+            if(frame > 150)
+            {
+                const math::bbox ends = get_sprite_ends(run);
+                covered.add_point(ends.min);
+                covered.add_point(ends.max);
+            }
+        }
+        math::bbox bounds;
+        ps_soa::get_aabb(run.handle, bounds);
+        ps_soa::destroy_emitter(run.handle);
+        // A thin side may be off by the shape's own size.
+        const math::vec3 allowed = (covered.max - covered.min) * close.most + math::vec3(0.5f);
+        const math::vec3 size = bounds.max - bounds.min;
+        const math::vec3 sprites = covered.max - covered.min;
+        const auto print = [](const math::vec3& v)
+        {
+            return std::to_string(v.x) + " x " + std::to_string(v.y) + " x " + std::to_string(v.z);
+        };
+        check(math::all(math::lessThanEqual(size, allowed)),
+              std::string(close.name) + ": the bounds are " + print(size) + " m around sprites that cover " + print(sprites) + " m");
+    }
 }
 
 /// The parameters of @p desc at @p age with its forces as the emitter fills them for a world-space emitter at the
@@ -2837,6 +3031,52 @@ void test_collider_contact_at_the_start()
     ps_soa::destroy_emitter(inside.handle);
 }
 
+/// A contact with a collider found late turns a particle aside after the emitter's bounds were made: they hold its
+/// stretched sprite all the same.
+void test_stretched_bounds_hold_a_late_bounce()
+{
+    auto desc = make_collider_desc(ps_soa::collision_mode::bounce);
+    desc.motion.restitution = 1.0f;
+    desc.motion.friction = 0.0f;
+    desc.render.render_mode = ps_soa::render_mode::stretched;
+    desc.render.stretch_length_scale = 0.0f;
+    desc.render.stretch_speed_scale = 0.5f;
+    auto run = make_run(16, desc);
+    // A slope through the origin that rises along x, so a fall leaves it along -x.
+    const math::vec3 normal = math::normalize(math::vec3(-1.0f, 1.0f, 0.0f));
+    const auto slope = [normal](const math::vec3& from, const math::vec3& to, float radius, int, ps_soa::particle_sweep_hit& hit)
+    {
+        const float start = math::dot(from, normal) - radius;
+        const float end = math::dot(to, normal) - radius;
+        hit.starts_touching = start <= 0.0f;
+        if(start <= 0.0f || end >= 0.0f)
+        {
+            return false;
+        }
+        const float share = start / (start - end);
+        hit.distance = math::length(to - from) * share;
+        hit.point = from + (to - from) * share - normal * radius;
+        hit.normal = normal;
+        hit.entity = k_floor_entity;
+        return true;
+    };
+    std::vector<ps_soa::particle_event> events;
+    run_frames(run, 1, slope, events);
+    ps_soa::emit(run.handle, 1, make_exact_emit(math::vec3(0.0f, 5.0f, 0.0f), math::vec3(0.0f), 6.0f));
+    // It passes the slope a second on, while no cast is made.
+    run_frames(run, 63, slope, events, 0);
+    const bool falls_on = events.empty();
+    run_frames(run, 1, slope, events);
+    const math::bbox ends = get_sprite_ends(run);
+    math::bbox bounds;
+    ps_soa::get_aabb(run.handle, bounds);
+    ps_soa::destroy_emitter(run.handle);
+    check(falls_on && events.size() == 1 && ends.max.x - ends.min.x > 3.0f, "the late contact turns the particle aside");
+    check(bounds.min.x <= ends.min.x && bounds.max.x >= ends.max.x,
+          "the bounds reach from " + std::to_string(bounds.min.x) + " to " + std::to_string(bounds.max.x) +
+              " m, the sprite the contact turned from " + std::to_string(ends.min.x) + " to " + std::to_string(ends.max.x));
+}
+
 /// A plane behind a collider: when the casts come late, the plane's contact waits for the stretch before it, so the
 /// collider that stands before the plane is still what the particle touches.
 void test_collider_before_a_plane_wins_late()
@@ -3478,6 +3718,8 @@ void run_particle_motion_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_turbulence_reach_under_skew());
     RUN_CASE(test_stretched_sprites_of_a_scaled_emitter_stay_in_bounds());
     RUN_CASE(test_top_speed_of_an_unevenly_scaled_emitter());
+    RUN_CASE(test_stretched_bounds_hold_every_sprite());
+    RUN_CASE(test_stretched_bounds_stay_close_to_the_sprites());
     RUN_CASE(test_forces());
     RUN_CASE(test_force_bounds_hold_every_particle());
     RUN_CASE(test_force_rows());
@@ -3505,6 +3747,7 @@ void run_particle_motion_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_collider_sweeps_find_the_contact());
     RUN_CASE(test_collider_kill_keeps_the_life());
     RUN_CASE(test_collider_contact_at_the_start());
+    RUN_CASE(test_stretched_bounds_hold_a_late_bounce());
     RUN_CASE(test_collider_before_a_plane_wins_late());
     RUN_CASE(test_collider_sweep_answers());
     RUN_CASE(test_collision_cast_estimate());
