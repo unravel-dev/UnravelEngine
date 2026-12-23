@@ -52,9 +52,8 @@ uniform vec4 u_ssil_params2;
 #define u_env_intensity   u_ssil_params2.w
 
 uniform vec4 u_ssil_params3;
-/// Metres of thickness a surface gains on top of u_depth_tolerance, growing with the hit's
-/// distance up to u_max_distance: a fixed band rejects far hits, whose texels span more depth,
-/// and leaks environment light through them.
+/// Metres of tolerance a ray gains on top of u_depth_tolerance over u_max_distance, in proportion to
+/// its length: a long ray that is rejected behind an occluder leaks environment light through it.
 #define u_thickness       u_ssil_params3.x
 
 /// The share of the screen, per axis, over which hits near its edges fade to the environment.
@@ -247,7 +246,7 @@ void main()
     int strata_base = stratum * ray_count;
 
     rt_screen_options trace_options =
-        rt_make_screen_options(s_hiz, max_steps, u_depth_tolerance + u_thickness, 0.0);
+        rt_make_screen_options(s_hiz, max_steps, RT_SCREEN_ANY_THICKNESS, 0.0);
 
     LOOP for(int i = 0; i < ray_count; ++i)
     {
@@ -273,8 +272,9 @@ void main()
             GBufferDataNormalMetalRoughness hit_nd =
                 DecodeGBufferNormalMetalRoughnessLod(hit.position.xy, s_normal, 0.0);
             vec3 vs_hit_normal = mul(u_view, vec4(hit_nd.world_normal, 0.0)).xyz;
-            float confidence = rt_screen_hit_confidence(hit, vs_hit, vs_to_hit, vs_hit_normal, 0.0, effective_tol) *
-                               rt_screen_border_fade(hit.position.xy, SSIL_BORDER_BAND);
+            float confidence =
+                rt_screen_hit_confidence(s_hiz, hit, vs_hit, vs_to_hit, vs_hit_normal, effective_tol) *
+                rt_screen_border_fade(hit.position.xy, SSIL_BORDER_BAND);
 
             BRANCH
             if(confidence > 0.0)

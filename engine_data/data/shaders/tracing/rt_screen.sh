@@ -285,18 +285,26 @@ float rt_screen_depth_step(sampler2D hiz, rt_screen_hit hit)
 }
 
 /// How far a hit can be trusted, in [0, 1], for a caller that takes the image at the hit for what the ray meets:
-/// 0 where the surface there faces away from the ray (the image shows its other side); full where the ray passes at most @p full_gap metres behind the surface, falling to 0 at @p max_gap.
-/// @p view_ray is the way from the ray's origin to @p view_hit, the hit in view space, @p view_normal the surface's
-/// normal there.
-float rt_screen_hit_confidence(rt_screen_hit hit, vec3 view_hit, vec3 view_ray, vec3 view_normal, float full_gap,
-                               float max_gap)
+/// 0 where the surface there faces away from the ray (the image shows its other side) or where the ray passes
+/// @p tolerance metres or more behind it, on top of the surface's own depth step (rt_screen_depth_step). Full up to half
+/// the tolerance: a ramp from 0 would show a small gap as a hit half taken. The hit comes from a trace with
+/// RT_SCREEN_ANY_THICKNESS. @p view_ray is the way from the ray's origin to @p view_hit, the hit in view space,
+/// @p view_normal the surface's normal there, @p hiz the pyramid the ray was traced through.
+float rt_screen_hit_confidence(sampler2D hiz, rt_screen_hit hit, vec3 view_hit, vec3 view_ray, vec3 view_normal,
+                               float tolerance)
 {
 	if(dot(view_ray, view_normal) > 0.0)
 	{
 		return 0.0;
 	}
 	float gap = length(view_hit - computeViewSpacePosition(hit.position.xy, hit.surface_depth));
-	return 1.0 - smoothstep(full_gap, max_gap, gap);
+	BRANCH
+	if(gap > 0.5 * tolerance)
+	{
+		// The gap may be the surface's own slope, which only the texels around the hit tell.
+		gap -= rt_screen_depth_step(hiz, hit);
+	}
+	return 1.0 - smoothstep(0.5 * tolerance, tolerance, gap);
 }
 
 /// Equal steps along a screen ray over a depth buffer. The caller's loop judges each sample and ends the walk:

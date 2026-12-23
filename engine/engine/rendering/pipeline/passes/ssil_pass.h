@@ -70,11 +70,11 @@ public:
     {
         int max_rays = 4;
         int max_steps = 64;
+        /// Metres a ray may pass behind a surface it meets, on top of the surface's slope.
         float depth_tolerance = 0.15f;
-        /// Extra view-space hit-acceptance band ("thickness"), added on top of
-        /// depth_tolerance and scaled by hit distance. Far hits resolve against coarser
-        /// Hi-Z depth, so a fixed band over-rejects them and leaks the environment fallback
-        /// through occluders; raising thickness closes that leak (too high over-occludes).
+        /// Metres of tolerance added for long rays, in proportion to the ray's length up to
+        /// max_distance: a long ray rejected behind an occluder leaks the environment
+        /// fallback through it (too high over-occludes).
         float thickness = 0.5f;
         /// Gain on the on-screen indirect BOUNCE only (the environment-miss fallback stays
         /// at probe intensity). 1.0 is the physically-matched single-bounce strength, but

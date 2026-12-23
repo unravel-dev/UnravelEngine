@@ -111,18 +111,7 @@ float ValidateHit(rt_screen_hit hit, vec3 vs_hit, vec3 vs_ray_origin, float dept
     GBufferDataNormalMetalRoughness normal_data = DecodeGBufferNormalMetalRoughnessLod(hit.position.xy, s_normal, 0.0);
     vec3 vs_normal = mul(u_view, vec4(normal_data.world_normal, 0.0)).xyz;
     vec3 vs_ray_dir = vs_hit - vs_ray_origin;
-    // Full confidence up to half the tolerance: a ramp from 0 would show a small gap as a reflection half blended over
-    // the layer beneath it.
-    float confidence =
-        rt_screen_hit_confidence(hit, vs_hit, vs_ray_dir, vs_normal, 0.5 * depth_tolerance, depth_tolerance);
-    BRANCH
-    if(confidence < 1.0)
-    {
-        // The gap may be the surface's own slope, which reads the texels around the hit.
-        float depth_step = rt_screen_depth_step(s_hiz, hit);
-        confidence = rt_screen_hit_confidence(hit, vs_hit, vs_ray_dir, vs_normal, 0.5 * depth_tolerance + depth_step,
-                                              depth_tolerance + depth_step);
-    }
+    float confidence = rt_screen_hit_confidence(s_hiz, hit, vs_hit, vs_ray_dir, vs_normal, depth_tolerance);
 
     // One band for all four edges, only as wide as the transition where rays leave the screen needs: reflections from
     // deeper inside show at full strength.

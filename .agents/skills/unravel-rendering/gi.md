@@ -206,8 +206,9 @@ Update gates (what refreshes each store):
   caller rejects a hit. `rt_next_screen_sample` walks a depth buffer in equal steps and leaves the verdict on each sample
   to the caller's loop (contact shadows, the reflections' distant trace). A hit stops up to one texel's change of depth
   behind the surface it meets, metres on a ceiling seen from afar at a flat angle: a tolerance fixed in metres loses
-  those hits, and one raised until it keeps them takes rays that pass behind objects for hits. SSR adds
-  `rt_screen_depth_step` to its tolerance, after the march. The march's loop is sensitive: a texture size
+  those hits, and one raised until it keeps them takes rays that pass behind objects for hits. SSR and SSIL trace
+  with `RT_SCREEN_ANY_THICKNESS` and judge the hit after the march with `rt_screen_hit_confidence`, which adds the
+  surface's own `rt_screen_depth_step` to their tolerance. The march's loop is sensitive: a texture size
   query, a clamp or one more value carried around it costs SSR and SSIL several percent, so time those two after a
   change to it.
 - Ray lists: a compute pass hands the rays it leaves unanswered, or the hits it leaves unlit, to the next one through

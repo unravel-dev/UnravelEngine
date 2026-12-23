@@ -171,7 +171,11 @@ REFLECT_INLINE(ssil_pass::ssil_settings)
             entt::attribute{"pretty_name", "Depth Tolerance"},
             entt::attribute{"min", 0.01f},
             entt::attribute{"max", 1.0f},
-            entt::attribute{"tooltip", "Depth tolerance for hit validation"},
+            entt::attribute{"tooltip",
+                            "How far behind a surface, in metres, a ray may pass and still take its light. The slope of "
+                            "surfaces seen at a flat angle is added on its own. Rays that pass deeper take the "
+                            "environment's light, so lower values let it leak in behind objects, and higher values "
+                            "darken the space behind them."},
         })
         .data<&ssil_settings::thickness>("thickness"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -179,7 +183,11 @@ REFLECT_INLINE(ssil_pass::ssil_settings)
             entt::attribute{"pretty_name", "Thickness"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 2.0f},
-            entt::attribute{"tooltip", "Extra view-space hit-acceptance band added on top of Depth Tolerance, scaled by hit\ndistance. Far hits resolve against coarser Hi-Z depth, so a fixed band over-rejects\nthem and leaks the environment fallback through occluders. Raising thickness closes\nthat leak. Too high over-occludes (darkening). 0 = fixed band only."},
+            entt::attribute{"tooltip",
+                            "Extra tolerance for long rays, in metres. It is added to Depth Tolerance in proportion to "
+                            "the ray's length and reaches this value at Max Distance. Higher values stop the "
+                            "environment's light from leaking in behind distant objects, and too high a value darkens "
+                            "the scene. At 0 only Depth Tolerance counts."},
         })
         .data<&ssil_settings::brightness>("brightness"_hs)
         .custom<entt::attributes>(entt::attributes{
