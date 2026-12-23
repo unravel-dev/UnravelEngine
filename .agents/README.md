@@ -48,27 +48,29 @@ table is where the ownership of directories is written down.
 
 | Area | Skill | Owns |
 |------|-------|------|
-| Renderer, pipeline, passes, shaders, GI, shadows, post | `unravel-rendering` | `engine/engine/rendering/**`, `engine/core/graphics/**`, `engine_data/data/shaders/**`, `editor_data/data/shaders/**` |
+| Renderer, pipeline, passes, shaders, GI, shadows, post, terrain and foliage drawing, path tracer | `unravel-rendering` | `engine/engine/rendering/**`, `engine/core/graphics/**`, `engine_data/data/shaders/**`, `editor_data/data/shaders/**`, `engine/engine/terrain/**`, `engine/engine/foliage/**`, `editor/editor/rendering/**` |
 | Material graphs, `.mat`, material instances | `unravel-materials` | `engine/engine/rendering/material_graph/**`, `editor/editor/hub/panels/material_graph_panel/**`, `editor_data/data/material_graphs/**`, `engine_data/data/shaders/material_graph/**` |
 | ECS, components, systems, scenes, play mode, events | `unravel-ecs-component` | `engine/engine/ecs/**`, `engine/engine/meta/ecs/**`, `engine/engine/play_mode.*`, `engine/engine/events.h`, `engine/engine/engine.cpp` |
 | Editor UI: panels, inspectors, gizmos, undo | `unravel-editor-panel` | `editor/editor/hub/**`, `editor/editor/imgui/**`, `editor/editor/editing/**` |
-| Assets: import, compile, `.meta`, loading, content packages | `unravel-assets` | `engine/engine/assets/**`, `editor/core/asset_compiler/**`, `editor/editor/assets/**`, `editor/core/packages/**` |
+| Assets: import, compile, `.meta`, loading, content packages, video clips | `unravel-assets` | `engine/engine/assets/**`, `editor/core/asset_compiler/**`, `editor/editor/assets/**`, `editor/core/packages/**`, `engine/engine/video/**` |
 | Prefabs | `unravel-prefabs` | `engine/engine/ecs/prefab.h`, `engine/engine/ecs/components/prefab_component.*`, `editor/editor/editing/prefab_*` |
-| C# scripting, dotnetpp | `unravel-scripting` | `engine/engine/scripting/**`, `engine_data/data/scripts/**`, `deps/dotnetpp/**` |
+| C# scripting, editor scripts, dotnetpp | `unravel-scripting` | `engine/engine/scripting/**`, `engine_data/data/scripts/**`, `editor/editor/scripting/**`, `editor_data/data/scripts/**`, `deps/dotnetpp/**` |
 | Physics | `unravel-physics` | `engine/engine/physics/**` |
 | Animation | `unravel-animation` | `engine/engine/animation/**`, `editor/editor/hub/panels/animation_panel/**` |
 | Audio, audiopp | `unravel-audio` | `engine/engine/audio/**`, `deps/audiopp/**` |
 | Navigation | `unravel-navigation` | `engine/engine/navigation/**`, `editor/editor/navigation/**`, `editor/editor/hub/panels/navigation_panel/**`, `engine_data/data/scripts/scene/navigation/**` |
 | In-game UI (RmlUi) | `unravel-ui-rmlui` | `engine/engine/ui/**`, `engine_data/data/ui/**` |
-| Build, tests, CI | `unravel-build-verify` | `CMakeLists.txt`, `CMakePresets.json`, `cmake/**`, `.github/**`, `tests/**` |
+| Build, tests, CI | `unravel-build-verify` | `CMakeLists.txt`, `CMakePresets.json`, `cmake/**`, `.github/**`, `tests/**`, `game/web/**` |
 | Bugs, crashes, profiling, measuring | `unravel-debugging` | `engine/engine/profiler/**`, `editor/editor/hub/panels/profiler_panel/**` |
 | Driving the editor through MCP; MCP server code | `unravel-editor-mcp` | `editor/editor/system/mcp/**`, `editor/editor/system/mcp_manager.*`, `editor_data/data/mcp/**` |
 | Designs that cross several areas | `unravel-architect` | - |
 
 No skill yet (AGENTS.md and the code are the reference): deploy (`editor/core/deploy/`,
 `editor/editor/deploy/`), the project audit (`editor/core/audit/`, `editor/editor/audit/`), the
-web player (`engine/engine/web/`), update check,
-`engine/core/` utilities, input, settings, threading, `deps/ospp`, `deps/threadpp`, `deps/hpp`.
+web runtime (`engine/engine/web/`), the terrain and foliage editing tools (`editor/editor/terrain/`,
+`editor/editor/foliage/`), saves, permissions, layers, the hub's projects and samples, update check,
+`engine/core/` utilities, input, settings, threading, `deps/ospp`, `deps/threadpp`, `deps/hpp`,
+`deps/filedialog`.
 
 ## When the user corrects an agent
 
@@ -78,5 +80,4 @@ web player (`engine/engine/web/`), update check,
    be missed.
 3. Say in the reply which file got the line, so the user sees it in the diff.
 
-The old lessons log in `tasks/` is an archive; its durable rules moved into the skills and
-AGENTS.md. New corrections do not go there.
+Corrections do not go to `tasks/`, which is not in git.

@@ -60,6 +60,9 @@ engine:/data/scripts/samples/SampleHudController.cs.
 - One element cannot run a keyframe animation and a transition on the same property:
   a transform animation started while a hover/press transform transition is running
   is dropped with "Could not animate property". Put the animation on a wrapper.
+- Keep opacity between 0 and 1 while it animates. An easing that overshoots (back-out,
+  elastic-out) takes it past 1, and the colours wrap for a few frames: gold turns green,
+  white turns cyan. Fade with cubic-out, and give the overshoot of a pop to scale.
 - Never put focus: none on anything clickable, or on an ancestor of it (focus is
   inherited). A click goes to the nearest element that can take focus, so a click
   listener under focus: none never fires; mousedown and mouseup still do. The log

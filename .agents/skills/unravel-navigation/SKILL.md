@@ -51,11 +51,10 @@ Play
 - The world changes only at the commit point (`frame_update_priority::navigation_sync`, before
   scripts), and once in `on_play_begin`. Queries run on the main thread or inside the frame's
   read scope; from another thread they fail with a sentence.
-- A Nav Area that appears or moves in play rebuilds nothing: it is a cost overlay, and a
-  polygon takes the overlay's area whole when the shape covers half of it or it holds a fifth
-  of the shape. Over large polygons that marks far more ground than the shape. Give a place
-  where a cost area appears its own polygons by baking an area that costs 1 under it, one
-  other than Walkable (area 0 splits no polygons).
+- A Nav Area that appears or moves in play rebuilds nothing: it is a cost overlay over whole
+  polygons, so over large ones it marks far more ground than its shape. Give a place where a
+  cost area appears its own polygons by baking an area that costs 1 under it, one other than
+  Walkable (area 0 splits no polygons).
 - The baked tiles hold the areas as play found them, and a scene loaded in play with volumes
   of its own brings its areas as they were baked: neither gets an overlay until it moves. The
   scene is told by the area's root (`find_scene_group`). An area saved switched off is left
@@ -73,18 +72,14 @@ Crowd
 - Nav Agents and `NavGroup` members are agents of one crowd (`nav_crowd`), stepped in parallel
   phases after scripts (`frame_update_priority::navigation_crowd`). A command takes effect at
   the next step.
-- Agents that follow one target share one search outward from it (a goal field), and a
-  follower that walks into the pack round the target stops there: packs settle round the
-  target without a surround mode.
-- The goal field steps back across links, from where a link lands to where it leaves:
-  a polygon's own links name a one-way link only where it starts, so the field finds
-  them through the links that land in each tile it reaches (`crowd_field_links`). A
-  follower's corridor never ends on a link's polygon: Detour moves over a link only
-  with the polygon it lands on.
-- A `NavGroup` member has a number; `Add` takes the lowest free one, and `GetPositions` and
-  `GetVelocities` write at each member's number, leaving numbers not in use as they were.
-  Members have no entities: a script draws them (`Graphics.DrawMeshInstanced`), which skips
-  the per-entity costs of models (GI surface cards, shadow casters, transforms).
+- At least `crowd_field_followers` agents that follow one target share one search outward from
+  it (a goal field), and a follower that walks into the pack round the target stops there: packs
+  settle round the target without a surround mode.
+- The goal field steps back across links through the links that land on each polygon it reaches
+  (`nav_poly_index::get_landings`). A follower's corridor never ends on a link's polygon: Detour
+  moves over a link only with the polygon it lands on.
+- A `NavGroup` member is a number (`NavGroup.cs` says how they are given), not an entity: a
+  script draws the members with `Graphics.DrawMeshInstanced`.
 - Agents farther than `crowd_detail_distance` from every view step every fourth frame.
 - A walking agent keeps its corridor until a tile under it changes, or an area overlay makes a
   polygon of it cost more or keeps it off: then it searches again. Straightening the corridor
@@ -146,10 +141,9 @@ deploy: nav_cook builds a stale volume whose sources load, reports one never bui
 
 ## Verify
 
-- Build `editor` and `tests` in both trees; run the suites "navigation format", "navigation
-  build", "navigation query", "navigation runtime", "navigation crowd" and "navigation links",
-  one `--suite` each. The query suite's check count varies between runs (one per frame of its
-  frame loop); its failures do not.
+- Build `editor` and `tests` in both trees and run `unravel-tests --suite navigation`: every
+  navigation suite ("navigation bench" runs only with `--bench`). The query suite's check count
+  varies between runs; its failures do not.
 - In an editor of your own (`unravel-editor-mcp`): `editor_wait_for {"navigation_ready":true}`,
   save, play, and read `nav_get_status` (its `runtime` field) and `nav_get_agents`.
 - The Navigation sample (`UnravelEngine-Sample-Navigation`) proves the features station by

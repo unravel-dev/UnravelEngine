@@ -12,14 +12,16 @@ description: >-
 Covers the in-game UI under `engine/engine/ui/` (system, document component, RmlUi backend,
 element queries) and the engine's own documents in `engine_data/data/ui/`. Writing a game's
 documents and style sheets (dp, media queries, data models, controls) is the MCP guide
-`editor_data/data/mcp/skills/ui.md`; the editor's own UI is ImGui (`unravel-editor-panel`).
+`editor_data/data/mcp/skills/ui.md`, whose rules hold for the engine's own documents too: "RCSS
+is not CSS" for clicks that never arrive, "Fitting every screen" for a new layout. The editor's
+own UI is ImGui (`unravel-editor-panel`).
 
 ## Gotchas
 
-- Every document gets the engine's base sheet (`engine_data/data/ui/rml.rcss`) without a link:
-  `PreloadStylesheetPlugin` (`RmlUi_Backend_Engine.cpp`) merges it in front of the document's
-  own sheets as it loads. `ElementDocument::ReloadStyleSheet` rebuilds the sheet from the
-  document's links alone and drops it; `load_ui_document` calls it, so only linking documents get it.
+- A document must link the engine's base sheet (`engine_data/data/ui/rml.rcss`).
+  `PreloadStylesheetPlugin` (`RmlUi_Backend_Engine.cpp`) merges it as a document loads, but
+  `load_ui_document` then calls `ReloadStyleSheet`, which rebuilds the sheet from the document's
+  links alone and drops it.
 - Documents reload only outside play mode (`update_ui_document_common` checks the play
   state), while changed textures refresh during play (`refresh_changed_textures`): an atlas
   re-packed mid-play shows its new pixels at the old rectangles. UI changes are pushed with
@@ -28,16 +30,8 @@ documents and style sheets (dp, media queries, data models, controls) is the MCP
   screen-space context the window's display scale (`get_display_scale`, SDL's pixel density
   x content scale, what RmlUi's own SDL platform feeds), or `dpi /
   rendering_system::game_view_device::BASE_DPI` under a Game panel device preset. A
-  world-space context stays at 1: its document is measured against its render target.
-- Nothing scales `dp` from a script: multiplying by `Screen.dpi` or `pixelsPerDp` counts the
-  density twice (a HUD covering a phone's whole screen). A player-facing interface size
-  multiplies the body's `font-size` with the layout in `rem`.
-- RmlUi `@media (max-width: 500dp)` compares context pixels against the computed length, so it
-  works in dp; `resolution` compares the dp ratio. Queries take `and` but no comma list.
-- `focus: none` on a clickable element or an ancestor (focus is inherited): RmlUi sends
-  `click` to the nearest element that can take focus, so the listener never fires while
-  `mousedown` / `mouseup` still do. `ui_bindings.cpp` warns when a click listener is added to
-  such an element.
+  world-space context stays at 1: its document is measured against its render target. The
+  `resolution` media query compares this ratio, not pixels. No script scales `dp`.
 - The UI keeps a pointer press from the game only over content (`is_ui_content_at` in
   `ui_element_queries.h`): something painted (text, background, border, decorator, backdrop
   filter, inside rounded corners, not `pointer-events: none`), or an element under the point
@@ -50,10 +44,9 @@ documents and style sheets (dp, media queries, data models, controls) is the MCP
 - RmlUi text elements have a zero-size box: text is hit through `GetLines()` and the font's
   ascent and descent at the element's offset, never the element box. RmlUi opacity is
   inherited, not multiplied: an element's own computed opacity is its paint factor.
-- RmlUi's `Colour::ToPremultiplied` casts to bytes without a clamp, so an opacity animated past
-  1 by an overshooting easing (`back-out`, elastic) wraps colour channels for a few frames
-  (gold turns green, white turns cyan). Keyframes with opacity use non-overshooting easings
-  (`cubic-out`); a pop animates scale. `deps/3rdparty` stays unchanged.
+- RmlUi's `Colour::ToPremultiplied` does not clamp, so an opacity animated past 1 wraps colour
+  channels; `deps/3rdparty` stays unchanged, and documents avoid it
+  ([ui.md](../../../editor_data/data/mcp/skills/ui.md), "RCSS is not CSS").
 - A red "!" at the top right of a game capture is the RmlUi debugger beacon, lit by any logged
   RmlUi error until the editor restarts.
 - A world-space document reads from its entity's local -z (`get_document_to_world`): an
@@ -77,11 +70,11 @@ documents and style sheets (dp, media queries, data models, controls) is the MCP
 ## How it works
 
 - Each `ui_document_component` owns an RmlUi context and its document (`.rhtml`, a `ui_tree`
-  asset, with `.rcss` style sheets as dependencies; the engine's base sheet is
-  `engine_data/data/ui/rml.rcss`). `ui_system::update_ui_documents` loads, reloads and shows
-  or hides documents; the render path then updates and draws screen-space documents through
-  one layer stack per view, and world-space documents straight into the scene or into their
-  own framebuffer.
+  asset, with `.rcss` style sheets as dependencies). `rendering_system` calls
+  `ui_system::update_screen_space` and `update_world_space`, which load, reload and show or hide
+  documents through `update_ui_document_common`; screen-space documents then draw through one
+  layer stack per view, world-space documents straight into the scene or into their own
+  framebuffer.
 - Screen-space overlays draw from the lowest `sort_order` up, and the highest takes pointer
   and keyboard input first; equal orders keep no particular order.
 - `ui_system` takes OS events on `on_os_event` at priority 100. Keys reach a document only
@@ -99,9 +92,6 @@ documents and style sheets (dp, media queries, data models, controls) is the MCP
 
 ## Procedures
 
-- A new screen layout: lengths in dp, `@media` on width and height for the room there is, a
-  `touch` class only for what differs by input (recipe in
-  `editor_data/data/mcp/skills/ui.md`, "Fitting every screen").
 - A UI input bug: MCP `ui_query_elements` at the game-pixel point (path, visibility, rects,
   computed properties), then `ui_click_element`, whose `covered_by` names what took the click.
 - A data-model bug: MCP `ui_get_model` shows the C# side's variables; stale in C# means the

@@ -5,17 +5,15 @@ script `scripts/editor_ctl.py` (Python 3, standard library) does start, wait, ca
 the raw commands below it are for what the script does not cover. `<repo>`, `<project>` and the
 port 27391 are placeholders - pick a port no other session uses.
 
-Contents: [Start](#start), [Call tools](#call-tools),
-[Capture the editor window](#capture-the-editor-window), [Stop](#stop).
-
 ## Start
 
 1. Pick the configured tree whose `bin` has `data/` and `clrpp/` (skill
    `unravel-build-verify`), usually `build/RelWithDebInfo/bin` for speed and `build/Debug/bin`
-   for debugging. Check that no editor runs from that folder:
+   for debugging. Check that no editor runs from that folder; copies of the executable under
+   other names (`unravel-editor.<name>.exe`) count too:
 
    ```powershell
-   Get-CimInstance Win32_Process -Filter "Name='unravel-editor.exe'" | Select-Object ProcessId, ExecutablePath, CommandLine
+   Get-CimInstance Win32_Process -Filter "Name LIKE 'unravel-editor%'" | Select-Object ProcessId, ExecutablePath, CommandLine
    ```
 
 2. Start it and wait until it answers:
@@ -34,9 +32,8 @@ Contents: [Start](#start), [Call tools](#call-tools),
    device must be the ones you meant. A `modal` in it is a dialog the editor waits on
    (`editor_answer_modal`).
 
-Without the script: `Start-Process -FilePath "$bin/unravel-editor.exe" -WorkingDirectory $bin
--ArgumentList '-p', '"<project>"', '--mcp-port', '27391' -PassThru`, keep the pid, and poll
-`http://127.0.0.1:27391/health` until it answers `{"ok":true,"service":"unravel-editor-mcp"}`.
+Without the script: start `unravel-editor.exe` with the `bin` folder as its working directory and
+`-p <project> --mcp-port 27391`, keep the pid, and poll `http://127.0.0.1:27391/health`.
 
 ## Call tools
 
@@ -50,16 +47,11 @@ python .agents/skills/unravel-editor-mcp/scripts/editor_ctl.py call viewport_cap
 the tool fails or is refused. `--timeout` (300 s) covers tools that wait (`editor_wait_for` up
 to 120 s, imports 15 s by default).
 
-The protocol underneath: one POST per call to `/mcp`, no session or `initialize` needed.
+Without the script, one POST per call; `"method":"tools/list"` lists the running profile's tools:
 
 ```bash
 curl -s http://127.0.0.1:27391/mcp -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"editor_get_status","arguments":{}}}'
 ```
-
-`"method":"tools/list"` lists the tools of the running profile. The answer is
-`{"result":{"content":[...],"isError":false}}`: the first block's `text` is the tool's result
-(JSON for most tools), a capture adds a block `{"type":"image","data":<base64 PNG>}`. A refused
-call (unknown tool, a developer tool on the user profile) answers `{"error":{...}}` instead.
 
 ## Capture the editor window
 
@@ -90,8 +82,9 @@ python .agents/skills/unravel-editor-mcp/scripts/editor_ctl.py stop --port 27391
 ```
 
 `stop` ends only the pid `start` recorded for that port, with what it started (shader
-compiles, script builds): `taskkill /PID <pid> /T /F` on Windows. List the editor processes
-again to confirm none of yours is left, then read the errors of the run:
+compiles, script builds). List the editor processes again to confirm none of yours is left: after
+a restart into another renderer or physics backend, the one with your `--mcp-port` in its command
+line has another pid, and `stop` does not end it. Then read the errors of the run:
 
 ```bash
 grep -E "\[(error|critical)\]" <repo>/build/RelWithDebInfo/bin/Log.txt

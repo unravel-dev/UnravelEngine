@@ -24,25 +24,32 @@ structs. Most needs are met by attributes on the field's `.data<>` registration
 | `name` | save key and override path segment; a rename keeps the old one in `former_name` |
 | `pretty_name` | row label; falls back to `name` |
 | `tooltip` | row tooltip, written in full sentences |
-| `hint` | `property_predicate_t<std::string>`: a warning line drawn under the row while non-empty |
+| `hint` | `property_predicate_t<std::string>`: a warning line drawn under the row while non-empty; on a path field a plain string, shown while the field is empty |
 | `min`, `max`, `step` | numeric widget limits and drag speed |
 | `format` | numeric display (`"size"` with `data_format` shows a byte size) |
 | `predicate` | `property_predicate_t<bool>`: the row shows only while it returns true |
 | `readonly_predicate` | `property_predicate_t<bool>`: the row is read-only while it returns true |
 | `header` | a section title row above the property |
-| `group`, `group_foldable`, `group_collapsed` | rows sharing a `group` form a titled section; either flag on any of them makes it a foldout, folded at first |
-| `foldable`, `collapsed` | a struct field becomes a framed foldout instead of a titled section |
+| `group`, `group_foldable`, `group_collapsed` | rows sharing a `group` form a titled section; `group_foldable` on any of them makes it a foldout, with `group_collapsed` folded at first |
+| `foldable`, `collapsed` | `foldable` makes a struct field a foldout instead of a titled section, with `collapsed` folded at first |
 | `flattable` | a struct field's rows join the list untitled; a `bool` only, the string `"true"` is ignored |
 | `element_label` | array elements read `<label> N` |
 | `readonly_count` | the first N array elements are neither removed nor moved |
 | `is_fixed_size_array` | no adding or removing elements |
 | `empty_hint` | the text an empty array shows |
 | `paired_property` | names a sibling array drawn under each element (one list; no add, remove or move) |
-| `multiline`, `wrap` | string fields |
+| `multiline`, `wrap` | string fields; `min_lines` / `max_lines` let the box grow with its text, `type` `"code"` fills the room left |
+| `example` | a string field's button that replaces the text with this one |
+| `type`, `relative_to` | path fields: `type` `"file"` picks a file instead of a folder; `relative_to` is the root (`app:/`) a picked path is kept relative to |
+| `hdr`, `opaque` | color fields: channels above 1; no alpha shown |
+| `material_domain` | a material field offers materials of this domain and says when it holds another |
 | `former_name` | the key a renamed field had; older files, prefab statements and MCP still find it |
+| `replaces` | a list of former keys whose values this field holds in another shape |
 
 On the type itself: `pretty_name` is the component header and menu name, `category` its Add
-Component menu path. Readers: `editor/editor/hub/panels/inspector_panel/inspectors/inspectors.cpp`
+Component menu path, `variant_types` the types the combo of a physics shape offers. A material
+property's `per_instance` comes from `get_material_property_traits`, not by hand. Readers:
+`editor/editor/hub/panels/inspector_panel/inspectors/inspectors.cpp`
 (`inspect_property`), `inspector_array.cpp`, `inspector_coretypes.cpp`,
 `engine/core/reflection/reflection.cpp`.
 
@@ -84,24 +91,17 @@ together, previews, or extra rows a component shows besides its fields.
 
 ## Undo, overrides, search
 
-- `inspect_property` holds the old value, and when the inspector reports `changed` it writes
-  the new one through the proxy, records the undo step (`add_property_action`) and the prefab
-  override for the current path. An inspector that writes the live object itself bypasses all
-  three.
-- Edits that must stay out of undo (import settings staged until Apply, documents with their
-  own history) run inside `inspect_without_undo_scope`; `end_inspection` settles staged state
-  when the inspector stops showing the object.
-- Undo steps are named after their proxy (`make_property_proxy_name`), and undo and redo
-  highlight the row whose proxy carries that name: rows built by hand name their proxy the
-  same way.
+- What `inspect_property` does for an inspector (the write through the proxy, the undo step, the
+  override) and how proxies are named: SKILL.md, "Editing and undo".
+- `inspect_without_undo_scope` is for import settings staged until Apply and for documents with
+  a history of their own. `end_inspection` settles staged state when the Inspector stops
+  showing the object.
 - An inspector that draws rows of its own overrides `is_block()`, `get_rows_object()`,
   `holds_row_name()` and `has_overridden_rows()`, so the toolbar search and the
   overridden-only filter see those rows.
 - Override paths come from the inspector context's path contexts (`property_path_generator`,
   `inspector_context` in `inspectors.h`); their model and the statement lists: skill
   `unravel-prefabs`.
-- Asset fields read assets with `try_get()`; a thumbnail request
-  (`asset_picker::make_preview`) is what starts loading an asset nothing else uses.
 
 ## Gizmo for a component
 
@@ -118,5 +118,4 @@ component in `all_inspectable_components` while component gizmos are on.
 - An edit is one undo step; undo and redo restore it and highlight the row.
 - On a prefab instance the edited row shows the override mark and reverts.
 - The toolbar search finds the new rows; no ImGui ID collisions (hidden ids with `##`).
-- Save and reopen: the value survives (if not, read the component's `SAVE` body before the
-  inspector).
+- Save and reopen: the value survives.

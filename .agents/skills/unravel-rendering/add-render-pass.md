@@ -16,8 +16,8 @@ requirements, its debug view and its stats.
 
 1. Pick the step of `deferred::run_pipeline_impl` it belongs to (frame table in [SKILL.md](SKILL.md)) by what it
    reads and what reads it: G-buffer consumers go after `render_geometry`, lighting inputs before
-   `render_lighting`, image effects in `render_post_processing` (`pipeline_post.cpp`), overlays in
-   `render_overlays`.
+   `render_lighting`, image effects in `render_post_processing`, overlays in `render_overlays` (all in
+   `pipeline.cpp`).
 2. Decide which runs it: camera runs only (`run_context::is_camera_run()`), or reflection probe captures too
    (each captured face is a nested run with `pflags` built from 0 and no post stack).
 3. Enable it by presence, as the others: a `fill_<pass>_params` callback in `pipeline::run_params`

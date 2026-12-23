@@ -11,9 +11,10 @@ description: >-
 
 Covers `engine/engine/animation/` (clips, player, blending, controllers, humanoid roles, the
 animation and rig systems) and the Animation Controller editor in
-`editor/editor/hub/panels/animation_panel/`. Deep contracts:
-[root-motion.md](root-motion.md), [retargeting.md](retargeting.md),
-[rig-modifiers.md](rig-modifiers.md).
+`editor/editor/hub/panels/animation_panel/`. Read [root-motion.md](root-motion.md) before a
+change to root motion or its import, [retargeting.md](retargeting.md) for retargeting, humanoid
+roles and binding reports, and [rig-modifiers.md](rig-modifiers.md) for IK, look-at, foot IK and
+spring bones.
 
 ## Gotchas
 
@@ -29,46 +30,27 @@ animation and rig systems) and the Animation Controller editor in
   their keys are packed lists, whose rows the key's SERIALIZE reads in the order it wrote them. A
   change to what a compiled clip holds bumps `get_format_version<animation_clip>` in
   `engine/engine/assets/impl/asset_extensions.h` (`test_clip_curves_survive_both_archives`).
-- Curves named after a morph target of the model on the animation component's entity set that target's weight
-  (`model_component::apply_morph_curves`, after the pose): only the keyed targets, so a script's weight holds until
-  a clip keys it again; scripts run after animation and win their frame. The mesh indexes its targets by the curve
-  ids of their names when it loads (`mesh::get_morph_curve_targets`), so the pose's sorted curves meet them in one
-  walk. Bone masks do not filter curves, additive layers add them. Another entity's model (a separate head) gets no
-  curves.
+- Curves named after a morph target set its weight on the animation component's own entity
+  (`model_component::apply_morph_curves`, after the pose): only the keyed targets, so a script's
+  weight holds until a clip keys it again, and scripts win their frame. Bone masks do not filter
+  curves, additive layers add them, and another entity's model (a separate head) gets none.
 - The clip loader resolves every channel's lazy rest transforms (`resolve_rest_transforms`)
   before the clip is shared: players on pool threads only read clips. Anything lazy added to a
   clip is resolved there too.
 - An animation asset extension never starts with `.anim`: `is_format` matches by substring,
   so it would claim clip files (controllers are `.actrl`).
-- Rest-aligned retargeting carries offsets and root motion as lengths through scaled frames
-  (`transform_offset`). `transform_normal` keeps the input length and drops an FBX x100 unit
-  scale, so a 0.45 m crouch moves 4.5 mm.
-- Root motion splits pose and entity on keys turned upright by the parent's rest rotation
-  (`root_motion_frame::up`), never on the keys' own Y: FBX armatures stand Z-up below a
-  rotated x100 node.
-- A sampler rewrite that depends on a consumer's setting receives that setting: the
-  clip-start baseline is pinned into the pose only when root motion is applied
-  (`extract_root_motion`, from `animation_component::get_apply_root_motion()`); with root
-  motion off the authored motion stays in the pose.
-- The baked retarget (`bake_retarget`, `sample_baked_retarget`) and the full retarget give the
-  same pose: a change to one changes both
-  (`test_baked_retarget_matches_the_full_retarget`).
+- A sampler rewrite that depends on a consumer's setting receives that setting, as
+  `extract_root_motion` does ([root-motion.md](root-motion.md), "Frames").
 - Unit tests build target skeletons by hand and miss the system's own skeleton description
-  (`animation_target_skeleton::set_bones`, `animation_system::make_skeleton_binding`). After
-  a change to the player, the system or bindings, play the Gallery scene of the animation
-  sample (the sibling repository UnravelEngine-Sample-Animation) and read the hero's pelvis
-  height: about 0.9 m above the entity. Pure parts of system code get a unit test.
+  (`animation_target_skeleton::set_bones`, `animation_system::make_skeleton_binding`): a change
+  to the player, the system or bindings also needs the smoke check below. Pure parts of system
+  code get a unit test.
 - Animation is verified with numbers and frame strips, not one capture of a loop: pelvis and
   foot height above the entity in a crouch, the entity position before and after a root-motion
-  move, the pelvis offset from the entity across a whole combo, captured with paused play and
-  `play_skip_frame`.
-- A character with a character controller moves on physics fixed steps and is shown between
-  them, trailing the move by a frame or two; root-motion travel is compared against the
-  controller's real position.
-- Pool passes over animated entities group them by their topmost animated ancestor: a
-  character nested in another's bones (a rider, an attachment) updates in its parent's group.
-  World transforms resolve lazily without locks, so a new pool pass reading them calls
-  `transform_component::resolve_shared_ancestors()` first.
+  move, captured with paused play and `play_skip_frame`.
+- Pool passes group animated entities by their topmost animated ancestor, and one that reads
+  world transforms calls `transform_component::resolve_shared_ancestors()` first
+  ([rig-modifiers.md](rig-modifiers.md), "Threads").
 - Pose and bounds math runs glm with intrinsics and aligned types
   (`engine/core/math/detail/glm_includes.h`); arm64 takes NEON paths x86 never runs. Pose,
   inverse or culling bugs seen only on Android are checked against glm's NEON code.
@@ -104,9 +86,6 @@ animation and rig systems) and the Animation Controller editor in
 
 ## Procedures
 
-- Root motion work: [root-motion.md](root-motion.md).
-- Retargeting, humanoid roles, binding reports: [retargeting.md](retargeting.md).
-- IK, look-at, foot IK, spring bones: [rig-modifiers.md](rig-modifiers.md).
 - Driving the editor (import settings, controllers, previews, checks): the MCP guide
   `editor_data/data/mcp/skills/animation.md`.
 - A new serialized field on a component: the cross-cutting list in AGENTS.md, reflection in
@@ -118,10 +97,12 @@ animation and rig systems) and the Animation Controller editor in
   "ik solvers"; `--suite skinning` runs "mesh skinning" and "skinning palettes".
 - Build both configured trees: file-local helper names in animation sources clash only in
   another configuration's unity batches (`unravel-build-verify`).
-- Smoke: the animation sample's Gallery scene in play (pelvis about 0.9 m above the entity, no
-  T-pose flash at play start), retargeted crouches and landings touching the ground.
-- Cost per character: the sample's CrowdBenchmark scene, `SetCount` / `SetRigs` through MCP
-  `scripts_invoke`, profiler scopes `Animation/*` and `Model/*`.
+- Smoke: the Gallery scene of the animation sample (the sibling repository
+  UnravelEngine-Sample-Animation) in play: the hero's pelvis about 0.9 m above the entity, no
+  T-pose flash at play start, retargeted crouches and landings touching the ground.
+- Cost per character: the sample's CrowdBenchmark scene, driven by `SetCount` and `SetRigs` of
+  the sample's own CrowdBenchmark script (MCP `scripts_invoke`), profiler scopes `Animation/*`
+  and `Model/*`.
 
 ## Entry points
 

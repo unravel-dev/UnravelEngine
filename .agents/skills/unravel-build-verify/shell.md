@@ -40,10 +40,3 @@ The Bash tool runs Git Bash (MSYS) on Windows; PowerShell is available beside it
   started.
 - Arguments that start with `/` are converted to Windows paths too (an `adb shell` path):
   prefix the command with `MSYS_NO_PATHCONV=1`.
-
-## Scratch tooling
-
-- Scratch scripts write into a new, uniquely named folder per run and never delete
-  (`shutil.rmtree`, `os.remove`, `rm -f`), not even their own output: a denied deletion also
-  blocks the related checks that follow it.
-- Keep a destructive step out of a command that also runs a check.

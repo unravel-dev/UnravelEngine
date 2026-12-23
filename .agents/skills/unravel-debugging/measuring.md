@@ -17,9 +17,8 @@ to measure, and the timing setups. GI and shader measuring add their own traps
 
 ## Before building
 
-- Search the local plans and measurements (the git-ignored tasks folder) for a measured
-  verdict on the same shape - grep the kernel, function or pass name - before building it
-  again.
+- Search earlier plans and measurements for a verdict on the same shape (grep the kernel,
+  function or pass name) before building it again.
 - Measure the premise of an optimisation first. Force the suspected path on and off (a flag,
   an emulation variant) and read the cost under the scenario the change targets. A change that
   cannot show a win in its own scenario is reverted, however sound its derivation.
@@ -30,6 +29,8 @@ to measure, and the timing setups. GI and shader measuring add their own traps
 - A neutral verdict on a mechanism with a measured ceiling gets two diagnostics before any
   redesign - the mechanism forced on everywhere (its ceiling) and compiled in but never firing
   (its code cost) - plus a count of how often it fires.
+- Before making dead code live, name the behavior that depends on it being dead and measure it.
+  When that behavior matters, show the user both.
 
 ## Baselines and A/B
 
@@ -41,17 +42,17 @@ to measure, and the timing setups. GI and shader measuring add their own traps
 - Editors of two build trees each keep the window layout of their own bin (`<bin>/imgui.ini`),
   so their Game views can render a different number of pixels. Before an editor A/B, copy one
   tree's `imgui.ini` into the other (keep the original to put back) and record the view size
-  with every reading (`viewport_capture_game` returns it).
+  with every reading (`viewport_capture_game` returns it), or force one size with
+  `viewport_set_render_size`. Both sides take the same project copy and the same pose.
 - When a result resists explanation after two or three targeted experiments, rebuild the
   baseline and measure it again. If it moved, every comparison against it is void.
 - Fixtures that take tens of milliseconds are dominated by pool dispatch and drift most;
   weight the seconds-scale ones.
-- Prove the changed code ran during the measurement (a log line or a counter at the branch).
-  When it did not, the run was an A/A and measured the metric's floor.
+- Prove the changed code ran during the measurement (a log line or a counter at the branch), and
+  that a new experiment switch changes the output. Otherwise the run was an A/A and measured the
+  metric's floor.
 - Take the noise floor from an A/A run of identical code, not from two samples. A "first frame
   after X" metric needs a frame-locked capture.
-- A new experiment switch gets one sanity run that shows it changes the output before its
-  results are read.
 - A shader variant A/B: confirm each side runs its own compiled binary (hash the compiled
   file; a sanity variant whose effect cannot be missed proves the program is live). The shader
   edit loop is in `unravel-rendering` (shader-change.md).
@@ -64,6 +65,7 @@ to measure, and the timing setups. GI and shader measuring add their own traps
   load) and restore it in a `finally` block; never build on top of the live state a previous
   script left. A result far off the last run is checked against the editor's live settings
   before it is reported.
+- Read every setting back after writing it.
 - Do not touch the editor (flags, views, panels) while a script measures.
 - Metrics that settle (auto exposure, temporal accumulation) are read at a fixed time since
   launch or since the change, the same for every variant. Measure a settle curve in one
@@ -81,27 +83,38 @@ to measure, and the timing setups. GI and shader measuring add their own traps
   hides the few hundred pixels the user circled.
 - For a visual change, send before and after screenshots of every attempt: the same binary,
   the same pose, a frame-exact capture (MCP `viewport_measure_temporal` marks the frame motion
-  stops on), vsync on, the user's settings.
+  stops on), vsync on, the user's settings. For an artifact under motion send three pictures: the
+  stop frame, its difference from the settled image and the settled view. Keep iterating while the
+  user can still see it: a metric equal to a reference configuration only says the cause is shared.
+- A metric gain the user cannot see does not justify a new default: report it as data.
+- Never score an image filter by "more gradient is better": compare against anti-aliasing off after
+  a 10 s still settle and look at a zoomed crop.
+- Two captures are many rendered frames apart, so an effect a temporal filter settles within a
+  few frames has converged between them. Measure frame-to-frame stability with MCP
+  `viewport_measure_temporal` (developer profile) or a debug view of the filter's state.
+- Before attributing a reading at a pixel to distance or a setting, capture the `normals` debug
+  view at every pose: a recess, step or pedestal at the target puts the far pixel on another
+  surface.
 - Frozen or nearest-sample debug views are mechanism probes, not the score: they exaggerate
   small tracking errors.
-- When a stored value never changes under forced updates, first prove the store happens:
-  stamp a marker at the entry (visited), then inside the suspected block (entered), then make a
-  neutral edit of the block (sensitive to code generation). Only then look for what carries
-  the value.
+- Before trusting a debug view that sorts pixels into states, check what it paints for the states
+  you are not hunting. A view that pins an instrumented program carries a channel only that program
+  can produce, checked before any number is quoted.
+- When a stored value never changes under forced updates, first prove the store happens: a
+  marker at the entry, one inside the suspected block, then a neutral edit of the block
+  (sensitive to code generation). Only then look for what carries the value.
 
 ## CPU and GPU timing
 
-- CPU scopes: `APP_SCOPE_PERF("Name")` around the code, read with MCP
-  `profiler_get_cpu_scopes` (averaged over frames, filtered by prefix) or the profiler panel.
-- A whole process on Windows: VTune's command line samples in software mode only on AMD
-  processors - `vtune -collect hotspots -knob sampling-mode=sw -target-pid <pid> -duration 12 -r <dir>`,
-  then `vtune -report top-down -r <dir> -format csv -csv-delimiter tab`. Threads blocked in
-  waits are not sampled, so lock sleeps never show. RelWithDebInfo symbols resolve.
-- GPU in the editor: vsync off (`--novsync` or MCP `editor_set_frame_pacing`), then MCP
-  `profiler_get_gpu_passes`. An in-session switch beats a relaunch A/B: costs swing between
-  launches.
-- GPU in a player: `--gfx-profile` for per-pass times, `--gfx-frame-log` for frame and GPU
-  frame times.
+- CPU scopes: `APP_SCOPE_PERF("Name")` around the code, read with MCP `profiler_get_cpu_scopes`
+  (`prefix`, and `frames` to average) or the profiler panel.
+- CPU numbers of a player come from a RelWithDebInfo build: a Debug player is built -O0.
+- A whole process on Windows: `vtune -collect hotspots -knob sampling-mode=sw -target-pid <pid>`,
+  the one mode that works on AMD processors. Threads blocked in waits are not sampled, so lock
+  sleeps never show.
+- GPU, with vsync off (SKILL.md, "Performance"): an in-session switch beats a relaunch A/B,
+  because costs swing between launches. Read per-pass times with the camera still, as medians: the
+  view layout shifts under motion.
 
 ## Memory
 
@@ -140,8 +153,7 @@ Only with the user's go-ahead: it adds a git worktree and a second build tree.
    submodule path from the main tree (`cmd /c mklink /J <worktree path> <main path>`).
 2. Configure with the main tree's compilers, linker and resource compiler (from its
    `CMakeCache.txt`), build `editor engine_data editor_data`, and copy the tools (`shaderc`,
-   `texturec`, `geometryc`, `dxcompiler.dll`) and `imgui.ini` from the main bin; without
-   `imgui.ini` the views have another size and framing.
+   `texturec`, `geometryc`, `dxcompiler.dll`) and `imgui.ini` from the main bin.
 3. Start it with `--mcp-port <own port>` on a copy of the project, so two editors never share
    one project cache. Never start a second editor from a bin where another one runs.
 4. `engine_data` copies the committed compiled shaders: compare each side's compiled files

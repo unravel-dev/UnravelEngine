@@ -21,31 +21,26 @@ measurements and A/B runs to `unravel-debugging`.
 
 Trees and targets
 
-- The test runner's CMake target is `tests`; `unravel-tests` is only its output name.
-- `--target editor` (or `game`, `tests`) copies no data. `engine_data`, `editor_data`,
-  `web_player` and `android_player` are in the default build: a plain
-  `cmake --build build/<Config>` or the target's name builds them.
-- A desktop deploy ships `<bin>/unravel-player.exe` as it was last built, and `--target editor`
-  does not rebuild it. After an engine change, build `game` before a deploy: an older player
-  compiles graph materials differently from the editor that cooked their shaders (surfaces
-  drawn black, "do not make a valid program" in the game's log).
+- `--target editor` (or `game`, `tests`) copies no data. The data targets and the player templates
+  are in the default build: a plain `cmake --build build/<Config>` builds them.
+- After an engine change build `game` before a desktop deploy: `--target editor` does not rebuild
+  `<bin>/unravel-player`, and the deploy compares only its version stamp, so a player older than
+  uncommitted changes ships unnoticed.
 - `engine_data` copies the whole `engine_data/` folder, the committed `engine_data/compiled/`
   included, over `<bin>/data/engine/`, replacing local compiles there. Built while an editor
   runs from that bin, it makes the editor recompile every asset and can leave it broken (no
-  Scene panel camera): stop that editor first, or copy only the changed file (shader edits:
-  `unravel-rendering`, shader-change.md).
+  Scene panel camera): stop that editor first, or copy only the changed file.
 - `engine_data` copies bgfx's `bgfx_shader.sh` and `bgfx_compute.sh` into
   `engine_data/data/shaders/` in the source tree on every build; edits to those two files
   vanish.
 - Undefined symbols for every member of a new class mean the tree was not re-configured after
-  adding the file; that failed link also removes the old executable from `<bin>`. A host
-  configure re-configures the web and Android player sub-builds as well.
-- Unity batches (CMake's default of 8 files, `UNITY_BUILD_UNIQUE_ID ANONYMOUS`) merge the
-  anonymous namespaces of their files, and an added file shifts every later batch, so old
-  pairs can meet. A wrapper namespace plus `using namespace` does not isolate names; give
-  file-local names a feature-specific spelling or keep them in the feature's header. The core
-  libraries `engine/core/graphics`, `engine/core/math`, `engine/core/seq` and
-  `engine/core/serialization` are unity builds in Debug too.
+  adding the file; that failed link also removes the old executable from `<bin>`.
+- Unity batches (`UNITY_BUILD_UNIQUE_ID ANONYMOUS`) merge the anonymous namespaces of their files,
+  and an added file shifts every later batch, so old pairs can meet. A wrapper namespace plus
+  `using namespace` does not isolate names; give file-local names a feature-specific spelling or
+  keep them in the feature's header. `engine/core/graphics`, `engine/core/math`,
+  `engine/core/seq`, `engine/core/serialization`, `threadpp`, `ospp` and `clrpp` are unity builds
+  in every configuration, Debug included.
 - Windows trees build with clang++ in GNU-driver mode against the Microsoft STL (the release
   preset `windows-x64-clang-msvc-gnu` does the same): CMake's `MSVC` is false there. Test the
   capability (`check_cxx_source_compiles`) instead of `if(MSVC)`.
@@ -55,8 +50,6 @@ Trees and targets
 - The desktop and Android player templates are built in the editor's configuration; the web
   player sub-build is always Release. Do not pin another configuration for speed; state the
   cost and let the user choose.
-- An editor started with `DOTNET_ROOT` set looks for its .NET runtime only there: start it
-  from a shell without the web SDK's `DOTNET_ROOT`.
 - A shaderc run that fails with no error text crashed: run `<bin>/shaderc` on that file and
   read the exit code (0xC00000FD is a stack overflow; shaderc links with the 8 MB reserve of
   `unravel_set_default_thread_stack` in `CMakeLists.txt`).
@@ -66,13 +59,9 @@ Trees and targets
 
 Running and testing
 
-- Build in the foreground, or wait for the build's own notification, and confirm the link
-  line and the executable's time stamp before any run that depends on the change. A build
-  chained into a background run hides its failure, and the run measures the old binary.
-- The runner exits with 1 when a suite fails, times out or crashes; its last log line counts them
-  ("N failing check(s); M suite(s) did not pass"). With more than one suite it runs them in
-  worker processes and prints a failing suite's whole output at its end; `--jobs 1` runs them in
-  one process as they go.
+- Wait for the build's end and confirm the link line and the executable's time stamp before any run
+  that depends on the change. A build chained into a background run hides its failure, and the run
+  measures the old binary.
 - A suite that hits an assert in the Debug runner puts an assert dialog on the screen and is reported as
   `CRASH ... exit code -2147483645 (0x80000003)`. Keep the runner's whole output in a file and read its summary
   lines ("N suites: ... crashed", "N checks, ..."): with more than one suite a result line starts with `[ n/m]`,
@@ -87,70 +76,48 @@ Running and testing
 
 CI and tools
 
-- Run a workflow only when the user asks (runner minutes):
-  `gh workflow run <file> --ref <branch>`. Fix what a run does, never when it runs: the
-  commented `#on: [push, pull_request]` line records that choice. `samples.yml`'s daily
-  schedule is the one exception the user chose; add no other. When a subagent touched a
+- Run a workflow only when the user asks (runner minutes). Fix what a run does, never when it runs:
+  the commented `#on: [push, pull_request]` line records that choice. When a subagent touched a
   workflow, diff its `on:` block against HEAD.
-- A comment or a CI pin is not proof of a tool limit: run that tool version before writing a
-  limit into docs, or call it unverified.
+- A CI pin or a comment is no proof of a tool limit: run that tool version before writing a limit
+  into docs, or call it unverified.
 - Version safety checks stay strict during A/B and bisect work; ask before relaxing one to
   stop its prompts.
-
-Shell ([shell.md](shell.md) has the recipes)
-
-- The sources mix CRLF and LF files; `sed -i` rewrites a CRLF file as LF. Edit with the Edit
-  tool or Python on bytes.
-- Backslashes in Bash heredocs and non-raw Python strings are unescaped before they reach the
-  file; patch scripts use raw strings in a file written with the Write tool.
-- Long drivers start with the Bash tool's `run_in_background`, never a trailing `&`.
+- Editing files from Git Bash (line endings, backslashes), background jobs and stopping processes:
+  read [shell.md](shell.md) before the first scripted edit.
 
 ## How it works
 
 - Targets: `deps` -> `engine` (static) -> `editor` (`unravel-editor`), `game`
   (`unravel-player`; `main` on Android) and `tests` (`unravel-tests`, which also links the
-  editor libraries `deploy`, `asset_compiler`, `packages`, `update_check` and
-  `sample_catalog`). The default
-  build also builds the data targets and, when their tools are found, the player templates,
-  after the editor while `UNRAVEL_PLAYERS_AFTER_EDITOR` is on.
+  `editor/core` libraries). The player templates build after the editor while
+  `UNRAVEL_PLAYERS_AFTER_EDITOR` is on.
 - The runtime folder is `<tree>/bin` (`<tree>/bin/<Config>` with a multi-config generator):
   the executables, `shaderc` / `texturec` / `geometryc`, `data/engine`, `data/editor`,
   `clrpp/`, `players/web`, `players/android-arm64`, `Log.txt` (rewritten at each start) and
   `CrashLog.txt` / `CrashLog.dmp`.
-- `engine/engine`, `editor/editor` and `tests/tests` glob their sources when CMake configures
-  (`file(GLOB_RECURSE)`).
 - The runner boots the engine as a service (`tests/tests/tests.cpp`) with threading and the
   asset manager only: no window, renderer, audio, scripting or ECS systems; a suite that needs
-  a renderer starts bgfx's Noop one. Each suite's test assets live under
-  `<bin>/test_results/<suite>/app` (protocol `app:`), emptied when the suite starts. Shader and
-  data suites read the source tree through compile definitions
-  (`GI_TESTS_SHADER_DIR`, `ENGINE_DATA_DIR`, `EDITOR_DATA_DIR` in `tests/tests/CMakeLists.txt`)
-  and run the `shaderc` beside the runner.
+  a renderer starts bgfx's Noop one. Shader and data suites read the source tree through the compile
+  definitions of `tests/tests/CMakeLists.txt`, not the copies in `<bin>/data`.
 - bgfx is fetched with FetchContent at the pin of the bgfx.cmake fork and patched at every
   configure ([dependencies.md](dependencies.md)).
 
 ## Procedures
 
-Build and check a change:
-
-1. `ls build/*/CMakeCache.txt` lists the configured trees.
-2. A source file was added or removed: `cmake build/<Config>` first.
-3. `cmake --build build/<Config> --target <targets>`, with `engine_data` / `editor_data`
-   when files under those folders changed. New engine or editor files: build
-   `build/RelWithDebInfo` too (unity batches).
-4. Run the suites of the touched area ([test-suites.md](test-suites.md)).
-5. Launch from the runtime folder that holds `data/` and `clrpp/`, with it as the working
-   directory. When a fresh executable was linked elsewhere, copy it into that folder.
+Build and check a change: re-configure when a source file was added or removed, build the touched
+targets with their data targets, build `build/RelWithDebInfo` too for new engine, editor or game
+files, run the area's suites, and launch from the runtime folder (it is also the working directory).
 
 Reference files:
 
-- [test-suites.md](test-suites.md) - runner options, every suite with what it covers, and the
-  visual tests in `tests/visual/`
-- [players-and-ci.md](players-and-ci.md) - player templates, the browser page's Node tests,
-  workflows, release packages
-- [dependencies.md](dependencies.md) - first-party library suites, bgfx pin moves and patches
-- [shell.md](shell.md) - Git Bash on this tree: line endings, escapes, background jobs,
-  processes
+- [test-suites.md](test-suites.md) - to pick a suite, run or add one: options, every suite with what
+  it covers, the visual tests in `tests/visual/`
+- [players-and-ci.md](players-and-ci.md) - when a player template, the browser page's scripts, a
+  workflow, a sample or a release package is involved
+- [dependencies.md](dependencies.md) - before changing a first-party library, moving the bgfx pin or
+  patching bgfx
+- [shell.md](shell.md) - before a scripted edit or a long background job in Git Bash
 
 ## Verify
 

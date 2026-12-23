@@ -55,12 +55,10 @@ backend, `engine/engine/physics/ragdoll_builder.h`.
   animated pose) -> fixed steps (the backend syncs kinematic targets, drives, impulses; reads
   poses) -> `show_ragdolls` writes bones parents first, parent-local blend, poses interpolated
   between steps; only the root body takes its position, the others keep their bone lengths.
-- Bones are written in their parents' space, so a script that moves the character after the
-  steps (standing it where the ragdoll lies before a get-up) would carry the shown pose along
-  for a frame. `show_moved_ragdolls` at `physics_late` shows again every ragdoll whose model
-  moved since `show_ragdolls`, without advancing weights. Paused MCP frame steps hide this
-  class of bug (the paused frame after a step shows again): catch it in real-time play by
-  reading bone positions every frame.
+- A script that moves the character after the steps would carry the shown pose along for a frame,
+  so `show_moved_ragdolls` at `physics_late` shows such a ragdoll again, without advancing
+  weights. Paused MCP frame steps hide this class of bug (the paused frame after a step shows
+  again): catch it in real-time play by reading bone positions every frame.
 - The armature root follows the root body, so culling bounds follow the ragdoll.
 - The owner's character controller ignores its own ragdoll (mover filter `own_ragdoll`, filter
   joints with the proxy body).
@@ -72,7 +70,8 @@ backend, `engine/engine/physics/ragdoll_builder.h`.
 
 ## Reading a ragdoll
 
-MCP `physics_world {"ragdoll_bodies":true}` lists, per body, the last step position
+Read a ragdoll before tuning it, so a display problem is not taken for a physics one. MCP
+`physics_world {"ragdoll_bodies":true}` lists, per body, the last step position
 (`physics`), the pose drawing interpolates to (`interpolated`, by the ragdoll's
 `shown_step_fraction`), the drawn bone and the turn between drawn and interpolated. Compare
 drawn with interpolated: `physics` runs up to one step ahead by design. At weight 1 a

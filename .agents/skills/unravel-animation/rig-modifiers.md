@@ -8,17 +8,12 @@ Solvers: `engine/engine/rendering/ecs/systems/ik_solvers.h`. Editor:
 
 ## Non-destructive solve
 
-- `before_skinning` saves the local transform of every entity a modifier may write and solves
-  on top of the animated pose; skinning reads the result.
-- In edit mode, prefab and thumbnail scenes, `after_skinning` puts the input pose back right
-  after skinning, so editing and saving never see a solved pose.
-- In the scene being played the solved pose is held through the render, so attachments under
-  solved bones (a weapon in the hand, a head camera) and plain entity rigs show it. It comes
-  back at the start of the next frame (`restore_deferred`, right before the animation update),
-  unless something moved the entity in between.
+- `before_skinning` solves on top of the animated pose, skinning reads the result, and
+  `after_skinning` puts the input pose back. In the scene being played the solved pose is held
+  through the render and comes back right before the next animation update (`restore_deferred`),
+  unless something moved the entity in between. The class comment of `rig_system` has the rest.
 - Edit-mode reads (MCP queries) see the animated pose; play-mode reads before the animation
   update see the last rendered one. Entities no modifier changed are not touched.
-- Per-scene rig state lives in the registry context and goes away with it.
 
 ## Order
 
@@ -45,17 +40,17 @@ Solvers: `engine/engine/rendering/ecs/systems/ik_solvers.h`. Editor:
   read-only queries (Box3D documents its spatial queries as read-only; Bullet is built with
   `BT_THREADSAFE`). Probes need the physics world, so foot IK grounds only in the scene being
   played.
-- The hand back after skinning and the deferred restore run per group as well.
 - A new modifier writes only its own joints and lists every entity it reads in
   `for_each_rig_reference`.
 
 ## Smoothing and weights
 
-- Goals ease with `smoothing` (a time constant, frame-rate independent). Two-bone and chain IK
-  keep an `ik_goal_state` that starts at the animated effector and follows the target, so a
-  swapped or jumping target never snaps the limb; the weight eases with the same constant,
-  and a lost target holds the last goal while the weight fades out. Look-at smooths its
-  target and weight the same way.
+- `smoothing` is a time constant, frame-rate independent; 0 snaps, and two-bone and chain IK
+  default to 0. The weight eases with it.
+- Two-bone and chain IK keep an `ik_goal_state` that follows its target at once. With smoothing,
+  the start (at the animated effector) and a swap to another target entity ease over, and a lost
+  target holds the last goal while the weight fades out.
+- Look-at turns toward its target with the constant, so it trails a moving target.
 - A modifier that stops running (inactive entity, no joints) resets and fades back in.
 - A modifier at weight 0 whose output has faded out is left out of the frame entirely (no
   pose save, no solve, no ground probes), so switching rigs off by weight costs nothing.

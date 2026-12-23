@@ -13,8 +13,9 @@ description: >-
 The editor's MCP server (`editor/editor/system/mcp_manager.cpp`), its tools
 (`editor/editor/system/mcp/`) and the guides it serves (`editor_data/data/mcp/skills/`), plus
 running an editor of your own to check engine work. How to use the tools - scenes, components,
-assets, materials, scripts, captures, play mode - is owned by those guides, which reach every
-MCP client; this skill holds what an engine developer needs beside them.
+assets, materials, scripts, captures, play mode - is owned by those guides (`skills_list` names
+them), which reach every MCP client; this skill holds what an engine developer needs beside
+them.
 
 ## Gotchas
 
@@ -24,20 +25,21 @@ MCP client; this skill holds what an engine developer needs beside them.
   on a port of your own (`--mcp-port`, never the default 27182), check that `/health` on that
   port fails before the start and answers after it, and never send a call to an editor you did
   not start. `scripts/editor_ctl.py` does these checks.
-- The project passed with `-p` must exist: with a path that does not, the editor never
-  answers on its port.
-- Never start an editor from a `bin` folder whose editor still runs: both write the same
-  shader cache and every reading from either is garbage. List `unravel-editor.exe` processes
-  by executable path before starting ([drive-editor.md](drive-editor.md)).
-- Start `unravel-editor.exe` (the editor target's output name). An `UnravelEditor.exe` in a
-  `bin` folder is an out-of-date build that rejects `--mcp-port`.
+- Never start an editor from a `bin` folder whose editor still runs, a renamed copy of the
+  executable included: both write the same shader cache and every reading from either is garbage.
+  List the running ones first ([drive-editor.md](drive-editor.md)).
+- Start it from a shell without the web SDK's `DOTNET_ROOT`: with that set, the editor looks for
+  its .NET runtime only there.
 - A running editor holds its executable and `bin/clrpp`: stop it before building that tree,
   or the link or the `clrpp_managed` copy fails. After a build, check that the exe's
   modification time is newer than your change before trusting a live run.
 - Stop the editor you started when its checks are done, by the pid you recorded. A kill by
   process name can end the user's editor.
-- Start without `--novsync` unless you measure GPU time: an uncapped editor takes the CPU and
-  GPU from builds and suites running beside it (`editor_set_frame_pacing` changes it live).
+- An editor that opens a project with another renderer or physics backend restarts:
+  `project_open` answers `"restarting":true` and, on Windows, a new process takes over on your
+  port. `editor_ctl.py stop` knows only the first pid: it prints "had already ended" and leaves
+  the new editor running. Find that one by your `--mcp-port` in its command line and stop it by
+  pid. `--renderer` and `--physics` at the start rule the restart out.
 - Opening a project writes `<project>/.agents/UNRAVEL.md` and adds `<project>/AGENTS.md` when
   missing (`project_manager.cpp`): a sample project's git status shows them after a run.
 - A main-thread tool waits up to 15 s for the main thread to take it; "The main thread did not
@@ -46,54 +48,41 @@ MCP client; this skill holds what an engine developer needs beside them.
 
 ### Logs and waiting
 
-- Ask the editor for state - `editor_get_status`, the action's own result, `editor_wait_for` -
-  instead of waiting for a line in `bin/Log.txt`. The logger flushes the file only when an
-  error is logged (`flush_on` in `engine/core/logging/logging.cpp`), so a running editor's
-  info lines can be missing from it for minutes, and a kill by pid loses them.
-- `bin/Log.txt` is reliable for errors (each `[error]` / `[critical]` line flushes the file).
-  The next program started from that `bin` folder rewrites it, `unravel-tests` included: read
-  it after stopping the editor and before the next start.
-- `logs_get_recent` reads the last 4096 lines logged, whatever the console cleared (play,
-  recompile). A start that logs more than that pushes its first errors out: grep `Log.txt`
-  for those.
-- When the task is "errors in the log", fix every warning and error of that subsystem,
-  including the ones that were there before, and check a whole run: project open, play, stop.
+- Ask the editor for state (`editor_get_status`, the action's own result, `editor_wait_for`)
+  instead of waiting for a line in `bin/Log.txt`. The logger flushes the file only when an error
+  is logged (`flush_on` in `engine/core/logging/logging.cpp`): a running editor's info lines can
+  be missing from it for minutes, and a kill by pid loses them.
+- The next program started from that `bin` folder rewrites `Log.txt`, `unravel-tests` included:
+  read it after stopping the editor and before the next start.
+- `logs_get_recent` reads the last 4096 lines logged, whatever the console cleared. A start that
+  logs more pushes its first errors out: grep `Log.txt` for those.
 
 ### Scenes and play mode
 
-- A script recompile and the end of play save every loaded scene (`scene::get_all_scenes`),
-  the editor's private ones included (Material Graph preview, inspector previews), load them
-  back into new entities and clear the undo history (`editing_manager::on_script_recompile`,
-  `on_play_after_end`). Entity ids survive; an `entt::handle` kept across does not, so code
-  that keeps one checks it on each use and rebuilds.
+- Play start, play end and a recompile of engine or project scripts reload every scene into new
+  entities and clear undo: ids survive, an `entt::handle` does not (`unravel-ecs-component`,
+  "Scenes").
 - Read the ids and poses a play test needs before `play_set_active`, and follow the
-  `verification` guide's stop rule (wait for the `inactive` play phase, decide toggles from
-  `editor_get_status`): a play toggle while the scenes still reload can take the editor down,
-  so a test script never toggles play from its error handler.
+  `verification` guide's stop rule. A play toggle while the scenes still reload can take the
+  editor down, so a test script never toggles play from its error handler.
 - Scene file names repeat across projects. Before measuring a named scene, check the project
   path, the scene key and the entity count in `editor_get_status`, and take one capture.
 
-### Captures and measurements
+### Captures
 
 - MCP captures show only the Scene and Game views. A panel, an inspector or a popup needs a
   capture of the editor window ([drive-editor.md](drive-editor.md)).
-- Two captures are many rendered frames apart, so an effect a temporal filter settles within
-  a few frames has converged between them. Measure frame-to-frame stability with
-  `viewport_measure_temporal` (developer profile) or a debug view of the filter's state, not
-  by differencing captures.
 - Keep capture sequences 150 ms or more apart; faster bursts time out waiting for the GPU
   readback.
-- Before attributing a reading at a pixel to distance or a setting, capture the `normals`
-  debug view at every pose: a recess, step or pedestal at the target puts the far pixel on
-  another surface.
+- Reading numbers from captures (temporal filters, which surface a pixel shows):
+  [measuring.md](../unravel-debugging/measuring.md), "Measure what the user sees".
 
 ### Writing tools
 
-- A tool calls the function the editor UI uses for the same action (`editor_actions`,
-  `project_manager`, panels, inspectors, the actions in `editor/editor/editing/actions/`).
-  When that code is inline in an ImGui handler, extract it into a function both call; when it
-  lacks a result, an accessor or a check the tool needs, add it there so the UI gains it too.
-  A second copy of logic or state (jobs, flags, validation) in the MCP layer is a bug.
+- A tool calls the function the editor UI uses for the same action (`editor/AGENTS.md`). When
+  that code is inline in an ImGui handler, extract it into a function both call; when it lacks a
+  result, an accessor or a check the tool needs, add it there so the UI gains it too. That holds
+  for state as well (jobs, flags, validation).
 - UI entry points that prompt (`editor_actions::open_scene`, `new_scene`) are not for tools:
   call the non-modal function under the prompt (`load_scene_from_asset`,
   `new_scene_from_preset`) after `release_unsaved_work`, which goes after every other check.
@@ -112,11 +101,9 @@ MCP client; this skill holds what an engine developer needs beside them.
 - Use the argument names other tools use: `entity_id` / `entity_ids`, `key` (an asset key, a
   path relative to app:/data or a uid), `type_name` for a C# type, `items` for a batch,
   `wait_ms`, `space`, `force`, `save`.
-- Set the flags: `mutates_scene` (with `requires_main_thread`, the call runs in an undo scope
-  and is one undo step), `requires_main_thread = false` for action-and-wait tools (they hop to
-  the main thread for the action and wait on the HTTP worker), `writes_project_files` (refused
-  while a deploy runs), `effect` (`read_only`, `destructive`), `developer_only` for engine
-  diagnostics.
+- Set the flags; `mcp_tool_registry.h` documents them. A `mutates_scene` tool that runs on the
+  main thread is one undo step. An action-and-wait tool sets `requires_main_thread = false`,
+  hops to the main thread for the action and waits on the HTTP worker.
 - Scene-editing tools start with `require_edit_scene` (refuses play). A tool that may edit the
   running game uses `require_live_scene`, adds `temporary_field` to its result and
   `k_play_edit_note` to its description.
@@ -133,25 +120,22 @@ MCP client; this skill holds what an engine developer needs beside them.
 
 ## How it works
 
-- `mcp_manager` serves `127.0.0.1:<port>` (default `k_default_port` 27182, `--mcp-port`):
-  `GET /health` and `POST /mcp` with JSON-RPC 2.0 (`Content-Type: application/json`, loopback
-  only). It keeps no session: `tools/call` works without `initialize`. `initialize` returns the
-  server instructions (`k_server_instructions` in `mcp_tools_skills.cpp`).
+- `mcp_manager` serves `127.0.0.1:<port>` (`k_default_port`, `--mcp-port`): `GET /health` and
+  `POST /mcp` with JSON-RPC 2.0, loopback only. It keeps no session: `tools/call` works without
+  `initialize`, which returns the server instructions (`k_server_instructions` in
+  `mcp_tools_skills.cpp`).
 - A `tools/call` is looked up by name or former name, refused when the tool is
   `developer_only` on the user profile, checked against its schema, then run on the main
-  thread (15 s to be taken) or on the HTTP worker. A handler that throws becomes an error
-  result saying what it changed stays changed.
+  thread or on the HTTP worker. A handler that throws becomes an error result saying what it
+  changed stays changed.
 - A result is `{"content":[...],"isError":...}`: the tool's text (JSON for most tools, with
   `warnings` joined into it), then an image block for captures.
-- Profiles: Debug and RelWithDebInfo editors default to `developer`, Release to `user`
-  (`UNRAVEL_DEVELOPER_BUILD`); `--mcp-profile` overrides. `editor_get_status` reports it.
-- Each `mcp_tools_<area>.cpp` has a `register_<area>_tools`, declared in
-  `mcp_tool_registry.h` and called in `mcp_manager::init`.
-- Guides: `mcp_tools_skills.cpp` reads `editor:/data/mcp/skills/*.md` on every call (the copy
-  `editor_data` makes in `bin/data/editor/`), serves them through `skills_list` /
-  `skills_get` and as resources `unravel://skills/<name>`. Frontmatter: `name`, `title`,
-  `description`, `order` (sort key), `include` (a file appended to the body, as `scripting-api`
-  appends `editor_data/data/project/UNRAVEL.template`).
+- Debug and RelWithDebInfo editors default to the `developer` profile, Release to `user`
+  (`UNRAVEL_DEVELOPER_BUILD`); `--mcp-profile` overrides.
+- `mcp_tools_skills.cpp` reads the guides on every call from the copy `editor_data` makes in
+  `bin/data/editor/`, and serves them as resources too (`unravel://skills/<name>`). Their
+  frontmatter: `name`, `title`, `description`, `order` (sort key), `include` (a file appended to
+  the body, as `scripting-api` appends `editor_data/data/project/UNRAVEL.template`).
 - The MCP Server window (`panel_focus {"panel":"mcp"}`) lists every call and refusal.
 
 ## Procedures
@@ -197,12 +181,3 @@ MCP client; this skill holds what an engine developer needs beside them.
 | `editor/editor/editing/editor_actions.h` | the editor functions tools call |
 | `editor/editor/hub/panels/inspector_panel/inspectors/inspectors.h` | `prefab_override_context` |
 | `editor/editor/hub/panels/mcp_panel/mcp_panel.cpp` | MCP Server window, activity log |
-
-## Shipped guides
-
-Read them in `editor_data/data/mcp/skills/` or fetch them from a running editor with
-`skills_get {"names":[...]}`: `getting-started` (bootstrap, hard rules, projects, deploy),
-`finding-and-inspecting`, `scene-building` (coordinates, WORLD vs LOCAL, prefabs),
-`components`, `assets` (imports, shared materials vs instances), `material-graphs`,
-`scripting`, `scripting-api`, `animation`, `gameplay`, `ui`, `verification` (captures,
-debug views, play-mode testing, input, logs, profiling).

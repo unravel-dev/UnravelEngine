@@ -87,13 +87,13 @@ description: >-
 
 | Skill | Use when |
 |-------|----------|
-| `unravel-rendering` | renderer, passes, shaders, GI, shadows, post, GPU features |
+| `unravel-rendering` | renderer, passes, shaders, GI, shadows, post, terrain, foliage, GPU features |
 | `unravel-materials` | material graphs, `.mat`, material instances |
 | `unravel-ecs-component` | components, systems, scenes, play mode, adding a component |
 | `unravel-editor-panel` | editor panels, inspectors, gizmos, undo |
-| `unravel-assets` | importers, `.meta`, asset compiler, loading |
+| `unravel-assets` | importers, `.meta`, asset compiler, loading, content packages, video clips |
 | `unravel-prefabs` | prefab assets, instances, overrides |
-| `unravel-scripting` | C# API, script glue, dotnetpp |
+| `unravel-scripting` | C# API, script glue, editor scripts, dotnetpp |
 | `unravel-physics` | bodies, shapes, joints, character controllers, destructibles |
 | `unravel-animation` | skeletal animation, clips, blend spaces, IK |
 | `unravel-audio` | audio sources, listeners, audiopp |

@@ -49,8 +49,9 @@ vec3 v_normal = vec3(0.0, 0.0, 1.0)
   used when nothing names one. Without the section the file has only `default`.
 - A define is a macro in everything the code includes: `VSM` would rewrite the function of that name in
   `common_shadow.sh`, so pick a name no include uses.
-- `[inputs]` / `[outputs]`: one `[flat] type name` per line; an integer varying is `flat`; `#if` lines work as in
-  code. No semantics (`: TEXCOORD0`), no `;`, no varying file.
+- `[inputs]` / `[outputs]`: one `type name` per line, after `flat`, `smooth`, `noperspective` or `centroid` where
+  one applies; an integer varying is `flat`; `#if` lines work as in code. No semantics (`: TEXCOORD0`), no `;`, no
+  varying file.
 - Vertex inputs are bgfx's names only (`a_position`, `a_normal`, `a_tangent`, `a_bitangent`, `a_color0-3`,
   `a_indices`, `a_weight`, `a_texcoord0-15`, `i_data0-15` as `vec4`); the error lists them.
 - Vertex outputs start with `v_`; `= value` is what the output holds where the code does not write it (zero
@@ -66,22 +67,23 @@ vec3 v_normal = vec3(0.0, 0.0, 1.0)
 ## How shaders compile
 
 - The editor's asset compiler (`editor/core/asset_compiler/asset_compiler.cpp`, `run_shaderc`) compiles each
-  variant per renderer: D3D11 `s_5_0`, D3D12 `s_6_0` (compute at `-O 1`, the rest at `-O 3`), Vulkan `spirv`,
-  OpenGL `430`, Metal, WebGPU `wgsl` (tint), WebGL 2 `300_es` on shaderc's asm.js platform. Compute shaders and
-  variants needing OpenGL ES 3.1 (`binding = `, `CubeArray`) are cooked without code for WebGL 2.
+  variant per renderer: D3D11 `s_5_0` and D3D12 `s_6_0` (compute at `-O 1` on both, everything else at `-O 3`),
+  Vulkan `spirv`, OpenGL `430`, Metal, WebGPU `wgsl` (tint), WebGL 2 `300_es` on shaderc's asm.js platform. Compute
+  shaders and variants needing OpenGL ES 3.1 (`binding = `, `CubeArray`) are cooked without code for WebGL 2.
 - Output: one file per renderer beside the source's compiled path (`<name>.eshader.asset.dxbc`, `.dxil`, `.spirv`,
   `.gl`) with a `.manifest`: a fingerprint over the source, its `.meta` and its includes, the format version
   (`get_format_version<gfx::shader>`) and the renderer's compile parameters (`get_shader_compile_parameters`).
-  Change the compile parameters string when shaderc's output for a renderer changes, or old cooks stay.
+  When shaderc's output changes while the sources do not, bump the format version, or for GLSL ES and WGSL alone
+  change their compile parameters string, which a deploy's cook compares; else old files stay.
 - The `engine_data` target copies all of `engine_data/` (sources and the committed binaries of
-  `engine_data/compiled/shaders/`) into `<runtime dir>/data/engine/`; `editor_data` does the same for the editor.
-  The editor compiles that deployed copy, never the repository's. The copy never deletes: a renamed or removed
-  shader stays in the runtime tree until deleted there.
+  `engine_data/compiled/shaders/`) into `<runtime dir>/data/engine/`; `editor_data` does the same for the editor's
+  (`editor_data/compiled/shaders/`, `<runtime dir>/data/editor/`). The editor compiles that deployed copy, never the
+  repository's. The copy never deletes: a renamed or removed shader stays in the runtime tree until deleted there.
 - The editor compiles the renderers of its platform; deploys cook the rest a profile ships (WGSL and GLSL ES
   for the web) into the profile's cache (`editor/core/deploy/shader_cook.h`).
 - The committed binaries are what a fresh checkout starts from and what suites "render feature shaders" and
-  "shader constant tables" read. A change that alters compiled output without touching the source (compile
-  parameters, a format bump) needs them regenerated: the fingerprint does not change, so nothing recompiles.
+  "shader constant tables" read: regenerate them also after a change that alters compiled output without touching a
+  source (compile parameters, a format bump).
 
 ## Edit loop
 
@@ -93,16 +95,16 @@ vec3 v_normal = vec3(0.0, 0.0, 1.0)
    trips X4026).
 3. Deploy. Editor stopped: `cmake --build build/<Config> --target engine_data` in every tree you launch from.
    Editor running: copy only the changed files into `<runtime dir>/data/engine/data/shaders/...` and set their
-   write time to now. The asset watcher recompiles a changed shader; for a changed include the dependency
-   watcher touches every dependent (`[DEPWATCH] ... touched N dependent` in the log); `gpu_program::begin()` then
-   rebuilds from the new binary. The whole `engine_data` target into a running editor recompiles every asset and
-   restores the committed binaries for a while; restart the editor after it.
+   write time to now, never the whole target (skill `unravel-build-verify`). The asset watcher recompiles a changed
+   shader; for a changed include the dependency watcher touches every dependent (`[DEPWATCH] ... touched N
+   dependent` in the log); `gpu_program::begin()` then rebuilds from the new binary.
 4. Confirm the binary changed before judging a picture: the compiled file's time and size, and no
    `Failed compilation of` in the editor log (a failed compile keeps the old binary). A sanity variant whose
    effect cannot be missed (a constant colour) proves the program is live.
 5. New shader: the editor's import writes its `.meta`; copy it back beside the source in the repository.
 6. Refresh the committed binaries: copy the recompiled files and manifests from
-   `<runtime dir>/data/engine/compiled/shaders/` into `engine_data/compiled/shaders/` (same relative path).
+   `<runtime dir>/data/engine/compiled/shaders/` into `engine_data/compiled/shaders/` (same relative path), an
+   editor shader's from `<runtime dir>/data/editor/compiled/shaders/` into `editor_data/compiled/shaders/`.
 7. Roll back a broken shader by restoring the source and deploying again; the committed binaries of an
    unchanged source need no compile.
 
@@ -110,40 +112,46 @@ vec3 v_normal = vec3(0.0, 0.0, 1.0)
 
 HLSL (fxc, D3D11; D3D12 compiles `s_6_0`):
 
-- Identifiers that are HLSL keywords: `vector`, `matrix`, `sample`, `point`, `line`, `triangle`, `linear`. They
-  fail the dxbc, dxil and spirv targets alike (shaderc parses HLSL for all three); GLSL accepts them.
+- Names that are HLSL keywords fail the dxbc, dxil and spirv targets alike (shaderc parses HLSL for all three), while
+  GLSL accepts them: `vector`, `matrix`, `sample`, `point`, `line`, `triangle`, `linear`, `centroid`, `precise`,
+  `shared`.
 - `&&`, `||` and `?:` evaluate both sides: an expensive call behind a flag still runs. Use an explicit `if`.
 - A `continue` or `break` after an inner loop inside a branched block skips the outer loop's remaining iterations
   under DXBC: set a flag and test it at the outer loop's level.
 - A barrier under varying flow (after `if(!active) return;`) is error X4026: keep barriers unconditional and
   guard the work per phase.
-- Two loops reusing one counter name at function scope trip the front end: name counters per loop.
+- A loop variable stays in the enclosing scope: two loops of one function name their counters differently.
+- A struct not yet whole cannot be an `inout` argument: the graph mains fill `MaterialInputs` with macros.
+- Derivative helpers in an include stay inside `#if BGFX_SHADER_TYPE_FRAGMENT`.
 - Group-shared atomics are integer only: accumulate radiance as fixed point with a per-sample cap.
-- Keywords that compile on GLSL and fail on `s_5_0` / `s_6_0`: `line`, `linear`, `point`, `sample`, `triangle`,
-  `centroid`, `precise`, `shared`.
 - fxc inlines every call site: one call site per large helper (select parameters, call once). Branches that differ
-  only by the texture they read choose it inside the helper's loop, and a fixed run of calls is a loop
-  (`fs_gi_scene_debug.eshader` reads every mode's card value in one card loop over the object grid's entries).
+  only by the texture they read choose it inside the helper's loop, and a fixed run of calls is a loop.
 - fxc optimizes the whole inlined `main` at once, at any `-O` level, and its time grows faster than the code: a
   shader that picks one of several large paths by a uniform (debug views) takes a variant per path, which also
-  compile in parallel (`fs_gi_scene_debug.eshader`: four views in one took fxc about twice as long as each alone
-  added up). A debug kernel that would run several production kernels' stages in one splits as they do
-  (`cs_gi_probe_trace.eshader#visualize` / `#visualize_far`). Each variant's slowest job prints in suite
-  "eshader files".
+  compile in parallel (`fs_gi_scene_debug.eshader`). A debug kernel that would run several production kernels' stages
+  splits as they do (`cs_gi_probe_trace.eshader#visualize` / `#visualize_far`). Suite "eshader files" prints its
+  slowest jobs.
+- fxc flattens every early return that comes before code taking derivatives (texture samples, `dFdx`), at any
+  optimization level, and hundreds of them take it minutes. Generated code keeps early returns out of fxc's path
+  (`BGFX_SHADER_LANGUAGE_HLSL && !BGFX_SHADER_LANGUAGE_DXIL`): the swatch preview selects its colour there and returns
+  elsewhere (`PREVIEW_SELECTION` in `material_graph_compiler.cpp`).
 - A shader printing many lines prints from loops over its rows, the text a `switch`
   (`cs_gi_visualize_rc_stats.eshader`): each `ShaderPrint*` call site is inlined with its atomics. fxc must unroll a
   loop around a `switch` on its counter (a `LOOP` there is error X3531): hint only the outer loop.
 - fxc reports one diagnostic and stops: fixing it can reveal the next. Decide pre-existing vs new by compiling
   the unchanged file (a copy of HEAD's file, not a git operation).
 - After a per-pixel `discard` or early return, no derivative of a `texelFetch` result: fxc may move the fetch
-  and the derivative below the discard and the driver reads dead lanes. Implicit-LOD `sample` stays valid.
+  and the derivative below the discard and the driver reads dead lanes. Difference explicit neighbour fetches
+  instead (`GeometricSpecularAATexel`). Implicit-LOD `sample` stays valid.
 
 GLSL (OpenGL 4.3; shaderc writes it without validating, so the driver rejects it at run time):
 
 - Identifiers that are GLSL keywords: `packed`, `patch`, `sample`, `filter`, `input`, `output`, `common`,
   `partition`, `active`, `precision`, `resource` (glslang accepts `packed`; NVIDIA's driver does not).
-- `rsqrt` (write `inversesqrt`), an expression in a layout id (`NUM_THREADS` takes literals), an image at stage 8+.
-- Matrix elements by index: GLSL reads `m[column][row]` of the memory HLSL reads `m[row][column]`.
+- `rsqrt` (write `inversesqrt`), an expression in a layout id (`NUM_THREADS` takes literals).
+- Matrix elements by index: GLSL and GLSL ES read `m[column][row]` of the memory that HLSL, SPIR-V, Metal and WGSL
+  read `m[row][column]`. Split with `#if` as `screenSpaceToViewSpaceDepth` (`shaderlib.sh`) does; diagonal elements
+  read the same.
 - `a || b` and `a && b` become a branch in the GLSL when `b` reads a struct member: in a hot loop, or where the output
   must stay the same, copy the member into a local first.
 
@@ -156,37 +164,35 @@ GLSL ES (WebGL 2, validated only by the browser):
   `#if BGFX_SHADER_LANGUAGE_ESSL`.
 - After an ESSL-affecting change, deploy a Web profile, open the page with `?graphics=webgl2` and search the
   browser console for `Failed to compile shader`: a failed program drops its pass silently.
-- bgfx rewrites every GLSL and ESSL vertex shader's `main` to normalize clip conventions, and on Emscripten once
-  more to write `gl_PointSize`; with the conventions normalized the first writes it and the second steps aside. A
-  further rewrite of `main` in bgfx shows on WebGL 2 alone ("'main' : macro redefined"). On desktop OpenGL with
-  ARB_clip_control the rewrite leaves clip z alone (bgfx calls `glClipControl`), so a depth bug that shows on
-  WebGL 2 but not on desktop OpenGL may be precision.
+- bgfx rewrites the `main` of every GLSL and ESSL vertex shader (clip conventions, on Emscripten also
+  `gl_PointSize`): a further rewrite in bgfx shows on WebGL 2 alone ("'main' : macro redefined"). Desktop OpenGL with
+  ARB_clip_control leaves clip z alone, so a depth bug on WebGL 2 alone may be precision.
 
 SPIR-V and WGSL (Vulkan, OpenGL text and WebGPU all come from SPIR-V or the same HLSL path):
 
-- A `static const` table indexed at run time becomes a per-pixel copy (suite "shader constant tables"): a
-  per-pixel index becomes an exact integer formula, a loop with a compile-time count a `switch`, a run-time index
-  a uniform array.
+- A `static const` table indexed at run time becomes a per-pixel copy: a per-pixel index becomes an exact integer
+  formula, a loop with a compile-time count a `switch`, a run-time index a uniform array. Suite "shader constant
+  tables" finds only tables of 16 elements or more.
 - WebGPU shaders compile with `BGFX_SHADER_LANGUAGE_WGSL` through the HLSL path: every language check naming
   SPIR-V names WGSL too (the suite checks).
-- shaderc writes WGSL loops without `continuing` blocks (the bgfx patch
-  `shaderc-wgsl-loops-without-continuing-blocks`; Safari 18's WebGPU reads zeros from a
-  loop entering one through `continue`; the suite checks). A shader-form problem on one browser is fixed in the
-  converter, not shader by shader.
+- shaderc writes WGSL loops without `continuing` blocks (a bgfx patch; the suite checks): Safari 18's WebGPU reads
+  zeros from a loop entering one through `continue`. A shader-form problem on one browser is fixed in the converter,
+  not shader by shader.
+- tint asserts on a constant that folds to infinity or NaN: constants, a graph node's defaults included, never divide
+  by zero or take the log of 0.
 - WebGPU core limits hold for every engine shader: 256 invocations per workgroup, 4 storage textures per stage
   (suite "eshader files"; GI's own limits: [gi.md](gi.md)).
 - glslang gives vertex inputs their locations in name order (`i_data10` before `i_data2`), and Vulkan and WebGPU
-  bind each input at its place in the shader binary's attribute list. shaderc writes which `i_data` each instance
-  entry is (`bgfx::instanceDataToId`; the suite checks). A shader binary compiled before that names none, and its instance
-  data past `i_data9` reads the wrong vec4s there: a format bump recompiles them. D3D binds by semantic, OpenGL and
-  Metal by name.
+  bind each input at its place in the shader binary's attribute list: a binary that does not say which `i_data` each
+  instance entry is (`bgfx::instanceDataToId`; the suite checks) reads the wrong vec4s past `i_data9`. D3D binds by
+  semantic, OpenGL and Metal by name.
 
 ## Bindings checklist
 
-- Uniforms and samplers created (`cache_uniforms`) before the program; set by the pass after its view is bound.
-- The same stage on every backend; images at stages 0-7, every stage below 8 for a pass that runs on D3D11
-  feature level 11_0.
-- Image names unlike any sampler uniform; image access in `setImage` matching `_RO` / `_WO` / `_RW`.
+[SKILL.md](SKILL.md)'s backend gotchas hold the binding rules: uniforms before the program, image names, stages and
+access, bind before per-draw state. Besides them:
+
+- The same stage on every backend.
 - A sensible value when a texture is missing (the default textures, `default_textures.h`).
 - A compute pass's storage images and binding count listed in its `render_feature` row
   ([gpu-features.md](gpu-features.md)).
@@ -195,20 +201,14 @@ SPIR-V and WGSL (Vulkan, OpenGL text and WebGPU all come from SPIR-V or the same
 
 shaderc writes GLSL without validating it, and bgfx's OpenGL backend binds by name: the traps above pass every
 other backend and fail on OpenGL at run time, where a program that does not link drops its pass silently. Two
-scripts in `scripts/` find them offline (Python 3, standard library; run from the repository root, exit code 1
-on a finding):
+scripts find them offline, each documented in its docstring (run from the repository root, exit code 1 on a finding):
 
-- `python .agents/skills/unravel-rendering/scripts/scan_gl_image_names.py` reads the shader sources
-  (`engine_data/data/shaders/`, `editor_data/data/shaders/`, or folders given) and lists an image named like any
-  sampler uniform - bgfx rebinds it to that sampler's stage and its writes land in another texture - and an image
-  at stage 8 or above (OpenGL has image units 0-7). Images take `i_` names. Run it after adding or renaming an
-  image or a sampler.
-- `python .agents/skills/unravel-rendering/scripts/validate_gl.py` runs `glslangValidator` (Vulkan SDK: found
-  through `VULKAN_SDK`, `PATH` or `--validator`) over the desktop GLSL of every variant in compiled `.gl` files:
-  `engine_data/compiled/shaders/` by default, or a runtime tree's `bin/data/engine/compiled/shaders/` for what an
-  editor compiled since; `--filter` narrows to matching paths. It also flags `packed` used as a name, which
-  glslang accepts and NVIDIA's driver rejects. Run it after a deploy compiled the change, before committing the
-  binaries.
+- `python .agents/skills/unravel-rendering/scripts/scan_gl_image_names.py` after adding or renaming an image or a
+  sampler: an image named like any sampler uniform, an image at stage 8 or above.
+- `python .agents/skills/unravel-rendering/scripts/validate_gl.py [folder]` after a deploy compiled the change, before
+  committing the binaries: `glslangValidator` (Vulkan SDK) over the desktop GLSL of every compiled variant. Without a
+  folder it reads the engine's committed binaries; name the runtime tree's `bin/data/engine/compiled/shaders/` for
+  what an editor compiled since.
 
 ## Debugging a shader
 
@@ -226,10 +226,8 @@ on a finding):
 
 ## Verify
 
-- Suite "eshader files"; compute shaders also "render feature shaders" and "shader constant tables"; material
-  graph includes "material graphs"; GI shaders "gi constants".
-- The editor log has no `Failed compilation of` after the deploy; the compiled binaries are newer than the edit.
-- Both [OpenGL checks](#opengl-checks) report nothing.
+- The suites of the change (the table in [SKILL.md](SKILL.md)); material graph includes also "material graphs", GI
+  shaders "gi constants".
+- Steps 4 and 6 of the edit loop, and both [OpenGL checks](#opengl-checks).
 - Shared uniforms or resources changed: run `-r opengl` against `-r dx11` and compare the debug views; a web
   shader change also on `?graphics=webgl2` and `?graphics=webgpu`.
-- The committed binaries under `engine_data/compiled/shaders/` are refreshed with the change.

@@ -13,9 +13,10 @@ description: >-
 Components, their meta and serialization, systems, scenes and the frame and play-mode
 contracts. Owns `engine/engine/ecs/`, `engine/engine/meta/ecs/`, `engine/engine/play_mode.*`,
 `engine/engine/events.h` and the bootstrap in `engine/engine/engine.cpp`. Domain components
-live with their area (`engine/engine/<area>/ecs/`, see [reference.md](reference.md)); prefab
-statements and override paths belong to `unravel-prefabs`, C# mirrors to `unravel-scripting`,
-inspectors and undo to `unravel-editor-panel`.
+and systems live with their area (`engine/engine/<area>/ecs/`), the meta and serialization of
+every component in `engine/engine/meta/ecs/components/`; prefab statements and override paths
+belong to `unravel-prefabs`, C# mirrors to `unravel-scripting`, inspectors and undo to
+`unravel-editor-panel`.
 
 ## Gotchas
 
@@ -67,11 +68,9 @@ inspectors and undo to `unravel-editor-panel`.
   otherwise drop the whole load.
 - Instantiate both archives: `SAVE_INSTANTIATE` for `ser20::oarchive_associative_t` and
   `ser20::oarchive_binary_t`, `LOAD_INSTANTIATE` for `ser20::iarchive_associative_t` and
-  `ser20::iarchive_binary_t`. The binary archive (`serialization/binary_archive.h`) writes the
-  binary documents of compiled assets, scenes and prefabs and of copies; it reads by name like
-  JSON, so one `SAVE` / `LOAD` serves both, and code does not branch on the archive. A field
-  goes anywhere in the body; an absent one keeps its value. Vectors, quaternions and colors are
-  one packed value in binary copies; override paths still name their components (`position/x`).
+  `ser20::iarchive_binary_t`. Both read by name: a field goes anywhere in the body, an absent
+  one keeps its value, and code does not branch on the archive. Override paths name a vector's
+  components (`position/x`) although a binary document packs them into one value.
 - The type's `"name"` attribute is the key a scene stores the component under (`<name>` and
   `has_<name>`, `component_keys` in `engine/engine/meta/ecs/entity.cpp`). Renaming it orphans
   the component in every saved scene and prefab. `"pretty_name"` is what the Add Component menu
@@ -82,8 +81,8 @@ inspectors and undo to `unravel-editor-panel`.
   lookups map it through `entt::find_renamed_property`, and the component's `LOAD` reads the
   former key when the new one is missing (`load_property` in
   `engine/engine/meta/ecs/components/particle_emitter_component.cpp`).
-- A setting another component already has takes that component's key, pretty name and accessors: the Video
-  Player's Auto Play is `auto_play` / `set_autoplay` / `get_autoplay`, as on the Audio Source.
+- A setting another component already has takes that component's key, pretty name and accessors
+  (`auto_play` on the Audio Source and the Video Player).
 - A component added in play by a load (a scene or prefab loaded in play) gets its play hook with its default values
   and loads its fields after (`get_or_emplace`, then the load, in `entity.cpp`): a setting that decides what play
   does at its start, Auto Play, is read at the first update, not in the hook (`audio_source_component::update`).
@@ -98,16 +97,16 @@ inspectors and undo to `unravel-editor-panel`.
   `REFLECT_EXTERN` header; a component's meta `.hpp` is included from `all_components.h`, which
   is how the editor, the player and the tests all see it.
 - A field type that needs `==`, `<` or a hash gets it on the type as a hidden friend, never as a
-  special case in one caller. `math::color` compares its float channels through its own
-  `operator==`; without it `color == color` compiles through the clamping 8-bit `uint32_t`
-  conversion.
+  special case in one caller.
 - An owned component (`component_crtp<T, owned_component>`) is stamped with its owner by an
   `on_construct` hook and an `on_update` hook: `replace`, `emplace_or_replace` and `patch`
   assign a whole object, owner included, and fire only `on_update`.
 - Registry hooks are connected per registry in `scene::scene` (`engine/engine/ecs/scene.cpp`).
-  Every scene (game, Scene panel, prefab mode, previews, the prefab diff scene) has its own
-  registry, so a hook connected only to `ecs::get_scene()` misses the others. Hooks that only
-  hold during play (audio) connect in `on_play_begin` and disconnect in `on_play_end`.
+  Every scene (table in "How it works") has its own registry, so a hook connected only to
+  `ecs::get_scene()` misses the others. Hooks that only hold during play (audio) connect in
+  `on_play_begin` and disconnect in `on_play_end`.
+- Pass and keep an `entt::handle`, not a bare `entt::entity`, which does not say whose registry
+  it belongs to.
 - A new dirty-flag consumer takes a slot in `dirty_ids`
   (`engine/engine/ecs/components/basic_component.h`): one numbering of 32 slots shared by every
   component, so a slot means the same consumer wherever it is read.
@@ -138,16 +137,18 @@ inspectors and undo to `unravel-editor-panel`.
 ### Frame order and systems
 
 - Frame-event order between systems is `frame_update_priority` in `engine/engine/events.h`,
-  higher first: `play_mode` 10000, `script_draws_reset` 5000, `editing` 1000,
-  `scene_systems` 0, `physics` -500, `scripts` -1000, `scripts_late` -100000,
-  `physics_late` -200000. A real ordering need gets a named value there. Same-priority order
-  is registration order, which depends on whether a system connects in its constructor
-  (`ctx.add<>` order) or in `init()` (init order); the two orders differ.
-- Scene systems (transform, camera, model, animation, reflection probes, skylight, rigs,
-  particles) do not connect to the frame events. `rendering_system::on_frame_update(scene&, times)` and
-  `on_frame_before_render(scene&, times)` call them for one scene, and the hosts call those per
-  scene at `scene_systems`: `game_panel` and `scene_panel` in the editor, `runner` in the
-  player. A new per-scene system is called from there.
+  higher first; a `connect` without a priority uses 0. A real ordering need gets a named value
+  there. Slots of one priority run in registration order, which depends on whether a system
+  connects in its constructor (`engine::create` order) or in `init()` (`init_systems` order);
+  the two orders differ, so nothing relies on it. Who connects to an event, and where:
+  grep `\.connect(sentinel_`.
+- Per-scene systems do not connect to `on_frame_update`: `rendering_system::on_frame_update` and
+  `on_frame_before_render` call them for one scene, and the hosts call those for each scene they
+  show at `scene_systems` (`game_panel` and `scene_panel` in the editor, `runner` in the player).
+  A new per-scene system is called from there.
+- `seq::update(delta_t::zero())` after `on_frame_update` in `engine.cpp` does not repeat the
+  `seq::update` before it: it starts the actions queued during the update in the same frame and
+  advances nothing.
 - Frame listeners take `const frame_times&` (`engine/engine/frame_times.h`) and pick the
   clock: `scaled` for gameplay, rendering, physics, animation and particles; `unscaled` for
   script unscaled time and audio fades; `real` for editor UI and editor timers. `scaled` and
@@ -176,11 +177,16 @@ inspectors and undo to `unravel-editor-panel`.
 
 ### Scenes
 
-- Play start, play end and every script recompile save and reload every scene in
-  `scene::get_all_scenes()` from a checkpoint (`editing_manager.cpp`), editor-private scenes
-  included. A kept `entt::handle` into any scene names nothing afterwards: check handles on each
-  use and rebuild (`material_graph_scene_preview.cpp`), or find entities by component or by
-  `id_component` uuid.
+- Play start, play end and a recompile of the `engine` or `app` scripts checkpoint every scene in
+  `scene::get_all_scenes()`, editor-private ones included, reload the script libraries, load the
+  scenes back as new entities and clear the undo history
+  (`editor/editor/editing/editing_manager.cpp`). A recompile of the editor's own script libraries
+  touches no scene.
+  - The game scene is not saved at play end: it returns to its state at play start.
+  - With `settings.splash.enabled`, the game scene loads in `on_play_begin`, after the splash.
+  - An `entt::handle` kept into any scene names nothing afterwards: check it on each use and
+    rebuild (`material_graph_scene_preview.cpp`), or find the entity by component or by its
+    `id_component` uuid.
 - Scene groups (`engine/engine/ecs/scene_group.h`) tag roots: 0 main, 1 persistent, 2 and up
   additive, never reused; a child follows its root. `load_from` and `reload` keep persistent
   roots (`unload_except_persistent`); `unload_group` and partial teardown go root by root
@@ -194,31 +200,25 @@ inspectors and undo to `unravel-editor-panel`.
 
 ### Play mode
 
-- Gate simulation work on `play_mode::is_simulation_running()` and `is_simulation_paused()`,
-  never `is_active()` or `is_paused()`: `is_active()` is true during the splash, and
-  `is_paused()` stays true during a frame step.
-- `on_play_end` fires only when play reached `running`; a stop during the splash goes straight
-  to `on_play_after_end`. Cleanup that must always run belongs in `on_play_after_end`.
-- Details, event order and the editor facade: [play-mode.md](play-mode.md).
+- Gate simulation steps on `play_mode::is_simulation_running()` and `is_simulation_paused()`.
+  `is_active()` only tells play from edit mode: it is true during the splash and while paused.
+- What the splash, a pause, a frame step and an early stop change, event order and the editor
+  facade: [play-mode.md](play-mode.md).
 
 ## How it works
 
-- Bootstrap (`engine/engine/engine.cpp`): `engine::create` adds every service to the context
-  (constructors run, some connect events), `init_core` initializes threader, renderer, audio
-  and assets, `init_systems` initializes the ECS and the systems, then `play_mode` and
-  `defaults`. `deinit` unloads the game scene while every system is still up, then tears down
-  roughly in reverse. Exact lists: [reference.md](reference.md).
-- One frame (`engine::process`): threader jobs, simulation tick, `frame_times` built (zeroed on
-  the first running frame and while paused unless a step is pending), OS events,
-  `on_frame_begin`, `seq::update(scaled)`, `on_frame_update`, `seq::update(0)`,
-  `on_frame_before_render`, `on_frame_render`, `on_frame_end`, then the play-mode frame
-  counters and the end of a frame step.
-- Every `scene` owns an `entt::registry` and registers itself in `scene::get_all_scenes()`; its
-  constructor connects the component hooks. The ECS service holds the game scene (tag `game`,
-  `ecs::get_scene()`); the editor adds its own (Scene panel, prefab mode, previews).
-- Scene save walks `all_serializeable_components` and writes `has_<name>` and `<name>` per
-  present component; load reads them back in the same order and runs the load callbacks
-  (`on_load<T>` buses, and `on_load_callback` while the simulation runs).
+- Scenes in a running editor, each with its own `entt::registry`:
+
+  | Scene (tag) | Owner | Driven by |
+  |-------------|-------|-----------|
+  | `game` | `ecs::get_scene()` | `game_panel::on_frame_update` every frame |
+  | `scene_panel` | `scene_panel` (editor camera and editor-only entities) | `scene_panel::on_frame_update` while visible |
+  | `prefab_scene` | `editing_manager` (prefab mode) | `scene_panel` while in prefab mode |
+  | `prefab_diff_scene` | `prefab_override_context` | the inspector, for prefab comparisons |
+  | previews | material graph preview, thumbnails, the prefab inspector | their owners |
+
+- `engine::deinit` unloads the game scene while every system is still up, then tears the systems
+  down.
 - Destruction: `scene::destroy_entity` announces the subtree on `on_pre_destroy`, then
   destroys; `transform_component::on_destroy_component` recurses into children with a raw
   destroy, already announced. `scene::unload` clears joints, ragdolls, bodies, character
@@ -236,7 +236,7 @@ inspectors and undo to `unravel-editor-panel`.
      per-entity play-begin work.
   3. A global system: connect frame events with a named `frame_update_priority` value when
      its order matters, and its play events at a priority that places it against
-     `script_system` (play begin -1000, play end 1000; see [reference.md](reference.md)).
+     `script_system` ([play-mode.md](play-mode.md)).
   4. Hooks on its components go into `scene::scene`.
 
 ## Verify
@@ -245,23 +245,15 @@ inspectors and undo to `unravel-editor-panel`.
   component, field or SAVE/LOAD change; `--suite "scene groups"` for scene loading and
   groups; `--suite "physics contacts / destroy funnel"` for destruction order;
   `--suite "transform math"` and `--suite "render change"` for transform and dirty-flag work.
-- Build `engine` and `editor`; build RelWithDebInfo too when a `.cpp` was added (unity
-  batches, see `unravel-build-verify`).
-- Editor smoke: add the component from the Add Component menu, edit a field and undo it, save
-  and reopen the scene, override the field on a prefab instance, enter and leave play (with
-  the splash on and off) and check nothing leaks into edit mode.
+- Editor smoke: "Done when" in [add-component.md](add-component.md), and enter and leave play
+  with the splash on and off.
 
 ## Entry points
 
 | File | Why |
 |------|-----|
-| `engine/engine/meta/ecs/components/all_components.h` | the three component tuples |
-| `engine/engine/meta/ecs/components/test_component.cpp` | template for REFLECT / SAVE / LOAD |
-| `engine/engine/ecs/components/basic_component.h` | `component_crtp`, `owned_component`, `dirty_ids` |
+| `engine/engine/ecs/components/basic_component.h` | `component_crtp`, `owned_component`, `component_meta`, `dirty_ids` |
 | `engine/engine/ecs/scene.h` | scenes, `destroy_entity`, `on_pre_destroy`, groups |
-| `engine/engine/ecs/scene.cpp` | per-registry hooks, `on_load_callback`, unload order |
-| `engine/engine/ecs/components/transform_component.h` | transforms, lazy resolve |
-| `engine/engine/events.h` | events and `frame_update_priority` |
+| `engine/engine/ecs/components/transform_component.h` | transforms, lazy resolve, `root_component`, `active_component` |
 | `engine/engine/play_mode.h` | phases and simulation queries |
-| `engine/engine/engine.cpp` | bootstrap order and the frame loop |
 | `engine/engine/rendering/ecs/systems/rendering_system.cpp` | per-scene system driver |

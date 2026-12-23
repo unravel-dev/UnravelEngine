@@ -6,18 +6,14 @@ workflow is `editor_data/data/mcp/skills/animation.md`, "Clips from another rig"
 
 ## Roles
 
-`engine/engine/animation/animation_humanoid.h` finds the humanoid roles of any skeleton from
-structure and rest pose:
+`find_humanoid_bones` (`engine/engine/animation/animation_humanoid.h`, its comment has the basic
+rules) finds the humanoid roles of any skeleton from structure and rest pose. Beyond them:
 
-- Hips = two legs down and a spine up; hips the legs hang from directly win over a bone
-  holding them through a pelvis. Legs are the children reaching lowest, not a longer tail or
-  skirt. Legs may hang from a pelvis child.
-- Spine runs to where the arms branch; the head chain only climbs; a branch bone named neck is
-  the neck.
-- Shoulder = a first arm joint near the spine along the thigh-to-thigh axis. Twist segments
-  (`.001`) and twist joints (`lShldrTwist`) are skipped.
-- Names decide left and right; side-less names take it from the way the toes point. Standard
-  Biped maps hips to the spine link its thighs hang from.
+- Hips the legs hang from directly win over a bone holding them through a pelvis; legs may hang
+  from a pelvis child. Legs are the children reaching lowest, not a longer tail or skirt.
+- The head chain only climbs; a branch bone named neck is the neck.
+- Twist segments (`.001`) are skipped, as twist joints are.
+- Standard Biped maps hips to the spine link its thighs hang from.
 - Bones bind by exact name, then by name without FBX namespace (`mixamorig:`, `mixamorig1:`;
   `get_name_without_namespace`), then by role (Rest Aligned only).
 - A rig that maps wrong gets added to `test_humanoid_roles_of_common_rigs` (Mixamo, Rigify,

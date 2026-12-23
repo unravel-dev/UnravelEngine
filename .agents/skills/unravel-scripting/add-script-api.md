@@ -14,11 +14,12 @@ Bindings live in `engine/engine/scripting/ecs/systems/bindings/<area>_bindings.c
 
    ```cpp
    auto reg = dotnet::internal_call_registry("Unravel.Core.VolumeComponent");
-   reg.add_internal_call("internal_m2n_volume_get_mode", script_internal_call(internal_m2n_volume_get_mode));
+   UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_volume_get_mode);
    ```
 
-   `script_internal_call` for anything that reads or writes engine state; `dotnet_internal_call` only
-   for calls safe on any thread.
+   The macro (`bindings/script_bindings.h`) takes the function's own name, which the C# extern
+   declares too, and wraps it in `script_internal_call`. A call that is safe on any thread is added
+   with `reg.add_internal_call(name, dotnet_internal_call(f))`.
 3. The C# side, in the matching file under `engine_data/data/scripts/`:
 
    ```csharp
@@ -39,7 +40,7 @@ Bindings live in `engine/engine/scripting/ecs/systems/bindings/<area>_bindings.c
   `bindings/scene_bindings.cpp`, so `Entity.GetComponent` / `AddComponent` know it.
 - A `<name>_component_bindings.cpp` with its register function, as above.
 - The component's other parity items (meta, serialization, inspector, MCP): `unravel-ecs-component`.
-- Components deliberately not exposed are listed in [SKILL.md](SKILL.md) "How it works".
+- Components left out because another API covers them are in [SKILL.md](SKILL.md), "How it works".
 
 ## A value type passed by value
 
@@ -47,8 +48,7 @@ Bindings live in `engine/engine/scripting/ecs/systems/bindings/<area>_bindings.c
   `converter::convert` specializations in `script_interop.cpp`, and
   `dotnet_register_converter_for_pod(native_type, managed_struct)` in `script_interop.h`.
 - The C# struct declares `[StructLayout(LayoutKind.Sequential)]` and the same fields in the same
-  order (`engine_data/data/scripts/math/Vector3.cs`). A blittable payload struct (`script_system::frame_update_data`,
-  `ui_event_payload`) is changed on both sides in one change.
+  order (`engine_data/data/scripts/math/Vector3.cs`).
 - A reference-type conversion specializes `dotnet_converter<T>` with `dotnet::managed_ptr` as the
   managed type (see the `hpp::small_vector` one in `script_interop.h`).
 

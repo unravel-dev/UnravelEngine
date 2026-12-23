@@ -37,17 +37,16 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   contacts on static bodies only. `settings.physics.solver_iterations` is Bullet's; Box3D
   solves with `settings.physics.sub_steps` (4, clamped to 1..16) per fixed step.
 - Box3D takes hulls of at most 128 faces and 128 edges. Every Box3D hull goes through
-  `create_hull_within_limits` (`box3d_backend.cpp`): the full 128 vertices first, then 64, then
-  44 (a hull of V triangle-faced vertices has 3V - 6 edges, so 44 always fits); quickhull keeps
-  the farthest points, so a detailed mesh's convex shape keeps its size. The refused attempts
-  are not logged. Points that enclose no volume (a flat mesh) make no shape on Box3D and a
-  warning that says so; Bullet keeps them as a plate of its collision margin, and rests every
-  convex hull on that margin, about 4 cm higher than Box3D.
-- Box3D moves a kinematic body to its transform by velocity, capped at the world's maximum linear speed and
-  `B3_MAX_ROTATION` a step; the next step's hold zeroes the velocity, so a longer move would stop short for good.
-  `move_kinematic_transform` places the body instead (`b3Body_SetTransform`) when the step cannot carry the move
-  (`step_carries`) and when it is not `placed` yet: made (a prefab instance is made at the prefab's pose and placed
-  after), changed kind, or enabled again (a pooled entity moved while inactive).
+  `create_hull_within_limits` (`box3d_hull.cpp`), which tries fewer vertices until one fits and
+  keeps the farthest points, so a detailed mesh's convex shape keeps its size. The refused
+  attempts are not logged. Points that enclose no volume (a flat mesh) make no shape on Box3D and
+  a warning that says so; Bullet keeps them as a plate of its collision margin.
+- Bullet rests convex mesh shapes and destructible pieces on its collision margin, about 4 cm
+  higher than Box3D; its primitives and plants keep their size.
+- Box3D moves a kinematic body to its transform by velocity, which it caps per step.
+  `move_kinematic_transform` places the body at once instead when one step cannot carry the move
+  (`step_carries`), which would stop short for good, and when the body is not `placed` yet: made,
+  changed kind, or enabled again.
 - Box3D kinematic bodies never sleep. A body a moving kinematic body touches gets its sleep
   count restarted (`restart_sleep_count`), as `set_body_awake(true)` (C# `WakeUp`) does;
   without that, a crate a platform lets go of falls asleep in the air.
@@ -57,13 +56,15 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   backend cast directly.
 - `RaycastHit.point` is the contact on the surface hit, for shape casts too (not the shape's
   centre), and `distance` is how far the ray or shape travelled before it touched.
-- Collision and sensor exits for a destroyed entity come from the `scene::destroy_entity`
-  funnel, which announces the subtree on `on_pre_destroy` while everything is intact. An entt
-  `on_destroy` hook cannot do it (cross-component access there is undefined, pool order is
-  arbitrary). Nothing destroys an entity with a raw `registry.destroy()`.
-- A new collision event type is dispatched in both backends (`dispatch_contacts`) and
-  forwarded through `script_system` and the C# glue in
-  `engine/engine/scripting/ecs/systems/script_glue.cpp`.
+- Exits for a destroyed entity come from the `scene::destroy_entity` funnel, which announces the
+  subtree on `on_pre_destroy` while everything is intact; an entt `on_destroy` hook may not read
+  other components. Nothing destroys an entity with a raw `registry.destroy()`. By default only
+  the sensor exit is raised; a body asks for the collision exit with
+  `contact_event_flags::collision_exit_on_destroy`.
+- A new collision event type is dispatched in both backends (`dispatch_contacts`) and forwarded
+  by `script_system` (an `on_*` function and its cached `internal_n2m_*` method) through
+  `engine/engine/scripting/ecs/components/script_component.cpp` to the `internal_n2m_*` method in
+  `engine_data/data/scripts/scene/components/ScriptComponent.cs`.
 - A body's collision category is its entity's `layer_component` (the default layer without
   one) and its mask the component's collision mask; Box3D needs each side to accept the other.
   Layer constants come from `layer_reserved`, never literal bits.
@@ -84,8 +85,6 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - A Box3D assert breaks into the debugger. Cone limits and wheel steering are guarded in the
   backend ([joints-and-ragdolls.md](joints-and-ragdolls.md)); any new call into Box3D with
   angles, lengths or directions validates them before the call.
-- A ragdoll is judged with MCP `physics_world {"ragdoll_bodies":true}` (drawn bone against
-  interpolated pose) before tuning, so a display problem is not taken for a physics one.
 
 ## How it works
 
@@ -100,41 +99,29 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   and every mover's motion, then calls the backend's own `on_play_begin`.
 - `fixed_step_runner` (`physics_system.h`) runs the steps a frame's game time pays for
   (`settings.physics.fixed_timestep`, at most `max_fixed_steps`; time beyond is dropped).
-  During the steps a mover's transform holds where it really is, which is what the backend
-  syncs; afterwards it is placed between the last two step poses by `get_step_fraction()`.
-  Each mover keeps a `stepped_motion` (`physics_types.h`, runtime only): a transform whose
-  local pose changed since it was drawn was written (a teleport, the motion starts over
-  there); the same local pose somewhere else was carried by a moving parent (the step poses
-  move along). A body shows its rotation between steps; a character's rotation is the
-  scripts'.
+  During the steps a mover's transform holds where it really is; afterwards it is placed between
+  the last two step poses by `get_step_fraction()`. A changed local pose is a teleport and
+  restarts the motion; the same local pose somewhere else was carried by a moving parent. A body
+  shows its rotation between steps; a character's rotation is the scripts'.
 - Box3D's character controller is a capsule mover (`b3World_CastMover`,
   `b3World_CollideMover`, `b3SolvePlanes`) with a kinematic proxy body, so sensors and
   dynamic bodies still see it.
 - Contact bookkeeping lives in `engine/engine/physics/backend/contact_graph.h`;
-  `contact_event_flags` on the component choose what a body reports, sensor exit on destroy
-  included. `dispatch_contacts` hands events to `script_system` (`on_collision_enter`,
-  `on_sensor_enter`, `on_joint_break`, ...) after the step.
-- Static colliders that have no `physics_component` come from their systems while the
-  simulation runs (`physics_system::find_running_backend`): terrain tiles
-  (`set_terrain_colliders`) and plants (`update_foliage_colliders`, by plant id). Plants collide
-  only near the bodies that may move: `foliage_colliders` (`engine/engine/foliage/foliage_collision.h`)
-  gives each plant within a margin of a dynamic body, character or simulating ragdoll body a
-  collider and releases it past twice that, searching again only once a body moved half a
-  metre, so a forest costs nothing where nothing moves and a ray far from every body passes
-  through it. A sleeping body counts, with the same margin: releasing the plant under it would
-  drop it once woken, and a body woken and thrown within one frame's steps finds the plants there. Rays and casts that hit either report the owning entity; neither takes part in
-  tracked contacts (the owner has no body), so no collision callback is raised. Bullet wakes the
-  dynamic bodies around a removed plant, as Box3D does. Both are removed when their component goes
-  and reset at play begin and end.
-- Components follow `component_crtp` + `owned_component`; their reflection is in
-  `engine/engine/meta/ecs/components/` (`physics_component.hpp`,
-  `character_controller_component.hpp`, `joint_component.hpp`, `ragdoll_component.hpp`), and
-  physics materials in `engine/engine/meta/physics/physics_material.cpp`.
+  `contact_event_flags` on the component choose what a body reports. `dispatch_contacts` hands
+  events to `script_system` (`on_collision_enter`, `on_sensor_enter`, `on_joint_break`, ...) after
+  the step.
+- Static colliders that have no `physics_component` come from their systems while the simulation
+  runs (`physics_system::find_running_backend`): terrain tiles (`set_terrain_colliders`) and
+  plants (`update_foliage_colliders`, by plant id). Plants collide only near bodies that may move,
+  sleeping ones included (distances in `engine/engine/foliage/foliage_collision.h`), so a ray far
+  from every body passes through a forest. Rays and casts report the owning entity; no collision
+  callback is raised, because the owner has no body. Removing a plant wakes the bodies around it.
+  Both are removed when their component goes and reset at play begin and end.
 
 ## Procedures
 
-- Joints, wheels, ragdolls, Auto Setup: [joints-and-ragdolls.md](joints-and-ragdolls.md).
-- Destructibles: [destruction.md](destruction.md).
+- A ragdoll looks wrong: compare its drawn bones with its bodies before tuning
+  ([joints-and-ragdolls.md](joints-and-ragdolls.md), "Reading a ragdoll").
 - A body ignores forces: check its type (dynamic only), then on Box3D its mass
   (`b3Body_GetMass` against the authored mass), then its motion locks.
 - A new backend feature: implement it in both backends, or have the other warn once at play
@@ -167,5 +154,5 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 | Ragdoll capture and show | `engine/engine/physics/ecs/systems/ragdoll_poses.h` |
 | Destructibles: damage, islands, debris, drawing | `engine/engine/physics/destruction/destruction_system.h` |
 | Inspectors | `editor/editor/hub/panels/inspector_panel/inspectors/inspector_physics_components.h`, `editor/editor/hub/panels/inspector_panel/inspectors/inspector_physics_shape.h` |
-| Gizmos | `editor/editor/hub/panels/scene_panel/gizmos/gizmos/gizmo_physics_component.h` |
+| Gizmos (physics, character, joints and ragdolls, destructibles) | `editor/editor/hub/panels/scene_panel/gizmos/gizmos/` |
 | MCP tools (`physics_world`, `physics_ragdoll`, `physics_destruction`) | `editor/editor/system/mcp/mcp_tools_physics.cpp` |

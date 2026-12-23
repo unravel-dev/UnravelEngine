@@ -7,7 +7,7 @@ How caches learn what changed (`engine/engine/rendering/render_change.h`), and t
 
 - `render_change` aspects: object (placement, pose, geometry, membership) and material (coverage, sidedness,
   albedo, normal, specular, occlusion, emission). A consumer reads only its `render_interest` mask
-  (`shadow_caster`, `gi_card_capture`, `gi_card_direct`, `gi_field`, `velocity`).
+  (`shadow_caster`, `gi_card_capture`, `gi_card_direct`).
 - Materials: `material_property_id` with `get_material_property_traits` (`material.h`) is the single table of each
   property's aspects and whether it is per instance; the reflection attributes "material_property" and
   "per_instance" come from it (`make_material_property_attributes`). Setters compare first and call

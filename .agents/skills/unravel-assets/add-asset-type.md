@@ -12,19 +12,23 @@ of the same kind (`style_sheet` for a text asset, `physics_material` for an engi
    `get_type(ext)`, and the text or binary answer in `is_binary` (text files are fingerprinted with
    line endings normalized). A compiled format also gets a `get_format_version<T>` specialization and
    a branch in the extension overload.
-2. Storage: `add_storage<T>()` with its load function in `asset_manager::init`
-   (`engine/engine/assets/asset_manager.cpp`).
+2. Storage: `add_storage<T>()` with its `load_from_file` and `load_from_instance` functions in
+   `asset_manager::init` (`engine/engine/assets/asset_manager.cpp`).
 3. Loading: `load_from_file<T>` in `engine/engine/assets/impl/asset_reader.cpp`.
 4. Compiling (`editor/core/asset_compiler/asset_compiler.cpp`): a `compile<T>` specialization, a
    `create_default_importer` branch when the type has settings, and `read_importer<T>` through
    `read_or_create_importer`. A type that includes other files gets `resolve_dependencies<T>`
    (`editor/core/asset_compiler/asset_dependencies.cpp`) and a dependency watcher in
    `asset_watcher::setup_meta_syncer`.
-5. Watching: a `watch_synced<T>` call in `asset_watcher::setup_cache_syncer`
-   (`editor/editor/assets/asset_watcher.cpp`).
-6. Editor: icon (`editor/editor/assets/asset_icons.cpp`), Content Browser create and open
-   (`editor/editor/hub/panels/content_browser_panel/content_browser_panel.cpp`), thumbnail
-   (`editor/editor/editing/thumbnail_manager.cpp`), and the lists in `editor/editor/assets/asset_actions.cpp`.
+5. Watching: both an `add_to_syncer<T>` line (compiles the source; without it the type never compiles) and a
+   `watch_synced<T>` line (loads the compiled file) in `asset_watcher::setup_cache_syncer`
+   (`editor/editor/assets/asset_watcher.cpp`). Files a compile writes beside its compiled file get a branch
+   in `get_compiled_files_beside<T>` there.
+6. Editor: icon (`editor/editor/assets/asset_icons.h`, and the list in `asset_icons.cpp`), Content Browser
+   create, open and its type list (`setup_known_asset_item`,
+   `editor/editor/hub/panels/content_browser_panel/content_browser_panel.cpp`), selection
+   (`for_each_browser_asset_type`, `editor/editor/editing/editor_actions.cpp`) and thumbnail
+   (`editor/editor/editing/thumbnail_manager.cpp`).
 7. Deploy: the reference walk in `editor/core/deploy/content.cpp` when the type names other assets.
 8. Generated files: a text type that can name another file joins the formats
    `generated_asset::remove_unreferenced_files` scans (`editor/core/asset_compiler/generated_asset.cpp`).

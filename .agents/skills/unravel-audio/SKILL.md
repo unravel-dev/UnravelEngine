@@ -14,12 +14,10 @@ first-party library `deps/audiopp/` the engine plays through.
 
 ## Gotchas
 
-- The engine plays through miniaudio alone: `deps/audiopp/CMakeLists.txt` forces
-  `AUDIOPP_WITH_OPENAL` off and `AUDIOPP_DEFAULT_BACKEND` to `miniaudio` for the editor and
-  every player (the Android player's sub-build runs the same file). OpenAL Soft is under the
-  LGPL and stays out of engine builds; the backend is a build choice, never a project setting.
-- `--audio-backend` names a backend; one the build lacks falls back to the default with a
-  warning.
+- The engine plays through miniaudio alone: `deps/audiopp/CMakeLists.txt` forces it for the
+  editor and every player. OpenAL Soft is under the LGPL and stays out of engine builds; the
+  backend is a build choice, never a project setting (`--audio-backend` falls back to the default
+  with a warning when the build lacks the one it names).
 - audiopp's public classes never name a backend; backend code lives in one folder per backend
   under `deps/audiopp/audiopp/audiopp/impl/`. miniaudio's `voice_node` pan law, distance
   gain and filters are measured to match OpenAL Soft's, and audiopp's parity tests say when a
@@ -27,7 +25,8 @@ first-party library `deps/audiopp/` the engine plays through.
 - `audio_voice_pool` (`audio_system::get_voices()`) owns every live source: one-shots (`play`,
   addressed by slot + generation ids, so a finished voice's id is harmless) and component
   voices (`acquire`, held through a move-only `audio_voice_handle` whose copies are empty and
-  which goes inert once the pool is gone). Nothing else creates an `audio::source`.
+  which goes inert once the pool is gone). Nothing else in the engine creates an
+  `audio::source`; the editor's clip preview has its own (`inspector_assets.cpp`).
 - `audio_source_component` holds settings and a voice handle, never a source. It checks
   `clip->is_valid()` before acquiring (`asset_handle::get` returns the shared empty asset,
   never null), so an empty clip takes no voice.
@@ -54,8 +53,8 @@ first-party library `deps/audiopp/` the engine plays through.
 - Listeners follow scaled time; bus and voice fades run on unscaled time (they go on under
   `Time.timeScale` 0 and hold while the simulation is paused); the device watch runs on real
   time.
-- Audio CPU on a phone is measured from a RelWithDebInfo player: a Debug player is built -O0
-  and reads near a whole core on its own.
+- Audio CPU on a phone is never read from a Debug player (skill
+  [unravel-debugging](../unravel-debugging/SKILL.md)).
 - On the Android NDK `ma_uint64` is `unsigned long long` and `std::uint64_t` is
   `unsigned long`: `std::min` across the two compiles everywhere else and fails there.
 - A miniaudio node with several output buses needs every bus read in equal chunks, so the
@@ -63,16 +62,13 @@ first-party library `deps/audiopp/` the engine plays through.
 
 ## How it works
 
-- `audio_system` owns the device, the mixer (master gain, bus gains for `sfx`, `music`, `ui`,
-  bus fades) and the play-mode hooks. Its frame update, in the scene-system band, paces the
-  device watch, places listeners and sources from their global transforms and advances
-  fades.
-- A source component plays only while its entity is active: the component created on an
-  active entity, or its entity activated, calls `on_play_begin` (voice reset, autoplay armed);
-  the component destroyed or its entity deactivated calls `on_play_end` (voice stopped).
-- The pool applies the voice cap, pushes bus gains, streams, frees finished voices, and
-  pauses, resumes or stops everything with play mode. An app going to the background pauses
-  the device itself, so every source keeps its position.
+- `audio_system` owns the device, the mixer (master and bus gains, bus fades) and the play-mode
+  hooks; its frame update runs in the scene-system band.
+- A source component plays only while its entity is active: creation or activation calls
+  `on_play_begin` (voice reset, autoplay armed), destruction or deactivation calls `on_play_end`
+  (voice stopped).
+- The pool pauses, resumes or stops every voice with play mode. An app going to the background
+  pauses the device itself, so every source keeps its position.
 - Clips are `audio_clip` assets (`.ogg`, `.wav`, `.flac`, `.mp3` sources); their binary
   layout is in `engine/engine/meta/audio/audio_clip.cpp`, and a layout change bumps
   `get_format_version<audio_clip>`.

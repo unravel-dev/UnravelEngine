@@ -15,7 +15,7 @@ skill or a directory AGENTS.md; see .agents/README.md. -->
 | `editor/` | editor executable: `core/` (asset compiler, deploy, packages, project audit), `editor/` (hub, panels, MCP server) |
 | `game/` | player runner (desktop, Android, browser) |
 | `engine_data/`, `editor_data/` | shipped data: shaders, C# scripts, UI documents, MCP guides |
-| `deps/` | first-party libraries (`ospp`, `threadpp`, `audiopp`, `dotnetpp`, `hpp`) and `deps/3rdparty/` |
+| `deps/` | first-party libraries (`ospp`, `threadpp`, `audiopp`, `dotnetpp`, `hpp`, `filedialog`) and `deps/3rdparty/` |
 | `tests/` | `unravel-tests`: every validation suite in one runner |
 
 Skills in `.agents/skills/` hold each area's contracts, traps and procedures; area owners and
@@ -32,8 +32,8 @@ where each kind of knowledge goes: `.agents/README.md`.
   Ninja already uses all cores; pass no `-j`.
 - Changed files under `engine_data/` or `editor_data/` reach the runtime only through their
   data target. A new `.cpp` needs a re-configure (sources are globbed).
-- Outside Debug, `engine/engine` and `editor/editor` build as unity batches: names in
-  anonymous namespaces must be unique across files. Check a RelWithDebInfo build.
+- Outside Debug, `engine/engine`, `editor/editor` and `game/game` build as unity batches: names
+  in anonymous namespaces must be unique across files. Check a RelWithDebInfo build.
 - Run from `build/<Config>/bin/`, which holds `data/` and `clrpp/`.
 - Tests: `build/<Config>/bin/unravel-tests --suite "<name>"` (substring match); more than one
   suite runs in parallel worker processes, `--jobs 1` in one. Never run a suite beside a build
@@ -126,7 +126,7 @@ Designs that span several areas: skill `unravel-architect`.
   index holds other changes, commit with a pathspec (`git commit -- <paths>`).
 - Message: `[Area] What changed, as a sentence`, then `- ` bullets when needed. Areas in use:
   Rendering, Deploy, Scripting, Editor, Build, Engine, Assets, Physics, Core, Animation, UI,
-  MCP, Audio. Never name a game, an agent, a model or an email.
+  MCP, Audio, Docs. Never name a game, an agent, a model or an email.
 - CI workflows (`.github/workflows/`) run by hand only (`workflow_dispatch`); never add push,
   pull_request or schedule triggers. The one exception, by the user's choice: `samples.yml`
   also runs daily on a schedule.

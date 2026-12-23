@@ -13,10 +13,19 @@ description: >-
 Source files and their `.meta` sidecars under a protocol's `data/` folder, the editor-only asset
 compiler that writes them to `compiled/`, the asset watcher that triggers it, and the runtime
 asset manager and handles that load compiled files. Owns `engine/engine/assets/`,
-`editor/core/asset_compiler/` and `editor/editor/assets/`. Shader and material-graph compiles run
-here, but their contracts belong to `unravel-rendering` and `unravel-materials`; the script
-library build belongs to `unravel-scripting`. Driving imports over MCP is `unravel-editor-mcp`
-(guide `editor_data/data/mcp/skills/assets.md`).
+`editor/core/asset_compiler/`, `editor/editor/assets/` and `editor/core/packages/`. Shader and
+material-graph compiles run here, but their contracts belong to `unravel-rendering` and
+`unravel-materials`; the script library build belongs to `unravel-scripting`. Driving imports over MCP
+is `unravel-editor-mcp` (guide `editor_data/data/mcp/skills/assets.md`).
+
+Read before working on:
+
+- a new asset type, importer or import setting: [add-asset-type.md](add-asset-type.md)
+- texture formats, sRGB, mips, normal map direction: [texture-import.md](texture-import.md)
+- model import, skinning, LODs, morph targets, assimp traps: [mesh-import.md](mesh-import.md)
+- Video Clips, their data files and what decodes them: [video-clips.md](video-clips.md)
+- how a type saves and loads its compiled file: [compiled-documents.md](compiled-documents.md)
+- content packages (`.unravelpkg`): [content-packages.md](content-packages.md)
 
 ## Gotchas
 
@@ -33,33 +42,25 @@ Ids and `.meta`:
   the other already holds the uid gets a fresh id, and references keep the holder
   (`find_other_holder_of_uid`, `asset_watcher.cpp`).
 - The editor writes only the project's assets: `asset_actions::is_project_asset(key)` (a key under
-  `app:/data`) is the one rule. What the engine and the editor ship is shared by every project and
-  replaced by an update, so the Inspector shows it read only (`inspector_panel::inspect_object`), the
-  Material Graph window opens it for viewing (`material_graph_panel::is_view_only`), MCP tools
-  refuse it (`require_project_data_asset`) and the save functions refuse it
-  (`asset_actions::save_material_graph`, `editor_actions::save_import_settings`). The way to edit one
-  is a copy: `asset_actions::copy_asset_into_project` (Duplicate Into Project, MCP
-  `assets_copy_to_project_batch`) writes the copy's `.meta` first, with the source's import settings
-  under a fresh id, then the file. A new window or tool that writes an asset asks the rule before it
-  edits, not only before it saves: an edit of a loaded engine asset shows in every scene until the
-  editor restarts.
+  `app:/data`) is the one rule, since every project shares what the engine and the editor ship. A window or
+  tool that writes an asset asks it (an MCP tool through `require_project_data_asset`) before the edit, not
+  only before the save: an edit of a loaded engine asset shows in every scene until the editor restarts. The
+  way to edit one is a copy (`asset_actions::copy_asset_into_project`), which takes the source's import
+  settings under a fresh id.
 - Built-in shape ids (`engine_data/data/meshes/*.emesh.meta`) are `generate_uuid("engine:/embedded/<name>")`,
   which projects reference in bulk: never regenerate them. Keys of that form resolve to the shape's
   file (`asset_manager::resolve_key`).
 - Code that moves a loaded asset calls `am.rename_asset<T>(old_key, new_key)` right after the move:
   the watcher may report the move as a delete, which unloads the asset from every user.
-- The inspector, the MCP tools and the project audit read import settings from the asset database,
-  and the watcher reads a `.meta` into it only when the source file changes. Code that writes import
-  settings to a `.meta` gives them to the database too: `editor_actions::save_import_settings` does
-  it for editor code, and the mesh importer's texture tagging calls
-  `asset_manager::add_asset_info_for_path`. A write that skips it compiles the asset right while the
-  editor shows the old settings until it restarts, and the next Apply writes those back.
+- The inspector, the MCP tools and the project audit read import settings from the asset database, which takes
+  a `.meta` only when the source file changes. Code that writes import settings updates the database too
+  (`editor_actions::save_import_settings`, in the compiler `asset_manager::add_asset_info_for_path`), or the
+  editor shows the old settings and the next Apply writes them back.
 - A deployed game has no `.meta`: its asset index holds each asset's location and what the runtime
   reads of its import settings, a record each importer declares (`get_shipped_info`, such as
   `texture_shipped_info`). Runtime code reads import settings only through
   `asset_database::meta::get_shipped_info`, which answers from the importer in the editor and from
-  the index in a build; a new fact joins its importer's record. Desktop builds hide a missing fact
-  where the format alone answers (BC5 is always a two-channel normal map); ASTC builds do not.
+  the index in a build; a new fact joins its importer's record.
 
 Compile and recompile:
 
@@ -67,67 +68,32 @@ Compile and recompile:
   syncer rewrites a changed file's `.meta` unless that `.meta` changed in the same watcher batch
   (`fs::syncer` passes those entries to the callbacks), so a file arriving with its `.meta` compiles
   once. The first listing writes only missing or re-ided `.meta` files.
-- Each `.meta` write asks for a compile, and a compile reads the settings when it starts. The watcher
-  starts every compile through `asset_compiler::compile_gate` (`editor/core/asset_compiler/compile_gate.h`):
-  while a file compiles, a request for it starts nothing and makes that compile run once more when it is
-  done. Without it two compiles of one file overlap and the slower one wins, whichever started first: a
-  texture's first compile as a color texture finished after, and wrote over, its compile as the normal
-  map a model import had made of it. A new place that starts a compile goes through the gate too.
-- The watcher sees a changed source only on its next polls (500 ms each for the source, its `.meta` and
-  the compiled file), so a load right after an editor write reads the compiled file from before it. A write
-  whose next reader cannot wait compiles itself before it returns: `asset_watcher::compile_now<T>` compiles
-  on the calling thread through `compile_gate::run_waiting` (which waits for a running compile of the file
-  instead of starting nothing), records the result in the failure record as the watcher does, reloads the
-  asset and, for a prefab, re-syncs its instances (`editing_manager::on_prefab_updated`); the compiled watcher
-  then skips the reload and re-sync of that write (`take_loaded_write`) and only refreshes thumbnails. Scene
-  saves do (`editor_actions::save_scene_to_path`), every editor save of a prefab goes through
-  `editor_actions::save_prefab_file`, so an instance synced right after an Apply replays the new file, and
-  Migrate Prefabs compiles each file it rewrites before the files that nest it (`bake_prefab_asset`). A new
-  writer of a scene or prefab file does the same.
-- A scene or prefab compile whose manifest is current writes nothing (`compile_document` in
-  `asset_compiler.cpp`), so the watcher's own compile of a change a save already compiled writes nothing.
-  Reimport and Recompile All remove the manifest first (`asset_actions::drop_compiled_document_manifest`), so
-  they compile it again. The gate and the failure record compare files as `fs::make_path_key` does.
+- A place that starts a compile goes through `asset_compiler::compile_gate`
+  (`editor/core/asset_compiler/compile_gate.h`), as the watcher does: a request for a file that is compiling
+  makes that compile run once more, so the newest settings win.
+- The watcher sees a changed source only on its next polls (500 ms each for the source, its `.meta` and the
+  compiled file). A scene or prefab write whose next reader cannot wait calls `asset_watcher::compile_now<T>`,
+  which compiles, reloads and, for a prefab, re-syncs its instances before it returns. Scene saves,
+  `editor_actions::save_prefab_file` (every editor save of a prefab) and `bake_prefab_asset` (each file before
+  the files that nest it) do; a new writer of such files does the same.
+- A scene or prefab compile whose manifest is current writes nothing (`compile_document`), so the watcher
+  repeats no save's compile. What must compile again removes the manifest first, as Reimport and Recompile All
+  do (`asset_actions::drop_compiled_document_manifest`).
 - Multi-file sets (a `.gltf` with its `.bin` and textures) are written under
   `fs::watcher::scoped_pause`, as `editor_actions::import_files` does, so no compile sees half a set.
 - A compiled file is current while its manifest (`<compiled>.manifest`) matches: the fingerprint of
   source + `.meta` + `asset_compiler::resolve_dependencies<T>` files (text hashed with line endings
   normalized), `ex::get_format_version<T>()`, and for textures and audio clips the compile-parameters
-  string (project defaults included). An output change that moves none of these is never recompiled.
+  string (project defaults included). A material also needs its shader for the editor's renderer, of the code
+  its graph generates now, and a Video Clip its data file (`needs_recompilation`, `asset_watcher.cpp`). An
+  output change that moves none of these is never recompiled.
 - The output is a function of the compiler code too: an importer, baker, generator or card-builder
   change that alters output bumps `ex::get_format_version<T>()` (`asset_extensions.h`); a texture
-  compile change bumps the version inside the compile-parameters string (`texture_target.h`).
-- Compiled assets are binary documents (`serialization/binary_archive.h`), read by name like JSON: a
-  field goes anywhere in SAVE and LOAD and an absent one keeps its value. `save_to_file_bin` writes
-  through `serialization::write_binary` (output format binary while it saves; false when the
-  `try_save` the lambda returns failed) and `load_from_file_bin` takes the file whole with
-  `fs::read_readable_file` - a deployed game's packed file in place, not copied - and reads it with
-  `serialization::read_binary`, which refuses a file that is not a binary document - an older compile -
-  quietly, leaving it to its caller to treat as not current, and a broken one with a warning; neither
-  throws. Write compiled files in binary mode. A check that needs a large
-  file's first fields reads only its start (`serialization::read_binary_head`).
-- Scenes and prefabs compile from their JSON source to binary documents
-  (`write_binary_document_file`, `serialization::json_to_binary_document`). A buffer of either format
-  loads through `serialization::read_document`.
-- Dense lists of one shape in compiled data (triangles, bone weights, animation keys) are saved as
-  `serialization::packed(list)` (`serialization/types/packed.hpp`): rows of bare values in a binary
-  document, an ordinary array in JSON. Rows are read back by the code that wrote them, so the
-  element's LOAD reads every value its SAVE wrote, a change to that element bumps the asset's format
-  version, and no prefab override reaches inside the list: never use it for component data. A value
-  in the rows that fails, or elements that read less or more than was saved, fail the whole list,
-  which keeps what it held; an element must save at least one byte.
-- What only a compiled file keeps (a graph material's binding and shader hash) is saved by the binary
-  archive (`ser20::oarchive_binary_t`); its load reads it when present.
-- Vectors, quaternions and colors are one packed value in a binary document and an object of named
-  numbers in JSON (`serialization/packed_value.h`): their serializers go through
-  `serialization::serialize_components`, and a new type of that shape specializes
-  `ser20::is_packed_value` beside its serializer. A filtered load still takes one component by its
-  name (`position/x`), and a document converted from JSON keeps the object form, which loads too.
-- An older build may open a project this one compiled. It recompiles every asset whose manifest format
-  version differs from its own, so a change to what a compiled file holds bumps `get_format_version`.
-  Binary documents start with 32 zero bytes: an older build that reads one without a manifest (a graph
-  material's shader files) reads empty sizes and compiles again instead of allocating what the header
-  says. Source files stay the JSON every build writes: never change their text for the binary format.
+  compile change bumps `TEXTURE_COMPILER_VERSION` (`texture_target.cpp`).
+- Compiled files are binary documents read by name: a field goes anywhere in SAVE and LOAD, an absent one keeps
+  its value, and a change to what the file holds bumps the format version. `serialization::packed` lists are for
+  compiled data only, never for component data. Source files stay JSON. Details:
+  [compiled-documents.md](compiled-documents.md).
 - A new `*_importer_meta` registers with `SERIALIZE_REGISTER_TYPE_WITH_NAME`
   (`engine/engine/meta/assets/asset_importer_meta.hpp`); the `.meta` names it by that string.
 - `asset_meta::importer` and `header` are polymorphic: cast with `safe_pointer_cast<T>` to the leaf
@@ -138,46 +104,13 @@ Compile and recompile:
   them: a compile never runs without settings, and new types keep both paths.
 - Compile jobs run in the editor process, several at once on its pool: importers bounds-check every
   index read from a source file (vertices, bones, meshes) and use no unsynchronized process-wide state.
-  Format traps: [texture-and-mesh-import.md](texture-and-mesh-import.md).
-- Video Clips are read by l-smash (`importers/video/mp4_reader.cpp`, the ISC library bgfx builds for texturev). Compiles
-  read through it at once, each with its own root: bgfx patch 0002 fills its lookup tables once and treats a sample
-  entry as the kind its track's handler allocated, so new shared state in l-smash needs the same care. Its memory stream
-  seeks past the end as a file does: l-smash skips a box by seeking, and a refused seek makes it read the box's bytes as
-  boxes. It trusts a sync flag from a fragment's random access index over the picture's own flags, so a key picture is
-  also independent. A track an edit list trims is cut to the edit (`cut_to_presentation`): it keeps the key picture
-  before the edit's start (a group earlier when shown pictures come before that key in display order, as an open
-  group's leading pictures do) and the pictures a shown one refers to, timed a microsecond outside [0, duration], which
-  the clock never reaches (the decoder shows the newest picture at or before the clock, and the clock stops at the
-  duration), and `get_video_frame_count` counts only the shown ones. After a restart, bgfx's decoder still shows
-  pictures before 0 while it catches up, as after any seek into a group of pictures, when more of them come before
-  the first shown one than its reorder pool holds; an edit list that repeats or retimes pictures is refused. The
-  format (bit depth, chroma, coded size) comes from the stream's own headers, read with bgfx's mini_video parsers as
-  bgfx's decoders read them (`stream_headers.cpp`), never from the container's boxes, which writers leave out or get
-  wrong. A header those parsers cannot read, or a monochrome or 4:4:0 stream, is refused at import; another format
-  no GPU decoder takes imports, for the browser, and the device check names it. VP9 has no parameter sets: its
-  decoder starts from the first picture, read from the data file (`write_video_decoder_init`). A browser build
-  plays the source file in the page's video element instead: the deploy's Cooking Video step (`deploy/video_variants`)
-  compiles each clip for a web profile with the source file whole as its data and no pictures. bgfx re-blits a
-  decoder's texture only when its picked picture changes and reports nothing back, so
-  `video_stream::get_picture_version` changes when it may have (the clock moved, the decoder got units or may still be
-  catching up: `video_picture_watch`; a page's element copied one) and a paused player's Target gets no copy; the
-  texture is cleared when made, since a new texture's memory is undefined (Vulkan). The element applies
-  the file's edit list itself (Chromium cuts both ends as the importer does), and the page measures drift against the
-  clip's duration, not the element's, which counts the whole file when its header was not rewritten with the edit.
-- A Destructible (`.destructible`) is a recipe on a model: `compile<destructible>` cuts the model's compiled file,
-  not its source, so its dependency is the model's `.asset` (`resolve_dependencies<destructible>`) and the watcher
-  recompiles it when that file appears or changes. A model not compiled yet gives an asset without pieces and a
-  warning, not a failed compile. The pieces mesh is inside the compiled file, not an asset of its own. The deploy's
-  walk ships the model and the interior material through the uids in the recipe's text. Engine side and play:
-  skill `unravel-physics` (destruction.md).
-- A compiled Video Clip holds its description and picture table; its data (the pictures back to back, or a browser
-  build's source file) is the by-product `<compiled>.video` beside it (`get_video_data_file`), written first with
-  `fs::write_file_atomically`, so a load reads no pictures and a stream reads them as it plays (`open_video_data`,
-  `fs::readable_file`: a pack entry where it lies, or the file on disk opened shared, so a recompile can replace it).
-  A clip whose data file is missing recompiles. Every place that moves or ships a compiled file carries it: the
-  watcher's files beside (`get_compiled_files_beside`), `get_compiled_paths`, the profile caches' `keep_cache_file`,
-  packs (stored raw, `pack_input::is_stored_raw`), and a web build, which keeps it out of the pack as a `media` data
-  file the page holds as a Blob for the video element (`fs::get_host_file_name` names it).
+- A by-product beside a compiled file (a Video Clip's data, a material's shaders) goes and moves with it only
+  through `get_compiled_files_beside<T>` (`asset_watcher.cpp`).
+- A Destructible (`.destructible`) is a recipe on a model: `compile<destructible>` cuts the model's compiled
+  file, so its dependency is the model's `.asset` and it recompiles when that file appears or changes. A model
+  not compiled yet gives an asset without pieces and a warning. The pieces mesh lies inside the compiled file,
+  no asset of its own. The deploy's walk ships the model and the interior material through the uids in the
+  recipe's text. The rest: skill `unravel-physics` (destruction.md).
 
 Loading:
 
@@ -198,59 +131,20 @@ Loading:
 - `visit(f)` passes a raw pointer valid only inside `f`. Inside it, never let the pointer out and
   never wait (`get()`, or `try_get` / `visit` with `wait`): a wait there holds back every due free.
 - `peek()` has no side effects (no load, no access stamp): only for walks over resident assets.
-- A thread that waits on a load is registered with threadpp (`tpp::this_thread::register_this_thread()`);
-  a plain `std::thread` aborts in the wait.
 - Opening or closing a project unwatches `app:/` and unloads every `app:` asset
   (`asset_watcher::unwatch_assets`): a run after a reopen is not a warm run.
-- `.meta` files and import settings read through `try_load`
-  (`engine/core/serialization/serialization.h`): a missing name is skipped, a value that throws
-  leaves the reader at the node it started in, and JSON loads log neither, so a misspelled setting
-  keeps its default without a message. Every save logs the failure, and so does every load of a
-  compiled file read through `serialization::read_binary` (`reportsFailedLoads`): only the engine
-  writes those, from the types that read them, so a value that will not load means the data and the
-  code disagree. Documents converted from JSON and copies made inside the process read as quietly as
-  JSON.
+- `try_load` skips a missing name and a value that throws. A JSON load (`.meta`, import settings) logs neither,
+  so a misspelled setting keeps its default without a message; a save, and a load of a compiled file through
+  `serialization::read_binary`, logs the failure (`reportsFailedLoads`). A document converted from JSON (a
+  compiled scene or prefab) and a copy made inside the process load as quietly as JSON.
 
 Generated by-products:
 
-- Every mesh vertex is `gfx::mesh_vertex` (44 bytes): it always holds a vertex colour (white when the file has
-  none) and a second UV set (a copy of the first), because bgfx gives a shader no default for a missing attribute.
-  The mesh records which the file had (`load_data::has_vertex_colors`, `uv_set_count`, shown in `mesh::info` and
-  `assets_get_mesh_info`); LOD simplification weighs them only then. Import Vertex Colors off removes the colours in
-  Assimp (`aiComponent_COLORS`). A glTF material used by a mesh with `COLOR_0` imports with the Standard surface's
-  `multiply_vertex_color` on (the specification's meaning); FBX and OBJ materials leave it off.
-- Generated LODs (`mesh::generate_lods_for_load_data`, suite "mesh lods") keep open edges locked, prune pieces below
-  a level's error unless that loses over 10 % of a submesh's area, retry a submesh that stalls over its budget with
-  collapses across attribute seams (meshopt Permissive), and skip a level that is not 2 % smaller. Import option
-  Preserve Area drops and grows leaf cards (vertex copies after the mesh's own vertices). A change to what they
-  output bumps `get_format_version<mesh>`, or projects keep the old levels.
-- Morph targets (Assimp's anim meshes) import as sparse deltas merged by name across the file's meshes
-  (`mesh::load_data::morph_targets`, `engine/engine/rendering/morph_targets.h`; the importer half is
-  `mesh_import_morphs.cpp`). Assimp welds by the base vertex alone, so before post-processing every vertex of a mesh
-  with targets gets a morph signature in its first free texture coordinate set (a closed mouth's lips stay apart),
-  removed again after, from whichever set post-processing moved it to (`remove_morph_signatures` finds it by its
-  mark); Optimize Meshes and Split Large Meshes drop anim meshes and are skipped for such a file. Only
-  ConvertToLH, Scale, SortByPType and JoinVertices keep anim meshes in step: a new post-process step must too, or
-  the deltas index the wrong vertices. The bind-space correction moves anim meshes with their mesh. The skin split
-  copies a morphed vertex's deltas to its copies (`add_morph_vertex_copies`).
-- FBX blend shape channels are not in Assimp's data: a channel with in-between shapes shows as consecutive anim
-  meshes sharing the channel's current percentage as their weight (a one-shape channel has weight 1), and FBX morph
-  keys index channels. The importer keeps each such run's last (full) shape and maps keys through it
-  (`get_morph_channel_shapes`); two adjacent in-between channels at the same percentage merge. glTF keys index
-  targets, and only glTF's `mWeight` is a default weight. An exporter that writes a shape's normals as zero deltas
-  gives Assimp shape normals equal to the rest ones: Morph Normals Import calculates a target's normals when none of
-  the file's turn.
-- A clip's file keeps its morph curves; `compile<animation_clip>` adds the import settings' curves over them by
-  name instead of replacing the list.
 - A file an import writes beside its source (a model's default `.mat`) is written only through
   `generated_asset::write_file`: it writes the `.meta` with a content fingerprint
   (`asset_meta::generated`) before the content, rewrites the file while it matches, and keeps it once
   edited. Reset to Imported is `generated_asset::release_to_import`. The fingerprint ignores line endings for text
   and reads anything with a NUL byte (an image: a Foliage Type's impostor atlases) byte for byte.
-- A texture's Keep Alpha Coverage (`texture_importer_meta::keep_alpha_coverage`, texturec `--ref`) makes each mip
-  keep the share of texels that pass the alpha test at Alpha Cutoff; a Foliage Type's save turns it on for the
-  textures its materials clip by (`graph_material::get_coverage_textures`), and audit rule `texture.alpha_coverage`
-  reports the others.
 - A generated file without a fingerprint record is replaced only when the import's `is_older_import`
   check recognizes an earlier import's output; every other untracked file is kept. Widening that
   check is the user's decision.
@@ -258,11 +152,8 @@ Generated by-products:
   earlier import wrote that the current one does not are deleted only through
   `generated_asset::remove_unreferenced_files`, which keeps any file a text asset names.
 
-File formats and engine data:
+Engine data:
 
-- A new or changed asset file format carries behavior in real fields or directives, never in
-  comments, and lists items one per line (the `[variants]` section of an `.eshader`) before any
-  rule language.
 - An asset in `ENGINE_FOLDERS_SHIPPED_WHEN_USED` that the engine loads by path is listed in
   `ENGINE_LOADED_KEYS` (`engine/engine/defaults/engine_asset_keys.h`), or a deploy that ships only
   used assets leaves it out.
@@ -302,17 +193,12 @@ default; scene deserialization registers handles deferred
 
 Built-in shapes are `engine_data/data/meshes/<name>.emesh` files: a `mesh_shape` description
 (`engine/engine/rendering/mesh_shape.h`) that the mesh importer builds, so the compile bakes their
-distance fields and cards like any model.
-Their texture coordinates read an image upright from outside on every face of the cubes and run
-around the axis of the lathed shapes, upright on their sides. No shape shows an image mirrored but the
-plane's lower sheet, which shows the upper sheet's image from behind. The `mesh shapes` suite checks it.
+distance fields and cards like any model. Every face of a shape shows an image upright and unmirrored
+from outside, except the plane's lower sheet, which shows the upper sheet's image from behind; suite
+"mesh shapes" checks it.
 
 ## Procedures
 
-- Add an asset type, importer or import setting: [add-asset-type.md](add-asset-type.md).
-- Texture formats, mesh import, skinning and assimp traps:
-  [texture-and-mesh-import.md](texture-and-mesh-import.md).
-- Content packages (`.unravelpkg`): [content-packages.md](content-packages.md).
 - Import files from code: `editor_actions::import_files` then `editor_actions::wait_import_jobs`.
   Over MCP: `assets_import_batch` from a staging folder outside the project; never write fetched files
   into `app:/data` directly.
@@ -321,11 +207,10 @@ plane's lower sheet, which shows the upper sheet's image from behind. The `mesh 
 
 ## Verify
 
-- Suites (`unravel-tests --suite "<name>"`, runner and trees: `unravel-build-verify`):
-  `asset handle`, `asset writer`, `asset references`, `asset packs`, `generated assets`,
-  `fs syncer`, `fs watcher`, `mesh shapes`, `mesh import heuristics`, `mesh skinning`,
-  `settings profiles` (texture formats per target), `normal map green`, `audio clip encoding`,
-  `content packages`.
+- Suites (runner and trees: `unravel-build-verify`): "asset handle", "asset load", "asset writer",
+  "asset references", "asset packs", "generated assets", "compile gate", "compile failures", "compiled documents",
+  "binary archive", "fs syncer", "fs watcher", "audio clip encoding", "content packages". Textures, meshes and
+  Video Clips: the Verify sections of their files.
 - Build `engine` and `editor` (the compiler is editor code), and `tests` when a suite changed.
 - Smoke in an editor: import through `assets_import_batch`, wait for the ready state, reimport after a
   `.meta` edit, then open a saved scene that uses the asset in a fresh editor process.

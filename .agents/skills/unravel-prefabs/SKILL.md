@@ -26,9 +26,10 @@ Component serialization in general belongs to `unravel-ecs-component`; MCP prefa
 - A replay removes only entities and slots that carry its own document uid. Content an outer
   document added inside a nested instance carries the outer uid, so the nested asset's sync leaves it.
 - One author per statement list, and the list lives with the author. `from_document` is written only
-  by its document's load and replay (replaced whole); `local` is never touched by a replay.
-  Scene-editing code writes the nearest instance root's `local`, never `from_document`. Never merge two
-  authors' lists or attribute entries afterwards.
+  by its document's load and replay (replaced whole); `local` is never touched by a replay. Paths in
+  `local` are empty, except on an authoring root, which adopts its document's list. Scene-editing code
+  writes the nearest instance root's `local`, never `from_document`. Never merge two authors' lists or
+  attribute entries afterwards.
 - A statement's key is (instance path of slot ids, qualified id, component path), and the component
   path is the serialization path (`transform_component/position/x`). Renaming a component type or a
   reflected field orphans every override on it; slot chains and component paths are file format.
@@ -46,7 +47,7 @@ Component serialization in general belongs to `unravel-ecs-component`; MCP prefa
 - Saving into a prefab file folds every `local` under the root into the document's list
   (`fold_document_statements`) and writes an empty `local`; a scene or a clone stream keeps `local`.
 - `sync_prefab_instance` keeps the instance root's local position, rotation and parent always; scale
-  and skew follow the asset unless overridden. The asymmetry is deliberate.
+  and skew follow the asset unless overridden.
 - The authoring root (prefab mode, the prefab inspector; `authoring_root_tag`) is never synced against
   its file and its own content is never recorded as overrides: its state is the file's next content.
 - Clone: the clone root's slot goes nil (an addition to its container until that container is saved
@@ -71,22 +72,6 @@ Component serialization in general belongs to `unravel-ecs-component`; MCP prefa
 
 ## How it works
 
-Identity:
-
-| Field | Meaning |
-|-------|---------|
-| `prefab_id_component::id` + `document` | The entity within the document that introduced it |
-| `prefab_component::instance_id` | Which slot of the containing document this instance is; scoped to that document |
-| `prefab_component::instance_document` | The document that placed the instance (whose slot it is); nil = placed by hand |
-| `id_component` | Global entity id, unrelated to prefab identity |
-
-Statement lists, both `prefab_statements` on the instance root:
-
-| List | Author | Replay |
-|------|--------|--------|
-| `from_document` | The instance's own document: statements about content nested inside it (paths never empty) | Replaced whole by every replay of that document |
-| `local` | This scene, or the nearest root's editor (paths empty, except an authoring root that adopted its document's list) | Never touched |
-
 Replay (`sync_prefab_instance`): the document loads over the existing instance with a load context
 that matches entities by qualified id and consults every removal stated about the content. Order:
 innermost content first, then each document's `from_document` outward, then the top root's `local`.
@@ -97,15 +82,14 @@ afterwards, once the removals about them are applied again. `collect_statements_
 Saving a document: an entity without a prefab id, and an instance without a slot, under the save root
 gets one issued by the saving document. Nested assets name their own content at their own save.
 
-Documents are JSON with a numeric `"version"` first: `SCENE_DOCUMENT_VERSION` (2, a `"roots"` array)
-and `PREFAB_DOCUMENT_VERSION` (1), both in `entity.hpp`. The JSON is the source people edit. Compiled
-scenes and prefabs (the compiled cache, deploys, baked copies) and copies made inside the process
-(clones, Instantiate, undo snapshots, play checkpoints) are binary documents with the same structure
-(`serialization/binary_archive.h`, converted from JSON by `serialization/document_convert.h`); every
-loader tells the two apart by their first bytes (`serialization/document_archive.h`). Code that looks
-through a compiled buffer without loading it handles both formats (`serialization::tagged::walk_values`,
-as `asset_deps::get_referenced_uids` does). Older layouts load: ids without a document are
-attributed to the instance they sit in, and flat override sets on an instance root load into `local`.
+Documents are JSON with a numeric `"version"` first (`SCENE_DOCUMENT_VERSION`,
+`PREFAB_DOCUMENT_VERSION` in `entity.hpp`); the JSON is the source people edit. Compiled scenes and
+prefabs, and copies made inside the process (clones, Instantiate, undo snapshots, play checkpoints),
+are binary documents with the same structure; loaders tell the two apart by their first bytes
+(`serialization/document_archive.h`). Code that looks through a document without loading it uses
+`serialization::walk_document` (`serialization/document_convert.h`), which reads both. Older layouts
+load: ids without a document are attributed to the instance they sit in, and flat override sets on an
+instance root load into `local`.
 
 Deploy: `bake_prefab_nesting` (`editor/editor/editing/prefab_bake.h`) loads every prefab and scene
 dependency-first, resolves its nested instances, and writes cooked copies with a "nesting resolved"
