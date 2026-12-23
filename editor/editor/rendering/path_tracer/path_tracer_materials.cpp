@@ -97,7 +97,7 @@ void path_tracer_materials::start_compile(rtti::context& ctx, const graph_materi
     entry.job = pt_schedule_compile(*ctx.get_cached<threader>().pool, mat.get_graph(), output);
 }
 
-void path_tracer_materials::take_compiled(rtti::context& ctx, code_entry& entry)
+void path_tracer_materials::take_compiled(code_entry& entry)
 {
     if(!entry.job.valid() || !entry.job.is_ready())
     {
@@ -105,7 +105,7 @@ void path_tracer_materials::take_compiled(rtti::context& ctx, code_entry& entry)
     }
     const auto variants = entry.job.get();
     entry.job = {};
-    auto shader = variants ? asset_reader::create_detached_shader(*ctx.get_cached<threader>().pool, *variants, pt_material_shader_key)
+    auto shader = variants ? asset_reader::create_detached_shader(*variants, pt_material_shader_key)
                            : asset_handle<gfx::shader>{};
     if(!shader)
     {
@@ -161,7 +161,7 @@ void path_tracer_materials::update(rtti::context& ctx, const std::vector<materia
     release_unused_codes(used_codes);
     for(auto& [code, entry] : codes_)
     {
-        take_compiled(ctx, entry);
+        take_compiled(entry);
     }
 
     bool has_changed = slots_.size() != slot_count;

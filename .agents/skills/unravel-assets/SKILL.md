@@ -185,6 +185,8 @@ Loading:
   loads register handles deferred, and idle assets are demoted to deferred
   (`asset_storage::evict_unused`), so `if(!h.is_ready()) return;` never loads an asset nothing else
   touches. Non-waiting code uses `try_get()` (submits; null until loaded) or `visit()`.
+- An asset made from an instance (`asset_manager::get_asset_from_instance`) is ready when the call returns, on any
+  thread and however busy the workers are: its maker uses it in the same frame.
 - Reproduce deferred-load bugs through a saved scene opened in a fresh editor process: assets set
   over MCP or just imported load immediately and hide them.
 - Skip or wait by what the consumer does without the asset. A late result that is cosmetic (draws,

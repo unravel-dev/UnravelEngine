@@ -114,7 +114,7 @@ private:
         std::vector<compiled_shader_variant> vertex;
     };
 
-    void take_compile(rtti::context& ctx);
+    void take_compile();
     void start_compile(rtti::context& ctx);
 
     graph_material_programs programs_;

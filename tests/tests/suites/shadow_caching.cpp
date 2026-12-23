@@ -45,10 +45,7 @@ auto make_shared_material(const std::string& name) -> asset_handle<material>
     auto& am = engine::context().get_cached<asset_manager>();
     const std::string key = "engine:/embedded/shadow_caching_test/" + name;
     am.unload_asset<material>(key);
-    auto handle = am.get_asset_from_instance<material>(key, make_standard_material({}));
-    // Ready before the checks read it without waiting: right after startup the pool is still busy with loads.
-    handle.get();
-    return handle;
+    return am.get_asset_from_instance<material>(key, make_standard_material({}));
 }
 
 auto get_graph(const asset_handle<material>& handle) -> std::shared_ptr<graph_material>

@@ -490,7 +490,7 @@ auto create_material_graph(rtti::context& ctx, const fs::path& absolute_path, co
         return {};
     }
     // The path holds a material already: the handle is that one's, not the new object's, and its file takes the
-    // graph. Asked of the loaded handle: a handle made from an instance gives it once its job has run.
+    // graph. Asked of the loaded handle, as that material may still load.
     if(handle.get() != mat)
     {
         return save_material_graph(ctx, handle, graph) ? handle : asset_handle<material>{};

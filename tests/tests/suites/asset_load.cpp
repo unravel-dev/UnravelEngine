@@ -25,7 +25,8 @@
  *   - a load is committed once, a cancelled one never, and one whose last owner lets go is cancelled;
  *   - a kept load ends when it is done, or for a scene when it is committed, and then stays as it ended; the end of
  *     play cancels the loads kept during it and forgets their ids, and leaves those kept outside play;
- *   - a load of an id no asset has fails at once and names the id.
+ *   - a load of an id no asset has fails at once and names the id;
+ *   - an asset made from an instance is ready at once, with every worker busy.
  */
 
 #include "../tests.h"
@@ -53,12 +54,15 @@
 #include <uuid/uuid.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace unravel::test;
@@ -646,9 +650,6 @@ void test_other_roots_start_what_they_name()
     const auto clip = publish_clip("test:/asset_load_state.anim");
     const auto controller = publish_controller("test:/asset_load.actrl", clip);
     require(clip && controller, "the test assets are published");
-    // A published asset arrives through a pool job: wait for both, so the loads below start from loaded assets.
-    (void)clip.get();
-    (void)controller.get();
 
     auto file_load = get_loader().prepare(controller, asset_load_strategy::file);
     check(file_load->get_state() == asset_load_state::ready, "a loaded root is ready when its load starts");
@@ -866,6 +867,36 @@ void test_play_end_forgets_only_its_loads()
     check(loader.get_kept_state(edit_id) == asset_load_state::ready, "the load kept before play ends ready after it");
 }
 
+/// Whoever makes an asset from an instance uses it in the same frame, and a busy machine must not change that.
+void test_an_instance_is_ready_at_once()
+{
+    auto& pool = *engine::context().get_cached<threader>().pool;
+    std::atomic<bool> is_released{false};
+    std::vector<tpp::job_future<void>> held;
+    for(size_t i = 0; i < pool.get_workers_count(); ++i)
+    {
+        held.push_back(pool.schedule("Held worker",
+                                     [&is_released]()
+                                     {
+                                         while(!is_released)
+                                         {
+                                             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                         }
+                                     }));
+    }
+    const auto clip = std::make_shared<animation_clip>();
+    const auto handle = publish_asset("app:/data/asset_load/instance.anim", clip);
+    const bool is_ready = handle.is_ready();
+    const auto found = handle.try_get();
+    is_released = true;
+    for(auto& job : held)
+    {
+        job.wait();
+    }
+    check(is_ready, "an asset made from an instance is ready while every worker is busy");
+    check(found == clip, "its handle gives the instance at once");
+}
+
 } // namespace
 
 void run_asset_load_suite(rtti::context& /*ctx*/)
@@ -892,6 +923,7 @@ void run_asset_load_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_commit_refuses_other_roots());
     RUN_CASE(test_loads_kept_until_done());
     RUN_CASE(test_play_end_forgets_only_its_loads());
+    RUN_CASE(test_an_instance_is_ready_at_once());
 }
 
 REGISTER_TEST_SUITE("asset load", run_asset_load_suite)

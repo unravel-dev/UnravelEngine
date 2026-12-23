@@ -317,7 +317,7 @@ auto find_or_create_graph_shader(const std::string& identity,
  * the file beside it that the compile of the same graph wrote, with the vertex shader of a graph whose World Position
  * Offset moves its vertices. Without one, it draws as a default material.
  */
-void attach_graph_material_shader(tpp::thread_pool& pool, graph_material& mat, const std::string& path, const std::string& key)
+void attach_graph_material_shader(graph_material& mat, const std::string& path, const std::string& key)
 {
     const auto& renderer = gfx::get_current_renderer_filename_extension();
     const auto shader_path = get_graph_material_shader_file(path, renderer);
@@ -351,8 +351,8 @@ void attach_graph_material_shader(tpp::thread_pool& pool, graph_material& mat, c
     auto vertex_shader = compiled.vertex_variants.empty()
                              ? nullptr
                              : find_or_create_graph_shader("vs|" + identity, compiled.vertex_variants, shader_path, key);
-    mat.set_vertex_shader(make_detached_shader_handle(pool, std::move(vertex_shader), key));
-    mat.set_shader(make_detached_shader_handle(pool, std::move(shader), key));
+    mat.set_vertex_shader(make_detached_shader_handle(std::move(vertex_shader), key));
+    mat.set_shader(make_detached_shader_handle(std::move(shader), key));
 }
 
 } // namespace detail
@@ -364,22 +364,22 @@ auto create_shader_from_variants(const std::vector<compiled_shader_variant>& com
     return detail::create_shader_from_variants(compiled, origin, key);
 }
 
-auto make_detached_shader_handle(tpp::thread_pool& pool, std::shared_ptr<gfx::shader> shader, const std::string& key)
+auto make_detached_shader_handle(std::shared_ptr<gfx::shader> shader, const std::string& key)
     -> asset_handle<gfx::shader>
 {
     asset_handle<gfx::shader> handle;
     if(shader)
     {
         handle.set_internal_ids({}, key);
-        load_from_instance(pool, handle, std::move(shader));
+        load_from_instance(handle, std::move(shader));
     }
     return handle;
 }
 
-auto create_detached_shader(tpp::thread_pool& pool, const std::vector<compiled_shader_variant>& variants, const std::string& key)
+auto create_detached_shader(const std::vector<compiled_shader_variant>& variants, const std::string& key)
     -> asset_handle<gfx::shader>
 {
-    return make_detached_shader_handle(pool, create_shader_from_variants(variants, key, key), key);
+    return make_detached_shader_handle(create_shader_from_variants(variants, key, key), key);
 }
 
 namespace
@@ -468,7 +468,7 @@ auto load_from_file<material>(tpp::thread_pool& pool, asset_handle<material>& ou
             load_from_file_bin(path, mat);
             if(auto* graph = mat ? mat->safe_cast<graph_material>() : nullptr)
             {
-                detail::attach_graph_material_shader(pool, *graph, path, key);
+                detail::attach_graph_material_shader(*graph, path, key);
             }
             return mat;
         }, mode);

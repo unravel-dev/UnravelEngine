@@ -88,7 +88,7 @@ void material_graph_previews::init(rtti::context& ctx)
     atlas_target_->populate({atlas_});
     material_ = std::make_shared<graph_material>();
     material_handle_.set_internal_ids({}, PREVIEW_MATERIAL_KEY);
-    asset_reader::load_from_instance(*ctx.get_cached<threader>().pool, material_handle_, std::shared_ptr<material>(material_));
+    asset_reader::load_from_instance(material_handle_, std::shared_ptr<material>(material_));
 }
 
 void material_graph_previews::deinit()
@@ -132,7 +132,7 @@ void material_graph_previews::update(rtti::context& ctx,
                                      uint64_t revision,
                                      const std::string& name)
 {
-    take_compile(ctx);
+    take_compile();
     if(revision != revision_)
     {
         revision_ = revision;
@@ -199,7 +199,7 @@ void material_graph_previews::start_compile(rtti::context& ctx)
     job_ = ctx.get_cached<threader>().pool->schedule("Compiling Material Graph Previews", std::move(job)).share();
 }
 
-void material_graph_previews::take_compile(rtti::context& ctx)
+void material_graph_previews::take_compile()
 {
     if(!job_.valid() || !job_.is_ready())
     {
@@ -218,14 +218,13 @@ void material_graph_previews::take_compile(rtti::context& ctx)
         running_ = {};
         return;
     }
-    auto& pool = *ctx.get_cached<threader>().pool;
-    const auto swatch_shader = asset_reader::create_detached_shader(pool, output.preview, SWATCH_SHADER_KEY);
-    const auto surface_shader = asset_reader::create_detached_shader(pool, output.surface, SURFACE_SHADER_KEY);
+    const auto swatch_shader = asset_reader::create_detached_shader(output.preview, SWATCH_SHADER_KEY);
+    const auto surface_shader = asset_reader::create_detached_shader(output.surface, SURFACE_SHADER_KEY);
     swatch_program_ = std::make_unique<gpu_program>(quad_shader_, gfx::shader::DEFAULT_VARIANT, swatch_shader, gfx::shader::DEFAULT_VARIANT);
     material_->set_graph(running_.graph);
     material_->set_shader(surface_shader);
     material_->set_vertex_shader(output.vertex.empty() ? asset_handle<gfx::shader>{}
-                                                       : asset_reader::create_detached_shader(pool, output.vertex, VERTEX_SHADER_KEY));
+                                                       : asset_reader::create_detached_shader(output.vertex, VERTEX_SHADER_KEY));
     shown_code_ = std::move(running_.code);
     shown_values_ = std::move(running_.values);
     is_dirty_ = true;

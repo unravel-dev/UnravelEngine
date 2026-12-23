@@ -56,12 +56,12 @@ auto create_shader_from_variants(const std::vector<compiled_shader_variant>& com
  * @brief A handle to @p shader that belongs to no asset of its own (no uid), named @p key: a shader made at run time,
  * such as a graph material's or a preview's. Empty for a null @p shader.
  */
-auto make_detached_shader_handle(tpp::thread_pool& pool, std::shared_ptr<gfx::shader> shader, const std::string& key)
+auto make_detached_shader_handle(std::shared_ptr<gfx::shader> shader, const std::string& key)
     -> asset_handle<gfx::shader>;
 
 /// A handle that belongs to no asset (make_detached_shader_handle) to the shader of compiled @p variants
 /// (create_shader_from_variants), named @p key; empty when they hold no default variant.
-auto create_detached_shader(tpp::thread_pool& pool, const std::vector<compiled_shader_variant>& variants, const std::string& key)
+auto create_detached_shader(const std::vector<compiled_shader_variant>& variants, const std::string& key)
     -> asset_handle<gfx::shader>;
 
 namespace detail
@@ -135,25 +135,14 @@ inline auto get_job_name() -> std::string
     return fmt::format("Loading {}", ex::get_type<T>());
 }
 
+/**
+ * @brief Gives @p output an asset that exists already. It is ready at once: whoever made it may use it in the same
+ * frame, however busy the workers are.
+ */
 template<typename T>
-inline auto load_from_instance(tpp::thread_pool& pool, asset_handle<T>& output, std::shared_ptr<T> instance) -> bool
+inline auto load_from_instance(asset_handle<T>& output, std::shared_ptr<T> instance) -> bool
 {
-    auto job = pool.schedule(get_job_name<T>(),
-                       [](std::shared_ptr<T> instance)
-                       {
-                           return instance;
-                       },
-                       instance)
-                   .share();
-    // A pool without workers runs a job only when it is waited for or in the next frame's pump. The instance is
-    // here already, so it is ready at once, as a worker makes it ready a moment after it is scheduled.
-    if(pool.get_workers_count() == 0)
-    {
-        job.wait();
-    }
-
-    output.set_internal_job(job);
-
+    output.set_internal_job(tpp::job_future<std::shared_ptr<T>>(tpp::make_ready_future(std::move(instance))).share());
     return true;
 }
 } // namespace unravel::asset_reader

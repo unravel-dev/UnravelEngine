@@ -585,7 +585,7 @@ private:
         {
             auto uid = add_asset(key);
 
-            if(handle.task_id())
+            if(handle.is_valid())
             {
                 get_pool().stop(handle.task_id());
                 handle.invalidate();
@@ -663,18 +663,14 @@ private:
         std::lock_guard<std::recursive_mutex> lock(container_mutex);
 
         auto& handle = container[key];
-        // Dispatch the loading
         if(load_func)
         {
             auto uid = add_asset(key);
 
-            // loading on a locked mutex is ok
-            // since we dont expect this to actually
-            // do much except add tasks to the
-            // executor
             handle.set_internal_ids(uid, key);
             container_by_uid[uid] = handle;
-            load_func(get_pool(), handle, entry);
+            // The instance is ready at once: nothing waits with the mutex held.
+            load_func(handle, entry);
         }
 
         return handle;

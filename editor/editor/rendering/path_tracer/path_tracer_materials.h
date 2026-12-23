@@ -126,7 +126,7 @@ private:
     /// @p mat as the graph whose own code shades its hits; null for one shaded as the default surface.
     static auto get_own_code_graph(const material& mat) -> const graph_material*;
     void start_compile(rtti::context& ctx, const graph_material& mat);
-    void take_compiled(rtti::context& ctx, code_entry& entry);
+    void take_compiled(code_entry& entry);
     void release_unused_codes(const std::unordered_set<std::string>& used_codes);
     /// The slot of @p mat, whose own code is @p graph's (get_own_code_graph).
     auto make_slot(const material::sptr& mat, const graph_material* graph) const -> slot;

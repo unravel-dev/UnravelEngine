@@ -755,7 +755,7 @@ struct asset_storage : public basic_storage
 
     /// Function type for loading from instance. Predicate function type.
     using predicate_t = callable<bool(const asset_handle<T>&)>;
-    using load_from_instance_t = callable<bool(tpp::thread_pool& pool, asset_handle<T>&, std::shared_ptr<T>)>;
+    using load_from_instance_t = callable<bool(asset_handle<T>&, std::shared_ptr<T>)>;
 
     ~asset_storage() override = default;
 
