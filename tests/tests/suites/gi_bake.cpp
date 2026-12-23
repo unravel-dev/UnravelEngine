@@ -35,6 +35,7 @@
 #include <engine/rendering/model.h>
 
 #include <logging/logging.h>
+#include <math/matrix_scale.hpp>
 #include <serialization/binary_archive.h>
 
 #include <concurrency/parallel.h>
@@ -301,6 +302,8 @@ void test_stored_voxels_match_brute_force()
     uint64_t compared = 0;
     for(uint32_t brick_index = 0; brick_index < uint32_t(sdf.indirection.size()); ++brick_index)
     {
+        // Every voxel against every triangle: minutes in a debug build beside other suites.
+        note_progress();
         const uint32_t entry = sdf.indirection[brick_index];
         if(is_sdf_empty_entry(entry))
         {
@@ -2079,6 +2082,92 @@ void test_clipmap_is_conservative()
                 level0_voxel);
     check(samples > 5000, "enough samples land inside the cascade");
     check(over_estimates == 0, "the clipmap never over-estimates the distance to the nearest surface");
+}
+
+auto make_turn(float x, float y, float z) -> math::mat4
+{
+    return math::mat4_cast(math::quat(math::radians(math::vec3(x, y, z))));
+}
+
+auto make_stretch(float x, float y, float z) -> math::mat4
+{
+    return math::scale(math::mat4(1.0f), math::vec3(x, y, z));
+}
+
+struct slanted_transform
+{
+    const char* name = "";
+    math::mat4 local_to_world{1.0f};
+};
+
+/// Transforms whose axes do not stay at right angles: a rotated mesh under a stretched parent, a far longer one, two
+/// parents, and one that is mirrored too.
+auto make_slanted_transforms() -> std::vector<slanted_transform>
+{
+    const math::mat4 place = math::translate(math::mat4(1.0f), math::vec3(3.0f, -2.0f, 5.0f));
+    return {{"stretched parent", place * make_stretch(3.0f, 1.0f, 1.0f) * make_turn(0.0f, 0.0f, 40.0f)},
+            {"long parent", place * make_stretch(12.0f, 1.0f, 1.0f) * make_turn(0.0f, 45.0f, 0.0f)},
+            {"two parents",
+             place * make_stretch(1.0f, 2.5f, 1.0f) * make_turn(25.0f, 40.0f, 0.0f) * make_stretch(1.5f, 1.0f, 0.7f) *
+                 make_turn(0.0f, 30.0f, 60.0f)},
+            {"mirrored", place * make_stretch(-2.0f, 1.0f, 1.2f) * make_turn(15.0f, 35.0f, 50.0f)}};
+}
+
+/// A placement whose axes are not at right angles reads its field no farther than its surface is, anywhere around it: the
+/// traces step by that distance, and the composed fields leave empty what it calls clear.
+void test_slanted_instance_distance_is_conservative()
+{
+    std::printf("test_slanted_instance_distance_is_conservative\n");
+    mesh_sdf_bake_settings settings;
+    settings.resolution = 32;
+    settings.min_voxel_size = 0.001f;
+    const sdf_source_geometry box = make_box(math::vec3(0.5f));
+    mesh_sdf sdf;
+    check(bake_mesh_sdf(box, settings, sdf), "unit cube bakes");
+    for(const auto& slanted : make_slanted_transforms())
+    {
+        const math::mat4 world_to_local = glm::affineInverse(slanted.local_to_world);
+        const math::distance_scale scale = math::get_distance_scale(slanted.local_to_world);
+        std::vector<math::vec3> corners;
+        for(const auto& position : box.positions)
+        {
+            corners.push_back(math::vec3(slanted.local_to_world * math::vec4(position, 1.0f)));
+        }
+        const float voxel = sdf.voxel_size * scale.smallest;
+        float worst_excess = -1e9f;
+        double read = 0.0;
+        double actual = 0.0;
+        constexpr int samples = 10000;
+        for(int i = 0; i < samples; ++i)
+        {
+            // Local points up to a cube's width around the cube.
+            const float t = float(i);
+            const math::vec3 local(1.5f * std::sin(t * 0.7548777f * 6.2831853f),
+                                   1.5f * std::sin(t * 0.5698403f * 6.2831853f),
+                                   1.5f * std::sin(t * 0.3819660f * 6.2831853f));
+            if(math::all(math::lessThan(math::abs(local), math::vec3(0.5f))))
+            {
+                continue;
+            }
+            const math::vec3 world(slanted.local_to_world * math::vec4(local, 1.0f));
+            const float truth = get_soup_distance(corners, box.indices, world);
+            const float distance = sample_instance_distance(sdf,
+                                                            math::vec3(world_to_local * math::vec4(world, 1.0f)),
+                                                            scale.axes,
+                                                            scale.smallest,
+                                                            true);
+            worst_excess = std::max(worst_excess, distance - truth);
+            read += double(distance);
+            actual += double(truth);
+        }
+        std::printf("  %-16s worst excess %.4f (voxel %.4f), reads %.0f%% of the distance on average\n",
+                    slanted.name,
+                    worst_excess,
+                    voxel,
+                    100.0 * read / actual);
+        // Half a voxel for the field's own rounding of the distances it stores.
+        check(worst_excess < 0.5f * voxel, std::string(slanted.name) + ": never farther than the surface");
+    }
 }
 
 void test_clipmap_bounds_stretched_boxes_per_axis()
@@ -5691,18 +5780,24 @@ void test_gi_cards_serialization_round_trip()
     check(restored.is_mostly_two_sided, "the sidedness the cards were built for survives");
 }
 
-/// A placement of one wall-sized card (16 m x 16 m face) for the surface cache scene tests.
-auto make_wall_card_source() -> gi_scene::source
+/// A placement of one card for the surface cache scene tests.
+auto make_card_source(const gi_card& card) -> gi_scene::source
 {
     auto cards = std::make_shared<gi_mesh_cards>();
-    gi_card card;
-    card.extent = math::vec3(8.0f, 8.0f, 0.1f);
     cards->cards.push_back(card);
     gi_scene::source source;
     source.identity = 1;
     source.instance_index = 0;
     source.cards = cards;
     return source;
+}
+
+/// A placement of one wall-sized card (16 m x 16 m face).
+auto make_wall_card_source() -> gi_scene::source
+{
+    gi_card card;
+    card.extent = math::vec3(8.0f, 8.0f, 0.1f);
+    return make_card_source(card);
 }
 
 /// Wall cards stacked 4 m apart along -z, one placement each, the first 1 m in front of a viewer at (0, 0, 1).
@@ -5805,6 +5900,65 @@ void test_gi_scene_reset_leaves_no_cards()
     scene.get_visualized_cards(sources, view, 100.0f, everything, cards);
     check(cards.empty(), "after a reset no card is visualized");
     check(scene.get_resident_pages().empty(), "and no page is resident");
+}
+
+/// A card placed by a transform that does not keep right angles is still a box with them, which the capture and the
+/// lookups project on: it holds all the card holds, faces along the surface's own normal and keeps the handedness of the
+/// transform. A transform that keeps right angles places the card's own box.
+void test_gi_scene_slanted_card_is_a_box()
+{
+    std::printf("test_gi_scene_slanted_card_is_a_box\n");
+    gi_card card;
+    card.origin = math::vec3(0.1f, -0.2f, 0.4f);
+    card.extent = math::vec3(0.9f, 0.6f, 0.15f);
+    gi_scene::source source = make_card_source(card);
+    const math::frustum everything(math::bbox(math::vec3(-1000.0f), math::vec3(1000.0f)));
+    const auto place = [&](const math::mat4& local_to_world) -> gi_scene::placed_card
+    {
+        source.local_to_world = local_to_world;
+        const math::vec3 view(local_to_world[3]);
+        gi_scene scene;
+        scene.init(gi_scene::settings{});
+        scene.update({source}, 1, view);
+        std::vector<gi_scene::visualized_card> placed;
+        scene.get_visualized_cards({source}, view, 100.0f, everything, placed);
+        check(placed.size() == 1, "the card is resident");
+        return placed.empty() ? gi_scene::placed_card{} : placed.front().box;
+    };
+    for(const auto& slanted : make_slanted_transforms())
+    {
+        const std::string name = slanted.name;
+        const math::mat3 linear(slanted.local_to_world);
+        const auto box = place(slanted.local_to_world);
+        const float lean = std::max(std::abs(math::dot(box.axis_x, box.axis_y)),
+                                    std::max(std::abs(math::dot(box.axis_x, box.axis_z)),
+                                             std::abs(math::dot(box.axis_y, box.axis_z))));
+        check(lean < 1e-5f, name + ": the box has right angles");
+        float outside = 0.0f;
+        math::vec3 reached(0.0f);
+        for(const auto& corner : math::bbox(card.origin - card.extent, card.origin + card.extent).get_corners())
+        {
+            const math::vec3 d = math::vec3(slanted.local_to_world * math::vec4(corner, 1.0f)) - box.origin;
+            const math::vec3 local =
+                math::abs(math::vec3(math::dot(d, box.axis_x), math::dot(d, box.axis_y), math::dot(d, box.axis_z)));
+            const math::vec3 past = local - box.extent;
+            outside = std::max(outside, std::max(past.x, std::max(past.y, past.z)));
+            reached = math::max(reached, local);
+        }
+        check(outside < 1e-4f, name + ": it holds every corner of the card");
+        check(math::length(reached - box.extent) < 1e-4f, name + ": and is no larger than that takes");
+        const math::vec3 normal = math::normalize(math::inverseTranspose(linear) * card.axis_z);
+        check(math::dot(normal, box.axis_z) > 0.9999f, name + ": it faces along the surface's normal");
+        const bool is_box_mirrored = math::dot(math::cross(box.axis_x, box.axis_y), box.axis_z) < 0.0f;
+        check(is_box_mirrored == math::is_mirrored(slanted.local_to_world), name + ": it keeps the handedness");
+    }
+    const math::mat4 straight = math::translate(math::mat4(1.0f), math::vec3(1.0f, 2.0f, 3.0f)) *
+                                make_turn(20.0f, 35.0f, 10.0f) * make_stretch(2.0f, 3.0f, -0.5f);
+    const auto box = place(straight);
+    check(math::length(box.extent - card.extent * math::vec3(2.0f, 3.0f, 0.5f)) < 1e-5f,
+          "at right angles: the card's own box, scaled");
+    const math::vec3 facing = math::normalize(math::vec3(straight * math::vec4(card.axis_z, 0.0f)));
+    check(math::length(box.axis_z - facing) < 1e-5f, "facing where the transform turns it");
 }
 
 /// Cards are kept out to the global distance field's reach whatever the view distance (half the last clipmap's
@@ -6253,6 +6407,7 @@ void run_gi_bake_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_sampling_cost_does_not_scale_with_field_size());
     RUN_CASE(test_clipmap_is_conservative());
     RUN_CASE(test_gpu_composed_clipmap_keeps_no_cpu_copy());
+    RUN_CASE(test_slanted_instance_distance_is_conservative());
     RUN_CASE(test_clipmap_bounds_stretched_boxes_per_axis());
     RUN_CASE(test_clipmap_rotated_room_matches_boxes());
     RUN_CASE(test_engine_plane_composes_a_hittable_sheet());
@@ -6301,6 +6456,7 @@ void run_gi_bake_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_gi_cards_serialization_round_trip());
     RUN_CASE(test_gi_scene_reallocation_lists_the_previous_mip());
     RUN_CASE(test_gi_scene_reset_leaves_no_cards());
+    RUN_CASE(test_gi_scene_slanted_card_is_a_box());
     RUN_CASE(test_gi_scene_cards_reach_the_distance_field());
     RUN_CASE(test_gi_scene_refresh_recaptures_the_oldest_pages());
     RUN_CASE(test_gi_scene_lighting_schedule());

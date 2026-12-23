@@ -201,7 +201,7 @@ public:
         uint32_t hits = 0;
     };
 
-    /// A card's box placed in the world: unit axes and world half extents.
+    /// A card's box placed in the world: unit axes at right angles, whatever the transform, and world half extents.
     struct placed_card
     {
         math::vec3 origin{0.0f};

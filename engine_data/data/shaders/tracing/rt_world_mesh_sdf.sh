@@ -143,7 +143,7 @@ void rt_mesh_sdf_test_instance(int index, rt_ray ray, rt_world_options options, 
 	result.unresolved = result.unresolved || !resolved;
 }
 
-/// The gradient of the field of the instance @p hit found, where the trace stopped.
+/// The gradient of the field of the instance @p hit found, where the trace stopped, in world space.
 vec3 rt_world_normal(rt_ray ray, rt_hit hit)
 {
 	SdfInstance inst = SdfLoadInstance(int(hit.instance));
@@ -151,7 +151,7 @@ vec3 rt_world_normal(rt_ray ray, rt_hit hit)
 	vec3 local_origin = SdfTransformPoint(inst.world_to_local_rows, ray.origin);
 	vec3 local_direction = SdfTransformDirection(inst.world_to_local_rows, ray.direction);
 	vec3 local_normal = SdfGradientLocal(header, local_origin + local_direction * hit.t);
-	return normalize(SdfTransformDirection(inst.local_to_world_rows, local_normal));
+	return normalize(SdfTransformNormal(inst.world_to_local_rows, local_normal));
 }
 
 /// Whether @p result settles an RT_FLAG_ANY_HIT trace before its walk ends: any hit does, and so does a march that gave

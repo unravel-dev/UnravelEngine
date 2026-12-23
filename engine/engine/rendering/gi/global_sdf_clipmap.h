@@ -30,9 +30,11 @@ struct global_sdf_instance
     math::mat4 world_to_local{1.0f};
     ///< World-space bounds of the field, for culling.
     math::bbox world_bounds{};
-    ///< Smallest scale axis: converts a local-space distance to a conservative world distance.
+    ///< The least the transform stretches in any direction (math::distance_scale::smallest): converts a local-space
+    ///< distance to a conservative world distance.
     float local_to_world_scale = 1.0f;
-    ///< World length of each local axis, for the per-axis box bounds of sample_instance_distance.
+    ///< The scale of distances along each local axis (math::distance_scale::axes), for the per-axis box bounds of
+    ///< sample_instance_distance.
     math::vec3 axis_scale{1.0f};
     ///< What the compose reads of the instance besides its field (the bits the GPU instance record packs: two-sided 1,
     ///< emissive light source 2). Hashed with the placement, so a change recomposes.

@@ -55,8 +55,6 @@ public:
     {
         ///< World to local transform, so a ray can be moved into field space.
         math::mat4 world_to_local{1.0f};
-        ///< Local to world, for turning a local hit back into a world position.
-        math::mat4 local_to_world{1.0f};
         ///< World-space bounds of the field, for broad-phase rejection.
         math::bbox world_bounds{};
         ///< Index into the atlas's headers.
@@ -65,13 +63,17 @@ public:
         ///< the GI cascade reads distances beyond the finer level's band from it (SdfInstanceStandaloneDistance in
         ///< gi/sdf_common.sh).
         uint32_t coarse_header_index = sdf_atlas::invalid_index;
-        ///< Uniform scale factor applied to distances sampled in local space. Non-uniform
-        ///< scale uses the smallest axis, which keeps the field conservative (a sphere trace
-        ///< under-steps rather than overshooting through geometry).
+        ///< Uniform scale factor applied to distances sampled in local space: the least the transform
+        ///< stretches in any direction (math::distance_scale::smallest), which keeps the field
+        ///< conservative (a sphere trace under-steps rather than overshooting through geometry).
         float local_to_world_scale = 1.0f;
-        ///< World length of each local axis: the composed fields bound a non-uniformly scaled
-        ///< placement per axis (sample_instance_distance) instead of by the smallest axis alone.
+        ///< The scale of distances along each local axis (math::distance_scale::axes): the composed fields
+        ///< bound a non-uniformly scaled placement per axis (sample_instance_distance) instead of by
+        ///< @ref local_to_world_scale alone. A lower bound under shear: @ref world_radius is the size.
         math::vec3 axis_scale{1.0f};
+        ///< World radius of the sphere around the geometry's box: the GI cascade leaves small objects out by it
+        ///< (SdfGiCascadeKeepsInstance in gi/sdf_common.sh).
+        float world_radius = 0.0f;
         ///< The material renders both faces (cull none): the GI global SDF's coverage leaves space near only such
         ///< placements uncovered, which the march expands less and dithers through.
         bool is_two_sided = false;
@@ -153,10 +155,10 @@ public:
     }
 
 
-    /// vec4 elements per packed instance. Must match SDF_INSTANCE_STRIDE in gi/sdf_common.sh: the two affine
-    /// transforms (three rows each), the bounds with the header and the scale, the flags with the axis scales, and
-    /// the coarse header.
-    static constexpr uint32_t instance_vec4_stride = 10;
+    /// vec4 elements per packed instance. Must match SDF_INSTANCE_STRIDE in gi/sdf_common.sh: the affine
+    /// transform to local space (three rows), the bounds with the header and the scale, the flags with the axis scales,
+    /// and the coarse header with the radius.
+    static constexpr uint32_t instance_vec4_stride = 7;
 
     /**
      * @brief Monotonic revision of everything a clipmap-level fingerprint can depend on.
@@ -365,12 +367,13 @@ private:
     /// and the field's local bounds, so a static placement reuses them.
     struct tracked_placement
     {
-        /// Valid while it matches the frame's (transform, field bounds) key.
+        /// Valid while it matches the frame's (transform, field boxes) key.
         uint64_t pose_key = 0;
         bool has_pose = false;
         math::mat4 world_to_local{1.0f};
         float local_to_world_scale = 1.0f;
         math::vec3 axis_scale{1.0f};
+        float world_radius = 0.0f;
         math::bbox world_bounds{};
         /// The last world frame the placement was drawn in.
         uint64_t seen_frame = 0;

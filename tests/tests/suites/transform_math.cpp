@@ -21,6 +21,9 @@
  * And the glm SIMD fix of 2026-10: a vec3 cut from a vec4 measured with the vec4's w (length, dot, normalize), which
  * left frustum planes degenerate far from the origin.
  *
+ * And the scales the distance fields convert their distances with (math::get_distance_scale): never too long under shear,
+ * the axes' own lengths without it.
+ *
  * And the frame a light is placed with (light_component::get_light_frame): its axes follow the global transform under
  * a rotated, stretched or mirrored parent, without its scale.
  */
@@ -29,6 +32,7 @@
 
 #include <engine/rendering/ecs/components/light_component.h>
 #include <math/math.h>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -1388,6 +1392,80 @@ void check_near_vec3(const math::vec3& actual, const math::vec3& expected, float
     check(off <= tolerance, what + " (off by " + std::to_string(off) + ")");
 }
 
+auto make_rotation(float x, float y, float z) -> math::mat4
+{
+    return math::mat4_cast(math::quat(math::radians(math::vec3(x, y, z))));
+}
+
+auto make_scale(float x, float y, float z) -> math::mat4
+{
+    return math::scale(math::mat4(1.0f), math::vec3(x, y, z));
+}
+
+void test_distance_scale()
+{
+    std::printf("test_distance_scale\n");
+    // Offsets of every direction: scaled, each must stay at or under its true length, and touch it somewhere, or the
+    // scale would be shorter than it has to be. The offsets are even over the sphere that @p scale makes of them, so a
+    // long axis is not left with few of them.
+    const auto get_largest_ratio = [](const math::mat4& transform, const math::vec3& scale) -> float
+    {
+        constexpr int steps = 40000;
+        float largest = 0.0f;
+        for(int i = 0; i < steps; ++i)
+        {
+            const float z = 1.0f - 2.0f * (float(i) + 0.5f) / float(steps);
+            const float ring = std::sqrt(1.0f - z * z);
+            const float angle = float(i) * 2.3999632f;
+            const math::vec3 offset = math::vec3(ring * std::cos(angle), ring * std::sin(angle), z) / scale;
+            largest = std::max(largest, 1.0f / math::length(math::mat3(transform) * offset));
+        }
+        return largest;
+    };
+    const auto straight = math::get_distance_scale(make_rotation(20.0f, 35.0f, 10.0f) * make_scale(3.0f, 0.5f, -2.0f));
+    check_near_vec3(straight.axes, math::vec3(3.0f, 0.5f, 2.0f), 1e-5f, "without shear: the axes' lengths");
+    check_near(straight.smallest, 0.5f, 1e-5f, "without shear: the shortest axis");
+    const math::mat4 slanted[] = {
+        make_scale(3.0f, 1.0f, 1.0f) * make_rotation(0.0f, 0.0f, 45.0f),
+        make_scale(1.0f, 4.0f, 0.5f) * make_rotation(30.0f, 50.0f, 70.0f) * make_scale(1.0f, 2.0f, 3.0f),
+        make_scale(-2.0f, 1.0f, 1.0f) * make_rotation(10.0f, 25.0f, 40.0f),
+        make_scale(20.0f, 1.0f, 1.0f) * make_rotation(0.0f, 45.0f, 0.0f)};
+    for(const auto& transform : slanted)
+    {
+        const auto scale = math::get_distance_scale(transform);
+        const float per_axis = get_largest_ratio(transform, scale.axes);
+        check(per_axis <= 1.0f + 1e-3f, "per axis: never longer than the truth (" + std::to_string(per_axis) + ")");
+        check(per_axis >= 0.99f, "per axis: no shorter than it has to be (" + std::to_string(per_axis) + ")");
+        const float single = get_largest_ratio(transform, math::vec3(scale.smallest));
+        check(single <= 1.0f + 1e-3f, "one scale: never longer than the truth (" + std::to_string(single) + ")");
+        check(single >= 0.99f, "one scale: no shorter than it has to be (" + std::to_string(single) + ")");
+    }
+    // A parent that stretches one axis leaves the others: the smallest scale is theirs, however the mesh is turned.
+    check_near(math::get_distance_scale(slanted[3]).smallest, 1.0f, 1e-4f, "a stretched parent shrinks nothing");
+    const float huge = math::get_distance_scale(make_scale(5000.0f, 1.0f, 1.0f) * make_rotation(0.0f, 45.0f, 0.0f)).smallest;
+    check_near(huge, 1.0f, 0.02f, "nor does one that stretches it five thousand times");
+    const auto flat = math::get_distance_scale(make_scale(2.0f, 0.0f, 3.0f));
+    check_near_vec3(flat.axes, math::vec3(2.0f, 0.0f, 3.0f), 1e-6f, "a flattened axis leans on none");
+}
+
+void test_placed_box_radius()
+{
+    std::printf("test_placed_box_radius\n");
+    const math::vec3 half(0.5f, 0.25f, 1.0f);
+    const math::mat4 straight = make_rotation(20.0f, 35.0f, 10.0f) * make_scale(3.0f, 0.5f, -2.0f);
+    check_near(math::get_placed_box_radius(straight, half),
+               math::length(half * math::vec3(3.0f, 0.5f, 2.0f)),
+               1e-5f,
+               "without shear: half the scaled box's diagonal");
+    const math::mat4 slanted = make_scale(12.0f, 1.0f, 1.0f) * make_rotation(0.0f, 45.0f, 0.0f);
+    float farthest = 0.0f;
+    for(const auto& corner : math::bbox(-half, half).get_corners())
+    {
+        farthest = std::max(farthest, math::length(math::mat3(slanted) * corner));
+    }
+    check_near(math::get_placed_box_radius(slanted, half), farthest, 1e-4f, "under shear: its farthest corner");
+}
+
 void test_light_frame_follows_the_global_axes()
 {
     std::printf("test_light_frame_follows_the_global_axes\n");
@@ -1529,6 +1607,8 @@ void run_transform_math_suite(rtti::context& /*ctx*/)
         RUN_CASE(test_vec3_from_vec4_ignores_w());
         RUN_CASE(test_frustum_far_from_origin());
         RUN_CASE(test_frustum_labels_follow_geometry());
+        RUN_CASE(test_distance_scale());
+        RUN_CASE(test_placed_box_radius());
         RUN_CASE(test_light_frame_follows_the_global_axes());
         run_property_tests();
     }

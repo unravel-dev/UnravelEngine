@@ -267,16 +267,16 @@ auto sample_mesh_sdf_sheet(const mesh_sdf& sdf, const math::vec3& local_position
  * @brief World distance from a placed field's surface at a LOCAL position, for the composed fields (the global
  *        distance field and the GI object grid). Mirrors SdfInstanceWorldDistance (sdf_common.sh).
  *
- * A local distance times one scale is exact only along that scale's axis. With the smallest axis (the conservative
+ * A local distance times one scale is exact only along that scale's axis. With the smallest scale (the conservative
  * choice) a wall scaled (10, 3, 0.2) reads 50x too close past its ends, so stretched primitives swell along their
  * long axes and close the gaps between them. Two per-axis lower bounds keep the result tight and conservative: the
  * world distance to the box the surface lies in (@ref mesh_sdf::get_surface_bounds), and outside the bounds the
  * field at the nearest boundary point less the world distance to it (1-Lipschitz). Inside the bounds the field is
- * converted with the smallest axis scale, and a negative reading there stands without the box bound: an
+ * converted with the smallest scale, and a negative reading there stands without the box bound: an
  * open sheet signed by the bake's vote is solid beyond its own box (a plane is solid below it).
  *
- * @param axis_scale World length of each local axis (the placement's per-axis scale).
- * @param min_scale  The smallest of @p axis_scale.
+ * @param axis_scale The placement's scale of distances along each local axis (math::distance_scale::axes).
+ * @param min_scale  Its smallest scale in any direction (math::distance_scale::smallest).
  * @param sheet      Read a two-sided field as its zero-thickness sheet (@ref sample_mesh_sdf_sheet).
  */
 auto sample_instance_distance(const mesh_sdf& sdf,

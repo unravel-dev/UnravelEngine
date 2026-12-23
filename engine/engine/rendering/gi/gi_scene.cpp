@@ -143,19 +143,32 @@ auto compute_distance_bin(float distance) -> uint32_t
     return std::min(floor_log2(uint32_t(std::max(1, centimetres))), k_distance_bins - 1u);
 }
 
+/// The right-angled box of @p card in the world. A sheared transform slants the card's box, while the capture, the
+/// lighting and the lookups all project on the box's axes: the box placed is then the one that holds the slanted one and
+/// faces the way the surface under it does. It keeps the handedness the transform gives the card (a mirrored one winds
+/// the other way).
 auto place_card(const gi_card& card, const math::mat4& local_to_world) -> gi_scene::placed_card
 {
     const math::mat3 linear(local_to_world);
+    const auto to_unit = [](const math::vec3& v) -> math::vec3
+    {
+        return v / std::max(math::length(v), 1e-12f);
+    };
+    const math::mat3 edges(linear * card.axis_x, linear * card.axis_y, linear * card.axis_z);
     gi_scene::placed_card placed;
     placed.origin = math::vec3(local_to_world * math::vec4(card.origin, 1.0f));
-    const math::vec3 axis_x = linear * card.axis_x;
-    const math::vec3 axis_y = linear * card.axis_y;
-    const math::vec3 axis_z = linear * card.axis_z;
-    const math::vec3 scale(math::length(axis_x), math::length(axis_y), math::length(axis_z));
-    placed.axis_x = axis_x / std::max(scale.x, 1e-12f);
-    placed.axis_y = axis_y / std::max(scale.y, 1e-12f);
-    placed.axis_z = axis_z / std::max(scale.z, 1e-12f);
-    placed.extent = card.extent * scale;
+    placed.axis_x = to_unit(edges[0]);
+    placed.axis_y = to_unit(edges[1] - placed.axis_x * math::dot(edges[1], placed.axis_x));
+    const math::vec3 facing = to_unit(math::cross(placed.axis_x, placed.axis_y));
+    placed.axis_z = math::dot(facing, edges[2]) < 0.0f ? -facing : facing;
+    // Along each axis of the box: how far the three slanted half edges reach together.
+    for(int edge = 0; edge < 3; ++edge)
+    {
+        const math::vec3 reach(math::dot(edges[edge], placed.axis_x),
+                               math::dot(edges[edge], placed.axis_y),
+                               math::dot(edges[edge], placed.axis_z));
+        placed.extent += math::abs(reach) * card.extent[edge];
+    }
     return placed;
 }
 

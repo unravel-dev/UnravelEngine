@@ -29,7 +29,7 @@
 /// vec4 elements per field header, per sdf_atlas::header_vec4_count.
 #define SDF_HEADER_STRIDE 5
 /// vec4 elements per instance, per surface_cache_system::instance_vec4_stride.
-#define SDF_INSTANCE_STRIDE 10
+#define SDF_INSTANCE_STRIDE 7
 
 SAMPLER3D(s_sdf_atlas, 0);
 /// Every table the fields are read through, sections of 32-bit words in one buffer (mesh_sdf_tables): the instances
@@ -143,16 +143,19 @@ SdfHeader SdfLoadHeader(uint header_index)
 struct SdfInstance
 {
 	vec4 world_to_local_rows[3];
-	vec4 local_to_world_rows[3];
 	vec3 world_bounds_min;
 	vec3 world_bounds_max;
 	uint header_index;
-	/// Smallest scale axis: converts a local-space distance to a conservative world distance.
+	/// The least the transform stretches in any direction: converts a local-space distance to a conservative world
+	/// distance.
 	float local_to_world_scale;
 	/// The submesh's material renders both faces: the GI coverage leaves space near only such instances uncovered.
 	bool is_two_sided;
-	/// World length of each local axis: the per-axis bounds of SdfInstanceWorldDistance.
+	/// The scale of distances along each local axis: the per-axis bounds of SdfInstanceWorldDistance. A lower bound under
+	/// shear, never the instance's size.
 	vec3 axis_scale;
+	/// Radius of the sphere around the instance's geometry box.
+	float world_radius;
 	/// The material emits (a derived emissive light source): the GI cascade keeps it however small.
 	bool is_emissive_light_source;
 	/// The chain's coarsest resident level, or header_index when that is the coarsest (SdfInstanceStandaloneDistance).
@@ -166,21 +169,20 @@ SdfInstance SdfLoadInstance(int index)
 	inst.world_to_local_rows[0] = SdfLoadInstanceRow(record, 0u);
 	inst.world_to_local_rows[1] = SdfLoadInstanceRow(record, 1u);
 	inst.world_to_local_rows[2] = SdfLoadInstanceRow(record, 2u);
-	inst.local_to_world_rows[0] = SdfLoadInstanceRow(record, 3u);
-	inst.local_to_world_rows[1] = SdfLoadInstanceRow(record, 4u);
-	inst.local_to_world_rows[2] = SdfLoadInstanceRow(record, 5u);
-	vec4 b0 = SdfLoadInstanceRow(record, 6u);
-	vec4 b1 = SdfLoadInstanceRow(record, 7u);
+	vec4 b0 = SdfLoadInstanceRow(record, 3u);
+	vec4 b1 = SdfLoadInstanceRow(record, 4u);
 	inst.world_bounds_min = b0.xyz;
 	inst.header_index = uint(b0.w);
 	inst.world_bounds_max = b1.xyz;
 	inst.local_to_world_scale = b1.w;
-	vec4 lane8 = SdfLoadInstanceRow(record, 8u);
-	uint flags = uint(lane8.x + 0.5);
+	vec4 flags_and_scale = SdfLoadInstanceRow(record, 5u);
+	uint flags = uint(flags_and_scale.x + 0.5);
 	inst.is_two_sided = (flags & 1u) != 0u;
 	inst.is_emissive_light_source = (flags & 2u) != 0u;
-	inst.axis_scale = lane8.yzw;
-	inst.coarse_header_index = uint(SdfLoadInstanceRow(record, 9u).x + 0.5);
+	inst.axis_scale = flags_and_scale.yzw;
+	vec4 coarse_and_radius = SdfLoadInstanceRow(record, 6u);
+	inst.coarse_header_index = uint(coarse_and_radius.x + 0.5);
+	inst.world_radius = coarse_and_radius.y;
 	return inst;
 }
 
@@ -188,8 +190,8 @@ SdfInstance SdfLoadInstance(int index)
 /// before it loads the rest.
 void SdfLoadInstanceBounds(int index, out vec3 bounds_min, out vec3 bounds_max)
 {
-	bounds_min = SdfLoadInstanceRow(uint(index), 6u).xyz;
-	bounds_max = SdfLoadInstanceRow(uint(index), 7u).xyz;
+	bounds_min = SdfLoadInstanceRow(uint(index), 3u).xyz;
+	bounds_max = SdfLoadInstanceRow(uint(index), 4u).xyz;
 }
 
 /// World distance from @p p to instance @p index's bounds, 0 inside them: a lower bound of the distance to its surface.
@@ -211,6 +213,14 @@ vec3 SdfTransformPoint(vec4 rows[3], vec3 p)
 vec3 SdfTransformDirection(vec4 rows[3], vec3 d)
 {
 	return vec3(dot(rows[0].xyz, d), dot(rows[1].xyz, d), dot(rows[2].xyz, d));
+}
+
+/// The world normal, not normalized, of the local normal @p n of an instance, by its WORLD TO LOCAL rows @p rows: a
+/// normal goes through the transposed inverse. As a direction it would leave the surface of a stretched or sheared
+/// instance.
+vec3 SdfTransformNormal(vec4 rows[3], vec3 n)
+{
+	return rows[0].xyz * n.x + rows[1].xyz * n.y + rows[2].xyz * n.z;
 }
 
 /**
@@ -305,12 +315,12 @@ float SdfScaledBoxDistance(vec3 offset, vec3 extent, vec3 scale)
  * World distance from an instance's surface at the LOCAL position @p local_position, for the composed fields (the
  * global distance field and the GI object grid). MIRROR OF sample_instance_distance (mesh_sdf_baker.cpp).
  *
- * A local distance times one scale is exact only along that scale's axis. With the smallest axis (the conservative
+ * A local distance times one scale is exact only along that scale's axis. With the smallest scale (the conservative
  * choice) a wall scaled (10, 3, 0.2) reads 50x too close past its ends, so stretched primitives swell along their
  * long axes and close the gaps between them. Two per-axis lower bounds keep the result tight and conservative: the
  * world distance to the box the surface lies in (header lanes 3-4, the baked geometry's box; the field's bounds
  * pad it unevenly), and outside the bounds the field at the nearest boundary point less the world distance to it
- * (1-Lipschitz). Inside the bounds the field is converted with the smallest axis scale, and a negative reading
+ * (1-Lipschitz). Inside the bounds the field is converted with the smallest scale, and a negative reading
  * there stands: an open sheet signed by the bake's vote is solid beyond its own box. @p sheet
  * reads a two-sided field as the zero-thickness sheet it represents (the stored shell plus its half thickness); read
  * as stored, a shell reaches its thickness past the box.
@@ -327,11 +337,15 @@ float SdfInstanceWorldDistance(SdfInstance inst, SdfHeader header, vec3 local_po
 	float to_bounds = SdfScaledBoxDistance(offset, extent, inst.axis_scale);
 	vec3 boundary = clamp(local_position, header.bounds_min, header.bounds_min + 2.0 * extent);
 	float field = SdfSampleLocal(header, boundary) + (sheet ? header.two_sided_thickness : 0.0);
-	if(to_bounds <= 0.0 && field < 0.0)
+	if(to_bounds <= 0.0)
 	{
-		return field * inst.local_to_world_scale;
+		float inside = field * inst.local_to_world_scale;
+		return field < 0.0 ? inside : max(inside, to_surface_box);
 	}
-	return max(field * inst.local_to_world_scale - max(to_bounds, 0.0), to_surface_box);
+	// The field less the way to it, both by the axis scales: the difference of two lengths is a bound only while one
+	// measure gives both.
+	float axis_min_scale = min(inst.axis_scale.x, min(inst.axis_scale.y, inst.axis_scale.z));
+	return max(field * axis_min_scale - to_bounds, to_surface_box);
 }
 
 /// World reach of a level's exact readings around the instance: its encoded band less the half voxel the filter
@@ -362,21 +376,13 @@ vec2 SdfInstanceStandaloneDistance(SdfInstance inst, SdfHeader header, vec3 loca
 	return vec2(SdfInstanceWorldDistance(inst, header, local_position, sheet), SdfInstanceExactReach(inst, header));
 }
 
-/// World radius of the sphere around the instance's geometry box.
-float SdfInstanceWorldRadius(SdfInstance inst)
-{
-	vec3 surface_half =
-	    0.5 * (SdfLoadHeaderRow(inst.header_index, 4u).xyz - SdfLoadHeaderRow(inst.header_index, 3u).xyz);
-	return length(surface_half * inst.axis_scale);
-}
-
 /**
  * Whether a GI cascade level of voxel size @p voxel holds the instance: an object whose bounding sphere is no larger
  * than max(@p min_radius, @p min_radius_voxels voxels) is left out, unless an emissive light source.
  */
 bool SdfGiCascadeKeepsInstance(SdfInstance inst, float voxel, float min_radius, float min_radius_voxels)
 {
-	return inst.is_emissive_light_source || SdfInstanceWorldRadius(inst) > max(min_radius, min_radius_voxels * voxel);
+	return inst.is_emissive_light_source || inst.world_radius > max(min_radius, min_radius_voxels * voxel);
 }
 
 /**

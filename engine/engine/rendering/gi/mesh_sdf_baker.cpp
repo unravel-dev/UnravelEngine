@@ -1917,11 +1917,14 @@ auto sample_instance_distance(const mesh_sdf& sdf,
     const float to_bounds = scaled_box_distance(offset, extent, axis_scale);
     const math::vec3 boundary = math::clamp(local_position, sdf.bounds.min, sdf.bounds.min + 2.0f * extent);
     const float field = sheet ? sample_mesh_sdf_sheet(sdf, boundary) : sample_mesh_sdf(sdf, boundary);
-    if(to_bounds <= 0.0f && field < 0.0f)
+    if(to_bounds <= 0.0f)
     {
-        return field * min_scale;
+        return field < 0.0f ? field * min_scale : std::max(field * min_scale, to_surface_box);
     }
-    return std::max(field * min_scale - std::max(to_bounds, 0.0f), to_surface_box);
+    // The field less the way to it, both by the axis scales: the difference of two lengths is a bound only while one
+    // measure gives both.
+    const float axis_min_scale = std::min({axis_scale.x, axis_scale.y, axis_scale.z});
+    return std::max(field * axis_min_scale - to_bounds, to_surface_box);
 }
 
 auto sample_mesh_sdf(const mesh_sdf& sdf, const math::vec3& local_position) -> float

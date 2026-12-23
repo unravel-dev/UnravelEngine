@@ -39,6 +39,13 @@ Contracts:
 - A GI view owns its reflections and AO: SSR steps aside when the GI reflections run (one reflection signal, as
   UE), GTAO / ASSAO when the short-range AO runs. The RBUFFER / PBUFFER composition is the indirect occlusion
   contract in [SKILL.md](SKILL.md).
+- A placement's transform may shear (a rotated mesh under a stretched parent, a skew), so its axes are not at right
+  angles. A card's world axes are: `place_card` (`gi_scene.cpp`) fits a right-angled box around the slanted one, and
+  every reader may project on its axes. An instance's `local_to_world_scale` and `axis_scale` come from
+  `math::get_distance_scale`, never from the lengths of the matrix's columns, which overstate a distance under shear and
+  let a trace step through the surface. Both are lower bounds: an object's size is its `world_radius`. A field's gradient
+  goes to the world by the transposed inverse (`SdfTransformNormal`). Check: `tests/visual/transform_skew.py`, the `gi`
+  rows (the mesh fields' hit normals show only in the GI scene debug view).
 - Skinned submeshes and translucent materials place no distance field: characters get GI from screen traces only.
   A model drawn by a pose override with GI parts (`model_component::get_pose_override_gi`, a broken destructible)
   places those parts instead: unskinned submeshes of their own mesh, each at its own matrix

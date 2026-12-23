@@ -3,6 +3,7 @@
 #include <engine/rendering/gi/mesh_sdf_baker.h>
 
 #include <concurrency/parallel.h>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -327,11 +328,8 @@ auto make_instance(const mesh_sdf& sdf,
                                (corner & 4) != 0 ? sdf.bounds.max.z : sdf.bounds.min.z);
         instance.world_bounds.add_point(math::vec3(local_to_world * math::vec4(local, 1.0f)));
     }
-    // Conservative local-to-world distance scale: the smallest axis scale of the transform.
-    const float sx = math::length(math::vec3(local_to_world[0]));
-    const float sy = math::length(math::vec3(local_to_world[1]));
-    const float sz = math::length(math::vec3(local_to_world[2]));
-    instance.local_to_world_scale = math::min(sx, math::min(sy, sz));
+    // Conservative local-to-world distance scale: the least the transform stretches in any direction.
+    instance.local_to_world_scale = math::get_distance_scale(local_to_world).smallest;
     return instance;
 }
 

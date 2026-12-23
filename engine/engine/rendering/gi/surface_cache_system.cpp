@@ -26,6 +26,7 @@
 #include <engine/rendering/render_feature_support.h>
 
 #include <concurrency/parallel.h>
+#include <math/matrix_scale.hpp>
 #define XXH_INLINE_ALL
 #include <filesystem/xxhash.h>
 #include <logging/logging.h>
@@ -488,11 +489,12 @@ auto hash_matrix(const math::mat4& m) -> uint64_t
     return hash;
 }
 
-/// The pose cache's key: the transform and the field's local bounds, the two inputs of the
-/// inverse and the transformed bounds (the material is deliberately not part of it).
-auto compute_pose_key(uint64_t matrix_hash, const math::bbox& local_bounds) -> uint64_t
+/// The pose cache's key: all that the cached pose is made of, the transform, the field's local bounds and the half size
+/// of its surface (the material is deliberately not part of it). The bounds are whole bricks, so surfaces of different
+/// sizes may share them.
+auto compute_pose_key(uint64_t matrix_hash, const math::bbox& local_bounds, const math::vec3& surface_extents) -> uint64_t
 {
-    return mix_vec3(mix_vec3(matrix_hash, local_bounds.min), local_bounds.max);
+    return mix_vec3(mix_vec3(mix_vec3(matrix_hash, local_bounds.min), local_bounds.max), surface_extents);
 }
 } // namespace
 
@@ -517,24 +519,25 @@ void surface_cache_system::add_instance(uint64_t identity,
     inst.is_two_sided = material.is_two_sided;
     inst.is_emissive_light_source =
         material.emissive_luminance >= float(gi::GI_EMISSIVE_LIGHT_SOURCE_MIN_LUMINANCE);
-    inst.local_to_world = local_to_world;
     inst.header_index = field.header_index;
     inst.coarse_header_index =
         field.coarse_header_index != sdf_atlas::invalid_index ? field.coarse_header_index : field.header_index;
     // Chained, unlike the content fingerprints: it must change when the same placements arrive in another order.
     instance_order_hash_ = (instance_order_hash_ ^ identity) * gi_hash::FNV64_PRIME;
-    // POSE CACHE: the inverse, the smallest scale axis and the transformed bounds are pure
-    // functions of the transform and the field's local bounds, and a static placement
-    // presents the same pair every frame - the tracker keys placements by identity, so it
+    // POSE CACHE: the inverse, the scales, the radius and the transformed bounds are pure
+    // functions of the transform and the field's local boxes, and a static placement
+    // presents the same ones every frame - the tracker keys placements by identity, so it
     // carries them across frames. Recomputed only when the key moves; a fresh record has no
     // pose to offer.
-    const uint64_t pose_key = compute_pose_key(hash_matrix(local_to_world), sdf.bounds);
+    const math::vec3 surface_extents = sdf.get_surface_bounds().get_extents();
+    const uint64_t pose_key = compute_pose_key(hash_matrix(local_to_world), sdf.bounds, surface_extents);
     auto& tracked = tracked_placements_[identity];
     if(tracked.has_pose && tracked.pose_key == pose_key)
     {
         inst.world_to_local = tracked.world_to_local;
         inst.local_to_world_scale = tracked.local_to_world_scale;
         inst.axis_scale = tracked.axis_scale;
+        inst.world_radius = tracked.world_radius;
         inst.world_bounds = tracked.world_bounds;
     }
     else
@@ -547,15 +550,14 @@ void surface_cache_system::add_instance(uint64_t identity,
         inst.world_to_local = glm::affineInverse(local_to_world);
         // Scale is recovered from the matrix rather than from a transform object, because the
         // renderer hands out plain matrices for submesh nodes.
-        const float scale_x = math::length(math::vec3(local_to_world[0]));
-        const float scale_y = math::length(math::vec3(local_to_world[1]));
-        const float scale_z = math::length(math::vec3(local_to_world[2]));
-        // Smallest axis, not average: a distance measured in local space maps to at least this
+        const math::distance_scale scale = math::get_distance_scale(local_to_world);
+        // The smallest, not average: a distance measured in local space maps to at least this
         // much world distance, so using it keeps every step an under-estimate. The largest or the
         // mean would let a sphere trace overshoot a non-uniformly scaled instance and pass
         // through it.
-        inst.local_to_world_scale = math::max(math::min(scale_x, math::min(scale_y, scale_z)), 1e-6f);
-        inst.axis_scale = math::max(math::vec3(scale_x, scale_y, scale_z), math::vec3(1e-6f));
+        inst.local_to_world_scale = math::max(scale.smallest, 1e-6f);
+        inst.axis_scale = math::max(scale.axes, math::vec3(1e-6f));
+        inst.world_radius = math::get_placed_box_radius(local_to_world, surface_extents);
         // World-space AABB of the field's local bounds, for the tracer's broad phase: the exact
         // box of the transformed corners, so a rotated instance still gets a bound that
         // contains it.
@@ -567,6 +569,7 @@ void surface_cache_system::add_instance(uint64_t identity,
     tracked.world_to_local = inst.world_to_local;
     tracked.local_to_world_scale = inst.local_to_world_scale;
     tracked.axis_scale = inst.axis_scale;
+    tracked.world_radius = inst.world_radius;
     tracked.world_bounds = inst.world_bounds;
     tracked.seen_frame = world_frame_;
     // The clipmap composer borrows a raw mesh_sdf pointer, so the owning mesh has to be kept
@@ -704,29 +707,27 @@ auto surface_cache_system::pack_instances() -> bool
             ANONYMOUS::write_affine_row(dst + 0, inst.world_to_local, 0);
             ANONYMOUS::write_affine_row(dst + 4, inst.world_to_local, 1);
             ANONYMOUS::write_affine_row(dst + 8, inst.world_to_local, 2);
-            ANONYMOUS::write_affine_row(dst + 12, inst.local_to_world, 0);
-            ANONYMOUS::write_affine_row(dst + 16, inst.local_to_world, 1);
-            ANONYMOUS::write_affine_row(dst + 20, inst.local_to_world, 2);
-            dst[24] = inst.world_bounds.min.x;
-            dst[25] = inst.world_bounds.min.y;
-            dst[26] = inst.world_bounds.min.z;
-            dst[27] = float(inst.header_index);
-            dst[28] = inst.world_bounds.max.x;
-            dst[29] = inst.world_bounds.max.y;
-            dst[30] = inst.world_bounds.max.z;
-            dst[31] = inst.local_to_world_scale;
-            // Lane 8: x = flags (1 two-sided: the global SDF's coverage; 2 emissive light source: kept by the
-            // GI cascade however small), yzw = the world length of each local axis (SdfInstanceWorldDistance's
+            dst[12] = inst.world_bounds.min.x;
+            dst[13] = inst.world_bounds.min.y;
+            dst[14] = inst.world_bounds.min.z;
+            dst[15] = float(inst.header_index);
+            dst[16] = inst.world_bounds.max.x;
+            dst[17] = inst.world_bounds.max.y;
+            dst[18] = inst.world_bounds.max.z;
+            dst[19] = inst.local_to_world_scale;
+            // Row 5: x = flags (1 two-sided: the global SDF's coverage; 2 emissive light source: kept by the
+            // GI cascade however small), yzw = the scale of each local axis (SdfInstanceWorldDistance's
             // per-axis bounds). MIRROR OF SdfLoadInstance.
-            dst[32] = float(ANONYMOUS::pack_instance_flags(inst));
-            dst[33] = inst.axis_scale.x;
-            dst[34] = inst.axis_scale.y;
-            dst[35] = inst.axis_scale.z;
-            // Lane 9: x = the coarse header (instance::coarse_header_index; the traced header when there is none).
-            dst[36] = float(inst.coarse_header_index);
-            dst[37] = 0.0f;
-            dst[38] = 0.0f;
-            dst[39] = 0.0f;
+            dst[20] = float(ANONYMOUS::pack_instance_flags(inst));
+            dst[21] = inst.axis_scale.x;
+            dst[22] = inst.axis_scale.y;
+            dst[23] = inst.axis_scale.z;
+            // Row 6: x = the coarse header (instance::coarse_header_index; the traced header when there is none),
+            // y = the world radius.
+            dst[24] = float(inst.coarse_header_index);
+            dst[25] = inst.world_radius;
+            dst[26] = 0.0f;
+            dst[27] = 0.0f;
         });
     // Content hash over the exact bytes the GPU receives: any change to a transform, a flag,
     // bounds, or field index flips it. Eight bytes per round rather than a byte-serial
