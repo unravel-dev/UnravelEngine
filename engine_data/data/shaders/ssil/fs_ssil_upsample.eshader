@@ -17,7 +17,7 @@ vec2 v_texcoord0
  *   - normal similarity,
  * so taps that belong to a different surface are rejected. If every tap is
  * rejected (e.g. a thin feature with no matching low-res sample) we fall back to
- * the plain bilinear fetch so the pixel is never left black.
+ * the tap whose surface matches best so the pixel is never left black.
  */
 
 #include "../common.sh"
@@ -40,6 +40,10 @@ uniform vec4 u_upsample_params;
 #define u_depth_sigma  u_upsample_params.x
 #define u_normal_power u_upsample_params.y
 #define u_target_dim   u_upsample_params.zw
+
+/// The least a tap's normal counts for when the fallback tap is ranked: where every normal faces away, the tap nearest
+/// in depth is taken.
+#define SSIL_FALLBACK_MIN_NORMAL_WEIGHT 1e-3
 
 void main()
 {
@@ -90,7 +94,8 @@ void main()
     // full-res surface, and it never leaks because it is a single texel value -- never a
     // blend across an edge.
     vec4 best_val = vec4_splat(0.0);
-    float best_geom_w = 0.0;
+    // Below any weight, so the first tap is taken even when its weight is 0.
+    float best_geom_w = -1.0;
 
     // Static bounds cover the max radius (3); taps outside the active radius are skipped.
     for(int dy = -2; dy <= 3; ++dy)
@@ -131,7 +136,7 @@ void main()
             // "Best geometry tap": rank by depth*normal alone (drop the bilinear footprint
             // factor) so a perfectly-matched tap at the kernel edge can still win over a
             // mediocre tap at the centre. This is the tap we pick if total_w collapses.
-            float geom_only = dw * nw;
+            float geom_only = dw * max(nw, SSIL_FALLBACK_MIN_NORMAL_WEIGHT);
             if(geom_only > best_geom_w)
             {
                 best_geom_w = geom_only;

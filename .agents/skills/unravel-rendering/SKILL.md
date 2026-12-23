@@ -148,7 +148,9 @@ Pipeline, targets and draws:
   rebuilt on every call. Owners purge their views (`camera_component`, `reflection_probe_component` call
   `release_unused`); a kept target whose absence its reader cannot detect takes `auto_collect = false`.
 - G-buffer reads go through the `DecodeGBuffer*` functions and structs of `lighting.sh` (Texel / Lod variants,
-  `ConstructGBuffer`), never raw fetches of the G-buffer targets.
+  `ConstructGBuffer`), never raw fetches of the G-buffer targets. The normal target is created point-sampled: averaged
+  octahedral normals flip near -z (black specks in a denoiser that rejects by normal), so no bind overrides its filter
+  and a pass that needs a mean decodes the texels first.
 - The velocity buffer is the layout `velocity_encoding.sh` states (RG total uv motion, B object-only motion in
   pixels, A last frame's view depth). Consumers get it through their run params (a valid texture is the
   enable), classify object motion from B, and never rebuild camera motion from their own matrices.

@@ -84,8 +84,11 @@ auto create_or_resize_g_buffer(gfx::render_view& rview,
     const auto& tex0 = rview.tex_acquire_transient(
         "GBUFFER_0",
         {.size = render_size, .format = get_default_format(), .flags = BGFX_TEXTURE_RT | BGFX_TEXTURE_SRGB});
-    const auto& tex1 =
-        rview.tex_acquire_transient("GBUFFER_1", {.size = render_size, .format = format, .flags = BGFX_TEXTURE_RT});
+    // Point-sampled: octahedral normals do not average. The direction -z lies at all four corners of the encoding, so a
+    // filtered read between two texels near it can decode to +z.
+    const auto& tex1 = rview.tex_acquire_transient(
+        "GBUFFER_1",
+        {.size = render_size, .format = format, .flags = BGFX_TEXTURE_RT | BGFX_SAMPLER_POINT});
     const auto& tex2 = rview.tex_acquire_transient(
         "GBUFFER_2",
         {.size = render_size, .format = get_light_target_format(params), .flags = BGFX_TEXTURE_RT});
