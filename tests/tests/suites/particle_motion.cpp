@@ -617,6 +617,141 @@ void test_turbulence_reach_under_skew()
     check(reach >= farthest - 1.0e-3f, "a skewed emitter's bounds hold its turbulence: " + std::to_string(reach) + " of " + std::to_string(farthest) + " m");
 }
 
+/// A stretched sprite is as long as its speed in the world makes it: a scaled local-space emitter's bounds hold that
+/// length, not the one its particles have in its own space.
+void test_stretched_sprites_of_a_scaled_emitter_stay_in_bounds()
+{
+    auto desc = base_desc();
+    desc.emission.use_fixed_seed = true;
+    desc.emission.random_seed = 9u;
+    desc.emission.particles_per_second = 0.0f;
+    desc.motion.space = ps_soa::simulation_space::local;
+    desc.motion.gravity_scale = 0.0f;
+    desc.render.render_mode = ps_soa::render_mode::stretched;
+    desc.render.stretch_length_scale = 1.0f;
+    desc.render.stretch_speed_scale = 0.1f;
+    auto run = make_run(16, desc);
+    run.transform.current.set_scale(math::vec3(3.0f));
+    step(run, k_frame_seconds);
+    ps_soa::emit(run.handle, 1, make_exact_emit(math::vec3(0.0f), math::vec3(10.0f, 0.0f, 0.0f), 1.0f));
+    bool holds = true;
+    int drawn = 0;
+    float farthest = 0.0f;
+    for(int frame = 0; frame < 60; ++frame)
+    {
+        step(run, k_frame_seconds);
+        math::bbox bounds;
+        ps_soa::get_aabb(run.handle, bounds);
+        std::vector<ps_soa::particle_state> states;
+        std::vector<float> sizes;
+        ps_soa::get_particle_states(run.handle, states);
+        ps_soa::get_particle_sizes(run.handle, sizes);
+        for(size_t i = 0; i < states.size(); ++i)
+        {
+            const float speed = math::length(states[i].velocity);
+            const float length = sizes[i] * desc.render.stretch_length_scale + speed * desc.render.stretch_speed_scale;
+            const math::vec3 half = states[i].velocity / math::max(speed, 1.0e-6f) * (0.5f * length);
+            const float outside = math::max((states[i].position + half).x - bounds.max.x, bounds.min.x - (states[i].position - half).x);
+            farthest = math::max(farthest, outside);
+            holds = holds && outside <= 1.0e-3f;
+            ++drawn;
+        }
+    }
+    ps_soa::destroy_emitter(run.handle);
+    check(drawn > 0, "the stretched particle lives through the test");
+    check(holds, "a scaled local-space emitter's bounds hold its stretched sprites: one reaches " + std::to_string(farthest) + " m past them");
+}
+
+/// The highest speed one particle of an emitter reaches, and the speed the emitter's bounds allow its stretched sprites.
+struct speed_outcome
+{
+    float reached = 0.0f;
+    float allowed = 0.0f;
+};
+
+/// Runs a local-space emitter of @p desc at @p scale with one particle, at rest at @p start, through its two seconds.
+auto measure_top_speed(ps_soa::emitter_desc desc, const math::vec3& scale, const math::vec3& start, const math::vec3& target) -> speed_outcome
+{
+    desc.emission.use_fixed_seed = true;
+    desc.emission.random_seed = 9u;
+    desc.emission.particles_per_second = 0.0f;
+    desc.emission.shape_scale = math::vec3(0.01f);
+    desc.motion.space = ps_soa::simulation_space::local;
+    desc.render.render_mode = ps_soa::render_mode::stretched;
+    // Sprites of no width, as long as their speed alone makes them.
+    desc.appearance.size_axes = math::vec3(0.0f, 1.0f, 1.0f);
+    desc.render.stretch_length_scale = 0.0f;
+    speed_outcome outcome;
+    const auto get_top = [&](float stretch_speed_scale)
+    {
+        desc.render.stretch_speed_scale = stretch_speed_scale;
+        auto run = make_run(16, desc);
+        run.transform.current.set_scale(scale);
+        run.transform.converge_target = target;
+        step(run, k_frame_seconds);
+        ps_soa::emit(run.handle, 1, make_exact_emit(start, math::vec3(0.0f), 2.0f));
+        for(int frame = 0; frame < 115; ++frame)
+        {
+            step(run, k_frame_seconds);
+            std::vector<ps_soa::particle_state> states;
+            ps_soa::get_particle_states(run.handle, states);
+            for(const auto& state : states)
+            {
+                outcome.reached = math::max(outcome.reached, math::length(state.velocity));
+            }
+        }
+        math::bbox bounds;
+        ps_soa::get_aabb(run.handle, bounds);
+        ps_soa::destroy_emitter(run.handle);
+        return bounds.max.y;
+    };
+    // The same particle with and without the stretch: the bounds differ by half its longest sprite.
+    constexpr float stretch = 0.5f;
+    outcome.allowed = 2.0f * (get_top(stretch) - get_top(0.0f)) / stretch;
+    return outcome;
+}
+
+/// The bounds allow stretched sprites the length the fastest particle gives them, however unevenly a local-space emitter
+/// is scaled, and not far more.
+void test_top_speed_of_an_unevenly_scaled_emitter()
+{
+    const auto check_speed = [](const speed_outcome& outcome, float most, const std::string& name)
+    {
+        const std::string speeds = ": " + std::to_string(outcome.allowed) + " for " + std::to_string(outcome.reached) + " m/s";
+        check(outcome.reached > 1.0f && outcome.allowed >= outcome.reached - 1.0e-2f, name + ": the bounds hold the fastest" + speeds);
+        check(outcome.allowed <= outcome.reached * most, name + ": and are not blown up" + speeds);
+    };
+    // About a tilted axis the turn is fastest along the long axis, however near the axis the particle looks in the world.
+    auto orbiting = base_desc();
+    orbiting.motion.gravity_scale = 0.0f;
+    orbiting.motion.orbit_speed = 180.0f;
+    orbiting.motion.force_axis = math::vec3(1.0f, 1.0f, 0.0f);
+    check_speed(measure_top_speed(orbiting, math::vec3(4.0f, 1.0f, 1.0f), math::vec3(0.0f, 0.0f, 2.0f), math::vec3(0.0f)), 3.0f, "a tilted orbit");
+    // In a flattened emitter's own space gravity and a target above it are a hundred times as far: in the world they are not.
+    const math::vec3 flat(10.0f, 0.1f, 10.0f);
+    auto falling = base_desc();
+    falling.motion.gravity_scale = 1.0f;
+    check_speed(measure_top_speed(falling, flat, math::vec3(0.0f), math::vec3(0.0f)), 3.0f, "a fall from a flattened emitter");
+    auto converging = base_desc();
+    converging.motion.gravity_scale = 0.0f;
+    converging.motion.converge = true;
+    check_speed(measure_top_speed(converging, flat, math::vec3(0.0f), math::vec3(0.0f, 5.0f, 0.0f)), 3.0f, "a flattened emitter's target");
+    // A slow orbit turns what gravity gave the particle from the flat axis onto a long one, and adds little of its own.
+    auto swinging = falling;
+    swinging.motion.orbit_speed = 20.0f;
+    swinging.motion.force_axis = math::vec3(0.0f, 0.0f, 1.0f);
+    check_speed(measure_top_speed(swinging, flat, math::vec3(0.0f), math::vec3(0.0f)), 3.0f, "a fall turned along a long axis");
+    // Gravity along the orbit's axis is not turned.
+    auto spinning = falling;
+    spinning.motion.orbit_speed = 45.0f;
+    check_speed(measure_top_speed(spinning, flat, math::vec3(0.0f), math::vec3(0.0f)), 3.0f, "a fall along the orbit's axis");
+    // The orbit turns the particle before it converges: the target's distance is no part of its circle.
+    auto homing = converging;
+    homing.motion.orbit_speed = 45.0f;
+    homing.motion.force_axis = math::vec3(1.0f, 0.0f, 0.0f);
+    check_speed(measure_top_speed(homing, flat, math::vec3(0.0f), math::vec3(0.0f, 5.0f, 0.0f)), 3.0f, "an orbit on the way to a target");
+}
+
 /// The parameters of @p desc at @p age with its forces as the emitter fills them for a world-space emitter at the
 /// origin: the speeds, the axis and @p target.
 auto make_force_params(const ps_soa::emitter_desc& desc, float age, const math::vec3& target) -> ps_soa::emitter_eval_params
@@ -3341,6 +3476,8 @@ void run_particle_motion_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_shapes());
     RUN_CASE(test_turbulence());
     RUN_CASE(test_turbulence_reach_under_skew());
+    RUN_CASE(test_stretched_sprites_of_a_scaled_emitter_stay_in_bounds());
+    RUN_CASE(test_top_speed_of_an_unevenly_scaled_emitter());
     RUN_CASE(test_forces());
     RUN_CASE(test_force_bounds_hold_every_particle());
     RUN_CASE(test_force_rows());

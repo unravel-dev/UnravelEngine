@@ -254,12 +254,12 @@ Pipeline, targets and draws:
   the shaders read; which force is on they read from the static row.
 - The forces' paths hang on what moves between updates: the axis and its origin (the emitter, in world space) and
   the point the particles converge on (`resolve_converge_target` reads that entity on one thread before the
-  emitters update in parallel). The bounds come from `widen_by_forces`. The forces' top speed is measured from the
-  box of the paths the CPU knows as of the last update (`force_reach_` in `bake_forces`), never from a box that
-  speed widens (bounces the CPU does not see): such a box would feed itself. Contacts found ahead of time are found
-  again when those inputs change (`follow_moved_forces`): while they keep changing, a particle touches the plane it
-  was before at the last update and is behind now (`schedule_carried_contact`, with `pending_contact::depth` to put
-  it back on the surface), and sweeps start over.
+  emitters update in parallel). The bounds come from `widen_by_forces`. The forces' top speed, in world metres, is
+  measured from the simulation-space box of the paths the CPU knows as of the last update (`force_reach_` in
+  `bake_forces`; a local emitter's before they converge), never from a box that speed widens. Contacts found ahead
+  of time are found again when those inputs change (`follow_moved_forces`): while they keep changing, a particle
+  touches the plane it was before at the last update and is behind now (`schedule_carried_contact`, with
+  `pending_contact::depth` to put it back on the surface), and sweeps start over.
 - Particles collide with physics colliders through a cast function (`ps_soa::particle_sweep`) that
   `particle_system::resolve_collisions` builds from the scene's physics world: `ps_soa` includes no physics. The
   sweeps run on one thread after the parallel emitter update, at most `graphics.particles.max_collision_casts` a

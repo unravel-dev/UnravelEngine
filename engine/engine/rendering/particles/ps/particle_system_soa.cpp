@@ -578,30 +578,31 @@ public:
         return longest_life;
     }
 
-    /// The fastest a particle can move, in metres per second: its launch at the speed curve's peak plus what the
-    /// acceleration adds over a life, at the easing's fastest rate, and what the forces add.
-    auto get_top_speed() const -> float
+    /// The fastest launch of the particles spawned lately, in the simulation space's lengths per second.
+    auto get_fastest_launch() const -> float
     {
         float launch = 0.0f;
         for(const auto& bucket : history_.get_buckets())
         {
             launch = math::max(launch, bucket.max_speed);
         }
-        const lut_ranges ranges = luts_ ? luts_->ranges : lut_ranges{};
-        return (launch * ranges.speed_factor_max + math::length(params_.acceleration) * get_longest_life()) * ranges.ease_rate_max +
-               force_speed_;
+        return launch;
+    }
+
+    /// The fastest a particle can move in the world, in metres per second: its launch at the speed curve's peak, stretched
+    /// as a local-space emitter's transform stretches its path, plus what the acceleration adds over a life, at the
+    /// easing's fastest rate, and what the forces add.
+    auto get_top_speed() const -> float
+    {
+        return get_fastest_launch() * get_simulation_stretch(params_) * params_.speed_bound.x +
+               get_world_acceleration(params_) * get_longest_life() * params_.speed_bound.y + params_.force_speed;
     }
 
     /// The longest a trail of the emitter can be in the world, in metres: what the fastest particle covers in the
-    /// trail's seconds, stretched by a local-space emitter's scale, and the turbulence's push on its past points.
+    /// trail's seconds, and the turbulence's push on its past points.
     auto get_longest_trail() const -> float
     {
-        float reach = get_top_speed() * params_.trail_length;
-        if(has_feature(emitter_feature(params_.flags), emitter_feature::local_space))
-        {
-            reach *= math::get_largest_stretch(params_.local_to_world);
-        }
-        return reach + params_.turbulence.w;
+        return get_top_speed() * params_.trail_length + params_.turbulence.w;
     }
 
     /// Whether every particle of the emitter moves along a straight line: nothing accelerates it, no turbulence
@@ -997,7 +998,7 @@ private:
     /// the same one replayed.
     void forget_forces()
     {
-        force_speed_ = 0.0f;
+        params_.force_speed = 0.0f;
         force_reach_ = math::bbox(math::vec3(1.0f), math::vec3(-1.0f));
         force_anchor_ = force_anchor{};
         paths_searched_whole_ = true;
@@ -1891,8 +1892,7 @@ private:
             const float features_to_tiles = 1.0f / float(particle_noise_cells);
             const float peak = luts_ ? luts_->ranges.turbulence_peak : 1.0f;
             // A local-space emitter's transform stretches the field's push in the world.
-            const float reach_scale =
-                desc.motion.space == simulation_space::local ? math::get_largest_stretch(params.local_to_world) : 1.0f;
+            const float reach_scale = get_simulation_stretch(params);
             params.turbulence = math::vec4(desc.motion.turbulence_strength,
                                            math::max(desc.motion.turbulence_frequency, 0.0f) * features_to_tiles,
                                            desc.motion.turbulence_speed * features_to_tiles,
@@ -1901,7 +1901,6 @@ private:
                                              particle_random(seed_, k_noise_offset_salt + 1u),
                                              particle_random(seed_, k_noise_offset_salt + 2u));
         }
-        bake_forces(desc, features, transform, scale, params);
         // Sizes follow the scale's magnitude: a mirrored emitter draws its particles at full size.
         const math::vec3 magnitude = math::abs(scale);
         params.system_scale = (magnitude.x + magnitude.y + magnitude.z) / 3.0f;
@@ -1921,6 +1920,7 @@ private:
             params.emitter_rotation = math::identity<math::quat>();
             params.acceleration = gravity * magnitude.y + desc.motion.acceleration * scale;
         }
+        bake_forces(desc, features, transform, params);
         params.drag = math::max(desc.motion.drag, 0.0f);
         params.now = uint32_t(now_ticks_);
         // Motion vectors cover what moved since the last frame: a restarted clock or a long catch-up is no
@@ -1945,16 +1945,15 @@ private:
     }
 
     /**
-     * @brief Fills the forces of @p params (its local_to_world set): the speeds, the axis and the target in simulation
-     * space, and the fastest the forces move a particle, from the box its paths were in last frame (force_reach_).
+     * @brief Fills the forces of @p params (its local_to_world, acceleration and speed_bound set): the speeds, the axis
+     * and the target in simulation space, and the fastest the forces move a particle in the world, from the box its
+     * paths were in last frame (force_reach_).
      */
     void bake_forces(const emitter_desc& desc,
                      emitter_feature features,
                      const emitter_transform_state& transform,
-                     const math::vec3& scale,
                      emitter_eval_params& params)
     {
-        force_speed_ = 0.0f;
         if(!has_feature(features, emitter_feature::forces))
         {
             return;
@@ -1977,7 +1976,9 @@ private:
             params.force_target = is_invertible ? math::vec3(glm::inverse(params.local_to_world) * math::vec4(transform.converge_target, 1.0f))
                                                 : math::vec3(0.0f);
         }
-        // How far the particles were from the axis and from the target, at most, in the world.
+        // How far the particles were from the axis, at most, in simulation space, where they turn about it: an uneven scale
+        // can bring them near it in the world. And how far from the target in the world, where that is exact.
+        const math::vec3 axis_origin = is_local ? math::vec3(0.0f) : world_origin;
         const math::bbox& box = force_reach_;
         float radius = 0.0f;
         float distance = 0.0f;
@@ -1986,33 +1987,61 @@ private:
             const math::vec3 point((corner & 1u) != 0u ? box.max.x : box.min.x,
                                    (corner & 2u) != 0u ? box.max.y : box.min.y,
                                    (corner & 4u) != 0u ? box.max.z : box.min.z);
-            const math::vec3 offset = point - world_origin;
-            radius = math::max(radius, math::length(offset - world_axis * math::dot(offset, world_axis)));
-            distance = math::max(distance, math::distance(point, transform.converge_target));
+            const math::vec3 offset = point - axis_origin;
+            radius = math::max(radius, math::length(offset - params.force_axis * math::dot(offset, params.force_axis)));
+            const math::vec3 to_target = params.force_target - point;
+            distance = math::max(distance, math::length(is_local ? basis * to_target : to_target));
         }
         const lut_ranges ranges = luts_ ? luts_->ranges : lut_ranges{};
-        const float world_scale = is_local ? get_max_axis_scale(scale) : 1.0f;
         // The shortest life a live particle has: what the emitter gives, or less where a burst or a contact cut it.
         const float authored_life = math::min(desc.motion.lifetime.min, desc.motion.lifetime.max);
         const float live_life = history_.get_shortest_life();
         const float shortest_life = math::max(live_life > 0.0f ? math::min(live_life, authored_life) : authored_life, k_min_particle_lifespan);
-        float speed = math::abs(params.forces.x) * ranges.orbit_factor_max * radius +
-                      math::abs(params.forces.y) * ranges.radial_factor_max *
-                          (is_local ? math::get_largest_stretch(params.local_to_world) : 1.0f);
+        params.force_speed = (math::abs(params.forces.x) * ranges.orbit_factor_max * radius +
+                              math::abs(params.forces.y) * ranges.radial_factor_max) *
+                                 get_simulation_stretch(params) +
+                             get_turned_speed_gain(params);
         if(params.forces.z != 0.0f)
         {
-            speed += distance * ranges.converge_slope_max / shortest_life;
+            params.force_speed += distance * ranges.converge_slope_max / shortest_life;
         }
-        params.force_speed = speed;
-        // get_top_speed counts in the simulation's own lengths.
-        force_speed_ = world_scale > 0.0f ? speed / world_scale : speed;
     }
 
-    /// The largest of @p scale's axes, by magnitude.
-    static auto get_max_axis_scale(const math::vec3& scale) -> float
+    /// The most a length of @p params' simulation space is stretched on its way to the world: 1 for a world-space emitter.
+    static auto get_simulation_stretch(const emitter_eval_params& params) -> float
     {
-        const math::vec3 magnitude = math::abs(scale);
-        return math::max(magnitude.x, math::max(magnitude.y, magnitude.z));
+        return has_feature(emitter_feature(params.flags), emitter_feature::local_space)
+                   ? math::get_largest_stretch(params.local_to_world)
+                   : 1.0f;
+    }
+
+    /// The length of @p params' acceleration in the world, in metres per second squared.
+    static auto get_world_acceleration(const emitter_eval_params& params) -> float
+    {
+        return math::length(has_feature(emitter_feature(params.flags), emitter_feature::local_space)
+                                ? math::mat3(params.local_to_world) * params.acceleration
+                                : params.acceleration);
+    }
+
+    /// What the orbit adds to the speed of a particle's own path in the world, at most, in metres per second: it turns
+    /// that speed before the emitter's transform stretches it, so an uneven scale may stretch it along its longest axis
+    /// where it would have shortened it. Nothing under an even scale, nor for an acceleration along the orbit's axis,
+    /// which no turn moves.
+    auto get_turned_speed_gain(const emitter_eval_params& params) const -> float
+    {
+        if(params.forces.x == 0.0f || !has_feature(emitter_feature(params.flags), emitter_feature::local_space))
+        {
+            return 0.0f;
+        }
+        const float largest = math::get_largest_stretch(params.local_to_world);
+        const float smallest = math::get_distance_scale(params.local_to_world).smallest;
+        const float launch = get_fastest_launch() * math::max(largest - smallest, 0.0f);
+        const math::vec3 along = params.force_axis * math::dot(params.acceleration, params.force_axis);
+        const float turned = math::min(math::length(params.acceleration) * largest,
+                                       math::length(math::mat3(params.local_to_world) * along) +
+                                           math::length(params.acceleration - along) * largest);
+        const float acceleration = math::max(turned - get_world_acceleration(params), 0.0f);
+        return launch * params.speed_bound.x + acceleration * get_longest_life() * params.speed_bound.y;
     }
 
     auto make_spawn_frame(const emitter_desc& desc,
@@ -2470,23 +2499,28 @@ private:
             motion.force_origin = is_local ? math::vec3(0.0f) : math::vec3(params_.local_to_world[3]);
             motion.force_axis = params_.force_axis;
             motion.force_target = params_.force_target;
-            motion.force_speed = force_speed_;
+            // Read for bounces off scene surfaces alone, which only world-space particles make: the world's lengths are
+            // the simulation's then.
+            motion.force_speed = params_.force_speed;
         }
         math::bbox bounds = compute_motion_bounds(history_, region, motion);
         // The reach of bounces the CPU does not see grows with the forces' speed: that speed is measured from the
         // paths without them, or the box would feed itself.
+        // A local-space emitter's paths, which never bounce, are measured before they converge: the orbit turns them
+        // there, and a flattened emitter's target may be far away in its own space.
         math::bbox known = bounds;
-        if(motion.bounces_unseen && has_feature(features, emitter_feature::forces))
+        const bool converges_locally = is_local && motion.converges;
+        if((motion.bounces_unseen || converges_locally) && has_feature(features, emitter_feature::forces))
         {
             motion.bounces_unseen = false;
+            motion.converges = motion.converges && !converges_locally;
             known = compute_motion_bounds(history_, region, motion);
         }
+        force_reach_ = known;
         if(is_local)
         {
             bounds.mul(world);
-            known.mul(world);
         }
-        force_reach_ = known;
         return bounds;
     }
 
@@ -2506,13 +2540,16 @@ private:
         }
         if(is_fixed)
         {
-            math::bbox fixed = desc.render.fixed_bounds;
+            // Its corners may have been typed in the other order.
+            const math::bbox& authored = desc.render.fixed_bounds;
+            const math::bbox local(math::min(authored.min, authored.max), math::max(authored.min, authored.max));
+            math::bbox fixed = local;
             fixed.mul(transform.current);
             sim_.world_bounds = fixed;
             if(!tracks_centers)
             {
                 sim_.lit_bounds = fixed;
-                force_reach_ = fixed;
+                force_reach_ = desc.motion.space == simulation_space::local ? local : fixed;
             }
             return;
         }
@@ -2598,9 +2635,7 @@ private:
     /// The cutout table the emitter points at, and its first vec4 + 1 as last read (0 while it bakes).
     uint64_t cutout_key_ = 0;
     float cutout_table_ = 0.0f;
-    /// The fastest the forces move a particle, in the simulation space's lengths per second (bake_forces).
-    float force_speed_ = 0.0f;
-    /// The world-space box the forces' speed is measured from: the particles' paths as the CPU knows them, as of the
+    /// The simulation-space box the forces' speed is measured from: the particles' paths as the CPU knows them, as of the
     /// last update (the fixed bounds of an emitter that walks no paths). Empty until then.
     math::bbox force_reach_{math::vec3(1.0f), math::vec3(-1.0f)};
     /// What the forces' paths hung on at the last update, and whether the live paths' contacts were searched over
