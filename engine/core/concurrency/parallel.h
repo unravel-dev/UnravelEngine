@@ -29,7 +29,6 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
-#include <cstdio>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -79,21 +78,13 @@ inline auto create_pool(unsigned int thread_count, const std::function<void(unsi
     return pool;
 }
 
-/// Names the calling pool thread "<prefix> <index>".
-inline void set_pool_thread_name(const char* prefix, unsigned int index)
-{
-    char name[32]{};
-    std::snprintf(name, sizeof(name), "%s %u", prefix, index);
-    platform::set_thread_name(name);
-}
-
 /// Starts the background pool, one thread per core, every one below normal priority.
 inline auto create_background_pool() -> std::unique_ptr<ttp::task_thread_pool>
 {
     return create_pool(std::max(1u, std::thread::hardware_concurrency()),
                        [](unsigned int index)
                        {
-                           set_pool_thread_name("background", index);
+                           platform::set_pool_thread_name("background", index);
                            platform::set_thread_background_priority();
                        });
 }
@@ -104,7 +95,7 @@ inline auto create_frame_pool() -> std::unique_ptr<ttp::task_thread_pool>
     return create_pool(platform::get_performance_core_count(),
                        [](unsigned int index)
                        {
-                           set_pool_thread_name("frame worker", index);
+                           platform::set_pool_thread_name("frame worker", index);
                        });
 }
 

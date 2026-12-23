@@ -202,6 +202,7 @@ editor, and never under a hard timeout. Times are a full parallel run, RelWithDe
 |-------|--------|
 | `physics contacts / destroy funnel` | contact events, the entity destroy funnel |
 | `box3d backend smoke` | the Box3D backend on the real scene |
+| `bullet task scheduler` | the threads Bullet's step runs on: whole loops, equal sums, workers that wake up |
 | `box3d joints and ragdolls` | joints, ragdolls and their body properties |
 | `animation` | the animation player, pose blending, blend spaces |
 | `baked animation` | baked animation stores and instanced draws with states |

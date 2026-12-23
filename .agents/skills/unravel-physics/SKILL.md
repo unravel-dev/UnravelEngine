@@ -22,6 +22,9 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   `bullet`. It is persisted by value, so new values go last, and a change needs a restart.
 - Bullet builds no joints and no ragdolls: play start warns once per feature and the
   inspectors say so. Joint and ragdoll work is Box3D work.
+- Bullet's loops run on `bullet::task_scheduler`, never on `btCreateDefaultTaskScheduler()`: with that one, two
+  processes running Bullet hang each other on Windows (`bullet_task_scheduler.h` says why). A step keeps
+  its thread on the workers' cores (`platform::thread_cores_scope`), or its loops cross between two caches.
 - Forces and torques reach dynamic bodies only, on both backends (`apply_force` returns early
   otherwise). A kinematic body moves through its transform; a velocity written to it is
   discarded by the next sync.
@@ -144,7 +147,8 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - `unravel-tests --suite physics` runs "physics contacts / destroy funnel";
   `--suite box3d` runs "box3d backend smoke" (forces, mass, kinematic, characters,
   interpolation on both backends) and "box3d joints and ragdolls"; `--suite joints` runs the
-  latter alone; `--suite destruction` runs the destructible suites.
+  latter alone; `--suite destruction` runs the destructible suites; `--suite "bullet task"` the threads Bullet
+  steps on.
 - Play-mode smoke: bodies collide and come to rest, sensors fire enter and exit, the
   character walks and steps, and ending play leaves no bodies (MCP `physics_world`).
 - Profiler scopes `Physics/*` (`Physics/Box3D/Simulate Step`, `Physics/Fixed Update`,
@@ -157,7 +161,7 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 | System, fixed steps, interpolation | `engine/engine/physics/ecs/systems/physics_system.h` |
 | Backend interface and factory | `engine/engine/physics/backend/physics_backend.h`, `engine/engine/physics/backend/physics_backend_factory.cpp` |
 | Box3D backend | `engine/engine/physics/backend/box3d/box3d_backend.cpp` |
-| Bullet backend | `engine/engine/physics/backend/bullet/bullet_backend.cpp` |
+| Bullet backend, its threads | `engine/engine/physics/backend/bullet/bullet_backend.cpp`, `engine/engine/physics/backend/bullet/bullet_task_scheduler.h` |
 | Components | `engine/engine/physics/ecs/components/` |
 | Shared types, `stepped_motion` | `engine/engine/physics/physics_types.h` |
 | Ragdoll capture and show | `engine/engine/physics/ecs/systems/ragdoll_poses.h` |

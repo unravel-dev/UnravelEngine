@@ -231,6 +231,14 @@ inline auto get_thread_cpu_time_ns() -> int64_t
 
 namespace platform
 {
+/// Names the calling thread "<prefix> <index>", for the threads of a pool.
+inline void set_pool_thread_name(const char* prefix, uint32_t index)
+{
+    char name[32]{};
+    std::snprintf(name, sizeof(name), "%s %u", prefix, index);
+    set_thread_name(name);
+}
+
 /**
  * @brief The cores fast enough for frame work: the size for worker pools.
  *
@@ -277,5 +285,69 @@ inline auto get_performance_core_count() -> uint32_t
     }();
     return count;
 }
-} // namespace platform
 
+/**
+ * @brief The cores that share their last cache with the one the calling thread runs on, a bit per core.
+ *
+ * Threads that work on the same data all the time run best on these: on a processor with several such groups, every
+ * write another group reads crosses between their caches. Only Windows is asked; 0 elsewhere.
+ */
+inline auto get_shared_cache_cores() -> uint64_t
+{
+#if UNRAVEL_PLATFORM_WINDOWS && (UNRAVEL_COMPILER_MSVC || UNRAVEL_COMPILER_CLANG)
+    DWORD size = 0;
+    ::GetLogicalProcessorInformation(nullptr, &size);
+    std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> infos(size / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+    DWORD_PTR process_cores = 0;
+    DWORD_PTR system_cores = 0;
+    if(infos.empty() || !::GetLogicalProcessorInformation(infos.data(), &size) ||
+       !::GetProcessAffinityMask(::GetCurrentProcess(), &process_cores, &system_cores))
+    {
+        return 0;
+    }
+    constexpr BYTE LAST_CACHE_LEVEL = 3;
+    const auto current_core = ULONG_PTR(1) << ::GetCurrentProcessorNumber();
+    for(const auto& info : infos)
+    {
+        if(info.Relationship == RelationCache && info.Cache.Level == LAST_CACHE_LEVEL &&
+           (info.ProcessorMask & current_core) != 0)
+        {
+            return info.ProcessorMask & process_cores;
+        }
+    }
+#endif
+    return 0;
+}
+
+/**
+ * @brief Keeps the calling thread on @p cores, a bit per core.
+ * @return The cores it could run on before, to put it back; 0 when nothing changed, as with @p cores of 0.
+ */
+inline auto set_thread_cores([[maybe_unused]] uint64_t cores) -> uint64_t
+{
+#if UNRAVEL_PLATFORM_WINDOWS && (UNRAVEL_COMPILER_MSVC || UNRAVEL_COMPILER_CLANG)
+    return cores == 0 ? 0 : ::SetThreadAffinityMask(::GetCurrentThread(), static_cast<DWORD_PTR>(cores));
+#else
+    return 0;
+#endif
+}
+
+/// Keeps the thread that makes it on some cores while it lives (set_thread_cores).
+class thread_cores_scope
+{
+public:
+    explicit thread_cores_scope(uint64_t cores)
+        : previous_cores_(set_thread_cores(cores))
+    {
+    }
+    ~thread_cores_scope()
+    {
+        set_thread_cores(previous_cores_);
+    }
+    thread_cores_scope(const thread_cores_scope&) = delete;
+    auto operator=(const thread_cores_scope&) -> thread_cores_scope& = delete;
+
+private:
+    uint64_t previous_cores_{};
+};
+} // namespace platform

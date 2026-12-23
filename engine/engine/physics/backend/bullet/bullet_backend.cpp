@@ -1,6 +1,8 @@
 #include "bullet_backend.h"
+#include "bullet_task_scheduler.h"
 #include "graphics/graphics.h"
 
+#include <base/platform/thread.hpp>
 #include <engine/defaults/defaults.h>
 #include <engine/events.h>
 #include <math/transform.hpp>
@@ -550,9 +552,8 @@ void override_combine_callbacks()
     gContactAddedCallback = add_surface_to_contact;
 }
 
-// Owned only when created via btCreateDefaultTaskScheduler(). Sequential/OpenMP/TBB/PPL
-// getters return static instances and must never be deleted.
-btITaskScheduler* owned_task_scheduler = nullptr;
+/// Null while Bullet runs on its sequential scheduler, which is a static of its own.
+std::unique_ptr<task_scheduler> owned_task_scheduler;
 
 void setup_task_scheduler()
 {
@@ -567,14 +568,8 @@ void setup_task_scheduler()
         btSetTaskScheduler(btGetSequentialTaskScheduler());
         return;
     }
-    owned_task_scheduler = btCreateDefaultTaskScheduler();
-    if(owned_task_scheduler)
-    {
-        btSetTaskScheduler(owned_task_scheduler);
-        return;
-    }
-    // Always-available static fallback - not owned by us.
-    btSetTaskScheduler(btGetSequentialTaskScheduler());
+    owned_task_scheduler = std::make_unique<task_scheduler>(unravel::get_physics_worker_count());
+    btSetTaskScheduler(owned_task_scheduler.get());
 #endif
 }
 
@@ -582,11 +577,7 @@ void cleanup_task_scheduler()
 {
 #ifdef BULLET_MT
     btSetTaskScheduler(nullptr);
-    if(owned_task_scheduler)
-    {
-        delete owned_task_scheduler;
-        owned_task_scheduler = nullptr;
-    }
+    owned_task_scheduler.reset();
 #endif
 }
 
@@ -1507,6 +1498,8 @@ struct world
     {
         APP_SCOPE_PERF("Physics/Bullet/Simulate Step");
         in_simulate = true;
+        // Beside the workers it shares the step's loops with, and free to run anywhere between steps.
+        const platform::thread_cores_scope beside_workers(owned_task_scheduler ? owned_task_scheduler->get_cores() : 0);
         const auto start = std::chrono::steady_clock::now();
         dynamics_world->stepSimulation(dt, max_subs_steps, fixed_time_step);
         last_step_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -3098,9 +3091,8 @@ void bullet_backend::init()
 
     if(auto* scheduler = btGetTaskScheduler())
     {
-        // Worth stating once. btCreateDefaultTaskScheduler returns null unless Bullet
-        // was built thread-safe, and the fallback under it is sequential - a solver
-        // silently running on one thread is otherwise indistinguishable from a slow one.
+        // Worth stating once: a solver silently running on one thread is otherwise
+        // indistinguishable from a slow one.
         APPLOG_INFO("bullet: task scheduler '{}', {} threads",
                     scheduler->getName(),
                     scheduler->getNumThreads());
