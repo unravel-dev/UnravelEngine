@@ -372,11 +372,12 @@ void collect_particle_lights(emitter_handle handle, std::vector<particle_light>&
  * @param out_current Replaced by this frame's matrices, one per live particle.
  * @param out_previous Replaced by last frame's, in the same order (this frame's for particles born since).
  * @param out_opacity Replaced by each particle's opacity (its color's alpha), in the same order.
+ * @return True when a size axis may be negative this frame, so that some of the matrices may mirror the mesh.
  */
-void collect_particle_mesh_transforms(emitter_handle handle,
+auto collect_particle_mesh_transforms(emitter_handle handle,
                                       std::vector<math::mat4>& out_current,
                                       std::vector<math::mat4>& out_previous,
-                                      std::vector<float>& out_opacity);
+                                      std::vector<float>& out_opacity) -> bool;
 
 /**
  * @brief The particle's size, as drawn, for each state get_particle_states returned (same order).

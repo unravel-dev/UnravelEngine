@@ -30,28 +30,32 @@ constexpr uint32_t MAX_UNUSED_MODEL_FRAMES = 120;
 /// Packed instances draw with their LOD fully (no LOD transition).
 constexpr float PACKED_LOD_PARAM = 0.0f;
 
-/// The tile of instances whose position is not finite: a cluster of their own, so their bounds spoil no other one.
-constexpr uint64_t NON_FINITE_TILE_KEY = std::numeric_limits<uint64_t>::max();
+/// The bit of a tile key above its tile: mirrored instances get tiles of their own, ordered after every plain one.
+constexpr uint64_t MIRRORED_TILE_BIT = uint64_t(1) << 63u;
 
-/// The tile index of @p coordinate, ordered like the coordinates as an unsigned number. Clamped below the index whose
-/// key would be NON_FINITE_TILE_KEY: scripts may place instances anywhere.
+/// The tile of instances whose position is not finite: a cluster of their own, so their bounds spoil no other one.
+constexpr uint64_t NON_FINITE_TILE_KEY = MIRRORED_TILE_BIT - 1u;
+
+/// The tile index of @p coordinate in 31 bits, ordered like the coordinates as an unsigned number. Clamped below the
+/// index whose key would be NON_FINITE_TILE_KEY: scripts may place instances anywhere.
 auto get_tile(float coordinate) -> uint32_t
 {
-    constexpr uint32_t SIGN_BIT = 0x80000000u;
-    constexpr double MIN_TILE = double(std::numeric_limits<int32_t>::min());
-    constexpr double MAX_TILE = double(std::numeric_limits<int32_t>::max() - 1);
-    const double tile = std::clamp(std::floor(double(coordinate) / double(CLUSTER_SIZE)), MIN_TILE, MAX_TILE);
-    return uint32_t(int32_t(tile)) ^ SIGN_BIT;
+    constexpr int32_t TILE_LIMIT = 1 << 30;
+    const double tile =
+        std::clamp(std::floor(double(coordinate) / double(CLUSTER_SIZE)), double(-TILE_LIMIT), double(TILE_LIMIT - 2));
+    return uint32_t(int32_t(tile) + TILE_LIMIT);
 }
 
-/// The tile of the matrix's position, as a key that orders tiles row by row (z, then x) like their coordinates.
-auto get_tile_key(const math::mat4& transform) -> uint64_t
+/// The tile of the matrix's position, as a key that orders tiles row by row (z, then x) like their coordinates, the
+/// tiles of matrices that mirror (@p is_mirrored) after the others.
+auto get_tile_key(const math::mat4& transform, bool is_mirrored) -> uint64_t
 {
+    const uint64_t mirror = is_mirrored ? MIRRORED_TILE_BIT : 0u;
     if(!std::isfinite(transform[3].x) || !std::isfinite(transform[3].y) || !std::isfinite(transform[3].z))
     {
-        return NON_FINITE_TILE_KEY;
+        return mirror | NON_FINITE_TILE_KEY;
     }
-    return (uint64_t(get_tile(transform[3].z)) << 32u) | get_tile(transform[3].x);
+    return mirror | (uint64_t(get_tile(transform[3].z)) << 32u) | get_tile(transform[3].x);
 }
 
 auto get_kind_index(bool is_baked) -> size_t
@@ -84,6 +88,8 @@ auto instanced_cluster::make_run(uint32_t part, instanced_layout layout) const -
     run.buffer = &owner_->packed_[size_t(layout)][get_kind_index(block.is_baked)].buffer;
     run.first = block.first[size_t(layout)] + first_;
     run.count = count_;
+    // Two mirrors, the instance's and the node's, make none.
+    run.is_mirrored = is_mirrored_ != packed.part.is_node_mirrored;
     return run;
 }
 
@@ -427,7 +433,8 @@ void instanced_draw_list::build_draw_clusters(uint32_t draw_index)
     for(uint32_t instance = 0; instance < item.input_count; ++instance)
     {
         const math::mat4& transform = input_transforms_[item.input_first + instance];
-        const uint64_t tile = get_tile_key(transform);
+        const bool is_mirrored = math::is_mirrored(transform);
+        const uint64_t tile = get_tile_key(transform, is_mirrored);
         const auto [found, is_new] = cluster_by_tile_.try_emplace(tile, uint32_t(clusters_.size()));
         if(is_new)
         {
@@ -435,6 +442,7 @@ void instanced_draw_list::build_draw_clusters(uint32_t draw_index)
             cluster.owner_ = this;
             cluster.draw_ = draw_index;
             cluster.tile_ = tile;
+            cluster.is_mirrored_ = is_mirrored;
         }
         auto& cluster = clusters_[found->second];
         ++cluster.count_;
@@ -558,7 +566,7 @@ void instanced_draw_list::build_draw_parts(draw& item)
         part.material_ptr = instance_material ? instance_material : material_ptr;
         part.submesh = submesh;
         const auto& shadow_material = instance_shadow_material ? instance_shadow_material : part.material_ptr;
-        part.shadow_key = make_shadow_batch_key(mesh_ptr, 0, submesh, shadow_material);
+        part.shadow_key = make_shadow_batch_key(mesh_ptr, 0, submesh, shadow_material, false);
         return part;
     };
     if(!item.animation)
@@ -567,9 +575,11 @@ void instanced_draw_list::build_draw_parts(draw& item)
             item.model->mesh_model,
             [&](const std::shared_ptr<mesh>& mesh_ptr, const material::sptr& material_ptr, uint32_t submesh)
             {
+                auto part = make_part(mesh_ptr, material_ptr, submesh);
+                part.is_node_mirrored = is_submesh_node_mirrored(item.model->node_transforms, submesh);
                 packed_block wanted;
                 wanted.slot = stride == 1 ? 0 : submesh;
-                add_part(item, make_part(mesh_ptr, material_ptr, submesh), wanted);
+                add_part(item, std::move(part), wanted);
             });
     }
     else if(item.animation->get_frame_count() > 0)
@@ -582,6 +592,7 @@ void instanced_draw_list::build_draw_parts(draw& item)
             part.is_baked = true;
             part.palette_offset = item.animation->get_palette_offset(submesh);
             part.is_rigid = item.animation->is_rigid(submesh);
+            part.is_node_mirrored = item.animation->is_mirrored(submesh);
             packed_block wanted;
             wanted.is_baked = true;
             if(part.palette_offset != baked_animation::INVALID_ROW)
@@ -608,6 +619,7 @@ void instanced_draw_list::build_draw_parts(draw& item)
         packed_counts_[velocity][kind] += item.input_count;
     }
 }
+
 
 auto instanced_draw_list::draws_velocity(const draw& item) -> bool
 {

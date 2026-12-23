@@ -595,7 +595,7 @@ void picking_manager::on_frame_pick(rtti::context& ctx, delta_t dt)
                                                                               id_fragment_shader_,
                                                                               original_camera.get_position());
 
-                    bgfx::setState(mat.get_render_states());
+                    bgfx::setState(mat.get_render_states(submit_params.mirrored));
                     bgfx::submit(pass.id,
                                  moved != nullptr ? moved->native_handle() : prog->native_handle(),
                                  0,

@@ -704,7 +704,8 @@ private:
      * @brief Draws the geometry set for the next draw as the surface of forward material @p graph into @p view: picks
      * the variant (the GI's light and its traced reflections where the caller found them usable, the Order Independent
      * sums), binds the material's values and its light, and submits with the blend its Blend Mode gives, both faces
-     * of a two-sided surface and its depth first where it has a prepass.
+     * of a two-sided surface and its depth first where it has a prepass. @p is_mirrored says that the draw's world
+     * matrix mirrors the surface (get_drawn_cull).
      * @return How many draws it made: none, the draw's bindings discarded by @p discard, while the material's
      * shader is not compiled.
      */
@@ -716,6 +717,7 @@ private:
                                 bool uses_gi_reflections,
                                 bool uses_gi,
                                 bool order_independent,
+                                bool is_mirrored,
                                 uint8_t discard) -> uint32_t;
 
     /// Geometry a camera run draws for its lines and trails: what the renderers that bind one draw put into
@@ -1477,10 +1479,12 @@ private:
      * @brief Binds @p mat for the next draw of @p program's geometry and returns the program to submit it with: a
      * graph material's own (graph_material_programs_, with @p program's variants). A material whose shader is not
      * compiled yet draws with @p program, the default surface (fs_deferred_geom.eshader), with its own sidedness.
+     * @p is_mirrored says that the draw's world matrix mirrors the surface (get_drawn_cull).
      */
-    auto submit_geometry_material(geom_program& program, const material& mat) -> gfx::program::handle_type_t;
-    /// Binds graph material @p mat's textures, parameters and states for the next draw of @p program's geometry.
-    void submit_graph_material(geom_program& program, const graph_material& mat);
+    auto submit_geometry_material(geom_program& program, const material& mat, bool is_mirrored) -> gfx::program::handle_type_t;
+    /// Binds graph material @p mat's textures, parameters and states for the next draw of @p program's geometry, whose
+    /// world matrix mirrors it or not (@p is_mirrored).
+    void submit_graph_material(geom_program& program, const graph_material& mat, bool is_mirrored);
     /**
      * @brief Whether batches of @p mat draw their instances' own values with @p program (an *_instance_material one):
      * a graph material only while its own program can; the default surface drawn until then reads none. Batches that

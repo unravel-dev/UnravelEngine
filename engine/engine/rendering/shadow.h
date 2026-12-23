@@ -1118,10 +1118,10 @@ private:
                             const RenderState& renderState,
                             ::unravel::rendering::pipeline_stats* stats);
 
-    /// Submits one instanced shadow draw of @p key whose submesh and instances are bound: per-draw uniforms, cull and
-    /// state.
+    /// Submits one instanced shadow draw whose submesh and instances are bound: per-draw uniforms and the state, which
+    /// culls @p cull.
     void submit_shadow_instances(gpu_program& prog,
-                                 const shadow_batch_key& key,
+                                 cull_type cull,
                                  bgfx::ViewId viewId,
                                  const RenderState& renderState);
 

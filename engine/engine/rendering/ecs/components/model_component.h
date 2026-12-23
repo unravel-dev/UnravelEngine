@@ -412,6 +412,15 @@ public:
     auto update_armature() -> bool;
 
     /**
+     * @brief Keeps the pose's owner mirror (submesh_pose_mat4::is_owner_mirrored) with a model that moved while the
+     * visibility gate kept the rest of its pose: a shadow map or a view that reaches the model this frame draws the
+     * submeshes its owner places by the owner's current matrix. Call after update_armature, which sets it otherwise.
+     *
+     * @param world_transform The model's current world matrix.
+     */
+    void follow_owner_mirror(const math::mat4& world_transform) noexcept;
+
+    /**
      * @brief Whether the last update_armature skipped the refresh at the visibility gate and the model has moved since
      * the gate closed, so its pose lags the model by more than an animation frame.
      *

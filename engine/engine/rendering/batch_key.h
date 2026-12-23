@@ -32,8 +32,12 @@ struct batch_key
     /// Shared pointer to the material
     std::shared_ptr<material> material_ptr;
     
-    /// Level of detail index
-    uint32_t lod_index = 0;
+    /// Level of detail index. Of 16 bits, so that the mirror fits beside it: a key is copied and compared per instance.
+    uint16_t lod_index = 0;
+
+    /// The instances' world matrices mirror the submesh (math::is_mirrored) and its material hides one of its sides. One
+    /// draw culls one side, so such instances never share a batch with plain ones; a two-sided surface's all do.
+    bool is_mirrored = false;
     
     /// Submesh index within the mesh
     uint32_t submesh_index = 0;
@@ -49,23 +53,13 @@ struct batch_key
      * @param material_ptr Shared pointer to material
      * @param lod_index Level of detail index (0 = highest detail)
      * @param submesh_index Submesh index within the mesh (0-based)
+     * @param is_mirrored Whether the instances' world matrices mirror the submesh
      */
     batch_key(std::shared_ptr<mesh> mesh_ptr,
               std::shared_ptr<material> material_ptr,
               uint32_t lod_index,
-              uint32_t submesh_index);
-    
-    /**
-     * @brief Constructor with asset handles (convenience)
-     * @param mesh_handle Asset handle to mesh geometry
-     * @param material_handle Asset handle to material
-     * @param lod_index Level of detail index (0 = highest detail)
-     * @param submesh_index Submesh index within the mesh (0-based)
-     */
-    batch_key(const asset_handle<mesh>& mesh_handle,
-              const asset_handle<material>& material_handle,
-              uint32_t lod_index,
-              uint32_t submesh_index);
+              uint32_t submesh_index,
+              bool is_mirrored);
     
     /**
      * @brief Three-way comparison operator for sorting and equality
@@ -111,6 +105,7 @@ struct shadow_batch_key
     std::shared_ptr<mesh> mesh_ptr;
     uint32_t lod_index = 0;
     uint32_t submesh_index = 0;
+    /// The faces its draw culls (get_drawn_cull): mirrored casters cull the other ones and make a batch of their own.
     cull_type cull = cull_type::counter_clockwise;
     /// A graph material (graph_material) that draws its own shadow (graph_material::draws_own_shadow); null for every
     /// other caster.
@@ -130,11 +125,12 @@ struct shadow_batch_key
     [[nodiscard]] auto to_string() const -> std::string;
 };
 
-/// Build a shadow batch key from mesh geometry and the caster's material.
+/// Build a shadow batch key from mesh geometry, the caster's material and whether its world matrix mirrors it.
 auto make_shadow_batch_key(const std::shared_ptr<mesh>& mesh_ptr,
                            uint32_t lod_index,
                            uint32_t submesh_index,
-                           const std::shared_ptr<material>& material_ptr) -> shadow_batch_key;
+                           const std::shared_ptr<material>& material_ptr,
+                           bool is_mirrored) -> shadow_batch_key;
 
 } // namespace unravel
 

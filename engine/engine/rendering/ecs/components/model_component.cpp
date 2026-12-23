@@ -428,6 +428,7 @@ auto get_transforms_for_entities(const std::vector<entt::handle>& entities,
             // Add the transform once; each submesh entry maps to it with its
             // own per-instance flags.
             const uint32_t trans_index = submesh_pose.add_transform(transform_matrix);
+            const bool is_mirrored = math::is_mirrored(transform_matrix);
 
             for(const auto& entry : submesh_comp->entries)
             {
@@ -435,7 +436,8 @@ auto get_transforms_for_entities(const std::vector<entt::handle>& entities,
                 submesh_pose.map_submesh(submesh_index,
                                          trans_index,
                                          node_active && entry.enabled,
-                                         entry.casts_shadow);
+                                         entry.casts_shadow,
+                                         is_mirrored);
 
                 // Cache the world-space bounds for this instance so culling
                 // and per-submesh LOD become cheap AABB tests. Alignment with
@@ -481,6 +483,7 @@ auto get_transforms_for_entities(const std::vector<entt::handle>& entities,
     {
         owner_transform->set_dirty(owner_pose_dirty_id, false);
         const auto& owner_global = owner_transform->get_transform_global();
+        submesh_pose.is_owner_mirrored = math::is_mirrored(owner_global.get_matrix());
         for(size_t submesh_index = 0; submesh_index < submesh_count; ++submesh_index)
         {
             if(submesh_pose.has_transforms(static_cast<uint32_t>(submesh_index)))
@@ -603,6 +606,14 @@ auto model_component::update_armature() -> bool
         true);
 }
 
+void model_component::follow_owner_mirror(const math::mat4& world_transform) noexcept
+{
+    if(render_proxies_stale_)
+    {
+        submesh_pose_.is_owner_mirrored = math::is_mirrored(world_transform);
+    }
+}
+
 auto model_component::track_stale_pose(bool is_moved) noexcept -> bool
 {
     if(!render_proxies_stale_)
@@ -721,6 +732,10 @@ auto model_component::refresh_armature_pose(const mesh& render_mesh) -> bool
         else
         {
             skinning_pose_[i].transforms = palette.get_skinning_matrices(bone_transforms, skin_data);
+        }
+        if(!is_partial || !skinning_changes_.bones[i].empty())
+        {
+            skinning_pose_[i].is_mirrored = is_palette_mirrored(skinning_pose_[i].transforms);
         }
 
         // Palettes map 1:1 to submeshes (bind_skin creates one per submesh, in order);

@@ -75,35 +75,28 @@ void material::copy_unreflected_values(const material& /*source*/)
 {
 }
 
-auto material::get_render_states(bool apply_cull, bool depth_write, bool depth_test) const -> uint64_t
+auto get_cull_state(cull_type cull, bool is_mirrored) -> uint64_t
 {
-    // Set render states.
-    uint64_t states = 0 | BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_MSAA;
-
-    if(depth_write)
+    switch(get_drawn_cull(cull, is_mirrored))
     {
-        states |= BGFX_STATE_WRITE_Z;
+        case cull_type::counter_clockwise:
+            return BGFX_STATE_CULL_CCW;
+        case cull_type::clockwise:
+            return BGFX_STATE_CULL_CW;
+        default:
+            return 0;
     }
+}
 
-    if(depth_test)
-    {
-        states |= gfx::depth_test_nearer;
-    }
+auto material::get_cull_state(bool is_mirrored) const -> uint64_t
+{
+    return unravel::get_cull_state(get_cull_type(), is_mirrored);
+}
 
-    if(apply_cull)
-    {
-        auto cull_type = get_cull_type();
-        if(cull_type == cull_type::counter_clockwise)
-        {
-            states |= BGFX_STATE_CULL_CCW;
-        }
-        if(cull_type == cull_type::clockwise)
-        {
-            states |= BGFX_STATE_CULL_CW;
-        }
-    }
-
-    return states;
+auto material::get_render_states(bool is_mirrored) const -> uint64_t
+{
+    return BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | BGFX_STATE_MSAA | gfx::depth_test_nearer |
+           get_cull_state(is_mirrored);
 }
 
 

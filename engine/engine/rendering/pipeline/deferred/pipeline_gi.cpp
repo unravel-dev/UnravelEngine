@@ -1,6 +1,7 @@
 #include "pipeline_internal.h"
 
 #include <engine/rendering/material_graph/graph_material.h>
+#include <math/matrix_scale.hpp>
 
 namespace unravel
 {
@@ -624,7 +625,7 @@ void deferred::capture_gi_cards(const camera& camera, const surface_cache_system
     // depth; the camera's reversed projection negates the depth row, which flips the determinant but not the winding
     // on screen, so its sign reads the other way round.
     const math::mat4 camera_view_proj = camera.get_projection() * camera.get_view();
-    const float camera_orientation = math::determinant(math::mat3(camera_view_proj)) > 0.0f ? -1.0f : 1.0f;
+    const bool is_camera_mirrored = !math::is_mirrored(camera_view_proj);
     const math::vec2 clip_planes(camera.get_near_clip(), camera.get_far_clip());
     // No LOD fade: x = 0 never discards.
     const math::vec3 lod_params(0.0f, -1.0f, 1.0f);
@@ -665,15 +666,12 @@ void deferred::capture_gi_cards(const camera& camera, const surface_cache_system
         // A mesh blending into the ground reads the terrain it stands on, whatever the camera's.
         terrain_blend_point_ = math::vec3(src.local_to_world * math::vec4(submesh->bbox.get_center(), 1.0f));
         const auto program_handle = submit_card_capture_material(program, mat, src.terrain_layers.get(), src.submesh_index);
-        // A card basis of the opposite orientation winds triangles the other way: flip culling.
+        // A card that mirrors where the camera does not winds triangles the other way, and so does a source whose own
+        // matrix mirrors it. That matrix places the card too, so a mirrored source's cards turn both around.
+        const bool is_winding_flipped = (view.is_mirrored != is_camera_mirrored) != math::is_mirrored(src.local_to_world);
         // A card capture keeps standard depth (its own projection, read raw by the copy), whatever camera views use.
-        uint64_t state = (mat.get_render_states(true, true, true) & ~BGFX_STATE_DEPTH_TEST_MASK) | BGFX_STATE_DEPTH_TEST_LESS;
-        if(view.orientation != camera_orientation)
-        {
-            const uint64_t cull = state & BGFX_STATE_CULL_MASK;
-            state &= ~BGFX_STATE_CULL_MASK;
-            state |= cull == BGFX_STATE_CULL_CW ? BGFX_STATE_CULL_CCW : (cull == BGFX_STATE_CULL_CCW ? BGFX_STATE_CULL_CW : 0);
-        }
+        const uint64_t state =
+            (mat.get_render_states(is_winding_flipped) & ~BGFX_STATE_DEPTH_TEST_MASK) | BGFX_STATE_DEPTH_TEST_LESS;
         bgfx::setState(state);
         bgfx::setScissor(uint16_t(view.scissor.left),
                          uint16_t(view.scissor.top),
@@ -695,11 +693,12 @@ auto deferred::submit_card_capture_material(geom_program& program, const materia
             graph != nullptr ? graph_material_programs_.begin(*graph, program.vertex_variant, program.graph_fragment_variant) : nullptr;
         if(graph_program != nullptr && terrain_renderer_.bind_tile_layers(*terrain_layers, tile))
         {
-            submit_graph_material(program, *graph);
+            submit_graph_material(program, *graph, false);
             return graph_program->native_handle();
         }
     }
-    return submit_geometry_material(program, mat);
+    // The capture sets its own state over this one.
+    return submit_geometry_material(program, mat, false);
 }
 
 static_assert(deferred::debug_pass_gi_reflection_rays - deferred::debug_pass_gi_scene ==

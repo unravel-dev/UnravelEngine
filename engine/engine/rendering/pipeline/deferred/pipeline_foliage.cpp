@@ -333,7 +333,8 @@ auto deferred::foliage_shadow_caster::make_shadow_submit(const shadow_own_draw& 
             return type.wind.w > 0.5f;
         };
     }
-    how.submit = [target, complete](const material& mat, const foliage_indirect_call* call)
+    // A caster of its own draws both faces, so a mirror changes nothing.
+    how.submit = [target, complete](const material& mat, bool /*is_mirrored*/, const foliage_indirect_call* call)
     {
         // As the G-buffer: a surface of the translucency pass is not drawn as a plant, so it casts none.
         if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
@@ -540,7 +541,7 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
     auto& ground_program = geom_program_foliage_ground_;
     const bool has_ground = foliage_ground_.is_ready;
     foliage_bucket_submit how;
-    how.submit = [&](const material& mat, const foliage_indirect_call* call)
+    how.submit = [&](const material& mat, bool is_mirrored, const foliage_indirect_call* call)
     {
         // Surfaces of the translucency pass are not drawn as plants.
         if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
@@ -551,7 +552,7 @@ void deferred::submit_foliage(gfx::render_pass& pass, const camera& camera)
         const uint8_t stage = graph != nullptr ? graph->get_foliage_ground_stage() : MATERIAL_NO_FOLIAGE_GROUND_STAGE;
         const bool reads_ground = has_ground && stage != MATERIAL_NO_FOLIAGE_GROUND_STAGE &&
                                   graph_material_programs_.begin(*graph, ground_program.vertex_variant, ground_program.graph_fragment_variant) != nullptr;
-        const auto handle = submit_geometry_material(reads_ground ? ground_program : program, mat);
+        const auto handle = submit_geometry_material(reads_ground ? ground_program : program, mat, is_mirrored);
         if(reads_ground)
         {
             foliage_uniforms_.bind_ground(foliage_ground_, stage);
@@ -880,7 +881,7 @@ void deferred::submit_foliage_velocity(gfx::render_pass& pass, const math::trans
         return type_sways || type.has_animated_offset;
     };
     how.max_lod = FOLIAGE_VELOCITY_MAX_LOD;
-    how.submit = [&](const material& mat, const foliage_indirect_call* call)
+    how.submit = [&](const material& mat, bool is_mirrored, const foliage_indirect_call* call)
     {
         // As the G-buffer: a surface of the translucency pass is not a plant.
         if(!is_material_drawn_in(mat, model_material_pass::deferred, nullptr))
@@ -904,7 +905,7 @@ void deferred::submit_foliage_velocity(gfx::render_pass& pass, const math::trans
         }
         // The material's cull (two-sided leaves), an EQUAL test against the G-buffer's depth: texels the G-buffer's
         // alpha test or dither left out hold another surface's depth and keep its motion.
-        const uint64_t cull_state = mat.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
+        const uint64_t cull_state = mat.get_cull_state(is_mirrored);
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_EQUAL | cull_state);
         submit_foliage_draw(pass.id, draw_program->native_handle(), call);
         return true;
@@ -1008,7 +1009,7 @@ auto deferred::submit_foliage_impostor(gfx::render_pass& pass, const foliage_typ
     }
     // The surfaces' own G-buffer state, both faces: the quad turns toward the eye.
     const auto& surface = type.materials.empty() || !type.materials.front() ? model::default_material().get() : type.materials.front();
-    const uint64_t state = surface ? surface->get_render_states(true, true, true) : BGFX_STATE_DEFAULT;
+    const uint64_t state = surface ? surface->get_render_states(false) : BGFX_STATE_DEFAULT;
     bgfx::setState(get_foliage_impostor_state(state));
     submit_foliage_draw(pass.id, program->native_handle(), call);
     program->end();

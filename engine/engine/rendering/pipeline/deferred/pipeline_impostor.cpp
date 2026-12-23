@@ -188,9 +188,9 @@ auto deferred::bake_impostor(const impostor_bake_request& request, std::function
                 gfx::set_uniform(program.u_lod_params, lod_params);
                 gfx::set_world_transform(s < nodes.size() ? &nodes[s] : &identity);
                 request.mesh_ptr->bind_render_buffers_for_submesh(submesh, lod);
-                const auto handle = submit_geometry_material(program, *mat);
+                const auto handle = submit_geometry_material(program, *mat, false);
                 // Both faces, with standard depth: the frame's own projection, whatever the cameras use.
-                const uint64_t state = (mat->get_render_states(true, true, true) & ~(BGFX_STATE_DEPTH_TEST_MASK | BGFX_STATE_CULL_MASK)) |
+                const uint64_t state = (mat->get_render_states(false) & ~(BGFX_STATE_DEPTH_TEST_MASK | BGFX_STATE_CULL_MASK)) |
                                        BGFX_STATE_DEPTH_TEST_LESS;
                 bgfx::setState(state);
                 bgfx::submit(capture_pass.id, handle);

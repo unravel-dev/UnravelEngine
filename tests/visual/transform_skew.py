@@ -4,8 +4,9 @@
 
 Each case puts a mesh under a transform with skew (set locally, set in world space under a parent,
 inherited from a skewed parent, a chain of skewed parents, a non-uniform parent with a rotated child,
-a mirror) and, at the same place, a twin: the same mesh with that whole linear part baked into its
-vertices and normals, under a transform that only moves it. A rigid case without skew sets the floor.
+a mirror, set on the mesh or on its parent, opaque, see-through and skinned) and, at the same place, a
+twin: the same mesh with that whole linear part baked into its vertices and normals, under a transform
+that only moves it. A rigid case without skew sets the floor.
 The expected matrices are computed here from position, Euler angles, scale and skew, independently of
 the engine's transform class, and the skew each entity holds is read back from the editor.
 
@@ -14,7 +15,8 @@ scene over MCP and captures each case's Scene view with the skewed meshes, then 
 each check in CHECKS: the normals debug view (geometry, culling, the normal transform), the lit image
 without GI (direct light, shadows) and the lit image with GI (the GI's distance fields and cards).
 A control case bakes its twin with a slightly different skew: it must fail, which shows the comparison
-sees an error that small.
+sees an error that small. A case with a material of its own is also captured without its meshes, and must
+differ from that: a surface that never drew would match its twin.
 
 Output: <bin>/test_results/visual/transform_skew/ holds report.txt and, per case and check, a sheet
 (skewed | baked | difference x8). Exit code 0 when every case passes and the control fails, 1 when
@@ -55,8 +57,17 @@ CHECKS = [
      "about": "the lit image with GI: the GI's distance fields and cards of the mesh"},
 ]
 CONTROL_SKEW_ERROR = (0.04, 0.0, 0.0)
-# Every mesh draws with this one material, so the two meshes of a pair differ only by their transforms.
+# Both meshes of a pair draw with one material, so they differ only by their transforms: this one, or the case's own.
 MATERIAL = "engine:/data/materials/standard.mat"
+# Blended over the scene and Two Sided: its back faces draw first, then its front faces.
+SEE_THROUGH_MATERIAL = "app:/data/skew/see_through.mat"
+SEE_THROUGH_GRAPH = {"version": 1, "nodes": [
+    {"id": "output", "type": "surface_output",
+     "inputs": [{"pin": "base_color", "value": [0.9, 0.3, 0.1]}, {"pin": "roughness", "value": [0.4]},
+                {"pin": "opacity", "value": [0.5]}],
+     "settings": [{"name": "blend_mode", "value": "translucent"}, {"name": "two_sided", "value": "on"}]}]}
+# The least share of a case's lit image its mesh covers.
+SMALLEST_COVERAGE = 0.02
 
 
 # Matrices: row-major 4 x 4 lists of lists
@@ -210,7 +221,12 @@ def inward_triangles(shape):
     return inward
 
 
-def write_gltf(path: Path, shape) -> None:
+def to_data_uri(blob) -> str:
+    return "data:application/octet-stream;base64," + base64.b64encode(bytes(blob)).decode("ascii")
+
+
+def write_gltf(path: Path, shape, is_skinned: bool = False) -> None:
+    """Writes the shape; skinned, its lower half follows one bone and its upper half that bone's child, both at rest."""
     positions, normals, uvs, triangles = shape
     blob = bytearray()
 
@@ -230,7 +246,7 @@ def write_gltf(path: Path, shape) -> None:
         "scenes": [{"nodes": [0]}],
         "nodes": [{"name": path.stem, "mesh": 0}],
         "meshes": [{"name": path.stem, "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3}]}],
-        "buffers": [{"byteLength": len(blob), "uri": "data:application/octet-stream;base64," + base64.b64encode(bytes(blob)).decode("ascii")}],
+        "buffers": [{"byteLength": len(blob), "uri": to_data_uri(blob)}],
         "bufferViews": [
             {"buffer": 0, "byteOffset": pos_offset, "byteLength": pos_length, "target": 34962},
             {"buffer": 0, "byteOffset": nrm_offset, "byteLength": nrm_length, "target": 34962},
@@ -245,6 +261,25 @@ def write_gltf(path: Path, shape) -> None:
             {"bufferView": 3, "componentType": 5125, "count": len(triangles) * 3, "type": "SCALAR"},
         ],
     }
+    if is_skinned:
+        joint_height = 0.25
+        joints = [x for p in positions for x in (1 if p[1] > joint_height else 0, 0, 0, 0)]
+        inverse_binds = [identity(), translation((0.0, -joint_height, 0.0))]
+        columns = [m[r][c] for m in inverse_binds for c in range(4) for r in range(4)]
+        for values, fmt, component, kind, elements in ((joints, "B", 5121, "VEC4", count),
+                                                       ([1.0, 0.0, 0.0, 0.0] * count, "f", 5126, "VEC4", count),
+                                                       (columns, "f", 5126, "MAT4", len(inverse_binds))):
+            start, length = add(values, fmt)
+            document["bufferViews"].append({"buffer": 0, "byteOffset": start, "byteLength": length})
+            document["accessors"].append({"bufferView": len(document["bufferViews"]) - 1, "componentType": component,
+                                          "count": elements, "type": kind})
+        document["meshes"][0]["primitives"][0]["attributes"].update({"JOINTS_0": 4, "WEIGHTS_0": 5})
+        document["nodes"][0]["skin"] = 0
+        document["nodes"] += [{"name": "lower_bone", "children": [2]},
+                              {"name": "upper_bone", "translation": [0.0, joint_height, 0.0]}]
+        document["scenes"][0]["nodes"].append(1)
+        document["skins"] = [{"joints": [1, 2], "skeleton": 1, "inverseBindMatrices": 6}]
+        document["buffers"][0] = {"byteLength": len(blob), "uri": to_data_uri(blob)}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document), encoding="ascii")
 
@@ -302,6 +337,19 @@ CASES = [
      "entities": [{"name": "mesh", "space": "local", "position": (0, OBJECT_HEIGHT, 0), "rotation_euler": (5, -20, 10),
                    "scale": (-1.0, 1.1, 0.9), "skew": (0.2, 0.3, -0.25)}]},
     {"name": "mirrored", "about": "a negative scale without skew, for comparison with mirrored_skew",
+     "entities": [{"name": "mesh", "space": "local", "position": (0, OBJECT_HEIGHT, 0), "rotation_euler": (5, -20, 10),
+                   "scale": (-1.0, 1.1, 0.9)}]},
+    {"name": "mirrored_parent", "about": "a mesh without a negative scale of its own under a mirrored, rotated parent",
+     "entities": [{"name": "parent", "space": "local", "position": (0, OBJECT_HEIGHT, 0), "rotation_euler": (0, 25, 10),
+                   "scale": (1.0, 1.0, -1.1)},
+                  {"name": "mesh", "parent": "parent", "space": "local", "position": (0.1, 0.0, 0.1),
+                   "rotation_euler": (15, 40, 0), "scale": (0.9, 0.9, 0.9)}]},
+    {"name": "mirrored_see_through", "material": SEE_THROUGH_MATERIAL,
+     "about": "a mirrored two-sided see-through mesh: its far faces must still draw before its near ones",
+     "entities": [{"name": "mesh", "space": "local", "position": (0, OBJECT_HEIGHT, 0), "rotation_euler": (5, -20, 10),
+                   "scale": (-1.0, 1.1, 0.9)}]},
+    {"name": "mirrored_skinned", "skinned": True,
+     "about": "a mirrored mesh on bones, which its skinning matrices place: a character turned around by a negative scale",
      "entities": [{"name": "mesh", "space": "local", "position": (0, OBJECT_HEIGHT, 0), "rotation_euler": (5, -20, 10),
                    "scale": (-1.0, 1.1, 0.9)}]},
     {"name": "control", "control": True,
@@ -412,8 +460,8 @@ def build_case(editor: vc.Editor, case, origin, ids):
         is_mesh = spec is case["entities"][-1]
         item = {"kind": "mesh" if is_mesh else "empty", "name": case["name"] + "_" + spec["name"]}
         if is_mesh:
-            item["asset"] = mesh_key("shape")
-            item["material"] = MATERIAL
+            item["asset"] = mesh_key("skinned_shape" if case.get("skinned") else "shape")
+            item["material"] = case.get("material", MATERIAL)
         if spec.get("parent"):
             item["parent_id"] = by_name[spec["parent"]]
         entity = create_entities(editor, [item])[0]
@@ -467,15 +515,23 @@ def build_twins(editor, cases, axes, shape, mesh_folder):
         if inward_triangles(baked):
             raise vc.VisualTestError("%s: the baked twin's faces point inward" % case["name"])
         path = mesh_folder / (twin_name(case) + ".gltf")
-        write_gltf(path, baked)
+        write_gltf(path, baked, case.get("skinned", False))
         files.append(path)
         placements[case["name"]] = (m[0][3], m[1][3], m[2][3])
     import_meshes(editor, files)
     twins = {}
     for case in cases:
         twins[case["name"]] = create_entities(editor, [{"kind": "mesh", "asset": mesh_key(twin_name(case)), "name": twin_name(case),
-                                                        "material": MATERIAL, "position": list(placements[case["name"]])}])[0]
+                                                        "material": case.get("material", MATERIAL),
+                                                        "position": list(placements[case["name"]])}])[0]
     return twins, placements
+
+
+def create_see_through_material(editor) -> None:
+    result = editor.call("material_graph_set", {"key": SEE_THROUGH_MATERIAL, "graph": SEE_THROUGH_GRAPH, "create": True})
+    errors = (result.get("compile") or {}).get("errors")
+    if errors:
+        raise vc.VisualTestError("the see-through material does not compile: %s" % errors)
 
 
 def set_active(editor, ids, active):
@@ -493,7 +549,8 @@ def capture_cases(editor, cases, placements, view, settle_frames):
 
 
 def capture_all(editor, cases, placements, skewed_roots, twins) -> dict:
-    """captures[(state, check name)][case name], state "skewed" or "baked"; GI off first, then on."""
+    """captures[(state, check name)][case name], state "skewed" or "baked"; GI off first, then on. State "empty" of the
+    check "lit" holds the cases with a material of their own without their meshes."""
     captures = {}
     for gi in (False, True):
         set_gi(editor, gi)
@@ -506,6 +563,11 @@ def capture_all(editor, cases, placements, skewed_roots, twins) -> dict:
             for check in CHECKS:
                 if check["gi"] == gi:
                     captures[(state, check["name"])] = capture_cases(editor, cases, placements, check["view"], check["settle"])
+        if not gi:
+            set_active(editor, twins, False)
+            own_material = [case for case in cases if case.get("material")]
+            lit = next(check for check in CHECKS if check["name"] == "lit")
+            captures[("empty", "lit")] = capture_cases(editor, own_material, placements, lit["view"], lit["settle"])
     return captures
 
 
@@ -521,12 +583,14 @@ def run(arguments) -> int:
     if inward_triangles(shape):
         raise vc.VisualTestError("the test shape's faces point inward")
     write_gltf(mesh_folder / "shape.gltf", shape)
+    write_gltf(mesh_folder / "skinned_shape.gltf", shape, is_skinned=True)
 
     extra = ["--renderer", arguments.renderer] if arguments.renderer else []
     report = []
     with vc.Editor(bin_dir, project, arguments.port, output / "editor_output.txt", extra) as editor:
         prepare_scene(editor)
-        import_meshes(editor, [mesh_folder / "shape.gltf"])
+        import_meshes(editor, [mesh_folder / "shape.gltf", mesh_folder / "skinned_shape.gltf"])
+        create_see_through_material(editor)
         axes = calibrate_axes(editor, shape)
 
         ids = {}
@@ -566,6 +630,11 @@ def run(arguments) -> int:
             lines.append("    %-8s %s  %.4f%% of pixels differ by more than %d (allowed %.2f%%), largest %d, mean %.3f" % (
                 check["name"], "FAIL" if check_failed else "pass", 100.0 * result.differing_fraction, check["threshold"],
                 100.0 * check["allowed"], result.max_difference, result.mean_difference))
+        if case["name"] in captures[("empty", "lit")]:
+            coverage = vc.compare(captures[("skewed", "lit")][case["name"]], captures[("empty", "lit")][case["name"]], 4).differing_fraction
+            case_failed |= coverage < SMALLEST_COVERAGE
+            lines.append("    %-8s %s  the mesh changes %.2f%% of the lit image (at least %.2f%%)" % (
+                "drawn", "FAIL" if coverage < SMALLEST_COVERAGE else "pass", 100.0 * coverage, 100.0 * SMALLEST_COVERAGE))
         if transform_failed:
             verdict = "FAIL (the editor does not hold the skew that was set)"
             failures += 1

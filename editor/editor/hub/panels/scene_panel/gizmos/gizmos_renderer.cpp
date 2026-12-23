@@ -383,7 +383,6 @@ void gizmos_renderer::draw_selection_wireframe_pass(rtti::context& ctx,
         | BGFX_STATE_WRITE_RGB
         | BGFX_STATE_WRITE_A
         | gfx::depth_test_nearer_or_equal
-        | BGFX_STATE_CULL_CCW
         | BGFX_STATE_MSAA
         | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA);
 
@@ -483,7 +482,7 @@ void gizmos_renderer::draw_selection_wireframe_pass(rtti::context& ctx,
 
             // Six vertices per triangle edge; three edges per triangle.
             bgfx::setVertexCount(info.index_count * 6u);
-            bgfx::setState(state);
+            bgfx::setState(state | get_cull_state(cull_type::counter_clockwise, info.mirrored));
             bgfx::submit(pass.id, wf_prog.program->native_handle());
         };
 

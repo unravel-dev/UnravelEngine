@@ -39,8 +39,8 @@ void instanced_run_list::merge()
     {
         auto& last = runs_[kept];
         const auto& next = runs_[index];
-        const bool is_continued =
-            next.part == last.part && next.buffer == last.buffer && next.first == last.first + last.count;
+        const bool is_continued = next.part == last.part && next.buffer == last.buffer &&
+                                  next.first == last.first + last.count && next.is_mirrored == last.is_mirrored;
         if(is_continued)
         {
             last.count += next.count;

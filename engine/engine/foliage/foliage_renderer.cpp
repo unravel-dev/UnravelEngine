@@ -10,6 +10,7 @@
 #include <engine/rendering/model.h>
 #include <graphics/graphics.h>
 #include <graphics/texture.h>
+#include <math/matrix_scale.hpp>
 
 #include <logging/logging.h>
 
@@ -449,6 +450,8 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
     }
     uint32_t drawn = 0;
     const uint32_t base = draw.gpu->get_instance_base();
+    // A plant's own scale is positive: only the component and the submesh's node mirror it.
+    const bool is_world_mirrored = math::is_mirrored(draw.world);
     for(const auto& bucket : draw.selection.buckets)
     {
         // A frame with too little room holds a prefix of the records: buckets past it are cut to it.
@@ -496,7 +499,7 @@ auto submit_foliage_buckets(const foliage_view_draw& draw,
                                      draw.gpu->get_buffer().bind(FOLIAGE_STORE_STAGE);
                                      mesh_ref.bind_render_buffers_for_submesh(static_cast<const mesh::submesh*>(submesh), bucket.lod);
                                      bgfx::setInstanceDataBuffer(&instances, bucket.first, count);
-                                     if(how.submit(mat, nullptr))
+                                     if(how.submit(mat, is_world_mirrored != math::is_mirrored(node), nullptr))
                                      {
                                          drawn += count;
                                          if(draw_count != nullptr)
@@ -596,6 +599,7 @@ auto submit_foliage_gpu_draws(const foliage_view_draw& draw,
     const bool has_twins = layout.has_occlusion && revealed_view != UINT16_MAX;
     uint32_t submitted = 0;
     const uint32_t base = draw.gpu->get_instance_base();
+    const bool is_world_mirrored = math::is_mirrored(draw.world);
     const auto& draws = draw.gpu_cull.draws;
     for(uint32_t index = 0; index < uint32_t(draws.size()); ++index)
     {
@@ -635,8 +639,9 @@ auto submit_foliage_gpu_draws(const foliage_view_draw& draw,
             type.mesh_ptr->bind_render_buffers_for_submesh(static_cast<const mesh::submesh*>(entry.submesh), entry.lod);
         }
         bgfx::setInstanceDataBuffer(call.records, call.run.first, call.run.size);
-        const bool is_submitted =
-            is_impostor ? how.submit_impostor(type, entry.lod == type.far_impostor_lod, &call) : how.submit(*entry.mat, &call);
+        const bool is_submitted = is_impostor
+                                      ? how.submit_impostor(type, entry.lod == type.far_impostor_lod, &call)
+                                      : how.submit(*entry.mat, is_world_mirrored != math::is_mirrored(entry.node), &call);
         if(is_submitted)
         {
             submitted += has_twins ? 2 : 1;

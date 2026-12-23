@@ -13,21 +13,12 @@ namespace unravel
 batch_key::batch_key(std::shared_ptr<mesh> mesh_ptr,
                     std::shared_ptr<material> material_ptr,
                     uint32_t lod_index,
-                    uint32_t submesh_index)
+                    uint32_t submesh_index,
+                    bool is_mirrored)
     : mesh_ptr(std::move(mesh_ptr))
     , material_ptr(std::move(material_ptr))
-    , lod_index(lod_index)
-    , submesh_index(submesh_index)
-{
-}
-
-batch_key::batch_key(const asset_handle<mesh>& mesh_handle,
-                    const asset_handle<material>& material_handle,
-                    uint32_t lod_index,
-                    uint32_t submesh_index)
-    : mesh_ptr(mesh_handle.get())
-    , material_ptr(material_handle.get())
-    , lod_index(lod_index)
+    , lod_index(static_cast<uint16_t>(lod_index))
+    , is_mirrored(is_mirrored && this->material_ptr && this->material_ptr->get_cull_type() != cull_type::none)
     , submesh_index(submesh_index)
 {
 }
@@ -39,7 +30,8 @@ auto batch_key::hash() const noexcept -> size_t
     utils::hash_combine(seed, mesh_ptr.get());
     utils::hash_combine(seed, material_ptr.get());
     utils::hash_combine(seed, lod_index);
-    utils::hash_combine(seed, submesh_index);
+    // The mirror takes the index's lowest bit, which costs no combine of its own.
+    utils::hash_combine(seed, (submesh_index << 1u) | static_cast<uint32_t>(is_mirrored));
     
     return seed;
 }
@@ -57,6 +49,7 @@ auto batch_key::to_string() const -> std::string
     oss << ", material=" << static_cast<const void*>(material_ptr.get());
     oss << ", lod=" << lod_index;
     oss << ", submesh=" << submesh_index;
+    oss << ", mirrored=" << (is_mirrored ? "yes" : "no");
     oss << "}";
     return oss.str();
 }
@@ -132,7 +125,8 @@ auto shadow_batch_key::to_string() const -> std::string
 auto make_shadow_batch_key(const std::shared_ptr<mesh>& mesh_ptr,
                            uint32_t lod_index,
                            uint32_t submesh_index,
-                           const std::shared_ptr<material>& material_ptr) -> shadow_batch_key
+                           const std::shared_ptr<material>& material_ptr,
+                           bool is_mirrored) -> shadow_batch_key
 {
     const auto* graph = material_ptr ? material_ptr->safe_cast<graph_material>() : nullptr;
     if(graph != nullptr && !graph->casts_shadow())
@@ -140,7 +134,7 @@ auto make_shadow_batch_key(const std::shared_ptr<mesh>& mesh_ptr,
         return {};
     }
     const cull_type cull = material_ptr ? material_ptr->get_cull_type() : cull_type::counter_clockwise;
-    shadow_batch_key key(mesh_ptr, lod_index, submesh_index, cull);
+    shadow_batch_key key(mesh_ptr, lod_index, submesh_index, get_drawn_cull(cull, is_mirrored));
     if(graph != nullptr && graph->draws_own_shadow())
     {
         key.masked_graph = material_ptr;

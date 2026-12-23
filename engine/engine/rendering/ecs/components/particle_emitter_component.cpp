@@ -19,6 +19,7 @@
 #define XXH_INLINE_ALL
 #include <filesystem/xxhash.h>
 
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -2409,6 +2410,7 @@ auto particle_emitter_component::get_mesh_instance_stride() const -> uint32_t
     return mesh_node_transforms_.empty() ? 1u : uint32_t(mesh_node_transforms_.size());
 }
 
+
 auto particle_emitter_component::get_mesh_bounds() const -> const math::bbox&
 {
     return mesh_bounds_;
@@ -2435,6 +2437,7 @@ auto get_mesh_fade(float opacity) -> float
 
 } // namespace
 
+
 void particle_emitter_component::collect_mesh_instances(batch_collector& collector, bool with_previous) const
 {
     if(!is_mesh_render() || mesh_transforms_.empty())
@@ -2446,11 +2449,15 @@ void particle_emitter_component::collect_mesh_instances(batch_collector& collect
     for_each_instanced_submesh(mesh_model_,
                           [&](const std::shared_ptr<mesh>& mesh_ptr, const material::sptr& material_ptr, uint32_t submesh)
                           {
-                              const batch_key key(mesh_ptr, material_ptr, 0, submesh);
-                              if(!key.is_valid())
+                              // The plain and the mirrored batch. The node says which one every particle joins, unless
+                              // the particles' own matrices may mirror as well.
+                              const std::array<batch_key, 2> keys{batch_key(mesh_ptr, material_ptr, 0, submesh, false),
+                                                                  batch_key(mesh_ptr, material_ptr, 0, submesh, true)};
+                              if(!keys[0].is_valid())
                               {
                                   return;
                               }
+                              const bool is_node_mirrored = is_submesh_node_mirrored(mesh_node_transforms_, submesh);
                               const size_t offset = stride == 1 ? 0 : submesh;
                               for(size_t particle = 0; particle < particle_count; ++particle)
                               {
@@ -2466,7 +2473,9 @@ void particle_emitter_component::collect_mesh_instances(batch_collector& collect
                                   {
                                       instance.prev_world_transform_ptr = &prev_mesh_transforms_[index];
                                   }
-                                  collector.collect_renderable(key, instance);
+                                  const bool is_mirrored =
+                                      may_mirror_particles_ ? math::is_mirrored(mesh_transforms_[index]) : is_node_mirrored;
+                                  collector.collect_renderable(keys[is_mirrored ? 1 : 0], instance);
                               }
                           });
 }
@@ -2484,11 +2493,15 @@ auto particle_emitter_component::collect_mesh_shadow_instances(std::vector<shado
     for_each_instanced_submesh(mesh_model_,
                           [&](const std::shared_ptr<mesh>& mesh_ptr, const material::sptr& material_ptr, uint32_t submesh)
                           {
-                              const shadow_batch_key key = make_shadow_batch_key(mesh_ptr, 0, submesh, material_ptr);
-                              if(!key.is_valid())
+                              // As in collect_mesh_instances.
+                              const std::array<shadow_batch_key, 2> keys{
+                                  make_shadow_batch_key(mesh_ptr, 0, submesh, material_ptr, false),
+                                  make_shadow_batch_key(mesh_ptr, 0, submesh, material_ptr, true)};
+                              if(!keys[0].is_valid())
                               {
                                   return;
                               }
+                              const bool is_node_mirrored = is_submesh_node_mirrored(mesh_node_transforms_, submesh);
                               const size_t offset = stride == 1 ? 0 : submesh;
                               for(size_t view = 0; view < collectors.size(); ++view)
                               {
@@ -2502,8 +2515,10 @@ auto particle_emitter_component::collect_mesh_shadow_instances(std::vector<shado
                                       {
                                           continue;
                                       }
-                                      collectors[view].collect_renderable(key,
-                                                                          batch_instance(&mesh_transforms_[particle * stride + offset]));
+                                      const math::mat4& transform = mesh_transforms_[particle * stride + offset];
+                                      const bool is_mirrored =
+                                          may_mirror_particles_ ? math::is_mirrored(transform) : is_node_mirrored;
+                                      collectors[view].collect_renderable(keys[is_mirrored ? 1 : 0], batch_instance(&transform));
                                   }
                                   is_collected = true;
                               }
@@ -2699,7 +2714,10 @@ void particle_emitter_component::update_mesh_instances()
         mesh_opacity_.clear();
         return;
     }
-    ps_soa::collect_particle_mesh_transforms(emitter_handle_, particle_transforms_, prev_particle_transforms_, mesh_opacity_);
+    may_mirror_particles_ = ps_soa::collect_particle_mesh_transforms(emitter_handle_,
+                                                                     particle_transforms_,
+                                                                     prev_particle_transforms_,
+                                                                     mesh_opacity_);
     for(const auto& transform : particle_transforms_)
     {
         const float scale = math::max(math::length(math::vec3(transform[0])),

@@ -364,7 +364,9 @@ struct foliage_bucket_submit
     bool is_shadow = false;
     /// The coarsest level drawn; impostors are past every level.
     uint8_t max_lod = 0xff;
-    std::function<bool(const material&, const foliage_indirect_call*)> submit;
+    /// Draws a submesh with its material; the flag says that the world matrix times the submesh's node mirrors it
+    /// (get_drawn_cull).
+    std::function<bool(const material&, bool, const foliage_indirect_call*)> submit;
     const foliage_impostor_resources* impostor = nullptr;
     std::function<bool(const foliage_type_draw&, bool, const foliage_indirect_call*)> submit_impostor;
 };

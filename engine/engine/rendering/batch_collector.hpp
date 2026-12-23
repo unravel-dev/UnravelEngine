@@ -247,6 +247,10 @@ void batch_collector_t<Key>::sort_batches(const submit_context& context)
                       {
                           return a->key.submesh_index < b->key.submesh_index;
                       }
+                      if(a->key.is_mirrored != b->key.is_mirrored)
+                      {
+                          return b->key.is_mirrored;
+                      }
                       if(context.enable_distance_sorting)
                       {
                           return a->camera_distance > b->camera_distance;

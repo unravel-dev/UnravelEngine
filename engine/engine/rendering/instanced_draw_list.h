@@ -49,8 +49,12 @@ private:
     /// The cluster's first instance within its draw's placed instances, and how many follow.
     uint32_t first_ = 0;
     uint32_t count_ = 0;
-    /// The ground tile. A draw places its clusters in tile order, so the runs of neighbouring tiles merge.
+    /// The ground tile and whether its instances mirror the mesh. A draw places its clusters in this order, so the runs
+    /// of neighbouring tiles merge: the plain ones first, then the mirrored ones.
     uint64_t tile_ = 0;
+    /// Its instances' matrices mirror the mesh. One draw culls one side, so a tile's mirrored instances make a cluster
+    /// of their own.
+    bool is_mirrored_ = false;
     math::bbox bounds_;
 };
 

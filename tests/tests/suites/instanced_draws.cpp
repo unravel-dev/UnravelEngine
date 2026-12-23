@@ -16,6 +16,8 @@
  *   - end_frame() keeps the draws for the next frame;
  *   - a draw with a material instance draws its resolved material in every slot, next to a plain draw of the same
  *     model; an instance without overrides draws the shared material;
+ *   - mirrored instances (an odd number of negative scale axes) draw apart from the plain ones, culling the other
+ *     faces, and each instance is still packed once;
  *   - clear() empties the frame.
  */
 
@@ -242,8 +244,8 @@ auto make_material_instance(const instanced_draw_list::draw_settings& settings, 
     return instance;
 }
 
-/// The materials the G-buffer runs of @p list draw with.
-auto collect_run_materials(instanced_draw_list& list) -> std::vector<const material*>
+/// The G-buffer's draws of @p list.
+auto collect_base_runs(instanced_draw_list& list) -> instanced_run_list
 {
     instanced_run_list runs;
     for(const auto& cluster : list.get_clusters())
@@ -251,6 +253,13 @@ auto collect_run_materials(instanced_draw_list& list) -> std::vector<const mater
         cluster.collect_mesh_runs(runs, instanced_layout::base);
     }
     runs.merge();
+    return runs;
+}
+
+/// The materials the G-buffer runs of @p list draw with.
+auto collect_run_materials(instanced_draw_list& list) -> std::vector<const material*>
+{
+    const auto runs = collect_base_runs(list);
     std::vector<const material*> materials;
     for(const auto& run : runs.get_runs())
     {
@@ -292,6 +301,37 @@ void test_material_instance(const instanced_draw_list::draw_settings& settings)
           "a material instance without overrides draws the shared material");
 }
 
+void test_mirrored_instances_draw_apart(const instanced_draw_list::draw_settings& settings)
+{
+    const auto mirror = math::scale(math::mat4(1.0f), math::vec3(-1.0f, 1.0f, 1.0f));
+    // Two tiles, each with a plain and a mirrored instance.
+    const std::vector<math::mat4> transforms{make_transform(1.0f, 1.0f, 1.0f),
+                                             make_transform(2.0f, 1.0f, 1.0f) * mirror,
+                                             make_transform(9.0f, 1.0f, 1.0f) * mirror,
+                                             make_transform(10.0f, 1.0f, 1.0f)};
+    instanced_draw_list list;
+    list.add(settings, transforms, {});
+    const auto runs = collect_base_runs(list);
+    const auto& drawn = runs.get_runs();
+    check(drawn.size() == 2u, "the plain and the mirrored instances of neighbouring tiles make one draw each");
+    if(drawn.size() == 2u)
+    {
+        check(!drawn[0].is_mirrored && drawn[1].is_mirrored && drawn[0].count == 2u && drawn[1].count == 2u,
+              "each draw holds the instances of its own side");
+        check(drawn[0].first + drawn[0].count == drawn[1].first, "the mirrored instances are packed after the plain ones");
+    }
+    check(list.get_packed_count(instanced_layout::base, false) == transforms.size(), "every instance is packed once");
+    // Shadows draw the same two runs.
+    std::vector<instanced_run_list> shadow_runs(1);
+    for(const auto& cluster : list.get_clusters())
+    {
+        cluster.collect_mesh_shadow_runs(shadow_runs, 0x1);
+    }
+    shadow_runs[0].merge();
+    const auto& casters = shadow_runs[0].get_runs();
+    check(casters.size() == 2u && !casters[0].is_mirrored && casters[1].is_mirrored, "their shadows are two draws too");
+}
+
 } // namespace
 
 void run_instanced_draws_suite(rtti::context& /*ctx*/)
@@ -304,6 +344,7 @@ void run_instanced_draws_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_non_finite_positions(settings));
     RUN_CASE(test_end_frame_keeps_draws(settings));
     RUN_CASE(test_material_instance(settings));
+    RUN_CASE(test_mirrored_instances_draw_apart(settings));
 }
 
 REGISTER_TEST_SUITE("instanced draws", run_instanced_draws_suite)

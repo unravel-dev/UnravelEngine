@@ -958,10 +958,11 @@ void model::submit(const math::mat4& world_transform,
 
                     for(size_t i = 0; i < transform_count; ++i)
                     {
-                        const auto* transform = pose.get_transform(index, i);
-                        if(transform)
+                        const auto* placed = pose.find_active_instance(index, i);
+                        if(placed)
                         {
-                            if(extras.shadow_pass && !pose.get_transform_casts_shadow(index, i))
+                            const auto* transform = &pose.transforms[placed->index];
+                            if(extras.shadow_pass && !placed->casts_shadow)
                             {
                                 continue;
                             }
@@ -982,6 +983,7 @@ void model::submit(const math::mat4& world_transform,
                             }
                             mesh->bind_render_buffers_for_submesh(sm, sm_lod, extras.morph_deform, extras.morph_previous_positions);
                             params.preserve_state = (&index != &indices.back());
+                            params.mirrored = placed->mirrored;
                             callbacks.setup_params_per_submesh(params, *group_mat);
                         }
                     }
@@ -1001,6 +1003,7 @@ void model::submit(const math::mat4& world_transform,
                     }
                     mesh->bind_render_buffers_for_submesh(sm, sm_lod, extras.morph_deform, extras.morph_previous_positions);
                     params.preserve_state = &index != &indices.back();
+                    params.mirrored = pose.is_owner_mirrored;
                     callbacks.setup_params_per_submesh(params, *group_mat);
                 }
             }
@@ -1074,6 +1077,7 @@ void model::submit(const math::mat4& world_transform,
                                                       extras.morph_deform,
                                                       extras.morph_previous_positions);
                 params.preserve_state = &index != &indices.back();
+                params.mirrored = submesh_skinning_transforms.is_mirrored;
                 callbacks.setup_params_per_submesh(params, *group_mat);
             }
         };
@@ -1229,12 +1233,13 @@ void model::submit_for_vertex_pulling(const math::mat4& world_transform,
                     const size_t transform_count = submesh_transforms.get_transform_count(index);
                     for(size_t j = 0; j < transform_count; ++j)
                     {
-                        const auto* transform = submesh_transforms.get_transform(index, j);
-                        if(!transform)
+                        const auto* placed = submesh_transforms.find_active_instance(index, j);
+                        if(!placed)
                         {
                             continue;
                         }
-                        if(extras.shadow_pass && !submesh_transforms.get_transform_casts_shadow(index, j))
+                        const auto* transform = &submesh_transforms.transforms[placed->index];
+                        if(extras.shadow_pass && !placed->casts_shadow)
                         {
                             continue;
                         }
@@ -1247,6 +1252,7 @@ void model::submit_for_vertex_pulling(const math::mat4& world_transform,
                                 ? calculate_submesh_instance_lod(*this, *mesh, static_cast<uint32_t>(index), lod, *transform, j, *view, extras)
                                 : lod;
                         gfx::set_world_transform(*transform);
+                        params.mirrored = placed->mirrored;
                         bind_and_submit(static_cast<uint32_t>(index), effective_lod);
                     }
                 }
@@ -1260,6 +1266,7 @@ void model::submit_for_vertex_pulling(const math::mat4& world_transform,
                         ? calculate_submesh_lod(*mesh, static_cast<uint32_t>(index), lod, world_transform, *view)
                         : lod;
                     gfx::set_world_transform(world_transform);
+                    params.mirrored = submesh_transforms.is_owner_mirrored;
                     bind_and_submit(static_cast<uint32_t>(index), effective_lod);
                 }
             }
@@ -1333,6 +1340,7 @@ void model::submit_for_vertex_pulling(const math::mat4& world_transform,
                 }
 
                 params.preserve_state = &index != &indices.back();
+                params.mirrored = bones.is_mirrored;
 
                 bind_skinning_palette(palette_rows, index);
                 bind_and_submit(static_cast<uint32_t>(index), lod);
@@ -1446,14 +1454,14 @@ auto model::submit_for_batching(batch_collector& collector,
                 
                 for (size_t instance_idx = 0; instance_idx < transform_count; ++instance_idx)
                 {
-                    const math::mat4* transform_ptr = submesh_transforms.get_transform(submesh_index, instance_idx);
-                    if (!transform_ptr)
+                    const auto* placed = submesh_transforms.find_active_instance(submesh_index, instance_idx);
+                    if (!placed)
                     {
                         continue;
                     }
+                    const math::mat4* transform_ptr = &submesh_transforms.transforms[placed->index];
 
-                    if(extras.shadow_pass
-                       && !submesh_transforms.get_transform_casts_shadow(submesh_index, instance_idx))
+                    if(extras.shadow_pass && !placed->casts_shadow)
                     {
                         continue;
                     }
@@ -1468,7 +1476,7 @@ auto model::submit_for_batching(batch_collector& collector,
                             ? calculate_submesh_instance_lod(*this, *mesh, submesh_index, lod_index, *transform_ptr, instance_idx, *view, extras)
                             : lod_index;
 
-                    batch_key key(mesh, group_material, effective_lod, submesh_index);
+                    batch_key key(mesh, group_material, effective_lod, submesh_index, placed->mirrored);
                     if (!key.is_valid())
                     {
                         continue;
@@ -1501,7 +1509,7 @@ auto model::submit_for_batching(batch_collector& collector,
                     ? calculate_submesh_lod(*mesh, submesh_index, lod_index, world_transform, *view)
                     : lod_index;
 
-                batch_key key(mesh, group_material, effective_lod, submesh_index);
+                batch_key key(mesh, group_material, effective_lod, submesh_index, submesh_transforms.is_owner_mirrored);
                 if (!key.is_valid())
                 {
                     continue;
@@ -1639,31 +1647,32 @@ auto model::submit_for_shadow_batching_cascaded(std::vector<shadow_batch_collect
         {
             const uint32_t submesh_index = static_cast<uint32_t>(submesh_idx);
 
-            shadow_batch_key key = make_shadow_batch_key(mesh, lod_index, submesh_index, group_material);
+            // Plain here: each instance below puts in the cull of its own side.
+            shadow_batch_key key = make_shadow_batch_key(mesh, lod_index, submesh_index, group_material, false);
             if(!key.is_valid())
             {
                 continue;
             }
+            const cull_type cull = key.cull;
+            const cull_type mirrored_cull = get_drawn_cull(cull, true);
 
             if(submesh_transforms.has_transforms(submesh_index))
             {
                 const size_t transform_count = submesh_transforms.get_transform_count(submesh_index);
                 for(size_t instance_idx = 0; instance_idx < transform_count; ++instance_idx)
                 {
-                    const math::mat4* transform_ptr = submesh_transforms.get_transform(submesh_index, instance_idx);
-                    if(!transform_ptr)
+                    const auto* placed = submesh_transforms.find_active_instance(submesh_index, instance_idx);
+                    if(!placed || !placed->casts_shadow)
                     {
                         continue;
                     }
-                    if(!submesh_transforms.get_transform_casts_shadow(submesh_index, instance_idx))
-                    {
-                        continue;
-                    }
-                    collect_into_cascades(key, submesh_index, *transform_ptr, instance_idx);
+                    key.cull = placed->mirrored ? mirrored_cull : cull;
+                    collect_into_cascades(key, submesh_index, submesh_transforms.transforms[placed->index], instance_idx);
                 }
             }
             else
             {
+                key.cull = submesh_transforms.is_owner_mirrored ? mirrored_cull : cull;
                 collect_into_cascades(key, submesh_index, world_transform, 0);
             }
         }
@@ -1800,9 +1809,23 @@ auto model::resolve_skinned_submesh(const mesh& m,
     return choice;
 }
 
+auto is_palette_mirrored(hpp::span<const math::mat4> palette) -> bool
+{
+    for(const auto& bone : palette)
+    {
+        const float determinant = math::get_linear_determinant(bone);
+        if(determinant != 0.0f)
+        {
+            return determinant < 0.0f;
+        }
+    }
+    return false;
+}
+
 auto model::submit_for_skinned_batching(batch_collector& collector,
                                         const math::mat4& world_transform,
                                         const submesh_pose_mat4& submesh_transforms,
+                                        const std::vector<pose_mat4>& skinning_transforms,
                                         hpp::span<const uint32_t> palette_rows,
                                         hpp::span<const uint32_t> prev_palette_rows,
                                         uint32_t model_lod,
@@ -1848,7 +1871,9 @@ auto model::submit_for_skinned_batching(batch_collector& collector,
             instance.palette_row = palette_rows[submesh_index];
             instance.prev_palette_row =
                 submesh_index < prev_palette_rows.size() ? prev_palette_rows[submesh_index] : instance.palette_row;
-            collector.collect_renderable(batch_key(mesh, group_material, choice.lod, submesh_index), instance);
+            collector.collect_renderable(
+                batch_key(mesh, group_material, choice.lod, submesh_index, skinning_transforms[submesh_index].is_mirrored),
+                instance);
             collected_any = true;
         }
     }
@@ -1861,6 +1886,7 @@ auto model::submit_for_skinned_shadow_batching_cascaded(std::vector<shadow_batch
                                                         const shadow_reach& reach,
                                                         const math::mat4& world_transform,
                                                         const submesh_pose_mat4& submesh_transforms,
+                                                        const std::vector<pose_mat4>& skinning_transforms,
                                                         hpp::span<const uint32_t> palette_rows,
                                                         uint32_t model_lod,
                                                         const math::frustum* frustums,
@@ -1897,7 +1923,8 @@ auto model::submit_for_skinned_shadow_batching_cascaded(std::vector<shadow_batch
             {
                 continue;
             }
-            const shadow_batch_key key = make_shadow_batch_key(mesh, choice.lod, submesh_index, group_material);
+            const bool is_mirrored = skinning_transforms[submesh_index].is_mirrored;
+            const shadow_batch_key key = make_shadow_batch_key(mesh, choice.lod, submesh_index, group_material, is_mirrored);
             if(!key.is_valid())
             {
                 continue;

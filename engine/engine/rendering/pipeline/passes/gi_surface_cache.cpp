@@ -19,6 +19,7 @@
 #include <graphics/graphics.h>
 #include <graphics/render_pass.h>
 #include <logging/logging.h>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -1033,7 +1034,7 @@ auto gi_surface_cache::compute_capture_view(const gi_scene::capture& cap) const 
     m[3][3] = 1.0f;
     capture_view view;
     view.view_proj = m;
-    view.orientation = math::determinant(math::mat3(m)) < 0.0f ? -1.0f : 1.0f;
+    view.is_mirrored = math::is_mirrored(m);
     view.far_eye = origin + axis_z * capture_far_eye_distance;
     const int32_t left = int32_t(cap.capture_offset.x);
     const int32_t width = int32_t(cap.size.x);

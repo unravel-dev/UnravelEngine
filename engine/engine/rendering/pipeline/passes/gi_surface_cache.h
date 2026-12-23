@@ -84,9 +84,9 @@ public:
     struct capture_view
     {
         math::mat4 view_proj{1.0f};
-        ///< Sign of the mapping's linear determinant: two mappings of opposite sign wind triangles
-        ///< oppositely, so the capture flips culling when it differs from the camera's.
-        float orientation = 1.0f;
+        ///< Whether the mapping mirrors: triangles then wind the other way, so the capture flips culling when it
+        ///< differs from the camera's.
+        bool is_mirrored = false;
         ///< A point far in front of the card, for the G-buffer shader's camera-distance dither.
         math::vec3 far_eye{0.0f};
         ///< The draw's scissor in bgfx's terms: the capture's tile.

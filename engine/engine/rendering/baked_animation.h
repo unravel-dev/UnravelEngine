@@ -68,6 +68,8 @@ public:
     auto get_palette_offset(uint32_t submesh) const -> uint32_t;
     /// True for a submesh without bones: its vertices follow its node alone (weight 1 on the palette's one bone).
     auto is_rigid(uint32_t submesh) const -> bool;
+    /// Whether @p submesh's palette mirrors it (is_palette_mirrored), as in the bake's first frame.
+    auto is_mirrored(uint32_t submesh) const -> bool;
     /// Submeshes of the mesh's first LOD.
     auto get_submesh_count() const -> uint32_t;
     /// Radius of a sphere around the mesh's origin that holds the skinned vertices in every frame.
@@ -93,6 +95,8 @@ private:
     std::vector<uint32_t> palette_offsets_;
     /// Per submesh: 1 when it is rigid (is_rigid()).
     std::vector<uint8_t> rigid_;
+    /// Per submesh: 1 when its palette mirrors it (is_mirrored()).
+    std::vector<uint8_t> mirrored_;
     /// The first row of every frame (a later clip's frames continue wherever the store's rows end).
     std::vector<uint32_t> frame_rows_;
     /// Rows one frame takes: every skinned submesh's palette, then one bone per rigid submesh.

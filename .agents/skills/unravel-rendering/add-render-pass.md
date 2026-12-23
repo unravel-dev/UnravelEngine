@@ -49,6 +49,11 @@ requirements, its debug view and its stats.
   `gfx::submit_indirect`).
 - Run on another resolution than the G-buffer's: point-sample the full-resolution inputs, one source pixel per
   texel.
+- A pass that draws meshes takes its cull state from `get_cull_state(cull, is_mirrored)` (`material.h`): a world
+  matrix with a negative determinant turns the winding around. The flag comes with the draw (`params.mirrored` of the
+  submit callbacks, `batch_key::is_mirrored`, `instanced_run::is_mirrored`; a `shadow_batch_key` holds the cull already
+  swapped) and is found where the matrix is written (the pose, the skinning palettes, a bake), never per draw. A new
+  way to place meshes sets it there. Check: `tests/visual/transform_skew.py`, the `mirrored` cases.
 
 ## Device requirements
 

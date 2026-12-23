@@ -190,6 +190,10 @@ void model_system::on_frame_before_render(scene& scn, const frame_times& times)
                       // no view used the model recently (its gate); the world bounds then come
                       // from the conservative culling box.
                       bool is_pose_changed = model_comp.update_armature();
+                      if(is_moved)
+                      {
+                          model_comp.follow_owner_mirror(transform_comp.get_transform_global().get_matrix());
+                      }
                       model_comp.update_world_bounds(transform_comp.get_transform_global());
                       // That box says a model that moved while gated is back in a camera's view: draw it in
                       // its current pose this frame, not the one it left the view with. Once per entry, and

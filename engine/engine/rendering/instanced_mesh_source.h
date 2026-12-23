@@ -30,7 +30,10 @@ struct instanced_part
     std::shared_ptr<mesh> mesh_ptr;
     std::shared_ptr<material> material_ptr;
     uint32_t submesh = 0;
-    /// What the shadow maps draw it with; invalid when its material casts no shadow.
+    /// Its node, or a baked part's bones, mirrors the submesh (instanced_run::is_mirrored counts it with the instances'
+    /// own mirror).
+    bool is_node_mirrored = false;
+    /// What the shadow maps draw it with, its cull the material's own; invalid when its material casts no shadow.
     shadow_batch_key shadow_key;
     /// Its bones come from the baked animation store (the baked layouts and programs); else a static mesh.
     bool is_baked = false;
@@ -48,6 +51,8 @@ struct instanced_run
     const bgfx::InstanceDataBuffer* buffer = nullptr;
     uint32_t first = 0;
     uint32_t count = 0;
+    /// The world matrices of its instances mirror the submesh: its draw culls the other faces (get_drawn_cull).
+    bool is_mirrored = false;
 };
 
 /**

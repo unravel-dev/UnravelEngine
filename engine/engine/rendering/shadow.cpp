@@ -129,16 +129,7 @@ RenderState render_states[RenderState::Count] =
 
 auto apply_shadow_cull(uint64_t base_state, cull_type cull) -> uint64_t
 {
-    uint64_t state = base_state & ~(BGFX_STATE_CULL_CCW | BGFX_STATE_CULL_CW);
-    if(cull == cull_type::counter_clockwise)
-    {
-        state |= BGFX_STATE_CULL_CCW;
-    }
-    else if(cull == cull_type::clockwise)
-    {
-        state |= BGFX_STATE_CULL_CW;
-    }
-    return state;
+    return (base_state & ~BGFX_STATE_CULL_MASK) | get_cull_state(cull, false);
 }
 
 /// The program of @p table with the depth and packing of @p skinned_prog (a settings table m_progPackSkinned).
@@ -2739,6 +2730,7 @@ void shadowmap_generator::collect_shadow_casters(const shadow_map_models_t& mode
                                                                                      reach,
                                                                                      world_transform,
                                                                                      submesh_transforms,
+                                                                                     skinning_matrices,
                                                                                      rows.current,
                                                                                      lod_index,
                                                                                      lightFrustums,
@@ -3308,7 +3300,8 @@ void shadowmap_generator::submit_individual_caster(const individual_caster& cast
                 prog->begin();
             }
 
-            const uint64_t draw_state = apply_shadow_cull(_renderState.m_state, mat.get_cull_type());
+            const uint64_t draw_state =
+                apply_shadow_cull(_renderState.m_state, get_drawn_cull(mat.get_cull_type(), submit_params.mirrored));
             bgfx::setStencil(_renderState.m_fstencil, _renderState.m_bstencil);
             bgfx::setState(draw_state, _renderState.m_blendFactorRgba);
 
@@ -3436,7 +3429,7 @@ void shadowmap_generator::submit_batched_shadow_geometry_cascade(shadow_batch_co
         bgfx::setInstanceDataBuffer(&instance_buffer);
         mesh_ptr->bind_render_buffers_for_submesh(submesh, lod_index);
 
-        submit_shadow_instances(*prog, batch->key, viewId, renderState);
+        submit_shadow_instances(*prog, batch->key.cull, viewId, renderState);
         prog->end();
     }
 
@@ -3500,20 +3493,20 @@ void shadowmap_generator::submit_shadow_runs(instanced_run_list& runs,
             (part.is_baked ? stats->drawn_skinned_submeshes_for_shadows : stats->drawn_submeshes_for_shadows) +=
                 instance_count;
         }
-        submit_shadow_instances(*prog, part.shadow_key, viewId, renderState);
+        submit_shadow_instances(*prog, get_drawn_cull(part.shadow_key.cull, run.is_mirrored), viewId, renderState);
         prog->end();
     }
     runs.clear();
 }
 
 void shadowmap_generator::submit_shadow_instances(gpu_program& prog,
-                                                  const shadow_batch_key& key,
+                                                  cull_type cull,
                                                   bgfx::ViewId viewId,
                                                   const RenderState& renderState)
 {
     uniforms_.submitPerDrawUniforms();
 
-    const uint64_t draw_state = apply_shadow_cull(renderState.m_state, key.cull);
+    const uint64_t draw_state = apply_shadow_cull(renderState.m_state, cull);
     bgfx::setStencil(renderState.m_fstencil, renderState.m_bstencil);
     bgfx::setState(draw_state, renderState.m_blendFactorRgba);
 

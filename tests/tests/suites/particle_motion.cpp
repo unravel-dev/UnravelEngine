@@ -1338,7 +1338,8 @@ void test_mesh_transforms()
     std::vector<float> opacity;
     std::vector<ps_soa::particle_state> states;
     std::vector<float> sizes;
-    ps_soa::collect_particle_mesh_transforms(run.handle, current, previous, opacity);
+    const bool may_mirror = ps_soa::collect_particle_mesh_transforms(run.handle, current, previous, opacity);
+    check(!may_mirror, "particles with positive size axes never mirror their mesh");
     ps_soa::get_particle_states(run.handle, states);
     ps_soa::get_particle_sizes(run.handle, sizes);
     check(!current.empty() && current.size() == states.size() && previous.size() == states.size() &&
@@ -1369,6 +1370,40 @@ void test_mesh_transforms()
     check(is_aligned, "aligned meshes point +Y along the motion");
     check(is_previous_back, "last frame's mesh matrices sit one frame back along the path");
     ps_soa::destroy_emitter(run.handle);
+}
+
+/// A negative size axis mirrors the mesh of every particle, by the setting or by the curve over life.
+void test_mesh_mirrored_by_a_negative_axis()
+{
+    const math::vec3 mirroring_axes(1.0f, -1.0f, 1.0f);
+    for(const bool is_curve : {false, true})
+    {
+        auto desc = base_desc();
+        desc.render.render_mode = ps_soa::render_mode::mesh;
+        if(is_curve)
+        {
+            desc.appearance.size_axes_over_life = math::gradient<math::vec3>();
+            desc.appearance.size_axes_over_life.add_point(mirroring_axes, 0.0f);
+            desc.appearance.size_axes_over_life.add_point(mirroring_axes, 1.0f);
+        }
+        else
+        {
+            desc.appearance.size_axes = mirroring_axes;
+        }
+        auto run = make_run(64, desc);
+        for(int frame = 0; frame < 10; ++frame)
+        {
+            step(run, k_frame_seconds);
+        }
+        std::vector<math::mat4> current;
+        std::vector<math::mat4> previous;
+        std::vector<float> opacity;
+        const bool may_mirror = ps_soa::collect_particle_mesh_transforms(run.handle, current, previous, opacity);
+        const bool is_every_mirrored = !current.empty() && std::all_of(current.begin(), current.end(), math::is_mirrored);
+        check(may_mirror && is_every_mirrored,
+              is_curve ? "a negative size axis over life mirrors the mesh" : "a negative size axis mirrors the mesh");
+        ps_soa::destroy_emitter(run.handle);
+    }
 }
 
 /// The size axes curve's z sizes the depth of mesh particles, its x and y their width and height.
@@ -3280,6 +3315,7 @@ void run_particle_motion_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_contacts_follow_a_moved_target());
     RUN_CASE(test_collision_and_events());
     RUN_CASE(test_mesh_transforms());
+    RUN_CASE(test_mesh_mirrored_by_a_negative_axis());
     RUN_CASE(test_mesh_size_axes_curve());
     RUN_CASE(test_renamed_keys_load());
     RUN_CASE(test_catch_up());

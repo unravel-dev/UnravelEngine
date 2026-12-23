@@ -4355,8 +4355,8 @@ void test_unmapped_submesh_reports_no_transforms()
     mapped.reserve(2);
     const uint32_t active_index = mapped.add_transform(math::mat4(1.0f));
     const uint32_t inactive_index = mapped.add_transform(math::mat4(1.0f));
-    mapped.map_submesh(0, active_index, true, true);
-    mapped.map_submesh(1, inactive_index, false, true);
+    mapped.map_submesh(0, active_index, true, true, false);
+    mapped.map_submesh(1, inactive_index, false, true, false);
     check(mapped.has_transforms(0), "a mapped submesh reports its transforms");
     check(mapped.get_transform(0, 0) != nullptr, "an active instance resolves to a transform");
     check(mapped.has_transforms(1), "an inactive instance is still mapped");

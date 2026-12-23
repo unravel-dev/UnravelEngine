@@ -297,7 +297,7 @@ void deferred::submit_terrain(gfx::render_pass& pass, const camera& camera)
         set_geometry_uniforms();
         if(graph != nullptr)
         {
-            submit_graph_material(prog, *graph);
+            submit_graph_material(prog, *graph, false);
         }
     };
     for(size_t index = 0; index < terrain_draw_count_; ++index)
@@ -397,7 +397,7 @@ void deferred::render_foliage_ground(const run_context& run)
         gfx::set_uniform(prog.u_lod_params, lod_params);
         if(graph != nullptr)
         {
-            submit_graph_material(prog, *graph);
+            submit_graph_material(prog, *graph, false);
         }
     };
     uint32_t draws = 0;

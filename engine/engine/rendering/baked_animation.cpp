@@ -4,6 +4,7 @@
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/gpu_resource_utils.h>
 #include <engine/rendering/mesh.h>
+#include <engine/rendering/model.h>
 
 #include <algorithm>
 #include <cmath>
@@ -189,6 +190,11 @@ auto baked_animation::is_rigid(uint32_t submesh) const -> bool
     return submesh < rigid_.size() && rigid_[submesh] != 0;
 }
 
+auto baked_animation::is_mirrored(uint32_t submesh) const -> bool
+{
+    return submesh < mirrored_.size() && mirrored_[submesh] != 0;
+}
+
 auto baked_animation::get_submesh_count() const -> uint32_t
 {
     return submesh_count_;
@@ -246,6 +252,7 @@ auto baked_animation_store::create(const asset_handle<mesh>& render_mesh,
     baked->submesh_count_ = uint32_t(source->get_submeshes_count(0));
     baked->palette_offsets_.assign(baked->submesh_count_, baked_animation::INVALID_ROW);
     baked->rigid_.assign(baked->submesh_count_, 1);
+    baked->mirrored_.assign(baked->submesh_count_, 0);
     // Palettes map 1:1 to the first LOD's submeshes. A frame holds the skinned ones' rows one after another, then one
     // bone per rigid submesh (add_clip appends them in this order).
     const auto& palettes = source->get_bone_palettes();
@@ -349,9 +356,14 @@ auto baked_animation_store::add_clip(uint32_t id, const asset_handle<animation_c
             bone_transforms[bone] = node >= 0 ? globals[size_t(node)] : math::mat4(1.0f);
         }
         baked.frame_rows_.push_back(baked_animation::INVALID_ROW);
-        const auto add_rows = [&](hpp::span<const math::mat4> bones)
+        const bool is_first_frame = baked.frame_rows_.size() == 1;
+        const auto add_rows = [&](uint32_t submesh, hpp::span<const math::mat4> bones)
         {
             baked.frame_rows_.back() = std::min(baked.frame_rows_.back(), rows_.append(bones));
+            if(is_first_frame)
+            {
+                baked.mirrored_[submesh] = is_palette_mirrored(bones) ? 1 : 0;
+            }
         };
         for(uint32_t submesh = 0; submesh < baked.submesh_count_; ++submesh)
         {
@@ -359,7 +371,7 @@ auto baked_animation_store::add_clip(uint32_t id, const asset_handle<animation_c
             {
                 continue;
             }
-            add_rows(palettes[submesh].get_skinning_matrices(bone_transforms, skin));
+            add_rows(submesh, palettes[submesh].get_skinning_matrices(bone_transforms, skin));
             for(const uint32_t bone : palettes[submesh].get_bones())
             {
                 if(bone < skin_bones.size() && skin_bones[bone].bounds.is_populated())
@@ -374,7 +386,7 @@ auto baked_animation_store::add_clip(uint32_t id, const asset_handle<animation_c
             {
                 const int node = skeleton.submesh_nodes[submesh];
                 const math::mat4 node_transform = node >= 0 ? globals[size_t(node)] : math::mat4(1.0f);
-                add_rows(hpp::span<const math::mat4>(&node_transform, 1));
+                add_rows(submesh, hpp::span<const math::mat4>(&node_transform, 1));
                 if(submesh < submeshes.size() && submeshes[submesh] != nullptr &&
                    submeshes[submesh]->bbox.is_populated())
                 {

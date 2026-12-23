@@ -945,6 +945,8 @@ private:
     std::vector<math::mat4> prev_particle_transforms_;
     /// Each particle's opacity (its color's alpha): meshes fade out by dithering.
     std::vector<float> mesh_opacity_;
+    /// A particle's own matrix may mirror the mesh this frame (a negative size axis); else only the submeshes' nodes do.
+    bool may_mirror_particles_ = false;
     std::vector<math::mat4> mesh_transforms_;
     std::vector<math::mat4> prev_mesh_transforms_;
     math::bbox mesh_bounds_;

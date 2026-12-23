@@ -252,7 +252,7 @@ check passes, 1 when one fails, 2 when the test could not run.
 
 | Script | Covers |
 |--------|--------|
-| `transform_skew.py` | meshes under skewed, sheared and mirrored transforms against twins with the whole transform baked into their vertices and normals, in the G-buffer normals, the lit image without GI and the lit image with GI; a rigid case sets the floor and a control case with a small skew error must fail |
+| `transform_skew.py` | meshes under skewed, sheared and mirrored transforms (mirrored ones also see-through and skinned) against twins with the whole transform baked into their vertices and normals, in the G-buffer normals, the lit image without GI and the lit image with GI; a rigid case sets the floor and a control case with a small skew error must fail |
 
 ```bash
 python tests/visual/transform_skew.py --config RelWithDebInfo --port 27419

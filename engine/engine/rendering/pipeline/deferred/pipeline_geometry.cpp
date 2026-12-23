@@ -67,19 +67,20 @@ auto deferred::get_terrain_graph(const material& mat) -> const graph_material*
     return graph != nullptr && !graph->is_forward() ? graph : nullptr;
 }
 
-auto deferred::submit_geometry_material(geom_program& program, const material& mat) -> gfx::program::handle_type_t
+auto deferred::submit_geometry_material(geom_program& program, const material& mat, bool is_mirrored)
+    -> gfx::program::handle_type_t
 {
     if(const auto* graph = get_g_buffer_graph(mat))
     {
         if(auto* graph_program = graph_material_programs_.begin(*graph, program.vertex_variant, program.graph_fragment_variant))
         {
             draws_animated_offsets_ = draws_animated_offsets_ || graph->is_world_position_offset_animated();
-            submit_graph_material(program, *graph);
+            submit_graph_material(program, *graph, is_mirrored);
             return graph_program->native_handle();
         }
     }
     // The stand-in (fs_deferred_geom.eshader) draws the default surface with the material's sidedness.
-    bgfx::setState(mat.get_render_states(true, true, true));
+    bgfx::setState(mat.get_render_states(is_mirrored));
     return program.program->native_handle();
 }
 
@@ -89,14 +90,14 @@ auto deferred::draws_instance_values(geom_program& program, const material& mat)
     return graph == nullptr || graph_material_programs_.begin(*graph, program.vertex_variant, program.graph_fragment_variant) != nullptr;
 }
 
-void deferred::submit_graph_material(geom_program& program, const graph_material& mat)
+void deferred::submit_graph_material(geom_program& program, const graph_material& mat, bool is_mirrored)
 {
     graph_material_programs_.submit_values(mat);
     if(mat.uses_terrain_blend())
     {
         bind_terrain_blend();
     }
-    bgfx::setState(mat.get_render_states(true, true, true));
+    bgfx::setState(mat.get_render_states(is_mirrored));
 }
 
 auto deferred::begin_offset_velocity_program(const material& mat, const std::string& vertex_variant, const math::vec3& camera_position)
@@ -306,6 +307,7 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
             bool is_drawn = model.submit_for_skinned_batching(skinned_batch_collector_,
                                                               world_transform,
                                                               submesh_transforms,
+                                                              skinning_matrices,
                                                               rows.current,
                                                               rows.previous,
                                                               current_lod_index,
@@ -318,6 +320,7 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
                 is_drawn = model.submit_for_skinned_batching(skinned_batch_collector_,
                                                              world_transform,
                                                              submesh_transforms,
+                                                             skinning_matrices,
                                                              rows.current,
                                                              rows.previous,
                                                              target_lod_index,
@@ -390,7 +393,7 @@ void deferred::run_g_buffer_pass(hpp::span<const visibility_data> visibility_set
                     stats_.drawn_static_submeshes++;
                 }
                 geom_program& prog = submit_params.skinned ? geom_program_skinned_ : geom_program_;
-                const auto program_handle = submit_geometry_material(prog, mat);
+                const auto program_handle = submit_geometry_material(prog, mat, submit_params.mirrored);
                 bgfx::submit(pass.id,
                              program_handle,
                              0,
@@ -646,7 +649,7 @@ void deferred::submit_prepared_geometry(batch_collector& collector,
             [&](const auto& batch, const material& mat, uint32_t instance_count)
             {
                 set_terrain_blend_point(batch);
-                const auto program_handle = submit_geometry_material(program, mat);
+                const auto program_handle = submit_geometry_material(program, mat, batch.key.is_mirrored);
                 on_draw(program, instance_count);
                 bgfx::submit(pass.id, program_handle, 0, BGFX_DISCARD_ALL);
             });
@@ -762,7 +765,7 @@ void deferred::submit_source_runs(gfx::render_pass& pass, const camera& camera)
             {
                 continue;
             }
-            const auto program_handle = submit_geometry_material(program, *run.part->material_ptr);
+            const auto program_handle = submit_geometry_material(program, *run.part->material_ptr, run.is_mirrored);
             if(is_baked)
             {
                 stats_.drawn_skinned_submeshes += instance_count;
@@ -936,7 +939,7 @@ void deferred::run_velocity_pass(const visibility_set_models_t& visibility_set,
                     begin_model_offset_velocity_program(mat, submit_params.skinned, draws_morph_motion, camera_position);
                 // Match the material's cull so two-sided surfaces keep velocity coverage, but
                 // own the depth/write bits: EQUAL test, no depth write, color only.
-                const uint64_t cull_state = mat.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
+                const uint64_t cull_state = mat.get_cull_state(submit_params.mirrored);
                 bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_EQUAL | cull_state);
                 bgfx::submit(pass.id,
                              offset_program != nullptr ? offset_program->native_handle() : prog.program->native_handle(),
@@ -998,12 +1001,12 @@ void deferred::submit_batched_velocity(gfx::render_pass& pass, const math::trans
 
     velocity_program_instanced_.program->begin();
     gfx::set_uniform(velocity_program_instanced_.u_prev_view_proj, prev_vp.get_matrix());
-    const auto submit_batch = [&](const auto& /*batch*/, const material& mat, uint32_t /*instance_count*/)
+    const auto submit_batch = [&](const auto& batch, const material& mat, uint32_t /*instance_count*/)
     {
         auto* offset_program = begin_offset_velocity_program(mat, "instanced", camera_position);
         // Match the material's cull (two-sided coverage), own the depth/write bits:
         // EQUAL test against the G-buffer depth, no depth write, color only.
-        const uint64_t cull_state = mat.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
+        const uint64_t cull_state = mat.get_cull_state(batch.key.is_mirrored);
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_EQUAL | cull_state);
         const auto program = offset_program != nullptr ? offset_program->native_handle() : velocity_program_instanced_.program->native_handle();
         bgfx::submit(pass.id, program, 0, BGFX_DISCARD_ALL);
@@ -1057,12 +1060,12 @@ void deferred::submit_batched_skinned_velocity(gfx::render_pass& pass, const mat
     auto& skinning_palettes = engine::context().get_cached<renderer>().get_skinning_palettes();
     program.program->begin();
     gfx::set_uniform(program.u_prev_view_proj, prev_vp.get_matrix());
-    const auto submit_batch = [&](const auto& /*batch*/, const material& mat, uint32_t /*instance_count*/)
+    const auto submit_batch = [&](const auto& batch, const material& mat, uint32_t /*instance_count*/)
     {
         // Match the material's cull (two-sided coverage), own the depth/write bits: EQUAL test against the
         // G-buffer depth, no depth write, color only.
         auto* offset_program = begin_offset_velocity_program(mat, "skinned_instanced", camera_position);
-        const uint64_t cull_state = mat.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
+        const uint64_t cull_state = mat.get_cull_state(batch.key.is_mirrored);
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_EQUAL | cull_state);
         skinning_palettes.bind();
         bgfx::submit(pass.id,
@@ -1118,7 +1121,7 @@ void deferred::submit_source_velocity_runs(gfx::render_pass& pass, const math::t
             // G-buffer depth, no depth write, color only.
             const auto& mat = *run.part->material_ptr;
             auto* offset_program = begin_offset_velocity_program(mat, is_baked ? "skinned_baked_instanced" : "instanced", camera_position);
-            const uint64_t cull_state = mat.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
+            const uint64_t cull_state = mat.get_cull_state(run.is_mirrored);
             bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_DEPTH_TEST_EQUAL | cull_state);
             if(is_baked)
             {
@@ -1343,7 +1346,7 @@ void deferred::draw_translucent_velocity(bgfx::ViewId view, const visibility_dat
         // A World Position Offset moves the vertices in the material's own vertex shader, as in the velocity pass.
         auto* offset_program = begin_model_offset_velocity_program(mat, submit_params.skinned, draws_morph_motion, camera_position);
         // The scene's depth decides what the surface covers; the surface writes none.
-        const uint64_t cull_state = mat.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
+        const uint64_t cull_state = mat.get_cull_state(submit_params.mirrored);
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | gfx::depth_test_nearer_or_equal | cull_state);
         bgfx::submit(view, offset_program != nullptr ? offset_program->native_handle() : prog.program->native_handle(), 0, discard);
     };
@@ -1559,9 +1562,7 @@ auto deferred::draw_gi_reflection_layer_model(bgfx::ViewId view,
         graph_material_programs_.submit_values(*graph);
         bind_forward_gi_layer(graph->get_scene_textures(), opaque_depth, layer_target);
         // The nearest such surface wins; both faces of a two-sided one take part.
-        const uint64_t cull = graph->get_cull_type() == cull_type::none
-                                  ? 0
-                                  : graph->get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
+        const uint64_t cull = graph->get_cull_state(submit_params.mirrored);
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z | gfx::depth_test_nearer | cull);
         bgfx::submit(view, program->native_handle(), 0, discard);
         drew = true;
@@ -1725,6 +1726,7 @@ auto deferred::submit_forward_surface(bgfx::ViewId view,
                                       bool uses_gi_reflections,
                                       bool uses_gi,
                                       bool order_independent,
+                                      bool is_mirrored,
                                       uint8_t discard) -> uint32_t
 {
     // Until a variant is compiled the surface draws the next one down.
@@ -1764,7 +1766,7 @@ auto deferred::submit_forward_surface(bgfx::ViewId view,
                                                              BGFX_STATE_BLEND_ZERO,
                                                              BGFX_STATE_BLEND_INV_SRC_ALPHA);
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | gfx::depth_test_nearer | sums |
-                       (graph.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK));
+                       graph.get_cull_state(is_mirrored));
         bgfx::submit(view, program->native_handle(), 0, discard);
         return 1;
     }
@@ -1772,7 +1774,7 @@ auto deferred::submit_forward_surface(bgfx::ViewId view,
     if(graph.has_depth_prepass())
     {
         // The depth first, then the colour where it is the nearest layer: both faces of a two-sided surface at once.
-        const uint64_t cull = graph.get_cull_type() == cull_type::none ? 0 : graph.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
+        const uint64_t cull = graph.get_cull_state(is_mirrored);
         bgfx::setState(BGFX_STATE_WRITE_Z | gfx::depth_test_nearer | BGFX_STATE_MSAA | cull);
         bgfx::submit(view, program->native_handle(), 0, BGFX_DISCARD_NONE);
         bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | gfx::depth_test_nearer_or_equal | BGFX_STATE_MSAA | cull |
@@ -1787,13 +1789,13 @@ auto deferred::submit_forward_surface(bgfx::ViewId view,
     if(is_two_sided)
     {
         // Two sided: the back faces first, then the front ones over them.
-        bgfx::setState(base | BGFX_STATE_CULL_CW, blend_rgba);
+        bgfx::setState(base | get_cull_state(cull_type::clockwise, is_mirrored), blend_rgba);
         bgfx::submit(view, program->native_handle(), 0, BGFX_DISCARD_NONE);
-        bgfx::setState(base | BGFX_STATE_CULL_CCW, blend_rgba);
+        bgfx::setState(base | get_cull_state(cull_type::counter_clockwise, is_mirrored), blend_rgba);
     }
     else
     {
-        bgfx::setState(base | (graph.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK), blend_rgba);
+        bgfx::setState(base | graph.get_cull_state(is_mirrored), blend_rgba);
     }
     bgfx::submit(view, program->native_handle(), 0, discard);
     return is_two_sided ? 2 : 1;
@@ -1861,6 +1863,7 @@ void deferred::draw_translucent_model(bgfx::ViewId view, size_t index, const run
                                                                      draws_with_gi_reflections(*graph, index),
                                                                      draws_with_gi(*graph, index),
                                                                      order_independent,
+                                                                     submit_params.mirrored,
                                                                      discard);
     };
     callbacks.setup_end = [&](const model::submit_callbacks::params&)

@@ -3,12 +3,21 @@
 #include <engine/rendering/material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
+#include <math/matrix_scale.hpp>
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace unravel
 {
+
+/// Whether submesh @p submesh's node mirrors it (math::is_mirrored). @p nodes holds a mesh's submesh node matrices, and
+/// is empty when all are identity.
+inline auto is_submesh_node_mirrored(const std::vector<math::mat4>& nodes, uint32_t submesh) -> bool
+{
+    return submesh < nodes.size() && math::is_mirrored(nodes[submesh]);
+}
 
 /**
  * @brief Calls @p visit(mesh, material, submesh index) for every non-skinned submesh of the model's first LOD that

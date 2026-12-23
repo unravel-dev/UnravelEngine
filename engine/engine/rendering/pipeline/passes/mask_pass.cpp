@@ -114,7 +114,7 @@ auto mask_pass::run(gfx::render_view& rview,
             {
                 gfx::set_texture(prog.s_mask_scene_depth, MASK_SCENE_DEPTH_STAGE, params.visible_depth, MASK_POINT_SAMPLER);
             }
-            const uint64_t cull_state = mat.get_render_states(true, false, false) & BGFX_STATE_CULL_MASK;
+            const uint64_t cull_state = mat.get_cull_state(submit_params.mirrored);
             bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | depth_state | cull_state);
             bgfx::submit(pass.id,
                          moved != nullptr ? moved->native_handle() : prog.program->native_handle(),

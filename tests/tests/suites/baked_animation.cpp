@@ -50,6 +50,7 @@ namespace
 
 constexpr const char* MESH_KEY = "engine:/embedded/baked_animation_test/character";
 constexpr const char* UNSKINNED_MESH_KEY = "engine:/embedded/baked_animation_test/unskinned_character";
+constexpr const char* MIRRORED_MESH_KEY = "engine:/embedded/baked_animation_test/mirrored_character";
 constexpr const char* CLIP_KEY = "engine:/embedded/baked_animation_test/raise_arm";
 constexpr const char* MATERIAL_KEY = "engine:/embedded/baked_animation_test/material";
 constexpr float FRAMES_PER_SECOND = 10.0f;
@@ -87,8 +88,9 @@ auto get_arm_global(float time) -> math::mat4
 }
 
 /// Root(0) -> Hip(1) -> Arm(2, the prop); Root -> Body(3, the skinned body). The body's bottom row follows Hip, its
-/// top row Arm. Without @p is_skinned the body has no bones and the mesh no skin.
-auto make_character(bool is_skinned) -> std::shared_ptr<mesh>
+/// top row Arm. Without @p is_skinned the body has no bones and the mesh no skin. @p hip_scale scales the Hip node, and
+/// so both bones and the prop.
+auto make_character(bool is_skinned, const math::vec3& hip_scale = math::vec3(1.0f)) -> std::shared_ptr<mesh>
 {
     mesh::load_data data;
     data.vertex_format = gfx::mesh_vertex::get_layout();
@@ -133,6 +135,7 @@ auto make_character(bool is_skinned) -> std::shared_ptr<mesh>
     data.material_count = PROP_DATA_GROUP + 1;
     data.root_node = make_node("Root", 0, math::vec3(0.0f), {});
     auto hip_node = make_node("Hip", 1, math::vec3(0.0f), {});
+    hip_node->local_transform.set_scale(hip_scale);
     hip_node->children.push_back(make_node("Arm", 2, math::vec3(0.0f, ARM_HEIGHT, 0.0f), {PROP_SUBMESH}));
     data.root_node->children.push_back(std::move(hip_node));
     data.root_node->children.push_back(make_node("Body", 3, math::vec3(0.0f), {BODY_SUBMESH}));
@@ -418,6 +421,56 @@ void test_draw(const fixture& assets)
     store.release(id);
 }
 
+/// A skeleton that mirrors its submeshes and an instance that mirrors the skeleton make two mirrors, so each part's run
+/// says whether the two together do.
+void test_mirrored_skeleton(const fixture& assets)
+{
+    auto& am = engine::context().get_cached<asset_manager>();
+    am.unload_asset<mesh>(MIRRORED_MESH_KEY);
+    const auto mirrored_character =
+        am.get_asset_from_instance<mesh>(MIRRORED_MESH_KEY, make_character(true, math::vec3(-1.0f, 1.0f, 1.0f)));
+    baked_animation_store store;
+    for(const bool is_skeleton_mirrored : {false, true})
+    {
+        const auto& character = is_skeleton_mirrored ? mirrored_character : assets.character;
+        const uint32_t id = store.create(character, FRAMES_PER_SECOND, baked_animation_retarget::copy);
+        store.add_clip(id, assets.clip);
+        const auto baked = store.find(id);
+        const std::string what = is_skeleton_mirrored ? "a mirrored skeleton" : "a plain skeleton";
+        if(!baked)
+        {
+            check(false, what + " bakes");
+            continue;
+        }
+        check(baked->is_mirrored(BODY_SUBMESH) == is_skeleton_mirrored &&
+                  baked->is_mirrored(PROP_SUBMESH) == is_skeleton_mirrored,
+              what + " says so for its skinned and its rigid submesh");
+        for(const bool is_instance_mirrored : {false, true})
+        {
+            instanced_draw_list list;
+            instanced_draw_list::draw_settings settings;
+            settings.render_material = assets.surface;
+            const math::mat4 transform =
+                math::scale(math::mat4(1.0f), math::vec3(is_instance_mirrored ? -1.0f : 1.0f, 1.0f, 1.0f));
+            const baked_animation_state state{0, 0.5f};
+            list.add_baked(settings, baked, reinterpret_cast<const float*>(&transform), &state, 1, nullptr, nullptr);
+            instanced_run_list runs;
+            for(const auto& cluster : list.get_clusters())
+            {
+                cluster.collect_mesh_runs(runs, instanced_layout::base);
+            }
+            const bool is_expected = is_skeleton_mirrored != is_instance_mirrored;
+            const auto& drawn = runs.get_runs();
+            check(drawn.size() == 2u && drawn[0].is_mirrored == is_expected && drawn[1].is_mirrored == is_expected,
+                  what + (is_instance_mirrored ? " in a mirrored instance" : " in a plain instance") +
+                      " culls by both mirrors");
+            list.clear();
+        }
+        store.release(id);
+    }
+    am.unload_asset<mesh>(MIRRORED_MESH_KEY);
+}
+
 void test_draw_material_instance(const fixture& assets)
 {
     baked_animation_store store;
@@ -461,6 +514,7 @@ void run_baked_animation_suite(rtti::context& /*ctx*/)
 {
     const auto assets = make_fixture();
     RUN_CASE(test_bake(assets));
+    RUN_CASE(test_mirrored_skeleton(assets));
     RUN_CASE(test_unskinned_mesh(assets));
     RUN_CASE(test_release_reclaims_rows(assets));
     RUN_CASE(test_draw(assets));

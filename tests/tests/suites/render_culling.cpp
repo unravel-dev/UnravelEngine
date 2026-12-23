@@ -20,7 +20,9 @@
  *     inside a cascade but in its band is drawn into the next one too;
  *   - batch_collector_t recycles its group slots: same grouping and counts as the node-based
  *     map it replaced, no stale instances or asset references after clear(), and the instance
- *     storage of a recycled slot is reused instead of reallocated.
+ *     storage of a recycled slot is reused instead of reallocated;
+ *   - a transform that mirrors a submesh (an odd number of negative scale axes) culls its other faces: the pose
+ *     flags it, and mirrored and plain copies of one mesh go into batches of their own, shadows included.
  *
  * Headless safe: the collector only hashes and compares the pointers inside a key, so the
  * keys here carry addresses that are never dereferenced.
@@ -28,14 +30,24 @@
 
 #include "../tests.h"
 
+#include <engine/assets/asset_manager.h>
+#include <engine/ecs/components/transform_component.h>
+#include <engine/ecs/ecs.h>
+#include <engine/engine.h>
 #include <engine/rendering/batch_collector.h>
 #include <engine/rendering/camera.h>
+#include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/light.h>
+#include <engine/rendering/material.h>
+#include <engine/rendering/material_graph/standard_material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/model.h>
 #include <engine/rendering/shadow.h>
 
+#include <graphics/graphics.h>
+#include <graphics/vertex_decl.h>
 #include <math/math.h>
+#include <math/matrix_scale.hpp>
 
 #include <algorithm>
 #include <array>
@@ -534,14 +546,182 @@ void test_material_collector_sorts_and_counts()
     const std::shared_ptr<material> input_material_a(owner, reinterpret_cast<material*>(FAKE_MESH_BASE_ADDRESS * 4));
     const std::shared_ptr<material> input_material_b(owner, reinterpret_cast<material*>(FAKE_MESH_BASE_ADDRESS * 8));
     batch_collector collector;
-    collector.collect_renderable(batch_key(input_mesh, input_material_b, 0, 0), input_transform);
-    collector.collect_renderable(batch_key(input_mesh, input_material_a, 0, 0), input_transform);
-    collector.collect_renderable(batch_key(input_mesh, input_material_b, 0, 0), input_transform);
+    collector.collect_renderable(batch_key(input_mesh, input_material_b, 0, 0, false), input_transform);
+    collector.collect_renderable(batch_key(input_mesh, input_material_a, 0, 0, false), input_transform);
+    collector.collect_renderable(batch_key(input_mesh, input_material_b, 0, 0, false), input_transform);
     collector.prepare_batches(submit_context{});
     const auto& actual_batches = collector.get_prepared_batches();
     check(actual_batches.size() == 2, "two materials make two batches");
     check(actual_batches.size() == 2 && actual_batches[0]->key.material_ptr.get() < actual_batches[1]->key.material_ptr.get(), "prepared batches are sorted by material");
     check(collector.get_stats().draw_calls_saved == 1, "three instances in two batches save one draw call");
+}
+
+// ---------------------------------------------------------------------------------
+// Mirrored transforms
+// ---------------------------------------------------------------------------------
+
+auto make_scaled(const math::vec3& scale) -> math::mat4
+{
+    const auto turned = math::rotate(math::translate(math::mat4(1.0f), math::vec3(3.0f, -2.0f, 7.0f)),
+                                     0.7f,
+                                     math::normalize(math::vec3(1.0f, 2.0f, -0.5f)));
+    return math::scale(turned, scale);
+}
+
+void test_mirrored_matrices()
+{
+    check(!math::is_mirrored(math::mat4(1.0f)), "the identity does not mirror");
+    check(!math::is_mirrored(make_scaled(math::vec3(2.0f, 0.5f, 1.0f))), "a positive scale does not mirror");
+    check(math::is_mirrored(make_scaled(math::vec3(-2.0f, 0.5f, 1.0f))), "one negative axis mirrors");
+    check(!math::is_mirrored(make_scaled(math::vec3(-2.0f, -0.5f, 1.0f))), "two negative axes are a rotation");
+    check(math::is_mirrored(make_scaled(math::vec3(-2.0f, -0.5f, -1.0f))), "three negative axes mirror");
+    check(!math::is_mirrored(make_scaled(math::vec3(0.0f, 1.0f, 1.0f))), "a flat scale does not mirror");
+}
+
+void test_drawn_cull_follows_the_mirror()
+{
+    check(get_drawn_cull(cull_type::counter_clockwise, false) == cull_type::counter_clockwise &&
+              get_drawn_cull(cull_type::clockwise, false) == cull_type::clockwise,
+          "a plain draw culls what its material does");
+    check(get_drawn_cull(cull_type::counter_clockwise, true) == cull_type::clockwise &&
+              get_drawn_cull(cull_type::clockwise, true) == cull_type::counter_clockwise,
+          "a mirrored draw culls the other faces");
+    check(get_drawn_cull(cull_type::none, true) == cull_type::none && get_cull_state(cull_type::none, true) == 0,
+          "a two-sided surface culls none either way");
+    check(get_cull_state(cull_type::counter_clockwise, false) == BGFX_STATE_CULL_CCW &&
+              get_cull_state(cull_type::counter_clockwise, true) == BGFX_STATE_CULL_CW,
+          "the state holds the bits of the faces drawn");
+}
+
+void test_pose_flags_its_mirrored_transforms()
+{
+    submesh_pose_mat4 pose;
+    const std::vector<uint32_t> both_submeshes{0u, 1u};
+    pose.add_transform(both_submeshes, make_scaled(math::vec3(1.0f)), true);
+    pose.add_transform(both_submeshes, make_scaled(math::vec3(1.0f, -1.0f, 1.0f)), true);
+    pose.add_transform(both_submeshes, make_scaled(math::vec3(-1.0f)), false);
+    for(uint32_t submesh = 0; submesh < 2; ++submesh)
+    {
+        const auto* plain = pose.find_active_instance(submesh, 0);
+        const auto* mirrored = pose.find_active_instance(submesh, 1);
+        check(plain != nullptr && !plain->mirrored && mirrored != nullptr && mirrored->mirrored,
+              "each instance says whether its own transform mirrors");
+        check(pose.find_active_instance(submesh, 2) == nullptr && pose.find_active_instance(submesh, 3) == nullptr,
+              "an instance that is not active, or not there, is not found");
+    }
+    check(pose.find_active_instance(9, 0) == nullptr, "a submesh the pose does not place has no instance");
+    pose.is_owner_mirrored = true;
+    pose.clear();
+    check(!pose.is_owner_mirrored, "a cleared pose starts with a plain owner");
+}
+
+void test_palette_says_its_mirror()
+{
+    const math::mat4 plain = make_scaled(math::vec3(1.0f));
+    const math::mat4 mirrored = make_scaled(math::vec3(-1.0f, 1.0f, 1.0f));
+    const math::mat4 collapsed(0.0f);
+    check(!is_palette_mirrored({}) && !is_palette_mirrored(std::vector<math::mat4>{collapsed}),
+          "a palette that shows nothing does not mirror");
+    check(!is_palette_mirrored(std::vector<math::mat4>{plain, plain}), "plain bones do not mirror");
+    check(is_palette_mirrored(std::vector<math::mat4>{mirrored, mirrored}), "mirrored bones mirror");
+    check(is_palette_mirrored(std::vector<math::mat4>{collapsed, mirrored}),
+          "a bone that collapses its vertices leaves the answer to the next");
+}
+
+/// Collects @p input_model the way @p pose places it and checks that its @p expected_plain plain and
+/// @p expected_mirrored mirrored instances are in batches that cull each its own side.
+void check_mirrored_batches(const model& input_model,
+                            const submesh_pose_mat4& pose,
+                            size_t expected_plain,
+                            size_t expected_mirrored,
+                            const std::string& what)
+{
+    const math::mat4 world = make_scaled(math::vec3(1.0f));
+    batch_collector collector;
+    input_model.submit_for_batching(collector, world, pose, 0);
+    collector.prepare_batches(submit_context{});
+    size_t plain = 0;
+    size_t mirrored = 0;
+    for(const auto* batch : collector.get_prepared_batches())
+    {
+        (batch->key.is_mirrored ? mirrored : plain) += batch->instances.size();
+    }
+    check(plain == expected_plain && mirrored == expected_mirrored, what + ": the batches keep the mirrored instances apart");
+    std::vector<shadow_batch_collector> shadows(1);
+    input_model.submit_for_shadow_batching_cascaded(shadows, 1, 0x1, {}, world, pose, 0, 0.0f, nullptr, nullptr);
+    shadows[0].prepare_batches(submit_context{});
+    size_t plain_casters = 0;
+    size_t mirrored_casters = 0;
+    for(const auto* batch : shadows[0].get_prepared_batches())
+    {
+        plain_casters += batch->key.cull == cull_type::counter_clockwise ? batch->instances.size() : 0;
+        mirrored_casters += batch->key.cull == cull_type::clockwise ? batch->instances.size() : 0;
+    }
+    check(plain_casters == expected_plain && mirrored_casters == expected_mirrored,
+          what + ": the shadow batches cull the mirrored casters' other faces");
+}
+
+/// A cube with a Standard material, both ready.
+auto make_cube_model() -> model
+{
+    auto& am = engine::context().get_cached<asset_manager>();
+    auto cube = std::make_shared<mesh>();
+    cube->create_cube(gfx::mesh_vertex::get_layout(), 1.0f, 1.0f, 1.0f, 1, 1, 1, false);
+    const auto mesh_handle = am.get_asset_from_instance<mesh>("engine:/embedded/render_culling_test/cube", cube);
+    const auto material_handle =
+        am.get_asset_from_instance<material>("engine:/embedded/render_culling_test/material", make_standard_material({}));
+    mesh_handle.get();
+    material_handle.get();
+    model result;
+    result.set_lod(mesh_handle, 0);
+    result.set_shared_material(material_handle, 0);
+    return result;
+}
+
+/// No view drew the model last frame, so its pose keeps, but a shadow map may still draw it this frame, where it is now.
+void test_undrawn_model_follows_its_owner_mirror()
+{
+    scene scn("undrawn mirror");
+    auto entity = scene::create_entity(*scn.registry, "Cube");
+    auto& transform = entity.get<transform_component>();
+    auto& model_comp = entity.emplace<model_component>();
+    model_comp.set_model(make_cube_model());
+    model_comp.update_armature();
+    model_comp.update_world_bounds(transform.get_transform_global());
+    check(!model_comp.get_submesh_transforms().is_owner_mirrored, "a model starts with its owner's plain scale");
+
+    // Neither this frame nor the last one.
+    model_comp.set_last_render_frame(gfx::get_render_frame() + 2);
+    transform.set_scale_local(math::vec3(-1.0f, 1.0f, 1.0f));
+    check(!model_comp.update_armature(), "a model no view drew keeps its pose");
+    model_comp.follow_owner_mirror(transform.get_transform_global().get_matrix());
+    check(model_comp.get_submesh_transforms().is_owner_mirrored, "its mirror follows the owner all the same");
+
+    model_comp.set_last_render_frame(gfx::get_render_frame());
+    transform.set_scale_local(math::vec3(1.0f));
+    model_comp.update_armature();
+    check(!model_comp.get_submesh_transforms().is_owner_mirrored, "a drawn model takes the mirror with its pose");
+}
+
+void test_mirrored_instances_batch_apart()
+{
+    const model input_model = make_cube_model();
+    const auto cube = input_model.get_lod(0).get();
+    const std::vector<uint32_t> first_submesh{0u};
+    submesh_pose_mat4 pose;
+    // The mirrored one between two plain ones: a flag kept from the instance before would show.
+    pose.add_transform(first_submesh, make_scaled(math::vec3(1.0f)), true);
+    pose.add_transform(first_submesh, make_scaled(math::vec3(-1.0f, 1.0f, 1.0f)), true);
+    pose.add_transform(first_submesh, make_scaled(math::vec3(2.0f)), true);
+    check_mirrored_batches(input_model, pose, 2, 1, "nodes");
+    submesh_pose_mat4 owner_pose;
+    check_mirrored_batches(input_model, owner_pose, 1, 0, "a plain owner");
+    owner_pose.is_owner_mirrored = true;
+    check_mirrored_batches(input_model, owner_pose, 0, 1, "a mirrored owner");
+    const auto two_sided = make_standard_material({});
+    two_sided->set_cull_type(cull_type::none);
+    check(batch_key(cube, two_sided, 0, 0, true) == batch_key(cube, two_sided, 0, 0, false),
+          "a two-sided surface's mirrored and plain instances share a batch");
 }
 
 void test_screen_radius_perspective_shrinks_with_distance()
@@ -650,6 +830,12 @@ void run_render_culling_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_collector_grows_past_its_initial_index());
     RUN_CASE(test_collector_drops_prepared_list_on_new_key());
     RUN_CASE(test_material_collector_sorts_and_counts());
+    RUN_CASE(test_mirrored_matrices());
+    RUN_CASE(test_drawn_cull_follows_the_mirror());
+    RUN_CASE(test_pose_flags_its_mirrored_transforms());
+    RUN_CASE(test_palette_says_its_mirror());
+    RUN_CASE(test_undrawn_model_follows_its_owner_mirror());
+    RUN_CASE(test_mirrored_instances_batch_apart());
     RUN_CASE(test_screen_radius_perspective_shrinks_with_distance());
     RUN_CASE(test_screen_radius_orthographic_ignores_distance());
     RUN_CASE(test_cull_screen_size());

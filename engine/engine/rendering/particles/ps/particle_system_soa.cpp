@@ -3461,10 +3461,10 @@ auto make_particle_mesh_transform(const particle_record& record,
 }
 } // namespace
 
-void collect_particle_mesh_transforms(emitter_handle handle,
+auto collect_particle_mesh_transforms(emitter_handle handle,
                                       std::vector<math::mat4>& out_current,
                                       std::vector<math::mat4>& out_previous,
-                                      std::vector<float>& out_opacity)
+                                      std::vector<float>& out_opacity) -> bool
 {
     out_current.clear();
     out_previous.clear();
@@ -3473,7 +3473,7 @@ void collect_particle_mesh_transforms(emitter_handle handle,
     const lut_set* luts = em.get_luts();
     if(!luts)
     {
-        return;
+        return false;
     }
     const emitter_eval_params& params = em.get_params();
     const float frame_time = params.frame_time;
@@ -3500,6 +3500,9 @@ void collect_particle_mesh_transforms(emitter_handle handle,
             previous.age = state.age - frame_time;
             out_previous.push_back(make_particle_mesh_transform(record, previous, previous_params, *luts));
         });
+    const math::vec3& axes = params.size_axes;
+    return axes.x < 0.0f || axes.y < 0.0f || axes.z < 0.0f ||
+           has_feature(emitter_feature(params.flags), emitter_feature::size_axis_curve);
 }
 
 void collect_particle_lights(emitter_handle handle, std::vector<particle_light>& out_lights)

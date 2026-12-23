@@ -27,6 +27,20 @@ enum class cull_type : std::uint32_t
     counter_clockwise, ///< Cull counter-clockwise faces.
 };
 
+/// The faces a draw culls for a surface that culls @p cull: the other ones when its world matrix mirrors it
+/// (math::is_mirrored), which turns the winding of its triangles around.
+inline auto get_drawn_cull(cull_type cull, bool is_mirrored) -> cull_type
+{
+    if(!is_mirrored || cull == cull_type::none)
+    {
+        return cull;
+    }
+    return cull == cull_type::clockwise ? cull_type::counter_clockwise : cull_type::clockwise;
+}
+
+/// The cull bits of a draw's render state for a surface that culls @p cull (get_drawn_cull).
+auto get_cull_state(cull_type cull, bool is_mirrored) -> uint64_t;
+
 /// glTF-aligned surface alpha behavior (default: opaque): how an imported or a legacy PBR material covers its surface
 /// (standard_surface), which the Standard graph draws.
 enum class alpha_mode : std::uint32_t
@@ -142,14 +156,14 @@ public:
     void set_cull_type(cull_type val);
 
     /**
-     * @brief Gets the render states for the material.
-     * @param apply_cull Whether to apply culling.
-     * @param depth_write Whether to write to the depth buffer.
-     * @param depth_test Whether to perform depth testing.
+     * @brief The render states of a draw of this material that writes colour and depth and tests its depth.
+     * @param is_mirrored Whether the draw's world matrix mirrors the surface (get_drawn_cull).
      * @return The render states as a 64-bit integer.
      */
-    virtual auto get_render_states(bool apply_cull = true, bool depth_write = true, bool depth_test = true) const
-        -> uint64_t;
+    auto get_render_states(bool is_mirrored) const -> uint64_t;
+
+    /// The cull bits alone of a draw of this material whose world matrix mirrors the surface or not.
+    auto get_cull_state(bool is_mirrored) const -> uint64_t;
 
     /**
      * @brief Gets the default color map.

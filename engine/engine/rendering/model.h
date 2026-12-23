@@ -18,6 +18,7 @@
 
 #include <graphics/graphics.h>
 #include <math/math.h>
+#include <math/matrix_scale.hpp>
 #include <reflection/registration.h>
 #include <serialization/serialization.h>
 
@@ -74,7 +75,14 @@ struct submesh_pose_mat4
         uint32_t index{};
         bool active{};
         bool casts_shadow{true};
+        /// The transform mirrors the submesh (math::is_mirrored). Found when the pose is written, so that a draw reads
+        /// no matrix for it.
+        bool mirrored{};
     };
+    /// The model's own world transform mirrors: what the submeshes no transform is mapped to are drawn with. Whoever
+    /// writes the pose sets it. Ahead of the mapping, whose inline storage would put it on a cache line of its own.
+    bool is_owner_mirrored{};
+
     hpp::small_vector<hpp::small_vector<transform_index>> submesh_to_transform_indices;
     
     /**
@@ -84,6 +92,7 @@ struct submesh_pose_mat4
     {
         transforms.clear();
         submesh_to_transform_indices.clear();
+        is_owner_mirrored = false;
     }
 
     /**
@@ -128,11 +137,12 @@ struct submesh_pose_mat4
     {
         // Add the transform to the pool
         uint32_t trans_index = add_transform(transform);
+        const bool mirrored = math::is_mirrored(transform);
 
         // Map all submesh indices to this transform
         for(uint32_t submesh_index : submesh_indices)
         {
-            map_submesh(submesh_index, trans_index, active, true);
+            map_submesh(submesh_index, trans_index, active, true, mirrored);
         }
         
         return trans_index;
@@ -157,13 +167,13 @@ struct submesh_pose_mat4
      * @param active Whether this instance is rendered at all.
      * @param casts_shadow Whether this instance is rendered into shadow passes.
      */
-    void map_submesh(uint32_t submesh_index, uint32_t trans_index, bool active, bool casts_shadow)
+    void map_submesh(uint32_t submesh_index, uint32_t trans_index, bool active, bool casts_shadow, bool mirrored)
     {
         if(submesh_index >= submesh_to_transform_indices.size())
         {
             submesh_to_transform_indices.resize(submesh_index + 1);
         }
-        submesh_to_transform_indices[submesh_index].emplace_back(transform_index{trans_index, active, casts_shadow});
+        submesh_to_transform_indices[submesh_index].emplace_back(transform_index{trans_index, active, casts_shadow, mirrored});
     }
     
     /**
@@ -188,19 +198,29 @@ struct submesh_pose_mat4
      */
     auto get_transform(uint32_t submesh_index, size_t instance_index) const -> const math::mat4*
     {
-        if(submesh_index < submesh_to_transform_indices.size())
+        const auto* placed = find_active_instance(submesh_index, instance_index);
+        return placed != nullptr ? &transforms[placed->index] : nullptr;
+    }
+
+    /**
+     * @brief Finds an instance of a submesh that draws: its transform and flags in one lookup.
+     * @param submesh_index The index of the submesh.
+     * @param instance_index The instance index (0 to get_transform_count()-1).
+     * @return The instance, whose index is one of transforms, or nullptr if invalid or not active.
+     */
+    auto find_active_instance(uint32_t submesh_index, size_t instance_index) const -> const transform_index*
+    {
+        if(submesh_index >= submesh_to_transform_indices.size())
         {
-            const auto& indices = submesh_to_transform_indices[submesh_index];
-            if(instance_index < indices.size())
-            {
-                auto transform_index = indices[instance_index];
-                if(transform_index.active && transform_index.index < transforms.size())
-                {
-                    return &transforms[transform_index.index];
-                }
-            }
+            return nullptr;
         }
-        return nullptr;
+        const auto& instances = submesh_to_transform_indices[submesh_index];
+        if(instance_index >= instances.size())
+        {
+            return nullptr;
+        }
+        const auto& placed = instances[instance_index];
+        return placed.active && placed.index < transforms.size() ? &placed : nullptr;
     }
     
     /**
@@ -233,6 +253,7 @@ struct submesh_pose_mat4
         return false;
     }
 
+
     /**
      * @brief Checks if an instance casts shadows.
      * @param submesh_index The index of the submesh.
@@ -259,7 +280,13 @@ struct pose_mat4
      * @brief Vector of bone transforms.
      */
     std::vector<math::mat4> transforms;
+    /// A skinning palette's matrices mirror what they skin (is_palette_mirrored). Whoever writes the palette sets it.
+    bool is_mirrored{};
 };
+
+/// Whether the skinning matrices of @p palette mirror what they skin (math::is_mirrored). Bones of one palette agree, so
+/// its first one that does not collapse its vertices (a hidden piece's is all zero) says it.
+auto is_palette_mirrored(hpp::span<const math::mat4> palette) -> bool;
 
 /**
  * @brief Where a model's skinning palettes changed from one stamp (model_component::get_skinning_pose_stamp) to the
@@ -765,6 +792,8 @@ public:
             /// Indicates if the model is skinned.
             bool skinned{};
             bool preserve_state{};
+            /// The submesh's world matrix mirrors it: its draw culls the other faces (get_drawn_cull).
+            bool mirrored{};
         };
 
         /// Callback for setup begin.
@@ -835,6 +864,7 @@ public:
         {
             bool skinned{};                    ///< True during the skinned pass, false during non-skinned.
             bool preserve_state{};             ///< Hint: mirror @c submit_callbacks::params::preserve_state.
+            bool mirrored{};                   ///< As @c submit_callbacks::params::mirrored.
             uint32_t submesh_index{};          ///< Submesh index within the LOD mesh.
             uint32_t index_start{};            ///< Starting index of the submesh in the index buffer (in indices).
             uint32_t index_count{};            ///< Number of indices making up the submesh.
@@ -937,6 +967,7 @@ public:
      * its bones at the palette rows skinning_palette_buffer::acquire gave. The per-submesh rules of submit()'s skinned
      * path apply (resolve_skinned_submesh). The non-skinned submeshes are submit_for_batching's.
      * @param world_transform The owner's world matrix; the instances point at it, only sorting reads it.
+     * @param skinning_transforms The skinning palettes @p palette_rows were given for, indexed by submesh.
      * @param palette_rows The first row of each skinning palette, indexed by submesh.
      * @param prev_palette_rows The previous-frame rows (velocity runs); empty = the instances take palette_rows.
      * @return True when a submesh was collected.
@@ -944,6 +975,7 @@ public:
     auto submit_for_skinned_batching(batch_collector& collector,
                                      const math::mat4& world_transform,
                                      const submesh_pose_mat4& submesh_transforms,
+                                     const std::vector<pose_mat4>& skinning_transforms,
                                      hpp::span<const uint32_t> palette_rows,
                                      hpp::span<const uint32_t> prev_palette_rows,
                                      uint32_t model_lod,
@@ -954,7 +986,7 @@ public:
 
     /**
      * @brief The skinned counterpart of submit_for_shadow_batching_cascaded: the SKINNED submeshes into per-cascade
-     * shadow collectors, an instance per submesh with its bones at @p palette_rows. Each submesh refines
+     * shadow collectors, an instance per submesh with its bones (@p skinning_transforms) at @p palette_rows. Each submesh refines
      * @p cascade_mask with its animated bounds (compute_shadow_view_mask); one without them goes wherever the model
      * can reach.
      */
@@ -964,6 +996,7 @@ public:
                                                      const shadow_reach& reach,
                                                      const math::mat4& world_transform,
                                                      const submesh_pose_mat4& submesh_transforms,
+                                                     const std::vector<pose_mat4>& skinning_transforms,
                                                      hpp::span<const uint32_t> palette_rows,
                                                      uint32_t model_lod,
                                                      const math::frustum* frustums,

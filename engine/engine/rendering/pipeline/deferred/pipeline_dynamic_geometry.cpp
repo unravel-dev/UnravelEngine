@@ -396,7 +396,7 @@ void deferred::submit_dynamic_geometry(gfx::render_pass& pass, const camera& cam
         gfx::set_uniform(prog.u_camera_clip_planes, clip_planes);
         gfx::set_uniform(prog.u_lod_params, lod_params);
         gfx::set_world_transform(math::value_ptr(world));
-        submit_graph_material(prog, *draw.graph);
+        submit_graph_material(prog, *draw.graph, false);
         bgfx::submit(pass.id, graph_program->native_handle(), 0, BGFX_DISCARD_ALL);
         stats_.drawn_dynamic_batches++;
     }
@@ -421,9 +421,17 @@ void deferred::draw_translucent_dynamic(bgfx::ViewId view, size_t index, const r
     const math::mat4 world = get_dynamic_geometry_world(dynamic_origin_);
     gfx::set_world_transform(math::value_ptr(world));
     // The radiance cache keeps no probes around a strip: it takes the sky and its reflection probe. It
-    // draws in the sorted list, whatever its material's Order Independent setting.
-    stats_.drawn_dynamic_batches +=
-        submit_forward_surface(view, *draw.graph, prog, draw.world_bounds, dynamic_forward_probes_[index], false, false, false, BGFX_DISCARD_ALL);
+    // draws in the sorted list, whatever its material's Order Independent setting. Its world matrix only moves it.
+    stats_.drawn_dynamic_batches += submit_forward_surface(view,
+                                                           *draw.graph,
+                                                           prog,
+                                                           draw.world_bounds,
+                                                           dynamic_forward_probes_[index],
+                                                           false,
+                                                           false,
+                                                           false,
+                                                           false,
+                                                           BGFX_DISCARD_ALL);
 }
 
 auto deferred::find_dynamic_shadow_caster(const dynamic_renderer& renderer, const math::bbox& world_bounds) -> dynamic_shadow_caster&
