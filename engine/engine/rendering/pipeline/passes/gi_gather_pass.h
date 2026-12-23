@@ -294,7 +294,6 @@ private:
         experiment_no_radiance_cache = 1u << 2u,
         experiment_no_full_res_jitter = 1u << 4u,
         experiment_reject_near_screen_hits = 1u << 5u,
-        experiment_voxel_screen_hits = 1u << 6u,
         experiment_skip_near_field = 1u << 8u,
         experiment_show_sdf_bias = 1u << 9u,
         experiment_no_rough_specular = 1u << 11u,

@@ -374,8 +374,7 @@ void gi_gather_pass::set_layout_uniforms(const frame_layout& layout)
     const float options[4] = {(experiments_ & experiment_uniform_rays) != 0u ? 0.0f : 1.0f,
                               (experiments_ & experiment_no_full_res_jitter) != 0u ? 1.0f : 0.0f,
                               (experiments_ & experiment_reject_near_screen_hits) != 0u ? 1.0f : 0.0f,
-                              float(((experiments_ & experiment_voxel_screen_hits) != 0u ? 1u : 0u) |
-                                    ((experiments_ & experiment_jitter_slice_dither) != 0u ? 2u : 0u))};
+                              (experiments_ & experiment_jitter_slice_dither) != 0u ? 1.0f : 0.0f};
     gfx::set_uniform(uniforms_.u_gi_options, options);
     gfx::set_uniform(uniforms_.u_gi_settings, settings_uniform_.data());
 }

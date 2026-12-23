@@ -24,8 +24,7 @@ uniform vec4 u_gi_probes;
 uniform vec4 u_gi_view;
 /// x > 0 when the probes trace importance-sampled ray slots (cs_gi_probe_generate_rays.eshader); y > 0 turns
 /// the integrate's full-resolution jitter off, z > 0 rejects screen hits within a few pixels of the probe,
-/// w = experiment bits: 1 shades screen hits from the distance-field hits' store (the cards) instead of last frame's
-/// colour, 2 re-bins the composite with a second slice of the ray jitter (experiment toggles).
+/// w > 0 re-bins the composite with a second slice of the ray jitter (experiment toggles).
 uniform vec4 u_gi_options;
 /// The view's GI settings (gi_pass::make_settings_uniform): x = the farthest a ray travels in metres, y = the
 /// frames the gather's temporal accumulates at most, z = the roughness below which pixels trace reflection rays,
@@ -43,8 +42,7 @@ uniform vec4 u_gi_settings;
 #define u_gi_importance_sampling (u_gi_options.x > 0.0)
 #define u_gi_full_res_jitter        (u_gi_options.y <= 0.0)
 #define u_gi_reject_near_hits       (u_gi_options.z > 0.0)
-#define u_gi_voxel_screen_hits      ((int(u_gi_options.w) & 1) != 0)
-#define u_gi_jitter_slice_dither ((int(u_gi_options.w) & 2) != 0)
+#define u_gi_jitter_slice_dither    (u_gi_options.w > 0.0)
 #define u_gi_max_trace_distance        u_gi_settings.x
 #define u_gi_temporal_max_frames       u_gi_settings.y
 #define u_gi_max_roughness_to_trace u_gi_settings.z

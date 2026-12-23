@@ -162,6 +162,7 @@ BUFFER_RO(b_gi_trace_hits, uint, 2);
 #include "tracing/rt_ray_list.sh"
 #endif
 
+#ifdef GI_TRACE_FAR_STAGES
 /// The surface cache (gi_surface_cache.sh): global-SDF hits read the cards' final lighting through the
 /// object grid when u_gi_hit_lighting.x > 0.5 (the cache is lit), black otherwise.
 BUFFER_RO(b_gi_scene, vec4, 13);
@@ -172,6 +173,7 @@ SAMPLER3D(s_gi_object_grid, 15);
 #include "tracing/rt_hit_radiance.sh"
 uniform vec4 u_gi_hit_lighting;
 #define u_gi_hits_read_surface_cache (u_gi_hit_lighting.x > 0.5)
+#endif
 
 /// x > 0 when the screen traces run (Hi-Z, last frame's colour and depth bound),
 /// y > 0 when the radiance cache was updated this frame, z = experiment toggles: bit 1 starts the distance-field
@@ -250,23 +252,6 @@ GiScreenRay GiTraceScreenRay(vec3 position, vec3 normal, vec2 uv, float depth01,
 	if(!result.answered && u_gi_rejected_hits_vouch_nothing)
 	{
 		result.distance = 0.0;
-	}
-	BRANCH
-	if(u_gi_voxel_screen_hits)
-	{
-		// Experiment: every screen hit answered (no vignette or history rejection) and shaded from the
-		// distance-field hits' store instead of last frame's colour, facing the field's gradient.
-		result.answered = true;
-		result.moving = false;
-		result.radiance = vec3_splat(0.0);
-		BRANCH
-		if(u_gi_hits_read_surface_cache)
-		{
-			rt_ray field_ray = rt_make_ray(trace_world, direction, 0.0, 0.0);
-			rt_hit field_hit = rt_make_hit_without_normal(0.0, 0.0, rt_world_cell_size(trace_world), RT_NO_INSTANCE);
-			field_hit.normal = rt_world_normal(field_ray, field_hit);
-			result.radiance = GiCachedToView(rt_surface_cache_radiance(field_ray, field_hit, s_gi_card_final).xyz);
-		}
 	}
 	return result;
 }
