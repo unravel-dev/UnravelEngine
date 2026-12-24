@@ -43,6 +43,7 @@
 #include <logging/logging.h>
 #include <serialization/associative_archive.h>
 #include <serialization/serialization.h>
+#include <utility>
 
 namespace unravel
 {
@@ -631,7 +632,7 @@ void project_manager::fixup_editor_settings_on_save()
                       return lhs_time > rhs_time;
                   });
 
-        // Keep the open project first so -p recent reopens the active project.
+        // The open project is the most recent one.
         rp.erase(std::remove(rp.begin(), rp.end(), project_path), rp.end());
         rp.insert(rp.begin(), project_path);
     }
@@ -691,13 +692,16 @@ void project_manager::save_editor_settings()
 
 void project_manager::prepare_restart(std::vector<std::string>& arguments)
 {
-    const bool should_reopen_project = has_open_project() || restart_opens_recent_;
-    if(!should_reopen_project)
+    // Taken, so a restart that could not start leaves none pending.
+    fs::path project_path = std::exchange(restart_project_, {});
+    if(project_path.empty() && has_open_project())
+    {
+        project_path = fs::resolve_protocol("app:/");
+    }
+    if(project_path.empty())
     {
         return;
     }
-    // Persist recent-projects (open project first) so -p recent reopens it.
-    save_editor_settings();
     std::vector<std::string> filtered;
     filtered.reserve(arguments.size() + 2);
     for(std::size_t i = 0; i < arguments.size(); ++i)
@@ -743,7 +747,7 @@ void project_manager::prepare_restart(std::vector<std::string>& arguments)
         filtered.push_back(argument);
     }
     filtered.emplace_back("-p");
-    filtered.emplace_back("recent");
+    filtered.emplace_back(project_path.generic_string());
     arguments = std::move(filtered);
 }
 
@@ -799,15 +803,6 @@ void project_manager::prepare_boot_config(rtti::context& ctx, const cmd_line::pa
                 resolved.cli.physics);
 }
 
-void project_manager::push_recent_project(const fs::path& project_path)
-{
-    auto& recent = editor_settings_.projects.recent_projects;
-    const fs::path normalized = fs::path(project_path).generic_string();
-    recent.erase(std::remove(recent.begin(), recent.end(), normalized), recent.end());
-    recent.insert(recent.begin(), normalized);
-    save_editor_settings();
-}
-
 auto project_manager::try_restart_for_boot_mismatch(rtti::context& ctx, const fs::path& project_path) -> bool
 {
     const fs::path settings_path = project_path / "settings" / "settings.cfg";
@@ -832,8 +827,7 @@ auto project_manager::try_restart_for_boot_mismatch(rtti::context& ctx, const fs
         physics_backend_to_string(active.physics),
         preferred_renderer_to_string(project_boot.renderer),
         physics_backend_to_string(project_boot.physics));
-    push_recent_project(project_path);
-    restart_opens_recent_ = true;
+    restart_project_ = project_path;
     engine::request_restart();
     return true;
 }

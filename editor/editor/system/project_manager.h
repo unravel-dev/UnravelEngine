@@ -96,9 +96,9 @@ public:
     void load_editor_settings();
 
     /**
-     * @brief Prepares restart CLI args: persists recent projects and sets -p recent.
+     * @brief Prepares restart CLI args: -p names the project whose opening asked for the restart, or the open one.
      *
-     * Also strips -r/--renderer so the next process applies project boot settings.
+     * Also strips -r/--renderer and -B/--physics so the next process applies that project's boot settings.
      */
     void prepare_restart(std::vector<std::string>& arguments);
 
@@ -188,7 +188,7 @@ public:
     /// renderer or physics backend than the running one; the project opens after the restart.
     auto is_restart_pending() const -> bool
     {
-        return restart_opens_recent_;
+        return !restart_project_.empty();
     }
 
     void load_project_settings();
@@ -222,7 +222,6 @@ private:
 
     void fixup_editor_settings_on_save();
     void fixup_editor_settings_on_load();
-    void push_recent_project(const fs::path& project_path);
     [[nodiscard]] auto try_restart_for_boot_mismatch(rtti::context& ctx, const fs::path& project_path) -> bool;
 
     void setup_directory(rtti::context& ctx, fs::syncer& syncer);
@@ -245,8 +244,8 @@ private:
     /// See get_refused_scenes.
     std::vector<std::string> refused_scenes_;
     deployment::project_profiles profiles_;
-    /// When true, @ref prepare_restart adds -p recent even if no project is open yet.
-    bool restart_opens_recent_{false};
+    /// The project whose opening asked for a restart: @ref prepare_restart has the next process open it.
+    fs::path restart_project_;
 
     fs::syncer app_meta_syncer_;
     fs::syncer app_cache_syncer_;
