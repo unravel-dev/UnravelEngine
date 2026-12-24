@@ -4,6 +4,8 @@
 
 #include <deploy/android.h>
 #include <editor/editing/editor_actions.h>
+#include <editor/format/format_timestamp.h>
+#include <editor/shortcuts.h>
 #include <editor/imgui/integration/imgui_context_menu_style.h>
 #include <editor/system/project_manager.h>
 #include <editor/imgui/integration/imgui_notify.h>
@@ -11,6 +13,7 @@
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/engine.h>
 
+#include <dotnetpp/dotnetpp.h>
 
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
@@ -18,7 +21,7 @@
 
 #include <filesystem/filesystem.h>
 #include <algorithm>
-#include <map>
+#include <sstream>
 
 namespace unravel
 {
@@ -61,6 +64,9 @@ constexpr float CONSOLE_LIST_HEIGHT_SHARE = 0.75f;
 constexpr float CONSOLE_LIST_MIN_HEIGHT = 60.0f;
 constexpr float CONSOLE_DETAILS_MIN_HEIGHT = 60.0f;
 constexpr int CONSOLE_ERROR_TOAST_MILLISECONDS = 2000;
+// A repeated error asks for a toast again once it was not logged for this long.
+constexpr std::chrono::seconds CONSOLE_REPEAT_QUIET_TIME{5};
+constexpr ImU32 CONSOLE_REPEATS_TOGGLE_COLOR = IM_COL32(215, 215, 215, 255);
 
 // A row, in units of the font size.
 constexpr float LOG_ROW_PADDING_X = 0.45f;
@@ -72,17 +78,91 @@ constexpr float LOG_ROW_HOVERED_ALPHA = 0.45f;
 // The selection wears the accent of the toolbars; the theme's header color is too close to a stripe.
 constexpr float LOG_ROW_SELECTED_ALPHA = 0.55f;
 constexpr float LOG_SOURCE_TEXT_ALPHA = 0.45f;
+constexpr float LOG_COUNT_FILL_ALPHA = 0.25f;
+
+// What goes before each message, "[14:03:22] ", and its length.
+constexpr const char* LOG_PATTERN = "[%H:%M:%S] %v";
+constexpr size_t LOG_TIME_LENGTH = 11;
 
 auto get_first_log_line(hpp::string_view text) -> hpp::string_view
 {
     return text.substr(0, text.find('\n'));
 }
 
+auto is_log_problem(level::level_enum log_level) -> bool
+{
+    return log_level >= level::warn && log_level <= level::critical;
+}
+
 auto get_log_message_color(level::level_enum log_level) -> ImU32
 {
     // Only a problem is colored; the bulk of the log stays in the quiet text color.
-    const bool is_problem = log_level >= level::warn && log_level <= level::critical;
-    return is_problem ? LOG_LEVEL_STYLES[size_t(log_level)].color : ImGui::GetColorU32(ImGuiCol_Text);
+    return is_log_problem(log_level) ? LOG_LEVEL_STYLES[size_t(log_level)].color : ImGui::GetColorU32(ImGuiCol_Text);
+}
+
+/// The time and the whole message, without the line end.
+auto get_log_text(const console_log_panel::log_entry& entry) -> std::string
+{
+    std::string text(entry.formatted.data(), entry.formatted.size());
+    text.erase(text.find_last_not_of("\r\n") + 1);
+    return text;
+}
+
+/// What the repeats of a log share: all it says but its time.
+auto make_log_repeat_key(const console_log_panel::log_entry& entry) -> std::string
+{
+    return fmt::format("{}:{}:{}:{}",
+                       int(entry.level),
+                       entry.source.filename,
+                       entry.source.line,
+                       get_log_text(entry).substr(LOG_TIME_LENGTH));
+}
+
+/// Whether the file a log names is a script. By its name's end alone: every line logged asks.
+auto is_script_source(hpp::string_view file) -> bool
+{
+    static const std::string extension = ex::get_format<script>();
+    return file.ends_with(extension);
+}
+
+/// Where the message was logged, the engine's own code included.
+auto make_log_source(const details::log_msg& msg) -> console_log_panel::log_source
+{
+    return {msg.source.filename != nullptr ? msg.source.filename : "",
+            msg.source.funcname != nullptr ? msg.source.funcname : "",
+            int(msg.source.line)};
+}
+
+/// The log as Copy gives it: its time, the whole message and the script line that logged it.
+auto make_log_text(const console_log_panel::log_entry& entry) -> std::string
+{
+    std::string text = get_log_text(entry);
+    if(!entry.source.filename.empty())
+    {
+        text += fmt::format("\n{}() (at {}:{})", entry.source.funcname, entry.source.filename, entry.source.line);
+    }
+    return text;
+}
+
+/// The count of a row that stands for repeats, on a soft fill at the right end; the width it takes.
+auto draw_log_count(const console_log_panel::log_entry& entry, const ImRect& rect) -> float
+{
+    if(entry.repeat_count < 2)
+    {
+        return 0.0f;
+    }
+    const std::string count = std::to_string(entry.repeat_count);
+    const float font_size = ImGui::GetFontSize();
+    const float padding_x = font_size * LOG_ROW_PADDING_X;
+    const ImVec2 text_size = ImGui::CalcTextSize(count.c_str());
+    const ImVec2 fill_max(rect.Max.x - padding_x, ImFloor(rect.GetCenter().y + text_size.y * 0.5f));
+    const ImVec2 fill_min(fill_max.x - text_size.x - padding_x * 2.0f, fill_max.y - text_size.y);
+    ImDrawList* draw_list = ImGui::GetWindowDrawList();
+    const ImVec4 color = ImGui::ColorConvertU32ToFloat4(get_log_message_color(entry.level));
+    const ImU32 fill_color = ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, LOG_COUNT_FILL_ALPHA));
+    draw_list->AddRectFilled(fill_min, fill_max, fill_color, text_size.y * 0.5f);
+    draw_list->AddText(ImVec2(fill_min.x + padding_x, fill_min.y), get_log_message_color(entry.level), count.c_str());
+    return fill_max.x - fill_min.x + padding_x;
 }
 
 auto make_log_source_label(const console_log_panel::log_source& source) -> std::string
@@ -94,10 +174,12 @@ auto make_log_source_label(const console_log_panel::log_source& source) -> std::
     return fmt::format("{}:{}", fs::path(source.filename).filename().string(), source.line);
 }
 
-/// One log on one line: level icon, the first line of the message, and the source location at
-/// the right end when there is room for it.
-void draw_log_line(const console_log_panel::log_entry& entry, const ImRect& rect)
+/// One log on one line: level icon, the first line of the message, and at the right end how often it repeated and,
+/// when there is room for it, the script line that logged it.
+void draw_log_line(const console_log_panel::log_entry& entry, const ImRect& line_rect)
 {
+    ImRect rect = line_rect;
+    rect.Max.x -= draw_log_count(entry, line_rect);
     const log_level_style& style = LOG_LEVEL_STYLES[size_t(entry.level)];
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
     const float font_size = ImGui::GetFontSize();
@@ -157,22 +239,19 @@ void draw_empty_log_list_hint()
     ImGui::TextDisabled("%s", hint);
 }
 
-void open_log_in_environment(const fs::path& entry, int line)
+/// Opens the script at its line in the workspace; a log no script made has none.
+void open_script_source(const console_log_panel::log_source& source)
 {
-    if(ex::is_format<script>(entry.extension().string()))
+    if(!source.filename.empty())
     {
-        editor_actions::open_workspace_on_file(entry, line);
-    }
-    else
-    {
-        // fs::show_in_graphical_env(entry);
+        editor_actions::open_workspace_on_file(fs::path(source.filename), source.line);
     }
 }
 } // namespace
 
 console_log_panel::console_log_panel(const char* name) : panel_base(name)
 {
-    set_pattern("[%H:%M:%S] %v");
+    set_pattern(LOG_PATTERN);
 
     enabled_categories_.fill(true);
     enabled_categories_[level::trace] = false;
@@ -194,25 +273,19 @@ void console_log_panel::sink_it_(const details::log_msg& msg)
         entry.formatted.resize(formatted.size());
         std::memcpy(entry.formatted.data(), formatted.data(), formatted.size() * sizeof(char));
 
-        if(msg.source.filename)
+        auto source = make_log_source(msg);
+        if(is_script_source(source.filename))
         {
-            entry.source.filename = msg.source.filename;
+            entry.source = source;
         }
-        if(msg.source.funcname)
-        {
-            entry.source.funcname = msg.source.funcname;
-        }
-        if(msg.source.line)
-        {
-            entry.source.line = msg.source.line;
-        }
-
         entry.level = msg.level;
         const hpp::string_view payload(msg.payload.data(), msg.payload.size());
         entry.is_device_system = payload.compare(0, hpp::string_view(deployment::DEVICE_SYSTEM_LOG_PREFIX).size(),
                                                  deployment::DEVICE_SYSTEM_LOG_PREFIX) == 0;
 
         entry.id = current_id_++;
+        entry.notice_id = entry.id;
+        entry.last_logged_at = msg.time;
 
         if(first_unnotified_id_ == NO_ENTRY_ID)
         {
@@ -222,18 +295,54 @@ void console_log_panel::sink_it_(const details::log_msg& msg)
         snap.id = entry.id;
         snap.level = entry.level;
         snap.text.assign(entry.formatted.begin(), entry.formatted.end());
-        snap.filename = entry.source.filename;
-        snap.funcname = entry.source.funcname;
-        snap.line = entry.source.line;
+        snap.filename = std::move(source.filename);
+        snap.funcname = std::move(source.funcname);
+        snap.line = source.line;
         snap.is_device_system = entry.is_device_system;
         history_.push_back(std::move(snap));
         if(history_.size() > MAX_HISTORY_ENTRIES)
         {
             history_.pop_front();
         }
+        add_grouped(entry);
         entries_.emplace_back(std::move(entry));
     }
     has_new_entries_ = true;
+}
+
+void console_log_panel::add_grouped(const log_entry& entry)
+{
+    const bool can_repeat = is_log_problem(entry.level);
+    const std::string key = can_repeat ? make_log_repeat_key(entry) : std::string{};
+    if(const auto known = repeat_rows_.find(key); can_repeat && known != repeat_rows_.end())
+    {
+        log_entry& row = *known->second;
+        const bool was_quiet = entry.last_logged_at - row.last_logged_at > CONSOLE_REPEAT_QUIET_TIME;
+        row.notice_id = was_quiet ? entry.id : row.notice_id;
+        row.last_logged_at = entry.last_logged_at;
+        ++row.repeat_count;
+        return;
+    }
+    // A deque's elements stay where they are while others are added at its end and leave at its front.
+    grouped_.push_back(entry);
+    if(can_repeat)
+    {
+        repeat_rows_[key] = &grouped_.back();
+    }
+    if(grouped_.size() > MAX_GROUPED_ENTRIES)
+    {
+        if(is_log_problem(grouped_.front().level))
+        {
+            repeat_rows_.erase(make_log_repeat_key(grouped_.front()));
+        }
+        grouped_.pop_front();
+    }
+}
+
+auto console_log_panel::find_grouped(const log_entry& entry) const -> const log_entry*
+{
+    const auto row = is_log_problem(entry.level) ? repeat_rows_.find(make_log_repeat_key(entry)) : repeat_rows_.end();
+    return row != repeat_rows_.end() && row->second->id == entry.id ? row->second : nullptr;
 }
 
 void console_log_panel::flush_()
@@ -265,7 +374,10 @@ void console_log_panel::clear_log()
     {
         std::lock_guard<std::recursive_mutex> lock(entries_mutex_);
         entries_.clear();
+        grouped_.clear();
+        repeat_rows_.clear();
         selected_log_ = {};
+        selected_lines_.clear();
     }
     has_new_entries_ = false;
 }
@@ -299,15 +411,26 @@ auto console_log_panel::collect_visible_entries() -> display_entries_t
     display_entries_t visible_entries;
     level_counts_.fill(0);
     device_system_count_ = 0;
-    std::lock_guard<std::recursive_mutex> lock(entries_mutex_);
-    for(const log_entry& entry : entries_)
+    const auto collect = [&](const auto& entries)
     {
-        device_system_count_ += entry.is_device_system ? 1 : 0;
-        level_counts_[entry.level] += is_source_shown(entry) ? 1 : 0;
-        if(is_entry_visible(entry))
+        for(const log_entry& entry : entries)
         {
-            visible_entries.emplace_back(entry);
+            device_system_count_ += entry.is_device_system ? entry.repeat_count : 0;
+            level_counts_[entry.level] += is_source_shown(entry) ? entry.repeat_count : 0;
+            if(is_entry_visible(entry))
+            {
+                visible_entries.emplace_back(entry);
+            }
         }
+    };
+    std::lock_guard<std::recursive_mutex> lock(entries_mutex_);
+    if(groups_repeats_)
+    {
+        collect(grouped_);
+    }
+    else
+    {
+        collect(entries_);
     }
     return visible_entries;
 }
@@ -334,13 +457,14 @@ void console_log_panel::notify_new_errors()
     uint64_t errors_count = 0;
     {
         std::lock_guard<std::recursive_mutex> lock(entries_mutex_);
-        // By id, not by position: once the ring is full, every new entry pushes the oldest out.
+        // By id, not by position: once the list is full, every new entry pushes the oldest out. The grouped rows, so
+        // an error that comes every frame asks once.
         const auto first_id = uint64_t(first_unnotified_id_.load());
-        errors_count = uint64_t(std::count_if(entries_.begin(),
-                                              entries_.end(),
+        errors_count = uint64_t(std::count_if(grouped_.begin(),
+                                              grouped_.end(),
                                               [this, first_id](const log_entry& entry)
                                               {
-                                                  return entry.id >= first_id && entry.level == level::err &&
+                                                  return entry.notice_id >= first_id && entry.level == level::err &&
                                                          is_source_shown(entry);
                                               }));
         first_unnotified_id_ = NO_ENTRY_ID;
@@ -371,8 +495,8 @@ void console_log_panel::draw_ui(rtti::context& ctx)
     const ImVec2 list_size(0.0f, ImMax(ImGui::GetContentRegionAvail().y * CONSOLE_LIST_HEIGHT_SHARE, CONSOLE_LIST_MIN_HEIGHT));
     if(ImGui::BeginChild("##log_list", list_size, ImGuiChildFlags_ResizeY))
     {
-        draw_list_context_menu();
         draw_log_list(entries);
+        draw_list_context_menu(entries);
     }
     ImGui::EndChild();
     const ImVec2 details_size(0.0f, ImMax(ImGui::GetContentRegionAvail().y, CONSOLE_DETAILS_MIN_HEIGHT));
@@ -391,6 +515,7 @@ void console_log_panel::draw_toolbar()
         panel_toolbar::separator();
         draw_search_field();
         panel_toolbar::align_right();
+        draw_repeats_toggle();
         draw_level_filters();
     }
     panel_toolbar::end_strip();
@@ -420,6 +545,18 @@ void console_log_panel::draw_search_field()
     ImGui::DrawFilterWithHint(filter_, ICON_MDI_MAGNIFY " Search...", width);
     ImGui::DrawItemActivityOutline();
     panel_toolbar::end_field();
+}
+
+void console_log_panel::draw_repeats_toggle()
+{
+    if(panel_toolbar::filter_toggle("##repeats",
+                                    ICON_MDI_COUNTER,
+                                    groups_repeats_,
+                                    CONSOLE_REPEATS_TOGGLE_COLOR,
+                                    "Show a warning or an error that repeats once, with how often it was logged."))
+    {
+        groups_repeats_ = !groups_repeats_;
+    }
 }
 
 void console_log_panel::draw_level_filters()
@@ -463,14 +600,44 @@ void console_log_panel::draw_device_system_filter()
     }
 }
 
-void console_log_panel::draw_list_context_menu()
+void console_log_panel::draw_list_context_menu(const display_entries_t& entries)
 {
+    const auto copy_selected = [&]()
+    {
+        ImGui::SetClipboardText(make_log_text(*selected_log_).c_str());
+    };
+    if(selected_log_ && ImGui::IsWindowFocused() && ImGui::IsCombinationKeyPressed(shortcuts::copy))
+    {
+        copy_selected();
+    }
     if(!ImGui::BeginPopupContextWindow(nullptr, ImGuiPopupFlags_MouseButtonRight))
     {
         return;
     }
     {
         ImGui::ContextMenuStyleScope style_scope;
+        if(ImGui::MenuItemIcon(ICON_MDI_CONTENT_COPY,
+                               "Copy",
+                               ImGui::GetKeyCombinationName(shortcuts::copy).c_str(),
+                               selected_log_.has_value()))
+        {
+            copy_selected();
+        }
+        if(ImGui::MenuItemIcon(ICON_MDI_CONTENT_COPY, "Copy All Shown", nullptr, !entries.empty()))
+        {
+            std::string text;
+            for(const auto& entry : entries)
+            {
+                text += make_log_text(entry) + "\n";
+            }
+            ImGui::SetClipboardText(text.c_str());
+        }
+        const bool has_script = selected_log_ && !selected_log_->source.filename.empty();
+        if(ImGui::MenuItemIcon(ICON_MDI_OPEN_IN_NEW, "Open Script", nullptr, has_script))
+        {
+            open_script_source(selected_log_->source);
+        }
+        ImGui::Separator();
         if(ImGui::MenuItemIcon(ICON_MDI_DELETE_SWEEP, "Clear"))
         {
             clear_log();
@@ -519,13 +686,14 @@ void console_log_panel::draw_log_row(const log_entry& entry, int row_index)
     const bool is_selected = selected_log_ && selected_log_->id == entry.id;
     draw_log_row_background(row_rect, row_index, is_selected, ImGui::IsItemHovered());
     draw_log_line(entry, row_rect);
-    if(ImGui::IsItemClicked())
+    // The menu a right click opens acts on the row under it.
+    if(ImGui::IsItemClicked() || ImGui::IsItemClicked(ImGuiMouseButton_Right))
     {
         select_log(entry);
     }
     if(ImGui::IsItemDoubleClicked())
     {
-        open_log(entry);
+        open_script_source(entry.source);
     }
 }
 
@@ -553,32 +721,70 @@ void console_log_panel::draw_details()
         ImGui::TextDisabled("%s", "Select a log to see it in full.");
         return;
     }
-    const log_entry& entry = *selected_log_;
-    const string_view_t message(entry.formatted.data(), entry.formatted.size());
-    // The source is a link: a script opens at its line in the workspace.
-    const bool has_source = !entry.source.filename.empty();
-    const std::string source = has_source ? fmt::format("{0}() (at [{1}:{2}]({1}:{2}))",
-                                                        entry.source.funcname,
-                                                        entry.source.filename,
-                                                        entry.source.line)
-                                          : std::string{};
-    const std::string description = fmt::format("{}{}", message, source);
-    ImGui::MarkdownConfig config{};
-    config.linkCallback = [&](const char* link, uint32_t link_length)
+    const log_entry* row = groups_repeats_ ? find_grouped(*selected_log_) : nullptr;
+    if(row != nullptr && row->repeat_count > 1)
     {
-        open_log_in_environment(fs::path(entry.source.filename), entry.source.line);
-    };
-    ImGui::Markdown(description.data(), int32_t(description.size()), config);
+        ImGui::TextDisabled("Logged %u times, the last time at %s.",
+                            row->repeat_count,
+                            format_timestamp(row->last_logged_at).c_str());
+    }
+    ImGui::PushTextWrapPos(0.0f);
+    for(size_t i = 0; i < selected_lines_.size(); ++i)
+    {
+        ImGui::PushID(int(i));
+        draw_detail_line(selected_lines_[i]);
+        ImGui::PopID();
+    }
+    ImGui::PopTextWrapPos();
+}
+
+void console_log_panel::draw_detail_line(const detail_line& line)
+{
+    ImGui::TextUnformatted(line.text.c_str());
+    if(line.script.filename.empty())
+    {
+        return;
+    }
+    const std::string label = make_log_source_label(line.script);
+    const bool is_wrapped = ImGui::GetItemRectSize().y > ImGui::GetTextLineHeight() * 1.5f;
+    if(!is_wrapped)
+    {
+        ImGui::SameLine();
+        if(ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(label.c_str()).x)
+        {
+            ImGui::NewLine();
+        }
+    }
+    if(ImGui::TextLink(label.c_str()))
+    {
+        open_script_source(line.script);
+    }
+    ImGui::SetItemTooltipEx("%s", line.script.filename.c_str());
 }
 
 void console_log_panel::select_log(const log_entry& entry)
 {
     selected_log_ = entry;
-}
-
-void console_log_panel::open_log(const log_entry& entry)
-{
-    open_log_in_environment(entry.source.filename, entry.source.line);
+    selected_lines_.clear();
+    std::istringstream lines(get_log_text(entry));
+    std::string line;
+    while(std::getline(lines, line))
+    {
+        const auto frame = dotnet::extract_relevant_stack_frame(line);
+        if(is_script_source(frame.file_name))
+        {
+            // The link stands for the path: the text keeps what comes before it, "at Player.OnUpdate() in".
+            selected_lines_.push_back({line.substr(0, line.find(frame.file_name)), {frame.file_name, {}, frame.line}});
+        }
+        else
+        {
+            selected_lines_.push_back({line, {}});
+        }
+    }
+    if(!entry.source.filename.empty())
+    {
+        selected_lines_.push_back({fmt::format("Logged in {}() at", entry.source.funcname), entry.source});
+    }
 }
 
 void console_log_panel::on_play()

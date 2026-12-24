@@ -6,6 +6,7 @@
 #include "../panel_toolbar.h"
 #include "../panels_defs.h"
 
+#include <editor/format/format_timestamp.h>
 #include <editor/imgui/integration/imgui.h>
 #include <editor/imgui/integration/imgui_context_menu_style.h>
 #include <editor/imgui/integration/imgui_style.h>
@@ -17,9 +18,6 @@
 #include <logging/logging.h>
 
 #include <algorithm>
-#include <ctime>
-#include <iomanip>
-#include <sstream>
 
 namespace unravel
 {
@@ -74,20 +72,6 @@ constexpr float ROW_CATEGORY_COLUMN = 5.6f;
 constexpr ImU32 ROW_STRIPE_COLOR = IM_COL32(255, 255, 255, 7);
 constexpr float ROW_HOVERED_ALPHA = 0.45f;
 constexpr float LIST_MIN_HEIGHT = 6.0f;
-
-auto format_timestamp(std::chrono::system_clock::time_point tp) -> std::string
-{
-    const auto time = std::chrono::system_clock::to_time_t(tp);
-    std::tm local_tm{};
-#ifdef _WIN32
-    localtime_s(&local_tm, &time);
-#else
-    localtime_r(&time, &local_tm);
-#endif
-    std::ostringstream oss;
-    oss << std::put_time(&local_tm, "%H:%M:%S");
-    return oss.str();
-}
 
 auto find_category(const std::string& key) -> size_t
 {

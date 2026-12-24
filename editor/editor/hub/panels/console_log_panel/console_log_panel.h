@@ -13,7 +13,9 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace unravel
@@ -33,14 +35,24 @@ public:
 
     struct log_entry
     {
+        /// The time and the message, as the list and the search read them.
         mem_buf formatted;
 
         level::level_enum level{level::off};
+        /// The script line that logged it. Empty for a log of the engine's or the editor's own code: a line of that
+        /// tells the user nothing.
         log_source source;
 
         uint64_t id{};
         /// A device system's line of a game on a device ([Device System]), hidden until asked for.
         bool is_device_system{};
+
+        /// How many times it was logged, for a row that stands for its repeats.
+        uint32_t repeat_count{1};
+        /// When it was logged, the last time for a row that stands for its repeats.
+        std::chrono::system_clock::time_point last_logged_at{};
+        /// The id of the log that asks for the error toast: its own, or the first repeat after a quiet while.
+        uint64_t notice_id{};
     };
 
     struct log_snapshot_entry
@@ -85,9 +97,22 @@ public:
 private:
     using level_counts_t = std::array<size_t, size_t(level::n_levels)>;
 
+    /// A line of the selected log, and the script line it names, such as a frame of a stack trace.
+    struct detail_line
+    {
+        std::string text;
+        /// Without a file for a line that names none.
+        log_source script;
+    };
+
+    /// Adds the log to the rows of the grouped list: to the row of a warning or an error that reads the same, else as a
+    /// row of its own. Called under entries_mutex_.
+    void add_grouped(const log_entry& entry);
+    /// The row of the grouped list the log is, null once it left the list. Called under entries_mutex_.
+    auto find_grouped(const log_entry& entry) const -> const log_entry*;
+
     void select_log(const log_entry& entry);
     void clear_log();
-    void open_log(const log_entry& entry);
     auto has_new_entries() const -> bool;
     void set_has_new_entries(bool val);
 
@@ -104,13 +129,15 @@ private:
     void draw_toolbar();
     void draw_clear_controls();
     void draw_search_field();
+    void draw_repeats_toggle();
     void draw_level_filters();
     /// The device system toggle, once a game on a device logged such lines.
     void draw_device_system_filter();
     void draw_log_list(const display_entries_t& entries);
     void draw_log_row(const log_entry& entry, int row_index);
-    void draw_list_context_menu();
+    void draw_list_context_menu(const display_entries_t& entries);
     void draw_details();
+    void draw_detail_line(const detail_line& line);
 
     std::array<bool, size_t(level::n_levels)> enabled_categories_{};
     /// How many entries of each level the buffer holds, whatever the level toggles and the search say;
@@ -122,8 +149,16 @@ private:
     size_t device_system_count_{};
 
     mutable std::recursive_mutex entries_mutex_;
-    ///
+    /// Every log since the last clear, the newest 1024.
     entries_t entries_;
+    /// The same with a warning or an error that repeats in one row, at the place of the first, so one that comes every
+    /// frame pushes nothing out.
+    std::deque<log_entry> grouped_;
+    static constexpr size_t MAX_GROUPED_ENTRIES = 1024;
+    /// The row of grouped_ a warning or an error counts in, by what its repeats share (make_log_repeat_key).
+    std::unordered_map<std::string, log_entry*> repeat_rows_;
+    /// Whether the list shows grouped_ or entries_.
+    bool groups_repeats_{true};
     /// The newest MAX_HISTORY_ENTRIES entries whatever the console cleared since, for readers that are
     /// not the panel (snapshot_logs): a play start or a recompile must not hide the lines before it.
     std::deque<log_snapshot_entry> history_;
@@ -140,6 +175,7 @@ private:
 
     uint64_t current_id_{};
     hpp::optional<log_entry> selected_log_{};
+    std::vector<detail_line> selected_lines_;
 
     bool clear_on_play_{true};
     bool clear_on_recompile_{true};

@@ -208,6 +208,11 @@ override paths (`unravel-prefabs`).
   `render_panel` opens the window with `get_window_flags()` and calls `draw_ui`;
   `set_visible_force` / `hold_visible_force` keep a hidden view rendering for captures. The
   other windows are plain classes that `panel.cpp` draws, most of them with their view name.
+- The Console shows warnings and errors that read the same as one row with a count
+  (`console_log_panel`, Group Repeats); the history the MCP log tools read keeps every line.
+- The Console, its copied text and the status bar name where a log was made only when a script made it
+  (user rule: a line in the engine's own code tells a user nothing). `logs_get_recent` names it for
+  every log; `Log.txt` for none. A message says by itself what went wrong and with what.
 - The viewports drive scenes: `scene_panel` updates its own scene (editor camera and
   editor-only entities) and the prefab scene while visible; `game_panel` updates the game
   scene every frame and renders it while visible or forced.
