@@ -345,9 +345,9 @@ struct editor_actions
     static auto get_play_state(rtti::context& ctx) -> play_state_info;
     static auto set_play_active(rtti::context& ctx,
                                 bool active,
-                                bool allow_splash = true,
+                                bool allow_splash,
                                 std::string* error = nullptr) -> bool;
-    static auto toggle_play(rtti::context& ctx, bool allow_splash = true, std::string* error = nullptr) -> bool;
+    static auto toggle_play(rtti::context& ctx, bool allow_splash, std::string* error = nullptr) -> bool;
     static auto set_play_paused(rtti::context& ctx, bool paused, std::string* error = nullptr) -> bool;
     static auto skip_play_frame(rtti::context& ctx, std::string* error = nullptr) -> bool;
 

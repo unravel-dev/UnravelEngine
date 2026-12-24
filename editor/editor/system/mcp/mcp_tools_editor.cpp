@@ -742,11 +742,10 @@ void register_editor_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "play_set_active",
          .description =
-             "Enter or exit play mode. Entering is blocked while scripts have compile errors. allow_splash "
-             "(default true) shows the project's splash screen first when it has one; false starts the "
-             "game at once.",
+             "Enter or exit play mode. Entering is blocked while scripts have compile errors. The game starts "
+             "at once; allow_splash:true shows the project's splash screen first when it has one.",
          .input_schema_json =
-             R"({"type":"object","properties":{"active":{"type":"boolean"},"allow_splash":{"type":"boolean"}},"required":["active"]})",
+             R"({"type":"object","properties":{"active":{"type":"boolean"},"allow_splash":{"type":"boolean","default":false}},"required":["active"]})",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
              {
@@ -755,7 +754,7 @@ void register_editor_tools(mcp_tool_registry& registry)
                  {
                      return {.text = "Missing active", .is_error = true};
                  }
-                 bool allow_splash = true;
+                 bool allow_splash = false;
                  read_bool(args, "allow_splash", allow_splash);
                  std::string error;
                  if(!editor_actions::set_play_active(ctx, active, allow_splash, &error))

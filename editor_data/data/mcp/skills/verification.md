@@ -56,9 +56,8 @@ live, not to build the scene.
 
 1. Move the game's Main Camera entity (scene_set_transforms_batch, WORLD pose)
    to frame the target - BEFORE entering play.
-2. play_set_active {"active":true} (allow_splash:false skips the splash
-   screen); editor_wait_for {"play_phase":"running"} returns once the
-   simulation runs - capture after that.
+2. play_set_active {"active":true}; editor_wait_for {"play_phase":"running"}
+   returns once the simulation runs - capture after that.
 3. viewport_capture_game (it renders the game view itself, even with the Game
    tab hidden). width + height (e.g. 1280 x 720) capture at that resolution
    and restore the previous size afterwards; viewport_set_render_size
