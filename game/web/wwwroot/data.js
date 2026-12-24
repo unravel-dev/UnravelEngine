@@ -243,12 +243,11 @@ export async function fetchWithRetry(request, wait) {
   throw failure;
 }
 
-/// The engine options a page address may pass on to a game anyone can open: the ones that change what a run shows
-/// or logs, and nothing that names a folder, a file or a debug view. Each with whether a value follows it.
+/// The engine options a page address may pass on to a game anyone can open: the ones that change how a run
+/// is shown, and nothing that names a folder, a file or a debug view. Each with whether a value follows it.
 const PUBLIC_ARGUMENTS = Object.freeze({
   '--gfx-stats': false,
   '--novsync': false,
-  '--log-level': true,
   '--max-fps': true,
 });
 

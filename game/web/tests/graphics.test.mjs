@@ -139,8 +139,8 @@ test('the address forces an API the build ships, and nothing else', () => {
 });
 
 test('the page reads the forced API from graphics= or the engine arguments and passes its own', () => {
-  assert.deepEqual(readGraphicsArguments('?graphics=webgl2&arg=--log-level&arg=trace'),
-    { args: ['--log-level', 'trace'], forced: WEBGL2 });
+  assert.deepEqual(readGraphicsArguments('?graphics=webgl2&arg=--max-fps&arg=30'),
+    { args: ['--max-fps', '30'], forced: WEBGL2 });
   assert.deepEqual(readGraphicsArguments('?arg=--graphics&arg=webgl2&arg=--novsync'), { args: ['--novsync'], forced: WEBGL2 });
   assert.deepEqual(readGraphicsArguments('?arg=--graphics=webgpu&arg=--graphics-fallback&arg=forced'), { args: [], forced: WEBGPU });
   assert.deepEqual(readGraphicsArguments('?graphics=vulkan'), { args: [], forced: null });

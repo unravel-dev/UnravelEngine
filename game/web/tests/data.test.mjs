@@ -238,11 +238,11 @@ test('a request is tried again while the network or the host has a passing probl
 });
 
 test('a page on this computer passes every argument on, a published one only the harmless ones', () => {
-  const given = ['--gfx-stats', '--appdata', '/elsewhere', '--log-level', 'trace', '--debug-pass=3', '--max-fps=30'];
+  const given = ['--gfx-stats', '--appdata', '/elsewhere', '--max-fps', '30', '--debug-pass=3', '--max-fps=60'];
   assert.deepEqual(filterArguments(given, '127.0.0.1'), given);
   assert.deepEqual(filterArguments(given, 'localhost'), given);
-  assert.deepEqual(filterArguments(given, 'game.example.com'), ['--gfx-stats', '--log-level', 'trace', '--max-fps=30']);
-  assert.deepEqual(filterArguments(['--log-level'], 'game.example.com'), ['--log-level']);
+  assert.deepEqual(filterArguments(given, 'game.example.com'), ['--gfx-stats', '--max-fps', '30', '--max-fps=60']);
+  assert.deepEqual(filterArguments(['--max-fps'], 'game.example.com'), ['--max-fps']);
 });
 
 test('the option that names memory is never taken from an address', () => {

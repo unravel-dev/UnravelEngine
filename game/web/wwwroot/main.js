@@ -6,7 +6,7 @@
 // download, or tells them once the game runs. For WebGPU the page creates the device, because bgfx cannot wait for it
 // inside the engine without JSPI or Asyncify, which the .NET runtime does not use; the engine hands it to bgfx. For
 // WebGL 2 bgfx creates the context on the canvas itself. The engine's arguments come from the page's address, one per
-// arg= (index.html?arg=--log-level&arg=trace), with the graphics API the page chose; graphics=webgl2 in the address
+// arg= (index.html?arg=--max-fps&arg=30), with the graphics API the page chose; graphics=webgl2 in the address
 // starts WebGL 2 where the build ships it. A page that is not served from this computer passes on only the arguments
 // that are harmless in a published game (data.js, filterArguments).
 //
