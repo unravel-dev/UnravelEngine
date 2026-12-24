@@ -9,13 +9,16 @@ From the repository root:
     python .agents/skills/unravel-editor-mcp/scripts/editor_ctl.py stop --port N
 
 `start` refuses a port that already answers and records the pid it started; `stop` ends only
-that recorded pid and what it started, never another editor. The pid file and the editor's
-console output live in <temp>/unravel-editor-ctl/. vsync stays on unless --novsync (GPU timing
-only): an uncapped editor slows the builds and test runs beside it.
+that editor and what it started, never another one. An editor that restarts itself (a project
+with another renderer or physics backend) goes on under a new pid on Windows: `wait`, `call` and
+`stop` record the editor that names the recorded pid as the one it replaced. The pid file and
+the editor's console output live in <temp>/unravel-editor-ctl/. vsync stays on unless --novsync
+(GPU timing only): an uncapped editor slows the builds and test runs beside it.
 """
 
 import argparse
 import base64
+import ctypes
 import json
 import os
 import signal
@@ -32,6 +35,11 @@ EDITOR_EXECUTABLE = "unravel-editor.exe" if os.name == "nt" else "unravel-editor
 HEALTH_TIMEOUT_SECONDS = 2
 HEALTH_POLL_SECONDS = 2
 STOP_WAIT_SECONDS = 30
+# What a restarted editor's command line names the process it replaced with (RESTART_FROM_PID_PREFIX in
+# engine/core/process/startup_arguments.h).
+RESTART_FROM_PID_PREFIX = "--restart-from-pid="
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+STILL_ACTIVE = 259
 
 
 def get_pid_file(port: int) -> Path:
@@ -47,11 +55,28 @@ def is_healthy(port: int) -> bool:
         return False
 
 
+def is_editor_alive_on_windows(pid: int) -> bool:
+    """Whether this pid is a running editor: Windows gives the pid of an ended process to new ones."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    process = ctypes.c_void_p(kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid))
+    if not process:
+        return False
+    try:
+        exit_code = ctypes.c_ulong()
+        kernel32.GetExitCodeProcess(process, ctypes.byref(exit_code))
+        path = ctypes.create_unicode_buffer(32768)
+        size = ctypes.c_ulong(len(path))
+        kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size))
+        return exit_code.value == STILL_ACTIVE and Path(path.value).name.lower() == EDITOR_EXECUTABLE
+    finally:
+        kernel32.CloseHandle(process)
+
+
 def is_process_alive(pid: int) -> bool:
-    """Whether a process with this pid runs."""
+    """Whether the editor with this pid runs."""
     if os.name == "nt":
-        listing = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/NH"], capture_output=True, text=True)
-        return str(pid) in listing.stdout
+        return is_editor_alive_on_windows(pid)
     try:
         os.kill(pid, 0)
     except OSError:
@@ -59,13 +84,33 @@ def is_process_alive(pid: int) -> bool:
     return True
 
 
+def find_replacement(pid: int) -> int:
+    """The running editor that replaced this pid when it restarted, or 0. Elsewhere than on Windows a restart
+    keeps the pid."""
+    if os.name != "nt":
+        return 0
+    query = ("Get-CimInstance Win32_Process -Filter \"Name='%s'\" | "
+             "ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.CommandLine }" % EDITOR_EXECUTABLE)
+    listing = subprocess.run(["powershell", "-NoProfile", "-Command", query], capture_output=True, text=True)
+    for line in listing.stdout.splitlines():
+        fields = line.split()
+        if RESTART_FROM_PID_PREFIX + str(pid) in fields:
+            return int(fields[0])
+    return 0
+
+
 def get_recorded_pid(port: int) -> int:
-    """The pid this script started on the port and that still runs, or 0."""
+    """The pid of the editor this script started on the port, while it runs, or 0. Follows the editor through a
+    restart and records its new pid."""
     pid_file = get_pid_file(port)
     if not pid_file.exists():
         return 0
     pid = int(pid_file.read_text().strip())
-    return pid if is_process_alive(pid) else 0
+    while pid and not is_process_alive(pid):
+        pid = find_replacement(pid)
+        if pid:
+            pid_file.write_text(str(pid))
+    return pid
 
 
 def start(arguments: argparse.Namespace) -> int:
@@ -104,6 +149,7 @@ def wait(arguments: argparse.Namespace) -> int:
     deadline = time.time() + arguments.timeout
     while time.time() < deadline:
         if is_healthy(arguments.port):
+            get_recorded_pid(arguments.port)
             print("healthy")
             return 0
         time.sleep(HEALTH_POLL_SECONDS)
@@ -120,6 +166,7 @@ def write_images(content: list, image_path: str) -> None:
 
 
 def call(arguments: argparse.Namespace) -> int:
+    get_recorded_pid(arguments.port)
     tool_arguments = json.loads(arguments.arguments) if arguments.arguments else {}
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": arguments.tool, "arguments": tool_arguments}}
@@ -146,10 +193,15 @@ def stop(arguments: argparse.Namespace) -> int:
     if not pid_file.exists():
         print("no editor recorded for port %d" % arguments.port)
         return 1
-    pid = int(pid_file.read_text().strip())
-    if not is_process_alive(pid):
+    recorded = int(pid_file.read_text().strip())
+    pid = get_recorded_pid(arguments.port)
+    if not pid:
         pid_file.unlink()
-        print("editor pid %d had already ended" % pid)
+        print("editor pid %d had already ended" % recorded)
+        if is_healthy(arguments.port):
+            print("another editor answers on port %d and nothing shows that it is yours, so it was left running"
+                  % arguments.port)
+            return 1
         return 0
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=False)

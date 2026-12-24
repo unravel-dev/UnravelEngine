@@ -81,10 +81,11 @@ MCP captures show only the Scene and Game views. For panels, inspectors and popu
 python .agents/skills/unravel-editor-mcp/scripts/editor_ctl.py stop --port 27391
 ```
 
-`stop` ends only the pid `start` recorded for that port, with what it started (shader
-compiles, script builds). List the editor processes again to confirm none of yours is left: after
-a restart into another renderer or physics backend, the one with your `--mcp-port` in its command
-line has another pid, and `stop` does not end it. Then read the errors of the run:
+`stop` ends only the editor `start` recorded for that port, with what it started (shader
+compiles, script builds), also after a restart into another renderer or physics backend gave it
+another pid. When it prints that another editor answers on the port, it could not tell that one is
+yours and left it running. List the editor processes again to confirm none of yours is left. Then
+read the errors of the run:
 
 ```bash
 grep -E "\[(error|critical)\]" <repo>/build/RelWithDebInfo/bin/Log.txt
