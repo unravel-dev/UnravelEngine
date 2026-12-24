@@ -48,7 +48,13 @@ Glue and API:
   `safe_get_component<T>`, destroys through the destroy bindings, and finds and makes entities in
   `get_script_scene()` (`script_glue_common.h`): the game scene, or the scene whose authoring code runs
   (gizmo hooks, OnValidate, a command: an open prefab's). A binding that reads `ecs::get_scene()`
-  itself misses the prefab and fails with "Entity is invalid."
+  itself misses the prefab and fails with "The entity is gone".
+- C# knows no entity by id 0 alone (`Entity.Invalid`), never `entt::null`: an id goes to C# through
+  `to_script_entity(handle)` and comes back through `from_script_entity(registry, id)`
+  (`script_interop.h`), or `target == Entity.Invalid` is false for a reference nobody set. Id 0 is a
+  reserved entity of every scene, so a handle made from it without the helper is valid.
+- An exception a script throws is logged with `script_system::log_script_exception(e, script, owner)`,
+  in C# with `ScriptComponent.Describe()` or `DescribeOwner(script)`, so the line names the script and its entity.
 - The script scene observer (`script_scene_observer.h`) hears those calls, and
   `scene_change_recorder` builds an undo step from them alone. A binding that writes scene state any
   other way is missed by the record; the recorder's `check_whole_scene` names such a write (suite

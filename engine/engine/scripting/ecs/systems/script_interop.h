@@ -213,3 +213,20 @@ dotnet_register_converter_for_pod(math::quat, dotnetpp_backend::managed_interfac
 dotnet_register_converter_for_pod(math::color, dotnetpp_backend::managed_interface::color);
 dotnet_register_converter_for_pod(math::bbox, dotnetpp_backend::managed_interface::bbox);
 
+namespace unravel
+{
+
+/// The id C# knows @p entity by: Entity.Invalid (id 0) for none or a destroyed one.
+inline auto to_script_entity(const entt::handle& entity) -> entt::entity
+{
+    return entity ? entity.entity() : entt::entity(0);
+}
+
+/// The entity of @p registry that C# knows by @p id; an empty handle for Entity.Invalid.
+template<typename Registry>
+auto from_script_entity(Registry& registry, entt::entity id) -> entt::basic_handle<Registry>
+{
+    return id == entt::entity(0) ? entt::basic_handle<Registry>{} : entt::basic_handle<Registry>(registry, id);
+}
+
+} // namespace unravel

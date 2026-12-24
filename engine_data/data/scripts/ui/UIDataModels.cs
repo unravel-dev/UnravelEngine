@@ -942,13 +942,11 @@ namespace Unravel.Core
                         binding.method.Invoke(binding.target, BuildArguments(binding.method, ev, arguments));
                     }
                 }
-                catch (TargetInvocationException ex)
-                {
-                    Log.Exception(ex.InnerException ?? ex, $"UI event handler {binding.method?.Name}");
-                }
                 catch (Exception ex)
                 {
-                    Log.Exception(ex, $"UI event handler {binding.method?.Name}");
+                    Exception thrown = ex is TargetInvocationException ? ex.InnerException ?? ex : ex;
+                    string handler = (binding.method ?? binding.handler?.Method)?.Name;
+                    Log.Exception(thrown, $"UI event handler {handler}{ScriptComponent.DescribeOwner(binding.script)}");
                 }
             }
         }

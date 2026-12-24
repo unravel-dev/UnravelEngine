@@ -14,7 +14,7 @@ auto internal_m2n_two_bone_ik_get_target(entt::entity id) -> entt::entity
 {
     if(auto comp = safe_get_component<two_bone_ik_component>(id))
     {
-        return comp->target ? comp->target.entity() : entt::entity(0);
+        return to_script_entity(comp->target);
     }
     return entt::entity(0);
 }
@@ -31,7 +31,7 @@ auto internal_m2n_two_bone_ik_get_pole(entt::entity id) -> entt::entity
 {
     if(auto comp = safe_get_component<two_bone_ik_component>(id))
     {
-        return comp->pole ? comp->pole.entity() : entt::entity(0);
+        return to_script_entity(comp->pole);
     }
     return entt::entity(0);
 }
@@ -160,7 +160,7 @@ auto internal_m2n_chain_ik_get_target(entt::entity id) -> entt::entity
 {
     if(auto comp = safe_get_component<chain_ik_component>(id))
     {
-        return comp->target ? comp->target.entity() : entt::entity(0);
+        return to_script_entity(comp->target);
     }
     return entt::entity(0);
 }
@@ -177,7 +177,7 @@ auto internal_m2n_chain_ik_get_pole(entt::entity id) -> entt::entity
 {
     if(auto comp = safe_get_component<chain_ik_component>(id))
     {
-        return comp->pole ? comp->pole.entity() : entt::entity(0);
+        return to_script_entity(comp->pole);
     }
     return entt::entity(0);
 }
@@ -357,7 +357,7 @@ auto internal_m2n_look_at_ik_get_target(entt::entity id) -> entt::entity
 {
     if(auto comp = safe_get_component<look_at_ik_component>(id))
     {
-        return comp->target ? comp->target.entity() : entt::entity(0);
+        return to_script_entity(comp->target);
     }
     return entt::entity(0);
 }
@@ -554,7 +554,7 @@ auto internal_m2n_foot_ik_get_left_foot(entt::entity id) -> entt::entity
 {
     if(auto comp = safe_get_component<foot_ik_component>(id))
     {
-        return comp->left_foot ? comp->left_foot.entity() : entt::entity(0);
+        return to_script_entity(comp->left_foot);
     }
     return entt::entity(0);
 }
@@ -571,7 +571,7 @@ auto internal_m2n_foot_ik_get_right_foot(entt::entity id) -> entt::entity
 {
     if(auto comp = safe_get_component<foot_ik_component>(id))
     {
-        return comp->right_foot ? comp->right_foot.entity() : entt::entity(0);
+        return to_script_entity(comp->right_foot);
     }
     return entt::entity(0);
 }
@@ -588,7 +588,7 @@ auto internal_m2n_foot_ik_get_pelvis(entt::entity id) -> entt::entity
 {
     if(auto comp = safe_get_component<foot_ik_component>(id))
     {
-        return comp->pelvis ? comp->pelvis.entity() : entt::entity(0);
+        return to_script_entity(comp->pelvis);
     }
     return entt::entity(0);
 }

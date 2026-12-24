@@ -180,14 +180,14 @@ void script_component::on_joint_break(entt::handle joint,
                          // Entity.Invalid (id 0) stands for no body and for a destroyed one, as everywhere in C#.
                          method(obj,
                                 joint.entity(),
-                                body_a ? body_a.entity() : entt::entity(0),
-                                body_b ? body_b.entity() : entt::entity(0),
+                                to_script_entity(body_a),
+                                to_script_entity(body_b),
                                 force,
                                 torque);
                      }
                      catch(const dotnet::exception& e)
                      {
-                         script_system::log_exception(e);
+                         script_system::log_script_exception(e, obj, get_owner());
                      }
                  });
 }
@@ -218,7 +218,7 @@ void script_component::on_destructible_break(const destructible_break& record)
                      }
                      catch(const dotnet::exception& e)
                      {
-                         script_system::log_exception(e);
+                         script_system::log_script_exception(e, obj, get_owner());
                      }
                  });
 }
@@ -254,7 +254,7 @@ void script_component::enable(script_object& script_obj, bool check_order)
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 
@@ -287,7 +287,7 @@ void script_component::disable(script_object& script_obj, bool check_order)
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 
@@ -313,7 +313,7 @@ void script_component::create(script_object& script_obj)
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 void script_component::start(script_object& script_obj)
@@ -336,7 +336,7 @@ void script_component::start(script_object& script_obj)
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 
@@ -355,7 +355,7 @@ void script_component::destroy(script_object& script_obj)
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 
@@ -369,11 +369,11 @@ void script_component::set_entity(const dotnet::object& obj, entt::handle e)
     {
         auto method =
             dotnet::make_method_invoker<void(entt::entity)>(engine_script_cache().set_entity_method, false);
-        method(obj, e.entity());
+        method(obj, to_script_entity(e));
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 
@@ -388,7 +388,7 @@ void script_component::on_sensor_enter(const dotnet::object& obj, entt::handle o
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 
@@ -406,7 +406,7 @@ void script_component::on_sensor_exit(const dotnet::object& obj,
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 
@@ -448,7 +448,7 @@ void script_component::on_animation_event(const dotnet::object& obj, const anima
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 
@@ -471,15 +471,16 @@ void script_component::send_particle_events(const dotnet::method& method,
     safe_foreach(script_components_,
                  [&](auto& script)
                  {
+                     auto obj = script.pinned->get_object();
                      try
                      {
                          auto invoke = dotnet::make_method_invoker<void(
                              entt::entity, const std::vector<dotnetpp_backend::managed_interface::particle_event>&)>(method, false);
-                         invoke(script.pinned->get_object(), emitter, events);
+                         invoke(obj, emitter, events);
                      }
                      catch(const dotnet::exception& e)
                      {
-                         script_system::log_exception(e);
+                         script_system::log_script_exception(e, obj, get_owner());
                      }
                  });
 }
@@ -497,7 +498,7 @@ void script_component::on_collision_enter(const dotnet::object& obj,
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 
@@ -515,7 +516,7 @@ void script_component::on_collision_exit(const dotnet::object& obj,
     }
     catch(const dotnet::exception& e)
     {
-        script_system::log_exception(e);
+        script_system::log_script_exception(e, obj, get_owner());
     }
 }
 

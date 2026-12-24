@@ -142,9 +142,9 @@ auto encode_variants(const Rml::VariantList& variants) -> std::string
     return text;
 }
 
-void log_script_exception(const char* what, const dotnet::exception& e)
+void log_data_model_exception(const char* what, const dotnet::exception& e)
 {
-    APPLOG_ERROR("UI data model {}: {}", what, e.what());
+    script_system::log_exception(e, fmt::format("UI data model {}", what));
 }
 
 //-------------------------------------------------------------------------
@@ -168,7 +168,7 @@ public:
         }
         catch(const dotnet::exception& e)
         {
-            log_script_exception("read", e);
+            log_data_model_exception("read", e);
             return false;
         }
     }
@@ -186,7 +186,7 @@ public:
         }
         catch(const dotnet::exception& e)
         {
-            log_script_exception("write", e);
+            log_data_model_exception("write", e);
         }
         return false;
     }
@@ -200,7 +200,7 @@ public:
         }
         catch(const dotnet::exception& e)
         {
-            log_script_exception("size", e);
+            log_data_model_exception("size", e);
             return 0;
         }
     }
@@ -242,7 +242,7 @@ auto managed_variable_definition::Child(void* ptr, const Rml::DataAddressEntry& 
     }
     catch(const dotnet::exception& e)
     {
-        log_script_exception("member", e);
+        log_data_model_exception("member", e);
         return {};
     }
 }
@@ -318,7 +318,7 @@ void dispatch_model_event(entt::entity owner,
     }
     catch(const dotnet::exception& e)
     {
-        log_script_exception("event", e);
+        log_data_model_exception("event", e);
     }
 }
 
@@ -333,7 +333,7 @@ auto call_model_transform(entt::entity owner, const std::string& name, const Rml
     }
     catch(const dotnet::exception& e)
     {
-        log_script_exception("transform", e);
+        log_data_model_exception("transform", e);
         return false;
     }
 }
@@ -477,7 +477,7 @@ void dispatch_inline_event(const std::string& handler, Rml::Event& event)
     }
     catch(const dotnet::exception& e)
     {
-        log_script_exception("inline handler", e);
+        log_data_model_exception("inline handler", e);
     }
 }
 

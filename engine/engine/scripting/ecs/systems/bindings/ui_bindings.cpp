@@ -365,7 +365,7 @@ void dispatch_ui_event(const Rml::Event& event, Rml::Element& target, Rml::Eleme
     }
     catch(const dotnet::exception& e)
     {
-        APPLOG_ERROR("C# exception dispatching UI event: {}", e.what());
+        script_system::log_exception(e, fmt::format("UI event '{}' on '{}'", event.GetType(), current.GetId()));
     }
 }
 

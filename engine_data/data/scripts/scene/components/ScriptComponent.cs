@@ -123,6 +123,32 @@ namespace Unravel.Core
             }
         }
 
+        /// <summary>
+        /// The script as an error names it: its type and its entity. The type alone when the entity is gone, and off
+        /// the main thread, which cannot ask for the name.
+        /// </summary>
+        internal string Describe()
+        {
+            string type = GetType().FullName;
+            try
+            {
+                return owner.IsValid() ? $"{type} on '{owner.name}'" : type;
+            }
+            catch (Exception)
+            {
+                return type;
+            }
+        }
+
+        /// <summary>
+        /// What an error's text adds to a call to name the script it belongs to, " of Player on 'Hero'". Empty for
+        /// a call of no script.
+        /// </summary>
+        internal static string DescribeOwner(ScriptComponent script)
+        {
+            return script is null ? string.Empty : $" of {script.Describe()}";
+        }
+
         private ScriptSynchronizationContext m_synchronizationContext;
 
         /// <summary>

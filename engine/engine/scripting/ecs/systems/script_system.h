@@ -91,8 +91,16 @@ struct script_system
     /// Removes a compiled library dll with its pdb/mdb/xml.
     static void remove_compiled_lib(const fs::path& lib);
     static auto is_debugger_attached() -> bool;
+    /// Logs an exception as an error at the script line it came from, where its stack trace names one.
+    /// @param context What failed, written before the exception; may be empty.
     static void log_exception(const dotnet::exception& e,
+                              const std::string& context = {},
                               const hpp::source_location& loc = hpp::source_location::current());
+    /// Logs what a call into @p script threw, naming the script and the entity @p owner it is on.
+    static void log_script_exception(const dotnet::exception& e,
+                                     const dotnet::object& script,
+                                     const entt::handle& owner,
+                                     const hpp::source_location& loc = hpp::source_location::current());
     static auto find_dotnet_paths(const rtti::context& ctx) -> dotnet::compiler_paths;
 
     script_system(rtti::context& ctx, cmd_line::parser& parser);

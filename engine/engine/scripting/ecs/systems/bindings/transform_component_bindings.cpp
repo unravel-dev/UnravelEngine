@@ -54,12 +54,12 @@ auto internal_m2n_get_child(entt::entity id, const std::string& path, bool recur
 {
     auto root = get_entity_from_id(id);
     if(!root || path.empty())
-        return entt::null;
+        return to_script_entity({});
 
     // Tokenize the path once.
     const auto parts = string_utils::tokenize(path, "/");
     if(parts.empty())
-        return entt::null;
+        return to_script_entity({});
 
     // Use a vector as a queue to reduce dynamic allocations.
     hpp::small_vector<node_candidate> queue;
@@ -106,14 +106,14 @@ auto internal_m2n_get_child(entt::entity id, const std::string& path, bool recur
         }
     }
     // No matching entity found.
-    return entt::null;
+    return to_script_entity({});
 }
 
 auto internal_m2n_get_parent(entt::entity id) -> entt::entity
 {
     if(auto comp = safe_get_component<transform_component>(id))
     {
-        return comp->get_parent().entity();
+        return to_script_entity(comp->get_parent());
     }
 
     return {};

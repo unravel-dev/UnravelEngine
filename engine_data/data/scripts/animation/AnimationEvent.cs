@@ -129,7 +129,7 @@ namespace Unravel.Core
             catch (TargetInvocationException ex)
             {
                 Exception inner = ex.InnerException ?? ex;
-                Log.Exception(inner, $"Animation event '{e.name}' failed in {script.GetType().Name}.{handler.method.Name}");
+                Log.Exception(inner, $"Animation event '{e.name}' failed in {handler.method.Name} of {script.Describe()}");
             }
         }
 

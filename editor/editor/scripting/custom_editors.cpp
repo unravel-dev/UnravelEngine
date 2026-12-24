@@ -1219,7 +1219,7 @@ auto internal_m2n_get_target(int index) -> entt::entity
         return entt::entity(0);
     }
     const auto& target = draw->request->targets[index];
-    return target.valid() ? target.entity() : entt::entity(0);
+    return to_script_entity(target);
 }
 
 auto internal_m2n_is_editable() -> bool
@@ -1532,7 +1532,7 @@ auto internal_m2n_entity_field(const std::string& label, entt::entity value) -> 
         raise_in_script(e);
         return value;
     }
-    return entity ? entity.entity() : entt::entity(0);
+    return to_script_entity(entity);
 }
 
 void internal_m2n_label_field(const std::string& label, const std::string& text)

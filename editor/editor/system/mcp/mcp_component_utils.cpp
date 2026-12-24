@@ -271,7 +271,7 @@ auto make_script_entity_codec() -> script_field_codec
     const auto handle_of = [](rtti::context& ctx, entt::entity entity) -> entt::handle
     {
         auto* scn = ctx.get_cached<editing_manager>().get_active_scene(ctx);
-        return scn != nullptr && scn->registry ? entt::handle(*scn->registry, entity) : entt::handle{};
+        return scn != nullptr && scn->registry ? from_script_entity(*scn->registry, entity) : entt::handle{};
     };
     return {.to_json = [handle_of](rtti::context& ctx, const dotnet::object& obj, const dotnet::field& field)
                 -> hpp::optional<std::string>
@@ -292,7 +292,7 @@ auto make_script_entity_codec() -> script_field_codec
                     return false;
                 }
                 const auto handle = value.cast<entt::handle>();
-                invoker.set_value(obj, handle ? handle.entity() : entt::entity{entt::null});
+                invoker.set_value(obj, to_script_entity(handle));
                 return true;
             },
             .element_to_json = [handle_of](rtti::context& ctx, const dotnet::type&, const dotnet::object& element)
@@ -313,7 +313,7 @@ auto make_script_entity_codec() -> script_field_codec
                     return false;
                 }
                 const auto handle = value.cast<entt::handle>();
-                element = make_script_element(handle ? handle.entity() : entt::entity{entt::null}, element_type);
+                element = make_script_element(to_script_entity(handle), element_type);
                 return true;
             }};
 }

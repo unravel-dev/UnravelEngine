@@ -1142,7 +1142,10 @@ auto make_entity_handle_proxy(const meta_any_proxy& obj_proxy, const Invoker& mu
         return fmt::format("{}/{}", parent_name, field_name);
     }();
     
-    handle_proxy.impl->getter = [obj_proxy, field_name, &ctx](entt::meta_any& result) mutable
+    // The registry is the field's own: an undo reads the field while no inspector draws. The script's object is
+    // looked up first, so the registry is asked only while the script's entity is in it.
+    auto* const registry = ctx.get_cached<inspector_context>().inspected_registry;
+    handle_proxy.impl->getter = [obj_proxy, field_name, registry](entt::meta_any& result) mutable
     {
         entt::meta_any obj_var;
         if(obj_proxy.impl->getter(obj_var) && obj_var)
@@ -1156,7 +1159,7 @@ auto make_entity_handle_proxy(const meta_any_proxy& obj_proxy, const Invoker& mu
             
             // Recreate the invoker from the field/property name
             auto obj_type = mono_obj.get_type();
-            entt::entity entity = entt::null;
+            entt::entity entity{};
             if constexpr(is_property)
             {
                 auto property = obj_type.get_property(field_name);
@@ -1170,12 +1173,11 @@ auto make_entity_handle_proxy(const meta_any_proxy& obj_proxy, const Invoker& mu
                 entity = invoker.get_value(mono_obj);
             }
             
-            auto& inspector_ctx = ctx.get_cached<inspector_context>();
-            if(inspector_ctx.inspected_registry == nullptr)
+            if(registry == nullptr)
             {
                 return false;
             }
-            entt::handle handle(*inspector_ctx.inspected_registry, entity);
+            const auto handle = from_script_entity(*registry, entity);
             // Create an owned copy to avoid dangling references
             result = entt::meta_any{std::in_place_type<entt::handle>, handle};
             return true;
@@ -1203,14 +1205,14 @@ auto make_entity_handle_proxy(const meta_any_proxy& obj_proxy, const Invoker& mu
                     auto property = obj_type.get_property(field_name);
                     auto invoker = dotnet::make_property_invoker<entt::entity>(property);
                     auto handle = value.cast<entt::handle>();
-                    invoker.set_value(mono_obj, handle.entity());
+                    invoker.set_value(mono_obj, to_script_entity(handle));
                 }
                 else
                 {
                     auto field = obj_type.get_field(field_name);
                     auto invoker = dotnet::make_field_invoker<entt::entity>(field);
                     auto handle = value.cast<entt::handle>();
-                    invoker.set_value(mono_obj, handle.entity());
+                    invoker.set_value(mono_obj, to_script_entity(handle));
                 }
                 return parent_proxy.impl->setter(parent_proxy, obj_var, execution_count);
             }
@@ -1677,7 +1679,9 @@ struct mono_inspector<entt::handle>
         handle_proxy.impl->parent = obj_proxy.impl;
         handle_proxy.impl->type_name = obj.get_type().get_fullname();
         handle_proxy.impl->name = obj_proxy.impl->name;
-        handle_proxy.impl->getter = [obj_proxy, &ctx](entt::meta_any& result) mutable -> bool
+        // As in make_entity_handle_proxy, the registry is the field's own.
+        auto* const registry = ctx.get_cached<inspector_context>().inspected_registry;
+        handle_proxy.impl->getter = [obj_proxy, registry](entt::meta_any& result) mutable -> bool
         {
             entt::meta_any obj_var;
             if(obj_proxy.impl->getter(obj_var) && obj_var)
@@ -1698,12 +1702,11 @@ struct mono_inspector<entt::handle>
                 }
                 auto entity = dotnet_converter<entt::entity>::from_managed(dotnet::get_managed_ptr(mono_obj));                
                 // Convert entity to handle using the scene
-                auto& inspector_ctx = ctx.get_cached<inspector_context>();
-                if(inspector_ctx.inspected_registry == nullptr)
+                if(registry == nullptr)
                 {
                     return false;
                 }
-                entt::handle handle(*inspector_ctx.inspected_registry, entity);
+                const auto handle = from_script_entity(*registry, entity);
                 
                 result = entt::meta_any{std::in_place_type<entt::handle>, handle};
                 return true;
@@ -1724,7 +1727,7 @@ struct mono_inspector<entt::handle>
                 if(value.try_cast<entt::handle>())
                 {
                     auto handle = value.cast<entt::handle>();
-                    entt::entity entity = handle ? handle.entity() : entt::null;
+                    const auto entity = to_script_entity(handle);
                     
                     // Box the entity value back into the mono_object
                     auto mono_obj = pinned_ptr->get_object();

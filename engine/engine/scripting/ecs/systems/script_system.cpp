@@ -378,17 +378,33 @@ void invoke_play_hook(dotnet::method_invoker<void()>& hook)
 
 } // namespace
 
-void script_system::log_exception(const dotnet::exception& e, const hpp::source_location& loc)
+void script_system::log_exception(const dotnet::exception& e,
+                                  const std::string& context,
+                                  const hpp::source_location& loc)
 {
     auto frame = dotnet::extract_relevant_stack_frame(e.what());
+    const std::string message = context.empty() ? std::string(e.what()) : fmt::format("{}: {}", context, e.what());
     if(!frame.file_name.empty())
     {
-        APPLOG_ERROR_LOC(frame.file_name.c_str(), frame.line, frame.function_name.c_str(), e.what());
+        APPLOG_ERROR_LOC(frame.file_name.c_str(), frame.line, frame.function_name.c_str(), message);
     }
     else
     {
-        APPLOG_ERROR_LOC(loc.file_name(), int(loc.line()), loc.function_name(), e.what());
+        APPLOG_ERROR_LOC(loc.file_name(), int(loc.line()), loc.function_name(), message);
     }
+}
+
+void script_system::log_script_exception(const dotnet::exception& e,
+                                         const dotnet::object& script,
+                                         const entt::handle& owner,
+                                         const hpp::source_location& loc)
+{
+    std::string context = script.valid() ? script.get_type().get_fullname() : std::string("A script");
+    if(const auto* tag = owner ? owner.try_get<tag_component>() : nullptr)
+    {
+        context += fmt::format(" on '{}'", tag->name);
+    }
+    log_exception(e, context, loc);
 }
 
 auto script_system::copy_compiled_lib(const fs::path& from, const fs::path& to) -> bool
@@ -1973,11 +1989,10 @@ void script_system::log_gizmo_failure(const dotnet::object& script, int hook, co
     {
         return;
     }
-    APPLOG_WARNING("{}.{} threw, so its gizmos are not drawn until a scene is edited, play starts or the scripts "
-                   "reload.",
-                   script.get_type().get_fullname(),
-                   get_gizmo_hook_name(hook));
-    log_exception(e);
+    const std::string hook_name = fmt::format("{}.{}", script.get_type().get_fullname(), get_gizmo_hook_name(hook));
+    APPLOG_WARNING("{} threw, so its gizmos are not drawn until a scene is edited, play starts or the scripts reload.",
+                   hook_name);
+    log_exception(e, hook_name);
 }
 
 auto script_system::get_script_scene() const -> scene&
@@ -2446,7 +2461,7 @@ void script_system::validate_script(entt::handle owner, const script_component::
             APPLOG_WARNING("{}.OnValidate threw, so the values it keeps in range may be out of it until they change "
                            "again.",
                            type_name);
-            log_exception(e);
+            log_script_exception(e, obj, owner);
         }
     }
 }

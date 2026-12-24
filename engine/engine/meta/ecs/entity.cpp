@@ -925,7 +925,8 @@ void prepare_prefab_identity(entt::handle obj,
 
 auto is_parent(entt::const_handle potential_parent, entt::const_handle child) -> bool
 {
-    if(!potential_parent)
+    // A link that names no entity has no registry to ask either.
+    if(!potential_parent || !child)
     {
         return false;
     }

@@ -194,7 +194,7 @@ void internal_m2n_nav_agent_follow(entt::entity id, entt::entity target, float s
     }
     if(!resolve_script_entity(target))
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(target);
         return;
     }
     system->get_crowd().follow(agent, nav_agent_system::get_follow_key(target), stop_distance);
@@ -482,7 +482,7 @@ void internal_m2n_nav_group_follow(uint32_t group, int member, entt::entity targ
 {
     if(!resolve_script_entity(target))
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(target);
         return;
     }
     const uint64_t key = nav_agent_system::get_follow_key(target);

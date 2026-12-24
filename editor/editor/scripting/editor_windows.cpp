@@ -12,6 +12,7 @@
 #include <engine/engine.h>
 #include <engine/meta/ecs/components/script_component.hpp>
 #include <engine/scripting/ecs/systems/bindings/script_glue_common.h>
+#include <engine/scripting/ecs/systems/script_interop.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 
 #include <imgui/imgui_internal.h>
@@ -129,7 +130,7 @@ auto internal_m2n_get_active_selected_entity() -> entt::entity
         return entt::entity(0);
     }
     const auto* active = ctx.get_cached<editing_manager>().try_get_active_selection_as<entt::handle>();
-    return active != nullptr && is_in_window_scene(ctx, *active) ? active->entity() : entt::entity(0);
+    return active != nullptr && is_in_window_scene(ctx, *active) ? to_script_entity(*active) : entt::entity(0);
 }
 
 auto internal_m2n_get_selected_entity_count() -> int

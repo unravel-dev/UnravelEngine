@@ -232,7 +232,7 @@ auto internal_m2n_dont_destroy_on_load(entt::entity id) -> bool
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return false;
     }
     return scene::make_persistent(e);
@@ -288,7 +288,8 @@ auto instantiate_prefab(const Id& id, const prefab_placement& placement) -> entt
             transform->set_rotation_global(*placement.rotation);
         }
     };
-    return scene::instantiate_placed(*get_script_scene().registry, am.get_asset<prefab>(id), place).entity();
+    return to_script_entity(
+        scene::instantiate_placed(*get_script_scene().registry, am.get_asset<prefab>(id), place));
 }
 
 auto internal_m2n_create_entity_from_prefab_uid(const hpp::uuid& uid) -> entt::entity
@@ -359,11 +360,10 @@ auto internal_m2n_clone_entity(entt::entity id) -> entt::entity
     if(e)
     {
         auto cloned = get_script_scene().clone_entity(e);
-        return cloned.entity();
+        return to_script_entity(cloned);
     }
 
-    entt::handle invalid;
-    return invalid.entity();
+    return to_script_entity({});
 }
 
 auto internal_m2n_destroy_entity_immediate(entt::entity id) -> bool
@@ -433,8 +433,7 @@ auto internal_m2n_find_entity_by_name(const std::string& name) -> entt::entity
         }
     }
 
-    const entt::handle invalid;
-    return invalid.entity();
+    return to_script_entity({});
 }
 
 auto internal_m2n_find_entities_by_name(const std::string& name) -> hpp::small_vector<entt::entity>
@@ -471,8 +470,7 @@ auto internal_m2n_find_entity_by_tag(const std::string& tag) -> entt::entity
         }
     }
 
-    const entt::handle invalid;
-    return invalid.entity();
+    return to_script_entity({});
 }
 
 auto internal_m2n_find_entities_by_tag(const std::string& tag) -> hpp::small_vector<entt::entity>
@@ -732,7 +730,7 @@ auto internal_m2n_add_component(entt::entity id, const dotnet::type& type) -> do
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return {};
     }
     auto& script_comp = e.get_or_emplace<script_component>();
@@ -751,7 +749,7 @@ auto internal_m2n_get_component(entt::entity id, const dotnet::type& type) -> do
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return {};
     }
 
@@ -783,7 +781,7 @@ auto internal_m2n_get_components_impl(entt::entity id, const dotnet::type& type)
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return {};
     }
 
@@ -853,7 +851,7 @@ auto internal_m2n_get_transform_component(entt::entity id, const dotnet::type& t
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return {};
     }
 
@@ -1035,7 +1033,7 @@ auto internal_m2n_remove_component_instance(entt::entity id, const dotnet::objec
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return false;
     }
     auto& script_comp = e.get_or_emplace<script_component>();
@@ -1071,7 +1069,7 @@ auto internal_m2n_remove_component(entt::entity id, const dotnet::type& type) ->
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return false;
     }
     auto& script_comp = e.get_or_emplace<script_component>();

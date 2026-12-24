@@ -402,7 +402,7 @@ void internal_m2n_camera_render(entt::entity id)
 auto internal_m2n_camera_get_main() -> entt::entity
 {
     const auto camera = find_main_camera(get_script_scene());
-    return camera ? camera.entity() : entt::entity(0);
+    return to_script_entity(camera);
 }
 
 auto internal_m2n_render_texture_create(int32_t width, int32_t height, uint8_t image) -> hpp::uuid

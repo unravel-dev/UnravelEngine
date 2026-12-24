@@ -888,7 +888,8 @@ namespace Unravel.Core
                 }
                 catch (Exception ex)
                 {
-                    Log.Exception(ex, $"UI '{ev.eventType}' callback on '{ev.currentElementId}'");
+                    Log.Exception(ex, $"UI '{ev.eventType}' callback on '{ev.currentElementId}'" +
+                                      ScriptComponent.DescribeOwner(subscription.script));
                 }
             }
         }
@@ -1082,7 +1083,8 @@ namespace Unravel.Core
                 }
                 catch (Exception ex)
                 {
-                    Log.Exception(ex, $"UI documentLoaded handler on {owner}");
+                    Log.Exception(ex, $"UI documentLoaded handler on {owner}" +
+                                      ScriptComponent.DescribeOwner(watcher.script));
                 }
             }
         }

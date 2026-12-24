@@ -291,7 +291,7 @@ namespace Unravel.Core
                             }
                             catch (Exception ex)
                             {
-                                Log.Exception(ex, comp.GetType().FullName);
+                                Log.Exception(ex, comp.Describe());
                             }
                         }
                     }

@@ -10,6 +10,7 @@
 #include <engine/engine.h>
 #include <engine/events.h>
 #include <engine/profiler/profiler.h>
+#include <engine/scripting/ecs/systems/script_interop.h>
 #include <engine/scripting/ecs/systems/script_system.h>
 #include <engine/scripting/script_asset_reference.h>
 #include <engine/scripting/script_gradient.h>
@@ -266,7 +267,7 @@ struct mono_saver<Archive, entt::entity>
         ser20::const_entity_handle_link link;
         if(const auto* registry = get_save_context().get_registry())
         {
-            link.handle = entt::const_handle(*registry, entity);
+            link.handle = from_script_entity(*registry, entity);
         }
         return link;
     }
@@ -599,7 +600,7 @@ struct mono_loader<Archive, entt::entity>
             ser20::entity_handle_link val{};
             if(try_load(ar, ser20::make_nvp(take_member_load_key(invoker.get_name()), val)))
             {
-                invoker.set_value(obj, val.handle.entity());
+                invoker.set_value(obj, to_script_entity(val.handle));
             }
             else
             {
@@ -617,12 +618,11 @@ struct mono_loader<Archive, entt::entity>
         ser20::entity_handle_link val{};
         if(try_load(ar, ser20::make_nvp("value", val)))
         {
-            entt::entity entity = val.handle ? val.handle.entity() : entt::null;
             // Box the entity value back into the mono_object
             auto obj_type = obj.get_type();
             if(obj_type.is_valuetype())
             {
-                auto mono_entity = dotnet_converter<entt::entity>::to_managed(entity);
+                auto mono_entity = dotnet_converter<entt::entity>::to_managed(to_script_entity(val.handle));
                 obj.box_value(mono_entity, obj_type);
                 return true;
             }

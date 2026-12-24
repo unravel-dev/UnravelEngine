@@ -592,7 +592,7 @@ namespace Unravel.Core
                 // Cancelled on purpose: by a token, the script's destruction or the end of play.
                 return;
             }
-            string name = owner is not null ? owner.GetType().FullName : "a script";
+            string name = owner is not null ? owner.Describe() : "a script";
             Log.Exception(exception, $"Async code of {name}");
         }
 

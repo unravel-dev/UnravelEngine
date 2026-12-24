@@ -8373,6 +8373,29 @@ void test_sparse_load_keeps_parent()
     }
 }
 
+void test_component_save_with_an_empty_link()
+{
+    begin_test("a component saved alone keeps a link that names no entity");
+
+    scene world("empty_link");
+    const auto owner = world.create_entity("owner");
+    std::stringstream stream;
+    {
+        // A handle without a registry: what a script's entity field that is not set saves.
+        const component_save_scope scope(owner);
+        auto ar = ser20::create_oarchive_associative(stream);
+        check(try_save(ar, ser20::make_nvp("target", ser20::const_entity_handle_link{})), "the empty link saves");
+    }
+    ser20::entity_handle_link loaded;
+    loaded.handle = owner;
+    {
+        const component_load_scope scope(owner);
+        auto ar = ser20::create_iarchive_associative(stream);
+        check(try_load(ar, ser20::make_nvp("target", loaded)), "and loads");
+    }
+    check(!loaded.handle, "as a link that names no entity");
+}
+
 void test_sparse_load_keeps_volume_mode()
 {
     begin_test("an unmentioned volume mode keeps its value");
@@ -9484,6 +9507,7 @@ void run_ecs_serialization_cases()
         RUN_CASE(test_unpacking_an_outer_instance_leaves_the_nested_one_linked());
         RUN_CASE(test_two_instances_of_one_prefab_are_independent());
         RUN_CASE(test_sparse_load_keeps_parent());
+        RUN_CASE(test_component_save_with_an_empty_link());
         RUN_CASE(test_sparse_load_keeps_volume_mode());
 
         RUN_CASE(test_override_path_parsing());

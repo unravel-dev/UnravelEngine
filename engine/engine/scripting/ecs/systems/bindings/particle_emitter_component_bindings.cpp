@@ -2383,7 +2383,7 @@ auto internal_m2n_particle_emitter_get_converge_target(entt::entity id) -> entt:
 {
     if(auto comp = safe_get_component<particle_emitter_component>(id))
     {
-        return comp->get_converge_target() ? comp->get_converge_target().entity() : entt::entity(0);
+        return to_script_entity(comp->get_converge_target());
     }
     return entt::entity(0);
 }
@@ -2454,7 +2454,7 @@ void internal_m2n_particle_emitter_set_collision_planes(entt::entity id, const s
 struct sub_emitter_key
 {
     int32_t trigger{};
-    entt::entity target{entt::null};
+    entt::entity target{};
     float count_min{};
     float count_max{};
     float probability{};
@@ -2471,7 +2471,7 @@ auto internal_m2n_particle_emitter_get_sub_emitters(entt::entity id) -> std::vec
         for(const auto& sub_emitter : comp->get_sub_emitters())
         {
             keys.push_back({static_cast<int32_t>(sub_emitter.trigger),
-                            sub_emitter.target ? sub_emitter.target.entity() : entt::entity(entt::null),
+                            to_script_entity(sub_emitter.target),
                             sub_emitter.count.min,
                             sub_emitter.count.max,
                             sub_emitter.probability,

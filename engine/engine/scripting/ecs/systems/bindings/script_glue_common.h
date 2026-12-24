@@ -1,7 +1,9 @@
 #pragma once
 
+#include <engine/ecs/components/tag_component.h>
 #include <engine/ecs/ecs.h>
 #include <engine/engine.h>
+#include <engine/scripting/ecs/systems/script_interop.h>
 #include <engine/scripting/script_scene_observer.h>
 #include <dotnetpp/dotnetpp.h>
 #include <logging/logging.h>
@@ -113,17 +115,7 @@ auto get_script_scene() -> scene&;
 /// The entity @p id names in the script scene, without telling the scene observer.
 inline auto resolve_script_entity(entt::entity id) -> entt::handle
 {
-    if(id == entt::entity(0))
-    {
-        return {};
-    }
-    return get_script_scene().create_handle(id);
-}
-
-/// The id C# sees for @p entity: Entity.Invalid (id 0) for none or a destroyed one, as get_entity_from_id reads back.
-inline auto to_script_entity(const entt::handle& entity) -> entt::entity
-{
-    return entity ? entity.entity() : entt::entity(0);
+    return from_script_entity(*get_script_scene().registry, id);
 }
 
 /// The entity @p id names in the script scene. A scene observer that records is told the entity is reached.
@@ -137,17 +129,27 @@ inline auto get_entity_from_id(entt::entity id) -> entt::handle
     return entity;
 }
 
-inline void raise_invalid_entity_exception()
-{
-    dotnet::raise_exception("System", "Exception", "Entity is invalid.");
-}
-
-template<typename T>
-inline void raise_missing_component_exception()
+/// Raises the C# exception of a call on @p id, which names no entity: Entity.Invalid (a reference never set, a search
+/// without a result, the owner of a removed component), or an entity that is gone.
+inline void raise_invalid_entity_exception(entt::entity id)
 {
     dotnet::raise_exception("System",
                             "Exception",
-                            fmt::format("Entity does not have component of type {}.", hpp::type_name_str<T>()));
+                            id == entt::entity(0)
+                                ? "The entity is not set: nothing was assigned to it, a search found nothing, or the "
+                                  "component was removed from its entity."
+                                : "The entity is gone: it was destroyed, or its scene was unloaded.");
+}
+
+template<typename T>
+inline void raise_missing_component_exception(const entt::handle& entity)
+{
+    const auto* tag = entity.try_get<tag_component>();
+    dotnet::raise_exception("System",
+                            "Exception",
+                            fmt::format("The entity '{}' does not have a {}.",
+                                        tag != nullptr ? tag->name : std::string{},
+                                        hpp::type_name_unqualified_str<T>()));
 }
 
 /// The component @p T of the entity @p id names; null, with a C# exception raised, when either is missing. A scene
@@ -158,13 +160,13 @@ inline auto safe_get_component(entt::entity id) -> T*
     auto e = resolve_script_entity(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return nullptr;
     }
     auto* comp = e.try_get<T>();
     if(!comp)
     {
-        raise_missing_component_exception<T>();
+        raise_missing_component_exception<T>(e);
         return nullptr;
     }
     if(auto* observer = get_script_scene_observer())

@@ -36,7 +36,7 @@ auto internal_m2n_utils_set_ik_position_ccd(entt::entity id,
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return false;
     }
     if(num_bones_in_chain <= 0)
@@ -62,7 +62,7 @@ auto internal_m2n_utils_set_ik_position_fabrik(entt::entity id,
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return false;
     }
     if(num_bones_in_chain <= 0)
@@ -86,7 +86,7 @@ auto internal_m2n_utils_set_ik_position_two_bone(entt::entity id,
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return false;
     }
     return ik_set_position_two_bone(e, target, ik_pole::from_legacy_point(pole), weight, soften).applied;
@@ -97,7 +97,7 @@ auto internal_m2n_utils_set_ik_rotation(entt::entity id, const math::quat& rotat
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return false;
     }
     return ik_set_rotation(e, rotation, weight).applied;
@@ -114,7 +114,7 @@ auto internal_m2n_utils_set_ik_aim_position(entt::entity id,
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return false;
     }
     ik_aim_params params;
@@ -131,7 +131,7 @@ auto internal_m2n_utils_set_ik_look_at_position(entt::entity id, const math::vec
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return false;
     }
     return ik_look_at_position(e, target, weight).applied;
@@ -142,7 +142,7 @@ auto internal_m2n_utils_get_ik_bone_axis(entt::entity id) -> math::vec3
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return math::vec3(0.0f, 0.0f, 1.0f);
     }
     return ik_resolve_bone_axis_local(e);
@@ -153,7 +153,7 @@ auto internal_m2n_utils_get_ik_facing_axis(entt::entity id, const math::vec3& wo
     auto e = get_entity_from_id(id);
     if(!e)
     {
-        raise_invalid_entity_exception();
+        raise_invalid_entity_exception(id);
         return math::vec3(0.0f, 0.0f, 1.0f);
     }
     return ik_resolve_facing_axis_local(e, world_direction);
