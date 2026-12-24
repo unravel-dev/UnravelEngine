@@ -105,6 +105,7 @@ vec3 v_normal = vec3(0.0, 0.0, 1.0)
 6. Refresh the committed binaries: copy the recompiled files and manifests from
    `<runtime dir>/data/engine/compiled/shaders/` into `engine_data/compiled/shaders/` (same relative path), an
    editor shader's from `<runtime dir>/data/editor/compiled/shaders/` into `editor_data/compiled/shaders/`.
+   Suite "eshader files" fails while a shipped shader has none there.
 7. Roll back a broken shader by restoring the source and deploying again; the committed binaries of an
    unchanged source need no compile.
 

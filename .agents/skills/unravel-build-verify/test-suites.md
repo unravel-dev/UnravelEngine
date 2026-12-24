@@ -72,7 +72,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 
 | Suite | Covers |
 |-------|--------|
-| `eshader files` | the `.eshader` parser and its errors, variants, compiled files from packs, every shipped shader on every renderer |
+| `eshader files` | the `.eshader` parser and its errors, variants, compiled files from packs, every shipped shader on every renderer and its compiled files in the repository |
 | `render feature shaders` | the feature requirement table against the committed compiled compute shaders |
 | `render feature support` | which rendering features a device runs, from its capabilities |
 | `feature limits` | project feature limits and render scale (`pipeline::apply_feature_limits`) |

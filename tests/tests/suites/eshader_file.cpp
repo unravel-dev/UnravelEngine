@@ -1233,15 +1233,51 @@ void test_language_checks_count_wgsl()
     check(checked > 0, "the engine's language checks are found");
 }
 
+/// The data folders the engine and the editor ship: their sources lie in data/, the compiled files in compiled/.
+auto get_shipped_data_folders() -> std::vector<fs::path>
+{
+    const fs::path engine_data = ENGINE_DATA_DIR;
+    return {engine_data, engine_data / "../editor_data"};
+}
+
+/// The renderers the repository holds compiled shaders of, on every platform.
+constexpr std::array COMMITTED_RENDERERS = {bgfx::RendererType::Direct3D11,
+                                            bgfx::RendererType::Direct3D12,
+                                            bgfx::RendererType::OpenGL,
+                                            bgfx::RendererType::Vulkan};
+
+/// A shader without compiled files in the repository compiles on the first start of every fresh checkout and package.
+void test_shipped_shaders_have_compiled_files()
+{
+    std::printf("test_shipped_shaders_have_compiled_files\n");
+    std::size_t source_count = 0;
+    for(const auto& folder : get_shipped_data_folders())
+    {
+        for(const auto& source : find_engine_shaders(folder / "data/shaders"))
+        {
+            ++source_count;
+            const auto name = source.lexically_relative(folder / "data").generic_string();
+            for(const auto renderer : COMMITTED_RENDERERS)
+            {
+                const auto extension = gfx::get_renderer_filename_extension(renderer);
+                const auto compiled = (folder / "compiled" / name).string() + ".asset" + extension;
+                fs::error_code ec;
+                check(fs::exists(compiled, ec) && fs::exists(compiled + ".manifest", ec),
+                      name + " has its compiled " + extension + " file and manifest in the repository");
+            }
+        }
+    }
+    check(source_count > 0, "the shipped shaders are found");
+}
+
 void test_shipped_shaders_compile(unravel::asset_manager& am, const fs::path& root)
 {
     std::printf("test_shipped_shaders_compile\n");
-    const fs::path engine_data = ENGINE_DATA_DIR;
     const auto output_folder = root / "shipped";
     std::vector<fs::path> sources;
-    for(const auto& folder : {engine_data / "data/shaders", engine_data / "../editor_data/data/shaders"})
+    for(const auto& folder : get_shipped_data_folders())
     {
-        const auto found = find_engine_shaders(folder);
+        const auto found = find_engine_shaders(folder / "data/shaders");
         sources.insert(sources.end(), found.begin(), found.end());
     }
     const auto& platform = gfx::get_renderer_platform_supported_filename_extensions();
@@ -1304,6 +1340,7 @@ void run_eshader_files_suite(rtti::context& ctx)
     RUN_CASE(test_dependencies(temp));
     RUN_CASE(test_compiled_file_reads_from_a_pack(temp));
     RUN_CASE(test_language_checks_count_wgsl());
+    RUN_CASE(test_shipped_shaders_have_compiled_files());
     if(use_tool("shaderc"))
     {
         auto& am = ctx.get_cached<unravel::asset_manager>();
