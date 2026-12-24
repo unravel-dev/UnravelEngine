@@ -76,7 +76,8 @@
 #include <filesystem/filesystem.h>
 #include <ospp/message_box.h>
 #include <filesystem/watcher.h>
-#include <subprocess/subprocess.hpp>
+#include <process/process.h>
+#include <script_editor/script_editor_command.h>
 
 
 #include <base/platform/config.hpp>
@@ -96,208 +97,16 @@ namespace
 {
 constexpr int SCENE_SAVE_ERROR_TOAST_MILLISECONDS = 6000;
 
-auto get_vscode_executable() -> fs::path
+/// The C# project file written for the scripts of a project, in the folder.
+auto get_csproj_path(const fs::path& folder, const std::string& project_name) -> fs::path
 {
-    fs::path executablePath;
+    return folder / (project_name + ".csproj");
+}
 
-#if UNRAVEL_PLATFORM_WINDOWS
-    // Windows implementation
-    try
-    {
-        // Common installation paths
-        std::vector<fs::path> possiblePaths = {"C:\\Program Files\\Microsoft VS Code\\Code.exe",
-                                               "C:\\Program Files (x86)\\Microsoft VS Code\\Code.exe",
-                                               fs::path(std::getenv("LOCALAPPDATA")) / "Programs" /
-                                                   "Microsoft VS Code" / "Code.exe"};
-
-        for(const auto& path : possiblePaths)
-        {
-            if(fs::exists(path))
-            {
-                executablePath = path;
-                break;
-            }
-        }
-
-        if(executablePath.empty())
-        {
-            // Search for Code.exe in the PATH environment variable
-            const char* pathEnv = std::getenv("PATH");
-            if(pathEnv)
-            {
-                std::string pathEnvStr(pathEnv);
-                std::stringstream ss(pathEnvStr);
-                std::string token;
-                while(std::getline(ss, token, ';'))
-                {
-                    fs::path codePath = fs::path(token) / "Code.exe";
-                    if(fs::exists(codePath))
-                    {
-                        executablePath = codePath;
-                        break;
-                    }
-                }
-            }
-
-            // If still not found, perform a recursive search in Program Files
-            if(executablePath.empty())
-            {
-                std::vector<fs::path> directoriesToSearch = {"C:\\Program Files",
-                                                             "C:\\Program Files (x86)",
-                                                             fs::path(std::getenv("LOCALAPPDATA")) / "Programs"};
-
-                for(const auto& dir : directoriesToSearch)
-                {
-                    try
-                    {
-                        for(const auto& entry : fs::recursive_directory_iterator(dir))
-                        {
-                            if(entry.is_regular_file() && entry.path().filename() == "Code.exe")
-                            {
-                                executablePath = entry.path();
-                                break;
-                            }
-                        }
-                        if(!executablePath.empty())
-                        {
-                            break;
-                        }
-                    }
-                    catch(const fs::filesystem_error&)
-                    {
-                        continue;
-                    }
-                }
-            }
-        }
-    }
-    catch(const std::exception& e)
-    {
-        std::cerr << "Error finding VSCode executable path on Windows: " << e.what() << std::endl;
-    }
-
-#elif UNRAVEL_PLATFORM_OSX
-    // macOS implementation
-    try
-    {
-        // Common application bundle paths
-        std::vector<fs::path> possibleAppPaths = {"/Applications/Visual Studio Code.app",
-                                                  "/Applications/Visual Studio Code - Insiders.app",
-                                                  fs::path(std::getenv("HOME")) / "Applications" /
-                                                      "Visual Studio Code.app"};
-
-        for(const auto& appPath : possibleAppPaths)
-        {
-            if(fs::exists(appPath))
-            {
-                // The executable is inside the app bundle
-                fs::path codeExecutable = appPath / "Contents" / "MacOS" / "Electron";
-                if(fs::exists(codeExecutable))
-                {
-                    executablePath = codeExecutable;
-                    break;
-                }
-            }
-        }
-
-        if(executablePath.empty())
-        {
-            // Search for 'code' in /usr/local/bin or /usr/bin
-            std::vector<fs::path> possibleLinks = {"/usr/local/bin/code", "/usr/bin/code"};
-            for(const auto& linkPath : possibleLinks)
-            {
-                if(fs::exists(linkPath))
-                {
-                    // Resolve symlink
-                    executablePath = fs::canonical(linkPath);
-                    break;
-                }
-            }
-        }
-
-        if(executablePath.empty())
-        {
-            // Search in PATH environment variable
-            const char* pathEnv = std::getenv("PATH");
-            if(pathEnv)
-            {
-                std::string pathEnvStr(pathEnv);
-                std::stringstream ss(pathEnvStr);
-                std::string token;
-                while(std::getline(ss, token, ':'))
-                {
-                    fs::path codePath = fs::path(token) / "code";
-                    if(fs::exists(codePath))
-                    {
-                        executablePath = fs::canonical(codePath);
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    catch(const std::exception& e)
-    {
-        std::cerr << "Error finding VSCode executable path on macOS: " << e.what() << std::endl;
-    }
-
-#elif UNRAVEL_PLATFORM_LINUX
-    // Linux implementation
-    try
-    {
-        // Search for 'code' executable in PATH
-        const char* pathEnv = std::getenv("PATH");
-        if(pathEnv)
-        {
-            std::string pathEnvStr(pathEnv);
-            std::stringstream ss(pathEnvStr);
-            std::string token;
-            while(std::getline(ss, token, ':'))
-            {
-                fs::path codePath = fs::path(token) / "code";
-                if(fs::exists(codePath) && fs::is_regular_file(codePath))
-                {
-                    // Resolve symlink if necessary
-                    executablePath = fs::canonical(codePath);
-                    break;
-                }
-            }
-        }
-
-        if(executablePath.empty())
-        {
-            // Check common installation directories
-            std::vector<fs::path> possiblePaths = {
-                "/usr/bin/code",
-                "/bin/code",
-                "/sbin/code",
-                "/usr/share/code/bin/code",
-                "/usr/share/code-insiders/bin/code",
-                "/usr/local/share/code/bin/code",
-                "/opt/visual-studio-code/bin/code",
-                "/var/lib/flatpak/app/com.visualstudio.code/current/active/files/bin/code",
-                fs::path(std::getenv("HOME")) / ".vscode" / "bin" / "code"};
-
-            for(const auto& path : possiblePaths)
-            {
-                if(fs::exists(path))
-                {
-                    executablePath = path;
-                    break;
-                }
-            }
-        }
-    }
-    catch(const std::exception& e)
-    {
-        std::cerr << "Error finding VSCode executable path on Linux: " << e.what() << std::endl;
-    }
-
-#else
-#error "Unsupported operating system."
-#endif
-
-    return executablePath;
+/// The workspace file for Visual Studio Code of a project at the folder.
+auto get_workspace_path(const fs::path& project_folder, const std::string& project_name) -> fs::path
+{
+    return project_folder / ".vscode" / (project_name + "-workspace.code-workspace");
 }
 
 void remove_extensions(std::vector<std::vector<std::string>>& resourceExtensions,
@@ -626,8 +435,7 @@ auto generate_csproj(const fs::path& source_directory,
     csproj_content += external_dll_references;
     csproj_content += "  </ItemGroup>\n";
     csproj_content += "</Project>\n";
-    const fs::path csproj_path = output_directory / (project_name + ".csproj");
-    return write_csproj_file(csproj_path, csproj_content);
+    return write_csproj_file(get_csproj_path(output_directory, project_name), csproj_content);
 }
 #else
 auto generate_csproj_legacy(const fs::path& source_directory,
@@ -710,8 +518,7 @@ auto generate_csproj_legacy(const fs::path& source_directory,
     csproj_content += "  <Import Project=\"$(MSBuildToolsPath)\\Microsoft.CSharp.targets\" />\n";
     csproj_content += "  <Target Name=\"GenerateTargetFrameworkMonikerAttribute\" />\n";
     csproj_content += "</Project>\n";
-    const fs::path csproj_path = output_directory / (project_name + ".csproj");
-    return write_csproj_file(csproj_path, csproj_content);
+    return write_csproj_file(get_csproj_path(output_directory, project_name), csproj_content);
 }
 #endif
 
@@ -1455,8 +1262,8 @@ void editor_actions::generate_script_workspace()
 
     fs::error_code err;
 
-    auto workspace_folder = fs::resolve_protocol("app:/.vscode");
-    fs::create_directories(workspace_folder, err);
+    const auto workspace_file = get_workspace_path(fs::resolve_protocol("app:/"), project_name);
+    fs::create_directories(workspace_file.parent_path(), err);
 
     auto formats = ex::get_all_formats();
     formats.emplace_back(std::vector<std::string>{".meta"});
@@ -1469,7 +1276,6 @@ void editor_actions::generate_script_workspace()
     remove_extensions(formats, ex::get_suported_formats<ui_tree>());
     remove_extensions(formats, ex::get_suported_formats<style_sheet>());
 
-    auto workspace_file = workspace_folder / fmt::format("{}-workspace.code-workspace", project_name);
     generate_workspace_file(workspace_file.string(), formats, editor_settings);
 
     auto source_path = fs::resolve_protocol("app:/data");
@@ -1489,36 +1295,30 @@ void editor_actions::open_workspace_on_file(const fs::path& file, int line)
 {
     auto& ctx = engine::context();
     auto& pm = ctx.get_cached<project_manager>();
-    auto project_name = pm.get_name();
-    auto vscode_exe = pm.get_editor_settings().external_tools.vscode_executable;
+    const auto& tools = pm.get_editor_settings().external_tools;
+    script_editor::open_request request;
+    request.file = file;
+    request.line = line;
+    request.project = fs::resolve_protocol("app:/");
+    request.workspace = get_workspace_path(request.project, pm.get_name());
+    request.csproj = get_csproj_path(request.project, pm.get_name());
     tpp::async(
-        [vscode_exe, project_name, file, line]()
+        [program = tools.script_editor, arguments = tools.script_editor_arguments, request]()
         {
-            auto external_tool = vscode_exe;
-            if(external_tool.empty())
+            const auto command = script_editor::make_open_command(program, arguments, request);
+            if(command.empty())
             {
-                external_tool = get_vscode_executable();
-            }
-
-            static const char* tool = "[Visual Studio Code]";
-            static const char* setup_hint = "Edit -> Editor Settings -> External Tools";
-
-            if(external_tool.empty())
-            {
-                APPLOG_ERROR("Cannot locate external tool {}", tool);
-                APPLOG_ERROR("To configure {} visit : {}", tool, setup_hint);
+                APPLOG_ERROR("No script editor was found. Install Visual Studio Code, or name another program in "
+                             "Edit > Editor Settings > External Tools.");
                 return;
             }
-            auto workspace_key = fmt::format("app:/.vscode/{}-workspace.code-workspace", project_name);
-            auto workspace_path = fs::resolve_protocol(workspace_key);
-
-            auto result = subprocess::call(external_tool.string(),
-                                           {workspace_path.string(), "-g", fmt::format("{}:{}", file.string(), line)});
-
-            if(result.retcode != 0)
+            // The first script opened starts the program itself, which runs for as long as the user keeps it.
+            if(const auto error = process::spawn_detached(command, {}))
             {
-                APPLOG_ERROR("Cannot open external tool {} for file {}", tool, external_tool.string(), file.string());
-                APPLOG_ERROR("To configure {} visit : {}", tool, setup_hint);
+                APPLOG_ERROR("The script editor {} did not start. {} Check it in Edit > Editor Settings > External "
+                             "Tools.",
+                             command.front(),
+                             make_reason_sentence(error.message()));
             }
         });
 }

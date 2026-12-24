@@ -18,7 +18,10 @@ struct editor_settings
 
     struct external_tools_settings
     {
-        fs::path vscode_executable;
+        /// The program scripts open in; empty: Visual Studio Code, where it is installed.
+        fs::path script_editor;
+        /// The arguments it starts with (script_editor::make_open_command); empty: the ones its name asks for.
+        std::string script_editor_arguments;
         /// The steamcmd Upload to Steam runs; empty: the one on PATH.
         fs::path steamcmd_executable;
         /// The cloudflared a web profile's public link runs; empty: the one on PATH or where its installer puts it.

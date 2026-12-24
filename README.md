@@ -34,7 +34,7 @@ with gameplay scripted in C# on CoreCLR. It is in active development and not pro
 - **Graphics APIs** - Direct3D 11, Direct3D 12, Vulkan, OpenGL and Metal through bgfx, and WebGPU in
   the browser, with WebGL 2 where WebGPU is unavailable.
 - **Scripting** - C# on CoreCLR with hot reload, coroutines and `await`, scenes and assets that load
-  in the background, preferences and save slots; scripts open in Visual Studio Code.
+  in the background, preferences and save slots; scripts open in Visual Studio Code, Rider or any other editor.
 - **Animation** - animation controllers, blend spaces, layers, root motion, humanoid retargeting, IK,
   spring bones and morph targets.
 - **Physics** - Box3D or Bullet backends. Joints, ragdolls and destructible objects need Box3D, the

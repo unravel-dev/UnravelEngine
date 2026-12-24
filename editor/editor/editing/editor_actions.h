@@ -326,7 +326,7 @@ struct editor_actions
     static void recompile_meshes(const std::string& group = "");
     static void recompile_all(const std::string& group = "");
     static void generate_script_workspace();
-    static void open_workspace_on_file(const fs::path& file, int line = 0);
+    static void open_workspace_on_file(const fs::path& file, int line = 1);
 
     /**
      * @brief Flags every reflection probe across all loaded scenes for rebuild.

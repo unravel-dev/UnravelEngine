@@ -62,8 +62,8 @@ auto make_editor_settings_categories() -> std::vector<settings_category>
     return {
         {"External Tools",
          ICON_MDI_WRENCH_OUTLINE,
-         "The code editor scripts open in.",
-         "vscode visual studio code editor ide executable path",
+         "The program scripts open in, and the tools deploys run.",
+         "vscode visual studio code rider sublime script editor ide executable path arguments command",
          &draw_external_tools_settings},
         {"Scripting",
          ICON_MDI_CODE_BRACES,

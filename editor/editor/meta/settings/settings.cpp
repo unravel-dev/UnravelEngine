@@ -45,12 +45,26 @@ REFLECT_INLINE(editor_settings::external_tools_settings)
             entt::attribute{"category", "EDITOR"},
             entt::attribute{"pretty_name", "External Tools"},
         })
-        .data<&editor_settings::external_tools_settings::vscode_executable>("vscode_executable"_hs)
+        .data<&editor_settings::external_tools_settings::script_editor>("script_editor"_hs)
         .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "vscode_executable"},
-            entt::attribute{"pretty_name", "Visual Studio Code"},
-            entt::attribute{"tooltip", "Full path to executable."},
+            entt::attribute{"name", "script_editor"},
+            entt::attribute{"pretty_name", "Script Editor"},
+            entt::attribute{"tooltip",
+                            "Full path to the program scripts open in, such as Visual Studio Code, Rider,\n"
+                            "Visual Studio, Sublime Text or Notepad++.\n"
+                            "Empty: Visual Studio Code, where it is installed."},
             entt::attribute{"type", "file"},
+        })
+        .data<&editor_settings::external_tools_settings::script_editor_arguments>("script_editor_arguments"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "script_editor_arguments"},
+            entt::attribute{"pretty_name", "Script Editor Arguments"},
+            entt::attribute{"tooltip",
+                            "What the script editor starts with. {file} stands for the script, {line} for the line,\n"
+                            "{project} for the project's folder, {csproj} for its C# project and {workspace} for its\n"
+                            "Visual Studio Code workspace.\n"
+                            "Empty: what opens the file at the line in the editors named above, and the file alone\n"
+                            "in any other program."},
         })
         .data<&editor_settings::external_tools_settings::steamcmd_executable>("steamcmd_executable"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -76,18 +90,22 @@ REFLECT_INLINE(editor_settings::external_tools_settings)
 
 SAVE_INLINE(editor_settings::external_tools_settings)
 {
-    try_save(ar, ser20::make_nvp("vscode_executable", obj.vscode_executable.generic_string()));
+    try_save(ar, ser20::make_nvp("script_editor", fs::to_utf8_string(obj.script_editor)));
+    try_save(ar, ser20::make_nvp("script_editor_arguments", obj.script_editor_arguments));
     try_save(ar, ser20::make_nvp("steamcmd_executable", fs::to_utf8_string(obj.steamcmd_executable)));
     try_save(ar, ser20::make_nvp("cloudflared_executable", fs::to_utf8_string(obj.cloudflared_executable)));
 }
 
 LOAD_INLINE(editor_settings::external_tools_settings)
 {
-    std::string vscode_executable;
-    if(try_load(ar, ser20::make_nvp("vscode_executable", vscode_executable)))
+    std::string script_editor;
+    // Settings that knew Visual Studio Code alone name its path "vscode_executable".
+    if(try_load(ar, ser20::make_nvp("script_editor", script_editor)) ||
+       try_load(ar, ser20::make_nvp("vscode_executable", script_editor)))
     {
-        obj.vscode_executable = vscode_executable;
+        obj.script_editor = fs::from_utf8_string(script_editor);
     }
+    try_load(ar, ser20::make_nvp("script_editor_arguments", obj.script_editor_arguments));
     std::string steamcmd_executable;
     if(try_load(ar, ser20::make_nvp("steamcmd_executable", steamcmd_executable)))
     {

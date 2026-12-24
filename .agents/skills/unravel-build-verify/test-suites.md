@@ -165,6 +165,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `settings profiles` | profiles, sparse overrides, texture, audio and foliage variant cooks, cooked web shaders |
 | `project audit` | `editor/core/audit/`: the rules, their thresholds and ignores, saved reports |
 | `content packages` | `.unravelpkg` export, import, update, removal |
+| `script editor` | `editor/core/script_editor/`: the command a script opens with |
 | `update check` | `editor/core/update_check/` and `editor/core/https/`; `--network` adds the live checks |
 | `sample catalog` | `editor/core/sample_catalog/`: samples.json, the shipped copy, cache, schedule, copies of samples and their versions; `--network` adds the live checks |
 | `third party notices` | the notices compiled into the engine (`THIRD_PARTY_NOTICES.txt`) |
