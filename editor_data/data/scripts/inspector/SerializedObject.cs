@@ -33,7 +33,8 @@ namespace Unravel.EditorTools
         public ScriptComponent[] targetObjects => (ScriptComponent[])scripts.Clone();
 
         /// <summary>
-        /// Whether several entities are selected. Their scripts' values are then shown, not edited.
+        /// Whether several entities are selected. The values shown are then <see cref="targetObject"/>'s, and a write
+        /// reaches every script.
         /// </summary>
         public bool isEditingMultipleObjects => scripts.Length > 1;
 
@@ -62,9 +63,9 @@ namespace Unravel.EditorTools
         }
 
         /// <summary>
-        /// Applies the writes that wait, as one undo step that records prefab overrides and runs the scripts'
-        /// <c>OnValidate</c>. While several entities are selected, or the script cannot be edited, the writes are
-        /// dropped.
+        /// Applies the writes that wait to the scripts of every selected entity, as one undo step that records prefab
+        /// overrides and runs the scripts' <c>OnValidate</c>. A script without a value at a path (a shorter list)
+        /// keeps what it has. When the scripts cannot be edited, the writes are dropped.
         /// </summary>
         /// <returns>Whether writes were applied.</returns>
         public bool ApplyModifiedProperties()
@@ -79,10 +80,13 @@ namespace Unravel.EditorTools
                 return false;
             }
             EditorInternal.internal_m2n_begin_change(GetChangeName());
-            // Editable means one entity is selected: the writes go to the shown script.
             foreach (KeyValuePair<PropertyPath, object> write in pending)
             {
-                write.Key.Set(scripts[0], write.Value);
+                for (int i = 0; i < scripts.Length; ++i)
+                {
+                    // Each script gets a value of its own: a list or an object shared by two would change in both.
+                    write.Key.Set(scripts[i], i == 0 ? write.Value : PropertyPath.DeepCopy(write.Value));
+                }
             }
             pending.Clear();
             return true;
@@ -137,7 +141,8 @@ namespace Unravel.EditorTools
 
         /// <summary>Queues the write of a copy of @p value at @p path, unless reads see that value there already: an
         /// editor that assigns each frame what a widget returned would otherwise put back what a button of the same
-        /// call changed. The copy keeps the script from sharing a list or an object with the editor.</summary>
+        /// call changed, and give every selected script the shown one's value unasked. The copy keeps the script from
+        /// sharing a list or an object with the editor.</summary>
         internal void Write(PropertyPath path, object value)
         {
             if (SerializedProperty.ValuesEqual(Read(path), value))

@@ -390,6 +390,8 @@ struct entity_component_state_action_t : crtp_meta_type<entity_component_state_a
 {
     entt::uhandle entity{};
     entt::meta_type component_type{};
+    /// The script the edit changed, whose state alone the action keeps; nil for a native component.
+    hpp::uuid script_slot{};
     std::string state_before{};
     std::string state_after{};
     prefab_override_record prefab_record{};
@@ -402,6 +404,19 @@ struct entity_component_state_action_t : crtp_meta_type<entity_component_state_a
 
     /// @param state_before What prefab_override_context::save_component_state returned before the edit.
     entity_component_state_action_t(entt::handle ent, const entt::meta_type& ctype, std::string state_before);
+
+    /**
+     * @brief The edit of one row of a native component or of one script.
+     * @param slot The script edited; nil for a native component.
+     * @param state_before What save_edited_state returned before the edit.
+     * @param row_path, pretty_row_path The row (override_path).
+     */
+    entity_component_state_action_t(entt::handle ent,
+                                    const entt::meta_type& ctype,
+                                    const hpp::uuid& slot,
+                                    std::string state_before,
+                                    std::string row_path,
+                                    std::string pretty_row_path);
 
     void do_action() override;
     void undo_action() override;
@@ -501,5 +516,17 @@ auto get_component_state_paths(const entt::meta_type& component_type) -> seriali
 /// Loads @p state, a component as prefab_override_context::save_component_state saved it, into the entity's
 /// component in place, through the component's own load, limited to get_component_state_paths.
 void load_component_state(entt::handle entity, const entt::meta_type& component_type, const std::string& state);
+
+/// The state an edit's undo step keeps of @p entity: of its script in @p script_slot, or for a nil slot of its native
+/// component of @p component_type. Empty when it has none.
+auto save_edited_state(entt::handle entity, const entt::meta_type& component_type, const hpp::uuid& script_slot)
+    -> std::string;
+
+/// Puts @p state, what save_edited_state returned, into the script or component in place. A path filter in force names
+/// the values to load.
+void load_edited_state(entt::handle entity,
+                       const entt::meta_type& component_type,
+                       const hpp::uuid& script_slot,
+                       const std::string& state);
 
 } // namespace unravel

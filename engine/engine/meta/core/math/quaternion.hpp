@@ -15,6 +15,9 @@ struct is_packed_value<math::tquat<T, P>> : std::true_type
 template<typename Archive, typename T, math::qualifier P>
 inline void SERIALIZE_FUNCTION_NAME(Archive& ar, math::tquat<T, P>& obj)
 {
+    // Some components of one rotation beside the others of another make a wrong one, so a path filter that names a
+    // component takes the rotation whole.
+    const serialization::path_context_pause whole_rotation;
     serialization::serialize_components(ar,
                                         std::array<T*, 4>{&obj.x, &obj.y, &obj.z, &obj.w},
                                         serialization::xyzw_names);

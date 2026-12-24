@@ -1498,13 +1498,51 @@ void load_component_state(entt::handle entity, const entt::meta_type& component_
     component_type.invoke("component_load"_hs, {}, entity, entt::forward_as_meta(stream));
 }
 
+auto save_edited_state(entt::handle entity, const entt::meta_type& component_type, const hpp::uuid& script_slot)
+    -> std::string
+{
+    return script_slot.is_nil() ? prefab_override_context::save_component_state(entity, component_type)
+                                : save_script_values(entity, find_script(entity, script_slot));
+}
+
+void load_edited_state(entt::handle entity,
+                       const entt::meta_type& component_type,
+                       const hpp::uuid& script_slot,
+                       const std::string& state)
+{
+    if(script_slot.is_nil())
+    {
+        load_component_state(entity, component_type, state);
+        return;
+    }
+    const auto script = find_script(entity, script_slot);
+    if(load_script_values(state, entity, script))
+    {
+        // At once, as after any other edit of its values: while the game runs nothing validates what a load marked.
+        engine::context().get_cached<script_system>().validate_script(entity, script);
+    }
+}
+
 entity_component_state_action_t::entity_component_state_action_t(entt::handle ent,
                                                                  const entt::meta_type& ctype,
                                                                  std::string before)
+    : entity_component_state_action_t(ent, ctype, {}, std::move(before), {}, {})
+{
+}
+
+entity_component_state_action_t::entity_component_state_action_t(entt::handle ent,
+                                                                 const entt::meta_type& ctype,
+                                                                 const hpp::uuid& slot,
+                                                                 std::string before,
+                                                                 std::string row_path,
+                                                                 std::string pretty_row_path)
     : entity(entt::make_uhandle(ent)),
       component_type(ctype),
+      script_slot(slot),
       state_before(std::move(before)),
-      state_after(prefab_override_context::save_component_state(ent, ctype))
+      state_after(save_edited_state(ent, ctype, slot)),
+      override_path(std::move(row_path)),
+      pretty_override_path(std::move(pretty_row_path))
 {
     name = "Edit " + entt::get_pretty_name(component_type);
 }
@@ -1518,7 +1556,7 @@ void entity_component_state_action_t::do_action()
     }
     if(!is_edit_live)
     {
-        load_component_state(ent, component_type, state_after);
+        load_edited_state(ent, component_type, script_slot, state_after);
     }
     is_edit_live = false;
     prefab_record = override_path.empty()
@@ -1533,7 +1571,7 @@ void entity_component_state_action_t::undo_action()
     {
         return;
     }
-    load_component_state(ent, component_type, state_before);
+    load_edited_state(ent, component_type, script_slot, state_before);
     prefab_override_context::restore_overrides(prefab_record);
     prefab_record = {};
 }
@@ -1544,7 +1582,8 @@ auto entity_component_state_action_t::is_mergeable(const editing_action_t& previ
     // An edit of another row is a step of its own, with the override it records.
     const auto& prior = static_cast<const entity_component_state_action_t&>(previous);
     return prior.entity.registry == entity.registry && prior.entity.uuid == entity.uuid &&
-           prior.component_type == component_type && prior.override_path == override_path;
+           prior.component_type == component_type && prior.script_slot == script_slot &&
+           prior.override_path == override_path;
 }
 
 void entity_component_state_action_t::merge_with(const editing_action_t& previous)
@@ -1585,14 +1624,7 @@ void entity_reset_script_component_action_t::do_action()
     {
         return;
     }
-    const auto& comps = script_comp->get_script_components();
-    const auto it = std::find_if(std::begin(comps),
-                                 std::end(comps),
-                                 [&](const auto& script)
-                                 {
-                                     return script.slot == slot;
-                                 });
-    index = static_cast<size_t>(std::distance(std::begin(comps), it));
+    index = find_script_index(*script_comp, slot);
     const auto script_type = script_obj.pinned->get_object().get_type();
     const auto component_type = entt::resolve<script_component>();
     const auto state_before = prefab_override_context::save_component_state(ent, component_type);
@@ -1707,19 +1739,6 @@ namespace unravel
 namespace
 {
 
-/// The place of the script in @p slot among the entity's scripts; the count when there is none.
-auto find_script_index(const script_component& scripts, const hpp::uuid& slot) -> size_t
-{
-    const auto& comps = scripts.get_script_components();
-    const auto it = std::find_if(comps.begin(),
-                                 comps.end(),
-                                 [&](const auto& script)
-                                 {
-                                     return script.slot == slot;
-                                 });
-    return static_cast<size_t>(std::distance(comps.begin(), it));
-}
-
 /// Loads the script a per-script save wrote into @p out, to read its type; false when it does not load.
 auto load_script_object(entt::handle entity, const std::string& saved, script_component::script_object& out) -> bool
 {
@@ -1755,9 +1774,7 @@ void entity_load_script_values_action_t::do_action()
     // The copy loaded above only checks the type; the script that takes the slot is loaded afresh.
     const auto component_type = entt::resolve<script_component>();
     const auto state_before = prefab_override_context::save_component_state(ent, component_type);
-    std::stringstream before;
-    save_to_stream(before, ent, current);
-    script_before = before.str();
+    script_before = save_script_values(ent, current);
     index = find_script_index(*scripts, slot);
     if(replace_script(ent, *scripts, slot, index, values))
     {

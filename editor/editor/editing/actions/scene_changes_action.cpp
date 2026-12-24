@@ -33,6 +33,16 @@ auto find_recorded_entity(const std::unordered_map<hpp::uuid, entt::handle>& ent
     return it != entities.end() && it->second.valid() ? it->second : entt::handle{};
 }
 
+/// Adds what marking a change recorded, for undo to put back. A change outside instances, or of a value overridden
+/// already, recorded nothing.
+void add_marked_overrides(prefab_override_record record, std::vector<scene_changes_action_t::marked_override>& marked)
+{
+    if(!record.added_overrides.empty() || !record.removed_overrides.empty())
+    {
+        marked.push_back({false, std::move(record), {}});
+    }
+}
+
 void mark_recorded_components(entt::handle entity,
                               const recorded_entity_state& before,
                               const recorded_entity_state& after,
@@ -40,7 +50,7 @@ void mark_recorded_components(entt::handle entity,
 {
     auto mark = [&](prefab_override_record record)
     {
-        marked.push_back({false, std::move(record), {}});
+        add_marked_overrides(std::move(record), marked);
     };
     // An instance's own overrides and removals are not overrides of it: the step's records keep them.
     const auto bookkeeping = entt::type_hash<prefab_component>::value();
@@ -135,18 +145,16 @@ void mark_recorded_scripts(entt::handle entity,
                                          });
         if(!is_kept)
         {
-            marked.push_back(
-                {false, prefab_override_context::mark_script_removed(entity, was.slot, was.type_name, i), {}});
+            add_marked_overrides(prefab_override_context::mark_script_removed(entity, was.slot, was.type_name, i), marked);
         }
     }
     // Each kept script's fields, compared with the same slot's before the run.
     if(after.has_script_component && after.scripts_state != before.scripts_state)
     {
-        marked.push_back({false,
-                          prefab_override_context::mark_changed_properties(entity,
-                                                                           entt::resolve<script_component>(),
-                                                                           before.scripts_state),
-                          {}});
+        add_marked_overrides(prefab_override_context::mark_changed_properties(entity,
+                                                                              entt::resolve<script_component>(),
+                                                                              before.scripts_state),
+                             marked);
     }
 }
 
@@ -253,37 +261,13 @@ auto scene_changes_action_t::is_mergeable(const editing_action_t& previous) cons
 void scene_changes_action_t::merge_with(const editing_action_t& previous)
 {
     const auto& prev = static_cast<const scene_changes_action_t&>(previous);
-    // Each entity goes back to its state before the earlier step and forward to its state after this one.
-    std::vector<recorded_entity_change> merged = prev.changes.changes;
-    for(auto& change : changes.changes)
-    {
-        auto earlier = std::find_if(merged.begin(),
-                                    merged.end(),
-                                    [&](const recorded_entity_change& was)
-                                    {
-                                        return was.id == change.id;
-                                    });
-        if(earlier == merged.end())
-        {
-            merged.push_back(std::move(change));
-        }
-        else
-        {
-            earlier->after = std::move(change.after);
-        }
-    }
-    changes.changes = std::move(merged);
-    for(const auto& [id, entity] : prev.changes.known_entities)
-    {
-        changes.known_entities.emplace(id, entity);
-    }
+    changes.merge_earlier(prev.changes);
     // Undo puts the override lists back in the reverse of the order the steps recorded them.
     marked_overrides.insert(marked_overrides.begin(), prev.marked_overrides.begin(), prev.marked_overrides.end());
 }
 
 scene_changes_recording::scene_changes_recording(scene& target_scene,
                                                  std::string name,
-                                                 const std::vector<entt::handle>& targets,
                                                  bool check_whole_scene)
     : name_(std::move(name))
     , recorder_(std::make_unique<scene_change_recorder>(*target_scene.registry))
@@ -297,11 +281,6 @@ scene_changes_recording::scene_changes_recording(scene& target_scene,
     if(!recorder_->start())
     {
         recorder_.reset();
-        return;
-    }
-    for(const auto& target : targets)
-    {
-        recorder_->reach_entity(target);
     }
 }
 
@@ -316,6 +295,22 @@ scene_changes_recording::~scene_changes_recording()
 auto scene_changes_recording::is_recording() const -> bool
 {
     return recorder_ != nullptr && recorder_->is_recording();
+}
+
+void scene_changes_recording::reach(const std::vector<entt::handle>& targets)
+{
+    for(const auto& target : targets)
+    {
+        recorder_->reach_entity(target);
+    }
+}
+
+void scene_changes_recording::reach_scripts(const std::vector<entt::handle>& targets)
+{
+    for(const auto& target : targets)
+    {
+        recorder_->reach_component(target, entt::type_hash<script_component>::value());
+    }
 }
 
 auto scene_changes_recording::get_name() const -> const std::string&
@@ -355,11 +350,12 @@ auto record_scene_changes(scene& target_scene,
                           const std::function<void()>& run,
                           bool check_whole_scene) -> scene_changes_record
 {
-    scene_changes_recording recording(target_scene, name, targets, check_whole_scene);
+    scene_changes_recording recording(target_scene, name, check_whole_scene);
     if(!recording.is_recording())
     {
         return {};
     }
+    recording.reach(targets);
     try
     {
         run();

@@ -478,19 +478,15 @@ namespace Unravel.EditorTools
             return result;
         }
 
-        /// <summary>@p target, then the script of its type on each other entity the Inspector edits.</summary>
+        /// <summary>@p target, then the script that stands for it on each other entity the Inspector edits.</summary>
         private static ScriptComponent[] ReadTargets(ScriptComponent target)
         {
             var targets = new List<ScriptComponent> { target };
             int count = EditorInternal.internal_m2n_get_target_count();
             for (int i = 0; i < count; ++i)
             {
-                Entity entity = EditorInternal.internal_m2n_get_target(i);
-                if (!entity || entity == target.owner)
-                {
-                    continue;
-                }
-                if (entity.GetComponent(target.GetType()) is ScriptComponent script)
+                ScriptComponent script = EditorInternal.internal_m2n_get_target_script(i);
+                if (script != null && !ReferenceEquals(script, target))
                 {
                     targets.Add(script);
                 }
@@ -542,7 +538,7 @@ namespace Unravel.EditorTools
         internal static extern int internal_m2n_get_target_count();
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        internal static extern Entity internal_m2n_get_target(int index);
+        internal static extern ScriptComponent internal_m2n_get_target_script(int index);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         internal static extern bool internal_m2n_is_editable();

@@ -325,6 +325,58 @@ void test_reading_changes_nothing()
     check_eq(recorder.get_saved_entity_count(), 2, "the two reached entities were saved");
 }
 
+/// Two records of one entity merge into one that puts back the parts each of them reached.
+void test_merged_records_keep_what_either_reached()
+{
+    scene world("recorder_merge");
+    auto entity = world.create_entity("entity");
+    auto other = world.create_entity("other");
+    entity.emplace<test_component>();
+    const auto start = save_scene_text(world);
+    const auto move = [](entt::handle target, float x)
+    {
+        target.get<transform_component>().set_position_local({x, 0.0f, 0.0f});
+    };
+
+    // The first record reaches the test component alone, the second the transform and an entity of its own.
+    scene_change_recorder recorder(*world.registry);
+    recorder.start();
+    recorder.reach_component(entity, test_component_type());
+    entity.remove<test_component>();
+    const auto first = recorder.stop();
+    recorder.start();
+    recorder.reach_component(entity, transform_type());
+    recorder.reach_component(other, transform_type());
+    move(entity, 1.0f);
+    move(other, 2.0f);
+    auto second = recorder.stop();
+    second.merge_earlier(first);
+    check_eq(second.changes.size(), 2, "the merged step holds each entity once");
+    check_undo_and_redo(world, second, start, save_scene_text(world));
+
+    // A record of the whole entity after one of a part, and the other way round.
+    recorder.start();
+    recorder.reach_component(entity, transform_type());
+    move(entity, 3.0f);
+    const auto part = recorder.stop();
+    const auto before_part = save_scene_text(world);
+    recorder.start();
+    recorder.reach_entity(entity);
+    entity.emplace<test_component>();
+    move(entity, 4.0f);
+    auto whole = recorder.stop();
+    whole.merge_earlier(part);
+    part.restore_before();
+    const auto before_both = save_scene_text(world);
+    check(before_both != before_part, "the first record's undo moves the entity back");
+    whole.restore_after();
+    const auto after_both = save_scene_text(world);
+    whole.restore_before();
+    check(entity.get<transform_component>().get_position_local().x == 1.0f, "undo gives the position from before both");
+    check(!entity.all_of<test_component>(), "undo takes away the component the second record saw added");
+    check_undo_and_redo(world, whole, save_scene_text(world), after_both);
+}
+
 void test_whole_scene_check_names_missed_changes()
 {
     scene world("recorder_missed");
@@ -488,6 +540,7 @@ void run_scene_change_recorder_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_swapped_ancestry_swaps_back());
     RUN_CASE(test_made_parent_takes_existing_children());
     RUN_CASE(test_reading_changes_nothing());
+    RUN_CASE(test_merged_records_keep_what_either_reached());
     RUN_CASE(test_whole_scene_check_names_missed_changes());
     RUN_CASE(test_second_record_is_refused());
     RUN_CASE(test_cost_follows_what_is_touched());

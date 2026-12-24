@@ -608,6 +608,7 @@ auto inspector_quaternion::inspect(rtti::context& ctx,
     {
         // data = vec4_to_quat(val);
         data = math::quat(math::radians(val));
+        multi_edit::note_drag_replaces_value();
         result.changed = true;
     }
     result.edit_finished |= ImGui::IsItemDeactivatedAfterEdit();

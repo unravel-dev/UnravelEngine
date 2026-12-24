@@ -212,7 +212,8 @@ menus, and agents with scripts_run_command, and each run is one undo step.
   OnValidate. What a `Button`'s branch changes, `target` included, is one undo
   step named after the button. `boxedValue` of a list or an object is a copy:
   change it and assign it back.
-- With several entities selected the values are shown, not written.
+- With several entities selected the values shown are the last selected
+  entity's, and a write reaches the script on every selected entity.
 - A custom editor changes only how the Inspector draws the script:
   scene_get_component_properties_batch and scene_set_component_properties_batch
   read and write the same values with or without it.

@@ -318,20 +318,6 @@ auto make_script_entity_codec() -> script_field_codec
             }};
 }
 
-/// A new reference of @p reference_type to @p asset, as an asset element of an array or List holds it; null for an
-/// empty handle.
-template<typename T>
-auto make_script_asset_reference(const dotnet::type& reference_type, const asset_handle<T>& asset) -> dotnet::object
-{
-    if(!asset)
-    {
-        return {};
-    }
-    auto reference = reference_type.new_instance();
-    dotnet::make_property_invoker<hpp::uuid>(reference_type.get_property("uid")).set_value(reference, asset.uid());
-    return reference;
-}
-
 /// An asset field (Prefab, Texture, ...): the managed reference read and written as the inspector does, spelled as
 /// the reflection bridge spells asset handles (the asset's key, or null).
 template<typename T>
@@ -376,7 +362,8 @@ auto make_script_asset_codec() -> script_field_codec
                 {
                     return false;
                 }
-                element = make_script_asset_reference(element_type, value.cast<asset_handle<T>>());
+                const auto uid = value.cast<asset_handle<T>>().uid();
+                element = uid.is_nil() ? dotnet::object{} : make_script_asset_reference(element_type, uid);
                 return true;
             }};
 }
@@ -641,15 +628,9 @@ auto is_exposed_field(const dotnet::field& field) -> bool
            !field.has_attribute("HideAttribute");
 }
 
-/// A script the tools count and index: loaded and not about to be destroyed. Summaries, property bags,
-/// get / set and remove all count these, so a script_index means the same script in each.
-auto is_counted_script(const script_component::script_object& script) -> bool
-{
-    return script.pinned && script.pinned->get_object().valid() && !script.is_marked_for_destroy();
-}
-
-/// The index-th of the entity's scripts of exactly `type` - counted as scripts_summary_json and the
-/// remove action count them - or an empty one with `error` saying how many there are.
+/// The index-th of the entity's live scripts of exactly `type`, or an empty one with `error` saying how many there
+/// are. Summaries, property bags, get / set and remove count live scripts too (is_live_script), so a script_index
+/// means the same script in each.
 auto find_selected_script(const script_component& comp,
                           const dotnet::type& type,
                           const script_selector& script,
@@ -658,7 +639,7 @@ auto find_selected_script(const script_component& comp,
     size_t seen = 0;
     for(const auto& candidate : comp.get_script_components())
     {
-        if(!is_counted_script(candidate) || !candidate.pinned->get_object().get_type().equals(type))
+        if(!is_live_script(candidate) || !candidate.pinned->get_object().get_type().equals(type))
         {
             continue;
         }
@@ -1098,7 +1079,7 @@ auto entity_supported_component_properties_json(rtti::context& ctx,
         std::map<std::string, size_t> type_counts;
         for(const auto& script : scripts->get_script_components())
         {
-            if(!is_counted_script(script))
+            if(!is_live_script(script))
             {
                 continue;
             }
@@ -1152,7 +1133,7 @@ auto find_script_position(entt::handle entity, const script_selector& script) ->
     size_t seen = 0;
     for(size_t i = 0; i < list.size(); ++i)
     {
-        if(!is_counted_script(list[i]))
+        if(!is_live_script(list[i]))
         {
             continue;
         }
@@ -1196,7 +1177,7 @@ auto scripts_summary_json(entt::handle entity) -> std::string
     std::map<std::string, size_t> type_counts;
     for(const auto& script : scripts->get_script_components())
     {
-        if(!is_counted_script(script))
+        if(!is_live_script(script))
         {
             continue;
         }

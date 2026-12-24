@@ -82,9 +82,9 @@ public:
      * @brief Constructs layout with custom rendering callback
      * @param name Display name for the property
      * @param callback Custom function to render the property label
-     * @param columns Whether to use column-based layout (default: true)
+     * @param mixed_path The path set_mixed_path would take; the row is laid out at once, so it is given here
      */
-    property_layout(const std::string& name, const std::function<void()>& callback, bool columns = true);
+    property_layout(const std::string& name, const std::function<void()>& callback, std::string mixed_path = {});
 
     /**
      * @brief Destructor that cleans up ImGui state and removes from stack
@@ -135,8 +135,9 @@ public:
     void prepare_for_item();
 
     /**
-     * @brief Marks a row drawn by name when the value at @p path of the drawn component differs between the
-     *        selected entities, as a reflected row is marked by its own path.
+     * @brief Marks a row drawn by name, a list's or a dictionary's header among them, when the value at @p path of the
+     *        drawn component differs between the selected entities, as a reflected row is marked by its own path. Call
+     *        before the layout is pushed.
      */
     void set_mixed_path(std::string path);
     /**
@@ -175,6 +176,10 @@ private:
     /// Copy and Paste of the row's value in its label menu; nothing for a row drawn by name. Returns whether it drew
     /// them.
     auto draw_value_clipboard_items() -> bool;
+
+    /// Colors the label and extends the tooltip of a row whose value differs between the selected entities: the value
+    /// at @p path, or whatever set_mixed says. Returns whether it did; the caller then pops one style color.
+    auto push_mixed_mark(const std::string& path) -> bool;
 
     /// Whether the row is drawn inside the value cell of another row.
     static auto is_inside_value_cell(const property_layout* self) -> bool;

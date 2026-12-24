@@ -128,13 +128,6 @@ auto get_entity_name(entt::const_handle entity) -> std::string
     return tag != nullptr ? tag->name : std::string{};
 }
 
-auto save_script(entt::handle entity, const script_component::script_object& script) -> std::string
-{
-    std::stringstream stream;
-    save_to_stream(stream, entity, script);
-    return stream.str();
-}
-
 void save_component(entt::handle entity, const recorded_component_kind& kind, recorded_entity_state& state)
 {
     state.components.push_back({kind.type, kind.meta(), kind.exists(entity) ? kind.save(entity) : std::string{}});
@@ -180,12 +173,12 @@ void save_scripts(entt::handle entity, recorded_entity_state& state)
     for(const auto& script : scripts->get_script_components())
     {
         // A script queued for removal is already gone for the code that removed it.
-        if(script.pinned == nullptr || script.is_marked_for_destroy())
+        if(!is_live_script(script))
         {
             continue;
         }
         state.scripts.push_back(
-            {script.slot, script.pinned->get_object().get_type().get_fullname(), save_script(entity, script)});
+            {script.slot, script.pinned->get_object().get_type().get_fullname(), save_script_values(entity, script)});
     }
 }
 
@@ -486,7 +479,7 @@ void restore_scripts(entt::handle entity, const recorded_entity_state& state)
         const auto& saved = state.scripts[i];
         const auto& list = scripts.get_script_components();
         const bool is_in_place = i < list.size() && list[i].slot == saved.slot && list[i].pinned != nullptr &&
-                                 save_script(entity, list[i]) == saved.state;
+                                 save_script_values(entity, list[i]) == saved.state;
         if(!is_in_place)
         {
             replace_script(entity, scripts, saved.slot, i, saved.state);
@@ -640,6 +633,39 @@ auto recorded_entity_state::find_component(entt::id_type type) const -> const re
     return it != components.end() ? &*it : nullptr;
 }
 
+void recorded_entity_state::add_missing_parts(const recorded_entity_state& other)
+{
+    if(is_whole)
+    {
+        return;
+    }
+    for(const auto& component : other.components)
+    {
+        if(find_component(component.type) == nullptr)
+        {
+            components.push_back(component);
+        }
+    }
+    if(!has_transform && other.has_transform)
+    {
+        has_transform = true;
+        local_transform = other.local_transform;
+        active = other.active;
+        parent = other.parent;
+        parent_entity = other.parent_entity;
+        place = other.place;
+        group = other.group;
+    }
+    if(!has_scripts && other.has_scripts)
+    {
+        has_scripts = true;
+        has_script_component = other.has_script_component;
+        scripts_state = other.scripts_state;
+        scripts = other.scripts;
+    }
+    is_whole = other.is_whole;
+}
+
 auto scene_change_set::empty() const -> bool
 {
     return changes.empty() && orders_before.empty() && orders_after.empty();
@@ -683,6 +709,41 @@ void scene_change_set::restore_before(const destroy_hook& on_destroy) const
 void scene_change_set::restore_after(const destroy_hook& on_destroy) const
 {
     restore(true, on_destroy);
+}
+
+void scene_change_set::merge_earlier(const scene_change_set& earlier)
+{
+    std::unordered_map<hpp::uuid, size_t> index_of;
+    index_of.reserve(changes.size());
+    for(size_t i = 0; i < changes.size(); ++i)
+    {
+        index_of.emplace(changes[i].id, i);
+    }
+    for(const auto& was : earlier.changes)
+    {
+        const auto it = index_of.find(was.id);
+        if(it == index_of.end())
+        {
+            changes.push_back(was);
+            continue;
+        }
+        // A part only one of the records reached did not change in the other.
+        auto& change = changes[it->second];
+        auto before = was.before;
+        if(before && change.before)
+        {
+            before->add_missing_parts(*change.before);
+        }
+        change.before = std::move(before);
+        if(change.after && was.after)
+        {
+            change.after->add_missing_parts(*was.after);
+        }
+    }
+    for(const auto& [id, entity] : earlier.known_entities)
+    {
+        known_entities.emplace(id, entity);
+    }
 }
 
 auto scene_change_set::find_entities(bool is_at_after) const -> std::unordered_map<hpp::uuid, entt::handle>

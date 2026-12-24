@@ -20,6 +20,22 @@ namespace unravel
 /// cannot collide with a field of the script.
 inline constexpr const char* SCRIPT_SLOT_KEY = "@slot";
 
+/// The node save_to_stream writes one script under.
+inline constexpr const char* SCRIPT_OBJECT_KEY = "script_object";
+
+/// How a script's array or List is saved: the name of its element type, its size and its elements. Its elements are
+/// named in property paths as the list's own ("waves[1]"), without these keys.
+inline constexpr const char* SCRIPT_LIST_TYPE_KEY = "type";
+inline constexpr const char* SCRIPT_LIST_SIZE_KEY = "size";
+inline constexpr const char* SCRIPT_LIST_ELEMENTS_KEY = "container";
+/// What save_script_values writes in a list's element that is null, which a saved scene writes as an object without
+/// members. No C# member can have the name.
+inline constexpr const char* SCRIPT_LIST_NULL_ELEMENT_KEY = "$null";
+
+/// How a script's Dictionary is saved: two such lists of one length.
+inline constexpr const char* SCRIPT_DICTIONARY_KEYS_KEY = "keys";
+inline constexpr const char* SCRIPT_DICTIONARY_VALUES_KEY = "values";
+
 /**
  * @brief How a script is named in a property path: "[<slot>]" after "script_components".
  *
@@ -40,6 +56,20 @@ SAVE_EXTERN(script_component::script_object);
 
 auto save_to_stream(std::ostream& stream, entt::const_handle e, const script_component::script_object& obj) -> bool;
 auto load_from_stream(std::istream& stream, entt::handle e, script_component::script_object& obj) -> bool;
+
+/// @p script of @p e as save_to_stream writes it, in compact text; empty when it has no object.
+auto save_script_values(entt::const_handle e, const script_component::script_object& script) -> std::string;
+
+/**
+ * @brief Loads the values of @p saved, a script of the same type as save_script_values wrote it, into the live @p script
+ *        of @p e: the object stays, with what it does not save. The script keeps its slot.
+ *
+ * A path filter in force names the values to load below the node SCRIPT_OBJECT_KEY, as the Inspector's rows name them
+ * ("waves[1]/delay", "offset/x"); every other value stays as it is. A list, a dictionary, a gradient, an object or an
+ * element of a list that was null when it was saved becomes null.
+ * @return False when @p saved does not read.
+ */
+auto load_script_values(const std::string& saved, entt::handle e, const script_component::script_object& script) -> bool;
 
 /**
  * @brief Writes the public fields and properties of @p object into @p ar under @p name, as a script's members are

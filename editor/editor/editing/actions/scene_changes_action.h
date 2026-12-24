@@ -90,20 +90,21 @@ class scene_changes_recording
 {
 public:
     /**
-     * @brief Starts recording @p target_scene for the undo step @p name, saving @p targets whole, as code reaching them
-     *        would. is_recording() is false when another record runs: nothing is recorded then.
+     * @brief Starts recording @p target_scene for the undo step @p name. is_recording() is false when another record
+     *        runs: nothing is recorded then.
      * @param check_whole_scene Saves every entity before and after, to list what the record missed.
      */
-    scene_changes_recording(scene& target_scene,
-                            std::string name,
-                            const std::vector<entt::handle>& targets,
-                            bool check_whole_scene = false);
+    scene_changes_recording(scene& target_scene, std::string name, bool check_whole_scene = false);
     /// Finishes a record that is still running and drops its undo step: what changed stays changed.
     ~scene_changes_recording();
     scene_changes_recording(const scene_changes_recording&) = delete;
     auto operator=(const scene_changes_recording&) -> scene_changes_recording& = delete;
 
     auto is_recording() const -> bool;
+    /// Saves @p targets whole, as code reaching them would.
+    void reach(const std::vector<entt::handle>& targets);
+    /// Saves the scripts of @p targets alone, for code that writes their values.
+    void reach_scripts(const std::vector<entt::handle>& targets);
     /// The undo step's name.
     auto get_name() const -> const std::string&;
     /// Stops recording and returns what changed; an entity removal marked on an instance is put back when nothing did.

@@ -1028,7 +1028,7 @@ auto get_saved_script_elements(const dotnet::type& type, const simdjson::dom::el
     -> bool
 {
     simdjson::dom::object list;
-    return (type.is_array() || type.is_list()) && !value.get(list) && !list["container"].get(elements);
+    return (type.is_array() || type.is_list()) && !value.get(list) && !list[SCRIPT_LIST_ELEMENTS_KEY].get(elements);
 }
 
 /**
@@ -1197,12 +1197,22 @@ void collect_changed_script_fields(const script_component& scripts,
         const auto type_name = script_type.get_fullname();
         for(const auto& value_path : changed_values)
         {
-            changed.push_back({"script_components" + script_slot_segment(objects[i].slot) + "/" + type_name + "/" + value_path,
-                               "Scripts[" + std::to_string(i) + "]/" + type_name + "/" + value_path});
+            changed.push_back({get_script_path(objects[i].slot, type_name) + "/" + value_path,
+                               get_pretty_script_path(i, type_name) + "/" + value_path});
         }
     }
 }
 } // namespace
+
+auto get_script_path(const hpp::uuid& slot, const std::string& type_name) -> std::string
+{
+    return "script_components" + script_slot_segment(slot) + "/" + type_name;
+}
+
+auto get_pretty_script_path(size_t index, const std::string& type_name) -> std::string
+{
+    return "Scripts[" + std::to_string(index) + "]/" + type_name;
+}
 
 auto prefab_override_context::save_component_state(entt::handle entity, const entt::meta_type& component_type)
     -> std::string
@@ -1317,7 +1327,7 @@ auto prefab_override_context::mark_script_removed(entt::handle entity,
     const auto overrides_before = prefab_comp->local.overrides;
     const auto script_type = entt::resolve<script_component>();
     const auto script_path = "script_components" + script_slot_segment(slot);
-    mark_property_as_changed(entity, script_type, script_path, "Scripts[" + std::to_string(index) + "]/" + type_name);
+    mark_property_as_changed(entity, script_type, script_path, get_pretty_script_path(index, type_name));
     return diff_overrides(root, overrides_before);
 }
 

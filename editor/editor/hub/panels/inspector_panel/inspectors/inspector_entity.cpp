@@ -758,6 +758,40 @@ void do_for_targets(rtti::context& ctx, const std::string& name, const std::vect
     }
 }
 
+/// Removes the script of @p identity from each of @p targets, as one undo step.
+void remove_scripts(rtti::context& ctx, const std::vector<entt::handle>& targets, const script_identity& identity)
+{
+    do_for_targets(ctx,
+                   "Remove " + identity.type_name,
+                   targets,
+                   [&](entt::handle target) -> std::shared_ptr<editing_action_t>
+                   {
+                       const auto script = find_script(target, identity);
+                       if(!script.pinned)
+                       {
+                           return nullptr;
+                       }
+                       const auto index = find_script_index(target.get<script_component>(), script.slot);
+                       return std::make_shared<entity_remove_script_component_action_t>(target,
+                                                                                        identity.type_name,
+                                                                                        static_cast<int>(index));
+                   });
+}
+
+/// Puts the script of @p identity on each of @p targets back to its defaults, as one undo step.
+void reset_scripts(rtti::context& ctx, const std::vector<entt::handle>& targets, const script_identity& identity)
+{
+    do_for_targets(ctx,
+                   "Reset " + identity.type_name,
+                   targets,
+                   [&](entt::handle target) -> std::shared_ptr<editing_action_t>
+                   {
+                       const auto script = find_script(target, identity);
+                       return script.pinned ? std::make_shared<entity_reset_script_component_action_t>(target, script.slot)
+                                            : nullptr;
+                   });
+}
+
 /// The note under the list of a selection of several entities: what it leaves out.
 void draw_hidden_components_note(int hidden_components)
 {
@@ -1713,10 +1747,9 @@ auto inspector_entity::inspect(rtti::context& ctx,
                     comp_info.is_copyable = false;
                     // Edits of its rows reach every selected entity. An id is each entity's own and differs between
                     // any two: its rows are neither edited nor marked.
-                    multi_edit::set_component(std::is_same_v<ctype, id_component> ? entt::meta_type{} : type);
-                    auto component_result = ::unravel::inspect_var(ctx, comp_var, comp_var_proxy, comp_info);
-                    multi_edit::set_component({});
-                    return component_result;
+                    const multi_edit::edit_scope edited_component(
+                        std::is_same_v<ctype, id_component> ? entt::meta_type{} : type);
+                    return ::unravel::inspect_var(ctx, comp_var, comp_var_proxy, comp_info);
                     
                 };
 
@@ -1812,12 +1845,18 @@ auto inspector_entity::inspect(rtti::context& ctx,
         {
             const auto& comps = script_comp->get_script_components();
 
-            int index_to_remove = -1;
-            int index_to_reset = -1;
+            // The script whose menu asked for its removal or reset, done once every script is drawn.
+            hpp::uuid slot_to_remove{};
+            hpp::uuid slot_to_reset{};
             for(size_t i = 0; i < comps.size(); ++i)
             {
-                ImGui::PushID(i);
                 const auto& script = comps[i];
+                // A selection of several entities shows the scripts they all have.
+                if(!multi_edit::all_have_script(script.slot))
+                {
+                    ++hidden_components;
+                    continue;
+                }
                 const auto& mono_obj = script.pinned->get_object();
                 if(!mono_obj.valid())
                 {
@@ -1830,6 +1869,7 @@ auto inspector_entity::inspect(rtti::context& ctx,
                     APPLOG_ERROR("Script object type is invalid for domain version: {}", script.pinned->get_domain_version());
                     continue;
                 }
+                ImGui::PushID(i);
                 fs::path source_loc = ctx.get_cached<script_system>().get_script_source_file(type);
 
                 auto name = type.get_fullname();
@@ -1927,7 +1967,7 @@ auto inspector_entity::inspect(rtti::context& ctx,
                     custom_editor_request request;
                     request.owner = data;
                     request.script = &script;
-                    request.targets = get_edit_targets(data);
+                    set_edited_targets(request, get_edit_targets(data));
                     request.object = &obj_var;
                     request.object_proxy = obj_proxy;
                     request.object_info = obj_info;
@@ -1937,6 +1977,8 @@ auto inspector_entity::inspect(rtti::context& ctx,
                         request.targets);
                     // The drawers of the script's values write to this block.
                     const custom_editor_block_scope block(request);
+                    // Edits of its rows reach every selected entity.
+                    const multi_edit::edit_scope edited_script(script.slot);
                     APP_SCOPE_PERF("Inspector/Script Block");
                     auto& custom_editors = ctx.get_cached<editor_script_system>().get_custom_editors();
                     if(custom_editors.has_editor(type))
@@ -1945,24 +1987,22 @@ auto inspector_entity::inspect(rtti::context& ctx,
                         inspect_res |= custom_editors.draw(ctx, request);
                         return inspect_res;
                     }
-                    ImGui::PushReadonly(multi_edit::is_active());
                     inspect_res |= ::unravel::inspect_var(ctx, obj_var, obj_proxy, obj_info);
-                    ImGui::PopReadonly();
                     draw_script_command_buttons(ctx, commands, get_edit_targets(data));
                     return inspect_res;
                 };
 
-                callbacks.on_reset = [&]()
-                {
-                    index_to_reset = i;
-                };
-
-                callbacks.on_remove = [&]()
-                {
-                    index_to_remove = i;
-                };
-
                 const auto script_slot = script.slot;
+                callbacks.on_reset = [&, script_slot]()
+                {
+                    slot_to_reset = script_slot;
+                };
+
+                callbacks.on_remove = [&, script_slot]()
+                {
+                    slot_to_remove = script_slot;
+                };
+
                 const auto script_full_name = mono_obj.get_type().get_fullname();
                 callbacks.on_copy = [&, script_slot]()
                 {
@@ -1996,12 +2036,6 @@ auto inspector_entity::inspect(rtti::context& ctx,
                 };
 
                 callbacks.icon = ICON_MDI_LANGUAGE_CSHARP;
-                if(multi_edit::is_active())
-                {
-                    callbacks.disable_notes.push_back("Script fields are edited with one entity selected. Copy Component and "
-                                                      "Paste Component Values give the other entities this script's values.");
-                }
-
 
                 auto script_type = entt::resolve<script_component>();
                 auto script_type_name = entt::get_name(script_type);
@@ -2009,8 +2043,8 @@ auto inspector_entity::inspect(rtti::context& ctx,
                 // Track component type for prefab override context
                 override_ctx.set_component_type(std::string(script_type_name), script_type_pretty_name);
 
-                std::string segment = fmt::format("script_components{}/{}", script_slot_segment(script.slot), name);
-                std::string pretty_segment = fmt::format("Scripts[{}]/{}", i, pretty_name);
+                const std::string segment = get_script_path(script.slot, name);
+                const std::string pretty_segment = get_pretty_script_path(i, pretty_name);
                 override_ctx.push_segment(segment, pretty_segment);
 
                 // The inspector's filter, by the script's name: its fields are not reflected.
@@ -2028,23 +2062,15 @@ auto inspector_entity::inspect(rtti::context& ctx,
                 ImGui::PopID();
             }
 
-            if(index_to_remove != -1)
+            if(!slot_to_remove.is_nil())
             {
-                auto comp_to_remove = comps[index_to_remove];
-                auto type = comp_to_remove.pinned->get_object().get_type();
-
-                auto& em = ctx.get_cached<editing_manager>();
-                auto script_type_name = type.get_fullname();
-                em.do_action<entity_remove_script_component_action_t>({}, data, script_type_name, index_to_remove);
-
+                remove_scripts(ctx, get_edit_targets(data), identify_script(data, slot_to_remove));
                 result.changed |= true;
                 result.edit_finished |= true;
             }
-            else if(index_to_reset != -1)
+            else if(!slot_to_reset.is_nil())
             {
-                auto& em = ctx.get_cached<editing_manager>();
-                em.do_action<entity_reset_script_component_action_t>({}, data, comps[index_to_reset].slot);
-
+                reset_scripts(ctx, get_edit_targets(data), identify_script(data, slot_to_reset));
                 result.changed |= true;
                 result.edit_finished |= true;
             }

@@ -4,7 +4,6 @@
 #include <editor/editing/editing_manager.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspector_script.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>
-#include <editor/hub/panels/inspector_panel/inspectors/multi_edit.h>
 #include <editor/imgui/integration/imgui.h>
 #include <editor/imgui/integration/imgui_style.h>
 #include <engine/animation/animation.h>
@@ -44,9 +43,6 @@ struct editor_draw
     rtti::context* ctx{};
     /// The script block an editor or a drawer draws; null for a window.
     const custom_editor_request* request{};
-    /// The drawn script's slot, read before the code runs: a click may destroy the entity or add and remove scripts on
-    /// it, which moves the script request points to.
-    hpp::uuid script_slot{};
     /// The window drawn; null for an editor or a drawer.
     const editor_window_request* window{};
     /// The scene the code reaches and a click's undo step records.
@@ -57,7 +53,7 @@ struct editor_draw
     std::string type_name;
     /// What the draw's foldouts are kept by: the script type, and a drawer's value path after it.
     std::string state_key;
-    /// Whether the scripts' values may change: false while several entities are selected or the script is read only.
+    /// Whether the scripts' values may change: false while the script is read only.
     bool is_editable{};
     /// The record of the editor's changes, from the first write or click until its call returns.
     std::unique_ptr<scene_changes_recording> recording;
@@ -288,8 +284,27 @@ auto make_drawer_key(const custom_editor_request& request, const std::string& pa
     return static_cast<int64_t>(key);
 }
 
-/// Starts recording the editor's changes as the undo step @p name, when none records yet; a step a click starts does
-/// not merge. While playing nothing is recorded: the changes go to the running game.
+/// Saves what a change of the edited entities may reach before it is made: a write of a value their scripts, a click
+/// all of each. Whatever else the code reaches is saved as it reaches it. A window edits no entity.
+void reach_edited_entities(const editor_draw& draw, bool is_value_write)
+{
+    if(draw.request == nullptr)
+    {
+        return;
+    }
+    if(is_value_write)
+    {
+        draw.recording->reach_scripts(draw.request->targets);
+    }
+    else
+    {
+        draw.recording->reach(draw.request->targets);
+    }
+}
+
+/// Starts recording the editor's changes as the undo step @p name, when none records yet. @p merges tells a write of a
+/// value, whose steps merge, from a click, whose step does not. While playing nothing is recorded: the changes go to
+/// the running game.
 void begin_editor_change(editor_draw& draw, const std::string& name, bool merges)
 {
     draw.needs_validation = true;
@@ -301,6 +316,7 @@ void begin_editor_change(editor_draw& draw, const std::string& name, bool merges
     if(draw.recording)
     {
         draw.merges = draw.merges && merges;
+        reach_edited_entities(draw, merges);
         return;
     }
     if(is_playing(*draw.ctx))
@@ -311,10 +327,7 @@ void begin_editor_change(editor_draw& draw, const std::string& name, bool merges
     {
         return;
     }
-    // A window's record starts with no entities saved: it saves what the code reaches.
-    static const std::vector<entt::handle> no_targets;
-    const auto& targets = draw.request != nullptr ? draw.request->targets : no_targets;
-    auto recording = std::make_unique<scene_changes_recording>(*draw.target_scene, name, targets);
+    auto recording = std::make_unique<scene_changes_recording>(*draw.target_scene, name);
     if(!recording->is_recording())
     {
         APPLOG_WARNING("'{}' changed the scene while another change was recorded, so it made no undo step.", name);
@@ -322,41 +335,24 @@ void begin_editor_change(editor_draw& draw, const std::string& name, bool merges
     }
     draw.recording = std::move(recording);
     draw.merges = merges;
+    reach_edited_entities(draw, merges);
 }
 
-/// Runs OnValidate of the scripts the editor may have changed: the drawn one, and the first of its type on each other
-/// entity edited.
+/// The script the block edits on its target @p index; an empty one when the target or the script is gone.
+auto find_edited_script(const custom_editor_request& request, size_t index) -> script_component::script_object
+{
+    return find_script(request.targets[index], request.target_slots[index]);
+}
+
+/// Runs OnValidate of the scripts the editor may have changed: the edited one of every target.
 void validate_edited_scripts(editor_draw& draw)
 {
     auto& scripts = draw.ctx->get_cached<script_system>();
-    const auto& request = *draw.request;
-    if(const auto* comp = request.owner.valid() ? request.owner.try_get<script_component>() : nullptr;
-       comp != nullptr)
+    for(size_t i = 0; i < draw.request->targets.size(); ++i)
     {
-        const auto drawn = comp->get_script_component_by_slot(draw.script_slot);
-        if(drawn.pinned)
+        if(const auto script = find_edited_script(*draw.request, i); script.pinned)
         {
-            scripts.validate_script(request.owner, drawn);
-        }
-    }
-    for(const auto& target : request.targets)
-    {
-        if(target == request.owner || !target.valid())
-        {
-            continue;
-        }
-        const auto* comp = target.try_get<script_component>();
-        if(comp == nullptr)
-        {
-            continue;
-        }
-        for(const auto& script : comp->get_script_components())
-        {
-            if(script.pinned && script.pinned->get_object().get_type().get_fullname() == draw.type_name)
-            {
-                scripts.validate_script(target, script);
-                break;
-            }
+            scripts.validate_script(draw.request->targets[i], script);
         }
     }
 }
@@ -1211,15 +1207,15 @@ auto internal_m2n_get_target_count() -> int
     return draw == nullptr ? 0 : static_cast<int>(draw->request->targets.size());
 }
 
-auto internal_m2n_get_target(int index) -> entt::entity
+auto internal_m2n_get_target_script(int index) -> dotnet::object
 {
     auto* draw = require_inspected_draw("An editor");
     if(draw == nullptr || index < 0 || index >= static_cast<int>(draw->request->targets.size()))
     {
-        return entt::entity(0);
+        return {};
     }
-    const auto& target = draw->request->targets[index];
-    return to_script_entity(target);
+    const auto script = find_edited_script(*draw->request, static_cast<size_t>(index));
+    return script.pinned ? script.pinned->get_object() : dotnet::object{};
 }
 
 auto internal_m2n_is_editable() -> bool
@@ -1699,6 +1695,19 @@ custom_editor_block_scope::~custom_editor_block_scope()
     get_current_block() = previous_;
 }
 
+void set_edited_targets(custom_editor_request& request, std::vector<entt::handle> targets)
+{
+    request.targets = std::move(targets);
+    request.target_slots.clear();
+    request.target_slots.reserve(request.targets.size());
+    const auto drawn_slot = request.script->slot;
+    const auto identity = request.targets.size() > 1 ? identify_script(request.owner, drawn_slot) : script_identity{};
+    for(const auto& target : request.targets)
+    {
+        request.target_slots.push_back(target == request.owner ? drawn_slot : find_script(target, identity).slot);
+    }
+}
+
 auto custom_editor_block_scope::get_current() -> const custom_editor_request*
 {
     return get_current_block();
@@ -1711,7 +1720,7 @@ void custom_editor_host::register_internal_calls()
 {
     auto reg = dotnet::internal_call_registry("Unravel.EditorTools.EditorInternal");
     reg.add_internal_call("internal_m2n_get_target_count", script_internal_call(internal_m2n_get_target_count));
-    reg.add_internal_call("internal_m2n_get_target", script_internal_call(internal_m2n_get_target));
+    reg.add_internal_call("internal_m2n_get_target_script", script_internal_call(internal_m2n_get_target_script));
     reg.add_internal_call("internal_m2n_is_editable", script_internal_call(internal_m2n_is_editable));
     reg.add_internal_call("internal_m2n_is_override", script_internal_call(internal_m2n_is_override));
     reg.add_internal_call("internal_m2n_get_expanded", script_internal_call(internal_m2n_get_expanded));
@@ -1920,25 +1929,19 @@ auto custom_editor_host::draw(rtti::context& ctx, const custom_editor_request& r
     auto* scn = script_system::find_owner_scene(request.owner);
     if(!invokers_ || scn == nullptr)
     {
-        ImGui::PushReadonly(ImGui::IsReadonly() || multi_edit::is_active());
-        const inspect_result result = inspect_var(ctx, *request.object, request.object_proxy, request.object_info);
-        ImGui::PopReadonly();
-        return result;
+        return inspect_var(ctx, *request.object, request.object_proxy, request.object_info);
     }
 
     imgui_sink sink(ctx, *this, request, type_name, type_name, ImGui::IsReadonly());
     editor_draw draw;
     draw.ctx = &ctx;
     draw.request = &request;
-    draw.script_slot = request.script->slot;
     draw.target_scene = scn;
     draw.sink = &sink;
     draw.type_name = type_name;
     draw.state_key = type_name;
-    draw.is_editable = !ImGui::IsReadonly() && !multi_edit::is_active();
+    draw.is_editable = !ImGui::IsReadonly();
 
-    // Several entities' script values are shown, not edited, as the default rows show them.
-    ImGui::PushReadonly(ImGui::IsReadonly() || multi_edit::is_active());
     ImGuiErrorRecoveryState imgui_state;
     ImGui::ErrorRecoveryStoreState(&imgui_state);
     ImGuiTable* const outer_table = ImGui::GetCurrentContext()->CurrentTable;
@@ -1958,7 +1961,6 @@ auto custom_editor_host::draw(rtti::context& ctx, const custom_editor_request& r
     {
         recover_imgui_state_quietly(imgui_state, outer_table);
     }
-    ImGui::PopReadonly();
     has_live_editors_ = true;
 
     finish_editor_change(draw);
@@ -1982,9 +1984,7 @@ auto custom_editor_host::draw_failed(rtti::context& ctx, const custom_editor_req
                                                                  type_name,
                                                                  failure.summary))));
     ImGui::SetItemTooltipEx("%s", failure.details.c_str());
-    ImGui::PushReadonly(ImGui::IsReadonly() || multi_edit::is_active());
     const inspect_result result = inspect_var(ctx, *request.object, request.object_proxy, request.object_info);
-    ImGui::PopReadonly();
     if(result.changed)
     {
         failures_.erase(type_name);
@@ -2084,13 +2084,12 @@ auto custom_editor_host::draw_property(rtti::context& ctx, const std::string& pa
     editor_draw draw;
     draw.ctx = &ctx;
     draw.request = block;
-    draw.script_slot = block->script->slot;
     draw.target_scene = scn;
     draw.sink = &sink;
     draw.parent = get_current_draw();
     draw.type_name = type_name;
     draw.state_key = state_key;
-    draw.is_editable = !ImGui::IsReadonly() && !multi_edit::is_active();
+    draw.is_editable = !ImGui::IsReadonly();
 
     ImGuiErrorRecoveryState imgui_state;
     ImGui::ErrorRecoveryStoreState(&imgui_state);
@@ -2212,7 +2211,6 @@ void custom_editor_host::record_layout(rtti::context& ctx,
     editor_draw draw;
     draw.ctx = &ctx;
     draw.request = &request;
-    draw.script_slot = request.script->slot;
     draw.target_scene = scn;
     draw.sink = &sink;
     draw.type_name = type_name;

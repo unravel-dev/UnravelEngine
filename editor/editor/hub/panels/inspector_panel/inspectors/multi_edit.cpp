@@ -4,6 +4,7 @@
 #include <editor/editing/actions/composite_action.h>
 #include <editor/editing/actions/entity_actions.h>
 #include <editor/editing/editing_manager.h>
+#include <engine/meta/ecs/components/script_component.hpp>
 
 #include <serialization/document_paths.h>
 #include <serialization/sparse_document.h>
@@ -18,6 +19,7 @@
 #include <cstdlib>
 #include <map>
 #include <set>
+#include <utility>
 
 namespace unravel
 {
@@ -28,24 +30,68 @@ namespace
 constexpr const char* MULTI_EDIT_COMPONENT_ROOT = "component";
 /// How often the marks of differing rows are worked out again while nothing is edited, in seconds.
 constexpr double MULTI_EDIT_MIXED_REFRESH_SECONDS = 0.5;
-/// Above this many selected entities differing rows are not marked: working them out would cost frames. Edits
-/// still reach every entity.
-constexpr size_t MULTI_EDIT_MIXED_LIMIT = 500;
+/// How long a frame may spend on the marks of one component or script, in seconds: a large selection is compared over
+/// several frames.
+constexpr double MULTI_EDIT_MIXED_FRAME_SECONDS = 0.001;
 
-/// The differing rows of one component, and when they were worked out.
+/// What the rows drawn now edit: a native component of every selected entity, or one script of the drawn entity and
+/// the one that stands for it on each other.
+struct edited_part
+{
+    /// The component's type, a script's component for a script; empty while the rows edit the drawn entity alone.
+    entt::meta_type type{};
+    /// The drawn entity's script; nil for a native component.
+    hpp::uuid script_slot{};
+    script_identity script{};
+    /// What the paths of the drawn script's rows start with; empty for a native component.
+    std::string path{};
+
+    auto is_script() const -> bool
+    {
+        return !script_slot.is_nil();
+    }
+
+    /// The node a saved state of the part holds it under.
+    auto get_root() const -> const char*
+    {
+        return is_script() ? SCRIPT_OBJECT_KEY : MULTI_EDIT_COMPONENT_ROOT;
+    }
+};
+
+/// The edited part as one of the selected entities has it.
+struct part_target
+{
+    entt::handle entity{};
+    /// The entity's own script; nil for a native component.
+    hpp::uuid script_slot{};
+};
+
+/// The differing rows of one component or script.
 struct mixed_rows
 {
+    /// What differs, as the last whole comparison found it.
     serialization::path_set paths;
+    /// When that comparison ended; 0 asks for a new one.
     double time{};
+    /// The comparison under way: what the first @c compared of the other entities differ in.
+    serialization::path_set found;
+    size_t compared{};
+    /// The frame it was last taken further in.
+    int frame{-1};
+    /// The frame an edit last changed the rows in: while a drag edits them every frame, no comparison would end.
+    int edited_frame{-1};
 };
+
+/// A component's type, and the drawn entity's script for a script.
+using mixed_rows_key = std::pair<entt::id_type, hpp::uuid>;
 
 struct multi_edit_state
 {
     bool is_active{};
     entt::handle shown{};
     std::vector<entt::handle> others;
-    entt::meta_type component{};
-    std::map<entt::id_type, mixed_rows> mixed;
+    edited_part part{};
+    std::map<mixed_rows_key, mixed_rows> mixed;
     std::vector<multi_edit::asset_identity> other_assets;
     /// The frame a drag field changed its value in: an edit made then moves each entity by the same amounts, kept in
     /// the field's range.
@@ -97,11 +143,50 @@ auto join_mixed_element(const std::string& path, size_t index) -> std::string
     return path + "[" + std::to_string(index) + "]";
 }
 
+/// The elements of a script's saved list, which holds them beside their type and number.
+auto get_script_list_elements(simdjson::dom::element value, simdjson::dom::array& elements) -> bool
+{
+    simdjson::dom::object list;
+    return value.get(list) == simdjson::SUCCESS && list.size() == 3 &&
+           list[SCRIPT_LIST_TYPE_KEY].error() == simdjson::SUCCESS &&
+           list[SCRIPT_LIST_SIZE_KEY].error() == simdjson::SUCCESS &&
+           list[SCRIPT_LIST_ELEMENTS_KEY].get(elements) == simdjson::SUCCESS;
+}
+
+/// The elements of a saved list: an array, or a script's list.
+auto get_list_elements(simdjson::dom::element value, simdjson::dom::array& elements) -> bool
+{
+    return value.get(elements) == simdjson::SUCCESS || get_script_list_elements(value, elements);
+}
+
+/// Whether @p value is a script's saved dictionary. Its row edits it whole, so it is one value here: an entry has no
+/// place of its own to be compared or loaded by. A script's own class that holds two lists of these names and nothing
+/// else is saved the same way, so it is one value too.
+auto is_saved_dictionary(simdjson::dom::element value) -> bool
+{
+    simdjson::dom::object lists;
+    simdjson::dom::element keys;
+    simdjson::dom::element values;
+    simdjson::dom::array elements;
+    return value.get(lists) == simdjson::SUCCESS && lists.size() == 2 &&
+           lists[SCRIPT_DICTIONARY_KEYS_KEY].get(keys) == simdjson::SUCCESS &&
+           lists[SCRIPT_DICTIONARY_VALUES_KEY].get(values) == simdjson::SUCCESS &&
+           get_script_list_elements(keys, elements) && get_script_list_elements(values, elements);
+}
+
+/// The members of a saved object, which a script's list or dictionary is not.
+auto get_object_members(simdjson::dom::element value, simdjson::dom::object& members) -> bool
+{
+    simdjson::dom::array elements;
+    return value.get(members) == simdjson::SUCCESS && !get_script_list_elements(value, elements) &&
+           !is_saved_dictionary(value);
+}
+
 /// Every value under @p value, by path: what differs when only one of the entities has it.
 void collect_mixed_value_paths(simdjson::dom::element value, const std::string& path, serialization::path_set& out)
 {
     simdjson::dom::object object;
-    if(value.get(object) == simdjson::SUCCESS && object.size() > 0)
+    if(get_object_members(value, object) && object.size() > 0)
     {
         for(const auto field : object)
         {
@@ -110,7 +195,7 @@ void collect_mixed_value_paths(simdjson::dom::element value, const std::string& 
         return;
     }
     simdjson::dom::array array;
-    if(value.get(array) == simdjson::SUCCESS && array.size() > 0)
+    if(get_list_elements(value, array) && array.size() > 0)
     {
         size_t index = 0;
         for(const auto element : array)
@@ -181,14 +266,14 @@ void collect_differing_paths(simdjson::dom::element lhs, simdjson::dom::element 
 {
     simdjson::dom::object lhs_object;
     simdjson::dom::object rhs_object;
-    if(lhs.get(lhs_object) == simdjson::SUCCESS && rhs.get(rhs_object) == simdjson::SUCCESS)
+    if(get_object_members(lhs, lhs_object) && get_object_members(rhs, rhs_object))
     {
         collect_differing_members(lhs_object, rhs_object, path, out);
         return;
     }
     simdjson::dom::array lhs_array;
     simdjson::dom::array rhs_array;
-    if(lhs.get(lhs_array) == simdjson::SUCCESS && rhs.get(rhs_array) == simdjson::SUCCESS)
+    if(get_list_elements(lhs, lhs_array) && get_list_elements(rhs, rhs_array))
     {
         collect_differing_elements(lhs_array, rhs_array, path, out);
         return;
@@ -207,12 +292,6 @@ auto parse_root_node(simdjson::dom::parser& parser,
 {
     simdjson::dom::element document;
     return parser.parse(state).get(document) == simdjson::SUCCESS && document[root].get(out) == simdjson::SUCCESS;
-}
-
-/// The component node of a saved component state, parsed by @p parser.
-auto parse_component_node(simdjson::dom::parser& parser, const std::string& state, simdjson::dom::element& out) -> bool
-{
-    return parse_root_node(parser, state, MULTI_EDIT_COMPONENT_ROOT, out);
 }
 
 /// The paths where two saved states of an object differ, held under @p root, element by element in arrays: what an
@@ -249,7 +328,7 @@ auto find_value_at_path(simdjson::dom::element node, const std::string& path, si
         {
             const auto close = path.find(']', position);
             simdjson::dom::array array;
-            if(close == std::string::npos || out.get(array) != simdjson::SUCCESS)
+            if(close == std::string::npos || !get_list_elements(out, array))
             {
                 return false;
             }
@@ -285,12 +364,12 @@ auto read_number_at_path(simdjson::dom::element node, const std::string& path) -
     return number;
 }
 
-/// The number of elements of the array at @p path under @p node; 0 when there is none.
+/// The number of elements of the list at @p path under @p node; 0 when there is none.
 auto read_array_size_at_path(simdjson::dom::element node, const std::string& path) -> size_t
 {
     simdjson::dom::element value;
     simdjson::dom::array array;
-    return find_value_at_path(node, path, value) && value.get(array) == simdjson::SUCCESS ? array.size() : 0;
+    return find_value_at_path(node, path, value) && get_list_elements(value, array) ? array.size() : 0;
 }
 
 /**
@@ -504,6 +583,12 @@ private:
                               : fmt::format("{}", found->second);
             return;
         }
+        simdjson::dom::array array;
+        if(get_list_elements(node, array))
+        {
+            write_list(node, array, path, values, out);
+            return;
+        }
         simdjson::dom::object object;
         if(node.get(object) == simdjson::SUCCESS)
         {
@@ -519,43 +604,52 @@ private:
             out += '}';
             return;
         }
-        simdjson::dom::array array;
-        if(node.get(array) == simdjson::SUCCESS)
-        {
-            write_array(array, path, values, out);
-            return;
-        }
         out += simdjson::minify(node);
     }
 
-    /// An array of the drawn entity's state, or for a list on the way to an edit, at the length the target takes:
-    /// past the drawn entity's elements, the target's own fill it, which the load steps over.
-    static void write_array(simdjson::dom::array array, const std::string& path, const target_values& values, std::string& out)
+    /// The list @p node of the drawn entity's state with its @p elements. A list on the way to an edit takes the
+    /// target's length: past the drawn entity's elements it holds the target's own, which the load steps over.
+    static void write_list(simdjson::dom::element node,
+                           simdjson::dom::array elements,
+                           const std::string& path,
+                           const target_values& values,
+                           std::string& out)
     {
         const auto found = values.lengths.find(path);
         if(found == values.lengths.end())
         {
-            out += simdjson::minify(array);
+            out += simdjson::minify(node);
             return;
+        }
+        const size_t length = found->second;
+        const bool is_script_list = !node.is_array();
+        if(is_script_list)
+        {
+            out += fmt::format("{{\"{}\":{},\"{}\":{},\"{}\":",
+                               SCRIPT_LIST_TYPE_KEY,
+                               simdjson::minify(node[SCRIPT_LIST_TYPE_KEY].value()),
+                               SCRIPT_LIST_SIZE_KEY,
+                               length,
+                               SCRIPT_LIST_ELEMENTS_KEY);
         }
         out += '[';
         size_t index = 0;
-        for(const auto element : array)
+        for(const auto element : elements)
         {
-            if(index == found->second)
+            if(index == length)
             {
                 break;
             }
             out += index == 0 ? "" : ",";
             write_node(element, join_mixed_element(path, index++), values, out);
         }
-        for(; index < found->second; ++index)
+        for(; index < length; ++index)
         {
             simdjson::dom::element own;
             out += index == 0 ? "" : ",";
             out += find_value_at_path(values.target, join_mixed_element(path, index), own) ? simdjson::minify(own) : "null";
         }
-        out += ']';
+        out += is_script_list ? "]}" : "]";
     }
 
     entt::meta_type type_;
@@ -572,29 +666,154 @@ private:
     std::set<std::string> resized_lists_;
 };
 
-/// Works out the rows of @p type that differ between the drawn entity and any other.
-auto find_mixed_paths(const multi_edit_state& state, const entt::meta_type& type) -> serialization::path_set
+/// The edited part of @p entity; none when it has none.
+auto find_part_target(const edited_part& part, entt::handle entity) -> hpp::optional<part_target>
 {
-    serialization::path_set mixed;
-    const auto shown_state = prefab_override_context::save_component_state(state.shown, type);
-    simdjson::dom::parser shown_parser;
-    simdjson::dom::element shown_node;
-    if(shown_state.empty() || !parse_component_node(shown_parser, shown_state, shown_node))
+    if(!part.is_script())
     {
-        return mixed;
+        return has_component(entity, part.type) ? hpp::optional<part_target>(part_target{entity}) : hpp::nullopt;
     }
-    simdjson::dom::parser other_parser;
+    const auto script = find_script(entity, part.script);
+    return script.pinned ? hpp::optional<part_target>(part_target{entity, script.slot}) : hpp::nullopt;
+}
+
+/// The edited part of every selected entity that has it, the drawn one's first.
+auto find_part_targets(const multi_edit_state& state) -> std::vector<part_target>
+{
+    std::vector<part_target> targets{{state.shown, state.part.script_slot}};
+    targets.reserve(state.others.size() + 1);
     for(const auto& other : state.others)
     {
-        const auto other_state = prefab_override_context::save_component_state(other, type);
-        simdjson::dom::element other_node;
-        if(other_state.empty() || other_state == shown_state || !parse_component_node(other_parser, other_state, other_node))
+        if(const auto target = find_part_target(state.part, other))
         {
-            continue;
+            targets.push_back(*target);
         }
-        collect_differing_paths(shown_node, other_node, {}, mixed);
     }
-    return mixed;
+    return targets;
+}
+
+/// Whether every other entity of the selection drawn has @p part. Asked while one is drawn (multi_edit_state::is_active):
+/// the others of an earlier selection stay in the state for comparison only.
+auto all_others_have(const multi_edit_state& state, const edited_part& part) -> bool
+{
+    return std::all_of(state.others.begin(),
+                       state.others.end(),
+                       [&](const entt::handle& other)
+                       {
+                           return find_part_target(part, other).has_value();
+                       });
+}
+
+/// The script of @p shown in @p slot as the edited part.
+auto make_script_part(entt::handle shown, const hpp::uuid& slot) -> edited_part
+{
+    edited_part part{entt::resolve<script_component>(), slot, identify_script(shown, slot)};
+    part.path = get_script_path(slot, part.script.type_name);
+    return part;
+}
+
+/// Loads @p paths of @p saved, a state of the part, into the target's in place; the rest of it stays.
+void load_part_paths(const edited_part& part, const part_target& target, const edit_carrier::target_load& saved)
+{
+    const serialization::scoped_path_filter filter(part.get_root(), saved.paths);
+    load_edited_state(target.entity, part.type, target.script_slot, saved.state);
+}
+
+/// What the paths of the part's rows start with on @p target; empty for a native component.
+auto get_part_path(const edited_part& part, const part_target& target) -> std::string
+{
+    return part.is_script() ? get_script_path(target.script_slot, part.script.type_name) : std::string{};
+}
+
+/// The same as the changes list names it: a script by its place among the entity's.
+auto get_pretty_part_path(const edited_part& part, const part_target& target) -> std::string
+{
+    const auto* scripts = part.is_script() ? target.entity.try_get<script_component>() : nullptr;
+    return scripts != nullptr
+               ? get_pretty_script_path(find_script_index(*scripts, target.script_slot), part.script.type_name)
+               : std::string{};
+}
+
+/// The path within the part of the row at @p row_path, which starts with @p part_path; empty for another part's row.
+auto strip_part_path(const std::string& row_path, const std::string& part_path) -> std::string
+{
+    if(part_path.empty())
+    {
+        return row_path;
+    }
+    const bool is_in_part = row_path.size() > part_path.size() && serialization::is_path_within(row_path, part_path);
+    return is_in_part ? row_path.substr(part_path.size() + 1) : std::string{};
+}
+
+/// The undo step of one target's edit, made after it: @p state_before is the target's state before. It records the
+/// override at the row the drawn entity's edit was made at, named by the target's own script.
+auto make_part_step(const edited_part& part,
+                    const part_target& target,
+                    const std::string& state_before,
+                    const std::string& path_in_part,
+                    const std::string& pretty_path_in_part) -> std::shared_ptr<entity_component_state_action_t>
+{
+    return std::make_shared<entity_component_state_action_t>(
+        target.entity,
+        part.type,
+        target.script_slot,
+        state_before,
+        join_mixed_path(get_part_path(part, target), path_in_part),
+        join_mixed_path(get_pretty_part_path(part, target), pretty_path_in_part));
+}
+
+/// Compares the edited part of the drawn entity with the next of the others, for as long as a frame may, and takes
+/// over what differs once all were compared.
+void compare_next_entities(const multi_edit_state& state, mixed_rows& rows)
+{
+    const auto& part = state.part;
+    const double end_time = get_seconds() + MULTI_EDIT_MIXED_FRAME_SECONDS;
+    const auto shown_state = save_edited_state(state.shown, part.type, part.script_slot);
+    simdjson::dom::parser shown_parser;
+    simdjson::dom::element shown_node;
+    const bool has_shown = !shown_state.empty() && parse_root_node(shown_parser, shown_state, part.get_root(), shown_node);
+    simdjson::dom::parser other_parser;
+    do
+    {
+        const auto target = find_part_target(part, state.others[rows.compared]);
+        const auto other_state =
+            has_shown && target ? save_edited_state(target->entity, part.type, target->script_slot) : std::string{};
+        simdjson::dom::element other_node;
+        if(!other_state.empty() && other_state != shown_state &&
+           parse_root_node(other_parser, other_state, part.get_root(), other_node))
+        {
+            collect_differing_paths(shown_node, other_node, {}, rows.found);
+        }
+        ++rows.compared;
+    } while(rows.compared < state.others.size() && get_seconds() < end_time);
+
+    if(rows.compared == state.others.size())
+    {
+        rows.paths = std::exchange(rows.found, {});
+        rows.compared = 0;
+        rows.time = get_seconds();
+    }
+}
+
+/// Starts the comparison of @p rows over, after an edit, once a frame passes without one. The marks there are stay
+/// until it is done.
+void restart_comparison(mixed_rows& rows)
+{
+    rows.found.clear();
+    rows.compared = 0;
+    rows.time = 0.0;
+    rows.edited_frame = ImGui::GetFrameCount();
+}
+
+/// Whether the comparison of @p rows goes on or starts in this frame.
+auto is_comparison_due(const mixed_rows& rows) -> bool
+{
+    const int frame = ImGui::GetFrameCount();
+    if(rows.frame == frame || rows.edited_frame >= frame - 1)
+    {
+        return false;
+    }
+    return rows.compared > 0 || rows.time == 0.0 || get_seconds() - rows.time > MULTI_EDIT_MIXED_REFRESH_SECONDS;
 }
 
 } // namespace
@@ -609,7 +828,7 @@ void begin(entt::handle shown, std::vector<entt::handle> others)
     state.is_active = !others.empty();
     state.shown = shown;
     state.others = std::move(others);
-    state.component = {};
+    state.part = {};
     if(!is_same)
     {
         state.mixed.clear();
@@ -620,7 +839,7 @@ void end()
 {
     auto& state = get_state();
     state.is_active = false;
-    state.component = {};
+    state.part = {};
 }
 
 auto is_active() -> bool
@@ -648,28 +867,38 @@ auto get_count() -> size_t
 auto all_have(const entt::meta_type& type) -> bool
 {
     const auto& state = get_state();
-    // The others of a selection drawn earlier are kept for comparison only: they are not selected now.
-    if(!state.is_active)
-    {
-        return true;
-    }
-    return std::all_of(state.others.begin(),
-                       state.others.end(),
-                       [&](const entt::handle& other)
-                       {
-                           return has_component(other, type);
-                       });
+    return !state.is_active || all_others_have(state, {type});
 }
 
-void set_component(const entt::meta_type& type)
+auto all_have_script(const hpp::uuid& slot) -> bool
 {
-    get_state().component = type;
+    const auto& state = get_state();
+    return !state.is_active || all_others_have(state, make_script_part(state.shown, slot));
+}
+
+edit_scope::edit_scope(const entt::meta_type& type)
+{
+    get_state().part = {type};
+}
+
+edit_scope::edit_scope(const hpp::uuid& script_slot)
+{
+    // One entity's edits are not carried: its script needs no identity.
+    if(auto& state = get_state(); state.is_active)
+    {
+        state.part = make_script_part(state.shown, script_slot);
+    }
+}
+
+edit_scope::~edit_scope()
+{
+    get_state().part = {};
 }
 
 auto covers_edit() -> bool
 {
     const auto& state = get_state();
-    return state.is_active && static_cast<bool>(state.component);
+    return state.is_active && static_cast<bool>(state.part.type);
 }
 
 void record_edit(rtti::context& ctx,
@@ -679,58 +908,43 @@ void record_edit(rtti::context& ctx,
                  const std::function<void()>& write)
 {
     auto& state = get_state();
-    const auto type = state.component;
-    std::vector<entt::handle> targets{state.shown};
-    std::copy_if(state.others.begin(),
-                 state.others.end(),
-                 std::back_inserter(targets),
-                 [&](const entt::handle& other)
-                 {
-                     return has_component(other, type);
-                 });
+    const auto& part = state.part;
+    const auto targets = find_part_targets(state);
     std::vector<std::string> states_before;
     states_before.reserve(targets.size());
     for(const auto& target : targets)
     {
-        states_before.push_back(prefab_override_context::save_component_state(target, type));
+        states_before.push_back(save_edited_state(target.entity, part.type, target.script_slot));
     }
+    const auto path_in_part = strip_part_path(row_path, part.path);
+    const auto pretty_path_in_part = strip_part_path(pretty_row_path, get_pretty_part_path(part, targets.front()));
 
     write();
-    const auto shown_after = prefab_override_context::save_component_state(state.shown, type);
+    const auto shown_after = save_edited_state(state.shown, part.type, part.script_slot);
     const auto changed =
-        keep_row_paths(find_changed_paths(states_before.front(), shown_after, MULTI_EDIT_COMPONENT_ROOT), row_path);
+        keep_row_paths(find_changed_paths(states_before.front(), shown_after, part.get_root()), path_in_part);
     // A drag moves every entity by the same amounts; a typed or picked value is given to all of them.
     hpp::optional<edit_carrier::drag_range> drag;
     if(state.drag_frame == ImGui::GetFrameCount())
     {
         drag = edit_carrier::drag_range{state.drag_min, state.drag_max};
     }
-    edit_carrier carrier(type, MULTI_EDIT_COMPONENT_ROOT, states_before.front(), shown_after, changed, drag);
+    edit_carrier carrier(part.type, part.get_root(), states_before.front(), shown_after, changed, drag);
 
     auto edits = std::make_shared<composite_action_t>();
-    const auto make_step = [&](entt::handle target, const std::string& state_before)
+    for(size_t i = 0; i < targets.size(); ++i)
     {
-        auto step = std::make_shared<entity_component_state_action_t>(target, type, state_before);
-        step->override_path = row_path;
-        step->pretty_override_path = pretty_row_path;
-        return step;
-    };
-    edits->add_sub_action(make_step(state.shown, states_before.front()));
-    for(size_t i = 1; i < targets.size(); ++i)
-    {
-        if(!changed.empty())
+        // The drawn entity took the edit already. Only what it changed is loaded into the others.
+        if(i > 0 && !changed.empty())
         {
-            // Only what the edit changed is loaded: the rest of each component stays as it is.
-            const auto load = carrier.make_load(states_before[i]);
-            const serialization::scoped_path_filter filter(MULTI_EDIT_COMPONENT_ROOT, load.paths);
-            load_component_state(targets[i], type, load.state);
+            load_part_paths(part, targets[i], carrier.make_load(states_before[i]));
         }
-        edits->add_sub_action(make_step(targets[i], states_before[i]));
+        edits->add_sub_action(make_part_step(part, targets[i], states_before[i], path_in_part, pretty_path_in_part));
     }
     // Named after the row, so undo and redo point at it.
     edits->name = step_name;
     ctx.get_cached<editing_manager>().do_action(step_name, edits);
-    state.mixed.erase(type.info().index());
+    restart_comparison(state.mixed[{part.type.info().index(), part.script_slot}]);
 }
 
 void note_drag_change(double min, double max)
@@ -745,21 +959,30 @@ void note_drag_change(double min, double max)
     }
 }
 
+void note_drag_replaces_value()
+{
+    get_state().drag_frame = -1;
+}
+
 auto is_row_mixed(const std::string& row_path) -> bool
 {
     auto& state = get_state();
-    if(!state.is_active || !state.component || row_path.empty() || state.others.size() > MULTI_EDIT_MIXED_LIMIT)
+    if(!covers_edit() || row_path.empty())
     {
         return false;
     }
-    auto& rows = state.mixed[state.component.info().index()];
-    const double now = get_seconds();
-    if(rows.time == 0.0 || now - rows.time > MULTI_EDIT_MIXED_REFRESH_SECONDS)
+    const auto path = strip_part_path(row_path, state.part.path);
+    if(path.empty())
     {
-        rows.paths = find_mixed_paths(state, state.component);
-        rows.time = now;
+        return false;
     }
-    return serialization::is_path_related(row_path, rows.paths);
+    auto& rows = state.mixed[{state.part.type.info().index(), state.part.script_slot}];
+    if(is_comparison_due(rows))
+    {
+        rows.frame = ImGui::GetFrameCount();
+        compare_next_entities(state, rows);
+    }
+    return serialization::is_path_related(path, rows.paths);
 }
 
 void begin_assets(std::vector<asset_identity> others)

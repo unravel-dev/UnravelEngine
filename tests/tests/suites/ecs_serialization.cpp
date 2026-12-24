@@ -45,6 +45,8 @@
 #include <engine/rendering/ecs/components/trail_component.h>
 #include <engine/rendering/material_graph/particle_material.h>
 #include <engine/meta/assets/asset_handle.hpp>
+#include <engine/meta/core/math/quaternion.hpp>
+#include <engine/meta/core/math/vector.hpp>
 #include <engine/defaults/engine_asset_keys.h>
 #include <engine/rendering/ecs/components/reflection_probe_component.h>
 #include <engine/rendering/ecs/components/text_component.h>
@@ -1186,6 +1188,51 @@ void test_value_loads_keep_the_members_they_leave_out()
         test::check_near(keys[0].value, 1.0f, tolerance, "exposure curve: the key the load leaves out stays");
         test::check_near(keys[0].position, -4.0f, tolerance, "exposure curve: with its position");
     }
+}
+
+void test_filtered_load_reads_an_entity_link_whole()
+{
+    begin_test("a load of the parts of an entity link that changed resolves the link in the scene");
+
+    scene scn("scn");
+    auto first_goal = scn.create_entity("first goal");
+    auto second_goal = scn.create_entity("second goal");
+    auto source = scn.create_entity("source");
+    auto target = scn.create_entity("target");
+    source.emplace<two_bone_ik_component>().target = second_goal;
+    target.emplace<two_bone_ik_component>().target = first_goal;
+    const auto entities_before = count_entities(*scn.registry);
+
+    // Two links differ in their ids alone: what a link is resolved with is the same in both.
+    load_component_paths<two_bone_ik_component>(source, target, {"target/id", "target/uid"});
+    check(target.get<two_bone_ik_component>().target == second_goal, "the link points at the document's entity");
+    check_eq(count_entities(*scn.registry), entities_before, "no entity is made for the link");
+}
+
+void test_filtered_load_reads_a_rotation_whole()
+{
+    begin_test("a load that lists some components of a rotation takes the document's rotation whole");
+
+    const auto saved = math::angleAxis(math::radians(10.0f), math::vec3(1.0f, 0.0f, 0.0f));
+    const auto held = math::angleAxis(math::radians(90.0f), math::vec3(0.0f, 1.0f, 0.0f));
+    const auto load_over = [&](auto value, const serialization::path_set& paths)
+    {
+        std::stringstream document(R"({"rotation":{"x":)" + std::to_string(saved.x) + R"(,"y":0,"z":0,"w":)" +
+                                   std::to_string(saved.w) + "}}");
+        const serialization::scoped_path_filter filter("rotation", paths);
+        ser20::iarchive_associative_t ar(document);
+        try_load(ar, ser20::make_nvp("rotation", value));
+        return value;
+    };
+    // Between the two only x and w of the edited rotation changed; y of the other one is not zero.
+    const auto loaded = load_over(held, {"x", "w"});
+    test::check_near(loaded.x, saved.x, 1e-4f, "rotation: x is the document's");
+    test::check_near(loaded.y, saved.y, 1e-4f, "rotation: y is the document's, though the load does not list it");
+    test::check_near(loaded.w, saved.w, 1e-4f, "rotation: w is the document's");
+
+    const auto vector = load_over(math::vec4(held.x, held.y, held.z, held.w), {"x", "w"});
+    test::check_near(vector.x, saved.x, 1e-4f, "vector: the listed x is the document's");
+    test::check_near(vector.y, held.y, 1e-4f, "vector: the y the load does not list stays");
 }
 
 /// Loads the probe a document holds under "probe" over @p probe; with @p paths, only those of it.
@@ -9390,6 +9437,8 @@ void run_ecs_serialization_cases()
         RUN_CASE(test_filtered_list_load_steps_over_skipped_elements());
         RUN_CASE(test_list_loads_keep_the_elements_they_leave_out());
         RUN_CASE(test_value_loads_keep_the_members_they_leave_out());
+        RUN_CASE(test_filtered_load_reads_an_entity_link_whole());
+        RUN_CASE(test_filtered_load_reads_a_rotation_whole());
         RUN_CASE(test_text_loads_keep_the_members_they_leave_out());
         RUN_CASE(test_probe_shape_values_are_saved_under_their_reflected_names());
         RUN_CASE(test_reflected_rows_are_saved_under_their_names());

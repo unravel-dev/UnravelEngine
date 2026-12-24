@@ -701,12 +701,15 @@ property_layout::property_layout(const std::string& name, const std::string& too
     push_layout();
 }
 
-property_layout::property_layout(const std::string& name, const std::function<void()>& callback, bool columns /*= true*/)
+property_layout::property_layout(const std::string& name,
+                                 const std::function<void()>& callback,
+                                 std::string mixed_path /*= {}*/)
 {
     push_layout_to_stack(this);
 
     callback_ = callback;
-    set_data(name, "", "", columns);
+    mixed_path_ = std::move(mixed_path);
+    set_data(name, "", "", true);
 
     push_layout();
 }
@@ -797,22 +800,10 @@ void property_layout::push_layout(bool auto_proceed_to_next_column, float label_
 
     begin_columns();
 
-    // A row whose value differs between the selected entities says so in its label's color and its tooltip. Only rows
-    // of a component drawn for several entities can differ.
-    bool is_mixed = false;
-    if(multi_edit::covers_edit())
-    {
-        const auto mixed_path = prop_ ? engine::context().get_cached<prefab_override_context>().get_row_path() : mixed_path_;
-        is_mixed = !mixed_path.empty() && multi_edit::is_row_mixed(mixed_path);
-    }
-    is_mixed = is_mixed || is_forced_mixed_;
-    if(is_mixed)
-    {
-        tooltip_ += (tooltip_.empty() ? "" : "\n\n") +
-                    std::string("Differs between the selected entities. The value shown is the active entity's, and "
-                                "an edit gives it to all of them.");
-        ImGui::PushStyleColor(ImGuiCol_Text, imgui_style::get_mixed_value_color());
-    }
+    const bool is_mixed =
+        push_mixed_mark(prop_ && multi_edit::covers_edit()
+                            ? engine::context().get_cached<prefab_override_context>().get_row_path()
+                            : mixed_path_);
 
     // A row its object's inspector warns about says so in its label, with the warning in its tooltip; the row's notes
     // are under its value. A reflected row is found by its property, a row drawn by name by set_notes_row.
@@ -1061,12 +1052,26 @@ void property_layout::prepare_for_item()
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
 }
 
+auto property_layout::push_mixed_mark(const std::string& path) -> bool
+{
+    if(!is_forced_mixed_ && !multi_edit::is_row_mixed(path))
+    {
+        return false;
+    }
+    tooltip_ += (tooltip_.empty() ? "" : "\n\n") +
+                std::string("Differs between the selected entities. The value shown is the active entity's, and "
+                            "an edit gives it to all of them.");
+    ImGui::PushStyleColor(ImGuiCol_Text, imgui_style::get_mixed_value_color());
+    return true;
+}
+
 auto property_layout::push_tree_layout(ImGuiTreeNodeFlags flags, bool default_open) -> bool
 {
     pushed_ = true;
 
     begin_columns();
 
+    const bool is_mixed = push_mixed_mark(mixed_path_);
     ImGui::SetNextItemOpen(default_open, ImGuiCond_Appearing);
     open_next_node_while_filtering();
     ImGui::AlignTextToFramePadding();
@@ -1098,6 +1103,10 @@ auto property_layout::push_tree_layout(ImGuiTreeNodeFlags flags, bool default_op
                                   name_.c_str(),
                                   nullptr,
                                   nullptr);
+    }
+    if(is_mixed)
+    {
+        ImGui::PopStyleColor();
     }
 
     draw_label_menu_and_tooltip(show_help_marker, is_label_shortened);

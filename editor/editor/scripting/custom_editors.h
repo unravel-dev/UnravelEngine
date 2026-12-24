@@ -189,8 +189,10 @@ struct custom_editor_request
     entt::handle owner;
     /// The script drawn, of @p owner.
     const script_component::script_object* script{};
-    /// Every entity the Inspector edits, @p owner among them.
+    /// Every entity the Inspector edits, @p owner among them, and the slot of the script it edits on each; nil where
+    /// there is none. Set by set_edited_targets.
     std::vector<entt::handle> targets;
+    std::vector<hpp::uuid> target_slots;
     /// The script's object as the Inspector draws it, and its proxy, whose writes record undo steps and run
     /// OnValidate: the default rows draw through them.
     entt::meta_any* object{};
@@ -200,6 +202,10 @@ struct custom_editor_request
     /// named from there down, whatever row a drawer draws them from.
     size_t path_depth{};
 };
+
+/// Sets the entities the block of @p request edits: the drawn script, and on each other entity the one that stands for
+/// it (script_identity). The request's owner and script are set before.
+void set_edited_targets(custom_editor_request& request, std::vector<entt::handle> targets);
 
 /// An editor window a C# OnGUI draws (EditorWindow).
 struct editor_window_request

@@ -55,7 +55,16 @@ namespace Unravel.EditorTools
                 }
             }
             // An element's row: a widget for its type, written back through the property.
-            return DrawValue(property, label ?? property.displayName);
+            bool wasMixed = EditorGUI.showMixedValue;
+            EditorGUI.showMixedValue = wasMixed || property.hasMultipleDifferentValues;
+            try
+            {
+                return DrawValue(property, label ?? property.displayName);
+            }
+            finally
+            {
+                EditorGUI.showMixedValue = wasMixed;
+            }
         }
 
         /// <summary>Draws an integer field.</summary>

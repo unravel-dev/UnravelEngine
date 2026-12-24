@@ -259,11 +259,13 @@ auto make_presentation_attributes(const script_member_presentation& presentation
     return attributes;
 }
 
-/// Lays out the row of the member @p name of the object being drawn: its label, tooltip and label menu items as its
-/// attributes give them, and under its value the notes its object's inspector gives the member (the warnings of a
-/// script's OnValidate).
-void push_member_row(property_layout& layout, const std::string& name)
+/// Lays out the row of the member @p name of the object being drawn, whose path the override context names: its label,
+/// tooltip and label menu items as its attributes give them, the mark of a value that differs between the selected
+/// entities, and under its value the notes its object's inspector gives the member (the warnings of a script's
+/// OnValidate).
+void push_member_row(rtti::context& ctx, property_layout& layout, const std::string& name)
 {
+    layout.set_mixed_path(ctx.get_cached<prefab_override_context>().get_row_path());
     const auto& presentation = get_member_presentation(name);
     layout.set_data(presentation.get_label(name), presentation.tooltip);
     layout.set_notes_row(get_drawn_mono_objects().empty() ? nullptr : get_drawn_mono_objects().back(), name);
@@ -303,7 +305,7 @@ auto inspect_member_value(rtti::context& ctx,
     attributes["pretty_name"] = presentation.get_label(name);
     const auto custom = entt::make_custom<entt::attributes>(attributes);
     property_layout layout;
-    push_member_row(layout, name);
+    push_member_row(ctx, layout, name);
     if(!presentation.is_delayed || info.read_only || ImGui::IsReadonly())
     {
         return inspect_var(ctx, var, proxy, info, custom);
@@ -359,7 +361,7 @@ auto inspect_null_member(rtti::context& ctx, const std::string& name, const dotn
     entt::meta_any null_var = entt::forward_as_meta(null_text);
     auto null_var_proxy = make_proxy(null_var);
     property_layout layout;
-    push_member_row(layout, name);
+    push_member_row(ctx, layout, name);
     return inspect_var(ctx, null_var, null_var_proxy, field_info);
 }
 
@@ -603,7 +605,7 @@ auto inspect_getter_exception(rtti::context& ctx, const std::string& name, const
     entt::meta_any var = entt::forward_as_meta(text);
     auto var_proxy = make_proxy(var);
     property_layout layout;
-    push_member_row(layout, name);
+    push_member_row(ctx, layout, name);
     const inspect_result result = inspect_var(ctx, var, var_proxy, field_info);
     ImGui::SetItemTooltipEx("%s", e.what());
     return result;
@@ -1609,7 +1611,7 @@ struct mono_inspector_enum
         const std::string preview = get_preview(value, names, is_flags);
 
         property_layout layout;
-        push_member_row(layout, name);
+        push_member_row(ctx, layout, name);
         inspect_result result;
         if(info.read_only)
         {
@@ -1817,11 +1819,16 @@ struct mono_inspector<asset_handle<T>>
                                const var_info& info) -> inspect_result
     {
         inspect_result result;
-        
-        // Create a proxy that can get/set the asset handle value directly from/to the mono_object
+        auto element_type = obj.get_type();
+        if(!element_type.valid())
+        {
+            element_type = get_current_mono_type();
+        }
+
+        // Reads the asset the reference points at; an edit hands the collection a new reference.
         meta_any_proxy asset_proxy;
         asset_proxy.impl->parent = obj_proxy.impl;
-        asset_proxy.impl->type_name = obj.get_type().get_fullname();
+        asset_proxy.impl->type_name = element_type.get_fullname();
         asset_proxy.impl->name = obj_proxy.impl->name;
         asset_proxy.impl->getter = [obj_proxy, &ctx](entt::meta_any& result) mutable -> bool
         {
@@ -1842,43 +1849,18 @@ struct mono_inspector<asset_handle<T>>
             return false;
         };
         
-        asset_proxy.impl->setter = [parent_proxy = obj_proxy](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
+        asset_proxy.impl->setter =
+            [parent_proxy = obj_proxy,
+             element_type](meta_any_proxy&, const entt::meta_any& value, uint64_t execution_count) mutable
         {
-            entt::meta_any obj_var;
-            if(parent_proxy.impl->getter(obj_var) && obj_var)
+            const auto* asset = value.try_cast<asset_handle<T>>();
+            if(asset == nullptr)
             {
-                auto pinned_ptr = obj_var.cast<dotnet::object_pinned_ptr>();
-                if(!pinned_ptr)
-                {
-                    return false;
-                }
-                if(value.try_cast<asset_handle<T>>())
-                {
-                    auto asset = value.cast<asset_handle<T>>();
-                    auto mono_obj = pinned_ptr->get_object();
-                    const auto& obj_type = mono_obj.get_type();
-
-                    // Set the UID property on the asset handle object
-                    if(!mono_obj.valid() && obj_type.valid())
-                    {  
-                        auto new_obj = obj_type.new_instance();
-                        mono_obj = new_obj;
-                    }
-                    
-                    if(mono_obj.valid())
-                    {
-                        auto prop = obj_type.get_property("uid");
-                        if(prop.is_valid())
-                        {
-                            auto uid_prop = dotnet::make_property_invoker<hpp::uuid>(prop);
-                            uid_prop.set_value(mono_obj, asset ? asset.uid() : hpp::uuid{});
-                            obj_var = entt::meta_any{std::in_place_type<dotnet::object_pinned_ptr>, pinned_ptr};
-                            return parent_proxy.impl->setter(parent_proxy, obj_var, execution_count);
-                        }
-                    }
-                }
+                return false;
             }
-            return false;
+            auto pinned_ptr = dotnet::make_object_pinned(make_script_asset_reference(element_type, asset->uid()));
+            entt::meta_any obj_var{std::in_place_type<dotnet::object_pinned_ptr>, pinned_ptr};
+            return parent_proxy.impl->setter(parent_proxy, obj_var, execution_count);
         };
         
         // Get current value through the proxy for inspection
@@ -2644,12 +2626,14 @@ private:
         {
             return it->second(ctx, obj, obj_proxy, member, info);
         }
-        return inspect_unsupported(obj, member, key_type);
+        return inspect_unsupported(ctx, obj, member, key_type);
     }
 
     template<typename Invoker>
-    static auto inspect_unsupported(dotnet::object& obj, const Invoker& member, const dotnet::type& key_type)
-        -> inspect_result
+    static auto inspect_unsupported(rtti::context& ctx,
+                                    dotnet::object& obj,
+                                    const Invoker& member,
+                                    const dotnet::type& key_type) -> inspect_result
     {
         auto dictionary_obj = member.get_value(obj);
         if(!dictionary_obj.valid())
@@ -2657,7 +2641,7 @@ private:
             return {};
         }
         property_layout layout;
-        push_member_row(layout, member.get_name());
+        push_member_row(ctx, layout, member.get_name());
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%zu entries - %s keys are not supported",
                             dotnet::dictionary(dictionary_obj).size(),

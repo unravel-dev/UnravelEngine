@@ -78,8 +78,8 @@ void add_paste_values_steps(composite_action_t& edits,
 /**
  * @brief Loads a copied component's values into the component of each target that has it, as one undo step.
  *
- * A script's values go into @p script_slot when it is set (the script the menu was opened on), else into each
- * target's first script of that type.
+ * A script's values go into @p script_slot of the first target when it is set (the script the menu was opened on) and
+ * into the script that stands for it on each other (find_script), else into each target's first script of that type.
  * @return How many components took the values.
  */
 auto paste_values(rtti::context& ctx,

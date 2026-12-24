@@ -67,9 +67,13 @@ Glue and API:
 Script members:
 
 - A script's saved members are its public non-static fields and settable properties without `[Hide]`,
-  and its get-only dictionaries, which a load fills in place. Another get-only property is not saved;
-  one that holds a `[Serializable]` object fails on every load ("did not load and keeps its current
-  value"): make it internal or protected, or give it a setter.
+  and its get-only dictionaries, which a load fills in place. Another get-only property is neither saved
+  nor loaded, and its getter never runs for either: it may need state the script has only in play.
+- A load over a live script (a prefab replay, `load_script_values`) touches only what the document has and
+  the path filter lets through: no getter runs and no null member gets an object for the rest. A save
+  leaves null members out; `load_script_values` reads a missing one as null, a scene or prefab load does not.
+- An asset reference is never rewritten in place: scripts may share the object. `set_script_asset` gives
+  the member a new one.
 - Member loads stay on `try_load`; `load_mono_member` catches only what fails around it (assigning
   the value), so one bad member keeps its value and the entity's other members and scripts load.
 - Arrays and lists load as the element type the member declares (`try_load_mono_collection`), and

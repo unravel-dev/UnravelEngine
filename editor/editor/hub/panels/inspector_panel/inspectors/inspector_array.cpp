@@ -517,7 +517,9 @@ auto inspect_array_element(rtti::context& ctx,
         {
             // Declared before the layout, so it is alive when the layout ends and draws the row's override mark.
             hpp::optional<paired_element_path_scope> paired_mark;
-            property_layout layout(element_name, [&]() { draw_array_element_label(row); });
+            property_layout layout(element_name,
+                                   [&]() { draw_array_element_label(row); },
+                                   override_ctx.get_row_path());
             // The element keeps its value on its row; the paired element folds out under it.
             if(has_paired_element)
             {
@@ -555,7 +557,9 @@ auto inspect_array_element(rtti::context& ctx,
     }
     else
     {
-        property_layout layout(element_name, [&]() { draw_array_element_label(row); });
+        property_layout layout(element_name,
+                               [&]() { draw_array_element_label(row); },
+                               override_ctx.get_row_path());
         ImGui::PushReadonly(item_info.read_only);
         result |= inspect_var(ctx, value, value_proxy, item_info, custom);
         ImGui::PopReadonly();
@@ -599,6 +603,7 @@ auto inspect_array(rtti::context& ctx,
     {
         property_layout layout;
         layout.set_data(name, tooltip);
+        layout.set_mixed_path(ctx.get_cached<prefab_override_context>().get_row_path());
 
         bool open = layout.push_tree_layout();
 

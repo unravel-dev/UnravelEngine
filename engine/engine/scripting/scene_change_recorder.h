@@ -74,6 +74,8 @@ struct recorded_entity_state
 
     /// The saved component of @p type, or null when the state does not hold that type.
     auto find_component(entt::id_type type) const -> const recorded_component*;
+    /// Takes over the parts of @p other, a state of the same entity, that this one does not hold.
+    void add_missing_parts(const recorded_entity_state& other);
 };
 
 /// The order of one parent's children, by id.
@@ -128,6 +130,13 @@ struct scene_change_set
     void restore_before(const destroy_hook& on_destroy = {}) const;
     /// Puts the changed entities back as the record left them.
     void restore_after(const destroy_hook& on_destroy = {}) const;
+
+    /**
+     * @brief Takes in @p earlier, the changes the record just before this one made: each entity then goes back to its
+     *        state before the earlier record and forward to its state after this one. Neither may have made, destroyed
+     *        or reordered entities.
+     */
+    void merge_earlier(const scene_change_set& earlier);
 
     /**
      * @brief The entities of the registry with the ids of the changes and of their parents.

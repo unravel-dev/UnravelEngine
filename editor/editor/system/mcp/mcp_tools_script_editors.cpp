@@ -421,7 +421,7 @@ auto make_inspected_request(entt::handle entity, const script_component::script_
     custom_editor_request request;
     request.owner = entity;
     request.script = &script;
-    request.targets = {entity};
+    set_edited_targets(request, {entity});
     return request;
 }
 

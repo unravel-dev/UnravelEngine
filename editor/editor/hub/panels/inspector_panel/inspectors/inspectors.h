@@ -93,6 +93,13 @@ struct prefab_property_override
     }
 };
 
+/// The property path of a script below its script component, as prefab overrides and the Inspector's rows name it:
+/// "script_components[<slot>]/Game.Turret".
+auto get_script_path(const hpp::uuid& slot, const std::string& type_name) -> std::string;
+
+/// The same as the changes list shows it, by the script's place on its entity: "Scripts[0]/Game.Turret".
+auto get_pretty_script_path(size_t index, const std::string& type_name) -> std::string;
+
 /// Component headers drawn in one frame, by the state they show.
 struct component_header_counts
 {

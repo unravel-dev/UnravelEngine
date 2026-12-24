@@ -20,11 +20,12 @@ namespace unravel
 /**
  * @brief Editing several entities through the Inspector at once.
  *
- * The Inspector draws one entity of the selection, the one selected last, and shows the components every selected
- * entity has. An edit of one of its component rows is carried to every other selected entity: the component's state
+ * The Inspector draws one entity of the selection, the one selected last, and shows the components and scripts every
+ * selected entity has. An edit of one of their rows is carried to every other selected entity: the component's state
  * before and after the edit is compared, and only what changed under the edited row is loaded into the others
  * (dragging X of a position leaves each entity's Y and Z as they are). The edit of all of them is one undo step, and
- * on prefab instances each changed field becomes an override, as a single edit records it.
+ * on prefab instances each changed field becomes an override, as a single edit records it. A script reaches the one
+ * that stands for it on each entity (find_script): of the same type, at the same place among those of its type.
  *
  * Rows whose value differs between the selected entities are marked; the value shown is the drawn entity's.
  */
@@ -48,9 +49,23 @@ auto get_count() -> size_t;
 /// Whether every selected entity has a component of @p type.
 auto all_have(const entt::meta_type& type) -> bool;
 
-/// The native component whose rows are drawn now; edits of its rows reach every selected entity. Empty for rows
-/// that edit the drawn entity alone.
-void set_component(const entt::meta_type& type);
+/// Whether every selected entity has a script that stands for the drawn entity's one in @p slot.
+auto all_have_script(const hpp::uuid& slot) -> bool;
+
+/// The rows drawn while it lives are those of one native component or one script of the drawn entity: their edits reach
+/// it on every selected entity.
+class edit_scope
+{
+public:
+    /// @param type The component; empty for rows that edit the drawn entity alone.
+    explicit edit_scope(const entt::meta_type& type);
+    /// @param script_slot The drawn entity's script; its edits reach the script that stands for it on each other entity.
+    explicit edit_scope(const hpp::uuid& script_slot);
+    ~edit_scope();
+
+    edit_scope(const edit_scope&) = delete;
+    auto operator=(const edit_scope&) -> edit_scope& = delete;
+};
 
 /// Whether an edit of a row drawn now is carried to the other selected entities.
 auto covers_edit() -> bool;
@@ -64,8 +79,13 @@ auto covers_edit() -> bool;
 void note_drag_change(double min = -std::numeric_limits<double>::infinity(),
                       double max = std::numeric_limits<double>::infinity());
 
+/// Tells that the drag fields that changed this frame show a value saved in other numbers (a rotation in degrees, saved
+/// as a quaternion): the edit gives every entity the drawn entity's value, for the saved ones do not move by an amount.
+void note_drag_replaces_value();
+
 /**
- * @brief Makes an edit of the drawn component's row at @p row_path, and carries it to the others, as one undo step.
+ * @brief Makes an edit of the drawn component's or script's row at @p row_path, and carries it to the others, as one
+ *        undo step.
  *        Only what the edit changed is carried, element by element in arrays.
  * @param step_name The undo step's name: the row's proxy name, so undo and redo point at the row.
  * @param row_path The row's path inside the component, as its saved document names it: where each entity's prefab
@@ -79,7 +99,7 @@ void record_edit(rtti::context& ctx,
                  const std::string& pretty_row_path,
                  const std::function<void()>& write);
 
-/// Whether the value at @p row_path of the drawn component differs between the selected entities.
+/// Whether the value at @p row_path of the drawn component or script differs between the selected entities.
 auto is_row_mixed(const std::string& row_path) -> bool;
 
 /// A selected asset other than the one drawn.

@@ -1770,6 +1770,8 @@ SAVE_INSTANTIATE(const_entity_handle_link, ser20::oarchive_binary_t);
 
 LOAD(entity_handle_link)
 {
+    // A link is one value: once a path filter lets it through, every part of it is read.
+    const serialization::path_context_pause whole_link;
     entity_flags flags{};
     try_load(ar, ser20::make_nvp("flags", flags));
 

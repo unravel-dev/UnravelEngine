@@ -9,10 +9,10 @@ namespace Unravel.EditorTools
 {
     /// <summary>
     /// One saved value of the scripts an <see cref="Editor"/> draws, from <see cref="SerializedObject.FindProperty"/>.
-    /// The typed values (<see cref="floatValue"/>, <see cref="vector3Value"/>, ...) read and write the shown script's
-    /// value; while several entities are selected the values are shown and writes are dropped. A write waits until the
-    /// editor's call returns or <see cref="SerializedObject.ApplyModifiedProperties"/> is called, and a read after it
-    /// sees it.
+    /// The typed values (<see cref="floatValue"/>, <see cref="vector3Value"/>, ...) read the shown script's value and
+    /// write the value of every selected entity's script. A write waits until the editor's call returns or
+    /// <see cref="SerializedObject.ApplyModifiedProperties"/> is called, and a read after it sees it. Writing the value
+    /// that is shown changes nothing, so assigning what a widget returned each frame leaves scripts that differ alone.
     /// </summary>
     public sealed class SerializedProperty
     {
@@ -106,9 +106,8 @@ namespace Unravel.EditorTools
         }
 
         /// <summary>
-        /// Whether writes here are applied: false while several entities are selected, for a script the project does
-        /// not own, and for a member that cannot be written ([ReadOnly], a read-only field, a property without a
-        /// public setter).
+        /// Whether writes here are applied: false for a script the project does not own, and for a member that cannot
+        /// be written ([ReadOnly], a read-only field, a property without a public setter).
         /// </summary>
         public bool editable => EditorInternal.internal_m2n_is_editable() && !path.IsReadOnly();
 

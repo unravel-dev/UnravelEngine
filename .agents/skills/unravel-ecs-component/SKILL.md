@@ -55,6 +55,9 @@ belong to `unravel-prefabs`, C# mirrors to `unravel-scripting`, inspectors and u
   (`associative_archive.h`) and `iarchive_binary_t` (`binary_archive.h`) step the reader over
   them. ser20's own load leaves them unread, which shifts every later element onto the skipped
   one's data; keep those headers included where vectors load from documents.
+- A path filter names parts of values (`offset/x`), so a load under it starts from the value
+  there is, not from a default one. An entity link is read whole once its member is let through
+  (`LOAD(entity_handle_link)`): a part of one resolves to nothing or makes an entity.
 - A `std::array` member has no count, so a document holds it as an object with members
   `value0`, `value1`, ... The engine's array saves and loads in the same two headers give each
   element that name, so its path is `channels/value0/keys[1]`; ser20's own read them in order

@@ -894,4 +894,69 @@ auto script_component::has_script_components(const std::string& type_name) const
         return component.pinned->get_object().get_type().get_name() == type_name;
     });
 }
+
+auto is_live_script(const script_component::script_object& script) -> bool
+{
+    return script.pinned && script.pinned->get_object().valid() && !script.is_marked_for_destroy();
+}
+
+auto identify_script(entt::const_handle entity, const hpp::uuid& slot) -> script_identity
+{
+    const auto named = find_script(entity, slot);
+    if(!named.pinned)
+    {
+        return {};
+    }
+    script_identity identity{named.pinned->get_object().get_type().get_fullname()};
+    for(const auto& script : entity.get<script_component>().get_script_components())
+    {
+        if(script.slot == slot)
+        {
+            break;
+        }
+        if(is_live_script(script) && script.pinned->get_object().get_type().get_fullname() == identity.type_name)
+        {
+            ++identity.place;
+        }
+    }
+    return identity;
+}
+
+auto find_script(entt::const_handle entity, const hpp::uuid& slot) -> script_component::script_object
+{
+    const auto* scripts = entity ? entity.try_get<script_component>() : nullptr;
+    return scripts != nullptr ? scripts->get_script_component_by_slot(slot) : script_component::script_object{};
+}
+
+auto find_script(entt::const_handle entity, const script_identity& identity) -> script_component::script_object
+{
+    const auto* scripts = entity && !identity.type_name.empty() ? entity.try_get<script_component>() : nullptr;
+    if(scripts == nullptr)
+    {
+        return {};
+    }
+    size_t place = 0;
+    for(const auto& script : scripts->get_script_components())
+    {
+        if(is_live_script(script) && script.pinned->get_object().get_type().get_fullname() == identity.type_name &&
+           place++ == identity.place)
+        {
+            return script;
+        }
+    }
+    return {};
+}
+
+auto find_script_index(const script_component& scripts, const hpp::uuid& slot) -> size_t
+{
+    const auto& comps = scripts.get_script_components();
+    const auto it = std::find_if(comps.begin(),
+                                 comps.end(),
+                                 [&](const auto& script)
+                                 {
+                                     return script.slot == slot;
+                                 });
+    return static_cast<size_t>(std::distance(comps.begin(), it));
+}
+
 } // namespace unravel

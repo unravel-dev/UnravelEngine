@@ -251,4 +251,30 @@ private:
     script_components_t native_components_;
 };
 
+/**
+ * @brief Which script of one entity stands for a script of another: the one of the same type at the same place among
+ *        the entity's scripts of that type. A slot names a script within its own entity only.
+ */
+struct script_identity
+{
+    /// The script's full C# type name; empty for no script.
+    std::string type_name{};
+    size_t place{};
+};
+
+/// Whether @p script still counts among its entity's scripts: it has its object and is not queued for removal.
+auto is_live_script(const script_component::script_object& script) -> bool;
+
+/// The identity of @p entity's script in @p slot; without a type name when there is none.
+auto identify_script(entt::const_handle entity, const hpp::uuid& slot) -> script_identity;
+
+/// @p entity's script in @p slot; an empty one when it has none.
+auto find_script(entt::const_handle entity, const hpp::uuid& slot) -> script_component::script_object;
+
+/// @p entity's script of @p identity; an empty one when it has none.
+auto find_script(entt::const_handle entity, const script_identity& identity) -> script_component::script_object;
+
+/// Where the script in @p slot stands in the entity's list; the list's size when there is none.
+auto find_script_index(const script_component& scripts, const hpp::uuid& slot) -> size_t;
+
 } // namespace unravel

@@ -72,6 +72,10 @@ namespace
         /// Whether the script whose members load now is a live one, loaded in place.
         bool is_loading_live_script{};
 
+        /// Whether the document is a save_script_values of the script's own type as it is now. A list, dictionary,
+        /// gradient or object it lacks was null then, as a save leaves those out, and an element says it was.
+        bool is_loading_script_values{};
+
         auto find_live(const hpp::uuid& slot) -> script_component::script_object*
         {
             auto it = std::find_if(std::begin(live_scripts),
@@ -86,10 +90,97 @@ namespace
 
     thread_local script_list_load_context* script_list_ctx{};
 
-    /// Whether the script whose members load now is one the entity has already: a prefab replay loads over it.
+    /// Whether save_script_values writes now, so a null element of a list says that it is null.
+    thread_local bool is_saving_script_values{};
+
+    /// Whether the script whose members load now is one the entity has already: a prefab replay and
+    /// load_script_values load over it.
     auto is_loading_live_script() -> bool
     {
         return script_list_ctx != nullptr && script_list_ctx->is_loading_live_script;
+    }
+
+    /// What a load of a list's element starts from: over a live script the value @p element holds, so the parts of it
+    /// the path filter in force leaves out (the Y of a vector) stay; otherwise the type's default.
+    template<typename T>
+    auto get_element_to_load_over(const dotnet::object& element) -> T
+    {
+        return is_loading_live_script() && element.valid()
+                   ? T(dotnet_converter<T>::from_managed(dotnet::get_managed_ptr(element)))
+                   : T{};
+    }
+
+    /// Loads the member under @p key into @p value: over a live script on top of what @p read_held reads of it, for the
+    /// same reason. A property's getter is script code, so only a member the document has and the path filter in force
+    /// lets through is read.
+    template<typename Archive, typename T, typename ReadHeld>
+    auto load_member_over_held(Archive& ar, const char* key, T& value, const ReadHeld& read_held) -> bool
+    {
+        return serialize_check(key,
+                               [&]() -> bool
+                               {
+                                   if(is_loading_live_script() && ar.hasNextName(key))
+                                   {
+                                       value = read_held();
+                                   }
+                                   return try_serialize_direct(ar, ser20::make_nvp(key, value));
+                               });
+    }
+
+    /// Whether the script values that load now were saved with something of theirs null, which the presence of @p key
+    /// tells, and the path filter in force lets it through.
+    template<typename Archive>
+    auto is_saved_as_null(const Archive& ar, const char* key, bool is_present_when_null) -> bool
+    {
+        return script_list_ctx != nullptr && script_list_ctx->is_loading_script_values &&
+               ar.hasNextName(key) == is_present_when_null &&
+               serialize_check(key,
+                               []()
+                               {
+                                   return true;
+                               });
+    }
+
+    /// Writes that a list's element is null, which its members cannot say: an object whose own are all null has none.
+    /// Returns whether @p element is null and written.
+    template<typename Archive>
+    auto save_null_element(Archive& ar, const dotnet::object& element) -> bool
+    {
+        if(!is_saving_script_values || element.valid())
+        {
+            return false;
+        }
+        try_save(ar, ser20::make_nvp(SCRIPT_LIST_NULL_ELEMENT_KEY, true));
+        return true;
+    }
+
+    /// Makes @p element null when the document says it was. Returns whether it did.
+    template<typename Archive>
+    auto load_null_element(const Archive& ar, dotnet::object& element) -> bool
+    {
+        if(!is_saved_as_null(ar, SCRIPT_LIST_NULL_ELEMENT_KEY, true))
+        {
+            return false;
+        }
+        element = {};
+        return true;
+    }
+
+    /// Makes the member of @p obj read and written through @p member null when the document says it was. Returns
+    /// whether the member is done with. One no save writes, or that takes no value, stays.
+    template<typename Archive, typename Invoker>
+    auto load_null_member(const Archive& ar, const char* key, dotnet::object& obj, const Invoker& member) -> bool
+    {
+        if(!is_saved_as_null(ar, key, false))
+        {
+            return false;
+        }
+        const bool is_saved = !member.is_static() && !member.is_readonly() && !member.has_attribute("HideAttribute");
+        if(is_saved && !member.get_type().is_valuetype() && member.get_value(obj).valid())
+        {
+            member.set_value(obj, dotnet::object{});
+        }
+        return true;
     }
 
     /// What precedes a script's slot in a property path below the script component.
@@ -415,7 +506,14 @@ struct mono_loader
         if(is_supported_type<T>(invoker.get_type()))
         {
             T val{};
-            if(try_load(ar, ser20::make_nvp(take_member_load_key(invoker.get_name()), val)))
+            const bool is_loaded = load_member_over_held(ar,
+                                                         take_member_load_key(invoker.get_name()),
+                                                         val,
+                                                         [&]()
+                                                         {
+                                                             return T(invoker.get_value(obj));
+                                                         });
+            if(is_loaded)
             {
                 invoker.set_value(obj, val);
             }
@@ -428,7 +526,7 @@ struct mono_loader
                                      dotnet::object& obj) -> bool
     {
         auto& ar = static_cast<Archive&>(arbase);
-        T value{};
+        T value = get_element_to_load_over<T>(obj);
         if(try_load(ar, ser20::make_nvp("value", value)))
         {
             // Box the value back into the mono_object
@@ -475,8 +573,23 @@ struct mono_loader<Archive, script_gradient_member>
             return false;
         }
         auto& ar = static_cast<Archive&>(arbase);
+        const std::string name = invoker.get_name();
+        const char* key = take_member_load_key(name);
+        if(load_null_member(ar, key, obj, invoker))
+        {
+            return true;
+        }
         math::gradient<math::color> value;
-        if(!try_load(ar, ser20::make_nvp(take_member_load_key(invoker.get_name()), value)))
+        const bool is_loaded =
+            load_member_over_held(ar,
+                                  key,
+                                  value,
+                                  [&]()
+                                  {
+                                      const auto held = invoker.get_value(obj);
+                                      return held.valid() ? read_script_gradient(held) : math::gradient<math::color>{};
+                                  });
+        if(!is_loaded)
         {
             return false;
         }
@@ -488,9 +601,17 @@ struct mono_loader<Archive, script_gradient_member>
     static auto try_load_mono_object(ser20::detail::InputArchiveBase& arbase, dotnet::object& obj) -> bool
     {
         const auto element_type = obj.get_type();
+        if(!is_script_gradient_type(element_type))
+        {
+            return false;
+        }
         auto& ar = static_cast<Archive&>(arbase);
         math::gradient<math::color> value;
-        if(!is_script_gradient_type(element_type) || !try_load(ar, ser20::make_nvp("value", value)))
+        if(is_loading_live_script())
+        {
+            value = read_script_gradient(obj);
+        }
+        if(!try_load(ar, ser20::make_nvp("value", value)))
         {
             return false;
         }
@@ -737,16 +858,10 @@ struct mono_loader<Archive, asset_handle<T>>
             asset_handle<T> asset{};
             if(try_load(ar, ser20::make_nvp("value", asset)))
             {
-                if(obj.valid())
+                // A new reference: the one the element holds may be held by other scripts too.
+                if(const auto uid = asset.uid(); get_script_asset_uid(obj) != uid)
                 {
-                    auto prop = obj_type.get_property("uid");
-                    if(prop.is_valid())
-                    {
-                        auto uid_prop = dotnet::make_property_invoker<hpp::uuid>(prop);
-                        uid_prop.set_value(obj, asset ? asset.uid() : hpp::uuid{});
-                        return true;
-                    }
-                    
+                    obj = make_script_asset_reference(obj_type, uid);
                 }
                 return true;
             }
@@ -804,33 +919,68 @@ inline auto try_load_mono_type(Archive& ar, const char* name, dotnet::type& t) -
 template<typename Archive, typename VectorLike>
 void save_mono_elements(Archive& ar, const dotnet::type& type, const VectorLike& container)
 {
-    try_save_mono_type(ar, "type", type);
+    try_save_mono_type(ar, unravel::SCRIPT_LIST_TYPE_KEY, type);
 
-    try_save(ar, ser20::make_nvp("size", container.size()));
-    try_save(ar, ser20::make_nvp("container", container));
+    try_save(ar, ser20::make_nvp(unravel::SCRIPT_LIST_SIZE_KEY, container.size()));
+    try_save(ar, ser20::make_nvp(unravel::SCRIPT_LIST_ELEMENTS_KEY, container));
 }
 
-/// Loads the size and the elements of a saved list. An element the container holds already is loaded into, so one
-/// the path filter in force leaves out keeps its value; every other element is a new object of the given type.
+/// Whether the path filter in force lets the element at @p index of the list at the current path through.
+inline auto is_element_loaded(size_t index) -> bool
+{
+    auto& context = ser20::get_vector_serialization_context();
+    context.begin_element_serialization(index);
+    const bool is_loaded = context.should_serialize_element_at(index);
+    context.end_element_serialization(index);
+    return is_loaded;
+}
+
+/// Whether an element before the one at @p index is the same object.
+template<typename VectorLike>
+auto is_held_earlier(const VectorLike& container, size_t index) -> bool
+{
+    const auto end = container.begin() + static_cast<std::ptrdiff_t>(index);
+    return std::any_of(container.begin(),
+                       end,
+                       [&](const dotnet::object& earlier)
+                       {
+                           return earlier.valid() && earlier.equals(container[index]);
+                       });
+}
+
+/// Gives every element the load reaches an object to load into: the one it is, or a new one where the list holds null
+/// or an object an earlier element is too, so a load into one element cannot change another. An element the path
+/// filter in force leaves out stays what it is. The elements from @p held_count on are new to the list.
+template<typename VectorLike>
+void prepare_mono_elements(const dotnet::type& type, VectorLike& container, size_t held_count)
+{
+    const bool can_share = !type.is_valuetype();
+    for(size_t index = 0; index < container.size(); ++index)
+    {
+        auto& element = container[index];
+        const bool needs_object = !element.valid() || (can_share && is_held_earlier(container, index));
+        if(needs_object && (index >= held_count || is_element_loaded(index)))
+        {
+            element = type.new_instance();
+        }
+    }
+}
+
+/// Loads the size and the elements of a saved list, over the elements the container holds already.
 template<typename Archive, typename VectorLike>
 void load_mono_elements(Archive& ar, const dotnet::type& type, VectorLike& container)
 {
+    // The size is how the list is written, not a value of it: a filter that lets one element through says nothing
+    // about it.
     ser20::size_type size{};
-    try_load(ar, ser20::make_nvp("size", size));
+    try_serialize_direct(ar, ser20::make_nvp(unravel::SCRIPT_LIST_SIZE_KEY, size));
+    const auto held_count = container.size();
     container.resize(static_cast<std::size_t>(size));
-    std::vector<dotnet::object_pinned_ptr> element_pins;
-    element_pins.reserve(container.size());
-    for(auto& v : container)
-    {
-        if(!v.valid())
-        {
-            v = type.new_instance();
-        }
-        element_pins.push_back(dotnet::make_object_pinned(v));
-    }
+    prepare_mono_elements(type, container, held_count);
+    const auto element_pins = dotnet::pin_vector_elements(container);
     {
         serialization::path_skip_segment_guard guard(true);
-        try_load(ar, ser20::make_nvp("container", container));
+        try_load(ar, ser20::make_nvp(unravel::SCRIPT_LIST_ELEMENTS_KEY, container));
     }
 }
 
@@ -862,9 +1012,7 @@ inline void LOAD_FUNCTION_NAME(Archive& ar, mono_element_list& obj)
     load_mono_elements(ar, obj.type, obj.container);
 }
 
-/// The elements the array or List member of @p obj holds; none when the member holds no collection. An object the
-/// member holds at more than one index is kept at the first: the later indices read as empty, so each loads into an
-/// object of its own and a load into one index cannot change another.
+/// The elements the array or List member of @p obj holds; none when the member holds no collection.
 template<typename Invoker>
 auto get_mono_collection_elements(const dotnet::object& obj, const Invoker& invoker) -> std::vector<dotnet::object>
 {
@@ -873,29 +1021,8 @@ auto get_mono_collection_elements(const dotnet::object& obj, const Invoker& invo
     {
         return {};
     }
-    const auto collection_type = invoker.get_type();
-    auto elements = collection_type.is_array() ? dotnet::array<dotnet::object>(collection_obj).to_vector()
-                                               : dotnet::list<dotnet::object>(collection_obj).to_vector();
-    if(collection_type.get_element_type().is_valuetype())
-    {
-        return elements;
-    }
-    for(size_t index = 1; index < elements.size(); ++index)
-    {
-        if(!elements[index].valid())
-        {
-            continue;
-        }
-        for(size_t earlier = 0; earlier < index; ++earlier)
-        {
-            if(elements[earlier].valid() && elements[earlier].equals(elements[index]))
-            {
-                elements[index] = {};
-                break;
-            }
-        }
-    }
-    return elements;
+    return invoker.get_type().is_array() ? dotnet::array<dotnet::object>(collection_obj).to_vector()
+                                         : dotnet::list<dotnet::object>(collection_obj).to_vector();
 }
 
 //-----------------------------------------------------------------------------
@@ -914,12 +1041,18 @@ void try_load_mono_collection(Archive& ar, dotnet::object& obj, const Invoker& i
     {
         return;
     }
+    const std::string name = invoker.get_name();
+    const char* key = unravel::take_member_load_key(name);
+    if(unravel::load_null_member(ar, key, obj, invoker))
+    {
+        return;
+    }
     if(unravel::is_loading_live_script())
     {
         elements.container = get_mono_collection_elements(obj, invoker);
     }
     auto current_pins = dotnet::pin_vector_elements(elements.container);
-    if(!try_load(ar, ser20::make_nvp(unravel::take_member_load_key(invoker.get_name()), elements)))
+    if(!try_load(ar, ser20::make_nvp(key, elements)))
     {
         return;
     }
@@ -947,15 +1080,15 @@ struct mono_dictionary_entries
 template<typename Archive>
 inline void SAVE_FUNCTION_NAME(Archive& ar, const mono_dictionary_entries& obj)
 {
-    try_save(ar, ser20::make_nvp("keys", obj.keys));
-    try_save(ar, ser20::make_nvp("values", obj.values));
+    try_save(ar, ser20::make_nvp(unravel::SCRIPT_DICTIONARY_KEYS_KEY, obj.keys));
+    try_save(ar, ser20::make_nvp(unravel::SCRIPT_DICTIONARY_VALUES_KEY, obj.values));
 }
 
 template<typename Archive>
 inline void LOAD_FUNCTION_NAME(Archive& ar, mono_dictionary_entries& obj)
 {
-    try_load(ar, ser20::make_nvp("keys", obj.keys));
-    try_load(ar, ser20::make_nvp("values", obj.values));
+    try_load(ar, ser20::make_nvp(unravel::SCRIPT_DICTIONARY_KEYS_KEY, obj.keys));
+    try_load(ar, ser20::make_nvp(unravel::SCRIPT_DICTIONARY_VALUES_KEY, obj.values));
 }
 
 template<typename Archive, typename Invoker>
@@ -995,8 +1128,14 @@ void try_load_mono_dictionary(Archive& ar, dotnet::object& obj, const Invoker& i
     {
         return;
     }
+    const std::string name = invoker.get_name();
+    const char* key = unravel::take_member_load_key(name);
+    if(unravel::load_null_member(ar, key, obj, invoker))
+    {
+        return;
+    }
     mono_dictionary_entries entries{{arguments[0], {}}, {arguments[1], {}}};
-    if(!try_load(ar, ser20::make_nvp(unravel::take_member_load_key(invoker.get_name()), entries)))
+    if(!try_load(ar, ser20::make_nvp(key, entries)))
     {
         return;
     }
@@ -1019,6 +1158,37 @@ void try_load_mono_dictionary(Archive& ar, dotnet::object& obj, const Invoker& i
     {
         invoker.set_value(obj, dictionary);
     }
+}
+
+//-----------------------------------------------------------------------------
+/// <summary>
+/// Loads a member that holds a [Serializable] object into the object it holds, or into a new one of
+/// its declared type when it holds none. A member the document lacks, or the path filter in force
+/// leaves out, is neither read nor written.
+/// </summary>
+//-----------------------------------------------------------------------------
+template<typename Archive, typename Invoker>
+void try_load_mono_nested(Archive& ar, dotnet::object& obj, const Invoker& invoker)
+{
+    const std::string name = invoker.get_name();
+    const char* key = unravel::take_member_load_key(name);
+    if(unravel::load_null_member(ar, key, obj, invoker) || !ar.hasNextName(key))
+    {
+        return;
+    }
+    serialize_check(key,
+                    [&]() -> bool
+                    {
+                        auto nested = invoker.get_value(obj);
+                        if(!nested.valid())
+                        {
+                            nested = invoker.get_type().new_instance();
+                        }
+                        auto pinned_nested = dotnet::make_object_pinned(nested);
+                        const bool is_loaded = try_serialize_direct(ar, ser20::make_nvp(key, nested));
+                        invoker.set_value(obj, nested);
+                        return is_loaded;
+                    });
 }
 
 //-----------------------------------------------------------------------------
@@ -1071,6 +1241,10 @@ SAVE(dotnet::object)
 {
     using namespace unravel;
     const bool is_member_owner = take_member_owner_pending();
+    if(save_null_element(ar, obj))
+    {
+        return;
+    }
     auto pinned_obj = dotnet::make_object_pinned(obj);
     // First, try object-level serializer (like inspector's get_object_inspector)
     using mono_object_serializer = std::function<bool(ser20::detail::OutputArchiveBase&, const dotnet::object&)>;
@@ -1409,7 +1583,11 @@ LOAD(dotnet::object)
 {
     using namespace unravel;
     const bool is_member_owner = take_member_owner_pending();
-    
+    if(load_null_element(ar, obj))
+    {
+        return;
+    }
+
     auto pinned_obj = dotnet::make_object_pinned(obj);
     // First, try object-level serializer (like inspector's get_object_inspector)
     using mono_object_serializer = std::function<bool(ser20::detail::InputArchiveBase&, dotnet::object&)>;
@@ -1631,29 +1809,16 @@ LOAD(dotnet::object)
             }
             else if(field_type.is_serializable())
             {
-                // Recursively handle serializable nested objects
-                auto invoker = dotnet::make_field_invoker<dotnet::object>(field);
-                auto nested_obj = invoker.get_value(obj);
-                const std::string name = field.get_name();
-                const char* key = take_member_load_key(name);
-                if(!nested_obj.valid() && ar.hasNextName(key))
-                {
-                    // A member that holds null loads as a new object of its declared type when the document has it.
-                    nested_obj = field_type.new_instance();
-                }
-                if(nested_obj.valid())
-                {
-                    auto pinned_nested = dotnet::make_object_pinned(nested_obj);
-                    try_load(ar, ser20::make_nvp(key, nested_obj));
-                    invoker.set_value(obj, nested_obj);
-                }
+                try_load_mono_nested(ar, obj, dotnet::make_field_invoker<dotnet::object>(field));
             }
         });
     }
     
     for(auto& prop : properties)
     {
-        if(prop.get_visibility() != dotnet::visibility::vis_public)
+        // A property without a setter is not saved and takes no value; only a dictionary is filled in place.
+        if(prop.get_visibility() != dotnet::visibility::vis_public ||
+           (prop.is_readonly() && !prop.get_type().is_dictionary()))
         {
             continue;
         }
@@ -1685,22 +1850,7 @@ LOAD(dotnet::object)
             }
             else if(prop_type.is_serializable())
             {
-                // Recursively handle serializable nested objects
-                auto invoker = dotnet::make_property_invoker<dotnet::object>(prop);
-                auto nested_obj = invoker.get_value(obj);
-                const std::string name = prop.get_name();
-                const char* key = take_member_load_key(name);
-                if(!nested_obj.valid() && ar.hasNextName(key))
-                {
-                    // A member that holds null loads as a new object of its declared type when the document has it.
-                    nested_obj = prop_type.new_instance();
-                }
-                if(nested_obj.valid())
-                {
-                    auto pinned_nested = dotnet::make_object_pinned(nested_obj);
-                    try_load(ar, ser20::make_nvp(key, nested_obj));
-                    invoker.set_value(obj, nested_obj);
-                }
+                try_load_mono_nested(ar, obj, dotnet::make_property_invoker<dotnet::object>(prop));
             }
         });
     }
@@ -1943,7 +2093,7 @@ auto save_to_stream(std::ostream& stream, entt::const_handle e, const script_com
     try
     {
         ser20::oarchive_associative_t ar(stream);
-        ar(ser20::make_nvp("script_object", obj));
+        ar(ser20::make_nvp(SCRIPT_OBJECT_KEY, obj));
         was_successful = true;
     }
     catch(const std::exception& e)
@@ -1964,7 +2114,7 @@ auto load_from_stream(std::istream& stream, entt::handle e, script_component::sc
     try
     {
         ser20::iarchive_associative_t ar(stream);
-        ar(ser20::make_nvp("script_object", obj));
+        ar(ser20::make_nvp(SCRIPT_OBJECT_KEY, obj));
         was_successful = true;
     }
     catch(const std::exception& e)
@@ -1973,6 +2123,53 @@ auto load_from_stream(std::istream& stream, entt::handle e, script_component::sc
     }
     pop_load_context(pushed);
     return was_successful;
+}
+
+auto save_script_values(entt::const_handle e, const script_component::script_object& script) -> std::string
+{
+    if(!script.pinned)
+    {
+        return {};
+    }
+    std::stringstream stream;
+    const serialization::scoped_output_format format(serialization::output_format::compact);
+    is_saving_script_values = true;
+    const bool is_saved = save_to_stream(stream, e, script);
+    is_saving_script_values = false;
+    return is_saved ? stream.str() : std::string{};
+}
+
+auto load_script_values(const std::string& saved, entt::handle e, const script_component::script_object& script) -> bool
+{
+    if(!script.pinned || !e)
+    {
+        return false;
+    }
+    const bool pushed = push_load_context(*e.registry());
+    script_list_load_context list_ctx;
+    list_ctx.is_loading_live_script = true;
+    list_ctx.is_loading_script_values = true;
+    auto* previous_ctx = std::exchange(script_list_ctx, &list_ctx);
+    bool is_loaded = false;
+    try
+    {
+        std::istringstream stream(saved);
+        ser20::iarchive_associative_t ar(stream);
+        // The script's members lie in the node beside its type and slot.
+        auto object = script.pinned->get_object();
+        is_loaded = try_load(ar, ser20::make_nvp(SCRIPT_OBJECT_KEY, object));
+    }
+    catch(const std::exception& e)
+    {
+        APPLOG_ERROR("Failed to load script values from stream: {}", e.what());
+    }
+    script_list_ctx = previous_ctx;
+    pop_load_context(pushed);
+    if(is_loaded)
+    {
+        script_system::mark_for_validation(script);
+    }
+    return is_loaded;
 }
 
 auto save_members(ser20::oarchive_associative_t& ar, const char* name, const dotnet::object& object) -> bool

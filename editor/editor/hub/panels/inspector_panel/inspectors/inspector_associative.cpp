@@ -455,6 +455,7 @@ auto inspect_associative_container(rtti::context& ctx,
     {
         property_layout layout;
         layout.set_data(name, tooltip);
+        layout.set_mixed_path(ctx.get_cached<prefab_override_context>().get_row_path());
 
         const bool open = layout.push_tree_layout();
 

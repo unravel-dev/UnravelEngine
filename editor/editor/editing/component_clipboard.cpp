@@ -89,12 +89,6 @@ auto save_native(entt::handle entity, const entt::meta_type& type) -> std::strin
     return keep_members(prefab_override_context::save_component_state(entity, type), get_copied_members(type));
 }
 
-auto save_script(entt::handle entity, const script_component::script_object& script) -> std::string
-{
-    std::stringstream stream;
-    return save_to_stream(stream, entity, script) ? stream.str() : std::string{};
-}
-
 auto make_components_document(const std::vector<std::string>& components) -> std::string
 {
     std::string list;
@@ -134,24 +128,6 @@ auto read_component(const simdjson::dom::object& object) -> hpp::optional<copied
         return hpp::nullopt;
     }
     return item;
-}
-
-/// The slot of @p entity's first script of @p type_name; nil when it has none.
-auto find_script_slot(entt::handle entity, const std::string& type_name) -> hpp::uuid
-{
-    const auto* scripts = entity.try_get<script_component>();
-    if(scripts == nullptr)
-    {
-        return {};
-    }
-    for(const auto& script : scripts->get_script_components())
-    {
-        if(script.pinned && script.pinned->get_object().get_type().get_fullname() == type_name)
-        {
-            return script.slot;
-        }
-    }
-    return {};
 }
 
 /// The step that loads @p state into @p entity's component of @p type, made after the load: the step finds it done.
@@ -241,13 +217,8 @@ auto copy_component(entt::handle entity, const entt::meta_type& type) -> std::st
 
 auto copy_script(entt::handle entity, const hpp::uuid& slot) -> std::string
 {
-    const auto* scripts = entity ? entity.try_get<script_component>() : nullptr;
-    const auto script = scripts != nullptr ? scripts->get_script_component_by_slot(slot) : script_component::script_object{};
-    if(!script.pinned)
-    {
-        return {};
-    }
-    const auto state = save_script(entity, script);
+    const auto script = find_script(entity, slot);
+    const auto state = save_script_values(entity, script);
     return state.empty() ? std::string{} : make_components_document({copied_script_to_json(script, state)});
 }
 
@@ -277,7 +248,7 @@ auto copy_all_components(entt::handle entity) -> std::string
         {
             if(script.pinned)
             {
-                if(auto state = save_script(entity, script); !state.empty())
+                if(auto state = save_script_values(entity, script); !state.empty())
                 {
                     components.push_back(copied_script_to_json(script, state));
                 }
@@ -342,6 +313,12 @@ void add_paste_values_steps(composite_action_t& edits,
                            const copied_component& item,
                            const hpp::uuid& script_slot)
 {
+    // The script the menu was opened on, or the first of the copied type.
+    script_identity script{item.script_type};
+    if(!script_slot.is_nil() && !targets.empty())
+    {
+        script = identify_script(targets.front(), script_slot);
+    }
     for(const auto& target : targets)
     {
         if(!target)
@@ -350,11 +327,9 @@ void add_paste_values_steps(composite_action_t& edits,
         }
         if(item.is_script())
         {
-            const auto slot = script_slot.is_nil() || target != targets.front() ? find_script_slot(target, item.script_type)
-                                                                                 : script_slot;
-            if(!slot.is_nil())
+            if(const auto found = find_script(target, script); found.pinned)
             {
-                edits.add_sub_action(std::make_shared<entity_load_script_values_action_t>(target, slot, item.state));
+                edits.add_sub_action(std::make_shared<entity_load_script_values_action_t>(target, found.slot, item.state));
             }
             continue;
         }

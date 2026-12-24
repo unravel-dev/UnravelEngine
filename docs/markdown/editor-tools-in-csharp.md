@@ -367,9 +367,14 @@ public class TurretEditor : Editor
   `EditorGUILayout.HorizontalScope` and `VerticalScope`, `EditorGUI.DisabledScope` and
   `EditorGUI.IndentLevelScope`, each opened with `using`. `EditorGUI.BeginChangeCheck` and
   `EndChangeCheck` tell whether the widgets between them changed a value.
-- With several entities selected, `targets` holds each one's script and the values are shown, not
-  written: a write is dropped and a `Button` is disabled, while a `CommandButton` runs its command on
-  each selected entity. In play, the editor's changes go to the running game and make no undo step.
+- With several entities selected, `targets` holds each one's script. The values shown are `target`'s,
+  the script of the entity selected last, and a write through a property reaches all of them;
+  `hasMultipleDifferentValues` tells that they differ. Writing the value that is shown changes nothing.
+  A written vector or color is written whole; `PropertyField` changes only the part that was edited,
+  except in a list's element, whose value it writes whole.
+  What a `Button`'s branch changes on `target` directly stays on that script: loop over `targets` to
+  change each. A `CommandButton` runs its command on each selected entity. In play, the editor's changes
+  go to the running game and make no undo step.
 - `[CustomEditor(typeof(Turret), true)]` also draws the scripts derived from `Turret`.
 - An editor that throws is replaced by the default rows under a note that names the exception, which
   the log shows once. The editor draws again after a value changes or the scripts reload.

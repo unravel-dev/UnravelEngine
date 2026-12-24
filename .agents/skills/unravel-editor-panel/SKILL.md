@@ -104,8 +104,12 @@ override paths (`unravel-prefabs`).
 - A value that does not survive save and reload is usually missing from the component's
   `SAVE` body; read it before changing the inspector.
 - With several entities selected the Inspector draws the one selected last, and
-  `add_property_action` carries each component row's edit to the others (`multi_edit.h`). An
-  inspector that writes a component without it edits the drawn entity alone.
+  `add_property_action` carries each component or script row's edit to the others
+  (`multi_edit.h`). An inspector that writes a component without it edits the drawn entity alone.
+- A slot names a script within its own entity only. The script of another entity it stands for
+  is the one of its type at the same place among that type's (`identify_script`, `find_script` in
+  `script_component.h`): an edit that reaches scripts across a selection goes through them. A
+  script command runs on every script of its type instead.
 - A row's path is the segments pushed through `prefab_override_context::push_segment` from the
   component down, and it names the property as the component's saved document does: multi-edit
   compares, loads and records overrides by it. An element joins its array without a separator
@@ -114,9 +118,12 @@ override paths (`unravel-prefabs`).
   (`paired_element_path_scope`) renames `row_segments` too, and a row drawn by name gives its
   path with `property_layout::set_mixed_path`.
 - A drag field calls `multi_edit::note_drag_change` when it changes; without it a drag gives
-  every selected entity the drawn value instead of moving each by the same amount.
+  every selected entity the drawn value instead of moving each by the same amount. A drag field
+  whose value is saved in other numbers (a rotation in degrees, saved as a quaternion) also calls
+  `multi_edit::note_drag_replaces_value`: offsets of the saved numbers mean nothing.
 - Lists across the selection keep their own lengths; only an edit that adds or removes elements
-  gives every entity the drawn list (`edit_carrier` in `multi_edit.cpp`).
+  gives every entity the drawn list (`edit_carrier` in `multi_edit.cpp`). A script's dictionary is
+  carried whole.
 
 ### ImGui conventions
 
