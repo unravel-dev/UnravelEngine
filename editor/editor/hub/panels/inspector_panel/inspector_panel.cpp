@@ -113,6 +113,8 @@ void inspector_panel::init(rtti::context& ctx)
 
 void inspector_panel::deinit(rtti::context& ctx)
 {
+    // The project closes after the panels are gone, when what on_close_project() uses is removed.
+    sentinel_.reset();
     end_inspection(ctx);
     ctx.remove<inspector_registry>();
     ctx.remove<inspector_context>();
