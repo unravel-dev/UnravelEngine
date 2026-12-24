@@ -119,6 +119,12 @@ inside the project).
 - The engine's and the editor's assets follow a new project's defaults, never
   the project's. Use compression "none" for UI atlases and pixel art that must
   stay exact, colorspace "srgb" for color maps, "linear" for data maps.
+- colorspace "automatic" stores the values as they are. Putting such a texture
+  into a color slot of a material (color_map, emissive_map, a texture node that
+  feeds Base Color) with the material tools sets it to "srgb" once the material
+  is saved; "srgb" and "linear" set by someone stay. A color texture still on
+  automatic, a terrain layer's albedo too, looks pale: audit_run reports it (rule
+  texture.color_read_as_data) and audit_fix sets it.
 - A normal map is read with its green channel pointing up the image (the
   OpenGL and glTF convention), and a map made for DirectX, whose green points
   down, compiles turned over. normal_y says which the file is: "automatic"

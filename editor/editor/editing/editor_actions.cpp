@@ -45,6 +45,7 @@
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
+#include <engine/rendering/material_graph/material_graph_texture_use.h>
 #include <engine/rendering/material_graph/standard_material.h>
 #include <engine/rendering/mesh.h>
 #include <engine/rendering/font.h>
@@ -1776,15 +1777,13 @@ auto editor_actions::migrate_texture_color_spaces(const std::string& group) -> s
         return true;
     };
 
-    // The Standard graph's maps, by their texture names: color maps hold sRGB texels, data maps linear ones.
+    // The Standard graph's maps that hold linear values, by their texture names. What a graph shows as a color is read
+    // from its links.
     const auto standard_map_name = [](const char* key)
     {
         const auto* property = find_standard_property(key);
         return property != nullptr ? std::string(property->name) : std::string{};
     };
-    const std::array<std::string, 3> srgb_maps = {standard_map_name("color_map"),
-                                                  standard_map_name("emissive_map"),
-                                                  standard_map_name("specular_map")};
     const std::array<std::string, 3> linear_maps = {standard_map_name("roughness_map"),
                                                     standard_map_name("metallic_map"),
                                                     standard_map_name("ao_map")};
@@ -1802,6 +1801,7 @@ auto editor_actions::migrate_texture_color_spaces(const std::string& group) -> s
         {
             continue;
         }
+        const auto color_textures = find_material_graph_color_textures(graph->get_graph());
         for(const auto& texture : graph->get_textures())
         {
             if(texture.is_normal_map)
@@ -1810,9 +1810,9 @@ auto editor_actions::migrate_texture_color_spaces(const std::string& group) -> s
                                      texture_importer_meta::color_space::linear,
                                      texture_importer_meta::texture_type::normal_map));
             }
-            else if(is_one_of(srgb_maps, texture.name))
+            else if(is_one_of(color_textures, texture.node_id))
             {
-                tagged += size_t(tag(texture.texture, texture_importer_meta::color_space::srgb));
+                tagged += size_t(asset_actions::use_srgb_color_space(ctx, texture.texture));
             }
             else if(is_one_of(linear_maps, texture.name))
             {

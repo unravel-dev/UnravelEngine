@@ -69,14 +69,25 @@ struct material_kind
     {
         const auto previous = handle.get()->clone();
         result = apply_material_properties(ctx, *handle.get(), properties);
+        if(!result.ok || !save)
+        {
+            return;
+        }
+        // Read before the save: textures that edits with save:false brought in are new to the file.
+        const auto saved_graph = asset_actions::load_saved_material_graph(handle);
         std::string error;
-        if(result.ok && save && !save_material_asset(ctx, handle, error))
+        if(!save_material_asset(ctx, handle, error))
         {
             // Not saved: the shared material goes back to what the file holds, as the other kinds do.
             copy_material_values(*previous, *handle.get());
             result.ok = false;
             result.errors.push_back(error);
+            return;
         }
+        // An edit kept in memory writes no import settings either.
+        asset_actions::use_srgb_for_new_color_textures(ctx,
+                                                       saved_graph,
+                                                       handle.get()->safe_cast<graph_material>()->get_graph());
     }
 
     static auto create(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<material>

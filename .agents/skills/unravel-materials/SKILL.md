@@ -70,6 +70,9 @@ Graphs and generated code:
   with the Standard defaults).
 - At most `MATERIAL_GRAPH_MAX_TEXTURES` (15) textures and `MATERIAL_GRAPH_MAX_PARAMETER_REGISTERS` (64) parameter
   registers per graph; decal, post-process, forward, terrain and particle materials read fewer textures.
+- Code that puts a texture into a graph or an instance on the user's behalf also settles its Color Space
+  (`asset_actions::use_srgb_for_new_color_textures`): skill `unravel-assets`, texture-import.md. A node that passes
+  colors on says so in the library (`material_pin_def::passes_color`).
 - A material depends on the `.sh` and `.mgraph` files it reads: editing `material_graph.sh` or a material function
   recompiles every material using it.
 - FXC, ANGLE and Tint traps of generated code and `material_graph.sh`: skill `unravel-rendering`, shader-change.md and

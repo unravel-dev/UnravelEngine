@@ -140,6 +140,8 @@ enum class material_node_code : uint8_t
 inline constexpr const char* MATERIAL_TEXTURE_PIN = "texture";
 /// The Surface Output's input taking a whole surface (Make Material Attributes).
 inline constexpr const char* MATERIAL_ATTRIBUTES_PIN = "material_attributes";
+/// The node type that makes a whole surface of its channels.
+inline constexpr const char* MATERIAL_MAKE_ATTRIBUTES_TYPE = "make_material_attributes";
 /// A texture node's sampler state: binding settings, never code. Address "texture" keeps the texture's own; filter
 /// "anisotropic" is the default reading.
 inline constexpr const char* MATERIAL_TEXTURE_ADDRESS_SETTING = "address";
@@ -198,6 +200,8 @@ struct material_pin_def
     bool is_value_only{};
     /// Edited with a colour picker.
     bool is_color{};
+    /// Inputs only: the node's value shows the color linked here, tinted, blended or clamped.
+    bool passes_color{};
     /// How an unlinked input's value is dragged, when it differs from the default: the speed per pixel (0: the
     /// default), and the range the value keeps to while max_value > min_value (a float shows as a slider).
     float drag_speed{};

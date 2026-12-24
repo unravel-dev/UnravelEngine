@@ -570,6 +570,12 @@ auto find_material_graph_setting(const material_graph_node& node, hpp::string_vi
     return it == node.settings.end() ? nullptr : &it->value;
 }
 
+auto get_material_named_reroute_name(const material_graph_node& node) -> const std::string&
+{
+    const auto* name = find_material_graph_setting(node, MATERIAL_REROUTE_NAME_SETTING);
+    return name != nullptr && !name->empty() ? *name : node.id;
+}
+
 void set_material_graph_setting(material_graph_node& node, hpp::string_view name, const std::string& value)
 {
     const auto it = std::find_if(node.settings.begin(),

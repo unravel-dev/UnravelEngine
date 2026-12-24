@@ -35,6 +35,7 @@
 #include <engine/rendering/ecs/components/gi_component.h>
 #include <engine/rendering/ecs/components/gtao_component.h>
 #include <engine/rendering/ecs/components/line_component.h>
+#include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
 #include <engine/rendering/ecs/components/post_process_material_component.h>
 #include <engine/rendering/ecs/components/ssil_component.h>
@@ -48,6 +49,7 @@
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/material_graph/material_graph_compiler.h>
+#include <engine/rendering/material_graph/material_graph_texture_use.h>
 #include <reflection/reflection.h>
 #include <ser20/external/simdjson/simdjson.h>
 #include <string_utils/utils.h>
@@ -666,6 +668,55 @@ void add_terrain_layer_reads(entt::registry& registry, const std::string& docume
     }
 }
 
+/// The images @p registry (a document's entities) shows as colors beside its material files: the Albedo of terrain layers,
+/// and the textures a model's material instances put in the place of a color of the shared material.
+void add_color_textures(entt::registry& registry, const std::string& document, audit::document_scan& out)
+{
+    for(const auto entity : registry.view<terrain_component>())
+    {
+        const auto& layers = registry.get<terrain_component>(entity).get_layers();
+        for(size_t index = 0; index < layers.size(); ++index)
+        {
+            const auto& layer = layers[index];
+            if(layer.albedo)
+            {
+                const auto name = layer.name.empty() ? std::to_string(index) : layer.name;
+                out.color_textures.push_back({fmt::format("The terrain layer {} in {}", name, document), layer.albedo.uid()});
+            }
+        }
+    }
+    for(const auto entity : registry.view<model_component>())
+    {
+        for(const auto& instance : registry.get<model_component>(entity).get_model().get_material_instances())
+        {
+            if(instance.get_graph_texture_overrides().empty())
+            {
+                continue;
+            }
+            // Waits for the load: the scan reads what its documents name.
+            const auto shared = instance.get_shared_material().get();
+            const auto* graph = shared ? shared->safe_cast<graph_material>() : nullptr;
+            if(graph == nullptr)
+            {
+                continue;
+            }
+            const auto colors = find_material_graph_color_textures(graph->get_graph());
+            for(const auto& entry : instance.get_graph_texture_overrides())
+            {
+                const auto* node = graph->find_texture(entry.name);
+                const bool is_color = node != nullptr && std::find(colors.begin(), colors.end(), node->node_id) != colors.end();
+                if(is_color && entry.texture)
+                {
+                    out.color_textures.push_back({fmt::format("The material instance of {} in {}",
+                                                              make_audit_entity_path(entt::handle(registry, entity)),
+                                                              document),
+                                                  entry.texture.uid()});
+                }
+            }
+        }
+    }
+}
+
 /// The emitters whose collision cannot work, costs casts or runs on the graphics processor: the ones that collide
 /// while they simulate in Local space, the ones that collide with physics colliders, with the casts their particles
 /// need, and the ones that collide with scene surfaces, with what they ask for that such contacts do not give.
@@ -1087,6 +1138,7 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     add_emitter_collisions(registry, document.key, out);
     add_terrain_holes(registry, document.key, out);
     add_terrain_layer_reads(registry, document.key, out);
+    add_color_textures(registry, document.key, out);
     add_foliage_components(registry, document.key, out);
     add_foliage_rule_problems(registry, document.key, is_prefab, out);
     add_foliage_generated_problems(registry, document.key, out);
@@ -1133,9 +1185,19 @@ void audit_document_scanner::scan_material(const audit_document& document, const
     }
     if(graph != nullptr)
     {
+        const auto reader = "The material " + document.key;
         for(const auto& texture : graph->get_coverage_textures())
         {
-            out.coverage_textures.push_back({document.key, texture.uid()});
+            out.coverage_textures.push_back({reader, texture.uid()});
+        }
+        const auto color_textures = find_material_graph_color_textures(graph->get_graph());
+        for(const auto& texture : graph->get_textures())
+        {
+            const bool is_color = std::find(color_textures.begin(), color_textures.end(), texture.node_id) != color_textures.end();
+            if(is_color && texture.texture)
+            {
+                out.color_textures.push_back({reader, texture.texture.uid()});
+            }
         }
     }
 }

@@ -45,6 +45,7 @@
 #include <engine/rendering/font.h>
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
+#include <engine/rendering/material_graph/material_graph_texture_use.h>
 #include <engine/rendering/material_graph/material_graph_library.h>
 #include <editor/hub/panels/material_graph_panel/material_graph_style.h>
 #include <engine/rendering/mesh.h>
@@ -1448,17 +1449,61 @@ void draw_graph_parameter_row(rtti::context& ctx,
     }
 }
 
+/// The texture nodes a graph shows as colors, found at the first row that asks and kept for the rows drawn after it.
+class graph_color_nodes
+{
+public:
+    explicit graph_color_nodes(const material_graph& graph) : graph_(graph)
+    {
+    }
+
+    auto contains(const std::string& node_id) -> bool
+    {
+        if(!ids_)
+        {
+            ids_ = find_material_graph_color_textures(graph_);
+        }
+        return std::find(ids_->begin(), ids_->end(), node_id) != ids_->end();
+    }
+
+private:
+    const material_graph& graph_;
+    hpp::optional<std::vector<std::string>> ids_;
+};
+
+/// Puts on the row of @p texture, a node of the graph of @p colors, that the image @p shown it shows as a color is read
+/// as data.
+void add_graph_color_space_note(rtti::context& ctx,
+                                row_notes& notes,
+                                graph_color_nodes& colors,
+                                const material_graph_texture& texture,
+                                const asset_handle<gfx::texture>& shown)
+{
+    if(asset_actions::is_color_space_undecided(ctx, shown) && colors.contains(texture.node_id))
+    {
+        add_color_space_note(ctx, notes, texture.name, shown);
+    }
+}
+
 /// One texture node's row, the texture the instance samples; picking one overrides it.
-void draw_graph_texture_row(rtti::context& ctx, material_instance& instance, const material_graph_texture& texture, graph_row_changes& changes)
+void draw_graph_texture_row(rtti::context& ctx,
+                            material_instance& instance,
+                            graph_color_nodes& colors,
+                            const material_graph_texture& texture,
+                            graph_row_changes& changes)
 {
     auto handle = instance.get_graph_texture(texture.name);
+    row_notes notes(&instance);
+    add_graph_color_space_note(ctx, notes, colors, texture, handle);
     property_layout layout;
+    layout.set_notes_row(&instance, texture.name);
     layout.set_data(make_graph_row_label(texture.name),
                     make_graph_row_tooltip(texture.description,
                                            "A texture node of the material graph. Overriding it gives a model a draw "
                                            "of its own."));
     layout.set_mixed_path(make_graph_row_path(ctx, GRAPH_TEXTURES_SEGMENT, texture.name));
     layout.push_layout();
+    const current_row_scope row(&instance, texture.name, &handle);
     entt::meta_any value = entt::forward_as_meta(handle);
     var_info info;
     info.is_property = true;
@@ -1467,6 +1512,10 @@ void draw_graph_texture_row(rtti::context& ctx, material_instance& instance, con
     if(result.changed && instance.set_graph_texture(texture.name, handle))
     {
         changes.is_changed = true;
+        if(colors.contains(texture.node_id))
+        {
+            asset_actions::use_srgb_for_scene_texture(ctx, handle);
+        }
     }
 }
 
@@ -1509,6 +1558,7 @@ void record_graph_material_edit(rtti::context& ctx, const asset_handle<material>
         APPLOG_ERROR("{} Its graph was not changed.", asset_actions::get_shipped_asset_note(asset.id()));
         return;
     }
+    asset_actions::use_srgb_for_new_color_textures(ctx, before, after);
     auto& em = ctx.get_cached<editing_manager>();
     em.do_action<tracked_editor_state_action_t>(
         "Edit Material Graph Values",
@@ -1567,17 +1617,24 @@ void draw_graph_default_row(rtti::context& ctx,
 /// One texture node's row of a graph material: the texture it reads; picking one writes it into @p edited.
 void draw_graph_default_texture_row(rtti::context& ctx,
                                     const graph_material& mat,
+                                    graph_color_nodes& colors,
                                     const material_graph_texture& texture,
                                     hpp::optional<material_graph>& edited,
                                     graph_row_changes& changes)
 {
     auto handle = texture.texture;
     const bool is_own = is_own_graph_node(mat, texture.node_id);
-    property_layout layout(make_graph_row_label(texture.name),
-                           make_graph_row_tooltip(texture.description,
-                                                  is_own ? "A texture node of the material graph: the texture it reads."
-                                                         : "A texture node of a material function the graph calls: its "
-                                                           "texture is the function's."));
+    row_notes notes(&mat);
+    add_graph_color_space_note(ctx, notes, colors, texture, handle);
+    property_layout layout;
+    layout.set_data(make_graph_row_label(texture.name),
+                    make_graph_row_tooltip(texture.description,
+                                           is_own ? "A texture node of the material graph: the texture it reads."
+                                                  : "A texture node of a material function the graph calls: its "
+                                                    "texture is the function's."));
+    layout.set_notes_row(&mat, texture.name);
+    layout.push_layout();
+    const current_row_scope row(&mat, texture.name, &handle);
     entt::meta_any value = entt::forward_as_meta(handle);
     var_info info;
     info.is_property = true;
@@ -1732,6 +1789,7 @@ void draw_graph_default_rows(rtti::context& ctx, const graph_material& mat, hpp:
         }
     }
     has_header = false;
+    graph_color_nodes colors(mat.get_graph());
     const auto& textures = mat.get_textures();
     for(size_t index = 0; index < textures.size(); ++index)
     {
@@ -1742,7 +1800,7 @@ void draw_graph_default_rows(rtti::context& ctx, const graph_material& mat, hpp:
             {
                 draw_property_header("Textures", true);
             }
-            draw_graph_default_texture_row(ctx, mat, texture, edited, changes);
+            draw_graph_default_texture_row(ctx, mat, colors, texture, edited, changes);
         }
     }
     has_header = false;
@@ -1793,6 +1851,7 @@ auto inspect_graph_overrides(rtti::context& ctx,
         }
         view.pop_segment();
         view.push_segment(GRAPH_TEXTURES_SEGMENT);
+        graph_color_nodes colors(graph.get_graph());
         const auto& textures = graph.get_textures();
         for(size_t index = 0; index < textures.size(); ++index)
         {
@@ -1804,7 +1863,7 @@ auto inspect_graph_overrides(rtti::context& ctx,
             view.push_segment(texture.name);
             if(match_row_filter(ctx, make_graph_row_label(texture.name)).is_shown)
             {
-                draw_graph_texture_row(ctx, instance, texture, changes);
+                draw_graph_texture_row(ctx, instance, colors, texture, changes);
             }
             view.pop_segment();
         }

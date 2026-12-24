@@ -199,6 +199,16 @@ auto with_keywords(material_node_def def, const char* keywords) -> material_node
     return def;
 }
 
+/// @p def as a node whose value shows the colors linked into its operands: A and B, or its only value.
+auto as_passing_colors(material_node_def def) -> material_node_def
+{
+    for(auto& pin : def.inputs)
+    {
+        pin.passes_color = pin.name == "a" || pin.name == "b" || pin.name == "in";
+    }
+    return def;
+}
+
 auto as_inline(material_node_def def) -> material_node_def
 {
     def.is_inline = true;
@@ -1507,12 +1517,14 @@ void add_more_math_nodes(std::vector<material_node_def>& nodes)
 
 void add_math_nodes(std::vector<material_node_def>& nodes)
 {
-    nodes.push_back(with_shortcut(make_binary("add", "Add", "A + B, per component.", "({a} + {b})", 0.0f, 0.0f), 'A', "plus sum +"));
-    nodes.push_back(with_keywords(make_binary("subtract", "Subtract", "A - B, per component.", "({a} - {b})", 0.0f, 0.0f),
-                                  "minus difference -"));
-    nodes.push_back(with_shortcut(make_binary("multiply", "Multiply", "A x B, per component.", "({a} * {b})", 1.0f, 1.0f),
-                                  'M',
-                                  "mul times product scale *"));
+    nodes.push_back(as_passing_colors(
+        with_shortcut(make_binary("add", "Add", "A + B, per component.", "({a} + {b})", 0.0f, 0.0f), 'A', "plus sum +")));
+    nodes.push_back(as_passing_colors(
+        with_keywords(make_binary("subtract", "Subtract", "A - B, per component.", "({a} - {b})", 0.0f, 0.0f), "minus difference -")));
+    nodes.push_back(
+        as_passing_colors(with_shortcut(make_binary("multiply", "Multiply", "A x B, per component.", "({a} * {b})", 1.0f, 1.0f),
+                                        'M',
+                                        "mul times product scale *")));
     nodes.push_back(with_shortcut(make_binary("divide", "Divide", "A / B, per component.", "({a} / {b})", 1.0f, 1.0f),
                                   'D',
                                   "div quotient /"));
@@ -1523,10 +1535,12 @@ void add_math_nodes(std::vector<material_node_def>& nodes)
                                               0.0f,
                                               1.0f),
                                   "mod fmod remainder %"));
-    nodes.push_back(with_keywords(make_binary("minimum", "Minimum", "The smaller of A and B, per component.", "min({a}, {b})", 0.0f, 0.0f),
-                                  "min smaller"));
-    nodes.push_back(with_keywords(make_binary("maximum", "Maximum", "The larger of A and B, per component.", "max({a}, {b})", 0.0f, 0.0f),
-                                  "max larger"));
+    nodes.push_back(as_passing_colors(
+        with_keywords(make_binary("minimum", "Minimum", "The smaller of A and B, per component.", "min({a}, {b})", 0.0f, 0.0f),
+                      "min smaller")));
+    nodes.push_back(as_passing_colors(
+        with_keywords(make_binary("maximum", "Maximum", "The larger of A and B, per component.", "max({a}, {b})", 0.0f, 0.0f),
+                      "max larger")));
     nodes.push_back(with_shortcut(make_binary("power", "Power", "Base raised to Exponent, per component.", "pow({a}, {b})", 1.0f, 2.0f),
                                   'E',
                                   "pow exponent"));
@@ -1536,25 +1550,25 @@ void add_math_nodes(std::vector<material_node_def>& nodes)
                                   "threshold edge"));
     nodes.back().inputs[0].label = "Edge";
     nodes.back().inputs[1].label = "In";
-    nodes.push_back(with_shortcut(make_dynamic("lerp",
-                                               "Lerp",
-                                               category::math,
-                                               "Blends from A to B by Alpha: A at 0, B at 1.",
-                                               {in("a", "A", vt::dynamic),
-                                                in("b", "B", vt::dynamic, math::vec4(1.0f)),
-                                                in("alpha", "Alpha", vt::dynamic, math::vec4(0.5f))},
-                                               "mix({a}, {b}, {alpha})"),
-                                  'L',
-                                  "mix blend interpolate linear"));
-    nodes.push_back(with_keywords(make_dynamic("clamp",
-                                               "Clamp",
-                                               category::math,
-                                               "Keeps the value between Min and Max.",
-                                               {in("in", "", vt::dynamic),
-                                                in("min", "Min", vt::dynamic),
-                                                in("max", "Max", vt::dynamic, math::vec4(1.0f))},
-                                               "clamp({in}, {min}, {max})"),
-                                  "limit range"));
+    nodes.push_back(as_passing_colors(with_shortcut(make_dynamic("lerp",
+                                                                 "Lerp",
+                                                                 category::math,
+                                                                 "Blends from A to B by Alpha: A at 0, B at 1.",
+                                                                 {in("a", "A", vt::dynamic),
+                                                                  in("b", "B", vt::dynamic, math::vec4(1.0f)),
+                                                                  in("alpha", "Alpha", vt::dynamic, math::vec4(0.5f))},
+                                                                 "mix({a}, {b}, {alpha})"),
+                                                    'L',
+                                                    "mix blend interpolate linear")));
+    nodes.push_back(as_passing_colors(with_keywords(make_dynamic("clamp",
+                                                                 "Clamp",
+                                                                 category::math,
+                                                                 "Keeps the value between Min and Max.",
+                                                                 {in("in", "", vt::dynamic),
+                                                                  in("min", "Min", vt::dynamic),
+                                                                  in("max", "Max", vt::dynamic, math::vec4(1.0f))},
+                                                                 "clamp({in}, {min}, {max})"),
+                                                    "limit range")));
     nodes.push_back(with_keywords(make_dynamic("smoothstep",
                                                "Smooth Step",
                                                category::math,
@@ -1580,8 +1594,8 @@ void add_math_nodes(std::vector<material_node_def>& nodes)
                                   "invert 1-x complement"));
     nodes.push_back(make_unary("negate", "Negate", "The value with its sign flipped.", "(-{in})"));
     nodes.push_back(make_unary("abs", "Absolute", "The value without its sign.", "abs({in})"));
-    nodes.push_back(with_keywords(make_unary("saturate", "Saturate", "Keeps the value between 0 and 1.", "saturate({in})"),
-                                  "clamp01"));
+    nodes.push_back(as_passing_colors(
+        with_keywords(make_unary("saturate", "Saturate", "Keeps the value between 0 and 1.", "saturate({in})"), "clamp01")));
     nodes.push_back(make_unary("floor", "Floor", "The largest whole number not above the value.", "floor({in})"));
     nodes.push_back(make_unary("ceil", "Ceil", "The smallest whole number not below the value.", "ceil({in})"));
     nodes.push_back(with_keywords(make_unary("frac", "Frac", "The part of the value after the decimal point.", "fract({in})"),
@@ -2508,13 +2522,14 @@ void add_color_nodes(std::vector<material_node_def>& nodes)
                                              vt::float3,
                                              "max(({color} - {pivot}) * {contrast} + {pivot}, vec3_splat(0.0))"),
                                   "levels punch"));
-    nodes.push_back(with_keywords(make_dynamic("posterize",
-                                               "Posterize",
-                                               category::color,
-                                               "The value cut into Steps flat bands: a toon or retro look.",
-                                               {in("in", "", vt::dynamic), in("steps", "Steps", vt::float1, math::vec4(4.0f))},
-                                               "(floor({in} * {steps}) / {steps})"),
-                                  "quantize bands toon cel steps"));
+    nodes.push_back(as_passing_colors(
+        with_keywords(make_dynamic("posterize",
+                                   "Posterize",
+                                   category::color,
+                                   "The value cut into Steps flat bands: a toon or retro look.",
+                                   {in("in", "", vt::dynamic), in("steps", "Steps", vt::float1, math::vec4(4.0f))},
+                                   "(floor({in} * {steps}) / {steps})"),
+                      "quantize bands toon cel steps")));
     auto blend = make_fixed("blend",
                             "Blend",
                             category::color,

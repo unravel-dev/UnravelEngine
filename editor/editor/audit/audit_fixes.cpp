@@ -4,6 +4,7 @@
 #include <audit/audit_settings_table.h>
 #include <deploy/content.h>
 #include <deploy/profile.h>
+#include <editor/assets/import_settings_edit.h>
 #include <editor/editing/editor_actions.h>
 #include <editor/foliage/foliage_impostor_baker.h>
 #include <editor/system/project_manager.h>
@@ -92,36 +93,13 @@ auto get_editable_compression(audio_importer_meta& importer, target_platform pla
     return own.compression;
 }
 
-/// Edits a copy of the asset's import settings of type T and writes them as the inspector's Apply does.
-template<typename T, typename Edit>
-auto edit_import_settings(rtti::context& ctx, const std::string& key, std::string& error, Edit&& edit) -> bool
-{
-    auto& am = ctx.get_cached<asset_manager>();
-    auto meta = am.get_metadata_for_key(key);
-    const auto* current = meta.meta.importer ? meta.meta.importer->safe_cast<T>() : nullptr;
-    if(current == nullptr)
-    {
-        error = "The asset is no longer in the project, or its import settings changed type.";
-        return false;
-    }
-    auto edited = std::make_shared<T>(*current);
-    edit(*edited);
-    meta.meta.importer = edited;
-    if(!editor_actions::save_import_settings(key, meta.meta))
-    {
-        error = "The asset's .meta file could not be written.";
-        return false;
-    }
-    return true;
-}
-
 auto fix_texture(rtti::context& ctx, const audit::issue& item, const audit::config& settings, std::string& error) -> bool
 {
     auto& pm = ctx.get_cached<project_manager>();
     const auto platforms = get_issue_platforms(pm, item);
     if(item.fix == audit::fixes::GENERATE_MIPS)
     {
-        return edit_import_settings<texture_importer_meta>(ctx,
+        return asset_actions::edit_import_settings<texture_importer_meta>(ctx,
                                                            item.where.key,
                                                            error,
                                                            [](texture_importer_meta& importer)
@@ -131,7 +109,7 @@ auto fix_texture(rtti::context& ctx, const audit::issue& item, const audit::conf
     }
     if(item.fix == audit::fixes::KEEP_ALPHA_COVERAGE)
     {
-        return edit_import_settings<texture_importer_meta>(ctx,
+        return asset_actions::edit_import_settings<texture_importer_meta>(ctx,
                                                            item.where.key,
                                                            error,
                                                            [](texture_importer_meta& importer)
@@ -139,9 +117,19 @@ auto fix_texture(rtti::context& ctx, const audit::issue& item, const audit::conf
                                                                importer.keep_alpha_coverage = true;
                                                            });
     }
+    if(item.fix == audit::fixes::SET_COLOR_SPACE_SRGB)
+    {
+        return asset_actions::edit_import_settings<texture_importer_meta>(ctx,
+                                                           item.where.key,
+                                                           error,
+                                                           [](texture_importer_meta& importer)
+                                                           {
+                                                               importer.colorspace = texture_importer_meta::color_space::srgb;
+                                                           });
+    }
     if(item.fix == audit::fixes::SET_NORMAL_Y_DOWN || item.fix == audit::fixes::SET_NORMAL_Y_UP)
     {
-        return edit_import_settings<texture_importer_meta>(ctx,
+        return asset_actions::edit_import_settings<texture_importer_meta>(ctx,
                                                            item.where.key,
                                                            error,
                                                            [&item](texture_importer_meta& importer)
@@ -158,7 +146,7 @@ auto fix_texture(rtti::context& ctx, const audit::issue& item, const audit::conf
         return false;
     }
     const auto* owner = audit::find_rule(audit::rules::TEXTURE_OVERSIZED);
-    return edit_import_settings<texture_importer_meta>(ctx,
+    return asset_actions::edit_import_settings<texture_importer_meta>(ctx,
                                                        item.where.key,
                                                        error,
                                                        [&](texture_importer_meta& importer)
@@ -189,7 +177,7 @@ auto fix_audio(rtti::context& ctx, const audit::issue& item, std::string& error)
         error = "The issue names no profile that still exists.";
         return false;
     }
-    return edit_import_settings<audio_importer_meta>(ctx,
+    return asset_actions::edit_import_settings<audio_importer_meta>(ctx,
                                                      item.where.key,
                                                      error,
                                                      [&](audio_importer_meta& importer)
@@ -210,7 +198,7 @@ auto fix_audio(rtti::context& ctx, const audit::issue& item, std::string& error)
 auto fix_mesh(rtti::context& ctx, const audit::issue& item, std::string& error) -> bool
 {
     const bool preserves_area = item.fix == audit::fixes::USE_PRESERVE_AREA;
-    return edit_import_settings<mesh_importer_meta>(ctx,
+    return asset_actions::edit_import_settings<mesh_importer_meta>(ctx,
                                                     item.where.key,
                                                     error,
                                                     [preserves_area](mesh_importer_meta& importer)
@@ -291,7 +279,7 @@ auto apply_audit_fix(rtti::context& ctx, const audit::issue& item, const audit::
     const auto& fix = item.fix;
     if(fix == audit::fixes::COMPRESS_TEXTURE || fix == audit::fixes::LIMIT_TEXTURE_SIZE ||
        fix == audit::fixes::GENERATE_MIPS || fix == audit::fixes::SET_NORMAL_Y_DOWN || fix == audit::fixes::SET_NORMAL_Y_UP ||
-       fix == audit::fixes::KEEP_ALPHA_COVERAGE)
+       fix == audit::fixes::KEEP_ALPHA_COVERAGE || fix == audit::fixes::SET_COLOR_SPACE_SRGB)
     {
         return fix_texture(ctx, item, settings, error);
     }

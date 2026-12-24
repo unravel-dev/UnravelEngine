@@ -583,6 +583,17 @@ auto make_rules() -> std::vector<rule>
                     "clip at.",
                     {},
                     false});
+    list.push_back({rules::TEXTURE_COLOR_READ_AS_DATA,
+                    "Color Texture Is Read as Data",
+                    severity::warning,
+                    to_mask(area::quality),
+                    rule_source::scenes,
+                    "A material or a terrain layer reads this texture as a color, and its Color Space is Automatic, which reads the stored "
+                    "values as they are. An image is stored in sRGB, so its colors look pale and washed out.",
+                    "Set Color Space to sRGB in the texture's import settings. Set it to Linear when the texture does hold "
+                    "linear values.",
+                    {},
+                    false});
     list.push_back({rules::FOLIAGE_RULE_PLACES_NOTHING,
                     "Foliage Placement Rule Places Nothing",
                     severity::warning,
@@ -1162,6 +1173,10 @@ auto get_fix_label(const std::string& fix_id) -> const char*
     if(fix_id == fixes::KEEP_ALPHA_COVERAGE)
     {
         return "Keep Alpha Coverage";
+    }
+    if(fix_id == fixes::SET_COLOR_SPACE_SRGB)
+    {
+        return "Set Color Space to sRGB";
     }
     if(fix_id == fixes::BAKE_IMPOSTOR)
     {

@@ -2,6 +2,7 @@
 #include "audit_facts.h"
 #include "audit_rules.h"
 
+#include <asset_compiler/asset_compiler.h>
 #include <deploy/shader_cook.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/physics/physics_types.h>
@@ -222,37 +223,78 @@ void check_foliage_meshes(rule_context& context, const document_scan& scan)
     }
 }
 
-/// The textures masked materials clip by whose mips do not keep the alpha test's coverage: one issue per texture,
-/// naming each material that clips by it.
-void check_coverage_textures(rule_context& context, const document_scan& scan)
+/// What a rule finds wrong with the import settings of a texture something reads.
+struct texture_use_problem
 {
-    std::map<std::string, std::vector<std::string>> materials_by_texture;
-    for(const auto& use : scan.coverage_textures)
+    const char* rule;
+    const char* fix;
+    /// Whether the settings of the texture of this key are wrong for what reads it.
+    bool (*is_wrong)(const texture_importer_meta& importer, const std::string& key);
+    /// What is said of the first reader and of each further one, after its name.
+    const char* finding;
+    const char* further_finding;
+};
+
+/// Reports @p problem once per texture of @p uses that has it, naming each reader.
+void check_texture_uses(rule_context& context, const std::vector<texture_use>& uses, const texture_use_problem& problem)
+{
+    std::map<std::string, std::vector<std::string>> readers_by_texture;
+    for(const auto& use : uses)
     {
-        materials_by_texture[hpp::to_string(use.texture)].push_back(use.material);
+        auto& readers = readers_by_texture[hpp::to_string(use.texture)];
+        if(readers.empty() || readers.back() != use.reader)
+        {
+            readers.push_back(use.reader);
+        }
     }
     for(const auto& asset : context.get_input().assets)
     {
         const auto* importer = asset.importer ? asset.importer->safe_cast<texture_importer_meta>() : nullptr;
-        const auto materials = materials_by_texture.find(hpp::to_string(asset.uid));
-        const bool keeps_coverage = importer != nullptr && (!importer->generate_mipmaps || importer->keep_alpha_coverage);
-        const bool is_normal_map = importer != nullptr && importer->type == texture_importer_meta::texture_type::normal_map;
-        if(importer == nullptr || keeps_coverage || is_normal_map || materials == materials_by_texture.end())
+        const auto readers = readers_by_texture.find(hpp::to_string(asset.uid));
+        if(importer == nullptr || readers == readers_by_texture.end() || !problem.is_wrong(*importer, asset.key))
         {
             continue;
         }
-        auto item = context.make(rules::TEXTURE_ALPHA_COVERAGE,
+        auto item = context.make(problem.rule,
                                  make_document_subject(asset.key, {}, {}),
-                                 fmt::format("The material {} clips by this texture's alpha, and its mips do not keep "
-                                             "the share of texels that pass, so the surface thins out at a distance.",
-                                             materials->second.front()));
-        for(std::size_t index = 1; index < materials->second.size(); ++index)
+                                 fmt::format("{} {}", readers->second.front(), problem.finding));
+        for(std::size_t index = 1; index < readers->second.size(); ++index)
         {
-            item.details.push_back(fmt::format("The material {} clips by it too.", materials->second[index]));
+            item.details.push_back(fmt::format("{} {}", readers->second[index], problem.further_finding));
         }
-        item.fix = fixes::KEEP_ALPHA_COVERAGE;
+        item.fix = problem.fix;
         context.add(std::move(item));
     }
+}
+
+/// The textures shown as a color whose Color Space nobody chose.
+void check_color_textures(rule_context& context, const document_scan& scan)
+{
+    check_texture_uses(context,
+                       scan.color_textures,
+                       {rules::TEXTURE_COLOR_READ_AS_DATA,
+                        fixes::SET_COLOR_SPACE_SRGB,
+                        &asset_compiler::is_color_space_undecided,
+                        "shows this texture as a color, and its Color Space is Automatic, so it looks pale.",
+                        "shows it as a color too."});
+}
+
+/// The textures masked materials clip by whose mips do not keep the alpha test's coverage.
+void check_coverage_textures(rule_context& context, const document_scan& scan)
+{
+    const auto loses_coverage = [](const texture_importer_meta& importer, const std::string&)
+    {
+        return importer.generate_mipmaps && !importer.keep_alpha_coverage &&
+               importer.type != texture_importer_meta::texture_type::normal_map;
+    };
+    check_texture_uses(context,
+                       scan.coverage_textures,
+                       {rules::TEXTURE_ALPHA_COVERAGE,
+                        fixes::KEEP_ALPHA_COVERAGE,
+                        loses_coverage,
+                        "clips by this texture's alpha, and its mips do not keep the share of texels that pass, so the "
+                        "surface thins out at a distance.",
+                        "clips by it too."});
 }
 
 /// Whether @p type's impostor draws at all: its Impostor Screen Size is above its Cull Screen Size.
@@ -1126,6 +1168,7 @@ void check_scenes(rule_context& context)
     check_controllers(context, scan);
     check_foliage_meshes(context, scan);
     check_coverage_textures(context, scan);
+    check_color_textures(context, scan);
     check_foliage_impostors(context, scan);
     check_foliage_collisions(context, scan);
     check_foliage_distance_scales(context, scan);

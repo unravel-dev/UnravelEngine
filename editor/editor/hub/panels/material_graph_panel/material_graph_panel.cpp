@@ -67,7 +67,6 @@ constexpr const char* NEW_FUNCTION_NAME = "New Material Function";
 constexpr const char* PROJECT_DATA_FOLDER = "app:/data";
 /// Seconds the window waits for the import of a copy it made before it gives up opening it.
 constexpr double GRAPH_COPY_IMPORT_SECONDS = 60.0;
-constexpr const char* REROUTE_NAME_SETTING = "name";
 /// A Custom node's code editor: lines shown, and the room its buffer keeps for typing.
 constexpr float CODE_EDITOR_LINES = 10.0f;
 constexpr size_t MIN_CODE_BUFFER_SIZE = 4096;
@@ -841,7 +840,13 @@ void material_graph_panel::apply_edit(bool finished, bool code_change)
         return;
     }
     edit_open_ = false;
-    committed_snapshot_ = save_to_string(graph_);
+    auto snapshot = save_to_string(graph_);
+    material_graph before;
+    if(snapshot != committed_snapshot_ && ctx_ != nullptr && load_from_string(committed_snapshot_, before))
+    {
+        asset_actions::use_srgb_for_new_color_textures(*ctx_, before, graph_);
+    }
+    committed_snapshot_ = std::move(snapshot);
     if(is_saved_on_edit())
     {
         save();
@@ -1743,7 +1748,7 @@ void material_graph_panel::draw_setting(material_graph_node& node, const materia
         ImGui::PopID();
         return;
     }
-    if(def != nullptr && def->code == material_node_code::named_reroute && setting.name == REROUTE_NAME_SETTING)
+    if(def != nullptr && def->code == material_node_code::named_reroute && setting.name == MATERIAL_REROUTE_NAME_SETTING)
     {
         ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.4f);
         ImGui::SetNextItemWidth(-FLT_MIN);
@@ -1899,8 +1904,7 @@ void material_graph_panel::draw_reroute_name_setting(material_graph_node& node, 
             continue;
         }
         has_any = true;
-        const auto* name = find_material_graph_setting(candidate, REROUTE_NAME_SETTING);
-        const std::string declared = name != nullptr && !name->empty() ? *name : candidate.id;
+        const std::string& declared = get_material_named_reroute_name(candidate);
         if(ImGui::Selectable(declared.c_str(), declared == value))
         {
             begin_edit();

@@ -373,6 +373,13 @@ void add_render_texture_row_notes(row_notes& notes,
                                   const std::string& value_key,
                                   const render_texture_row_text& text);
 
+/// Gives the row of @p property the warning that @p texture, which it shows as a color, is read as data
+/// (asset_actions::is_color_space_undecided), with a button that sets its Color Space to sRGB.
+void add_color_space_note(rtti::context& ctx,
+                          row_notes& notes,
+                          const std::string& property,
+                          const asset_handle<gfx::texture>& texture);
+
 /**
  * @brief The row inspect_property draws, for what the row's value asks row_notes about: the asset field whether to
  * outline itself and which assets suit it. Scrolls the inspector to the row when a summary's link asked for it.

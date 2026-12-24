@@ -509,6 +509,7 @@ void register_material_graph_tools(mcp_tool_registry& registry)
              fs::error_code ec;
              const bool exists = names_place && fs::exists(fs::resolve_protocol(new_key), ec);
              bool is_created = false;
+             material_graph before;
              if(create && names_place && !exists)
              {
                  if(!asset_actions::create_material_graph(ctx, fs::resolve_protocol(new_key), graph))
@@ -538,11 +539,13 @@ void register_material_graph_tools(mcp_tool_registry& registry)
                  }
                  // The asset's own key, whatever named it: a relative path or a uid.
                  key = asset.id();
+                 before = asset_actions::load_saved_material_graph(asset);
                  if(!asset_actions::save_material_graph(ctx, asset, graph))
                  {
                      return {.text = "Could not save " + key + ".", .is_error = true};
                  }
              }
+             asset_actions::use_srgb_for_new_color_textures(ctx, before, graph);
              const auto result = compile_graph(graph, key);
              return {.text = fmt::format(R"({{"ok":true,"key":{},"created":{},"compile":{}}})",
                                          make_json_string(key),

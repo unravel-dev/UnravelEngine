@@ -1,6 +1,7 @@
 #include "mcp_material_utils.h"
 #include "mcp_tools_common.h"
 
+#include <editor/assets/asset_actions.h>
 #include <editor/editing/editor_actions.h>
 #include <editor/editing/editing_manager.h>
 #include <editor/editing/actions/composite_action.h>
@@ -86,6 +87,8 @@ struct post_process_material_item
     entt::handle target;
     asset_handle<material> material;
     post_process_material_change change;
+    /// The entry's overrides before the change.
+    material_instance previous_overrides;
     component_apply_result applied;
 };
 
@@ -140,6 +143,7 @@ auto read_post_process_material_item(rtti::context& ctx,
     {
         overrides = entry->get_material_instance();
     }
+    out.previous_overrides = overrides;
     apply_material_instance_graph_values(ctx,
                                          overrides,
                                          has_parameters ? &parameters : nullptr,
@@ -302,6 +306,7 @@ void register_material_tools(mcp_tool_registry& registry)
                  const bool shares_draw = instance.shares_draw();
                  const auto swap = make_model_swap(entity, old_model, new_model, *index);
                  em.do_action("MCP Set Model Material Instance", swap.first, swap.second);
+                 asset_actions::use_srgb_for_new_color_textures(ctx, old_model.get_material_instance(*index), instance);
                  ++ok_count;
                  results += fmt::format(R"({{"ok":true,"entity_id":{},"material_index":{},"shares_draw":{},"result":{}}})",
                                         make_json_string(entity_id_string(entity)),
@@ -463,6 +468,13 @@ void register_material_tools(mcp_tool_registry& registry)
                                                                 placements[i]);
              }
              ctx.get_cached<editing_manager>().do_action("MCP Set Post Process Materials", sequence);
+             for(const auto& plan : planned)
+             {
+                 if(plan.change.overrides)
+                 {
+                     asset_actions::use_srgb_for_new_color_textures(ctx, plan.previous_overrides, *plan.change.overrides);
+                 }
+             }
              std::string results = "[";
              for(size_t i = 0; i < planned.size(); ++i)
              {

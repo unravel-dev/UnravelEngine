@@ -409,11 +409,11 @@ struct nav_volume_use
     std::size_t geometry_tiles{};
 };
 
-/// A masked material and a texture whose alpha it clips by (graph_material::get_coverage_textures).
-struct coverage_texture_use
+/// A texture something reads in the way the list that holds this says.
+struct texture_use
 {
-    /// The material's key.
-    std::string material;
+    /// What reads it, as the start of a sentence ("The material app:/data/Bark.mat").
+    std::string reader;
     hpp::uuid texture{};
 };
 
@@ -461,8 +461,11 @@ struct document_scan
     /// The Nav Mesh Volumes whose saved build is in the compiled cache, and its size.
     std::vector<nav_volume_use> nav_volumes;
     /// Each masked material's textures that decide which of its texels are solid.
-    std::vector<coverage_texture_use> coverage_textures;
-/// The keys of the materials whose surface reads the lit scene behind it (Refraction, or Scene Texture's Scene
+    std::vector<texture_use> coverage_textures;
+    /// The textures materials and their instances show as a color (find_material_graph_color_textures), and the Albedo of
+    /// terrain layers.
+    std::vector<texture_use> color_textures;
+    /// The keys of the materials whose surface reads the lit scene behind it (Refraction, or Scene Texture's Scene
     /// Color), in document order.
     std::vector<std::string> scene_color_materials;
     /// The particle emitters whose sprites, trails and ribbons cannot draw their Material; each message is the

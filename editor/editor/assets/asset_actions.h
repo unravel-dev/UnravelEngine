@@ -22,6 +22,7 @@ struct animation_controller;
 struct material_graph;
 enum class material_domain : uint8_t;
 class material;
+class material_instance;
 class asset_manager;
 }
 
@@ -132,6 +133,36 @@ auto get_foliage_type_materials(const foliage_type& type) -> std::vector<asset_h
  *         keeps its own.
  */
 auto use_alpha_coverage(rtti::context& ctx, const asset_handle<material>& drawn) -> bool;
+
+/// Whether @p texture is an image of the project whose Color Space is still Automatic, so what draws it as a color
+/// draws it pale (asset_compiler::is_color_space_undecided).
+auto is_color_space_undecided(rtti::context& ctx, const asset_handle<gfx::texture>& texture) -> bool;
+
+/**
+ * @brief Sets the Color Space of @p texture, which something draws as a color, to sRGB while it is undecided
+ *        (is_color_space_undecided). A Color Space the user chose stays.
+ * @return Whether the settings changed.
+ */
+auto use_srgb_color_space(rtti::context& ctx, const asset_handle<gfx::texture>& texture) -> bool;
+
+/**
+ * @brief use_srgb_color_space for each texture that graph @p after shows as a color (find_material_graph_color_textures)
+ *        and @p before did not: what an edit of a material does for the textures it brings in. The ones that were there
+ *        keep their settings, since changing them changes how existing content looks.
+ */
+void use_srgb_for_new_color_textures(rtti::context& ctx, const material_graph& before, const material_graph& after);
+
+/// The graph the file of @p asset, a graph material, holds: without the edits kept in memory alone. The loaded one's when
+/// the file does not read.
+auto load_saved_material_graph(const asset_handle<material>& asset) -> material_graph;
+
+/// use_srgb_color_space for a texture an edit of the scene (a material instance, a terrain layer) shows as a color. Does
+/// nothing during play: the edit goes when play ends, and the import settings would stay.
+void use_srgb_for_scene_texture(rtti::context& ctx, const asset_handle<gfx::texture>& texture);
+
+/// use_srgb_for_scene_texture for a material instance's edit: for each texture @p after overrides, where the shared material shows a color, with
+/// another one than @p before drew there. Does nothing while the shared material loads.
+void use_srgb_for_new_color_textures(rtti::context& ctx, const material_instance& before, const material_instance& after);
 
 /**
  * @brief Gives the assets @p type draws the import settings plants want: Preserve Area for its mesh

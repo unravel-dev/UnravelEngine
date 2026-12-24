@@ -77,6 +77,7 @@ constexpr const char* NAV_MEMORY = "navigation.memory";
 constexpr const char* NAV_AGENT_WITHOUT_MESH = "navigation.agent_without_mesh";
 constexpr const char* NAV_RUNTIME_GEOMETRY = "navigation.runtime_geometry";
 constexpr const char* TEXTURE_ALPHA_COVERAGE = "texture.alpha_coverage";
+constexpr const char* TEXTURE_COLOR_READ_AS_DATA = "texture.color_read_as_data";
 constexpr const char* DUPLICATE_FILES = "asset.duplicate_files";
 constexpr const char* COSTLIER_THAN_START = "settings.costlier_than_start";
 constexpr const char* TEXTURE_DEFAULT_UNCOMPRESSED = "settings.texture_default_uncompressed";
@@ -147,6 +148,8 @@ constexpr const char* GENERATE_LODS = "mesh.generate_lods";
 constexpr const char* USE_PRESERVE_AREA = "mesh.use_preserve_area";
 /// Turns on Keep Alpha Coverage in the texture's import settings.
 constexpr const char* KEEP_ALPHA_COVERAGE = "texture.keep_alpha_coverage";
+/// Sets the texture's Color Space to sRGB.
+constexpr const char* SET_COLOR_SPACE_SRGB = "texture.color_space_srgb";
 /// Queues the Foliage Type for an impostor bake.
 constexpr const char* BAKE_IMPOSTOR = "foliage.bake_impostor";
 /// Sets the setting in the issue's profile to the platform's starting value.

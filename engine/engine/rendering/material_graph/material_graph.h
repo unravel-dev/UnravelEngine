@@ -448,8 +448,14 @@ auto find_material_graph_input(material_graph_node& node, hpp::string_view pin) 
 auto get_or_add_material_graph_input(material_graph_node& node, hpp::string_view pin, const math::vec4& default_value)
     -> material_graph_input&;
 
+/// The setting a Named Reroute and its usages share: the name they meet by.
+inline constexpr const char* MATERIAL_REROUTE_NAME_SETTING = "name";
+
 /// The value of setting @p name, or null when the node does not set it.
 auto find_material_graph_setting(const material_graph_node& node, hpp::string_view name) -> const std::string*;
+
+/// The name the usages of Named Reroute @p node read it by: its name setting, or its id while that is empty.
+auto get_material_named_reroute_name(const material_graph_node& node) -> const std::string&;
 
 /// Sets setting @p name of the node to @p value.
 void set_material_graph_setting(material_graph_node& node, hpp::string_view name, const std::string& value);

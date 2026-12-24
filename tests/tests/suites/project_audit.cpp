@@ -1599,9 +1599,9 @@ void test_alpha_coverage_rule()
     kept.uid = unravel::generate_uuid();
     bark.uid = unravel::generate_uuid();
     in.assets = {leaves, kept, bark};
-    in.scan.coverage_textures.push_back({"app:/data/Vegetation/fir needles.mat", leaves.uid});
-    in.scan.coverage_textures.push_back({"app:/data/Vegetation/pine needles.mat", leaves.uid});
-    in.scan.coverage_textures.push_back({"app:/data/Vegetation/fern.mat", kept.uid});
+    in.scan.coverage_textures.push_back({"The material app:/data/Vegetation/fir needles.mat", leaves.uid});
+    in.scan.coverage_textures.push_back({"The material app:/data/Vegetation/pine needles.mat", leaves.uid});
+    in.scan.coverage_textures.push_back({"The material app:/data/Vegetation/fern.mat", kept.uid});
     in.profiles.push_back(make_profile("Desktop", target_platform::desktop, {leaves.key, kept.key, bark.key}));
     const auto issues = check_with(in, &audit::detail::check_scenes);
     const auto* thins = find_rule_issue(issues, audit::rules::TEXTURE_ALPHA_COVERAGE);
@@ -1613,6 +1613,45 @@ void test_alpha_coverage_rule()
     check(thins->fix == audit::fixes::KEEP_ALPHA_COVERAGE &&
               std::string(audit::get_fix_label(audit::fixes::KEEP_ALPHA_COVERAGE)) == "Keep Alpha Coverage",
           "the issue offers to keep the alpha coverage");
+}
+
+void test_color_texture_rule()
+{
+    using color_space = unravel::texture_importer_meta::color_space;
+    using texture_type = unravel::texture_importer_meta::texture_type;
+    const auto make = [](const char* key, color_space space, texture_type type)
+    {
+        auto texture = make_texture(key, 1024, true);
+        auto importer = std::make_shared<unravel::texture_importer_meta>(*texture.importer->safe_cast<unravel::texture_importer_meta>());
+        importer->colorspace = space;
+        importer->type = type;
+        texture.importer = importer;
+        texture.uid = unravel::generate_uuid();
+        return texture;
+    };
+    audit::input in;
+    in.scan.ran = true;
+    in.assets = {make("app:/data/wall.png", color_space::automatic, texture_type::automatic),
+                 make("app:/data/chosen.png", color_space::linear, texture_type::automatic),
+                 make("app:/data/right.png", color_space::srgb, texture_type::automatic),
+                 make("app:/data/bumps.png", color_space::automatic, texture_type::normal_map),
+                 make("app:/data/sky.hdr", color_space::automatic, texture_type::automatic),
+                 make("app:/data/unused.png", color_space::automatic, texture_type::automatic)};
+    for(std::size_t index = 0; index + 1 < in.assets.size(); ++index)
+    {
+        in.scan.color_textures.push_back({"The material app:/data/House.mat", in.assets[index].uid});
+    }
+    in.scan.color_textures.push_back({"The material app:/data/Barn.mat", in.assets[0].uid});
+    const auto issues = check_with(in, &audit::detail::check_scenes);
+    const auto* pale = find_rule_issue(issues, audit::rules::TEXTURE_COLOR_READ_AS_DATA);
+    require(pale != nullptr, "a texture shown as a color with nobody's choice of color space is reported");
+    check(count_rule(issues, audit::rules::TEXTURE_COLOR_READ_AS_DATA) == 1 && pale->where.key == "app:/data/wall.png",
+          "only that one: not a chosen color space, a normal map, a float image, or a texture no material shows");
+    check(contains(pale->message, "House.mat") && pale->details.size() == 1 && contains(pale->details[0], "Barn.mat"),
+          "the issue names each material that shows it: " + pale->message);
+    check(pale->fix == audit::fixes::SET_COLOR_SPACE_SRGB &&
+              std::string(audit::get_fix_label(audit::fixes::SET_COLOR_SPACE_SRGB)) == "Set Color Space to sRGB",
+          "the issue offers sRGB");
 }
 
 void test_wind_rule()
@@ -2722,6 +2761,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_navigation_rules());
         RUN_CASE(test_foliage_thinning_edge());
         RUN_CASE(test_alpha_coverage_rule());
+        RUN_CASE(test_color_texture_rule());
         RUN_CASE(test_foliage_impostor_rule(ctx));
         RUN_CASE(test_foliage_far_impostor_rule(ctx));
         RUN_CASE(test_foliage_far_canopy_rule(ctx));

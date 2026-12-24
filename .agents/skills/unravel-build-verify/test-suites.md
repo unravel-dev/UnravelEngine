@@ -114,6 +114,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `material graphs` | graph editing, the JSON format, types and conversions, the generated shader, every shipped example compiled with shaderc |
 | `material instances` | a model slot's overrides of its shared material |
 | `post process materials` | the entries volumes and cameras hold, how the resolver blends and orders them |
+| `material texture use` | which texture nodes of a graph the surface shows as colors, the ones whose Color Space should be sRGB |
 | `dynamic geometry` | the geometry Lines and Trails build, trail history, each component's save and load |
 
 ## Terrain and foliage

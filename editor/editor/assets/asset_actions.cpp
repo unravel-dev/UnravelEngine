@@ -1,10 +1,13 @@
 #include "asset_actions.h"
+#include "import_settings_edit.h"
 
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/assets/impl/asset_reader.h>
 #include <engine/ecs/prefab.h>
+#include <engine/play_mode.h>
 #include <engine/assets/impl/asset_writer.h>
+#include <asset_compiler/asset_compiler.h>
 #include <asset_compiler/asset_manifest.h>
 #include <engine/meta/rendering/render_texture.hpp>
 #include <asset_compiler/generated_asset.h>
@@ -22,6 +25,7 @@
 #include <engine/rendering/material.h>
 #include <engine/rendering/material_graph/graph_material.h>
 #include <engine/rendering/material_graph/material_graph_library.h>
+#include <engine/rendering/material_graph/material_graph_texture_use.h>
 #include <engine/rendering/material_graph/standard_material.h>
 #include <engine/scripting/script.h>
 #include <editor/editing/editor_actions.h>
@@ -248,14 +252,127 @@ auto use_alpha_coverage(rtti::context& ctx, const asset_handle<material>& drawn)
         {
             continue;
         }
-        auto edited = std::make_shared<texture_importer_meta>(*importer);
-        edited->keep_alpha_coverage = true;
-        edited->alpha_cutoff = clip;
-        auto meta = entry.meta;
-        meta.importer = edited;
-        is_changed = editor_actions::save_import_settings(entry.location, meta) || is_changed;
+        std::string error;
+        is_changed = edit_import_settings<texture_importer_meta>(ctx,
+                                                                 entry.location,
+                                                                 error,
+                                                                 [clip](texture_importer_meta& edited)
+                                                                 {
+                                                                     edited.keep_alpha_coverage = true;
+                                                                     edited.alpha_cutoff = clip;
+                                                                 }) ||
+                     is_changed;
     }
     return is_changed;
+}
+
+auto is_color_space_undecided(rtti::context& ctx, const asset_handle<gfx::texture>& texture) -> bool
+{
+    if(!texture)
+    {
+        return false;
+    }
+    const auto entry = ctx.get_cached<asset_manager>().get_metadata(texture.uid());
+    const auto* importer = entry.meta.importer ? entry.meta.importer->safe_cast<texture_importer_meta>() : nullptr;
+    return importer != nullptr && is_project_asset(entry.location) &&
+           asset_compiler::is_color_space_undecided(*importer, entry.location);
+}
+
+auto use_srgb_color_space(rtti::context& ctx, const asset_handle<gfx::texture>& texture) -> bool
+{
+    if(!is_color_space_undecided(ctx, texture))
+    {
+        return false;
+    }
+    const auto key = ctx.get_cached<asset_manager>().get_metadata(texture.uid()).location;
+    std::string error;
+    const bool is_set = edit_import_settings<texture_importer_meta>(ctx,
+                                                                    key,
+                                                                    error,
+                                                                    [](texture_importer_meta& importer)
+                                                                    {
+                                                                        importer.colorspace = texture_importer_meta::color_space::srgb;
+                                                                    });
+    if(!is_set)
+    {
+        APPLOG_ERROR("The Color Space of {} could not be set to sRGB. {}", key, error);
+        return false;
+    }
+    APPLOG_INFO("The Color Space of {} is now sRGB, since it is shown as a color.", key);
+    return true;
+}
+
+namespace
+{
+/// The textures @p graph shows as colors.
+auto get_color_textures(const material_graph& graph) -> std::vector<asset_handle<gfx::texture>>
+{
+    std::vector<asset_handle<gfx::texture>> textures;
+    for(const auto& node_id : find_material_graph_color_textures(graph))
+    {
+        textures.push_back(graph.nodes[size_t(find_material_graph_node(graph, node_id))].texture);
+    }
+    return textures;
+}
+} // namespace
+
+void use_srgb_for_new_color_textures(rtti::context& ctx, const material_graph& before, const material_graph& after)
+{
+    std::set<std::string> known;
+    for(const auto& texture : get_color_textures(before))
+    {
+        known.insert(hpp::to_string(texture.uid()));
+    }
+    for(const auto& texture : get_color_textures(after))
+    {
+        if(known.insert(hpp::to_string(texture.uid())).second)
+        {
+            use_srgb_color_space(ctx, texture);
+        }
+    }
+}
+
+auto load_saved_material_graph(const asset_handle<material>& asset) -> material_graph
+{
+    material::sptr saved;
+    try
+    {
+        load_from_file(resolve_asset_source_path(asset.id()).string(), saved);
+    }
+    catch(const std::exception& e)
+    {
+        APPLOG_WARNING("The file of {} could not be read: {}.", asset.id(), e.what());
+    }
+    const auto* graph = saved ? saved->safe_cast<graph_material>() : nullptr;
+    return graph != nullptr ? graph->get_graph() : asset.get()->safe_cast<graph_material>()->get_graph();
+}
+
+void use_srgb_for_scene_texture(rtti::context& ctx, const asset_handle<gfx::texture>& texture)
+{
+    if(!ctx.get_cached<play_mode>().is_active())
+    {
+        use_srgb_color_space(ctx, texture);
+    }
+}
+
+void use_srgb_for_new_color_textures(rtti::context& ctx, const material_instance& before, const material_instance& after)
+{
+    const auto shared = after.get_shared_material().try_get();
+    const auto* graph = shared ? shared->safe_cast<graph_material>() : nullptr;
+    if(graph == nullptr || after.get_graph_texture_overrides().empty())
+    {
+        return;
+    }
+    const auto colors = find_material_graph_color_textures(graph->get_graph());
+    for(const auto& entry : after.get_graph_texture_overrides())
+    {
+        const auto* node = graph->find_texture(entry.name);
+        const bool is_color = node != nullptr && std::find(colors.begin(), colors.end(), node->node_id) != colors.end();
+        if(is_color && before.get_graph_texture(entry.name).uid() != entry.texture.uid())
+        {
+            use_srgb_for_scene_texture(ctx, entry.texture);
+        }
+    }
 }
 
 auto use_preserve_area(rtti::context& ctx, const asset_handle<mesh>& mesh) -> bool
@@ -268,12 +385,15 @@ auto use_preserve_area(rtti::context& ctx, const asset_handle<mesh>& mesh) -> bo
     {
         return false;
     }
-    auto edited = std::make_shared<mesh_importer_meta>(*importer);
-    edited->model.generate_lods = true;
-    edited->model.lod_preserve_area = true;
-    auto meta = entry.meta;
-    meta.importer = edited;
-    return editor_actions::save_import_settings(entry.location, meta);
+    std::string error;
+    return edit_import_settings<mesh_importer_meta>(ctx,
+                                                    entry.location,
+                                                    error,
+                                                    [](mesh_importer_meta& edited)
+                                                    {
+                                                        edited.model.generate_lods = true;
+                                                        edited.model.lod_preserve_area = true;
+                                                    });
 }
 
 auto create_foliage_store(rtti::context& ctx, const fs::path& absolute_path) -> asset_handle<foliage_store>

@@ -1,6 +1,7 @@
 #include "inspector_terrain.h"
 #include "inspectors.h"
 
+#include <editor/assets/asset_actions.h>
 #include <editor/editing/editing_manager.h>
 #include <editor/terrain/terrain_brush.h>
 
@@ -142,7 +143,17 @@ auto inspector_terrain_layer::inspect(rtti::context& ctx,
     {
         notes.add("normal", {true, *problem});
     }
-    return inspect_var_properties(ctx, var, var_proxy, info, custom);
+    if(asset_actions::is_color_space_undecided(ctx, layer.albedo))
+    {
+        add_color_space_note(ctx, notes, "albedo", layer.albedo);
+    }
+    const auto previous = layer.albedo.uid();
+    const auto result = inspect_var_properties(ctx, var, var_proxy, info, custom);
+    if(const auto& edited = var.cast<const terrain_layer&>().albedo; result.changed && edited.uid() != previous)
+    {
+        asset_actions::use_srgb_for_scene_texture(ctx, edited);
+    }
+    return result;
 }
 
 } // namespace unravel

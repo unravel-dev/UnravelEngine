@@ -150,6 +150,14 @@ auto is_video_clip_compiled_for(const fs::path& key, const fs::path& output, tar
  */
 auto create_default_importer(const fs::path& source_path) -> std::shared_ptr<asset_importer_meta>;
 
+/**
+ * @brief Whether texture @p key with the settings @p importer compiles to its stored values, unconverted, for want of a
+ *        Color Space: a material that shows such an image as a color shows it pale. False for a texture whose settings
+ *        name a Color Space, for a normal map and an equirect, and for a source that stores linear light (.hdr, .exr)
+ *        or no image at all (a Render Texture).
+ */
+auto is_color_space_undecided(const texture_importer_meta& importer, const std::string& key) -> bool;
+
 /// One compiler diagnostic, as parsed from the C# compiler output.
 struct script_compilation_entry
 {

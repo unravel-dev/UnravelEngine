@@ -16,6 +16,13 @@ Contracts of the texture compile and of how it reads a normal map. General compi
 - A texture tagged sRGB compiles only to a format every renderer samples through an sRGB view (`has_srgb_view`,
   `select_srgb_format`): BC4/BC5 become BC1, EAC becomes ETC2, R8/RG8 become RGBA8. The engine loader drops the tag of a
   format without a view and samples it raw, which reads too light, and never fails the texture.
+- Color Space Automatic stores a texture's values as they are, so one shown as a color looks pale. Whatever puts a
+  texture into a material slot (the Inspector, the Material Graph window, an MCP tool) or a terrain layer's Albedo gives
+  it sRGB through `asset_actions::use_srgb_for_new_color_textures` or `use_srgb_color_space`, when
+  `asset_compiler::is_color_space_undecided` says nobody chose: a Color Space someone set is never changed. It writes a
+  `.meta`, so it runs where an edit is committed, never in code that also runs on a trial copy (the MCP value writers),
+  and an edit of the scene goes through `use_srgb_for_scene_texture`, which does nothing during play.
+  Which slots are colors comes from the graph's links (`find_material_graph_color_textures`), never from a slot's name.
 - Keep Alpha Coverage (`texture_importer_meta::keep_alpha_coverage`, texturec `--ref`) makes each mip keep the share of
   texels that pass the alpha test at Alpha Cutoff. A Foliage Type's save turns it on for the textures its materials clip
   by (`graph_material::get_coverage_textures`), and audit rule `texture.alpha_coverage` reports the others.

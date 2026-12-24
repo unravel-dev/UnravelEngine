@@ -51,7 +51,6 @@ constexpr const char* CAMERA_FADE_DISTANCE_PIN = "camera_fade_distance";
 /// The node type whose value the emissive estimate multiplies (estimate_emissive).
 constexpr const char* MULTIPLY_TYPE = "multiply";
 /// The attributes node types the emissive estimate and the mask follow.
-constexpr const char* MAKE_ATTRIBUTES_TYPE = "make_material_attributes";
 constexpr const char* BLEND_ATTRIBUTES_TYPE = "blend_material_attributes";
 /// The expression of a constant node: its value input as it is.
 constexpr const char* CONSTANT_EXPRESSION = "{value}";
@@ -65,7 +64,6 @@ constexpr const char* SWITCH_VALUE_SETTING = MATERIAL_STATIC_SWITCH_VALUE_SETTIN
 /// The switch the compile option picks the input of (material_graph_compile_options::quality).
 constexpr const char* QUALITY_SWITCH_TYPE = "quality_switch";
 constexpr const char* SWITCH_FALSE_VALUE = MATERIAL_STATIC_SWITCH_FALSE;
-constexpr const char* REROUTE_NAME_SETTING = "name";
 constexpr const char* CUSTOM_OUTPUT_SETTING = "output";
 constexpr const char* CUSTOM_CODE_SETTING = "code";
 /// What a Custom node's function is named after: its node's variable.
@@ -1046,13 +1044,6 @@ private:
         resolve_named_reroutes();
     }
 
-    /// The name a Named Reroute declaration is read by: its name setting, or its id.
-    auto get_reroute_name(const node_state& state) const -> std::string
-    {
-        const std::string name = get_setting(state, REROUTE_NAME_SETTING);
-        return name.empty() ? state.node->id : name;
-    }
-
     /// Links each Named Reroute Usage's hidden input to the declaration its name names.
     void resolve_named_reroutes()
     {
@@ -1063,12 +1054,12 @@ private:
             {
                 continue;
             }
-            const std::string name = get_reroute_name(states_[i]);
+            const std::string& name = get_material_named_reroute_name(*states_[i].node);
             if(!declarations.emplace(name, i).second)
             {
                 report(material_graph_severity::error,
                        states_[i].node->id,
-                       REROUTE_NAME_SETTING,
+                       MATERIAL_REROUTE_NAME_SETTING,
                        fmt::format("Another Named Reroute is named \"{}\"; usages read the first.", name));
             }
         }
@@ -1078,13 +1069,13 @@ private:
             {
                 continue;
             }
-            const std::string name = get_setting(state, REROUTE_NAME_SETTING);
+            const std::string name = get_setting(state, MATERIAL_REROUTE_NAME_SETTING);
             const auto found = declarations.find(name);
             if(found == declarations.end())
             {
                 report(material_graph_severity::error,
                        state.node->id,
-                       REROUTE_NAME_SETTING,
+                       MATERIAL_REROUTE_NAME_SETTING,
                        name.empty() ? std::string("Names no Named Reroute: it reads 0.")
                                     : fmt::format("No Named Reroute is named \"{}\": it reads 0.", name));
                 continue;
@@ -3287,7 +3278,7 @@ private:
         {
             return {};
         }
-        if(state.def->type == MAKE_ATTRIBUTES_TYPE)
+        if(state.def->type == MATERIAL_MAKE_ATTRIBUTES_TYPE)
         {
             return estimate_input(node, find_input_pin(*state.def, EMISSIVE_PIN), depth + 1);
         }
@@ -3318,7 +3309,7 @@ private:
         {
             return false;
         }
-        if(state.def->type == MAKE_ATTRIBUTES_TYPE)
+        if(state.def->type == MATERIAL_MAKE_ATTRIBUTES_TYPE)
         {
             const size_t mask = find_input_pin(*state.def, OPACITY_MASK_PIN);
             return is_input_linked(state, mask) || get_value(state, mask).x < 1.0f;
@@ -3828,7 +3819,7 @@ private:
         {
             return false;
         }
-        if(state.def->type == MAKE_ATTRIBUTES_TYPE)
+        if(state.def->type == MATERIAL_MAKE_ATTRIBUTES_TYPE)
         {
             return is_input_set(node, hpp::string_view(pins[0])) || is_input_set(node, hpp::string_view(pins[1]));
         }
@@ -4809,10 +4800,10 @@ private:
         const auto* def = find_material_node_def(node.type);
         const bool is_reroute = def != nullptr && (def->code == material_node_code::named_reroute_declaration ||
                                                    def->code == material_node_code::named_reroute);
-        const auto* name = find_material_graph_setting(node, REROUTE_NAME_SETTING);
+        const auto* name = find_material_graph_setting(node, MATERIAL_REROUTE_NAME_SETTING);
         if(is_reroute && name != nullptr && !name->empty())
         {
-            set_material_graph_setting(node, REROUTE_NAME_SETTING, prefix + *name);
+            set_material_graph_setting(node, MATERIAL_REROUTE_NAME_SETTING, prefix + *name);
         }
     }
 

@@ -1,4 +1,5 @@
 #include "inspector.h"
+#include <editor/assets/asset_actions.h>
 #include <editor/editing/component_clipboard.h>
 #include "inspectors.h"
 #include "multi_edit.h"
@@ -366,6 +367,23 @@ void add_render_texture_row_notes(row_notes& notes,
     }
     row_note note;
     note.text = text.image_warning;
+    notes.add(property, std::move(note));
+}
+
+void add_color_space_note(rtti::context& ctx,
+                          row_notes& notes,
+                          const std::string& property,
+                          const asset_handle<gfx::texture>& texture)
+{
+    row_note note;
+    note.text = "This texture is shown as a color, and its Color Space is Automatic, so it looks pale.";
+    note.fix_label = "Set to sRGB";
+    note.fix_tooltip = "Sets Color Space to sRGB in the texture's import settings. Choose Linear there when the texture "
+                       "holds linear values.";
+    note.fix = [&ctx, texture]()
+    {
+        asset_actions::use_srgb_color_space(ctx, texture);
+    };
     notes.add(property, std::move(note));
 }
 

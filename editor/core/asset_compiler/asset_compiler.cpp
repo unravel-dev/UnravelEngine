@@ -543,6 +543,13 @@ auto select_bc_format(bgfx::TextureFormat::Enum input_format,
     return input_format;
 }
 
+/// Whether @p source stores linear light in floats, which has no display encoding.
+auto is_float_image(const fs::path& source) -> bool
+{
+    const auto extension = string_utils::to_lower(source.extension().string());
+    return extension == ".hdr" || extension == ".exr";
+}
+
 /// The source's channels and range as the format choice reads them: a float file is HDR whatever its format.
 auto get_source_format_details(bgfx::TextureFormat::Enum input_format, const fs::path& extension) -> gfx::format_details
 {
@@ -743,8 +750,7 @@ auto compile_texture_to_file(const fs::path& input_path,
     // panoramas feeding the skybox dome and the irradiance bake), and no other
     // stage can tag them (the mesh importer only classifies material slots) -- so
     // `automatic` resolves to sRGB for those. An explicit `linear` tag still wins.
-    const auto source_ext = string_utils::to_lower(compile_input.extension().string());
-    const bool source_is_float = source_ext == ".hdr" || source_ext == ".exr";
+    const bool source_is_float = is_float_image(compile_input);
     const bool is_normal_map = importer.type == texture_importer_meta::texture_type::normal_map;
     const bool auto_srgb_equirect = importer.colorspace == texture_importer_meta::color_space::automatic &&
                                     importer.type == texture_importer_meta::texture_type::equirect;
@@ -1664,6 +1670,17 @@ auto read_or_create_importer(asset_manager& am, const fs::path& key) -> std::sha
 }
 
 } // namespace
+
+auto is_color_space_undecided(const texture_importer_meta& importer, const std::string& key) -> bool
+{
+    if(importer.colorspace != texture_importer_meta::color_space::automatic ||
+       importer.type != texture_importer_meta::texture_type::automatic)
+    {
+        return false;
+    }
+    const fs::path source(key);
+    return ex::is_image_texture_format(string_utils::to_lower(source.extension().string())) && !is_float_image(source);
+}
 
 auto create_default_importer(const fs::path& source_path) -> std::shared_ptr<asset_importer_meta>
 {
