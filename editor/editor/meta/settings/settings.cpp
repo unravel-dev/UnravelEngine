@@ -11,13 +11,14 @@
 namespace unravel
 {
 
+// Every path here is saved in UTF-8: a file with any other text does not load at all, and every setting in it is lost.
 SAVE_INLINE(editor_settings::projects_settings)
 {
     std::vector<std::string> recent_projects;
     recent_projects.reserve(obj.recent_projects.size());
     for(const auto& prj : obj.recent_projects)
     {
-        recent_projects.emplace_back(prj.generic_string());
+        recent_projects.emplace_back(fs::to_utf8_string(prj));
     }
     try_save(ar, ser20::make_nvp("recent_projects", recent_projects));
 }
@@ -31,7 +32,7 @@ LOAD_INLINE(editor_settings::projects_settings)
     obj.recent_projects.reserve(recent_projects.size());
     for(const auto& prj : recent_projects)
     {
-        obj.recent_projects.emplace_back(fs::path(prj));
+        obj.recent_projects.emplace_back(fs::from_utf8_string(prj));
     }
 }
 
