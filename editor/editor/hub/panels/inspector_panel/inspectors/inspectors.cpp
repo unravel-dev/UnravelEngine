@@ -87,25 +87,20 @@ auto is_debug_view() -> bool
     return debug_view > 0;
 }
 
-auto focus_property_on_undo_redo(rtti::context& ctx,
-                                const meta_any_proxy& var_proxy)
+void focus_row_on_undo_redo(rtti::context& ctx, const std::string& step_name)
 {
-    if(!var_proxy.impl->name.empty())
+    const auto& undo_stack = ctx.get_cached<editing_manager>().undo_stack;
+    if(step_name.empty() || undo_stack.last_action_name != step_name)
     {
-        auto& em = ctx.get_cached<editing_manager>();
-        auto& undo_redo_stack = em.undo_stack;
-        if(undo_redo_stack.last_action_name == var_proxy.impl->name)
-        {
-            if(undo_redo_stack.last_action_elapsed_time < delta_t(1.0f))
-            {
-                // ImGui::SetItemFocusFrame();
-                ImGui::DrawItemActivityOutline(ImGui::OutlineFlags_WhenCalled | ImGui::OutlineFlags_HighlightActive);
-            }
-            if(undo_redo_stack.last_action_elapsed_time < delta_t(0.1f))
-            {
-                ImGui::SetScrollHereY();
-            }
-        }
+        return;
+    }
+    if(undo_stack.last_action_elapsed_time < delta_t(1.0f))
+    {
+        ImGui::DrawItemActivityOutline(ImGui::OutlineFlags_WhenCalled | ImGui::OutlineFlags_HighlightActive);
+    }
+    if(undo_stack.last_action_elapsed_time < delta_t(0.1f))
+    {
+        ImGui::SetScrollHereY();
     }
 }
 
@@ -2367,7 +2362,7 @@ auto inspect_property(rtti::context& ctx, entt::meta_any& object, const meta_any
             add_property_action(ctx, override_ctx, result, prop_proxy, prop_old_var, prop_var, prop.custom());
         }
 
-        focus_property_on_undo_redo(ctx, prop_proxy);
+        focus_row_on_undo_redo(ctx, prop_proxy.impl->name);
     }
 
     // ImGui::PopEnabled();
@@ -2554,7 +2549,7 @@ auto inspect_var(rtti::context& ctx,
             add_property_action(ctx, override_ctx, result, derived_var_proxy, old_var, var, custom);
         }
 
-        focus_property_on_undo_redo(ctx, derived_var_proxy);      
+        focus_row_on_undo_redo(ctx, derived_var_proxy.impl->name);
     }
 
     ImGui::PopReadonly();

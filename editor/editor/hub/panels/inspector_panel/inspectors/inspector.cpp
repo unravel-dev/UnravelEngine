@@ -1357,10 +1357,11 @@ void draw_property_header(const std::string& text, bool has_rows_above)
 
 auto make_property_proxy_name(const std::string& parent_name, const entt::meta_data& prop) -> std::string
 {
-    if(parent_name.empty())
-    {
-        return entt::get_pretty_name(prop);
-    }
-    return fmt::format("{}/{}", parent_name, entt::get_pretty_name(prop));
+    return make_property_proxy_name(parent_name, entt::get_pretty_name(prop));
+}
+
+auto make_property_proxy_name(const std::string& parent_name, const std::string& label) -> std::string
+{
+    return parent_name.empty() ? label : fmt::format("{}/{}", parent_name, label);
 }
 } // namespace unravel

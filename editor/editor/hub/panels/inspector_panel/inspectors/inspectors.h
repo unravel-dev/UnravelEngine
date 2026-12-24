@@ -477,6 +477,12 @@ private:
     std::vector<std::string> pretty_rows_;
 };
 
+/**
+ * @brief Points at the last item drawn while the undo step named @p step_name was just undone or redone: frames it for
+ * a second and scrolls to it. A row calls it right after its value, before its notes and buttons.
+ */
+void focus_row_on_undo_redo(rtti::context& ctx, const std::string& step_name);
+
 auto add_property_action(rtti::context& ctx,
                          prefab_override_context& override_ctx,
                          inspect_result& result,

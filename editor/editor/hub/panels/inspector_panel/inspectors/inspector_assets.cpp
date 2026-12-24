@@ -1330,12 +1330,31 @@ auto make_graph_row_path(rtti::context& ctx, const char* segment, const std::str
     return ctx.get_cached<prefab_override_context>().get_row_path() + "/" + segment + "/" + name;
 }
 
-/// What the graph rows of a frame did to the instance.
+/// What the graph rows of a frame did to the instance or the material.
 struct graph_row_changes
 {
+    /// What the rows belong to, which their undo steps are named under: the slot, or the material.
+    std::string owner;
     bool is_changed{};
     bool is_finished{};
+    /// The undo step of the row that changed last.
+    std::string step_name;
+
+    /// Takes a change of the row whose undo step is @p step.
+    void note_change(const std::string& step)
+    {
+        is_changed = true;
+        step_name = step;
+    }
 };
+
+/// The undo step of the graph row of @p label, whose value is the last item drawn: undo and redo of it point there.
+auto end_graph_row_value(rtti::context& ctx, const graph_row_changes& changes, const std::string& label) -> std::string
+{
+    auto step = make_property_proxy_name(changes.owner, label);
+    focus_row_on_undo_redo(ctx, step);
+    return step;
+}
 
 /// The label of a graph parameter, texture or switch row: its name as written, or an id ("color_map") in words
 /// ("Color Map").
@@ -1441,11 +1460,12 @@ void draw_graph_parameter_row(rtti::context& ctx,
     layout.push_layout();
     current_row_scope row(&instance, parameter.name, &value);
     const auto edit = inspect_vector_value(ctx, value, make_parameter_value_style(graph.get_graph(), parameter));
+    const auto step = end_graph_row_value(ctx, changes, make_graph_row_label(parameter.name));
     current_row_scope::draw_notes();
     changes.is_finished = changes.is_finished || edit.edit_finished;
     if(edit.changed && instance.set_graph_parameter(parameter.name, value))
     {
-        changes.is_changed = true;
+        changes.note_change(step);
     }
 }
 
@@ -1508,10 +1528,11 @@ void draw_graph_texture_row(rtti::context& ctx,
     var_info info;
     info.is_property = true;
     const auto result = inspect_var(ctx, value, make_proxy(value, texture.name), info);
+    const auto step = end_graph_row_value(ctx, changes, make_graph_row_label(texture.name));
     changes.is_finished = changes.is_finished || result.edit_finished;
     if(result.changed && instance.set_graph_texture(texture.name, handle))
     {
-        changes.is_changed = true;
+        changes.note_change(step);
         if(colors.contains(texture.node_id))
         {
             asset_actions::use_srgb_for_scene_texture(ctx, handle);
@@ -1551,7 +1572,11 @@ void write_graph_material_graph(rtti::context& ctx, const asset_handle<material>
 
 } // namespace
 
-void record_graph_material_edit(rtti::context& ctx, const asset_handle<material>& asset, material_graph before, material_graph after)
+void record_graph_material_edit(rtti::context& ctx,
+                                const asset_handle<material>& asset,
+                                material_graph before,
+                                material_graph after,
+                                const std::string& step_name)
 {
     if(!asset_actions::is_project_asset(asset.id()))
     {
@@ -1561,7 +1586,7 @@ void record_graph_material_edit(rtti::context& ctx, const asset_handle<material>
     asset_actions::use_srgb_for_new_color_textures(ctx, before, after);
     auto& em = ctx.get_cached<editing_manager>();
     em.do_action<tracked_editor_state_action_t>(
-        "Edit Material Graph Values",
+        step_name,
         [&ctx, asset, after = std::move(after)]()
         {
             write_graph_material_graph(ctx, asset, after);
@@ -1602,6 +1627,7 @@ void draw_graph_default_row(rtti::context& ctx,
     ImGui::BeginDisabled(!is_own || ImGui::IsReadonly());
     const auto edit = inspect_vector_value(ctx, value, make_parameter_value_style(mat.get_graph(), parameter));
     ImGui::EndDisabled();
+    const auto step = end_graph_row_value(ctx, changes, make_graph_row_label(parameter.name));
     current_row_scope::draw_notes();
     changes.is_finished = changes.is_finished || edit.edit_finished;
     if(edit.changed)
@@ -1610,7 +1636,10 @@ void draw_graph_default_row(rtti::context& ctx,
         {
             edited = mat.get_graph();
         }
-        changes.is_changed = set_material_graph_parameter_default(*edited, parameter.node_id, value) || changes.is_changed;
+        if(set_material_graph_parameter_default(*edited, parameter.node_id, value))
+        {
+            changes.note_change(step);
+        }
     }
 }
 
@@ -1640,6 +1669,7 @@ void draw_graph_default_texture_row(rtti::context& ctx,
     info.is_property = true;
     info.read_only = !is_own;
     const auto result = inspect_var(ctx, value, make_proxy(value, texture.name), info);
+    const auto step = end_graph_row_value(ctx, changes, make_graph_row_label(texture.name));
     changes.is_finished = changes.is_finished || result.edit_finished;
     if(result.changed && is_own)
     {
@@ -1647,12 +1677,16 @@ void draw_graph_default_texture_row(rtti::context& ctx,
         {
             edited = mat.get_graph();
         }
-        changes.is_changed = set_material_graph_node_texture(*edited, texture.node_id, handle) || changes.is_changed;
+        if(set_material_graph_node_texture(*edited, texture.node_id, handle))
+        {
+            changes.note_change(step);
+        }
     }
 }
 
 /// One named Static Switch's row: a checkbox; a change writes it into @p edited, and the material compiles again.
-void draw_graph_static_switch_row(const graph_material& mat,
+void draw_graph_static_switch_row(rtti::context& ctx,
+                                  const graph_material& mat,
                                   const material_graph_static_switch& entry,
                                   hpp::optional<material_graph>& edited,
                                   graph_row_changes& changes)
@@ -1665,6 +1699,7 @@ void draw_graph_static_switch_row(const graph_material& mat,
     ImGui::BeginDisabled(ImGui::IsReadonly());
     const bool is_toggled = ImGui::Checkbox(("##" + entry.node_id).c_str(), &value);
     ImGui::EndDisabled();
+    const auto step = end_graph_row_value(ctx, changes, make_graph_row_label(entry.name));
     if(!is_toggled)
     {
         return;
@@ -1673,9 +1708,11 @@ void draw_graph_static_switch_row(const graph_material& mat,
     {
         edited = mat.get_graph();
     }
-    const bool is_changed = set_material_graph_static_switch(*edited, entry.node_id, value);
-    changes.is_changed = is_changed || changes.is_changed;
-    changes.is_finished = is_changed || changes.is_finished;
+    if(set_material_graph_static_switch(*edited, entry.node_id, value))
+    {
+        changes.note_change(step);
+        changes.is_finished = true;
+    }
 }
 
 /// The row naming how the graph describes the surface, and its hint.
@@ -1739,6 +1776,7 @@ void draw_graph_blend_mode_row(rtti::context& ctx,
         ImGui::EndCombo();
     }
     ImGui::EndDisabled();
+    const auto step = end_graph_row_value(ctx, changes, BLEND_MODE_ROW_LABEL);
     if(!picked)
     {
         return;
@@ -1747,9 +1785,11 @@ void draw_graph_blend_mode_row(rtti::context& ctx,
     {
         edited = mat.get_graph();
     }
-    const bool is_changed = apply_material_graph_blend_mode(*edited, *picked);
-    changes.is_changed = is_changed || changes.is_changed;
-    changes.is_finished = is_changed || changes.is_finished;
+    if(apply_material_graph_blend_mode(*edited, *picked))
+    {
+        changes.note_change(step);
+        changes.is_finished = true;
+    }
 }
 
 /// A surface material's Shading Model, read only: the graph's Surface Output sets it, and the Material Graph edits it.
@@ -1812,14 +1852,34 @@ void draw_graph_default_rows(rtti::context& ctx, const graph_material& mat, hpp:
             {
                 draw_property_header("Switches", true);
             }
-            draw_graph_static_switch_row(mat, entry, edited, changes);
+            draw_graph_static_switch_row(ctx, mat, entry, edited, changes);
         }
     }
 }
 
+/// The slot's value under @p step_name, which names one of its rows: the undo step of that row's edit or revert takes
+/// the name, so undo and redo point at the row, not at the end of the slot.
+auto make_row_proxy(const meta_any_proxy& slot_proxy, const std::string& step_name) -> meta_any_proxy
+{
+    meta_any_proxy row_proxy;
+    row_proxy.impl->parent = slot_proxy.impl;
+    row_proxy.impl->type_name = slot_proxy.impl->type_name;
+    row_proxy.impl->name = step_name;
+    row_proxy.impl->getter = [parent_proxy = slot_proxy](entt::meta_any& result)
+    {
+        return parent_proxy.impl->getter(result);
+    };
+    row_proxy.impl->setter =
+        [parent_proxy = slot_proxy](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
+    {
+        return parent_proxy.impl->setter(parent_proxy, value, execution_count);
+    };
+    return row_proxy;
+}
+
 /**
  * @brief Draws a graph material's parameters and textures as the instance draws them, and records what an edit or a
- * revert of one changed as the slot's undo step.
+ * revert of one changed as an undo step named after its row.
  */
 auto inspect_graph_overrides(rtti::context& ctx,
                              material_instance& instance,
@@ -1835,6 +1895,7 @@ auto inspect_graph_overrides(rtti::context& ctx,
     const material_instance before = instance;
     hpp::optional<graph_override_ref> reverted;
     graph_row_changes changes;
+    changes.owner = slot_proxy.impl->name;
     {
         property_override_scope marked(ctx, {}, make_graph_override_marks(instance, reverted));
         inspect_without_undo_scope no_undo;
@@ -1872,7 +1933,8 @@ auto inspect_graph_overrides(rtti::context& ctx,
     if(reverted)
     {
         reverted->is_texture ? instance.revert_graph_texture(reverted->name) : instance.revert_graph_parameter(reverted->name);
-        changes = {true, true};
+        changes.note_change(make_property_proxy_name(changes.owner, make_graph_row_label(reverted->name)));
+        changes.is_finished = true;
     }
     if(!changes.is_changed)
     {
@@ -1881,7 +1943,7 @@ auto inspect_graph_overrides(rtti::context& ctx,
     }
     result.changed = true;
     result.edit_finished = changes.is_finished;
-    meta_any_proxy step_proxy = slot_proxy;
+    meta_any_proxy step_proxy = make_row_proxy(slot_proxy, changes.step_name);
     add_property_action(ctx,
                         ctx.get_cached<prefab_override_context>(),
                         result,
@@ -1890,26 +1952,6 @@ auto inspect_graph_overrides(rtti::context& ctx,
                         entt::meta_any{instance},
                         custom);
     return result;
-}
-
-/// The slot's value under the name of one of its rows: the undo step of that row's edit or revert takes the name, so
-/// undo and redo point at the row, not at the end of the slot.
-auto make_row_proxy(const meta_any_proxy& slot_proxy, const entt::meta_data& row) -> meta_any_proxy
-{
-    meta_any_proxy row_proxy;
-    row_proxy.impl->parent = slot_proxy.impl;
-    row_proxy.impl->type_name = slot_proxy.impl->type_name;
-    row_proxy.impl->name = make_property_proxy_name(slot_proxy.impl->name, row);
-    row_proxy.impl->getter = [parent_proxy = slot_proxy](entt::meta_any& result)
-    {
-        return parent_proxy.impl->getter(result);
-    };
-    row_proxy.impl->setter =
-        [parent_proxy = slot_proxy](meta_any_proxy& proxy, const entt::meta_any& value, uint64_t execution_count) mutable
-    {
-        return parent_proxy.impl->setter(parent_proxy, value, execution_count);
-    };
-    return row_proxy;
 }
 
 /// Applies a row's revert, or the edits made on the view, to the instance, and records the change as the undo step of
@@ -1940,7 +1982,8 @@ auto apply_row_change(rtti::context& ctx,
     inspect_result result{};
     result.changed = true;
     result.edit_finished = reverted.has_value();
-    meta_any_proxy step_proxy = row ? make_row_proxy(slot_proxy, row) : slot_proxy;
+    meta_any_proxy step_proxy =
+        row ? make_row_proxy(slot_proxy, make_property_proxy_name(slot_proxy.impl->name, row)) : slot_proxy;
     add_property_action(ctx,
                         ctx.get_cached<prefab_override_context>(),
                         result,
@@ -2007,6 +2050,7 @@ auto inspector_asset_handle_material::inspect_graph(rtti::context& ctx, const as
     draw_graph_material_header(ctx, data, mat);
     hpp::optional<material_graph> edited;
     graph_row_changes changes;
+    changes.owner = data.name();
     {
         inspect_without_undo_scope no_undo;
         draw_graph_default_rows(ctx, mat, edited, changes);
@@ -2020,7 +2064,7 @@ auto inspector_asset_handle_material::inspect_graph(rtti::context& ctx, const as
     if(edited && changes.is_changed && is_code_edit(mat.get_graph(), *edited))
     {
         // A Static Switch is one finished step that changes the code: it goes to the file alone (write_graph_material_graph).
-        record_graph_material_edit(ctx, data, mat.get_graph(), std::move(*edited));
+        record_graph_material_edit(ctx, data, mat.get_graph(), std::move(*edited), changes.step_name);
         edited.reset();
     }
     if(edited && changes.is_changed)
@@ -2029,13 +2073,14 @@ auto inspector_asset_handle_material::inspect_graph(rtti::context& ctx, const as
         // is finished.
         if(!graph_edit_ || graph_edit_->asset != data.uid())
         {
-            graph_edit_ = graph_edit{data.uid(), mat.get_graph()};
+            graph_edit_ = graph_edit{data.uid(), mat.get_graph(), {}};
         }
+        graph_edit_->step_name = changes.step_name;
         mat.set_graph(std::move(*edited));
     }
     if(changes.is_finished && graph_edit_ && graph_edit_->asset == data.uid())
     {
-        record_graph_material_edit(ctx, data, std::move(graph_edit_->before), mat.get_graph());
+        record_graph_material_edit(ctx, data, std::move(graph_edit_->before), mat.get_graph(), graph_edit_->step_name);
         graph_edit_.reset();
     }
     inspect_result result{};
@@ -2105,6 +2150,8 @@ auto inspector_material_instance::inspect(rtti::context& ctx,
     const unmarked_slot_scope unmarked(ctx);
     auto values = make_instance_values(data, *shared);
     auto view = make_material_view(*values);
+    // One item, which undo and redo of a step of the whole slot (Revert All) point at.
+    ImGui::BeginGroup();
     // A text search shows the matching rows only: the slot's status and its Revert All are no rows.
     const bool is_searching = !ctx.get_cached<inspector_context>().filter.text.empty();
     if(!is_searching)
@@ -2140,6 +2187,7 @@ auto inspector_material_instance::inspect(rtti::context& ctx,
         }
         ImGui::SetItemTooltipEx("Drop every override: it draws exactly like its shared material.");
     }
+    ImGui::EndGroup();
     return result;
 }
 

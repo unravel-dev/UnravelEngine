@@ -604,6 +604,9 @@ void draw_property_header(const std::string& text, bool has_rows_above);
 /// their proxy's name, and undo and redo point at the property whose name is the step's.
 auto make_property_proxy_name(const std::string& parent_name, const entt::meta_data& prop) -> std::string;
 
+/// The same for a row drawn by its label, such as a material graph's parameter.
+auto make_property_proxy_name(const std::string& parent_name, const std::string& label) -> std::string;
+
 /**
  * @brief Base class for type-specific property inspectors in the editor
  * 

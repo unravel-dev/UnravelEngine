@@ -85,6 +85,8 @@ private:
     {
         hpp::uuid asset;
         material_graph before;
+        /// The undo step, named after the row the edit is on.
+        std::string step_name;
     };
     hpp::optional<graph_edit> graph_edit_;
 };

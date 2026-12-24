@@ -31,7 +31,8 @@ override paths (`unravel-prefabs`).
   `inspect_without_undo_scope`.
 - Undo steps are named after their proxy; undo and redo highlight and scroll to the row whose
   proxy carries the same name (`make_property_proxy_name`), so a row built by hand names its
-  proxy the same way.
+  proxy the same way and calls `focus_row_on_undo_redo` right after its value: the frame goes
+  around the last item drawn. A step named after a whole list or slot frames all of it.
 - A drag is one undo step: actions merge while the `merge_session` epoch in
   `editing_manager.cpp` is unchanged (it advances on mouse press, release and focus loss),
   through `is_mergeable` / `merge_with`. A merge keeps the earliest undo state.
