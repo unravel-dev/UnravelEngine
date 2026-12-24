@@ -105,8 +105,11 @@ private:
     void draw_scene_table(rtti::context& ctx, scene& target_scene);
     void draw_scene_rows(rtti::context& ctx, scene& target_scene);
     void handle_window_empty_click(rtti::context& ctx) const;
-    /// Delete, copy, cut, paste and duplicate by their shortcuts while the panel has the keyboard.
+    /// Rename, focus, select all, delete, copy, cut, paste and duplicate by their shortcuts while the panel has the
+    /// keyboard.
     void handle_panel_shortcuts(rtti::context& ctx);
+    /// Selects the entities of the rows, those under a closed row left out; while searching, the ones found.
+    void select_all_rows(rtti::context& ctx) const;
 
     ImGuiTextFilter filter_;
     hierarchy_search search_;

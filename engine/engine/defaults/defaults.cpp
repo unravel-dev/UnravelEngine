@@ -258,32 +258,6 @@ auto raycast_scene_closest_surface(scene& scn, const camera& cam, const math::ve
     return result;
 }
 
-// Where a dropped object should be placed and how it relates to the surface it landed on.
-struct drop_placement
-{
-    math::vec3 contact{0.0f, 0.0f, 0.0f}; // World-space contact point (surface hit or ground plane).
-    math::vec3 normal{0.0f, 1.0f, 0.0f};  // Surface normal at the contact point (world up when no hit).
-    bool on_surface = false;              // True when the cursor was over existing geometry.
-};
-
-// Resolves the contact point for a viewport drop. Prefers the exact surface hit under the cursor and
-// falls back to projecting onto the world ground plane (XZ at the origin) when nothing is hit.
-auto compute_drop_placement(scene& scn, const camera& cam, const math::vec2& screen_pos) -> drop_placement
-{
-    const auto surface = raycast_scene_closest_surface(scn, cam, screen_pos);
-    if(surface.hit)
-    {
-        return {surface.position, surface.normal, true};
-    }
-
-    math::vec3 projected_pos{0.0f, 0.0f, 0.0f};
-    cam.viewport_to_world(screen_pos,
-                          math::plane::from_point_normal(math::vec3{0.0f, 0.0f, 0.0f}, math::vec3{0.0f, 1.0f, 0.0f}),
-                          projected_pos,
-                          false);
-    return {projected_pos, math::vec3{0.0f, 1.0f, 0.0f}, false};
-}
-
 // Builds the shortest-arc rotation that maps the 'from' direction onto the 'to' direction.
 auto shortest_arc_rotation(const math::vec3& from, const math::vec3& to) -> math::quat
 {
@@ -843,14 +817,25 @@ auto defaults::create_prefab_at(rtti::context& ctx, scene& scn, const std::strin
     return object;
 }
 
+auto defaults::find_drop_placement(scene& scn, const camera& cam, const math::vec2& pos) -> drop_placement
+{
+    const auto surface = raycast_scene_closest_surface(scn, cam, pos);
+    if(surface.hit)
+    {
+        return {surface.position, surface.normal, true};
+    }
+    const math::vec3 up{0.0f, 1.0f, 0.0f};
+    math::vec3 projected_pos{0.0f, 0.0f, 0.0f};
+    cam.viewport_to_world(pos, math::plane::from_point_normal(math::vec3{0.0f, 0.0f, 0.0f}, up), projected_pos, false);
+    return {projected_pos, up, false};
+}
+
 auto defaults::create_prefab_at(rtti::context& ctx,
                                 scene& scn,
                                 const std::string& key,
-                                const camera& cam,
-                                math::vec2 pos,
+                                const drop_placement& placement,
                                 bool align_to_surface) -> entt::handle
 {
-    const auto placement = compute_drop_placement(scn, cam, pos);
     auto object = create_prefab_at(ctx, scn, key, placement.contact);
     if(object)
     {
@@ -902,11 +887,9 @@ auto defaults::create_mesh_entity_at(rtti::context& ctx, scene& scn, const std::
 auto defaults::create_mesh_entity_at(rtti::context& ctx,
                                      scene& scn,
                                      const std::string& key,
-                                     const camera& cam,
-                                     math::vec2 pos,
+                                     const drop_placement& placement,
                                      bool align_to_surface) -> entt::handle
 {
-    const auto placement = compute_drop_placement(scn, cam, pos);
     auto object = create_mesh_entity_at(ctx, scn, key, placement.contact);
     finalize_surface_placement(object, placement, align_to_surface);
     return object;
@@ -1069,7 +1052,7 @@ void defaults::place_decal_on_surface(entt::handle decal, const math::vec3& poin
 auto defaults::create_decal_at(rtti::context& ctx, scene& scn, const asset_handle<material>& decal_material, const camera& cam, math::vec2 pos)
     -> entt::handle
 {
-    const auto placement = compute_drop_placement(scn, cam, pos);
+    const auto placement = find_drop_placement(scn, cam, pos);
     auto object = create_decal_entity(ctx, scn, decal_material ? decal_material.name() : std::string("Decal"), decal_material);
     place_decal_on_surface(object, placement.contact, placement.normal);
     return object;

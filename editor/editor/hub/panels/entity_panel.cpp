@@ -121,6 +121,33 @@ void entity_panel::delete_entities(const std::vector<entt::handle>& entities)
     em.pop_undo_stack_enabled();
 }
 
+void entity_panel::select_all_entities(rtti::context& ctx)
+{
+    auto& em = ctx.get_cached<editing_manager>();
+    scene* active_scene = em.get_active_scene(ctx);
+    if(active_scene == nullptr)
+    {
+        return;
+    }
+    entt::registry& registry = *active_scene->registry;
+    const auto* selected = em.try_get_active_selection_as<entt::handle>();
+    const entt::handle active =
+        selected != nullptr && *selected && selected->registry() == &registry ? *selected : entt::handle{};
+    std::vector<entt::meta_any> objects;
+    registry.view<transform_component>().each(
+        [&](entt::entity entity, const transform_component&)
+        {
+            if(entity != active.entity())
+            {
+                objects.emplace_back(entt::handle(registry, entity));
+            }
+        });
+    if(active)
+    {
+        objects.emplace_back(active);
+    }
+    em.select_objects(objects, fmt::format("All ({})", objects.size()));
+}
 
 /**
  * @brief Gets the entity name from tag component

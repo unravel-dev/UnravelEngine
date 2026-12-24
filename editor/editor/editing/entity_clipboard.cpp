@@ -72,15 +72,7 @@ auto get_hierarchy_path(entt::handle entity) -> std::vector<size_t>
 /// The top-level entities among @p entities, as the hierarchy orders them.
 auto collect_copy_roots(const std::vector<entt::handle>& entities) -> std::vector<entt::handle>
 {
-    std::vector<entt::handle> valid;
-    std::copy_if(entities.begin(),
-                 entities.end(),
-                 std::back_inserter(valid),
-                 [](const entt::handle& entity)
-                 {
-                     return entity && entity.all_of<transform_component>();
-                 });
-    auto roots = transform_component::get_top_level_entities(valid);
+    auto roots = transform_component::get_top_level_entities(entities);
     std::vector<std::pair<std::vector<size_t>, entt::handle>> ordered;
     ordered.reserve(roots.size());
     for(const auto& root : roots)
@@ -474,24 +466,6 @@ void place_roots(scene& scn,
     }
 }
 
-/// Selects the pasted roots as part of the paste's own step: a selection step of its own would make the first undo
-/// after a paste take back only the selection.
-void select_roots(editing_manager& em, const std::vector<entt::handle>& roots)
-{
-    if(roots.empty())
-    {
-        return;
-    }
-    std::vector<entt::meta_any> selection;
-    selection.reserve(roots.size());
-    for(const auto& root : roots)
-    {
-        selection.emplace_back(root);
-    }
-    em.restore_selection_impl(selection);
-    em.focus(roots.back());
-}
-
 /// "Lamp" for one entity, "3 Entities" for several.
 auto describe_entities(const std::vector<entt::handle>& roots) -> std::string
 {
@@ -522,7 +496,7 @@ auto make_paste_step(rtti::context& ctx,
             auto roots = scn->load_copy(copy.document);
             const auto content_root = em.is_prefab_mode() ? em.prefab_entity : entt::handle{};
             place_roots(*scn, roots, copy.origins, placement, anchor_id.resolve(), content_root);
-            select_roots(em, roots);
+            em.select_within_step(roots);
             if(result)
             {
                 result->roots = roots;

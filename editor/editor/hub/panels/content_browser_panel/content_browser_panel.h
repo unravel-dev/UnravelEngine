@@ -6,8 +6,10 @@
 
 #include <base/basetypes.hpp>
 #include <context/context.hpp>
+#include <entt/meta/meta.hpp>
 
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace unravel
@@ -32,6 +34,8 @@ public:
     /// The folder its grid shows: where the editor puts a new asset the user gave no place for. The project's data
     /// folder until the panel is first drawn.
     auto get_current_folder() const -> fs::path;
+    /// Drops from @p entries those of the shown folder that the search hides.
+    void remove_hidden_entries(rtti::context& ctx, std::vector<fs::path>& entries) const;
 
 private:
     void draw(rtti::context& ctx);
@@ -85,15 +89,17 @@ private:
     template<typename AssetType>
     auto setup_asset_item(rtti::context& ctx, content_browser_item& item) -> bool;
 
-    /// Deleting asks, in one dialog for every entry deleted in the same frame, whether to move to the
-    /// trash or delete for good, and unselects entry. Canceling a just created entry removes it without
-    /// asking.
+    /// What every entry does with entry, the object it is selected as: selecting it, a range up to it with Shift held,
+    /// deleting it with what is selected beside it, and removing it unasked when its creation is canceled.
     template<typename EntryType>
-    void setup_delete_handler(content_browser_item& item, const EntryType& entry, rtti::context& ctx);
+    void setup_entry_actions(rtti::context& ctx, content_browser_item& item, const EntryType& entry);
     /// Renaming keeps the extension, and the class name of a C# script in step with its file.
     void setup_rename_handler(content_browser_item& item);
-    /// Opens the delete dialog for the entries deleted while the grid was drawn.
-    void prompt_delete_requests();
+    /// Select all, and delete and duplicate for the entries selected in the folder shown, by their shortcuts.
+    void handle_shortcuts(rtti::context& ctx);
+    /// What the shown entries are selected as, in their order: an asset's handle, or the path of a folder or of a file
+    /// without one.
+    auto collect_shown_objects(rtti::context& ctx) const -> std::vector<entt::meta_any>;
 
     fs::directory_cache cache_;
 
@@ -107,13 +113,8 @@ private:
     /// The entry a focus request asked to show, scrolled to the next time its folder is drawn.
     fs::path reveal_path_;
 
-    /// An entry the user deleted, waiting for the dialog that answers for it.
-    struct delete_request
-    {
-        fs::path absolute_path;
-        std::function<void()> unselect;
-    };
-    std::vector<delete_request> delete_requests_;
+    /// The entries the grid shows this frame, as indices into the cache.
+    std::vector<size_t> shown_entries_;
 
     imgui_panels* parent_{};
 

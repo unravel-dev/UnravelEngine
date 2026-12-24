@@ -12,6 +12,7 @@
 #include <editor/editing/thumbnail_manager.h>
 #include <editor/assets/asset_actions.h>
 #include <editor/assets/asset_watcher.h>
+#include <editor/assets/browser_asset_types.h>
 #include <editor/assets/package_actions.h>
 #include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
 #include <editor/imgui/integration/imgui_context_menu_style.h>
@@ -80,6 +81,8 @@ constexpr float CONTENT_SEARCH_FIELD_MIN_WIDTH = 70.0f;
 constexpr float CONTENT_SCALE_SLIDER_WIDTH = 100.0f;
 /// Side of a grid item at scale 1, in frame heights.
 constexpr float CONTENT_ITEM_SIZE_IN_FRAMES = 6.0f;
+/// How long a toast stays that says what went wrong or was left out.
+constexpr int CONTENT_NOTE_TOAST_MS = 6000;
 
 fs::path pending_rename;
 /// A folder whose context menu asked for Export as Package: the panel opens the export once the grid is drawn.
@@ -104,6 +107,11 @@ auto process_drag_drop_source(const gfx::texture::ptr& preview, const fs::path& 
         citem.image_size = item_size;
 
         ImGui::ContentButtonItem(citem);
+        const size_t count = editor_actions::get_action_entries(engine::context(), absolute_path).size();
+        if(count > 1)
+        {
+            ImGui::TextDisabled("and %d more", int(count - 1));
+        }
 
         ImGui::SetDragDropPayload(extension.c_str(), id.data(), id.size());
         ImGui::EndDragDropSource();
@@ -111,6 +119,27 @@ auto process_drag_drop_source(const gfx::texture::ptr& preview, const fs::path& 
     }
 
     return false;
+}
+
+/// Moves files and folders into the folder. One that is there already stays, and so does the folder itself.
+void move_entries_into(const std::vector<fs::path>& entries, const fs::path& folder)
+{
+    std::vector<std::string> errors;
+    for(const auto& entry : entries)
+    {
+        const fs::path target = folder / entry.filename();
+        std::string error;
+        if(entry != target && entry != folder && !asset_actions::rename_entry(entry, target, &error))
+        {
+            errors.push_back(error);
+        }
+    }
+    if(!errors.empty())
+    {
+        const std::string others = errors.size() > 1 ? fmt::format("\nAnd {} more.", errors.size() - 1) : std::string{};
+        ImGui::PushNotification(
+            ImGuiToast(ImGuiToastType_Error, CONTENT_NOTE_TOAST_MS, "%s%s", errors.front().c_str(), others.c_str()));
+    }
 }
 
 void process_drag_drop_target(const fs::path& absolute_path)
@@ -137,11 +166,7 @@ void process_drag_drop_target(const fs::path& absolute_path)
                 if(payload != nullptr)
                 {
                     std::string data(reinterpret_cast<const char*>(payload->Data), std::size_t(payload->DataSize));
-                    fs::path new_name = absolute_path / fs::path(data).filename();
-                    if(data != new_name)
-                    {
-                        asset_actions::rename_entry(data, new_name);
-                    }
+                    move_entries_into(editor_actions::get_action_entries(engine::context(), data), absolute_path);
                 }
                 return payload;
             };
@@ -166,34 +191,12 @@ void process_drag_drop_target(const fs::path& absolute_path)
                     {
                         entt::handle dropped{};
                         std::memcpy(&dropped, payload->Data, size_t(payload->DataSize));
-                        if(dropped)
+                        auto& ctx = engine::context();
+                        for(const auto& entity : editor_actions::get_dragged_entities(ctx, dropped))
                         {
-                            auto& ctx = engine::context();
-                            auto& em = ctx.get_cached<editing_manager>();
-
-                            auto do_action = [&](entt::handle dropped)
-                            {
-                                auto& comp = dropped.get<tag_component>();
-                                auto prefab_path = absolute_path / fs::path(comp.name + ".pfb").make_preferred();
-                                editor_actions::save_entity_as_prefab(ctx, dropped, prefab_path, true);
-                            };
-
-
-                            if(em.is_selected(dropped))
-                            {
-                                for(auto e : em.try_get_selections_as<entt::handle>())
-                                {
-                                    if(e)
-                                    {
-                                        do_action(*e);
-                                    }
-                                }
-                            }
-                            else
-                            {
-                                do_action(dropped);
-                            }
-
+                            const auto& tag = entity.get<tag_component>();
+                            const auto prefab_path = absolute_path / fs::path(tag.name + ".pfb").make_preferred();
+                            editor_actions::save_entity_as_prefab(ctx, entity, prefab_path, true);
                         }
                     }
                 }
@@ -254,28 +257,14 @@ auto get_selection_label(const content_browser_item& item) -> std::string
     return fmt::format("{} ({})", item.entry.stem, item.type);
 }
 
-/// The rename, delete and duplicate shortcuts of the selected entry, and the rename a just created
-/// entry starts with.
-void read_entry_shortcuts(const content_browser_item& item,
+/// The rename shortcut of the active entry, and the rename a just created entry starts with.
+void read_rename_shortcut(const content_browser_item& item,
                           bool is_editing_label_after_create,
                           entry_interaction& interaction)
 {
-    if(item.is_selected && !ImGui::IsAnyItemActive() && ImGui::IsWindowFocused())
-    {
-        if(ImGui::IsKeyPressed(shortcuts::rename_item))
-        {
-            interaction.open_rename_menu = true;
-        }
-        if(ImGui::IsKeyPressed(shortcuts::delete_item))
-        {
-            interaction.action = entry_action::deleted;
-        }
-        if(ImGui::IsItemCombinationKeyPressed(shortcuts::duplicate_item))
-        {
-            interaction.action = entry_action::duplicate;
-        }
-    }
-    if(is_editing_label_after_create)
+    const bool is_shortcut_pressed = item.is_active && !ImGui::IsAnyItemActive() && ImGui::IsWindowFocused() &&
+                                     ImGui::IsKeyPressed(shortcuts::rename_item);
+    if(is_shortcut_pressed || is_editing_label_after_create)
     {
         interaction.open_rename_menu = true;
     }
@@ -322,8 +311,20 @@ void read_entry_clicks(const content_browser_item& item, bool is_card_pressed, e
     }
 }
 
+/// Puts the paths of the entries on the clipboard as the project names them, a line each.
+void copy_entry_paths(const std::vector<fs::path>& entries)
+{
+    std::string text;
+    for(const auto& entry : entries)
+    {
+        text += (text.empty() ? "" : "\n") + fs::convert_to_protocol(entry).generic_string();
+    }
+    ImGui::SetClipboardText(text.c_str());
+}
+
 /// The entry's right-click menu: the items of its type (@p draw_type_items), then show in the explorer, copy the
-/// path, reimport, rename, duplicate and delete.
+/// path, reimport, rename, duplicate and delete. With several entries selected it acts on them all, and what is for one
+/// entry is not offered.
 void draw_entry_context_menu(const fs::path& absolute_path,
                              const content_browser_item::draw_menu_items_t& draw_type_items,
                              entry_interaction& interaction)
@@ -335,7 +336,14 @@ void draw_entry_context_menu(const fs::path& absolute_path,
     interaction.is_popup_opened = true;
     {
         ImGui::ContextMenuStyleScope style_scope;
-        if(draw_type_items)
+        const auto entries = editor_actions::get_action_entries(engine::context(), absolute_path);
+        const bool is_single = entries.size() == 1;
+        if(!is_single)
+        {
+            ImGui::TextDisabled("%d selected", int(entries.size()));
+            ImGui::Separator();
+        }
+        else if(draw_type_items)
         {
             draw_type_items();
             ImGui::Separator();
@@ -346,21 +354,31 @@ void draw_entry_context_menu(const fs::path& absolute_path,
         }
         if(ImGui::MenuItemIcon(ICON_MDI_LINK, "Copy Path"))
         {
-            const std::string protocol_path = fs::convert_to_protocol(absolute_path).generic_string();
-            ImGui::SetClipboardText(protocol_path.c_str());
+            copy_entry_paths(entries);
         }
-        const bool can_reimport_file = asset_actions::can_reimport(absolute_path);
-        if(ImGui::MenuItemIcon(ICON_MDI_REFRESH, "Reimport", nullptr, can_reimport_file))
+        const bool can_reimport_any = std::any_of(entries.begin(),
+                                                  entries.end(),
+                                                  [](const fs::path& entry)
+                                                  {
+                                                      return asset_actions::can_reimport(entry);
+                                                  });
+        if(ImGui::MenuItemIcon(ICON_MDI_REFRESH, "Reimport", nullptr, can_reimport_any))
         {
-            asset_actions::reimport_path(absolute_path);
+            for(const auto& entry : entries)
+            {
+                if(asset_actions::can_reimport(entry))
+                {
+                    asset_actions::reimport_path(entry);
+                }
+            }
         }
         fs::error_code err;
-        if(fs::is_directory(absolute_path, err) && ImGui::MenuItemIcon(ICON_MDI_PACKAGE_UP, "Export as Package..."))
+        if(is_single && fs::is_directory(absolute_path, err) && ImGui::MenuItemIcon(ICON_MDI_PACKAGE_UP, "Export as Package..."))
         {
             pending_package_export = absolute_path;
         }
         ImGui::Separator();
-        if(ImGui::MenuItemIcon(ICON_MDI_PENCIL, "Rename", ImGui::GetKeyName(shortcuts::rename_item)))
+        if(ImGui::MenuItemIcon(ICON_MDI_PENCIL, "Rename", ImGui::GetKeyName(shortcuts::rename_item), is_single))
         {
             interaction.open_rename_menu = true;
             ImGui::CloseCurrentPopup();
@@ -429,22 +447,23 @@ void draw_entry_rename_popup(const content_browser_item& item,
     ImGui::EndPopup();
 }
 
-/// Duplicates an entry and says what was not copied. The failure itself is logged where it happens.
-void duplicate_entry(const fs::path& path)
+/// Duplicates entries and says what was not copied. The failure itself is logged where it happens.
+void duplicate_entries(const std::vector<fs::path>& paths)
 {
-    constexpr int NOTE_TOAST_MS = 6000;
-    const auto result = asset_actions::duplicate_entry(engine::context(), path);
-    if(!result.error.empty())
+    for(const auto& result : asset_actions::duplicate_entries(engine::context(), paths))
     {
-        ImGui::PushNotification(ImGuiToast(ImGuiToastType_Error, NOTE_TOAST_MS, "%s", result.error.c_str()));
-    }
-    else if(!result.left_out_scripts.empty())
-    {
-        ImGui::PushNotification(ImGuiToast(ImGuiToastType_Info,
-                                           NOTE_TOAST_MS,
-                                           "The scripts of the folder were not copied (%d), because a copy would define "
-                                           "their types a second time.",
-                                           int(result.left_out_scripts.size())));
+        if(!result.error.empty())
+        {
+            ImGui::PushNotification(ImGuiToast(ImGuiToastType_Error, CONTENT_NOTE_TOAST_MS, "%s", result.error.c_str()));
+        }
+        else if(!result.left_out_scripts.empty())
+        {
+            ImGui::PushNotification(ImGuiToast(ImGuiToastType_Info,
+                                               CONTENT_NOTE_TOAST_MS,
+                                               "The scripts of the folder were not copied (%d), because a copy would "
+                                               "define their types a second time.",
+                                               int(result.left_out_scripts.size())));
+        }
     }
 }
 
@@ -480,7 +499,7 @@ void apply_entry_action(const content_browser_item& item, entry_action action, c
             run(item.on_delete);
             break;
         case entry_action::duplicate:
-            duplicate_entry(item.entry.entry.path());
+            duplicate_entries(editor_actions::get_action_entries(engine::context(), item.entry.entry.path()));
             break;
         case entry_action::canceled:
             run(item.on_cancel);
@@ -498,7 +517,7 @@ auto draw_item(const content_browser_item& item) -> bool
     entry_interaction interaction;
     ImGui::PushID(item.entry.stem.c_str());
     const bool is_editing_label_after_create = pending_rename == absolute_path;
-    read_entry_shortcuts(item, is_editing_label_after_create, interaction);
+    read_rename_shortcut(item, is_editing_label_after_create, interaction);
     const ImVec2 card_pos = ImGui::GetCursorScreenPos();
     const bool is_card_pressed = draw_content_card(item);
     const ImVec2 rename_pos(card_pos.x, card_pos.y + ImGui::GetItemRectSize().y);
@@ -538,13 +557,12 @@ namespace browser_trash
 constexpr size_t LISTED_ENTRIES = 8;
 /// How many of the newest trash batches Restore From Trash offers.
 constexpr size_t LISTED_BATCHES = 20;
-constexpr int ERROR_TOAST_MS = 6000;
 constexpr int DONE_TOAST_MS = 2000;
 
 void show_error(const std::string& error)
 {
     APPLOG_ERROR("{}", error);
-    ImGui::PushNotification(ImGuiToast(ImGuiToastType_Error, ERROR_TOAST_MS, "%s", error.c_str()));
+    ImGui::PushNotification(ImGuiToast(ImGuiToastType_Error, CONTENT_NOTE_TOAST_MS, "%s", error.c_str()));
 }
 
 /// The lines of a list, at most LISTED_ENTRIES of them, then how many more there are.
@@ -604,6 +622,33 @@ void delete_entries_permanently(const std::vector<fs::path>& paths)
                                    err.message()));
         }
     }
+}
+
+/// Asks whether to delete the entries, and deletes them the way the user picks.
+void confirm_delete(rtti::context& ctx, const std::vector<fs::path>& paths)
+{
+    if(paths.empty())
+    {
+        return;
+    }
+    ImBox::ShowTrashConfirmation(make_delete_title(paths),
+                                 make_delete_message(paths),
+                                 [&ctx, paths](ImBox::ModalResult result)
+                                 {
+                                     if(result == ImBox::ModalResult::MoveToTrash)
+                                     {
+                                         move_entries_to_trash(paths);
+                                     }
+                                     else if(result == ImBox::ModalResult::DeletePermanently)
+                                     {
+                                         delete_entries_permanently(paths);
+                                     }
+                                     else
+                                     {
+                                         return;
+                                     }
+                                     editor_actions::unselect_entries(ctx, paths);
+                                 });
 }
 
 /// "2026-12-13 14:03:22" of a batch move_to_trash named yyyymmdd-hhmmss-mmm; any other name as it is.
@@ -1215,23 +1260,23 @@ auto content_browser_panel::draw_assets(rtti::context& ctx, const ImVec2& size) 
     {
         auto& am = ctx.get_cached<asset_manager>();
         const float item_size = ImGui::GetFrameHeight() * CONTENT_ITEM_SIZE_IN_FRAMES * scale_;
-        const std::vector<size_t> shown_entries = collect_shown_entries(am);
-        shown_count = shown_entries.size();
-        const int reveal_index = find_shown_index(shown_entries, reveal_path_);
+        shown_entries_ = collect_shown_entries(am);
+        shown_count = shown_entries_.size();
+        const int reveal_index = find_shown_index(shown_entries_, reveal_path_);
         reveal_path_.clear();
         // A double click on a folder lands here and is applied once the grid is through.
         fs::path current_path = cache_.get_path();
         bool is_popup_opened = false;
         ImGui::ItemBrowser(
             item_size,
-            shown_entries.size(),
+            shown_entries_.size(),
             [&](int index)
             {
-                const auto& cache_entry = cache_[shown_entries[index]];
+                const auto& cache_entry = cache_[shown_entries_[index]];
                 is_popup_opened |= draw_cache_entry(ctx, cache_entry, item_size, current_path);
             },
             reveal_index);
-        prompt_delete_requests();
+        handle_shortcuts(ctx);
         if(!is_popup_opened)
         {
             context_menu(ctx, false, cache_.get_path());
@@ -1262,24 +1307,7 @@ auto content_browser_panel::setup_known_asset_item(rtti::context& ctx, content_b
 {
     bool is_asset_type = false;
     bool is_asset_item = false;
-    hpp::for_each_type<gfx::texture,
-                       gfx::shader,
-                       scene_prefab,
-                       material,
-                       physics_material,
-                       foliage_type,
-                       foliage_store,
-                       destructible,
-                       ui_tree,
-                       style_sheet,
-                       audio_clip,
-                       video_clip,
-                       mesh,
-                       prefab,
-                       animation_clip,
-                       animation_controller,
-                       font,
-                       script>(
+    for_each_browser_asset_type(
         [&](auto tag)
         {
             using asset_t = typename std::decay_t<decltype(tag)>::type;
@@ -1300,11 +1328,7 @@ void content_browser_panel::setup_path_item(rtti::context& ctx, content_browser_
     item.icon = tm.get_thumbnail(entry);
     item.is_selected = em.is_selected(entry);
     item.is_focused = em.is_focused(entry);
-    item.on_click = [&em, entry, &item]()
-    {
-        em.select(entry, em.get_select_mode(), browser_entry::get_selection_label(item));
-    };
-    setup_delete_handler(item, entry, ctx);
+    setup_entry_actions(ctx, item, entry);
     if(item.is_folder())
     {
         item.on_double_click = [&current_path, &em, entry]()
@@ -1592,6 +1616,30 @@ auto content_browser_panel::get_current_folder() const -> fs::path
     return shown.empty() ? fs::resolve_protocol("app:/data") : shown;
 }
 
+void content_browser_panel::remove_hidden_entries(rtti::context& ctx, std::vector<fs::path>& entries) const
+{
+    if(!filter_.IsActive())
+    {
+        return;
+    }
+    auto& am = ctx.get_cached<asset_manager>();
+    // Asked of the search itself: the positions in shown_entries_ hold only while the grid draws.
+    const auto is_hidden = [&](const fs::path& path)
+    {
+        if(path.parent_path() != cache_.get_path())
+        {
+            return false;
+        }
+        fs::error_code err;
+        fs::directory_cache::cache_entry entry;
+        entry.entry = fs::directory_entry(path, err);
+        entry.stem = path.stem().string();
+        entry.extension = path.extension().string();
+        return !passes_filter(am, entry);
+    };
+    entries.erase(std::remove_if(entries.begin(), entries.end(), is_hidden), entries.end());
+}
+
 void content_browser_panel::set_cache_path(const fs::path& path)
 {
     if(cache_.get_path() == path)
@@ -1655,63 +1703,61 @@ void content_browser_panel::on_import(rtti::context& ctx, const std::vector<std:
     }
 }
 
-void content_browser_panel::prompt_delete_requests()
+auto content_browser_panel::collect_shown_objects(rtti::context& ctx) const -> std::vector<entt::meta_any>
 {
-    if(delete_requests_.empty())
+    std::vector<entt::meta_any> objects;
+    objects.reserve(shown_entries_.size());
+    for(const size_t index : shown_entries_)
+    {
+        const auto& entry = cache_[index];
+        auto asset = editor_actions::find_asset_object(ctx, entry.protocol_path);
+        objects.push_back(asset ? std::move(asset) : entt::meta_any{entry.entry.path()});
+    }
+    return objects;
+}
+
+void content_browser_panel::handle_shortcuts(rtti::context& ctx)
+{
+    constexpr ImGuiFocusedFlags FOCUSED_FLAGS = ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy;
+    if(!ImGui::IsWindowFocused(FOCUSED_FLAGS) || ImGui::IsAnyItemActive())
     {
         return;
     }
-    std::vector<fs::path> paths;
-    std::vector<std::function<void()>> unselects;
-    for(auto& request : std::exchange(delete_requests_, {}))
+    if(ImGui::IsCombinationKeyPressed(shortcuts::select_all))
     {
-        paths.push_back(std::move(request.absolute_path));
-        unselects.push_back(std::move(request.unselect));
+        const auto objects = collect_shown_objects(ctx);
+        ctx.get_cached<editing_manager>().select_objects(objects, fmt::format("All ({})", objects.size()));
     }
-    ImBox::ShowTrashConfirmation(browser_trash::make_delete_title(paths),
-                                 browser_trash::make_delete_message(paths),
-                                 [paths, unselects](ImBox::ModalResult result)
-                                 {
-                                     if(result == ImBox::ModalResult::MoveToTrash)
-                                     {
-                                         browser_trash::move_entries_to_trash(paths);
-                                     }
-                                     else if(result == ImBox::ModalResult::DeletePermanently)
-                                     {
-                                         browser_trash::delete_entries_permanently(paths);
-                                     }
-                                     else
-                                     {
-                                         return;
-                                     }
-                                     for(const auto& unselect : unselects)
-                                     {
-                                         unselect();
-                                     }
-                                 });
+    if(ImGui::IsKeyPressed(shortcuts::delete_item))
+    {
+        browser_trash::confirm_delete(ctx, editor_actions::get_selected_entries(ctx, cache_.get_path()));
+    }
+    if(ImGui::IsCombinationKeyPressed(shortcuts::duplicate_item))
+    {
+        browser_entry::duplicate_entries(editor_actions::get_selected_entries(ctx, cache_.get_path()));
+    }
 }
 
 template<typename EntryType>
-void content_browser_panel::setup_delete_handler(content_browser_item& item, const EntryType& entry, rtti::context& ctx)
+void content_browser_panel::setup_entry_actions(rtti::context& ctx, content_browser_item& item, const EntryType& entry)
 {
     auto& em = ctx.get_cached<editing_manager>();
     const fs::path& absolute_path = item.entry.entry.path();
-    item.on_delete = [this, absolute_path, &em, entry]()
+    const auto* active = em.try_get_active_selection_as<EntryType>();
+    item.is_active = active != nullptr && *active == entry;
+    item.on_click = [this, &ctx, &em, entry, &item]()
     {
-        const bool is_requested = std::any_of(delete_requests_.begin(),
-                                              delete_requests_.end(),
-                                              [&](const delete_request& request)
-                                              {
-                                                  return request.absolute_path == absolute_path;
-                                              });
-        if(!is_requested)
+        const ImGuiIO& io = ImGui::GetIO();
+        if(io.KeyShift)
         {
-            delete_requests_.push_back({absolute_path,
-                                        [&em, entry]()
-                                        {
-                                            em.unselect(entry); // Works for both asset handles and fs::path
-                                        }});
+            em.select_range(collect_shown_objects(ctx), entry, io.KeyCtrl);
+            return;
         }
+        em.select(entry, em.get_select_mode(), browser_entry::get_selection_label(item));
+    };
+    item.on_delete = [&ctx, absolute_path]()
+    {
+        browser_trash::confirm_delete(ctx, editor_actions::get_action_entries(ctx, absolute_path));
     };
     item.on_cancel = [absolute_path, &em, entry]()
     {
@@ -1764,11 +1810,7 @@ auto content_browser_panel::setup_asset_item(rtti::context& ctx, content_browser
         collect_asset_details(entry, sections);
         collect_generated_details(generated, sections);
     };
-    item.on_click = [&em, entry, &item]()
-    {
-        em.select(entry, em.get_select_mode(), browser_entry::get_selection_label(item));
-    };
-    setup_delete_handler(item, entry, ctx);
+    setup_entry_actions(ctx, item, entry);
     if constexpr(std::is_same_v<AssetType, mesh>)
     {
         item.draw_type_menu_items = [&ctx, entry]()

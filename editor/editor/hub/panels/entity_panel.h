@@ -37,6 +37,9 @@ public:
     void focus_entities(entt::handle camera, const std::vector<entt::handle>& entities);
 
     void delete_entities(const std::vector<entt::handle>& entities);
+
+    /// Selects every entity of the active scene, children included. The one that was active stays the active one.
+    static void select_all_entities(rtti::context& ctx);
     
     /**
      * @brief Where an entity in a prefab instance came from.

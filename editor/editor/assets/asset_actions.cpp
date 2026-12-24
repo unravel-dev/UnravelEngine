@@ -1035,11 +1035,10 @@ auto collect_project_script_types() -> std::set<std::string>
     return types;
 }
 
-/// The first "<name><number>" script beside @p source that is no file yet and whose class no script of the project
-/// declares, counting on from the number the name ends in.
-auto get_free_script_path(const fs::path& source) -> fs::path
+/// The first "<name><number>" script beside @p source that is no file yet and whose class is not in @p taken_types,
+/// counting on from the number the name ends in.
+auto get_free_script_path(const fs::path& source, const std::set<std::string>& taken_types) -> fs::path
 {
-    const auto taken_types = collect_project_script_types();
     // Longer numbers are part of the name, not a count.
     constexpr size_t MAX_COUNT_DIGITS = 6;
     const std::string stem = source.stem().string();
@@ -1058,7 +1057,9 @@ auto get_free_script_path(const fs::path& source) -> fs::path
     return path;
 }
 
-auto duplicate_script(asset_manager& am, const fs::path& source) -> duplicate_result
+/// @param taken_types The types the project's scripts declare, collected by the first script that is duplicated.
+auto duplicate_script(asset_manager& am, const fs::path& source, hpp::optional<std::set<std::string>>& taken_types)
+    -> duplicate_result
 {
     duplicate_result result;
     const std::string key = fs::convert_to_protocol(source).generic_string();
@@ -1075,7 +1076,11 @@ auto duplicate_script(asset_manager& am, const fs::path& source) -> duplicate_re
         return result;
     }
     // Paused, so no script build sees the copy before its class has its own name.
-    const auto copy = get_free_script_path(source);
+    if(!taken_types)
+    {
+        taken_types = collect_project_script_types();
+    }
+    const auto copy = get_free_script_path(source, *taken_types);
     fs::watcher::scoped_pause pause;
     if(!copy_file_with_settings(am, key, source, copy, &result.error))
     {
@@ -1089,6 +1094,7 @@ auto duplicate_script(asset_manager& am, const fs::path& source) -> duplicate_re
         report_error(&result.error, key + " was not duplicated. The class of the copy could not be renamed.");
         return result;
     }
+    taken_types->insert(copy.stem().string());
     result.copy = copy;
     return result;
 }
@@ -1139,15 +1145,28 @@ auto duplicate_folder(asset_manager& am, const fs::path& source) -> duplicate_re
 }
 } // namespace
 
-auto duplicate_entry(rtti::context& ctx, const fs::path& absolute_path) -> duplicate_result
+auto duplicate_entries(rtti::context& ctx, const std::vector<fs::path>& absolute_paths) -> std::vector<duplicate_result>
 {
     auto& am = ctx.get_cached<asset_manager>();
-    fs::error_code ec;
-    if(fs::is_directory(absolute_path, ec))
+    hpp::optional<std::set<std::string>> taken_types;
+    std::vector<duplicate_result> results;
+    for(const auto& path : absolute_paths)
     {
-        return duplicate_folder(am, absolute_path);
+        fs::error_code ec;
+        if(fs::is_directory(path, ec))
+        {
+            results.push_back(duplicate_folder(am, path));
+        }
+        else if(is_script_file(path))
+        {
+            results.push_back(duplicate_script(am, path, taken_types));
+        }
+        else
+        {
+            results.push_back(duplicate_file(am, path));
+        }
     }
-    return is_script_file(absolute_path) ? duplicate_script(am, absolute_path) : duplicate_file(am, absolute_path);
+    return results;
 }
 
 auto find_project_copy_obstacle(const std::string& key) -> std::string

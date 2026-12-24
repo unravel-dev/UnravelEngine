@@ -86,8 +86,11 @@ public:
      */
     static void on_destroy_component(entt::registry& r, entt::entity e);
 
+    /**
+     * @brief The entities of the list that have no parent in it, at any distance, in the list's order.
+     * @param list The entities; null handles and entities without a transform are left out.
+     */
     static auto get_top_level_entities(const std::vector<entt::handle>& list) -> std::vector<entt::handle>;
-    static auto get_top_level_entities(const std::vector<entt::handle*>& list) -> std::vector<entt::handle>;
     static auto is_parent_of(entt::handle parent_to_test, entt::handle child) -> bool;
     //---------------------------------------------
     /// TRANSFORMS

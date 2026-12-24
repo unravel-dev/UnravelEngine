@@ -367,6 +367,31 @@ struct editor_actions
     /// The key of the asset @p object is a handle of ("engine:/data/materials/standard.mat"); empty for an entity
     /// and for anything else that is no asset.
     static auto get_asset_key(const entt::meta_any& object) -> std::string;
+    /// The file or folder @p object, one the Content Browser selects, stands for: an asset's source file, or the path
+    /// it is. Empty for an entity.
+    static auto get_entry_path(const entt::meta_any& object) -> fs::path;
+    /// What an action on @p entity acts on, such as a menu item: the selection when it is part of that, else it alone.
+    static auto get_action_entities(rtti::context& ctx, entt::handle entity) -> std::vector<entt::handle>;
+    /// What a drag of @p entity carries: what an action on it acts on, without what moves along with a parent in it.
+    static auto get_dragged_entities(rtti::context& ctx, entt::handle entity) -> std::vector<entt::handle>;
+    /// The selected files and folders that lie in @p folder, without those a search in the Content Browser hides: no
+    /// action reaches an entry the user does not see.
+    static auto get_selected_entries(rtti::context& ctx, const fs::path& folder) -> std::vector<fs::path>;
+    /// What an action on the file or folder at @p path of the Content Browser acts on, such as a menu item or a drag:
+    /// everything selected in its folder when it is part of that, else it alone.
+    static auto get_action_entries(rtti::context& ctx, const fs::path& path) -> std::vector<fs::path>;
+    /// Takes files and folders, and what lies in those folders, out of the selection, as after deleting them.
+    static void unselect_entries(rtti::context& ctx, const std::vector<fs::path>& paths);
+
+    /// Makes the entity of a model or a prefab at @p key in a scene.
+    using asset_entity_factory_t = std::function<entt::handle(scene& scn, const std::string& key, bool is_prefab)>;
+    /**
+     * @brief Queues the making of an entity for each model and prefab among @p paths in the active scene, as one undo
+     *        step, and selects them.
+     */
+    static void queue_create_from_assets(rtti::context& ctx,
+                                         const std::vector<fs::path>& paths,
+                                         const asset_entity_factory_t& create_entity);
     /**
      * @brief Copies the asset @p key names into the project with its import settings
      *        (asset_actions::copy_asset_into_project): into the folder the Content Browser shows, under the asset's

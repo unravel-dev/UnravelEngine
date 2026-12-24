@@ -48,6 +48,7 @@
 #include <hpp/small_vector.hpp>
 #include <hpp/string_view.hpp>
 
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1085,6 +1086,36 @@ uhandle::uhandle(entt::handle handle)
 }
 auto uhandle::resolve() const -> entt::handle
 {
-    return ::unravel::find_entity_by_uuid(*registry, uuid);
+    return registry != nullptr ? ::unravel::find_entity_by_uuid(*registry, uuid) : entt::handle{};
+}
+
+auto resolve_uhandles(const std::vector<uhandle>& handles) -> std::vector<entt::handle>
+{
+    if(handles.size() == 1)
+    {
+        return {handles.front().resolve()};
+    }
+    std::unordered_map<entt::registry*, std::unordered_multimap<hpp::uuid, size_t>> wanted;
+    for(size_t i = 0; i < handles.size(); ++i)
+    {
+        if(handles[i].registry != nullptr && !handles[i].uuid.is_nil())
+        {
+            wanted[handles[i].registry].emplace(handles[i].uuid, i);
+        }
+    }
+    std::vector<entt::handle> resolved(handles.size());
+    for(const auto& [registry, places] : wanted)
+    {
+        const auto view = registry->view<unravel::id_component>();
+        for(const auto entity : view)
+        {
+            const auto [first, last] = places.equal_range(view.get<unravel::id_component>(entity).id);
+            for(auto place = first; place != last; ++place)
+            {
+                resolved[place->second] = entt::handle(*registry, entity);
+            }
+        }
+    }
+    return resolved;
 }
 }

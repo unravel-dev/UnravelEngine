@@ -28,21 +28,27 @@ namespace
     
     auto resolve_stable(const std::vector<entt::meta_any>& selection) -> std::vector<entt::meta_any>
     {
-        std::vector<entt::meta_any> resolved_selection;
+        std::vector<entt::uhandle> ids;
         for(const auto& sel : selection)
         {
             if(sel.type() == entt::resolve<entt::uhandle>())
             {
-                auto uhandle = sel.cast<entt::uhandle>();
-                auto resolved = uhandle.resolve();
-                if(resolved)
-                {
-                    resolved_selection.emplace_back(resolved);
-                }
+                ids.push_back(sel.cast<entt::uhandle>());
             }
-            else
+        }
+        const auto entities = entt::resolve_uhandles(ids);
+        std::vector<entt::meta_any> resolved_selection;
+        resolved_selection.reserve(selection.size());
+        size_t next_entity = 0;
+        for(const auto& sel : selection)
+        {
+            if(sel.type() != entt::resolve<entt::uhandle>())
             {
                 resolved_selection.emplace_back(sel);
+            }
+            else if(const auto entity = entities[next_entity++])
+            {
+                resolved_selection.emplace_back(entity);
             }
         }
         return resolved_selection;
@@ -102,6 +108,10 @@ auto selection_action_t::is_mergeable(const editing_action_t& previous) const ->
     if(old_selection.size() != selection_action.new_selection.size())
     {
         return false;
+    }
+    if(old_selection == selection_action.new_selection)
+    {
+        return true;
     }
 
     // Check if old_selection matches previous new_selection (order-independent comparison)

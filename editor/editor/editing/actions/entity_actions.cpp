@@ -302,11 +302,22 @@ void create_entities_action_t::undo_action()
     removal_records.assign(root_entities.size(), {});
     animation_entity_preview::stop_all();
 
+    const auto targets = entt::resolve_uhandles(root_entities);
+    em.forget_entities(targets);
+    // Every place before any root goes: the ones after a destroyed root move up.
+    for(size_t i = 0; i < sibling_places.size(); ++i)
+    {
+        if(targets[i])
+        {
+            sibling_places[i] = targets[i].get<transform_component>().get_sibling_index();
+        }
+    }
+
     // Re-snapshot each root before destroying it so that any out-of-band edits made since creation
     // (or since the last redo) are preserved on the next redo - parent may also have changed.
-    for(size_t i = 0; i < root_entities.size(); ++i)
+    for(size_t i = 0; i < targets.size(); ++i)
     {
-        auto target = root_entities[i].resolve();
+        const auto& target = targets[i];
         if(!target)
         {
             continue;
@@ -325,11 +336,6 @@ void create_entities_action_t::undo_action()
         {
             parent_entities[i] = parent_uh;
         }
-        if(i < sibling_places.size())
-        {
-            sibling_places[i] = target.get<transform_component>().get_sibling_index();
-        }
-
         if(i < subtree_uuids.size())
         {
             subtree_uuids[i].clear();
@@ -344,8 +350,6 @@ void create_entities_action_t::undo_action()
             }
             serialized_roots[i] = ss.str();
         }
-
-        em.forget_entity(target);
 
         // Destroying an entity inside a prefab instance records it on that instance. The
         // record has to be kept, because the entity coming back on redo does not bring it
@@ -461,14 +465,15 @@ void delete_entities_action_t::do_action()
 
     removal_records.assign(root_entities.size(), {});
 
-    for(size_t i = 0; i < root_entities.size(); ++i)
+    const auto targets = entt::resolve_uhandles(root_entities);
+    em.forget_entities(targets);
+    for(size_t i = 0; i < targets.size(); ++i)
     {
-        auto target = root_entities[i].resolve();
+        const auto& target = targets[i];
         if(!target)
         {
             continue;
         }
-        em.forget_entity(target);
 
         // Kept so undo can put it back. Deleting an entity inside a prefab instance records
         // it on that instance - as a removed entity, or as a removed nested instance - and

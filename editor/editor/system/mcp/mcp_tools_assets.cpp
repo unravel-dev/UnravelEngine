@@ -721,16 +721,17 @@ void register_asset_tools(mcp_tool_registry& registry)
              const bool is_deleted = asset_actions::move_to_trash(paths, batch, &error);
              // The move stops at the first entry it cannot move: what left the data folder is what was deleted.
              std::vector<std::string> moved;
-             auto& em = ctx.get_cached<editing_manager>();
+             std::vector<fs::path> moved_paths;
              for(size_t i = 0; i < paths.size(); ++i)
              {
                  fs::error_code ec;
                  if(!fs::exists(paths[i], ec))
                  {
                      moved.push_back(keys[i]);
-                     em.unselect(paths[i]);
+                     moved_paths.push_back(paths[i]);
                  }
              }
+             editor_actions::unselect_entries(ctx, moved_paths);
              return {.text = fmt::format(R"({{"ok":{},"trash":{},"deleted":{}{}}})",
                                          bool_to_json(is_deleted),
                                          moved.empty() ? std::string("null") : make_json_string(batch),
@@ -922,16 +923,22 @@ void register_asset_tools(mcp_tool_registry& registry)
              auto outcomes = mcp.invoke_on_main(
                  [&ctx, references]() -> std::vector<outcome_t>
                  {
-                     std::vector<outcome_t> results;
-                     for(const auto& reference : references)
+                     std::vector<outcome_t> results(references.size());
+                     std::vector<size_t> found;
+                     std::vector<fs::path> paths;
+                     for(size_t i = 0; i < references.size(); ++i)
                      {
-                         auto& outcome = results.emplace_back();
-                         if(!to_existing_data_entry(ctx, reference, outcome.source, outcome.error))
+                         if(to_existing_data_entry(ctx, references[i], results[i].source, results[i].error))
                          {
-                             continue;
+                             found.push_back(i);
+                             paths.push_back(fs::absolute(fs::resolve_protocol(results[i].source)));
                          }
-                         const auto result =
-                             asset_actions::duplicate_entry(ctx, fs::absolute(fs::resolve_protocol(outcome.source)));
+                     }
+                     const auto copies = asset_actions::duplicate_entries(ctx, paths);
+                     for(size_t i = 0; i < copies.size(); ++i)
+                     {
+                         const auto& result = copies[i];
+                         auto& outcome = results[found[i]];
                          outcome.error = result.error;
                          outcome.copy = result.copy.empty() ? std::string{}
                                                             : fs::convert_to_protocol(result.copy).generic_string();

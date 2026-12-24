@@ -19,6 +19,17 @@
 namespace unravel
 {
 
+/// Where something dropped into a view lands, and how it relates to the surface there.
+struct drop_placement
+{
+    /// The point it lands on, on a surface or on the ground plane.
+    math::vec3 contact{0.0f, 0.0f, 0.0f};
+    /// The surface's normal there; the world's up without a surface.
+    math::vec3 normal{0.0f, 1.0f, 0.0f};
+    /// Whether a surface is there.
+    bool on_surface{};
+};
+
 /**
  * @struct defaults
  * @brief Provides default initialization and creation functions for various entities and assets.
@@ -60,21 +71,23 @@ struct defaults
      */
     static auto has_built_in_mesh(rtti::context& ctx, const std::string& name) -> bool;
 
+    /// Where a drop at the screen position @p pos of @p cam lands: on the surface under it, else on the world's ground
+    /// plane.
+    static auto find_drop_placement(scene& scn, const camera& cam, const math::vec2& pos) -> drop_placement;
+
     /**
-     * @brief Creates a prefab entity at a specified position.
+     * @brief Creates a prefab entity where a drop lands (find_drop_placement).
      * @param ctx The context for creation.
      * @param scn The scene to create the entity in.
      * @param key The key of the prefab.
-     * @param cam The camera to use for positioning.
-     * @param pos The 2D position to place the prefab.
-     * @param align_to_surface When true, aligns the object to the hit surface normal (otherwise stays upright).
+     * @param placement Where it lands; its bounds rest on the contact point.
+     * @param align_to_surface When true, aligns the object to the surface's normal (otherwise stays upright).
      * @return A handle to the created entity.
      */
     static auto create_prefab_at(rtti::context& ctx,
                                  scene& scn,
                                  const std::string& key,
-                                 const camera& cam,
-                                 math::vec2 pos,
+                                 const drop_placement& placement,
                                  bool align_to_surface = false) -> entt::handle;
 
     /**
@@ -109,20 +122,18 @@ struct defaults
      */
     static auto make_model_from_mesh(rtti::context& ctx, const std::string& key) -> model;
     /**
-     * @brief Creates a mesh entity at a specified position.
+     * @brief Creates a mesh entity where a drop lands (find_drop_placement).
      * @param ctx The context for creation.
      * @param scn The scene to create the entity in.
      * @param key The key of the mesh.
-     * @param cam The camera to use for positioning.
-     * @param pos The 2D position to place the mesh.
-     * @param align_to_surface When true, aligns the object to the hit surface normal (otherwise stays upright).
+     * @param placement Where it lands; its bounds rest on the contact point.
+     * @param align_to_surface When true, aligns the object to the surface's normal (otherwise stays upright).
      * @return A handle to the created entity.
      */
     static auto create_mesh_entity_at(rtti::context& ctx,
                                       scene& scn,
                                       const std::string& key,
-                                      const camera& cam,
-                                      math::vec2 pos,
+                                      const drop_placement& placement,
                                       bool align_to_surface = false) -> entt::handle;
 
     /**

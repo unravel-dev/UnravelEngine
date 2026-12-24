@@ -138,7 +138,7 @@ void queue_create_fitted_nav_volume(rtti::context& ctx)
                                                       return {};
                                                   }
                                                   auto entity = create_fitted_nav_volume(ctx, *active);
-                                                  manager.select(entity);
+                                                  manager.select_within_step({entity});
                                                   return entity;
                                               });
     em.pop_undo_stack_enabled();
@@ -185,7 +185,7 @@ void queue_create_nav_link(rtti::context& ctx, const math::vec3& start, const ma
                                                       return {};
                                                   }
                                                   auto entity = create_nav_link(*active, start, end);
-                                                  manager.select(entity);
+                                                  manager.select_within_step({entity});
                                                   return entity;
                                               });
     em.pop_undo_stack_enabled();

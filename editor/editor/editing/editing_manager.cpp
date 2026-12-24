@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <set>
+#include <unordered_set>
 #include <hpp/string_view.hpp>
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/components/prefab_component.h>
@@ -66,6 +67,11 @@ namespace
             scripting.load_engine_domain(ctx, recompile);
         }
         scripting.load_app_domain(ctx, recompile);
+    }
+
+    auto contains_object(const std::vector<entt::meta_any>& objects, const entt::meta_any& object) -> bool
+    {
+        return std::find(objects.begin(), objects.end(), object) != objects.end();
     }
 
     struct merge_session
@@ -714,11 +720,11 @@ auto editing_manager::get_select_mode() const -> select_mode
 {
     select_mode mode = select_mode::normal;
 
-    if(ImGui::IsKeyDown(ImGuiKey_LeftShift))
+    if(ImGui::GetIO().KeyShift)
     {
         mode = select_mode::shift;
     }
-    if(ImGui::IsKeyDown(ImGuiKey_LeftCtrl))
+    if(ImGui::GetIO().KeyCtrl)
     {
         mode = select_mode::ctrl;
     }
@@ -774,10 +780,7 @@ void editing_manager::focus_path(const fs::path& object)
 
 void editing_manager::unselect(bool clear_selection_tools)
 {
-    // Capture the old selection state before clearing
-    std::vector<entt::meta_any> old_selection = selection_data.objects;
-
-    // Perform the unselect operation
+    const std::vector<entt::meta_any> old_selection = selection_data.objects;
     selection_data = {};
 
     if(clear_selection_tools)
@@ -786,29 +789,119 @@ void editing_manager::unselect(bool clear_selection_tools)
         ImGuizmo::Enable(true);
     }
 
-    // Capture the new selection state and create action
-    std::vector<entt::meta_any> new_selection = selection_data.objects;
-    
-    // Only create action if selection actually changed
-    bool selection_changed = old_selection.size() != new_selection.size();
-    if (!selection_changed && !old_selection.empty())
+    queue_selection_step("Unselect", old_selection, false);
+}
+
+void editing_manager::queue_selection_step(const std::string& name,
+                                           const std::vector<entt::meta_any>& old_selection,
+                                           bool is_select)
+{
+    if(selection_data.objects == old_selection)
     {
-        // Check if contents are different
-        for (size_t i = 0; i < old_selection.size() && !selection_changed; ++i)
+        return;
+    }
+    const undo_scope undo(this);
+    queue_action(name, std::make_shared<selection_action_t>(this, old_selection, selection_data.objects, is_select));
+}
+
+auto editing_manager::is_object_selected(const entt::meta_any& object) const -> bool
+{
+    return object && contains_object(selection_data.objects, object);
+}
+
+void editing_manager::select_objects(const std::vector<entt::meta_any>& objects, const std::string& hint, bool is_added)
+{
+    if(objects.empty())
+    {
+        return;
+    }
+    const std::vector<entt::meta_any> old_selection = selection_data.objects;
+    std::vector<entt::meta_any> selected;
+    if(is_added)
+    {
+        // Those that are selected already move to the end, where the last one is the active one.
+        std::copy_if(old_selection.begin(),
+                     old_selection.end(),
+                     std::back_inserter(selected),
+                     [&](const entt::meta_any& object)
+                     {
+                         return object && !contains_object(objects, object);
+                     });
+    }
+    selected.insert(selected.end(), objects.begin(), objects.end());
+    selection_data.objects = std::move(selected);
+    queue_selection_step("Select " + hint, old_selection, true);
+}
+
+void editing_manager::select_range(const std::vector<entt::meta_any>& shown, const entt::meta_any& clicked, bool is_added)
+{
+    auto anchor = is_object_selected(selection_data.anchor) ? selection_data.anchor : get_active_selection();
+    if(!anchor || !contains_object(shown, anchor))
+    {
+        anchor = clicked;
+    }
+    selection_data.anchor = anchor;
+    const auto from = std::find(shown.begin(), shown.end(), anchor);
+    const auto to = std::find(shown.begin(), shown.end(), clicked);
+    std::vector<entt::meta_any> range{clicked};
+    if(to != shown.end())
+    {
+        range.assign(std::min(from, to), std::max(from, to) + 1);
+        // The clicked one goes last: it becomes the active one.
+        if(to < from)
         {
-            if (i >= new_selection.size() || old_selection[i] != new_selection[i])
-            {
-                selection_changed = true;
-                break;
-            }
+            std::reverse(range.begin(), range.end());
         }
     }
+    select_objects(range, fmt::format("Range ({})", range.size()), is_added);
+}
 
-    if (selection_changed)
+void editing_manager::select_within_step(const std::vector<entt::handle>& entities)
+{
+    std::vector<entt::meta_any> objects;
+    std::copy_if(entities.begin(),
+                 entities.end(),
+                 std::back_inserter(objects),
+                 [](const entt::handle& entity)
+                 {
+                     return bool(entity);
+                 });
+    if(objects.empty())
     {
-        push_undo_stack_enabled(true);
-        queue_action("Unselect", std::make_shared<selection_action_t>(this, old_selection, new_selection, false));
-        pop_undo_stack_enabled();
+        return;
+    }
+    restore_selection_impl(objects);
+    focus(objects.back());
+}
+
+void editing_manager::forget_entities(const std::vector<entt::handle>& entities)
+{
+    std::unordered_set<entt::entity> destroyed;
+    const entt::registry* registry = nullptr;
+    for(const auto& entity : entities)
+    {
+        if(entity)
+        {
+            registry = entity.registry();
+            destroyed.insert(entity.entity());
+        }
+    }
+    const auto is_destroyed_with = [&](const entt::meta_any& object)
+    {
+        const auto* selected = object.try_cast<entt::handle>();
+        auto entity = selected != nullptr && selected->registry() == registry ? *selected : entt::handle{};
+        while(entity && !destroyed.contains(entity.entity()))
+        {
+            const auto* transform = entity.try_get<transform_component>();
+            entity = transform != nullptr ? transform->get_parent() : entt::handle{};
+        }
+        return bool(entity);
+    };
+    std::erase_if(selection_data.objects, is_destroyed_with);
+    sanity_check_selection_data();
+    if(is_destroyed_with(focused_data.object))
+    {
+        unfocus();
     }
 }
 

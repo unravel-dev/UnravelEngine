@@ -310,33 +310,34 @@ void queue_create_at_cursor(rtti::context& ctx,
             {
                 return {};
             }
-            em.select(object);
+            em.select_within_step({object});
             return object;
         });
     em.pop_undo_stack_enabled();
 }
 
-// Handle mesh drop at cursor position, in pixels of the camera's viewport
-void handle_mesh_drop(rtti::context& ctx, const camera_component& camera_comp, const math::vec2& cursor, const std::string& mesh_path)
+// Makes an entity of each model and prefab the drag of the asset at the path carries, as one undo step, and selects
+// them. They land at the root of the scene, all at the cursor (in pixels of the camera's viewport).
+void handle_placeable_drop(rtti::context& ctx,
+                           const camera_component& camera_comp,
+                           const math::vec2& cursor,
+                           const fs::path& dropped_path)
 {
-    // Capture the modifier state at drop time; the producer may run on a later frame.
+    // The modifier as it is at the drop: the entities are made on a later frame.
     const bool align_to_surface = ImGui::IsKeyDown(shortcuts::modifier_drop_align_to_surface);
-    queue_create_at_cursor(ctx, camera_comp, cursor, "Drop Mesh",
-        [mesh_path, align_to_surface](rtti::context& ctx, scene& scn, const camera& cam, const math::vec2& cursor) -> entt::handle
+    editor_actions::queue_create_from_assets(
+        ctx,
+        editor_actions::get_action_entries(ctx, dropped_path),
+        [&ctx, camera = camera_comp.get_camera(), cursor, align_to_surface, placement = hpp::optional<drop_placement>{}](
+            scene& scn, const std::string& key, bool is_prefab) mutable
         {
-            return defaults::create_mesh_entity_at(ctx, scn, mesh_path, cam, cursor, align_to_surface);
-        });
-}
-
-// Handle prefab drop at cursor position, in pixels of the camera's viewport
-void handle_prefab_drop(rtti::context& ctx, const camera_component& camera_comp, const math::vec2& cursor, const std::string& prefab_path)
-{
-    // Capture the modifier state at drop time; the producer may run on a later frame.
-    const bool align_to_surface = ImGui::IsKeyDown(shortcuts::modifier_drop_align_to_surface);
-    queue_create_at_cursor(ctx, camera_comp, cursor, "Drop Prefab",
-        [prefab_path, align_to_surface](rtti::context& ctx, scene& scn, const camera& cam, const math::vec2& cursor) -> entt::handle
-        {
-            return defaults::create_prefab_at(ctx, scn, prefab_path, cam, cursor, align_to_surface);
+            // Found before any of them is made: the others would land on the first.
+            if(!placement)
+            {
+                placement = defaults::find_drop_placement(scn, camera, cursor);
+            }
+            return is_prefab ? defaults::create_prefab_at(ctx, scn, key, *placement, align_to_surface)
+                             : defaults::create_mesh_entity_at(ctx, scn, key, *placement, align_to_surface);
         });
 }
 
@@ -1414,18 +1415,8 @@ void manipulation_gizmos(bool& gizmo_at_center,
     auto& center_transform_comp = center.get<transform_component>();
     math::mat4 center_initial_global = center_transform_comp.get_transform_global();
 
-    // Convert pointer vector to value vector for get_top_level_entities
-    std::vector<entt::handle> selection_values;
-    selection_values.reserve(selections.size());
-    for(const auto& sel : selections)
-    {
-        if(sel && *sel)
-        {
-            selection_values.emplace_back(*sel);
-        }
-    }
-
-    auto top_level_selections = transform_component::get_top_level_entities(selection_values);
+    auto top_level_selections =
+        transform_component::get_top_level_entities(em.try_get_selections_as_copy<entt::handle>());
 
     std::vector<entt::handle> original_parents;
     std::vector<math::transform> original_transforms;
@@ -1640,35 +1631,20 @@ void process_drag_drop_target(rtti::context& ctx, const camera_component& camera
         }
     }
 
-    // Handle mesh drop
-    for(const auto& type : ex::get_suported_formats<mesh>())
+    // Handle mesh and prefab drops
+    for(const auto* formats : {&ex::get_suported_formats<mesh>(), &ex::get_suported_formats<prefab>()})
     {
-        auto payload = ImGui::AcceptDragDropPayload(type.c_str());
-        if(payload != nullptr)
+        for(const auto& type : *formats)
         {
-            // Clear preview state
-            reset_preview_state();
+            auto payload = ImGui::AcceptDragDropPayload(type.c_str());
+            if(payload != nullptr)
+            {
+                // Clear preview state
+                reset_preview_state();
 
-            std::string absolute_path(reinterpret_cast<const char*>(payload->Data), std::size_t(payload->DataSize));
-            std::string key = fs::convert_to_protocol(fs::path(absolute_path)).generic_string();
-
-            handle_mesh_drop(ctx, camera_comp, cursor, key);
-        }
-    }
-
-    // Handle prefab drop
-    for(const auto& type : ex::get_suported_formats<prefab>())
-    {
-        auto payload = ImGui::AcceptDragDropPayload(type.c_str());
-        if(payload != nullptr)
-        {
-            // Clear preview state
-            reset_preview_state();
-
-            std::string absolute_path(reinterpret_cast<const char*>(payload->Data), std::size_t(payload->DataSize));
-            std::string key = fs::convert_to_protocol(fs::path(absolute_path)).generic_string();
-
-            handle_prefab_drop(ctx, camera_comp, cursor, key);
+                std::string absolute_path(reinterpret_cast<const char*>(payload->Data), std::size_t(payload->DataSize));
+                handle_placeable_drop(ctx, camera_comp, cursor, absolute_path);
+            }
         }
     }
 
@@ -2708,6 +2684,10 @@ void scene_panel::handle_keyboard_shortcuts(editing_manager& em)
 
     if(ImGui::IsWindowFocused())
     {
+        if(ImGui::IsCombinationKeyPressed(shortcuts::select_all))
+        {
+            select_all_entities(engine::context());
+        }
         handle_entity_shortcuts(engine::context(), selections);
     }
 }

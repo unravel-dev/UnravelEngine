@@ -161,50 +161,6 @@ auto transform_component::is_parent_of(entt::handle parent_to_test, entt::handle
     return is_ancestor_of(parent_to_test, child);
 }
 
-auto transform_component::get_top_level_entities(const std::vector<entt::handle*>& list) -> std::vector<entt::handle>
-{
-    std::unordered_set<entt::entity> entity_set;
-    for(auto ent : list)
-    {
-        entity_set.insert(*ent);
-    }
-
-    std::vector<entt::handle> top_level;
-    top_level.reserve(list.size());
-
-    for(auto ent : list)
-    {
-        bool has_selected_ancestor = false;
-        auto current = *ent;
-
-        // Walk up the hierarchy. If any ancestor is also in the selection,
-        // we skip this entity.
-        while(true)
-        {
-            auto parent = current.get<transform_component>().get_parent();
-            if(!parent)
-            {
-                // No more parents, so no selected ancestor found.
-                break;
-            }
-            if(entity_set.find(parent) != entity_set.end())
-            {
-                // Found a parent in the selection; skip.
-                has_selected_ancestor = true;
-                break;
-            }
-            current = parent;
-        }
-
-        if(!has_selected_ancestor)
-        {
-            top_level.push_back(*ent);
-        }
-    }
-
-    return top_level;
-}
-
 auto transform_component::get_top_level_entities(const std::vector<entt::handle>& list) -> std::vector<entt::handle>
 {
     std::unordered_set<entt::entity> entity_set;
@@ -218,6 +174,10 @@ auto transform_component::get_top_level_entities(const std::vector<entt::handle>
 
     for(auto ent : list)
     {
+        if(!ent || !ent.all_of<transform_component>())
+        {
+            continue;
+        }
         bool has_selected_ancestor = false;
         auto current = ent;
 

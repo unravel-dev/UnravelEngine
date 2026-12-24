@@ -12,6 +12,7 @@
 #include <editor/imgui/integration/imgui_context_menu_style.h>
 #include <editor/imgui/integration/imgui_style.h>
 #include <editor/editing/editing_manager.h>
+#include <editor/editing/editor_actions.h>
 #include <editor/editing/prefab_instance_changes.h>
 #include <editor/shortcuts.h>
 #include <editor/events.h>
@@ -146,6 +147,16 @@ void start_editing_label(rtti::context& ctx, entt::handle entity)
     edit_label_ = true;
 }
 
+void queue_rename(rtti::context& ctx, entt::handle entity)
+{
+    ctx.get_cached<editing_manager>().queue_action<untracked_editor_state_action_t>(
+        "Rename Entity",
+        [&ctx, entity]()
+        {
+            start_editing_label(ctx, entity);
+        });
+}
+
 void stop_editing_label(rtti::context& ctx, entt::handle entity)
 {
     edit_label_ = false;
@@ -158,8 +169,7 @@ void stop_editing_label(rtti::context& ctx, entt::handle entity)
 // Factory wrapper used by all create_* helpers below. Creation + parenting happen inside a single
 // create_entities_action_t whose snapshot captures the parent link, so undo/redo treat the whole
 // "create at parent" as one atomic step. When start_label_edit is true the new entity is selected
-// and the rename field is opened; otherwise it is just selected (useful for drag-drop imports
-// where immediate rename is undesirable).
+// and the rename field is opened; otherwise it is just selected.
 void queue_create_with_parent(rtti::context& ctx,
                               entt::handle parent_entity,
                               const std::string& action_name,
@@ -195,14 +205,8 @@ void queue_create_with_parent(rtti::context& ctx,
                 }
             }
 
-            if(start_label_edit)
-            {
-                start_editing_label(ctx, new_entity);
-            }
-            else
-            {
-                em.select(new_entity);
-            }
+            em.select_within_step({new_entity});
+            edit_label_ = edit_label_ || start_label_edit;
             return new_entity;
         });
     em.pop_undo_stack_enabled();
@@ -257,7 +261,8 @@ void create_empty_parent_entity(rtti::context& ctx, entt::handle child_entity)
                         new_entity.get<transform_component>().set_parent(current_parent, false);
                     }
                     *created_uh = entt::make_uhandle(new_entity);
-                    start_editing_label(ctx, new_entity);
+                    em.select_within_step({new_entity});
+                    edit_label_ = true;
                     return new_entity;
                 });
         });
@@ -412,11 +417,16 @@ void create_terrain_entity(rtti::context& ctx, entt::handle parent_entity)
 // Drag and Drop Operations
 // ============================================================================
 
-auto process_drag_drop_source(entt::handle entity) -> bool
+auto process_drag_drop_source(rtti::context& ctx, entt::handle entity) -> bool
 {
     if(entity && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
     {
         ImGui::TextUnformatted(entity_panel::get_entity_name(entity).c_str());
+        const size_t count = editor_actions::get_dragged_entities(ctx, entity).size();
+        if(count > 1)
+        {
+            ImGui::TextDisabled("and %d more", int(count - 1));
+        }
         ImGui::SetDragDropPayload("entity", &entity, sizeof(entity));
         ImGui::EndDragDropSource();
         return true;
@@ -425,24 +435,14 @@ auto process_drag_drop_source(entt::handle entity) -> bool
     return false;
 }
 
-/// What a row's menu or drag acts on: the selection when the row is part of it, else the row alone.
-auto get_row_targets(editing_manager& em, entt::handle entity) -> std::vector<entt::handle>
-{
-    if(em.is_selected(entity))
-    {
-        return em.try_get_selections_as_copy<entt::handle>();
-    }
-    return {entity};
-}
-
 void handle_entity_drop(rtti::context& ctx, entt::handle target_entity, entt::handle dropped_entity)
 {
     auto& em = ctx.get_cached<editing_manager>();
     // The whole drop is one undo step, however many entities it moves.
     auto action = std::make_shared<composite_action_t>();
-    for(const auto& moved : get_row_targets(em, dropped_entity))
+    for(const auto& moved : editor_actions::get_dragged_entities(ctx, dropped_entity))
     {
-        if(moved && moved.all_of<transform_component>())
+        if(moved != target_entity)
         {
             action->add_sub_action(
                 std::make_shared<transform_set_parent_action_t>(moved,
@@ -458,26 +458,23 @@ void handle_entity_drop(rtti::context& ctx, entt::handle target_entity, entt::ha
     em.queue_action(target_entity ? "Set Parent" : "Remove Parent", std::move(action));
 }
 
-void handle_mesh_drop(rtti::context& ctx, entt::handle parent_entity, const std::string& absolute_path)
+/// Makes an entity under the parent of each model and prefab the drag of the asset at the path carries.
+void handle_placeable_drop(rtti::context& ctx, entt::handle parent_entity, const fs::path& dropped_path)
 {
-    queue_create_with_parent(ctx, parent_entity, "Drop Mesh",
-        [absolute_path](rtti::context& ctx, scene& scn) -> entt::handle
+    editor_actions::queue_create_from_assets(
+        ctx,
+        editor_actions::get_action_entries(ctx, dropped_path),
+        [&ctx, parent_uh = entt::make_uhandle(parent_entity)](scene& scn, const std::string& key, bool is_prefab)
         {
-            std::string key = fs::convert_to_protocol(fs::path(absolute_path)).generic_string();
-            return defaults::create_mesh_entity_at(ctx, scn, key);
-        },
-        false);
-}
-
-void handle_prefab_drop(rtti::context& ctx, entt::handle parent_entity, const std::string& absolute_path)
-{
-    queue_create_with_parent(ctx, parent_entity, "Drop Prefab",
-        [absolute_path](rtti::context& ctx, scene& scn) -> entt::handle
-        {
-            std::string key = fs::convert_to_protocol(fs::path(absolute_path)).generic_string();
-            return defaults::create_prefab_at(ctx, scn, key);
-        },
-        false);
+            const auto entity = is_prefab ? defaults::create_prefab_at(ctx, scn, key)
+                                          : defaults::create_mesh_entity_at(ctx, scn, key);
+            const auto parent = parent_uh.resolve();
+            if(entity && parent)
+            {
+                entity.get<transform_component>().set_parent(parent, false);
+            }
+            return entity;
+        });
 }
 
 /// Takes what is dropped on the entity, or on the scene itself for a null entity: it becomes the
@@ -506,25 +503,18 @@ void accept_drop_payloads(rtti::context& ctx, entt::handle entity)
         }
     }
 
-    // Handle mesh drag and drop
-    for(const auto& type : ex::get_suported_formats<mesh>())
+    // Handle mesh and prefab drag and drop
+    for(const auto* formats : {&ex::get_suported_formats<mesh>(), &ex::get_suported_formats<prefab>()})
     {
-        auto mesh_payload = ImGui::AcceptDragDropPayload(type.c_str());
-        if(mesh_payload != nullptr)
+        for(const auto& type : *formats)
         {
-            std::string absolute_path(reinterpret_cast<const char*>(mesh_payload->Data), std::size_t(mesh_payload->DataSize));
-            handle_mesh_drop(ctx, entity, absolute_path);
-        }
-    }
-
-    // Handle prefab drag and drop
-    for(const auto& type : ex::get_suported_formats<prefab>())
-    {
-        auto prefab_payload = ImGui::AcceptDragDropPayload(type.c_str());
-        if(prefab_payload != nullptr)
-        {
-            std::string absolute_path(reinterpret_cast<const char*>(prefab_payload->Data), std::size_t(prefab_payload->DataSize));
-            handle_prefab_drop(ctx, entity, absolute_path);
+            const auto* asset_payload = ImGui::AcceptDragDropPayload(type.c_str());
+            if(asset_payload != nullptr)
+            {
+                std::string absolute_path(reinterpret_cast<const char*>(asset_payload->Data),
+                                          std::size_t(asset_payload->DataSize));
+                handle_placeable_drop(ctx, entity, absolute_path);
+            }
         }
     }
 }
@@ -552,7 +542,7 @@ void process_scene_drop_target(rtti::context& ctx, const ImRect& rect)
 
 void check_drag(rtti::context& ctx, entt::handle entity)
 {
-    if(!process_drag_drop_source(entity))
+    if(!process_drag_drop_source(ctx, entity))
     {
         process_drag_drop_target(ctx, entity);
     }
@@ -800,16 +790,11 @@ void draw_entity_context_menu(rtti::context& ctx, imgui_panels* panels, entt::ha
 
             if(ImGui::MenuItemIcon(ICON_MDI_PENCIL, "Rename", ImGui::GetKeyName(shortcuts::rename_item)))
             {
-                auto& em = ctx.get_cached<editing_manager>();
-                em.queue_action<untracked_editor_state_action_t>("Rename Entity",
-                    [ctx, entity]() mutable
-                    {
-                        start_editing_label(ctx, entity);
-                    });
+                queue_rename(ctx, entity);
             }
 
             auto& em = ctx.get_cached<editing_manager>();
-            const auto targets = get_row_targets(em, entity);
+            const auto targets = editor_actions::get_action_entities(ctx, entity);
             entity_panel::draw_clipboard_menu_items(ctx, targets, entity);
 
             if(ImGui::MenuItemIcon(ICON_MDI_DELETE, "Delete", ImGui::GetKeyName(shortcuts::delete_item)))
@@ -819,7 +804,7 @@ void draw_entity_context_menu(rtti::context& ctx, imgui_panels* panels, entt::ha
 
             if(ImGui::MenuItemIcon(ICON_MDI_CROSSHAIRS_GPS, "Focus", ImGui::GetKeyName(shortcuts::focus_selected)))
             {
-                panels->get_scene_panel().focus_entities(panels->get_scene_panel().get_camera(), {entity});
+                panels->get_scene_panel().focus_entities(panels->get_scene_panel().get_camera(), targets);
             }
 
             const bool has_models = std::any_of(targets.begin(),
@@ -904,7 +889,27 @@ struct hierarchy_draw_context
     rtti::context& ctx;
     imgui_panels* panels{};
     const hierarchy_search& search;
+    entt::dense_set<entt::entity> selected;
+
+    auto is_selected(entt::handle entity) const -> bool
+    {
+        return selected.contains(entity.entity());
+    }
 };
+
+/// The selected entities of the scene.
+auto collect_selected_entities(editing_manager& em, const scene& shown) -> entt::dense_set<entt::entity>
+{
+    entt::dense_set<entt::entity> entities;
+    for(const entt::handle* selected : em.try_get_selections_as<entt::handle>())
+    {
+        if(selected != nullptr && selected->registry() == shown.registry.get())
+        {
+            entities.insert(selected->entity());
+        }
+    }
+    return entities;
+}
 
 auto calc_hierarchy_table_pixels(float font_units) -> float
 {
@@ -1003,9 +1008,37 @@ void set_entity_tooltip(entt::handle entity)
     }
 }
 
-void handle_entity_selection(rtti::context& ctx, entt::handle entity)
+/// What the rows are selected as, in their order, without those a search shows only for what is under them; the row of
+/// @p always_kept stays.
+auto collect_selectable_rows(const std::vector<hierarchy_row>& rows,
+                             const hierarchy_search& search,
+                             entt::handle always_kept = {}) -> std::vector<entt::meta_any>
 {
+    std::vector<entt::meta_any> objects;
+    objects.reserve(rows.size());
+    for(const auto& row : rows)
+    {
+        if(row.entity == always_kept || search.is_match(row.entity.entity()))
+        {
+            objects.emplace_back(row.entity);
+        }
+    }
+    return objects;
+}
+
+/// Selects what a click on the row of the entity does: with Shift the rows from the last one clicked without it.
+void handle_entity_selection(const hierarchy_draw_context& draw_ctx,
+                             const std::vector<hierarchy_row>& rows,
+                             entt::handle entity)
+{
+    rtti::context& ctx = draw_ctx.ctx;
     auto& em = ctx.get_cached<editing_manager>();
+    if(ImGui::GetIO().KeyShift)
+    {
+        stop_editing_label(ctx, entity);
+        em.select_range(collect_selectable_rows(rows, draw_ctx.search, entity), entity, ImGui::GetIO().KeyCtrl);
+        return;
+    }
     auto mode = em.get_select_mode();
     em.queue_action<untracked_editor_state_action_t>("Select Entity",
         [&ctx, entity, mode]() mutable
@@ -1014,24 +1047,6 @@ void handle_entity_selection(rtti::context& ctx, entt::handle entity)
             auto& em = ctx.get_cached<editing_manager>();
             em.select(entity, mode);
         });
-}
-
-void handle_entity_keyboard_shortcuts(rtti::context& ctx, imgui_panels* panels, entt::handle entity)
-{
-    if(ImGui::IsItemKeyPressed(shortcuts::rename_item))
-    {
-        auto& em = ctx.get_cached<editing_manager>();
-        em.queue_action<untracked_editor_state_action_t>("Rename Entity",
-            [&ctx, entity]() mutable
-            {
-                start_editing_label(ctx, entity);
-            });
-    }
-
-    if(ImGui::IsItemKeyPressed(shortcuts::focus_selected))
-    {
-        panels->get_scene_panel().focus_entities(panels->get_scene_panel().get_camera(), {entity});
-    }
 }
 
 void handle_entity_mouse_interactions(rtti::context& ctx, imgui_panels* panels, entt::handle entity, bool is_item_clicked_middle, bool is_item_double_clicked_left)
@@ -1170,8 +1185,8 @@ void collect_scene_rows(entt::registry& registry,
     collect_sibling_rows(search, storage_seed, roots, 0, -1, rows);
 }
 
-/// The rows drawn wherever they are: the focused one scrolls itself into view, and the selected
-/// ones take the keyboard shortcuts and the rename field.
+/// The rows drawn wherever they are: the focused one scrolls itself into view, and the active one takes the rename
+/// field.
 void include_pinned_rows(rtti::context& ctx,
                          const entt::registry& registry,
                          const std::vector<hierarchy_row>& rows,
@@ -1179,12 +1194,10 @@ void include_pinned_rows(rtti::context& ctx,
 {
     auto& em = ctx.get_cached<editing_manager>();
     std::unordered_set<entt::entity> pinned;
-    for(const entt::handle* selected : em.try_get_selections_as<entt::handle>())
+    const auto* active = em.try_get_active_selection_as<entt::handle>();
+    if(active != nullptr && active->registry() == &registry)
     {
-        if(selected != nullptr && selected->registry() == &registry)
-        {
-            pinned.insert(selected->entity());
-        }
+        pinned.insert(active->entity());
     }
     const auto* focus = em.try_get_active_focus_as<entt::handle>();
     if(focus != nullptr && focus->registry() == &registry)
@@ -1393,7 +1406,9 @@ void draw_entity_label(const hierarchy_draw_context& draw_ctx, entt::handle enti
 
 /// Everything the row's node answers to: focus, drag and drop, menu, selection and shortcuts.
 /// Call right after the node, while it is the last item.
-void handle_entity_row_input(const hierarchy_draw_context& draw_ctx, entt::handle entity)
+void handle_entity_row_input(const hierarchy_draw_context& draw_ctx,
+                             const std::vector<hierarchy_row>& rows,
+                             entt::handle entity)
 {
     rtti::context& ctx = draw_ctx.ctx;
     auto& em = ctx.get_cached<editing_manager>();
@@ -1418,13 +1433,12 @@ void handle_entity_row_input(const hierarchy_draw_context& draw_ctx, entt::handl
     const bool is_item_double_clicked_left = ImGui::IsItemDoubleClicked(ImGuiMouseButton_Left);
     if(is_item_released_left || is_item_focus_changed)
     {
-        handle_entity_selection(ctx, entity);
+        handle_entity_selection(draw_ctx, rows, entity);
     }
 
-    if(em.is_selected(entity))
+    if(draw_ctx.is_selected(entity))
     {
         handle_entity_mouse_interactions(ctx, draw_ctx.panels, entity, is_item_clicked_middle, is_item_double_clicked_left);
-        handle_entity_keyboard_shortcuts(ctx, draw_ctx.panels, entity);
     }
 }
 
@@ -1432,12 +1446,11 @@ void handle_entity_row_input(const hierarchy_draw_context& draw_ctx, entt::handl
 void draw_entity_name_cell(const hierarchy_draw_context& draw_ctx, const std::vector<hierarchy_row>& rows, int index)
 {
     rtti::context& ctx = draw_ctx.ctx;
-    auto& em = ctx.get_cached<editing_manager>();
     const hierarchy_row& row = rows[index];
     const entt::handle entity = row.entity;
     const ImVec2 cell_min = ImGui::GetCursorScreenPos();
     const float cell_max_x = cell_min.x + ImGui::GetContentRegionAvail().x;
-    const bool is_selected = em.is_selected(entity);
+    const bool is_selected = draw_ctx.is_selected(entity);
     if(draw_ctx.search.is_active)
     {
         ImGui::SetNextItemOpen(true, ImGuiCond_Always);
@@ -1451,7 +1464,7 @@ void draw_entity_name_cell(const hierarchy_draw_context& draw_ctx, const std::ve
     const float node_max_y = ImGui::GetItemRectMax().y;
     ImGui::PopStyleColor(HIERARCHY_ROW_STYLE_COLORS);
     set_entity_tooltip(entity);
-    handle_entity_row_input(draw_ctx, entity);
+    handle_entity_row_input(draw_ctx, rows, entity);
     draw_entity_tree_lines(rows, index, cell_min, node_max_y);
 
     const bool has_open_prefab = is_prefab_instance_root(entity);
@@ -2012,7 +2025,7 @@ void hierarchy_panel::draw_scene_table(rtti::context& ctx, scene& target_scene)
 void hierarchy_panel::draw_scene_rows(rtti::context& ctx, scene& target_scene)
 {
     auto& em = ctx.get_cached<editing_manager>();
-    const hierarchy_draw_context draw_ctx{ctx, parent_, search_};
+    const hierarchy_draw_context draw_ctx{ctx, parent_, search_, collect_selected_entities(em, target_scene)};
     const std::string scene_name = get_scene_display_name(em, &target_scene);
     // The frame padding sets the height of the tree nodes, one row, and the room around the arrow.
     const float frame_padding_y = ImFloor((hierarchy_cells::get_row_height() - ImGui::GetFontSize()) * 0.5f);
@@ -2103,12 +2116,31 @@ void hierarchy_panel::handle_panel_shortcuts(rtti::context& ctx)
         return;
     }
     auto& em = ctx.get_cached<editing_manager>();
+    if(ImGui::IsCombinationKeyPressed(shortcuts::select_all))
+    {
+        select_all_rows(ctx);
+    }
     const auto selections = em.try_get_selections_as_copy<entt::handle>();
     if(ImGui::IsKeyPressed(shortcuts::delete_item) && !selections.empty())
     {
         delete_entities(selections);
     }
+    if(ImGui::IsKeyPressed(shortcuts::rename_item, false) && !selections.empty())
+    {
+        queue_rename(ctx, selections.back());
+    }
+    if(ImGui::IsKeyPressed(shortcuts::focus_selected, false) && !selections.empty())
+    {
+        auto& scene_view = parent_->get_scene_panel();
+        scene_view.focus_entities(scene_view.get_camera(), selections);
+    }
     handle_entity_shortcuts(ctx, selections);
+}
+
+void hierarchy_panel::select_all_rows(rtti::context& ctx) const
+{
+    const auto objects = collect_selectable_rows(rows_, search_);
+    ctx.get_cached<editing_manager>().select_objects(objects, fmt::format("All ({})", objects.size()));
 }
 
 } // namespace unravel

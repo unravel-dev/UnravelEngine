@@ -132,6 +132,8 @@ struct content_browser_item
     /// warning in place of its thumbnail, and its tooltip says so with those errors.
     hpp::optional<std::vector<std::string>> compile_failure;
     bool is_selected{};
+    /// The active one of the selection, which the rename shortcut is for.
+    bool is_active{};
     bool is_focused{};
     /// Width of the card in pixels.
     float size{};

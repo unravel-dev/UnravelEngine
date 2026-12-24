@@ -29,6 +29,8 @@ struct editing_manager
     struct selection
     {
         std::vector<entt::meta_any> objects{entt::meta_any{}};
+        /// Where a range starts (select_range): the object a click without Shift selected last.
+        entt::meta_any anchor;
     };
 
     struct focused
@@ -346,37 +348,40 @@ struct editing_manager
     template<typename T>
     void unselect(const T& entry)
     {
-        // Capture the old selection state before making changes
-        std::vector<entt::meta_any> old_selection = selection_data.objects;
-        
-        // Perform the unselect operation
+        const std::vector<entt::meta_any> old_selection = selection_data.objects;
         unselect_impl(entry);
-        
-        // Capture the new selection state and create action
-        std::vector<entt::meta_any> new_selection = selection_data.objects;
-        
-        // Only create action if selection actually changed
-        bool selection_changed = old_selection.size() != new_selection.size();
-        if (!selection_changed && !old_selection.empty())
-        {
-            // Check if contents are different
-            for (size_t i = 0; i < old_selection.size() && !selection_changed; ++i)
-            {
-                if (i >= new_selection.size() || old_selection[i] != new_selection[i])
-                {
-                    selection_changed = true;
-                    break;
-                }
-            }
-        }
-
-        if (selection_changed)
-        {
-            push_undo_stack_enabled(true);
-            queue_action("Unselect", std::make_shared<selection_action_t>(this, old_selection, new_selection, false));
-            pop_undo_stack_enabled();
-        }
+        queue_selection_step("Unselect", old_selection, false);
     }
+
+    /**
+     * @brief Selects entities, assets, folders and files as one step; the last one becomes the active one.
+     * @param objects Entity handles, asset handles or paths, as the panels select them.
+     * @param is_added Whether they join what is selected instead of replacing it.
+     */
+    void select_objects(const std::vector<entt::meta_any>& objects, const std::string& hint, bool is_added = false);
+
+    /**
+     * @brief Selects a range of a list as Shift+click does: from the object selected last without Shift, or the active
+     *        one when that is not selected any more, to @p clicked, both included. @p clicked alone when the list does
+     *        not show where the range starts.
+     * @param shown What the list shows, in its order.
+     * @param is_added Whether the range joins what is selected instead of replacing it.
+     */
+    void select_range(const std::vector<entt::meta_any>& shown, const entt::meta_any& clicked, bool is_added = false);
+
+    /// Takes every selected object @p is_left_out accepts out of the selection, as one step.
+    template<typename Predicate>
+    void unselect_if(const Predicate& is_left_out)
+    {
+        const std::vector<entt::meta_any> old_selection = selection_data.objects;
+        std::erase_if(selection_data.objects, is_left_out);
+        sanity_check_selection_data();
+        queue_selection_step("Unselect", old_selection, false);
+    }
+
+    /// Selects entities as part of the action that runs, such as the one that makes them: a selection step of its own
+    /// would make the first undo take back that alone.
+    void select_within_step(const std::vector<entt::handle>& entities);
 
     template<typename T>
     void select(const T& entry, select_mode mode = select_mode::normal, std::string hint = "")
@@ -396,36 +401,9 @@ struct editing_manager
                 }
             }
         }
-        // Capture the old selection state before making changes
-        std::vector<entt::meta_any> old_selection = selection_data.objects;
-        
-        // Perform the select operation
+        const std::vector<entt::meta_any> old_selection = selection_data.objects;
         select_impl(entry, mode);
-        
-        // Capture the new selection state and create action
-        std::vector<entt::meta_any> new_selection = selection_data.objects;
-        
-        // Only create action if selection actually changed
-        bool selection_changed = old_selection.size() != new_selection.size();
-        if (!selection_changed)
-        {
-            // Check if contents are different
-            for (size_t i = 0; i < old_selection.size() && !selection_changed; ++i)
-            {
-                if (i >= new_selection.size() || old_selection[i] != new_selection[i])
-                {
-                    selection_changed = true;
-                    break;
-                }
-            }
-        }
-
-        if (selection_changed)
-        {
-            push_undo_stack_enabled(true);  
-            queue_action("Select " + hint, std::make_shared<selection_action_t>(this, old_selection, new_selection, true));
-            pop_undo_stack_enabled();
-        }
+        queue_selection_step("Select " + hint, old_selection, true);
 
         // auto& ctx = engine::context();
         // auto& ui_ev = ctx.get_cached<ui_events>();
@@ -638,19 +616,10 @@ struct editing_manager
      */
     void forget_entity(entt::handle entity)
     {
-        const auto is_destroyed_with = [&](const entt::meta_any& object)
-        {
-            const auto* selected = object.try_cast<entt::handle>();
-            return selected != nullptr && *selected &&
-                   (*selected == entity || transform_component::is_parent_of(entity, *selected));
-        };
-        std::erase_if(selection_data.objects, is_destroyed_with);
-        sanity_check_selection_data();
-        if(is_destroyed_with(focused_data.object))
-        {
-            unfocus();
-        }
+        forget_entities({entity});
     }
+    /// The same for several entities of one scene, in one pass over the selection.
+    void forget_entities(const std::vector<entt::handle>& entities);
 
     // Helper method to restore selection from a snapshot (used by actions)
     void restore_selection_impl(const std::vector<entt::meta_any>& selection_snapshot)
@@ -692,6 +661,11 @@ struct editing_manager
         return selected.cast<const T&>() == entry;
     }
 
+    /// Queues the undo step from @p old_selection to what is selected now; none when nothing changed.
+    void queue_selection_step(const std::string& name, const std::vector<entt::meta_any>& old_selection, bool is_select);
+    /// Whether an object of any kind is selected.
+    auto is_object_selected(const entt::meta_any& object) const -> bool;
+
     // Internal implementation methods that perform selection without creating actions
     template<typename T>
     void select_impl(const T& entry, select_mode mode = select_mode::normal)
@@ -701,12 +675,14 @@ struct editing_manager
         {
             case select_mode::normal:
             {
+                selection_data.anchor = entry;
                 selection_data.objects.clear();
                 selection_data.objects.emplace_back(entry);
                 break;
             }
             case select_mode::ctrl:
             {
+                selection_data.anchor = entry;
                 if(!selection_data.objects.empty())
                 {
                     if(!selection_data.objects.back())

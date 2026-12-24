@@ -436,4 +436,8 @@ inline auto make_uhandle(entt::handle handle) -> uhandle
 {
     return uhandle(handle);
 }
+
+/// The entity of each of @p handles, empty where it is gone. One pass over a registry finds them all, where resolving
+/// them one by one walks it once for each.
+auto resolve_uhandles(const std::vector<uhandle>& handles) -> std::vector<entt::handle>;
 }

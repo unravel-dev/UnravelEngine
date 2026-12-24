@@ -9,6 +9,7 @@
 #include <asset_compiler/texture_target.h>
 #include <editor/assets/asset_actions.h>
 #include <editor/assets/asset_watcher.h>
+#include <editor/assets/browser_asset_types.h>
 #include <editor/deploy/deploy_pipeline.h>
 #include <editor/editing/prefab_bake.h>
 #include <editor/editing/actions/composite_action.h>
@@ -2088,14 +2089,25 @@ auto editor_actions::set_selection(rtti::context& ctx,
         }
         entities.push_back(entity);
     }
-    if(!add)
+    // An id given twice selects its entity once.
+    std::vector<entt::meta_any> objects;
+    for(const auto& entity : entities)
+    {
+        entt::meta_any object{entity};
+        if(std::find(objects.begin(), objects.end(), object) == objects.end())
+        {
+            objects.push_back(std::move(object));
+        }
+    }
+    if(!objects.empty())
+    {
+        em.select_objects(objects, fmt::format("Entities ({})", objects.size()), add);
+        // The Hierarchy opens and scrolls to it, wherever it is in the tree.
+        em.focus(objects.back());
+    }
+    else if(!add)
     {
         em.unselect();
-    }
-    for(size_t i = 0; i < entities.size(); ++i)
-    {
-        const auto mode = (!add && i == 0) ? editing_manager::select_mode::normal : editing_manager::select_mode::ctrl;
-        em.select(entities[i], mode);
     }
     return true;
 }
@@ -2104,33 +2116,6 @@ void editor_actions::clear_selection(rtti::context& ctx)
 {
     ctx.get_cached<editing_manager>().unselect();
 }
-
-namespace
-{
-/// Calls @p visit with a tag of each asset type the Content Browser shows and selects as an asset.
-template<typename Visitor>
-void for_each_browser_asset_type(Visitor&& visit)
-{
-    hpp::for_each_type<gfx::texture,
-                       gfx::shader,
-                       scene_prefab,
-                       material,
-                       physics_material,
-                       foliage_type,
-                       foliage_store,
-                       destructible,
-                       ui_tree,
-                       style_sheet,
-                       audio_clip,
-                       video_clip,
-                       mesh,
-                       prefab,
-                       animation_clip,
-                       animation_controller,
-                       font,
-                       script>(std::forward<Visitor>(visit));
-}
-} // namespace
 
 auto editor_actions::select_asset(rtti::context& ctx, const std::string& key, std::string* error, bool add) -> bool
 {
@@ -2198,6 +2183,132 @@ auto editor_actions::get_asset_key(const entt::meta_any& object) -> std::string
             }
         });
     return key;
+}
+
+auto editor_actions::get_entry_path(const entt::meta_any& object) -> fs::path
+{
+    if(const auto* path = object.try_cast<fs::path>())
+    {
+        return *path;
+    }
+    const std::string key = get_asset_key(object);
+    return key.empty() ? fs::path{} : asset_actions::resolve_asset_source_path(key);
+}
+
+auto editor_actions::get_action_entities(rtti::context& ctx, entt::handle entity) -> std::vector<entt::handle>
+{
+    auto& em = ctx.get_cached<editing_manager>();
+    return em.is_selected(entity) ? em.try_get_selections_as_copy<entt::handle>() : std::vector<entt::handle>{entity};
+}
+
+auto editor_actions::get_dragged_entities(rtti::context& ctx, entt::handle entity) -> std::vector<entt::handle>
+{
+    return transform_component::get_top_level_entities(get_action_entities(ctx, entity));
+}
+
+auto editor_actions::get_selected_entries(rtti::context& ctx, const fs::path& folder) -> std::vector<fs::path>
+{
+    // By the key's folder: only the assets in this one need their path.
+    const std::string folder_key = fs::make_path_key(fs::convert_to_protocol(folder).generic_string());
+    std::vector<fs::path> entries;
+    for(const auto& object : ctx.get_cached<editing_manager>().get_selections())
+    {
+        if(const auto* path = object.try_cast<fs::path>())
+        {
+            if(path->parent_path() == folder)
+            {
+                entries.push_back(*path);
+            }
+            continue;
+        }
+        const fs::path key(get_asset_key(object));
+        if(!key.empty() && fs::make_path_key(key.parent_path().generic_string()) == folder_key)
+        {
+            entries.push_back(folder / key.filename());
+        }
+    }
+    if(ctx.has<hub>())
+    {
+        ctx.get_cached<hub>().get_panels().get_content_browser_panel().remove_hidden_entries(ctx, entries);
+    }
+    return entries;
+}
+
+void editor_actions::unselect_entries(rtti::context& ctx, const std::vector<fs::path>& paths)
+{
+    std::set<std::string> left_out;
+    for(const auto& path : paths)
+    {
+        left_out.insert(fs::make_path_key(path.generic_string()));
+    }
+    const auto is_left_out = [&](const entt::meta_any& object)
+    {
+        // The entry itself, or a folder it lies in.
+        auto path = get_entry_path(object);
+        while(!path.empty() && left_out.count(fs::make_path_key(path.generic_string())) == 0)
+        {
+            path = path.has_relative_path() ? path.parent_path() : fs::path{};
+        }
+        return !path.empty();
+    };
+    ctx.get_cached<editing_manager>().unselect_if(is_left_out);
+}
+
+auto editor_actions::get_action_entries(rtti::context& ctx, const fs::path& path) -> std::vector<fs::path>
+{
+    auto selected = get_selected_entries(ctx, path.parent_path());
+    const bool is_selected = std::find(selected.begin(), selected.end(), path) != selected.end();
+    return is_selected ? selected : std::vector<fs::path>{path};
+}
+
+void editor_actions::queue_create_from_assets(rtti::context& ctx,
+                                              const std::vector<fs::path>& paths,
+                                              const asset_entity_factory_t& create_entity)
+{
+    struct source
+    {
+        std::string key;
+        bool is_prefab{};
+    };
+    std::vector<source> sources;
+    for(const auto& path : paths)
+    {
+        const std::string extension = path.extension().string();
+        const bool is_prefab = ex::is_format<prefab>(extension);
+        if(is_prefab || ex::is_format<mesh>(extension))
+        {
+            sources.push_back({fs::convert_to_protocol(path).generic_string(), is_prefab});
+        }
+    }
+    if(sources.empty())
+    {
+        return;
+    }
+    const std::string name = sources.size() > 1 ? fmt::format("Drop {} Assets", sources.size())
+                                                : std::string(sources.front().is_prefab ? "Drop Prefab" : "Drop Mesh");
+    auto& em = ctx.get_cached<editing_manager>();
+    const editing_manager::undo_scope undo(&em);
+    em.queue_action<create_entities_action_t>(
+        name,
+        [&ctx, sources, create_entity]() -> std::vector<entt::handle>
+        {
+            auto& em = ctx.get_cached<editing_manager>();
+            auto* active_scene = em.get_active_scene(ctx);
+            if(active_scene == nullptr)
+            {
+                return {};
+            }
+            std::vector<entt::handle> entities;
+            for(const auto& source : sources)
+            {
+                if(const auto entity = create_entity(*active_scene, source.key, source.is_prefab))
+                {
+                    entities.push_back(entity);
+                }
+            }
+            em.select_within_step(entities);
+            return entities;
+        });
 }
 
 auto editor_actions::duplicate_asset_into_project(rtti::context& ctx, const std::string& key) -> std::string

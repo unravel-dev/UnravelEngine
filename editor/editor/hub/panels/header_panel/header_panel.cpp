@@ -523,6 +523,13 @@ void header_panel::draw_menubar_child(rtti::context& ctx)
             {
                 parent_->get_scene_panel().delete_entities(selections);
             }
+            if(ImGui::MenuItemIcon(ICON_MDI_SELECT_ALL,
+                                   "Select All",
+                                   ImGui::GetKeyCombinationName(shortcuts::select_all).c_str()))
+            {
+                entity_panel::select_all_entities(ctx);
+            }
+            ImGui::SetItemTooltipEx("Selects every entity of the scene.");
             ImGui::Separator();
 
             if(ImGui::MenuItem("Editor Settings..."))

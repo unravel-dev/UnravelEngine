@@ -52,11 +52,22 @@ override paths (`unravel-prefabs`).
 - Editor timers, highlights and ImGui's `DeltaTime` use `frame_times::real`; the game clocks
   stop while paused and scale with the time scale.
 - An action that destroys entities in its own do or undo drops them from the selection with
-  `editing_manager::forget_entity`, and one that selects what it made uses
-  `restore_selection_impl`: `select` / `unselect` record undo steps of their own.
+  `editing_manager::forget_entities`, and one that selects what it made uses
+  `select_within_step`: `select` / `unselect` record undo steps of their own.
 - `load_component_state` of a transform puts back its local transform and active flag only
   (`get_component_state_paths`): its parent and children loaded alone reparent the entity to
   an entity made for the purpose.
+- A click with Shift selects a range through `editing_manager::select_range`, which takes the panel's
+  shown objects in order; the range starts at the selection's anchor, the object last clicked without
+  Shift. Selecting many at once is one `select_objects` call, one undo step.
+- A context menu, a shortcut or a drop acts on the whole selection when the row it started from is
+  selected, else on that row alone: entities come from `editor_actions::get_action_entities` (a drag's from
+  `get_dragged_entities`, without what moves along with a parent), entries of the Content Browser from
+  `get_action_entries`. Several assets dropped into a scene go through one `queue_create_from_assets`,
+  one undo step.
+- A search never changes the selection, so the Inspector keeps what it shows while the user looks for
+  something to drop into it. What it hides in the Content Browser is left out of the actions instead
+  (`get_selected_entries`).
 - Copy, cut, paste and duplicate of entities go through `entity_clipboard`; of components and
   property values through `component_clipboard`. The panels, the Edit menu and MCP share them,
   and the text document they hold (`clipboard_document`) outlives play and recompiles.

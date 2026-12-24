@@ -335,7 +335,7 @@ auto sync_script_class_name(const fs::path& script_path, const std::string& old_
  */
 auto rename_entry(const fs::path& from, const fs::path& to, std::string* error = nullptr) -> bool;
 
-/// What duplicate_entry made.
+/// What duplicate_entries made of one entry.
 struct duplicate_result
 {
     /// The copy; empty when nothing was copied.
@@ -347,13 +347,14 @@ struct duplicate_result
 };
 
 /**
- * @brief Copies a file or folder next to itself, as the Content Browser's Duplicate does.
+ * @brief Copies files and folders next to themselves, as the Content Browser's Duplicate does.
  *
- * The copy takes the first free "name (n)" name, and each file in it the import settings of its source under an id of
+ * A copy takes the first free "name (n)" name, and each file in it the import settings of its source under an id of
  * its own. A C# script takes the first free number after its name instead, and its class is renamed along; one that
  * declares other types too is refused, because a copy would define them a second time.
+ * @return One result for each path, in their order.
  */
-auto duplicate_entry(rtti::context& ctx, const fs::path& absolute_path) -> duplicate_result;
+auto duplicate_entries(rtti::context& ctx, const std::vector<fs::path>& absolute_paths) -> std::vector<duplicate_result>;
 
 /// The project's trash: <project>/editor/trash, outside the watched data folder.
 auto get_trash_directory() -> fs::path;

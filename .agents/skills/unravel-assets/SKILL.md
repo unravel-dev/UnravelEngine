@@ -33,7 +33,7 @@ Ids and `.meta`:
 
 - A source's id lives in its `.meta` (`<file>.<ext>.meta` beside it, JSON of `asset_meta`). A file
   moved or renamed without its `.meta` gets a new id, and every reference by uid breaks. Move,
-  rename, copy and delete through `asset_actions::rename_entry` / `duplicate_entry` /
+  rename, copy and delete through `asset_actions::rename_entry` / `duplicate_entries` /
   `move_to_trash` (`restore_from_trash` brings a batch back with its ids).
 - A missing `.meta` is regenerated: under `engine:` and `editor:` the id is derived from the path
   (`asset_manager::generate_metadata`), under `app:` it is random. An engine asset keeps its id
