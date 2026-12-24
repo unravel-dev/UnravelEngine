@@ -11,6 +11,8 @@ vec2 v_texcoord0
 #include "common.sh"
 
 SAMPLER2D(s_input, 0);
+/// x: what the source's colour is multiplied by; y: 1 writes alpha 1 whatever the source's alpha holds.
+uniform vec4 u_blit_params;
 
 void main()
 {
@@ -18,5 +20,5 @@ void main()
 #if BLIT_SRGB_DECODE
 	color.rgb = toLinearAccurate(saturate(color.rgb));
 #endif
-	gl_FragColor = color;
+	gl_FragColor = vec4(color.rgb * u_blit_params.x, mix(color.a, 1.0, u_blit_params.y));
 }

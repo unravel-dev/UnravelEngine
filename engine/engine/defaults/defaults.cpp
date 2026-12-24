@@ -661,7 +661,7 @@ void emplace_disabled_volume_effects(entt::handle volume)
 }
 
 /// Quality scale the showcase preset runs the GI's heaviest stages at; 1 is the component's default.
-constexpr float SHOWCASE_GI_QUALITY = 1.0f;
+constexpr float SHOWCASE_GI_QUALITY = 2.0f;
 
 /// Which post-process effects a quality preset turns on, and the quality the heaviest of them run
 /// at. Every effect a volume can carry is listed, so a preset's result does not depend on the

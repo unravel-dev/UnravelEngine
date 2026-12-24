@@ -6,6 +6,8 @@
  *   <build-dir>/bin/unravel-tests --suite "feature limits"
  *
  * What it pins:
+ *   - pipeline::hand_view_over_to_gi fades a view's own effects out before the GI that replaces them fades in, and
+ *     leaves alone those the GI does not replace;
  *   - pipeline::apply_feature_limits leaves a run as it is under the default limits, clears the hooks of
  *     the effects a limit turns off (global illumination, SSR, SSIL, both ambient occlusion passes, bloom),
  *     gives a view asking for temporal AA FXAA under an FXAA limit and no AA under none, and records the
@@ -32,6 +34,7 @@
 #include <serialization/sparse_document.h>
 
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <string>
 
@@ -112,6 +115,51 @@ void test_anti_aliasing_limits()
     rendering::pipeline::apply_feature_limits(params, limits);
     check(!params.fill_taa_params && !params.apply_taa_params && !params.fill_fxaa_params,
                  "under no anti-aliasing neither temporal AA nor FXAA runs");
+}
+
+/// Over a volume's blend the view's own effects reach nothing where the GI starts from nothing.
+void test_gi_hand_over()
+{
+    std::printf("test_gi_hand_over\n");
+    const auto hand_over = [](float gi_weight, const std::function<void(gi_settings&)>& fill_gi)
+    {
+        auto params = make_run_asking_for_everything();
+        params.fill_gi_params = fill_gi;
+        params.weights.gi = gi_weight;
+        params.weights.ssr = 0.8f;
+        rendering::pipeline::hand_view_over_to_gi(params);
+        return params;
+    };
+    const auto replaces_all = [](gi_settings& gi)
+    {
+        gi.reflections.enabled = true;
+        gi.ambient_occlusion.enabled = true;
+    };
+    const auto replaces_diffuse = [](gi_settings& gi)
+    {
+        gi.reflections.enabled = false;
+        gi.ambient_occlusion.enabled = false;
+    };
+
+    const auto quarter = hand_over(0.25f, replaces_all);
+    check(!quarter.fill_gi_params, "in the first half of the blend the GI does not run");
+    check_near(quarter.weights.ssil, 0.5f, 1e-5f, "and SSIL fades out");
+    check_near(quarter.weights.ssr, 0.4f, 1e-5f, "as SSR does, from the weight it has");
+    check_near(quarter.weights.screen_ao, 0.5f, 1e-5f, "and the ambient occlusion");
+    const auto before = hand_over(0.4999f, replaces_all);
+    check(before.weights.ssil < 0.001f && before.weights.ssr < 0.001f && before.weights.screen_ao < 0.001f,
+          "at half nothing is left of them");
+    const auto after = hand_over(0.5f, replaces_all);
+    check(after.fill_gi_params && after.weights.gi < 0.001f, "and the GI starts from nothing");
+    check_near(hand_over(0.75f, replaces_all).weights.gi, 0.5f, 1e-5f, "over the second half it fades in");
+    const auto whole = hand_over(1.0f, replaces_all);
+    check(whole.fill_gi_params && whole.weights.gi == 1.0f && whole.weights.ssr == 0.8f, "a GI that is all there is left alone");
+
+    const auto diffuse = hand_over(0.25f, replaces_diffuse);
+    check_near(diffuse.weights.ssr, 0.8f, 1e-5f, "a GI without reflections leaves SSR alone");
+    check_near(diffuse.weights.screen_ao, 1.0f, 1e-5f, "and one without occlusion the ambient occlusion");
+    const auto not_allowed = hand_over(0.25f, {});
+    check(not_allowed.weights.ssil == 1.0f && not_allowed.weights.ssr == 0.8f, "nothing fades for a GI the run may not use");
 }
 
 void test_limited_lights()
@@ -237,6 +285,7 @@ void run_feature_limits_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_default_limits());
     RUN_CASE(test_effects_turned_off());
     RUN_CASE(test_anti_aliasing_limits());
+    RUN_CASE(test_gi_hand_over());
     RUN_CASE(test_limited_lights());
     RUN_CASE(test_shadow_filtering_limit());
     RUN_CASE(test_settings_round_trip());

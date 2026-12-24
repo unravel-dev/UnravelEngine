@@ -324,6 +324,8 @@ public:
         /// Camera runs: the post-process materials the volumes and the camera run, each with its blended weight and
         /// parameters, in the order they run (resolve_post_process_materials).
         std::vector<post_process_material_draw> post_process_materials;
+        /// Camera runs: how much of the traced effects the volumes turn on (resolve_post_process_volumes).
+        effect_weights weights;
 
         /// Camera runs: the fraction of the render resolution the scene renders at, from MIN_RENDER_SCALE to 1.
         /// The finished scene is resampled into the output, at the camera's viewport size.
@@ -385,6 +387,15 @@ public:
      * takes over when the device runs it), ASSAO and auto exposure (the camera keeps its fixed exposure).
      */
     static void apply_feature_support(run_params& params, const render_feature_support& support);
+
+    /**
+     * @brief Passes a view from its screen-space effects to the GI that replaces them, while the volumes turn the GI on
+     * only partly: over the first half of its weight SSIL, and the SSR and ambient occlusion it has its own of, fade
+     * out and the GI does not run; over the second half the GI fades in. Never both, which would cost both.
+     *
+     * After the limits and the support, so that nothing fades out for a GI that will not run.
+     */
+    static void hand_view_over_to_gi(run_params& params);
 
     /**
      * @brief Makes `params` a run that finishes with the light the camera sees (run_params::finishes_with_scene_light):
@@ -514,11 +525,13 @@ public:
      * @brief Draws the world-space UI documents and texts over the finished scene.
      * @param output The finished scene's color with its depth attached: the elements are drawn into the
      *        color and depth tested against the scene.
+     * @param render_mask The layers the view draws.
      */
     virtual void run_ui_pass(scene& scn,
-                         const camera& camera,
-                         gfx::render_view& rview,
-                         const gfx::frame_buffer::ptr& output);
+                             const camera& camera,
+                             gfx::render_view& rview,
+                             const gfx::frame_buffer::ptr& output,
+                             const layer_mask& render_mask);
 
     /**
      * @brief Draws the particles over the lit scene.

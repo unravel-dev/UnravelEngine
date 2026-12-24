@@ -246,6 +246,15 @@ public:
     /// reflections do not write every pixel this frame.
     void clear_traced_reflections();
 
+    /// Moves RBUFFER toward no traced radiance until @p weight of the traced reflections is left: the probe layer
+    /// shows through the rest.
+    void fade_traced_reflections(gfx::render_view& rview, float weight);
+
+    /// Mixes the GI's rough specular, the untraced layer of a view the GI reflections own, into PBUFFER by @p weight
+    /// while the GI is not all there is (get_probe_layer_inputs then reads PBUFFER). After the GI reflections, which
+    /// read the probes from it.
+    void fade_in_rough_reflections(gfx::render_view& rview, float weight);
+
     /**
      * @brief The current run's reflection buffer @p name, borrowed at the render size when a layer first writes it.
      *
@@ -457,6 +466,10 @@ public:
     /// float buffers and GI with its reflections enabled. SSR and the reflection probes then step aside (no
     /// other specular composites under the GI's).
     auto gi_reflections_own_view(const run_params& rparams) -> bool;
+
+    /// Whether the GI reflections leave the view no use for the scene's local reflection probes: they own the view and
+    /// are all there is. While the volumes fade them in, the probes still give the rest.
+    auto gi_reflections_replace_probes(const run_params& rparams) -> bool;
     /// Whether SSR traces this view: a camera run with the probe stack and SSR on, unless the GI reflections own it.
     auto is_ssr_wanted(const run_params& rparams) -> bool;
     /// True when the GI's short-range AO is enabled in this view: it replaces the screen-space AO at any intensity
@@ -1889,7 +1902,7 @@ private:
 
     /// The untraced reflection layer the lighting and the reflection debug views read: the GI's rough specular
     /// history where the GI reflections wrote this run (they composite nothing else under their traced layer),
-    /// else @p pbuffer as the probe pass drew it.
+    /// else @p pbuffer as the probe pass drew it, or as fade_in_rough_reflections left it while the GI fades in.
     struct probe_layer_inputs
     {
         gfx::texture::ptr texture;

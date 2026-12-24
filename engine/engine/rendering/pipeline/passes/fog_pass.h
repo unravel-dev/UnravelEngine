@@ -304,6 +304,8 @@ public:
         std::array<float, 4> settings{};
         /// The GI's diffuse intensity; a negative one counts as 0.
         float intensity = 1.0f;
+        /// How much of the sky's light the GI's replaces: below 1 while a post-process volume fades the GI.
+        float weight = 1.0f;
         /// The GI tier: each cell traces two pairs of opposite rays a frame at Epic, one pair below.
         gi_project_settings::quality_level quality = gi_project_settings::quality_level::epic;
         /// The view's depth as a pyramid of the farthest depth under each texel (hiz_pass::run_params::farthest):

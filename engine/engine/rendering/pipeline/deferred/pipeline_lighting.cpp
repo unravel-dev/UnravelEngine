@@ -975,7 +975,10 @@ auto deferred::run_indirect_lighting_pass(const camera& camera,
     // estimate is SSIL's, whose rays resolved the screen-space visibility per pixel: it takes
     // no screen-space AO, where the GI resolve takes it below its probe lattice.
     const bool indirect_diffuse_is_ssil = indirect_diffuse_tex && !rview.tex_find("GI_RESOLVE");
-    const float indirect_params[4] = {indirect_diffuse_tex ? 1.0f : 0.0f,
+    // Where the volumes only partly turn the effect on, the environment SH answers for the rest.
+    const effect_weights& weights = current_run_->params.weights;
+    const float indirect_diffuse_weight = indirect_diffuse_is_ssil ? weights.ssil : weights.gi;
+    const float indirect_params[4] = {indirect_diffuse_tex ? indirect_diffuse_weight : 0.0f,
                                       indirect_diffuse_is_ssil ? 1.0f : 0.0f,
                                       screen_ao.multi_bounce_albedo_cap,
                                       get_gi_resolve_scale(rview)};
@@ -1028,6 +1031,37 @@ void deferred::clear_traced_reflections()
     traced_reflections_cleared_ = true;
 }
 
+void deferred::fade_traced_reflections(gfx::render_view& rview, float weight)
+{
+    if(weight >= 1.0f)
+    {
+        return;
+    }
+    blit_pass::run_params params;
+    // Opaque black is the traced clear.
+    params.input = default_textures::get().black_texture();
+    params.output = acquire_reflection_buffer("RBUFFER");
+    params.weight = 1.0f - weight;
+    blit_pass_.run(rview, params);
+}
+
+void deferred::fade_in_rough_reflections(gfx::render_view& rview, float weight)
+{
+    const auto rough_specular = rview.tex_find("GI_ROUGH_SPECULAR");
+    if(weight >= 1.0f || !rough_specular)
+    {
+        return;
+    }
+    blit_pass::run_params params;
+    params.input = rough_specular;
+    params.output = acquire_reflection_buffer("PBUFFER");
+    // It covers the whole pixel, as ResolveProbeLayer (lighting.sh) reads it from its history.
+    params.alpha = blit_pass::alpha_mode::opaque;
+    params.color_scale = get_gi_resolve_scale(rview);
+    params.weight = weight;
+    blit_pass_.run(rview, params);
+}
+
 auto deferred::get_traced_reflection_layer(gfx::render_view& rview) const -> gfx::texture::ptr
 {
     const auto& rbuffer = rview.fbo_find("RBUFFER");
@@ -1070,11 +1104,12 @@ void deferred::run_reflection_probe_pass(scene& scn,
 
     // Collect the active probes the view uses that hold a bake: an unbaked probe's cubemap is uninitialized
     // memory, and a single NaN texel from it spreads across the frame through bloom. Where the GI reflections
-    // read the layer they own the view, and only environment probes stay in it.
+    // replace the probes, only environment probes stay in the layer, for the rays that leave the scene.
+    const bool are_probes_replaced = gi_reflections_replace_probes(current_run_->params);
     scn.registry->view<transform_component, reflection_probe_component, active_component>().each(
         [&](auto e, auto&& transform_comp_ref, auto&& probe_comp_ref, auto&& active)
         {
-            const bool is_used = reflection_probe_system::is_used_in_view(probe_comp_ref.get_probe(), is_layer_read_by_gi);
+            const bool is_used = reflection_probe_system::is_used_in_view(probe_comp_ref.get_probe(), are_probes_replaced);
             probe_comp_ref.note_view_use(is_used);
             if(!is_used)
             {
@@ -1672,6 +1707,7 @@ void deferred::run_ssr_pass(const camera& camera,
     ssr_params.pre_exposure = get_pre_exposure(rview);
 
     ssr_pass_.run(rview, ssr_params);
+    fade_traced_reflections(rview, rparams.weights.ssr);
 }
 
 void deferred::run_screen_ao_pass(const camera& camera, gfx::render_view& rview, delta_t dt, const run_params& rparams)
@@ -1719,7 +1755,8 @@ auto deferred::get_probe_layer_inputs(gfx::render_view& rview, const gfx::textur
 {
     probe_layer_inputs inputs;
     inputs.texture = pbuffer;
-    if(!gi_reflections_written_ || !pbuffer)
+    const bool is_fading_in = current_run_->params.weights.gi < 1.0f;
+    if(!gi_reflections_written_ || !pbuffer || is_fading_in)
     {
         return inputs;
     }
@@ -1733,6 +1770,7 @@ auto deferred::get_probe_layer_inputs(gfx::render_view& rview, const gfx::textur
 
 auto deferred::get_screen_ao_inputs(gfx::render_view& rview) const -> screen_ao_inputs
 {
+    const effect_weights& weights = current_run_->params.weights;
     screen_ao_inputs inputs;
     inputs.texture = default_textures::get().white_texture();
     inputs.params = {1.0f, 0.0f, 1.0f, 0.0f};
@@ -1746,7 +1784,7 @@ auto deferred::get_screen_ao_inputs(gfx::render_view& rview) const -> screen_ao_
     if(gi_ao && gi_ao_state && gi_ao_state->frame == uint32_t(gfx::get_render_frame()))
     {
         inputs.texture = gi_ao;
-        inputs.params = {gi_ao_state->intensity, 0.0f, 1.0f, 1.0f};
+        inputs.params = {gi_ao_state->intensity * weights.gi, 0.0f, 1.0f, 1.0f};
         inputs.multi_bounce_albedo_cap = gi::GI_SHORT_RANGE_AO_MAX_MULTIBOUNCE_ALBEDO;
         return inputs;
     }
@@ -1755,14 +1793,15 @@ auto deferred::get_screen_ao_inputs(gfx::render_view& rview) const -> screen_ao_
     if(gtao_tex && gtao_settings)
     {
         inputs.texture = gtao_tex;
-        inputs.params = {gtao_settings->intensity,
-                         gtao_settings->bent_normal_strength,
+        inputs.params = {gtao_settings->intensity * weights.screen_ao,
+                         gtao_settings->bent_normal_strength * weights.screen_ao,
                          gtao_settings->multi_bounce ? 1.0f : 0.0f,
                          1.0f};
     }
     else if(auto assao_tex = assao_pass_.get_ao_texture(rview))
     {
         inputs.texture = assao_tex;
+        inputs.params[0] = weights.screen_ao;
     }
     return inputs;
 }

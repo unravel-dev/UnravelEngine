@@ -77,7 +77,9 @@ A pass that needs compute, storage images, indirect work, independent blend or a
    `merge_into(result, from, contribution, is_first)` like `gtao_component`.
 2. Meta and serialization in `engine/engine/meta/ecs/components/`, listed in `all_components.h`.
 3. A `has_<x>` / settings pair in `resolved_post_process_settings` (`volume_resolver.h`) and its accumulation in
-   `resolve_post_process_volumes` (`volume_resolver.cpp`).
+   `resolve_post_process_volumes` (`volume_resolver.cpp`), with an `effect_fade` so the effect grows from nothing where
+   its volume begins: a `fade_<x>` that scales its strength, or a weight in `effect_weights`. An effect that a GI view
+   replaces with its own joins `pipeline::hand_view_over_to_gi`, or it switches off at once where a GI volume begins.
 4. In `pipeline.cpp`: the camera-entity fallback and the resolved-volume branch of `create_run_params` both fill
    `fill_<x>_params`; `apply_feature_support` drops it on a device without the feature.
 5. In the scene presets: `engine/engine/defaults/defaults.cpp` (`set_volume_effect_enabled`) when new scenes get it.

@@ -170,7 +170,8 @@ GI ([gi.md](gi.md) holds the contracts, frame order, quality rules and measuring
 
 - A GI view owns its reflections and AO: SSR steps aside for the GI reflections, GTAO / ASSAO for the GI
   short-range AO, and the indirect pass takes `GI_RESOLVE` over SSIL by its presence alone. Its volumetric fog takes
-  the GI's light in place of the sky's while the Fog's Global Illumination is on ([gi.md](gi.md)).
+  the GI's light in place of the sky's while the Fog's Global Illumination is on ([gi.md](gi.md)). Where volumes turn the
+  GI on only partly, `pipeline::hand_view_over_to_gi` fades the view's own effects out before the GI fades in.
 - `camera::get_frustum()` is TAA-jittered: a cache keyed on it never holds with TAA on; key on the unjittered
   projection.
 
@@ -229,7 +230,10 @@ finish_run_batches            packs the skinning palette rows the run reserved
   camera entries last), ping-ponging between two targets of the location's format; the last writes back through a
   colour-only frame buffer, since the location's own may hold the depth the materials read.
 - Post-processing settings are ECS volume components (`engine/engine/rendering/ecs/components/`) merged by
-  priority and blend weight in `volume_resolver.cpp`; a camera without volumes uses its own components.
+  priority and blend weight in `volume_resolver.cpp`; a camera without volumes uses its own components. An effect
+  that only some volumes hold fades by its strength: by its settings (`fade_bloom`, `fade_fog`, ...), or, for SSR, SSIL and
+  GI, by `run_params::weights` where the pass's result joins the image. Auto exposure, tone mapping, FXAA and TAA
+  switch.
 - The editor's Scene and Game panels run the same pipeline into viewport frame buffers; ImGui, gizmos and the
   stats overlay draw outside it and are not in the scene's counts. Classify a visual bug first: pipeline
   output, editor overlay, or play-mode Game view.

@@ -1,8 +1,11 @@
 #include "blit_pass.h"
 #include "pass_helpers.h"
 #include <engine/assets/asset_manager.h>
+#include <engine/rendering/particles/ps/particle_draw_state.h>
 #include <graphics/render_pass.h>
 #include <graphics/texture.h>
+
+#include <array>
 
 namespace unravel
 {
@@ -42,9 +45,10 @@ auto blit_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::f
         pass.set_view_rect(uint16_t(rect.left), uint16_t(rect.top), uint16_t(rect.width()), uint16_t(rect.height()));
     }
     // A copy that is not blended draws every pixel of the output: a clear instead of a load spares a tile-based GPU
-    // reading the old contents. An opaque copy takes its alpha from the clear and writes colour alone.
-    const bool blends = params.alpha == alpha_mode::premultiplied_over;
-    if(params.alpha == alpha_mode::opaque || (fills_output && !blends))
+    // reading the old contents.
+    const bool mixes = params.alpha != alpha_mode::premultiplied_over && params.weight < 1.0f;
+    const bool blends = params.alpha == alpha_mode::premultiplied_over || mixes;
+    if(fills_output && !blends)
     {
         pass.clear(BGFX_CLEAR_COLOR, 0x000000ff, 1.0f, 0);
     }
@@ -56,16 +60,27 @@ auto blit_pass::run(gfx::render_view& rview, const run_params& params) -> gfx::f
         return actual_output;
     }
     gfx::set_texture(blit_program_.s_input, 0, input);
+    const std::array<float, 4> blit_params{params.color_scale,
+                                           params.alpha == alpha_mode::opaque ? 1.0f : 0.0f,
+                                           0.0f,
+                                           0.0f};
+    gfx::set_uniform(blit_program_.u_blit_params, blit_params.data());
 
     auto topology = gfx::clip_quad(1.0f);
 
-    // Render state: write RGB, and A unless the copy is opaque; no depth.
-    uint64_t state = topology | BGFX_STATE_WRITE_RGB | (params.alpha == alpha_mode::opaque ? 0 : BGFX_STATE_WRITE_A);
-    if(blends)
+    // Render state: write colour and alpha, no depth.
+    uint64_t state = topology | BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
+    uint32_t blend_factor = 0;
+    if(mixes)
+    {
+        state |= BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_FACTOR, BGFX_STATE_BLEND_INV_FACTOR);
+        blend_factor = ps_soa::get_blend_factor_rgba(params.weight);
+    }
+    else if(blends)
     {
         state |= BGFX_STATE_BLEND_NORMAL;
     }
-    bgfx::setState(state);
+    bgfx::setState(state, blend_factor);
 
     bgfx::submit(pass.id, program.native_handle());
 

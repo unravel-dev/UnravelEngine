@@ -430,7 +430,7 @@ void deferred::capture_reflection_probes(const run_context& run)
     // A run outside the frame's budget (an asset preview) bakes its probes whole in this render.
     probe_face_budget own_budget = probe_face_budget::unlimited();
     auto& budget = run.params.shares_probe_face_budget ? reflection_probe_system::get_face_budget() : own_budget;
-    build_reflections(run.scn, run.cam, run.dt, run.params.limits, budget, gi_reflections_own_view(run.params));
+    build_reflections(run.scn, run.cam, run.dt, run.params.limits, budget, gi_reflections_replace_probes(run.params));
 }
 
 void deferred::prepare_passes(const run_context& run)
@@ -784,7 +784,7 @@ void deferred::render_overlays(const run_context& run,
                                const gfx::frame_buffer::ptr& color,
                                const gfx::frame_buffer::ptr& color_depth)
 {
-    run_ui_pass(run.scn, run.cam, run.rview, color_depth);
+    run_ui_pass(run.scn, run.cam, run.rview, color_depth, run.render_mask);
     run_debug_passes(run.cam, run.rview, color, run.params);
     // Whatever shaders printed this frame (nothing to draw unless one did).
     shader_print_.draw(color);

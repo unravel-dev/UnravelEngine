@@ -41,8 +41,8 @@ auto make_gi_clipmap_settings(const gi_settings& gi, bool compose_on_gpu, uint64
 }
 
 /// The GI that lights the run's volumetric fog: the distance field and lit surface cache @p params traced with, after
-/// a gather that ran (its view cache and surface cache are set).
-auto make_fog_gi_lighting(const gi_run_params& params) -> fog_pass::gi_lighting
+/// a gather that ran (its view cache and surface cache are set), in place of @p weight of the sky's light.
+auto make_fog_gi_lighting(const gi_run_params& params, float weight) -> fog_pass::gi_lighting
 {
     fog_pass::gi_lighting gi;
     gi.clipmap = &params.view_cache->get_clipmap_gpu();
@@ -51,6 +51,7 @@ auto make_fog_gi_lighting(const gi_run_params& params) -> fog_pass::gi_lighting
     gi.experiments = params.surface_cache->get_experiment_flags();
     gi.settings = gi_pass::make_settings_uniform(params.settings, params.is_being_edited);
     gi.intensity = params.settings.diffuse.intensity;
+    gi.weight = weight;
     gi.quality = params.gi_quality;
     return gi;
 }
@@ -164,6 +165,11 @@ auto deferred::gi_reflections_own_view(const run_params& rparams) -> bool
     }
     gi_settings gi;
     return resolve_gi_settings(rparams, gi) && gi.reflections.enabled;
+}
+
+auto deferred::gi_reflections_replace_probes(const run_params& rparams) -> bool
+{
+    return rparams.weights.gi >= 1.0f && gi_reflections_own_view(rparams);
 }
 
 auto deferred::run_gi_reflection_pass(gfx::render_view& rview, const gi_run_params& gather_params) -> bool
@@ -448,13 +454,18 @@ auto deferred::run_gi_pass(const camera& camera, gfx::render_view& rview, const 
         // The fog, later in the run, traces the same distance field and surface cache.
         if(result)
         {
-            fog_gi_ = ANONYMOUS::make_fog_gi_lighting(params);
+            fog_gi_ = ANONYMOUS::make_fog_gi_lighting(params, rparams.weights.gi);
         }
         // The GI reflections run after the screen probe gather, whose rough specular they composite under the
         // traced layer.
         if(result && params.has_traced_reflections)
         {
             gi_reflections_written_ = run_gi_reflection_pass(rview, params);
+            if(gi_reflections_written_)
+            {
+                fade_traced_reflections(rview, rparams.weights.gi);
+                fade_in_rough_reflections(rview, rparams.weights.gi);
+            }
         }
         // Then the front layer of the see-through surfaces with GI Reflections, tracing the same scene; its targets go
         // while no such surface is in view.

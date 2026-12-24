@@ -1339,6 +1339,7 @@ auto pipeline::create_run_params(entt::handle camera_ent, scene* scn, const came
     }
     if(resolved.has_ssr)
     {
+        params.weights.ssr = resolved.weights.ssr;
         ssr_pass::ssr_settings s = resolved.ssr;
         params.fill_ssr_params = [s](ssr_pass::run_params& p) { p.settings = s; };
     }
@@ -1349,6 +1350,7 @@ auto pipeline::create_run_params(entt::handle camera_ent, scene* scn, const came
     }
     if(resolved.has_ssil)
     {
+        params.weights.ssil = resolved.weights.ssil;
         ssil_pass::ssil_settings s = resolved.ssil;
         params.fill_ssil_params = [s](ssil_pass::run_params& p) { p.settings = s; };
     }
@@ -1359,6 +1361,7 @@ auto pipeline::create_run_params(entt::handle camera_ent, scene* scn, const came
     }
     if(resolved.has_gi)
     {
+        params.weights.gi = resolved.weights.gi;
         gi_settings s = resolved.gi;
         params.fill_gi_params = [s](gi_settings& gi)
         {
@@ -1438,6 +1441,34 @@ void pipeline::apply_feature_support(run_params& params, const render_feature_su
     }
 }
 
+void pipeline::hand_view_over_to_gi(run_params& params)
+{
+    constexpr float hand_over_weight = 0.5f;
+    const float gi_weight = params.weights.gi;
+    if(!params.fill_gi_params || gi_weight >= 1.0f)
+    {
+        return;
+    }
+    if(gi_weight >= hand_over_weight)
+    {
+        params.weights.gi = (gi_weight - hand_over_weight) / (1.0f - hand_over_weight);
+        return;
+    }
+    gi_settings gi;
+    params.fill_gi_params(gi);
+    const float remaining = 1.0f - gi_weight / hand_over_weight;
+    params.weights.ssil *= remaining;
+    if(gi.reflections.enabled)
+    {
+        params.weights.ssr *= remaining;
+    }
+    if(gi.ambient_occlusion.enabled)
+    {
+        params.weights.screen_ao *= remaining;
+    }
+    params.fill_gi_params = {};
+}
+
 void pipeline::apply_scene_light_finish(run_params& params)
 {
     params.finishes_with_scene_light = true;
@@ -1465,7 +1496,11 @@ void pipeline::apply_transparent_background(run_params& params)
     }
 }
 
-void pipeline::run_ui_pass(scene& scn, const camera& camera, gfx::render_view& rview, const gfx::frame_buffer::ptr& output)
+void pipeline::run_ui_pass(scene& scn,
+                           const camera& camera,
+                           gfx::render_view& rview,
+                           const gfx::frame_buffer::ptr& output,
+                           const layer_mask& render_mask)
 {
     APP_SCOPE_PERF("Rendering/3D Text Pass");
 
@@ -1529,6 +1564,10 @@ void pipeline::run_ui_pass(scene& scn, const camera& camera, gfx::render_view& r
                     return;
                 }
                 if(!ui_comp.draws_into_scene() && !ui_comp.framebuffer)
+                {
+                    return;
+                }
+                if(!is_on_rendered_layer(*scn.registry, e, render_mask))
                 {
                     return;
                 }
@@ -1602,6 +1641,10 @@ void pipeline::run_ui_pass(scene& scn, const camera& camera, gfx::render_view& r
     scn.registry->view<transform_component, text_component, active_component>().each(
         [&](auto e, auto&& transform_comp, auto&& text_comp, auto&& active)
         {
+            if(!is_on_rendered_layer(*scn.registry, e, render_mask))
+            {
+                return;
+            }
             const auto& world_transform = transform_comp.get_transform_global();
             auto bbox = text_comp.get_bounds();
 

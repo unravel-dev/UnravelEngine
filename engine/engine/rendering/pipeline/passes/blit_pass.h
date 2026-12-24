@@ -33,6 +33,11 @@ public:
         gfx::texture::ptr input;
         gfx::frame_buffer::ptr output;  ///< Optional destination framebuffer. If null, will be created to match input.
         alpha_mode alpha = alpha_mode::copy;
+        /// The share of the source in the result, 0 to 1, alpha included: below 1 it is mixed over what the output
+        /// holds. A source blended by its own alpha (alpha_mode::premultiplied_over) does not take it.
+        float weight = 1.0f;
+        /// What the source's colour is multiplied by.
+        float color_scale = 1.0f;
         /// Decode the source's display values to linear light, for an sRGB output whose writes encode them back to the
         /// same bytes: a camera's image copied into a Render Texture.
         bool decode_srgb = false;
@@ -54,9 +59,12 @@ private:
         void cache_uniforms()
         {
             cache_uniform(program.get(), s_input, "s_input", bgfx::UniformType::Sampler);
+            cache_uniform(program.get(), u_blit_params, "u_blit_params", bgfx::UniformType::Vec4);
         }
 
         gfx::program::uniform_ptr s_input;            ///< sampler2D uniform name = "s_input"
+        /// x: run_params::color_scale, y: 1 for alpha_mode::opaque.
+        gfx::program::uniform_ptr u_blit_params;
         std::unique_ptr<gpu_program> program;         ///< The compiled VS/FS program
         /// The program that decodes sRGB (run_params::decode_srgb).
         std::unique_ptr<gpu_program> decode_program;

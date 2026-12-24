@@ -810,7 +810,7 @@ auto fog_pass::run_volumetric(const camera& camera, gfx::render_view& rview, con
         gfx::set_texture(volumetric_.s_fog_gi_band0, LIGHTING_GI_BAND0_STAGE, has_gi ? gi.band0 : no_gi);
         gfx::set_texture(volumetric_.s_fog_gi_band1, LIGHTING_GI_BAND1_STAGE, has_gi ? gi.band1 : no_gi);
         gfx::set_uniform(volumetric_.u_fog_gi,
-                         math::vec4(math::max(params.gi.intensity, 0.0f), has_gi ? 1.0f : 0.0f, 0.0f, 0.0f));
+                         math::vec4(math::max(params.gi.intensity, 0.0f), has_gi ? params.gi.weight : 0.0f, 0.0f, 0.0f));
         const std::uint32_t jitter_index = state.frame % JITTER_SEQUENCE_LENGTH + 1u;
         const float history_weight = has_history ? math::clamp(params.config.volumetric_history, 0.0f, MAX_HISTORY_WEIGHT) : 0.0f;
         const math::vec4 jitter(get_halton(jitter_index, 2), get_halton(jitter_index, 3), get_halton(jitter_index, 5), history_weight);

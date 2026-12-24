@@ -1238,12 +1238,12 @@ auto deferred::collect_translucent_draws(const run_context& run) -> translucent_
     // A probe capture's surfaces reflect no probe: one would read the cube being written.
     if(run.is_camera_run())
     {
-        const bool gi_owns_reflections = gi_reflections_own_view(run.params);
+        const bool are_probes_replaced = gi_reflections_replace_probes(run.params);
         run.scn.registry->view<transform_component, reflection_probe_component, active_component>().each(
             [&](auto e, auto&& transform_comp, auto&& probe_comp, auto&& active)
             {
                 if(probe_comp.has_capture() && probe_comp.get_cubemap_prefiltered() &&
-                   reflection_probe_system::is_used_in_view(probe_comp.get_probe(), gi_owns_reflections))
+                   reflection_probe_system::is_used_in_view(probe_comp.get_probe(), are_probes_replaced))
                 {
                     translucent_probes_.push_back(e);
                 }

@@ -21,6 +21,20 @@ namespace unravel
 {
 
 /**
+ * @struct effect_weights
+ * @brief How much of a traced effect the volumes turn on, 0 to 1. These effects replace other light (the sky's, the
+ * reflection probes'), so a run blends them over it by the weight; no setting of theirs fades them out.
+ */
+struct effect_weights
+{
+    float ssr = 1.0f;
+    float ssil = 1.0f;
+    float gi = 1.0f;
+    /// GTAO or ASSAO, whichever runs. The volumes fade these in their settings; the hand-over to the GI fades them here.
+    float screen_ao = 1.0f;
+};
+
+/**
  * @struct resolved_post_process_settings
  * @brief Merged post-processing settings from all contributing volumes.
  */
@@ -47,6 +61,7 @@ struct resolved_post_process_settings
     gi_settings gi{};
     bool has_fog = false;
     fog_pass::settings fog{};
+    effect_weights weights{};
 };
 
 /**
@@ -96,7 +111,9 @@ void finish_post_process_material_draws(std::vector<post_process_material_draw>&
  * @param camera_pos The camera position in world space.
  * @param camera_ent The camera entity (used as fallback when no volumes contribute).
  * @return Merged settings from contributing volumes. If no volumes contribute,
- *         returns empty (caller should use camera entity components).
+ *         returns empty (caller should use camera entity components). An effect that only some volumes turn on fades
+ *         with them, in the settings that hold its strength or in the weights; exposure, tone mapping and
+ *         anti-aliasing have no in-between and switch.
  */
 auto resolve_post_process_volumes(scene& scn,
                                  const math::vec3& camera_pos,

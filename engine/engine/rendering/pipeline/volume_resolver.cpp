@@ -14,6 +14,7 @@
 #include <engine/rendering/ecs/components/tonemapping_component.h>
 #include <engine/rendering/ecs/components/taa_component.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -30,13 +31,13 @@ struct volume_contribution
     float contribution;
     int priority;
     bool is_global;
-    /// World-space volume of the bounds (product of dimensions). Globals use the
+    /// World-space volume of the box (product of its dimensions). Globals use the
     /// maximum value so a smaller, more specific local always wins a tie.
     float size;
 };
 
-/// Resolves an effect's on/off state across overlapping volumes using the same
-/// override model as the settings blend (see *_component::merge_into): the first
+/// Resolves the on/off state of an effect without an in-between (exposure, tone mapping, anti-aliasing) across
+/// overlapping volumes using the same override model as the settings blend (see *_component::merge_into): the first
 /// contributing volume seeds the state, and any later volume whose contribution
 /// dominates (>= 0.5, e.g. the camera is inside a local volume) overrides it.
 /// This lets a local volume turn an effect on even when a global volume that has
@@ -66,25 +67,70 @@ struct enabled_resolver
     }
 };
 
-auto compute_blend_factor(const math::bbox& world_bounds,
-                          const math::vec3& camera_pos,
-                          float blend_distance) -> float
+/// The share of an effect the volumes turn on, 0 to 1: each volume moves it toward on or off by its contribution, so
+/// an effect that only some volumes have fades in and out with them.
+struct effect_fade
 {
-    if(world_bounds.contains_point(camera_pos))
+    float weight = 0.0f;
+
+    void accumulate(bool component_enabled, float contribution)
     {
-        return 1.0f;
+        weight = std::lerp(weight, component_enabled ? 1.0f : 0.0f, std::clamp(contribution, 0.0f, 1.0f));
     }
-    const math::vec3 closest = world_bounds.closest_point(camera_pos);
-    const float dist_to_boundary = glm::length(camera_pos - closest);
-    if(blend_distance <= 0.0f)
+
+    auto is_visible() const -> bool
     {
-        return dist_to_boundary <= 0.0f ? 1.0f : 0.0f;
+        constexpr float min_visible_weight = 0.001f;
+        return weight >= min_visible_weight;
     }
-    if(dist_to_boundary >= blend_distance)
+};
+
+void fade_bloom(bloom_pass::settings& bloom, float weight)
+{
+    bloom.intensity *= weight;
+    bloom.dirt_intensity *= weight;
+}
+
+void fade_assao(assao_pass::settings& assao, float weight)
+{
+    assao.shadow_multiplier *= weight;
+}
+
+void fade_gtao(gtao_pass::settings& gtao, float weight)
+{
+    gtao.intensity *= weight;
+    gtao.bent_normal_strength *= weight;
+}
+
+/// Thins the fog and caps what it hides, so thin and dense fog both lose their opacity in step with @p weight.
+void fade_fog(fog_pass::settings& fog, float weight)
+{
+    fog.attenuation_distance /= weight;
+    fog.max_opacity *= weight;
+}
+
+/// A local volume's box around its entity. Extents typed as negative state the same box.
+auto get_volume_box(const volume_component& volume) -> math::bbox
+{
+    const math::vec3 half_dimensions = math::abs(volume.extents);
+    return math::bbox(-half_dimensions, half_dimensions);
+}
+
+/// Distance from @p point to @p box, which turns and scales with @p world; 0 inside it.
+auto compute_distance(const math::bbox& box, const math::transform& world, const math::vec3& point) -> float
+{
+    const math::vec3 local_point = world.inverse_transform_coord(point);
+    if(box.contains_point(local_point))
     {
         return 0.0f;
     }
-    return 1.0f - (dist_to_boundary / blend_distance);
+    return glm::distance(point, math::vec3(world.transform_coord(box.closest_point(local_point))));
+}
+
+/// 1 in the volume, falling to 0 at its blend distance from it.
+auto compute_blend_factor(float distance, float blend_distance) -> float
+{
+    return distance < blend_distance ? 1.0f - distance / blend_distance : (distance <= 0.0f ? 1.0f : 0.0f);
 }
 
 /// The volumes the camera at @p camera_pos is in or near, with their contributions, ordered so the most
@@ -223,13 +269,12 @@ auto collect_volume_contributions(scene& scn, const math::vec3& camera_pos) -> s
             }
             else
             {
-                const math::bbox local_bounds = volume_comp.get_local_bounds();
-                const math::transform& world_transform = transform_comp.get_transform_global();
-                const math::bbox world_bounds = math::bbox::mul(local_bounds, world_transform);
-                const float blend_factor = compute_blend_factor(world_bounds, camera_pos, volume_comp.blend_distance);
-                contribution = volume_comp.weight * blend_factor;
-                const math::vec3 dims = world_bounds.get_dimensions();
-                size = dims.x * dims.y * dims.z;
+                const math::bbox box = get_volume_box(volume_comp);
+                const math::transform& world = transform_comp.get_transform_global();
+                const float distance = compute_distance(box, world, camera_pos);
+                contribution = volume_comp.weight * compute_blend_factor(distance, volume_comp.blend_distance);
+                const math::vec3 dimensions = box.get_dimensions() * math::abs(world.get_scale());
+                size = dimensions.x * dimensions.y * dimensions.z;
             }
             if(contribution > 0.0f)
             {
@@ -286,16 +331,16 @@ auto resolve_post_process_volumes(scene& scn,
     bool first_taa = true;
     bool first_fog = true;
     enabled_resolver auto_exposure_enabled;
-    enabled_resolver bloom_enabled;
+    effect_fade bloom_fade;
     enabled_resolver tonemapping_enabled;
     enabled_resolver fxaa_enabled;
-    enabled_resolver ssr_enabled;
-    enabled_resolver assao_enabled;
-    enabled_resolver ssil_enabled;
-    enabled_resolver gtao_enabled;
-    enabled_resolver gi_enabled;
+    effect_fade ssr_fade;
+    effect_fade assao_fade;
+    effect_fade ssil_fade;
+    effect_fade gtao_fade;
+    effect_fade gi_fade;
     enabled_resolver taa_enabled;
-    enabled_resolver fog_enabled;
+    effect_fade fog_fade;
 
     for(const auto& c : contributions)
     {
@@ -314,7 +359,7 @@ auto resolve_post_process_volumes(scene& scn,
 
         if(auto* bloom = handle.try_get<bloom_component>(); bloom && contrib > 0.0f)
         {
-            bloom_enabled.accumulate(bloom->enabled, contrib);
+            bloom_fade.accumulate(bloom->enabled, contrib);
             if(bloom->enabled)
             {
                 bloom_component::merge_into(result.bloom, bloom->settings, contrib, first_bloom);
@@ -349,7 +394,7 @@ auto resolve_post_process_volumes(scene& scn,
 
         if(auto* ssr = handle.try_get<ssr_component>(); ssr && contrib > 0.0f)
         {
-            ssr_enabled.accumulate(ssr->enabled, contrib);
+            ssr_fade.accumulate(ssr->enabled, contrib);
             if(ssr->enabled)
             {
                 ssr_component::merge_into(result.ssr, ssr->settings, contrib, first_ssr);
@@ -359,7 +404,7 @@ auto resolve_post_process_volumes(scene& scn,
 
         if(auto* assao = handle.try_get<assao_component>(); assao && contrib > 0.0f)
         {
-            assao_enabled.accumulate(assao->enabled, contrib);
+            assao_fade.accumulate(assao->enabled, contrib);
             if(assao->enabled)
             {
                 assao_component::merge_into(result.assao, assao->settings, contrib, first_assao);
@@ -369,7 +414,7 @@ auto resolve_post_process_volumes(scene& scn,
 
         if(auto* ssil = handle.try_get<ssil_component>(); ssil && contrib > 0.0f)
         {
-            ssil_enabled.accumulate(ssil->enabled, contrib);
+            ssil_fade.accumulate(ssil->enabled, contrib);
             if(ssil->enabled)
             {
                 ssil_component::merge_into(result.ssil, ssil->settings, contrib, first_ssil);
@@ -379,7 +424,7 @@ auto resolve_post_process_volumes(scene& scn,
 
         if(auto* gtao = handle.try_get<gtao_component>(); gtao && contrib > 0.0f)
         {
-            gtao_enabled.accumulate(gtao->enabled, contrib);
+            gtao_fade.accumulate(gtao->enabled, contrib);
             if(gtao->enabled)
             {
                 gtao_component::merge_into(result.gtao, gtao->settings, contrib, first_gtao);
@@ -389,7 +434,7 @@ auto resolve_post_process_volumes(scene& scn,
 
         if(auto* gi = handle.try_get<gi_component>(); gi && contrib > 0.0f)
         {
-            gi_enabled.accumulate(gi->enabled, contrib);
+            gi_fade.accumulate(gi->enabled, contrib);
             if(gi->enabled)
             {
                 gi_component::merge_into(result.gi, gi->settings, contrib, first_gi);
@@ -399,7 +444,7 @@ auto resolve_post_process_volumes(scene& scn,
 
         if(auto* fog = handle.try_get<fog_component>(); fog && contrib > 0.0f)
         {
-            fog_enabled.accumulate(fog->enabled, contrib);
+            fog_fade.accumulate(fog->enabled, contrib);
             if(fog->enabled)
             {
                 fog_component::merge_into(result.fog, fog->settings, contrib, first_fog);
@@ -409,16 +454,33 @@ auto resolve_post_process_volumes(scene& scn,
     }
 
     result.has_auto_exposure = auto_exposure_enabled.resolve();
-    result.has_bloom = bloom_enabled.resolve();
+    result.has_bloom = bloom_fade.is_visible();
     result.has_tonemapping = tonemapping_enabled.resolve();
     result.has_fxaa = fxaa_enabled.resolve();
     result.has_taa = taa_enabled.resolve();
-    result.has_ssr = ssr_enabled.resolve();
-    result.has_assao = assao_enabled.resolve();
-    result.has_ssil = ssil_enabled.resolve();
-    result.has_gtao = gtao_enabled.resolve();
-    result.has_gi = gi_enabled.resolve();
-    result.has_fog = fog_enabled.resolve();
+    result.has_ssr = ssr_fade.is_visible();
+    result.has_assao = assao_fade.is_visible();
+    result.has_ssil = ssil_fade.is_visible();
+    result.has_gtao = gtao_fade.is_visible();
+    result.has_gi = gi_fade.is_visible();
+    result.has_fog = fog_fade.is_visible();
+    if(result.has_bloom)
+    {
+        fade_bloom(result.bloom, bloom_fade.weight);
+    }
+    if(result.has_assao)
+    {
+        fade_assao(result.assao, assao_fade.weight);
+    }
+    if(result.has_gtao)
+    {
+        fade_gtao(result.gtao, gtao_fade.weight);
+    }
+    if(result.has_fog)
+    {
+        fade_fog(result.fog, fog_fade.weight);
+    }
+    result.weights = {.ssr = ssr_fade.weight, .ssil = ssil_fade.weight, .gi = gi_fade.weight};
 
     return result;
 }

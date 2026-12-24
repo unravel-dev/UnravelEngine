@@ -776,7 +776,9 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
   post components (e.g. Bloom) to a region; higher priority wins over the
   global volume. Put Volume and Bloom on the same entity, then raise bloom
   settings.intensity (global default 0.15; a strong local glow zone is
-  0.6-1.0).
+  0.6-1.0). The box turns and scales with its entity. An effect no other
+  volume holds fades in over blend_distance and with weight, except auto
+  exposure, tone mapping and anti-aliasing, which switch on at once.
 - Post effects (Bloom, GTAO, SSR, Temporal AA, Auto Exposure, Global
   Illumination, ...) have enabled and a nested settings object, as the
   Inspector groups them: {"settings":{"intensity":0.8}}.

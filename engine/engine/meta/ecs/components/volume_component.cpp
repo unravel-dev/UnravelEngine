@@ -67,21 +67,21 @@ REFLECT(volume_component)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.05f},
-            entt::attribute{"tooltip", "Influence multiplier"},
+            entt::attribute{"tooltip", "How much of the volume's effects apply, from 0 to 1."},
         })
         .data<&volume_component::blend_distance>("blend_distance"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "blend_distance"},
             entt::attribute{"pretty_name", "Blend Distance"},
             entt::attribute{"min", 0.0f},
-            entt::attribute{"tooltip", "Distance outside volume over which contribution ramps from 0 to 1"},
+            entt::attribute{"tooltip", "Distance outside the volume over which its effects fade in. Exposure, tone mapping and anti-aliasing switch instead of fading where no other volume has them."},
             entt::attribute{"predicate", local_mode_predicate_entt}
         })
         .data<&volume_component::extents>("extents"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "extents"},
             entt::attribute{"pretty_name", "Extents"},
-            entt::attribute{"tooltip", "Half-extents for local box bounds"},
+            entt::attribute{"tooltip", "Half the size of the volume's box along each of its axes."},
             entt::attribute{"predicate", local_mode_predicate_entt},
         });
 }

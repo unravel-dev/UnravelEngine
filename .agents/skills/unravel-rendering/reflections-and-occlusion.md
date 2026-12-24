@@ -14,6 +14,9 @@ Each indirect term takes only the occlusion it has not resolved itself.
 - The indirect pass composes `SO.traced * RBUFFER.rgb + RBUFFER.a * SO.untraced * completed PBUFFER`
   (`ComposeIndirectSpecular`).
 - A new traced layer blends into `RBUFFER` the same way; a new untraced source goes into `PBUFFER` with the union alpha.
+- While volumes fade the GI in (`effect_weights::gi` below 1), both layers hold a mix: `fade_traced_reflections` moves
+  `RBUFFER` toward its clear, `fade_in_rough_reflections` mixes the GI rough tier over the probes in `PBUFFER`, and the local
+  probes stay in use until the GI is all there is (`gi_reflections_replace_probes`).
   Neither buffer ever holds occlusion.
 - Specular occlusion is GTSO (`SpecularOcclusionGTSO`, the table of `specular_occlusion_lut`; suite "specular
   occlusion") with the multi-bounce fit on F0 (`ComputeIndirectSpecularOcclusion`).

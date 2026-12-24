@@ -70,6 +70,7 @@ void apply_view_params(rtti::context& ctx,
     }
     rendering::pipeline::apply_feature_limits(params, limits);
     rendering::pipeline::apply_feature_support(params, support);
+    rendering::pipeline::hand_view_over_to_gi(params);
     switch(camera_comp.get_background())
     {
         case camera_background::color:

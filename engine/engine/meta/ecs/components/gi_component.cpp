@@ -212,9 +212,9 @@ REFLECT_INLINE(gi_settings::scene_settings)
             entt::attribute{"step", 0.05f},
             entt::attribute{"tooltip",
                             "The quality of the cached surface lighting: how many rays each radiosity probe traces - "
-                            "from 2 x 2 at 0.5 or below to 8 x 8 at 4 (4 x 4 at 1) - and, from 6, probes twice as "
-                            "dense. Higher values reduce noise in the multi-bounce lighting, most visible in "
-                            "reflections, at a higher GPU cost and memory."},
+                            "from 2 x 2 at 0.5 or below to 8 x 8 at 4 (4 x 4 at 1). Higher values reduce noise in "
+                            "the multi-bounce lighting, most visible in reflections, at a higher GPU cost and "
+                            "memory."},
         })
         .data<&settings::detail>("detail"_hs)
         .custom<entt::attributes>(entt::attributes{

@@ -45,7 +45,7 @@ BUFFER_RO(b_fog_light_shadows, vec4, 11);
 // Per cluster of froxels, the lights that reach it (cs_fog_cull.eshader).
 BUFFER_RO(b_fog_light_masks, uint, 12);
 // The GI fog volume (cs_fog_gi.eshader), over the same screen uv and slice coordinates as the froxels: (band 0 rgb,
-// band 1 x) and (band 1 y, band 1 z, traced share, 0). Read only where u_fog_gi.y is 1.
+// band 1 x) and (band 1 y, band 1 z, traced share, 0). Read only where u_fog_gi.y is above 0.
 SAMPLER3D(s_fog_gi_band0, 13);
 SAMPLER3D(s_fog_gi_band1, 14);
 uniform mat4 u_shadowMapMtx0;
@@ -74,8 +74,8 @@ uniform mat4 u_fog_prev_view_proj;
 uniform vec4 u_fog_prev_offset;
 /// x = the sun's shadow cascades (0 = unshadowed), y = depth a linear-depth cascade stores beyond its receiver.
 uniform vec4 u_fog_shadow;
-/// x = the GI's diffuse intensity, by which the GI fog volume lights the froxels; y = 1 when the GI fog volume lights
-/// them, 0 when the sky does.
+/// x = the GI's diffuse intensity, by which the GI fog volume lights the froxels; y = how much of the sky's light the
+/// GI fog volume's replaces, 0 where it was not traced.
 uniform vec4 u_fog_gi;
 
 /// The share of the volumetric distance from which the GI fog volume's light fades to the sky's, reached at the
@@ -333,11 +333,12 @@ vec4 fog_light_froxel(vec3 offset, vec3 coord, uint lights, float bias_squared)
 	float sun_phase = fog_phase_hg(dot(view_direction, sun_direction), u_fog_range.w);
 	// An if, not ?: (fxc evaluates both sides of one).
 	vec3 ambient;
-	if(u_fog_gi.y > 0.5)
+	if(u_fog_gi.y > 0.0)
 	{
 		ambient = fog_gi_inscatter(coord, view_direction);
-		float to_sky =
+		float past_gi =
 		    saturate((fog_slice_depth(coord.z) / u_fog_volume.x - FOG_GI_SKY_FADE_START) / (1.0 - FOG_GI_SKY_FADE_START));
+		float to_sky = 1.0 - u_fog_gi.y * (1.0 - past_gi);
 		if(to_sky > 0.0)
 		{
 			ambient = mix(ambient, fog_sky_inscatter(s_fog_environment, view_direction), to_sky);

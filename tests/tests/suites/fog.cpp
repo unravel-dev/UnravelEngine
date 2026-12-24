@@ -30,7 +30,10 @@
 #include <engine/ecs/scene.h>
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/rendering/ecs/components/fog_component.h>
+#include <engine/rendering/ecs/components/bloom_component.h>
 #include <engine/rendering/ecs/components/fog_volume_component.h>
+#include <engine/rendering/ecs/components/ssr_component.h>
+#include <engine/rendering/ecs/components/tonemapping_component.h>
 #include <engine/rendering/ecs/components/volume_component.h>
 #include <engine/rendering/pipeline/volume_resolver.h>
 #include <engine/meta/rendering/light.hpp>
@@ -179,6 +182,74 @@ void test_volume_blending()
     local.get<fog_component>().enabled = false;
     const auto disabled = resolve_post_process_volumes(scn, math::vec3(0.0f, 0.0f, 0.0f), no_camera);
     check(!disabled.has_fog, "a dominant disabled local volume turns the fog off");
+}
+
+/// An effect that only a local volume has fades in over the blend distance, and one it turns off fades out.
+void test_effects_fade_with_their_volume()
+{
+    std::printf("test_effects_fade_with_their_volume\n");
+    scene scn("fading volumes");
+    fog_pass::settings settings;
+    settings.attenuation_distance = 100.0f;
+    settings.max_opacity = 0.8f;
+    auto local = add_fog_volume(scn, "local", volume_mode::local, settings);
+    local.emplace<bloom_component>().settings.intensity = 0.4f;
+    local.emplace<ssr_component>();
+    local.emplace<tonemapping_component>();
+    const entt::handle no_camera{};
+
+    // The box ends at x = 5 and blends over 10 m.
+    const auto inside = resolve_post_process_volumes(scn, math::vec3(0.0f, 0.0f, 0.0f), no_camera);
+    check(is_close(inside.bloom.intensity, 0.4f) && is_close(inside.fog.max_opacity, 0.8f) &&
+              is_close(inside.fog.attenuation_distance, 100.0f) && is_close(inside.weights.ssr, 1.0f),
+          "inside the volume its effects have their full strength");
+    const auto quarter = resolve_post_process_volumes(scn, math::vec3(12.5f, 0.0f, 0.0f), no_camera);
+    check(quarter.has_bloom && is_close(quarter.bloom.intensity, 0.1f), "a quarter in, the bloom has a quarter of its strength");
+    check(quarter.has_fog && is_close(quarter.fog.max_opacity, 0.2f) && is_close(quarter.fog.attenuation_distance, 400.0f),
+          "and the fog a quarter of its opacity and density");
+    check(quarter.has_ssr && is_close(quarter.weights.ssr, 0.25f), "and the reflections a quarter of their weight");
+    const auto outside = resolve_post_process_volumes(scn, math::vec3(15.5f, 0.0f, 0.0f), no_camera);
+    check(!outside.has_bloom && !outside.has_fog && !outside.has_ssr, "past the blend distance they are off");
+
+    add_fog_volume(scn, "global", volume_mode::global, settings);
+    const auto both = resolve_post_process_volumes(scn, math::vec3(12.5f, 0.0f, 0.0f), no_camera);
+    check(is_close(both.fog.max_opacity, 0.8f), "an effect the global volume has too keeps its strength");
+    local.get<fog_component>().enabled = false;
+    const auto leaving = resolve_post_process_volumes(scn, math::vec3(12.5f, 0.0f, 0.0f), no_camera);
+    check(leaving.has_fog && is_close(leaving.fog.max_opacity, 0.6f), "one the local volume turns off fades out");
+}
+
+/// A local volume acts in its box as it is turned and scaled, not in the world box around it.
+void test_turned_volume()
+{
+    std::printf("test_turned_volume\n");
+    scene scn("turned volume");
+    fog_pass::settings settings;
+    settings.max_opacity = 1.0f;
+    auto entity = add_fog_volume(scn, "turned", volume_mode::local, settings);
+    auto& volume = entity.get<volume_component>();
+    volume.extents = {10.0f, 1.0f, 1.0f};
+    volume.blend_distance = 4.0f;
+    auto& transform = entity.get<transform_component>();
+    transform.set_position_global(math::vec3(100.0f, 0.0f, 0.0f));
+    transform.set_rotation_euler_global(math::vec3(0.0f, 45.0f, 0.0f));
+    const entt::handle no_camera{};
+    const auto opacity_at = [&](const math::vec3& along_axes)
+    {
+        const math::vec3 point = transform.get_transform_global().transform_coord(along_axes);
+        const auto resolved = resolve_post_process_volumes(scn, point, no_camera);
+        return resolved.has_fog ? resolved.fog.max_opacity : 0.0f;
+    };
+    check(is_close(opacity_at(math::vec3(9.9f, 0.0f, 0.0f)), 1.0f), "the camera is inside near the end of the long axis");
+    check(is_close(opacity_at(math::vec3(0.0f, 0.0f, 3.0f)), 0.5f), "2 m beside the box, half the blend distance, it is half in");
+    check(is_close(opacity_at(math::vec3(5.0f, 0.0f, 6.0f)), 0.0f), "a corner of the world box around it is outside");
+    volume.extents = {-10.0f, 1.0f, 1.0f};
+    check(is_close(opacity_at(math::vec3(9.9f, 0.0f, 0.0f)), 1.0f), "an extent typed as negative states the same box");
+
+    // Scaled across, the distance is still in world units.
+    transform.set_scale_global(math::vec3(1.0f, 1.0f, 2.0f));
+    check(is_close(opacity_at(math::vec3(0.0f, 0.0f, 0.99f)), 1.0f), "the box grows with its entity's scale");
+    check(is_close(opacity_at(math::vec3(0.0f, 0.0f, 2.0f)), 0.5f), "and the blend distance stays in metres");
 }
 
 void test_shader_params()
