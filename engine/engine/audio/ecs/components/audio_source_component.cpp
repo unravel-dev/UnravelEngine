@@ -2,15 +2,12 @@
 
 #include <engine/audio/ecs/systems/audio_system.h>
 #include <engine/engine.h>
-#include <limits>
 
 namespace unravel
 {
 
 namespace
 {
-constexpr float max_volume_rolloff = 10.0f;
-
 auto find_voice_pool() -> audio_voice_pool*
 {
     auto& ctx = engine::context();
@@ -21,6 +18,11 @@ auto find_voice_pool() -> audio_voice_pool*
     return &ctx.get_cached<audio_system>().get_voices();
 }
 } // namespace
+
+audio_source_component::audio_source_component()
+{
+    params_.attenuation.curve = make_default_falloff_curve();
+}
 
 void audio_source_component::on_play_begin()
 {
@@ -33,53 +35,36 @@ void audio_source_component::on_play_end()
     voice_.reset();
 }
 
-void audio_source_component::update(const math::transform& t)
+void audio_source_component::start_autoplay()
 {
-    if(get_autoplay() && !auto_play_consumed_)
+    if(auto_play_ && !auto_play_consumed_)
     {
-        if(play())
-        {
-            auto_play_consumed_ = true;
-        }
+        auto_play_consumed_ = play();
     }
+}
 
-    auto source = get_source();
-    if(!source)
-    {
-        return;
-    }
-
-    if(spatial_)
-    {
-        auto pos = t.get_position();
-        auto forward = t.z_unit_axis();
-        auto up = t.y_unit_axis();
-        source->set_position({{pos.x, pos.y, pos.z}});
-        source->set_orientation({{forward.x, forward.y, forward.z}}, {{up.x, up.y, up.z}});
-    }
-    else
-    {
-        // Listener-relative at the listener origin = non-spatial / UI / music.
-        source->set_position({{0.0f, 0.0f, 0.0f}});
-    }
+void audio_source_component::set_position(const math::vec3& position)
+{
+    params_.position = position;
+    voice_.set_position(position);
 }
 
 void audio_source_component::set_loop(bool on)
 {
-    loop_ = on;
-    voice_.set_loop(on);
+    params_.loop = on;
+    voice_.set_params(params_);
 }
 
 void audio_source_component::set_volume(float volume)
 {
     fade_.is_active = false;
-    volume_ = clamp_audio_gain(volume);
-    voice_.set_volume(volume_);
+    params_.volume = clamp_audio_gain(volume);
+    voice_.set_volume(params_.volume);
 }
 
 void audio_source_component::fade_to(float volume, float seconds, bool stop_at_end)
 {
-    fade_.start(volume_, clamp_audio_gain(volume), seconds, stop_at_end);
+    fade_.start(params_.volume, clamp_audio_gain(volume), seconds, stop_at_end);
 }
 
 void audio_source_component::update_fade(float seconds)
@@ -88,8 +73,8 @@ void audio_source_component::update_fade(float seconds)
     {
         return;
     }
-    volume_ = clamp_audio_gain(fade_.advance(seconds));
-    voice_.set_volume(volume_);
+    params_.volume = clamp_audio_gain(fade_.advance(seconds));
+    voice_.set_volume(params_.volume);
     if(!fade_.is_active && fade_.stop_at_end)
     {
         stop();
@@ -98,31 +83,42 @@ void audio_source_component::update_fade(float seconds)
 
 void audio_source_component::set_pitch(float pitch)
 {
-    pitch_ = math::clamp(pitch, 0.0f, audio_max_pitch);
+    params_.pitch = clamp_audio_pitch(pitch);
+    voice_.set_params(params_);
+}
 
-    if(auto source = get_source())
-    {
-        source->set_pitch(pitch_);
-    }
+void audio_source_component::set_falloff(audio_falloff falloff)
+{
+    params_.attenuation.falloff = falloff;
+    voice_.set_params(params_);
+}
+
+auto audio_source_component::get_falloff() const -> audio_falloff
+{
+    return params_.attenuation.falloff;
+}
+
+void audio_source_component::set_falloff_curve(const math::gradient<float>& curve)
+{
+    params_.attenuation.curve = curve;
+    voice_.set_params(params_);
+}
+
+auto audio_source_component::get_falloff_curve() const -> const math::gradient<float>&
+{
+    return params_.attenuation.curve;
 }
 
 void audio_source_component::set_volume_rolloff(float rolloff)
 {
-    volume_rolloff_ = math::clamp(rolloff, 0.0f, max_volume_rolloff);
-
-    if(auto source = get_source())
-    {
-        apply_voice_space(*source, spatial_, volume_rolloff_);
-    }
+    params_.attenuation.rolloff = clamp_audio_rolloff(rolloff);
+    voice_.set_params(params_);
 }
 
 void audio_source_component::set_range(const frange_t& range)
 {
-    range_ = clamp_audio_range(range);
-    if(auto source = get_source())
-    {
-        source->set_distance(range_.min, range_.max);
-    }
+    params_.attenuation.range = clamp_audio_range(range);
+    voice_.set_params(params_);
 }
 
 void audio_source_component::set_autoplay(bool on)
@@ -137,67 +133,54 @@ auto audio_source_component::get_autoplay() const -> bool
 
 auto audio_source_component::get_volume() const -> float
 {
-    return volume_;
+    return params_.volume;
 }
 
 auto audio_source_component::get_pitch() const -> float
 {
-    return pitch_;
+    return params_.pitch;
 }
 
 auto audio_source_component::get_volume_rolloff() const -> float
 {
-    return volume_rolloff_;
+    return params_.attenuation.rolloff;
 }
 
 auto audio_source_component::get_range() const -> const frange_t&
 {
-    return range_;
+    return params_.attenuation.range;
 }
 
 void audio_source_component::set_playback_position(audio::duration_t offset)
 {
-    if(auto source = get_source())
-    {
-        source->set_playback_position(offset);
-    }
+    voice_.set_playback_position(offset);
 }
 
 auto audio_source_component::get_playback_position() const -> audio::duration_t
 {
-    auto source = get_source();
-    return source ? source->get_playback_position() : audio::duration_t{};
+    return voice_.get_playback_position();
 }
 
 auto audio_source_component::get_playback_duration() const -> audio::duration_t
 {
-    auto source = get_source();
-    return source ? source->get_playback_duration() : audio::duration_t{};
+    return voice_.get_playback_duration();
 }
 
 auto audio_source_component::play() -> bool
 {
-    // Check the clip first: a source without a playable clip would hold a voice it never uses.
     if(!sound_)
     {
         return false;
     }
-    // get() hands back the shared empty clip for a failed load.
+    // get() hands back the shared empty clip for a failed load, which the pool refuses.
     auto clip = sound_.get();
-    if(!clip || !clip->is_valid())
+    auto pool = find_voice_pool();
+    if(!pool)
     {
         return false;
     }
-
-    if(!voice_.is_alive() && !create_source())
-    {
-        return false;
-    }
-
-    auto source = get_source();
-    source->bind(*clip);
-    source->play();
-    return true;
+    voice_ = pool->acquire(clip, params_);
+    return voice_.is_alive();
 }
 
 void audio_source_component::stop()
@@ -207,101 +190,76 @@ void audio_source_component::stop()
 
 void audio_source_component::pause()
 {
-    if(auto source = get_source())
-    {
-        source->pause();
-    }
+    voice_.pause();
 }
 
 void audio_source_component::resume()
 {
-    if(auto source = get_source())
-    {
-        source->resume();
-    }
+    voice_.resume();
 }
 
 void audio_source_component::set_mute(bool mute)
 {
-    muted_ = mute;
-
-    auto source = get_source();
-    if(!source)
-    {
-        return;
-    }
-
-    if(mute)
-    {
-        source->mute();
-    }
-    else
-    {
-        source->unmute();
-    }
+    params_.mute = mute;
+    voice_.set_params(params_);
 }
 
 auto audio_source_component::is_muted() const -> bool
 {
-    return muted_;
+    return params_.mute;
 }
 
 auto audio_source_component::is_playing() const -> bool
 {
-    auto source = get_source();
-    return source && source->is_playing();
+    return voice_.is_playing();
 }
 
 auto audio_source_component::is_paused() const -> bool
 {
-    auto source = get_source();
-    return source && source->is_paused();
+    return voice_.is_paused();
 }
 
 auto audio_source_component::is_looping() const -> bool
 {
-    return loop_;
+    return params_.loop;
 }
 
 void audio_source_component::set_spatial(bool spatial)
 {
-    spatial_ = spatial;
-    if(auto source = get_source())
-    {
-        apply_voice_space(*source, spatial_, volume_rolloff_);
-    }
+    params_.spatial = spatial;
+    voice_.set_params(params_);
 }
 
 auto audio_source_component::is_spatial() const -> bool
 {
-    return spatial_;
+    return params_.spatial;
 }
 
 void audio_source_component::set_bus(audio_bus bus)
 {
-    bus_ = bus;
-    voice_.set_bus(bus);
+    params_.bus = bus;
+    voice_.set_params(params_);
 }
 
 auto audio_source_component::get_bus() const -> audio_bus
 {
-    return bus_;
+    return params_.bus;
 }
 
 void audio_source_component::set_priority(int priority)
 {
-    priority_ = priority;
-    voice_.set_priority(priority);
+    params_.priority = priority;
+    voice_.set_params(params_);
 }
 
 auto audio_source_component::get_priority() const -> int
 {
-    return priority_;
+    return params_.priority;
 }
 
 auto audio_source_component::has_source() const -> bool
 {
-    return voice_.is_alive();
+    return voice_.get_source() != nullptr;
 }
 
 void audio_source_component::set_clip(const asset_handle<audio_clip>& clip)
@@ -312,8 +270,6 @@ void audio_source_component::set_clip(const asset_handle<audio_clip>& clip)
     stop();
 
     sound_ = clip;
-
-    apply_all();
 
     if(was_playing)
     {
@@ -331,45 +287,6 @@ void audio_source_component::set_clip(const asset_handle<audio_clip>& clip)
 auto audio_source_component::get_clip() const -> const asset_handle<audio_clip>&
 {
     return sound_;
-}
-
-auto audio_source_component::has_bound_sound() const -> bool
-{
-    auto source = get_source();
-    return source && source->has_bound_sound();
-}
-
-void audio_source_component::apply_all()
-{
-    set_loop(loop_);
-    set_spatial(spatial_);
-    set_volume(volume_);
-    set_pitch(pitch_);
-    set_volume_rolloff(volume_rolloff_);
-    set_range(range_);
-    set_autoplay(auto_play_);
-    set_mute(muted_);
-}
-
-auto audio_source_component::create_source() -> bool
-{
-    auto pool = find_voice_pool();
-    if(!pool)
-    {
-        return false;
-    }
-    voice_ = pool->acquire({volume_, bus_, priority_, loop_});
-    if(!voice_.is_alive())
-    {
-        return false;
-    }
-    apply_all();
-    return true;
-}
-
-auto audio_source_component::get_source() const -> audio::source*
-{
-    return voice_.get_source();
 }
 
 } // namespace unravel

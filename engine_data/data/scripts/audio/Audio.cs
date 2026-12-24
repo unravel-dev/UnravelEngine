@@ -5,7 +5,7 @@ namespace Unravel.Core
 {
     /// <summary>
     /// A sound started by <see cref="Audio.PlayOneShot(AudioClip, float, float, AudioBus, int)"/>. Every
-    /// call on a voice that finished, was stolen or never started does nothing.
+    /// call on a voice that finished, lost its place at the voice cap or never started does nothing.
     /// </summary>
     public readonly struct AudioVoice : IEquatable<AudioVoice>
     {
@@ -17,7 +17,9 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Whether the sound started (a clip limit or a missing clip leaves it unstarted).
+        /// Whether the sound started: a clip limit or a missing clip leaves it unstarted. One that does not make it
+        /// into the voice cap (<see cref="Audio.maxVoices"/>) ends in the same frame, and <see cref="isPlaying"/>
+        /// tells.
         /// </summary>
         public bool started => id != 0;
 
@@ -51,12 +53,39 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Sets the distance range of a 3D sound: full volume within @p minDistance, fading linearly to
-        /// silence at @p maxDistance. A 2D sound ignores it.
+        /// Sets the distance range of a 3D sound: full volume within @p minDistance, silence at
+        /// @p maxDistance, and <see cref="SetFalloff(AudioFalloff, float)"/> shapes the way between. A 2D
+        /// sound ignores it.
         /// </summary>
         public void SetDistance(float minDistance, float maxDistance)
         {
             Audio.internal_m2n_audio_voice_set_distance(id, minDistance, maxDistance);
+        }
+
+        /// <summary>
+        /// Sets how a 3D sound gets quieter over its distance range. It starts linear. A 2D sound ignores it.
+        /// </summary>
+        /// <param name="falloff">Linear or Logarithmic. A custom falloff takes a curve:
+        /// <see cref="SetFalloff(Curve)"/>.</param>
+        /// <param name="rolloff">How strongly the sound gets quieter, 0..10. With Linear, 0 keeps its volume and 1
+        /// reaches silence at the max distance. Logarithmic always ends in silence there.</param>
+        public void SetFalloff(AudioFalloff falloff, float rolloff = 1.0f)
+        {
+            if (falloff == AudioFalloff.Custom)
+            {
+                throw new ArgumentException("A custom falloff needs a curve. Call SetFalloff with the curve instead.", nameof(falloff));
+            }
+            Audio.internal_m2n_audio_voice_set_falloff(id, (byte)falloff, rolloff);
+        }
+
+        /// <summary>
+        /// Makes a 3D sound follow a curve over its distance range. A 2D sound ignores it.
+        /// </summary>
+        /// <param name="curve">The volume over the range: 0 is the min distance, 1 the max distance and
+        /// everything past it. It needs at least one key.</param>
+        public void SetFalloff(Curve curve)
+        {
+            Audio.internal_m2n_audio_voice_set_falloff_curve(id, CurveSampling.RequireKeys(curve?.keys, nameof(curve)).ToByteArray());
         }
 
         /// <summary>
@@ -84,7 +113,10 @@ namespace Unravel.Core
     public static class Audio
     {
         /// <summary>
-        /// Soft cap on concurrent voices before stealing begins.
+        /// The most sounds heard at once: one-shots and audio sources together (Project Settings, Audio, Max
+        /// Voices). Past it, once every script of the frame ran, the sounds that matter most are kept: by priority,
+        /// then by their loudness at the listener, where a loop counts more than a sound that ends. A one-shot without
+        /// a place ends; an audio source plays on unheard and comes back when there is room.
         /// </summary>
         public static int maxVoices => internal_m2n_audio_get_max_voices();
 
@@ -130,8 +162,8 @@ namespace Unravel.Core
         /// <param name="volume">Gain before the bus and master gains, 0..1.</param>
         /// <param name="pitch">Playback rate (1 = original pitch).</param>
         /// <param name="bus">Mixer bus.</param>
-        /// <param name="priority">Voice-steal priority: at the voice cap, higher values are kept. A one-shot
-        /// goes before an audio source of the same priority.</param>
+        /// <param name="priority">At the voice cap, higher values are kept, however loud the others are.</param>
+        /// <returns>The sound, to stop it or change how it plays.</returns>
         public static AudioVoice PlayOneShot(AudioClip clip, float volume = 1.0f, float pitch = 1.0f, AudioBus bus = AudioBus.Sfx, int priority = 0)
         {
             if (clip == null)
@@ -143,15 +175,16 @@ namespace Unravel.Core
 
         /// <summary>
         /// Plays @p clip once at a world position (3D), without an entity. It is heard from 1 m (full
-        /// volume) to 20 m (silent); <see cref="AudioVoice.SetDistance"/> changes the range.
+        /// volume) to 20 m (silent); <see cref="AudioVoice.SetDistance"/> changes the range and
+        /// <see cref="AudioVoice.SetFalloff(AudioFalloff, float)"/> its shape.
         /// </summary>
         /// <param name="clip">The clip to play.</param>
         /// <param name="position">World position of the sound.</param>
         /// <param name="volume">Gain before the bus and master gains, 0..1.</param>
         /// <param name="pitch">Playback rate (1 = original pitch).</param>
         /// <param name="bus">Mixer bus.</param>
-        /// <param name="priority">Voice-steal priority: at the voice cap, higher values are kept. A one-shot
-        /// goes before an audio source of the same priority.</param>
+        /// <param name="priority">At the voice cap, higher values are kept, however loud the others are.</param>
+        /// <returns>The sound, to stop it or change how it plays.</returns>
         public static AudioVoice PlayOneShot(AudioClip clip, Vector3 position, float volume = 1.0f, float pitch = 1.0f, AudioBus bus = AudioBus.Sfx, int priority = 0)
         {
             if (clip == null)
@@ -213,6 +246,12 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         internal static extern void internal_m2n_audio_voice_set_distance(ulong voice, float minDistance, float maxDistance);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        internal static extern void internal_m2n_audio_voice_set_falloff(ulong voice, byte falloff, float rolloff);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        internal static extern void internal_m2n_audio_voice_set_falloff_curve(ulong voice, byte[] keys);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         internal static extern void internal_m2n_audio_voice_fade_to(ulong voice, float volume, float seconds, bool stopAtEnd);

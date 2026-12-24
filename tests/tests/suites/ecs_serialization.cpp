@@ -1159,12 +1159,24 @@ void test_value_loads_keep_the_members_they_leave_out()
     test::check_near(drive.local_frequency, 2.0f, tolerance, "ragdoll drive: the listed member is the document's");
     test::check_near(drive.world_max_force, 900.0f, tolerance, "ragdoll drive: the others stay");
 
-    source.emplace<audio_source_component>().set_range(frange_t(1.0f, 20.0f));
+    auto& source_audio = source.emplace<audio_source_component>();
+    source_audio.set_range(frange_t(1.0f, 20.0f));
+    source_audio.set_falloff(audio_falloff::custom);
+    math::gradient<float> falloff_curve;
+    falloff_curve.add_point(0.9f, 0.0f);
+    falloff_curve.add_point(0.3f, 1.0f);
+    source_audio.set_falloff_curve(falloff_curve);
     target.emplace<audio_source_component>().set_range(frange_t(3.0f, 50.0f));
     load_component_paths<audio_source_component>(source, target, {"range/min"});
     const auto& range = target.get<audio_source_component>().get_range();
     test::check_near(range.min, 1.0f, tolerance, "audio range: the listed end is the document's");
     test::check_near(range.max, 50.0f, tolerance, "audio range: the other stays");
+    test::check(target.get<audio_source_component>().get_falloff() == audio_falloff::linear,
+                "audio falloff: a setting the load does not list stays");
+    load_component_paths<audio_source_component>(source, target, {"falloff", "falloff_curve"});
+    test::check(target.get<audio_source_component>().get_falloff() == audio_falloff::custom &&
+                    target.get<audio_source_component>().get_falloff_curve() == falloff_curve,
+                "audio falloff: the shape and its curve load");
 
     source.emplace<skylight_component>().set_irradiance_tint(math::color(0.1f, 0.2f, 0.3f, 1.0f));
     target.emplace<skylight_component>().set_irradiance_tint(math::color(0.7f, 0.8f, 0.9f, 1.0f));

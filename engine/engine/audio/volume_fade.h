@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <utility>
 
 namespace unravel
 {
@@ -22,6 +23,8 @@ struct volume_fade
     bool stop_at_end = false;
     /// Whether the fade is running.
     bool is_active = false;
+    /// Whether it was advanced since it started.
+    bool is_under_way = false;
 
     /**
      * @brief Starts a fade from @p current to @p target over @p seconds (0 jumps there at the next advance).
@@ -34,14 +37,17 @@ struct volume_fade
         elapsed = 0.0f;
         stop_at_end = stop_when_done;
         is_active = true;
+        is_under_way = false;
     }
 
     /**
-     * @brief Advances the fade by @p seconds and returns the volume it reached; the fade ends at its target.
+     * @brief Advances the fade by @p seconds and returns the volume it reached; the fade ends at its target. The
+     * first advance counts no time: its seconds are those of the frame that started the fade.
      */
     auto advance(float seconds) -> float
     {
-        elapsed = std::min(elapsed + std::max(seconds, 0.0f), duration);
+        const float passed = std::exchange(is_under_way, true) ? std::max(seconds, 0.0f) : 0.0f;
+        elapsed = std::min(elapsed + passed, duration);
         const bool is_done = elapsed >= duration;
         const float progress = is_done ? 1.0f : elapsed / duration;
         is_active = !is_done;

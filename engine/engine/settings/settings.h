@@ -394,6 +394,15 @@ struct settings
         friend auto operator==(const physics_settings& lhs, const physics_settings& rhs) -> bool = default;
     } physics;
 
+    struct audio_settings
+    {
+        /// The most sounds heard at once: one-shots and audio sources together. Past it the ones that matter least,
+        /// by priority and then by loudness, go unheard.
+        int max_voices{64};
+
+        friend auto operator==(const audio_settings& lhs, const audio_settings& rhs) -> bool = default;
+    } audio;
+
     /// The walkers and the kinds of ground of the project's navigation meshes, and how they are built.
     struct navigation_settings
     {

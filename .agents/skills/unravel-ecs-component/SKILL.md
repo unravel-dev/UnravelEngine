@@ -89,7 +89,8 @@ belong to `unravel-prefabs`, C# mirrors to `unravel-scripting`, inspectors and u
   (`auto_play` on the Audio Source and the Video Player).
 - A component added in play by a load (a scene or prefab loaded in play) gets its play hook with its default values
   and loads its fields after (`get_or_emplace`, then the load, in `entity.cpp`): a setting that decides what play
-  does at its start, Auto Play, is read at the first update, not in the hook (`audio_source_component::update`).
+  does at its start, Auto Play, is read at the first update, not in the hook
+  (`audio_source_component::start_autoplay`).
 - A nested struct field needs its own `REFLECT` and `SAVE` / `LOAD` (`named_anim` in
   `engine/engine/meta/ecs/components/test_component.cpp`).
 - A reference to an entity is saved with `save_entity_reference` / `load_entity_reference`

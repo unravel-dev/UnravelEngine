@@ -282,10 +282,25 @@ public sealed class Vector3Curve
 }
 
 /// <summary>
-/// Linear sampling shared by the keyed curve types.
+/// What the keyed curve types share: linear sampling, and the check of the keys a setter takes.
 /// </summary>
 internal static class CurveSampling
 {
+    /// <summary>
+    /// The keys handed to an engine curve, which needs at least one.
+    /// </summary>
+    /// <param name="keys">The keys, or null.</param>
+    /// <param name="name">The property or argument they are for, named by the exception.</param>
+    /// <returns><paramref name="keys"/>.</returns>
+    internal static T[] RequireKeys<T>(T[] keys, string name)
+    {
+        if (keys == null || keys.Length == 0)
+        {
+            throw new ArgumentException($"{name} needs at least one key", name);
+        }
+        return keys;
+    }
+
     internal static TValue Evaluate<TKey, TValue>(TKey[] keys,
                                                   float time,
                                                   Func<TKey, float> timeOf,

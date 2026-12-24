@@ -272,6 +272,10 @@ auto get_settings_category(const std::string& path) -> std::string
     {
         return "Physics";
     }
+    if(first == "audio")
+    {
+        return "Audio";
+    }
     return {};
 }
 

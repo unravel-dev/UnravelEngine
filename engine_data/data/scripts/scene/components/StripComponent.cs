@@ -22,7 +22,7 @@ namespace Unravel.Core
         public Curve widthOverLength
         {
             get => new Curve(internal_m2n_strip_get_width_over_length(owner, rendererSlot).ToStructArray<CurveKey>());
-            set => internal_m2n_strip_set_width_over_length(owner, rendererSlot, RequireKeys(value?.keys, nameof(widthOverLength)).ToByteArray());
+            set => internal_m2n_strip_set_width_over_length(owner, rendererSlot, CurveSampling.RequireKeys(value?.keys, nameof(widthOverLength)).ToByteArray());
         }
 
         /// <summary>The colour and opacity along the strip, written to its vertex colour. A material shows it through
@@ -30,7 +30,7 @@ namespace Unravel.Core
         public Gradient colorOverLength
         {
             get => new Gradient(internal_m2n_strip_get_color_over_length(owner, rendererSlot).ToStructArray<GradientKey>());
-            set => internal_m2n_strip_set_color_over_length(owner, rendererSlot, RequireKeys(value?.keys, nameof(colorOverLength)).ToByteArray());
+            set => internal_m2n_strip_set_color_over_length(owner, rendererSlot, CurveSampling.RequireKeys(value?.keys, nameof(colorOverLength)).ToByteArray());
         }
 
         /// <summary>How the strip is built around its points.</summary>
@@ -97,15 +97,6 @@ namespace Unravel.Core
         {
             get => internal_m2n_strip_get_setting(owner, rendererSlot, (int)StripSetting.TubeSides);
             set => internal_m2n_strip_set_setting(owner, rendererSlot, (int)StripSetting.TubeSides, value);
-        }
-
-        private static T[] RequireKeys<T>(T[] keys, string property)
-        {
-            if (keys == null || keys.Length == 0)
-            {
-                throw new ArgumentException($"{property} needs at least one key", property);
-            }
-            return keys;
         }
 
         [MethodImpl(MethodImplOptions.InternalCall)]

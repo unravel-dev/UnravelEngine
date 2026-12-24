@@ -38,7 +38,7 @@ struct frame_update_priority
     static constexpr int64_t navigation_sync = 500;
 
     /// Default band: scene systems (transforms, cameras, models, animation,
-    /// probes) and audio. Ordering within the band is registration
+    /// probes). Ordering within the band is registration
     /// order and is deliberately not contractual.
     static constexpr int64_t scene_systems = 0;
 
@@ -60,12 +60,17 @@ struct frame_update_priority
     /// camera sees where the agents went.
     static constexpr int64_t navigation_crowd = -2000;
 
-    /// Script LateUpdate - after every other frame-update consumer but physics_late, which has to see its moves.
+    /// Script LateUpdate - after every other frame-update consumer but physics_late and audio, which have to see what
+    /// it did.
     static constexpr int64_t scripts_late = -100000;
 
     /// Physics after every script, LateUpdate included: a ragdoll whose character a script moved since the fixed
     /// steps is shown again where its bodies are, so the move does not carry the shown pose along for a frame.
     static constexpr int64_t physics_late = -200000;
+
+    /// Audio: starts what the frame played and hears it from where the frame left the listener and the sources. After
+    /// every script, so a sound that a script plays and then sets up is judged at the voice cap by all of it.
+    static constexpr int64_t audio = -250000;
 
     /// A host calls the scripts' gizmo hooks (OnDrawGizmos, OnDrawGizmosSelected): after every other consumer, so
     /// the gizmos show where this frame left each entity.

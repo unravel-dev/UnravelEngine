@@ -789,7 +789,7 @@ namespace Unravel.Core
         public Vector3Curve sizeAxesOverLife
         {
             get => new Vector3Curve(internal_m2n_particle_emitter_get_size_axes_over_life(owner).ToStructArray<Vector3Key>());
-            set => internal_m2n_particle_emitter_set_size_axes_over_life(owner, RequireKeys(value?.keys, nameof(sizeAxesOverLife)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_size_axes_over_life(owner, CurveSampling.RequireKeys(value?.keys, nameof(sizeAxesOverLife)).ToByteArray());
         }
 
         /// <summary>
@@ -807,7 +807,7 @@ namespace Unravel.Core
         public Gradient colorGradientB
         {
             get => new Gradient(internal_m2n_particle_emitter_get_color_gradient_b(owner).ToStructArray<GradientKey>());
-            set => internal_m2n_particle_emitter_set_color_gradient_b(owner, RequireKeys(value?.keys, nameof(colorGradientB)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_color_gradient_b(owner, CurveSampling.RequireKeys(value?.keys, nameof(colorGradientB)).ToByteArray());
         }
 
         /// <summary>
@@ -816,7 +816,7 @@ namespace Unravel.Core
         public Curve intensityOverLife
         {
             get => new Curve(internal_m2n_particle_emitter_get_intensity_over_life(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_intensity_over_life(owner, RequireKeys(value?.keys, nameof(intensityOverLife)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_intensity_over_life(owner, CurveSampling.RequireKeys(value?.keys, nameof(intensityOverLife)).ToByteArray());
         }
 
         /// <summary>
@@ -825,7 +825,7 @@ namespace Unravel.Core
         public Curve spinOverLife
         {
             get => new Curve(internal_m2n_particle_emitter_get_spin_over_life(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_spin_over_life(owner, RequireKeys(value?.keys, nameof(spinOverLife)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_spin_over_life(owner, CurveSampling.RequireKeys(value?.keys, nameof(spinOverLife)).ToByteArray());
         }
 
         /// <summary>
@@ -843,7 +843,7 @@ namespace Unravel.Core
         public Curve textureSheetFrameCurve
         {
             get => new Curve(internal_m2n_particle_emitter_get_texture_sheet_frame_curve(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_texture_sheet_frame_curve(owner, RequireKeys(value?.keys, nameof(textureSheetFrameCurve)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_texture_sheet_frame_curve(owner, CurveSampling.RequireKeys(value?.keys, nameof(textureSheetFrameCurve)).ToByteArray());
         }
 
         /// <summary>
@@ -935,7 +935,7 @@ namespace Unravel.Core
         public Curve customDataX
         {
             get => new Curve(internal_m2n_particle_emitter_get_custom_data_x(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_custom_data_x(owner, RequireKeys(value?.keys, nameof(customDataX)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_custom_data_x(owner, CurveSampling.RequireKeys(value?.keys, nameof(customDataX)).ToByteArray());
         }
 
         /// <summary>
@@ -944,7 +944,7 @@ namespace Unravel.Core
         public Curve customDataY
         {
             get => new Curve(internal_m2n_particle_emitter_get_custom_data_y(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_custom_data_y(owner, RequireKeys(value?.keys, nameof(customDataY)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_custom_data_y(owner, CurveSampling.RequireKeys(value?.keys, nameof(customDataY)).ToByteArray());
         }
 
         /// <summary>
@@ -1011,7 +1011,7 @@ namespace Unravel.Core
         public Curve turbulenceOverLife
         {
             get => new Curve(internal_m2n_particle_emitter_get_turbulence_over_life(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_turbulence_over_life(owner, RequireKeys(value?.keys, nameof(turbulenceOverLife)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_turbulence_over_life(owner, CurveSampling.RequireKeys(value?.keys, nameof(turbulenceOverLife)).ToByteArray());
         }
 
         /// <summary>
@@ -1029,7 +1029,7 @@ namespace Unravel.Core
         public Curve orbitOverLife
         {
             get => new Curve(internal_m2n_particle_emitter_get_orbit_over_life(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_orbit_over_life(owner, RequireKeys(value?.keys, nameof(orbitOverLife)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_orbit_over_life(owner, CurveSampling.RequireKeys(value?.keys, nameof(orbitOverLife)).ToByteArray());
         }
 
         /// <summary>
@@ -1048,7 +1048,7 @@ namespace Unravel.Core
         public Curve radialOverLife
         {
             get => new Curve(internal_m2n_particle_emitter_get_radial_over_life(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_radial_over_life(owner, RequireKeys(value?.keys, nameof(radialOverLife)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_radial_over_life(owner, CurveSampling.RequireKeys(value?.keys, nameof(radialOverLife)).ToByteArray());
         }
 
         /// <summary>
@@ -1076,7 +1076,7 @@ namespace Unravel.Core
         public Curve convergeOverLife
         {
             get => new Curve(internal_m2n_particle_emitter_get_converge_over_life(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_converge_over_life(owner, RequireKeys(value?.keys, nameof(convergeOverLife)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_converge_over_life(owner, CurveSampling.RequireKeys(value?.keys, nameof(convergeOverLife)).ToByteArray());
         }
 
         /// <summary>
@@ -1901,7 +1901,7 @@ namespace Unravel.Core
         public Gradient colorGradient
         {
             get => new Gradient(internal_m2n_particle_emitter_get_color_gradient(owner).ToStructArray<GradientKey>());
-            set => internal_m2n_particle_emitter_set_color_gradient(owner, RequireKeys(value?.keys, nameof(colorGradient)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_color_gradient(owner, CurveSampling.RequireKeys(value?.keys, nameof(colorGradient)).ToByteArray());
         }
 
         /// <summary>
@@ -1910,7 +1910,7 @@ namespace Unravel.Core
         public Gradient colorBySpeedGradient
         {
             get => new Gradient(internal_m2n_particle_emitter_get_color_by_speed_gradient(owner).ToStructArray<GradientKey>());
-            set => internal_m2n_particle_emitter_set_color_by_speed_gradient(owner, RequireKeys(value?.keys, nameof(colorBySpeedGradient)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_color_by_speed_gradient(owner, CurveSampling.RequireKeys(value?.keys, nameof(colorBySpeedGradient)).ToByteArray());
         }
 
         /// <summary>
@@ -2000,7 +2000,7 @@ namespace Unravel.Core
         public Curve erosionOverLife
         {
             get => new Curve(internal_m2n_particle_emitter_get_erosion_over_life(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_erosion_over_life(owner, RequireKeys(value?.keys, nameof(erosionOverLife)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_erosion_over_life(owner, CurveSampling.RequireKeys(value?.keys, nameof(erosionOverLife)).ToByteArray());
         }
 
         /// <summary>
@@ -2009,7 +2009,7 @@ namespace Unravel.Core
         public Curve speedOverLife
         {
             get => new Curve(internal_m2n_particle_emitter_get_speed_over_life(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_speed_over_life(owner, RequireKeys(value?.keys, nameof(speedOverLife)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_speed_over_life(owner, CurveSampling.RequireKeys(value?.keys, nameof(speedOverLife)).ToByteArray());
         }
 
         /// <summary>
@@ -2020,7 +2020,7 @@ namespace Unravel.Core
         public MinMaxCurve sizeOverLife
         {
             get => new MinMaxCurve(internal_m2n_particle_emitter_get_size_over_life(owner).ToStructArray<MinMaxKey>());
-            set => internal_m2n_particle_emitter_set_size_over_life(owner, RequireKeys(value?.keys, nameof(sizeOverLife)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_size_over_life(owner, CurveSampling.RequireKeys(value?.keys, nameof(sizeOverLife)).ToByteArray());
         }
 
         /// <summary>
@@ -2029,7 +2029,7 @@ namespace Unravel.Core
         public Curve lifetimeByEmitterSpeedCurve
         {
             get => new Curve(internal_m2n_particle_emitter_get_lifetime_by_emitter_speed_curve(owner).ToStructArray<CurveKey>());
-            set => internal_m2n_particle_emitter_set_lifetime_by_emitter_speed_curve(owner, RequireKeys(value?.keys, nameof(lifetimeByEmitterSpeedCurve)).ToByteArray());
+            set => internal_m2n_particle_emitter_set_lifetime_by_emitter_speed_curve(owner, CurveSampling.RequireKeys(value?.keys, nameof(lifetimeByEmitterSpeedCurve)).ToByteArray());
         }
 
         /// <summary>
@@ -2180,15 +2180,6 @@ namespace Unravel.Core
                 return;
             }
             internal_m2n_particle_emitter_emit(owner, (uint)count, parameters);
-        }
-
-        private static T[] RequireKeys<T>(T[] keys, string property)
-        {
-            if (keys == null || keys.Length == 0)
-            {
-                throw new ArgumentException($"{property} needs at least one key", property);
-            }
-            return keys;
         }
 
         // Internal call declarations

@@ -957,6 +957,21 @@ auto make_rules() -> std::vector<rule>
                       "Profiles whose physics already slows down above this frame rate are reported.",
                       {15, 15, 15}}},
                     true});
+    list.push_back({rules::AUDIO_VOICES,
+                    "Many Sounds at Once",
+                    severity::info,
+                    to_mask(area::cpu),
+                    rule_source::settings,
+                    "The project lets more sounds play at once than the guideline. Each one is resampled, placed and "
+                    "mixed all the time it plays.",
+                    "Lower Audio > Max Voices. The sounds that matter least, by priority and then by loudness, go "
+                    "unheard first.",
+                    {{thresholds::MAX_VOICES,
+                      "Voices",
+                      "",
+                      "Profiles that let more sounds play at once are reported.",
+                      {256, 64, 64}}},
+                    true});
     list.push_back({rules::WEB_PHONES_RUN_PROFILE,
                     "Phones Run a Web Profile's Own Settings",
                     severity::info,

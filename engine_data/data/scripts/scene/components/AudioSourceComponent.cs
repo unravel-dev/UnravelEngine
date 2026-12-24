@@ -88,9 +88,32 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Gets or sets the volume rolloff factor of the audio source.
+        /// Gets or sets how a spatial source gets quieter between <see cref="minDistance"/> and
+        /// <see cref="maxDistance"/>.
         /// </summary>
-        /// <value>A float value determining how the volume decreases with distance from the source.</value>
+        /// <value>The shape of the falloff; Linear by default.</value>
+        public AudioFalloff falloff
+        {
+            get => (AudioFalloff)internal_m2n_audio_source_get_falloff(owner);
+            set => internal_m2n_audio_source_set_falloff(owner, (byte)value);
+        }
+
+        /// <summary>
+        /// Gets or sets the volume over the distance range that a Custom <see cref="falloff"/> follows: 0 is
+        /// <see cref="minDistance"/>, 1 is <see cref="maxDistance"/> and everything past it.
+        /// </summary>
+        /// <value>A curve with at least one key.</value>
+        public Curve falloffCurve
+        {
+            get => new Curve(internal_m2n_audio_source_get_falloff_curve(owner).ToStructArray<CurveKey>());
+            set => internal_m2n_audio_source_set_falloff_curve(owner, CurveSampling.RequireKeys(value?.keys, nameof(falloffCurve)).ToByteArray());
+        }
+
+        /// <summary>
+        /// Gets or sets how strongly the Linear and the Logarithmic <see cref="falloff"/> act.
+        /// </summary>
+        /// <value>0 to 10. With a Linear falloff, 0 keeps the volume at every distance and 1 reaches silence at
+        /// <see cref="maxDistance"/>. A Logarithmic one always ends in silence there.</value>
         public float volumeRolloff
         {
             get
@@ -122,7 +145,8 @@ namespace Unravel.Core
         /// <summary>
         /// Gets or sets the maximum distance for the audio source.
         /// </summary>
-        /// <value>The maximum distance beyond which the audio source volume is effectively zero.</value>
+        /// <value>The distance at which the falloff ends: silence, unless a low <see cref="volumeRolloff"/> or a
+        /// Custom <see cref="falloff"/> keeps the source audible.</value>
         public float maxDistance
         {
             get
@@ -171,7 +195,8 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Gets or sets voice-steal priority. Higher values are kept when the voice cap is hit.
+        /// Gets or sets the priority at the voice cap (<see cref="Audio.maxVoices"/>): higher values are kept, then
+        /// louder sources. A source that is not heard plays on and comes back when there is room.
         /// </summary>
         public int priority
         {
@@ -334,6 +359,18 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_audio_source_set_audio_clip(Entity eid, Guid uid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern byte internal_m2n_audio_source_get_falloff(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_audio_source_set_falloff(Entity eid, byte falloff);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern byte[] internal_m2n_audio_source_get_falloff_curve(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_audio_source_set_falloff_curve(Entity eid, byte[] keys);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern bool internal_m2n_audio_source_get_spatial(Entity eid);

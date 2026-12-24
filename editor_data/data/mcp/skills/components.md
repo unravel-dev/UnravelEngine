@@ -795,8 +795,15 @@ Trail with edge true, time 0.2-0.4 and an Additive material.
 - Camera: camera {projection_mode, field_of_view, orthographic_size, near_clip,
   far_clip}, include_layers / exclude_layers. The projection settings are
   inside camera: {"camera":{"field_of_view":50}}.
-- Audio Source: clip, volume, pitch, loop, range [min,max], bus, priority,
-  spatial; is_playing (read-only) tells whether it holds a voice in play mode.
+- Audio Source: clip, volume, pitch, loop, bus, priority, spatial; is_playing
+  (read-only) tells whether it plays in play mode. A spatial source gets
+  quieter over range [min,max] metres by its falloff: linear, logarithmic (as
+  sound does in the open; use a range of 1 to 50 or more) or custom, which
+  follows falloff_curve (0 = min, 1 = max). volume_rolloff scales the first
+  two. The clip must be in mono: a stereo clip plays at one volume everywhere.
+- The project hears audio.max_voices sounds at once (settings_set). Past it,
+  higher priorities are kept, then the louder ones. A source that is not heard
+  plays on and comes back; give music and speech a higher priority.
 - Video Player: clip (a Video Clip key: .mp4, .m4v or .mov), target (a Render
   Texture key, .rtex, that a material's texture or a UI image shows), auto_play,
   loop, speed (0 to 4), audio_source (an entity id whose Audio Source plays the

@@ -1,5 +1,6 @@
 #include "script_glue_common.h"
 #include "script_bindings.h"
+#include "gradient_script_helpers.h"
 
 #include "../script_interop.h"
 
@@ -7,6 +8,7 @@
 #include <engine/audio/audio_bus.h>
 #include <engine/audio/ecs/components/audio_source_component.h>
 #include <engine/audio/ecs/systems/audio_system.h>
+#include <engine/settings/settings.h>
 #include <engine/engine.h>
 
 namespace unravel
@@ -85,6 +87,43 @@ void internal_m2n_audio_source_set_volume_rolloff(entt::entity id, float rolloff
     if(auto comp = safe_get_component<audio_source_component>(id))
     {
         comp->set_volume_rolloff(rolloff);
+    }
+}
+
+auto internal_m2n_audio_source_get_falloff(entt::entity id) -> std::uint8_t
+{
+    if(auto comp = safe_get_component<audio_source_component>(id))
+    {
+        return static_cast<std::uint8_t>(comp->get_falloff());
+    }
+
+    return {};
+}
+
+void internal_m2n_audio_source_set_falloff(entt::entity id, std::uint8_t falloff)
+{
+    auto comp = safe_get_component<audio_source_component>(id);
+    if(comp && falloff < audio_falloff_count)
+    {
+        comp->set_falloff(static_cast<audio_falloff>(falloff));
+    }
+}
+
+auto internal_m2n_audio_source_get_falloff_curve(entt::entity id) -> std::vector<curve_value_key>
+{
+    if(auto comp = safe_get_component<audio_source_component>(id))
+    {
+        return to_value_keys(comp->get_falloff_curve());
+    }
+
+    return {};
+}
+
+void internal_m2n_audio_source_set_falloff_curve(entt::entity id, const std::vector<curve_value_key>& keys)
+{
+    if(auto comp = safe_get_component<audio_source_component>(id))
+    {
+        comp->set_falloff_curve(to_value_curve(keys, comp->get_falloff_curve()));
     }
 }
 
@@ -332,15 +371,29 @@ void internal_m2n_audio_set_bus_volume(std::uint8_t bus, float volume)
     ctx.get_cached<audio_system>().set_bus_volume(static_cast<audio_bus>(bus), volume);
 }
 
-auto internal_m2n_audio_get_max_voices() -> int
-{
-    return static_cast<int>(audio_system::max_concurrent_voices);
-}
-
 auto find_audio_system() -> audio_system*
 {
     auto& ctx = engine::context();
     return ctx.has<audio_system>() ? &ctx.get_cached<audio_system>() : nullptr;
+}
+
+auto internal_m2n_audio_get_max_voices() -> int
+{
+    return engine::context().get<settings>().audio.max_voices;
+}
+
+/// Changes the settings of a voice that has not ended.
+template<typename F>
+void edit_voice(uint64_t voice, F&& edit)
+{
+    auto system = find_audio_system();
+    const auto current = system ? system->get_voices().get_params(voice) : nullptr;
+    if(current)
+    {
+        auto params = *current;
+        edit(params);
+        system->get_voices().set_params(voice, params);
+    }
 }
 
 auto internal_m2n_audio_play_one_shot(const hpp::uuid& clip,
@@ -357,7 +410,7 @@ auto internal_m2n_audio_play_one_shot(const hpp::uuid& clip,
         return 0;
     }
     auto& am = engine::context().get_cached<asset_manager>();
-    one_shot_params params;
+    audio_voice_params params;
     params.volume = volume;
     params.pitch = pitch;
     params.bus = bus < audio_bus_count ? static_cast<audio_bus>(bus) : audio_bus::sfx;
@@ -378,7 +431,7 @@ void internal_m2n_audio_voice_stop(uint64_t voice)
 auto internal_m2n_audio_voice_is_playing(uint64_t voice) -> bool
 {
     auto system = find_audio_system();
-    return system && system->get_voices().is_playing(voice);
+    return system && system->get_voices().is_alive(voice);
 }
 
 void internal_m2n_audio_voice_set_volume(uint64_t voice, float volume)
@@ -391,18 +444,44 @@ void internal_m2n_audio_voice_set_volume(uint64_t voice, float volume)
 
 void internal_m2n_audio_voice_set_pitch(uint64_t voice, float pitch)
 {
-    if(auto system = find_audio_system())
-    {
-        system->get_voices().set_pitch(voice, pitch);
-    }
+    edit_voice(voice,
+               [&](audio_voice_params& params)
+               {
+                   params.pitch = pitch;
+               });
 }
 
 void internal_m2n_audio_voice_set_distance(uint64_t voice, float min_distance, float max_distance)
 {
-    if(auto system = find_audio_system())
+    edit_voice(voice,
+               [&](audio_voice_params& params)
+               {
+                   params.attenuation.range = {min_distance, max_distance};
+               });
+}
+
+void internal_m2n_audio_voice_set_falloff(uint64_t voice, std::uint8_t falloff, float rolloff)
+{
+    if(falloff >= audio_falloff_count)
     {
-        system->get_voices().set_distance(voice, {min_distance, max_distance});
+        return;
     }
+    edit_voice(voice,
+               [&](audio_voice_params& params)
+               {
+                   params.attenuation.falloff = static_cast<audio_falloff>(falloff);
+                   params.attenuation.rolloff = rolloff;
+               });
+}
+
+void internal_m2n_audio_voice_set_falloff_curve(uint64_t voice, const std::vector<curve_value_key>& keys)
+{
+    edit_voice(voice,
+               [&](audio_voice_params& params)
+               {
+                   params.attenuation.falloff = audio_falloff::custom;
+                   params.attenuation.curve = to_value_curve(keys, params.attenuation.curve);
+               });
 }
 
 void internal_m2n_audio_voice_fade_to(uint64_t voice, float volume, float seconds, bool stop_at_end)
@@ -459,6 +538,14 @@ void register_audio_source_component_script_bindings()
                             script_internal_call(internal_m2n_audio_source_get_volume_rolloff));
     reg.add_internal_call("internal_m2n_audio_source_set_volume_rolloff",
                             script_internal_call(internal_m2n_audio_source_set_volume_rolloff));
+    reg.add_internal_call("internal_m2n_audio_source_get_falloff",
+                            script_internal_call(internal_m2n_audio_source_get_falloff));
+    reg.add_internal_call("internal_m2n_audio_source_set_falloff",
+                            script_internal_call(internal_m2n_audio_source_set_falloff));
+    reg.add_internal_call("internal_m2n_audio_source_get_falloff_curve",
+                            script_internal_call(internal_m2n_audio_source_get_falloff_curve));
+    reg.add_internal_call("internal_m2n_audio_source_set_falloff_curve",
+                            script_internal_call(internal_m2n_audio_source_set_falloff_curve));
     reg.add_internal_call("internal_m2n_audio_source_get_min_distance",
                             script_internal_call(internal_m2n_audio_source_get_min_distance));
     reg.add_internal_call("internal_m2n_audio_source_set_min_distance",
@@ -523,6 +610,10 @@ void register_audio_source_component_script_bindings()
                                 script_internal_call(internal_m2n_audio_voice_set_pitch));
     audio_reg.add_internal_call("internal_m2n_audio_voice_set_distance",
                                 script_internal_call(internal_m2n_audio_voice_set_distance));
+    audio_reg.add_internal_call("internal_m2n_audio_voice_set_falloff",
+                                script_internal_call(internal_m2n_audio_voice_set_falloff));
+    audio_reg.add_internal_call("internal_m2n_audio_voice_set_falloff_curve",
+                                script_internal_call(internal_m2n_audio_voice_set_falloff_curve));
     audio_reg.add_internal_call("internal_m2n_audio_voice_fade_to",
                                 script_internal_call(internal_m2n_audio_voice_fade_to));
     audio_reg.add_internal_call("internal_m2n_audio_set_clip_limit",

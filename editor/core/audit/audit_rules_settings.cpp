@@ -125,6 +125,21 @@ void check_physics_slow_motion(rule_context& context, const profile_record& prof
     context.add(std::move(item));
 }
 
+void check_audio_voices(rule_context& context, const profile_record& profile)
+{
+    const int voices = profile.resolved.audio.max_voices;
+    const auto limit = context.get_threshold(rules::AUDIO_VOICES, thresholds::MAX_VOICES, profile.platform);
+    if(!is_over_guideline(voices, limit))
+    {
+        return;
+    }
+    auto item = context.make(rules::AUDIO_VOICES,
+                             make_setting_subject("audio/max_voices"),
+                             fmt::format("Audio > Max Voices is {}, over the guideline of {}.", voices, limit));
+    item.profiles.push_back(profile.name);
+    context.add(std::move(item));
+}
+
 void check_web_phone_settings(rule_context& context, const profile_record& profile)
 {
     if(profile.platform != target_platform::web || profile.deploy.web.lowers_settings_on_phones)
@@ -148,6 +163,7 @@ void check_settings(rule_context& context)
         check_default_compression(context, profile);
         check_physics_rate(context, profile);
         check_physics_slow_motion(context, profile);
+        check_audio_voices(context, profile);
         check_web_phone_settings(context, profile);
     }
 }

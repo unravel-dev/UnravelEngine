@@ -41,7 +41,7 @@ scripts_get_source {"path":"engine:/data/scripts/input/Input.cs"}
 | `scene/physics/` | `Physics` (raycasts), `Ray`, `RaycastHit`, `Collision`, `ContactPoint`, `ForceMode`, `RigidbodyType` |
 | `math/` | `Vector2/3/4`, `Quaternion`, `Mathf`, `Color`, `Bounds`, `Random`, `Gradient`, `Curve`, `MinMaxCurve` |
 | `assets/` | `Assets`, `Asset` |
-| `audio/` | `Audio`, `AudioVoice`, `AudioBus` |
+| `audio/` | `Audio`, `AudioVoice`, `AudioBus`, `AudioFalloff` |
 | `ui/` | `UIDocument`, `UIElement`, `UIEventManager`, and the event types |
 | `system/` | `Application`, `Screen`, `Attributes`, `Profiler`, `Object`, `Permissions` (ask the player for the camera, the microphone, the location or notifications on Android: `await Permissions.RequestAsync(Permissions.Camera)`), `WebPage` (call the page a browser build runs in and read the messages it posts) |
 | `logger/`, `gizmos/`, `kinematics/` | `Logger`, `Gizmos`, `Kinematics` |
@@ -104,10 +104,13 @@ reset state there instead of in `OnStart`, which runs only once per instance.
 
 - Sounds: `Audio.PlayOneShot(clip, volume, pitch, bus, priority)` (or with a world position)
   plays without an entity and returns an `AudioVoice` (`Stop`, `SetVolume`, `SetPitch`,
-  `SetDistance`, `FadeTo`). A 3D one-shot fades linearly from 1 m to silence at 20 m;
-  `SetDistance(min, max)` widens it. UI and announcer sounds are 2D (no position). One-shots and `AudioSourceComponent`s share one voice cap (`Audio.maxVoices`):
-  at the cap, non-looping voices go before looping ones, then lower `priority`, then
-  one-shots before sources, then the oldest. `Audio.SetClipLimit(clip, maxVoices, minInterval)` stops coin-spam stacking;
+  `SetDistance`, `SetFalloff`, `FadeTo`). A 3D one-shot fades linearly from 1 m to silence at 20 m;
+  `SetDistance(min, max)` widens it, `SetFalloff(AudioFalloff.Logarithmic)` or `SetFalloff(curve)` shapes it
+  (`AudioSourceComponent.falloff`, `.falloffCurve`). UI and announcer sounds are 2D (no position). One-shots and
+  `AudioSourceComponent`s share one voice cap (`Audio.maxVoices`, set in the project settings): at the cap, higher
+  `priority` is kept, then the louder sound at the listener. A one-shot without a place ends
+  (`AudioVoice.isPlaying`); a source plays on unheard and comes back.
+  `Audio.SetClipLimit(clip, maxVoices, minInterval)` stops coin-spam stacking;
   `Audio.FadeBusVolume(bus, target, seconds)` and `AudioSourceComponent.FadeTo(volume,
   seconds, stopAtEnd)` ramp on unscaled time.
 - Lights: `LightComponent.enabled = false` is off (no light, shadows or GI); intensity 0

@@ -946,6 +946,11 @@ void draw_physics_settings(rtti::context& ctx, settings_edit_target& target)
     }
 }
 
+void draw_audio_settings(rtti::context& ctx, settings_edit_target& target)
+{
+    inspect_and_save(ctx, target, "audio", [](settings& s) -> auto& { return s.audio; });
+}
+
 void draw_navigation_settings(rtti::context& ctx, settings_edit_target& target)
 {
     if(draw_shared_category_note(target, "the agent types, areas and tiles of navigation"))
@@ -1045,6 +1050,12 @@ auto make_project_settings_categories(rtti::context& ctx, settings_edit_target& 
          "backend timestep fixed step solver iterations box3d bullet",
          draws(&draw_physics_settings),
          counts("physics")},
+        {"Audio",
+         ICON_MDI_VOLUME_HIGH,
+         "How many sounds the game plays at once.",
+         "sound voices voice limit cap priority",
+         draws(&draw_audio_settings),
+         counts("audio")},
         {"Navigation",
          ICON_MDI_SIGN_DIRECTION,
          "The agent types navigation meshes are built for, the areas and their costs, and the tile size.",

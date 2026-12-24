@@ -18,12 +18,20 @@ namespace
 
 constexpr uint32_t generation_shift = 32;
 constexpr uint64_t slot_mask = 0xffffffffull;
-/// Rolloff of a spatial one-shot, as an audio source's default.
-constexpr float one_shot_rolloff = 1.0f;
+/// Gain nobody hears: -60 dB.
+constexpr float silent_gain = 1e-3f;
+/// A loop holds its place against sounds up to this much louder: they end soon, and music is often the quieter one.
+constexpr float loop_weight = 4.0f;
+/// A voice that waits has to be clearly louder, or two that are about as loud would keep replacing each other.
+constexpr float waiting_weight = 0.5f;
 
-auto clamp_pitch(float pitch) -> float
+void make_usable(audio_voice_params& params, bool is_one_shot)
 {
-    return std::clamp(pitch, 0.0f, audio_max_pitch);
+    params.volume = clamp_audio_gain(params.volume);
+    params.pitch = clamp_audio_pitch(params.pitch);
+    params.attenuation.rolloff = clamp_audio_rolloff(params.attenuation.rolloff);
+    params.attenuation.range = clamp_audio_range(params.attenuation.range);
+    params.loop = params.loop && !is_one_shot;
 }
 
 } // namespace
@@ -34,29 +42,18 @@ auto clamp_audio_gain(float gain) -> float
     return std::fmin(1.0f, std::fmax(0.0f, gain));
 }
 
-auto clamp_audio_range(const frange_t& range) -> frange_t
+auto clamp_audio_pitch(float pitch) -> float
 {
-    frange_t result = range;
-    result.min = math::clamp(result.min, 0.0f, result.max);
-    result.max = math::clamp(result.max, result.min, std::numeric_limits<float>::max());
-    return result;
-}
-
-void apply_voice_space(audio::source& source, bool spatial, float rolloff)
-{
-    source.set_source_relative(!spatial);
-    // Listener-relative voices sit on the listener and must not distance-attenuate.
-    source.set_volume_rolloff(spatial ? rolloff : 0.0f);
-    if(!spatial)
-    {
-        source.set_position({{0.0f, 0.0f, 0.0f}});
-    }
+    return std::clamp(pitch, 0.0f, audio_max_pitch);
 }
 
 auto is_freed_before(const audio_voice_rank& lhs, const audio_voice_rank& rhs) -> bool
 {
-    return std::make_tuple(lhs.is_looping, lhs.priority, !lhs.is_one_shot, lhs.serial) <
-           std::make_tuple(rhs.is_looping, rhs.priority, !rhs.is_one_shot, rhs.serial);
+    const auto make_key = [](const audio_voice_rank& rank)
+    {
+        return std::make_tuple(rank.is_audible, rank.priority, rank.loudness, !rank.is_one_shot, rank.serial);
+    };
+    return make_key(lhs) < make_key(rhs);
 }
 
 audio_voice_handle::audio_voice_handle(std::weak_ptr<audio_voice_pool*> pool, uint64_t id)
@@ -110,16 +107,46 @@ auto audio_voice_handle::get_pool() const -> audio_voice_pool*
     return pool ? *pool : nullptr;
 }
 
-auto audio_voice_handle::get_source() const -> audio::source*
-{
-    auto pool = get_pool();
-    return pool ? pool->get_source(id_) : nullptr;
-}
-
 auto audio_voice_handle::is_alive() const -> bool
 {
-    auto pool = get_pool();
+    const auto pool = get_pool();
+    return pool && pool->is_alive(id_);
+}
+
+auto audio_voice_handle::is_playing() const -> bool
+{
+    const auto pool = get_pool();
     return pool && pool->is_playing(id_);
+}
+
+auto audio_voice_handle::is_paused() const -> bool
+{
+    const auto pool = get_pool();
+    return pool && pool->is_paused(id_);
+}
+
+void audio_voice_handle::pause()
+{
+    if(auto pool = get_pool())
+    {
+        pool->pause(id_);
+    }
+}
+
+void audio_voice_handle::resume()
+{
+    if(auto pool = get_pool())
+    {
+        pool->resume(id_);
+    }
+}
+
+void audio_voice_handle::set_params(const audio_voice_params& params)
+{
+    if(auto pool = get_pool())
+    {
+        pool->set_params(id_, params);
+    }
 }
 
 void audio_voice_handle::set_volume(float volume)
@@ -130,28 +157,38 @@ void audio_voice_handle::set_volume(float volume)
     }
 }
 
-void audio_voice_handle::set_bus(audio_bus bus)
+void audio_voice_handle::set_position(const math::vec3& position)
 {
     if(auto pool = get_pool())
     {
-        pool->set_bus(id_, bus);
+        pool->set_position(id_, position);
     }
 }
 
-void audio_voice_handle::set_priority(int priority)
+void audio_voice_handle::set_playback_position(audio::duration_t position)
 {
     if(auto pool = get_pool())
     {
-        pool->set_priority(id_, priority);
+        pool->set_playback_position(id_, position);
     }
 }
 
-void audio_voice_handle::set_loop(bool loop)
+auto audio_voice_handle::get_source() const -> audio::source*
 {
-    if(auto pool = get_pool())
-    {
-        pool->set_loop(id_, loop);
-    }
+    const auto pool = get_pool();
+    return pool ? pool->get_source(id_) : nullptr;
+}
+
+auto audio_voice_handle::get_playback_position() const -> audio::duration_t
+{
+    const auto pool = get_pool();
+    return pool ? pool->get_playback_position(id_) : audio::duration_t{};
+}
+
+auto audio_voice_handle::get_playback_duration() const -> audio::duration_t
+{
+    const auto pool = get_pool();
+    return pool ? pool->get_playback_duration(id_) : audio::duration_t{};
 }
 
 void audio_voice_handle::reset()
@@ -164,8 +201,18 @@ void audio_voice_handle::reset()
     id_ = 0;
 }
 
-audio_voice_pool::audio_voice_pool(std::size_t max_voices)
-    : max_voices_(max_voices)
+auto audio_voice_pool::voice::is_alive() const -> bool
+{
+    return clip != nullptr;
+}
+
+auto audio_voice_pool::voice::is_halted() const -> bool
+{
+    return is_paused || is_held;
+}
+
+audio_voice_pool::audio_voice_pool(int max_voices)
+    : max_voices_(std::max(max_voices, 1))
     , self_(std::make_shared<audio_voice_pool*>(this))
 {
 }
@@ -191,7 +238,7 @@ auto audio_voice_pool::find_voice(uint64_t id) -> voice*
         return nullptr;
     }
     auto& v = voices_[slot - 1];
-    if(!v.source || v.generation != uint32_t(id >> generation_shift))
+    if(!v.is_alive() || v.generation != uint32_t(id >> generation_shift))
     {
         return nullptr;
     }
@@ -240,7 +287,7 @@ void audio_voice_pool::free_clip_overflow(const hpp::uuid& clip_uid)
         for(uint32_t i = 0; i < uint32_t(voices_.size()); ++i)
         {
             const auto& v = voices_[i];
-            if(!v.source || !v.is_one_shot || v.clip_uid != clip_uid)
+            if(!v.is_alive() || !v.is_one_shot || v.clip_uid != clip_uid)
             {
                 continue;
             }
@@ -259,67 +306,160 @@ void audio_voice_pool::free_clip_overflow(const hpp::uuid& clip_uid)
     }
 }
 
+auto audio_voice_pool::get_rank(const voice& v) -> audio_voice_rank
+{
+    audio_voice_rank rank;
+    rank.is_audible = v.gain > silent_gain && !v.is_paused;
+    rank.priority = v.params.priority;
+    rank.loudness = v.gain * (v.params.loop ? loop_weight : 1.0f) * (v.is_waiting ? waiting_weight : 1.0f);
+    rank.is_one_shot = v.is_one_shot;
+    rank.serial = v.serial;
+    return rank;
+}
+
+/// Whether a voice plays on a source if there is room for it. One that has a source keeps it. An owner's voice that
+/// would not be heard needs none.
+auto audio_voice_pool::is_candidate(const voice& v) -> bool
+{
+    if(!v.is_alive())
+    {
+        return false;
+    }
+    return v.source || (!v.is_halted() && (v.is_one_shot || v.gain > silent_gain));
+}
+
+/// Collects the voices that would play on a source, the ones that get one first.
+/// @return How many get one.
+auto audio_voice_pool::rank_candidates() -> std::size_t
+{
+    candidates_.clear();
+    for(uint32_t i = 0; i < uint32_t(voices_.size()); ++i)
+    {
+        if(is_candidate(voices_[i]))
+        {
+            candidates_.push_back({get_rank(voices_[i]), i});
+        }
+    }
+    const auto places = std::size_t(max_voices_);
+    if(candidates_.size() <= places)
+    {
+        return candidates_.size();
+    }
+    std::nth_element(candidates_.begin(),
+                     candidates_.begin() + std::ptrdiff_t(places),
+                     candidates_.end(),
+                     [](const candidate& lhs, const candidate& rhs)
+                     {
+                         return is_freed_before(rhs.rank, lhs.rank);
+                     });
+    return places;
+}
+
+/// Hands the sources to the voices that matter most.
+void audio_voice_pool::give_sources()
+{
+    const auto heard = rank_candidates();
+    for(std::size_t i = heard; i < candidates_.size(); ++i)
+    {
+        take_source(candidates_[i].index);
+    }
+    for(std::size_t i = 0; i < heard; ++i)
+    {
+        auto& v = voices_[candidates_[i].index];
+        if(!v.source && !start(v))
+        {
+            // The device has no more sources.
+            break;
+        }
+    }
+    settle_voices_without_source();
+}
+
+/// An owner's voice without a source waits, a one-shot ends. A paused one is as it was once it goes on.
+void audio_voice_pool::settle_voices_without_source()
+{
+    for(uint32_t i = 0; i < uint32_t(voices_.size()); ++i)
+    {
+        auto& v = voices_[i];
+        if(!v.is_alive() || v.source || v.is_halted())
+        {
+            continue;
+        }
+        if(v.is_one_shot)
+        {
+            release(i);
+            continue;
+        }
+        v.is_waiting = true;
+    }
+}
+
 auto audio_voice_pool::create_source() -> std::unique_ptr<audio::source>
 {
     try
     {
-        return std::make_unique<audio::source>();
-    }
-    catch(const audio::exception&)
-    {
-    }
-    // The device ran out of sources below the cap: free one voice and try once more.
-    if(const auto candidate = find_steal_candidate())
-    {
-        release(*candidate);
-    }
-    try
-    {
-        return std::make_unique<audio::source>();
+        auto source = std::make_unique<audio::source>();
+        has_source_problem_ = false;
+        return source;
     }
     catch(const audio::exception& e)
     {
-        APPLOG_ERROR(e.what());
+        if(!std::exchange(has_source_problem_, true))
+        {
+            APPLOG_ERROR(e.what());
+        }
         return nullptr;
     }
 }
 
-void audio_voice_pool::make_room()
+/// Takes the source away from a voice that has one. A one-shot ends without it; an owner's voice counts on from here.
+void audio_voice_pool::take_source(uint32_t index)
 {
-    while(live_count_ >= max_voices_)
+    auto& v = voices_[index];
+    if(!v.source)
     {
-        const auto candidate = find_steal_candidate();
-        if(!candidate)
-        {
-            return;
-        }
-        release(*candidate);
+        return;
     }
+    if(v.is_one_shot)
+    {
+        release(index);
+        return;
+    }
+    v.waiting_at = v.source->get_playback_position();
+    v.source->force_stop();
+    v.source.reset();
 }
 
-auto audio_voice_pool::find_steal_candidate() const -> hpp::optional<uint32_t>
+/// Plays a voice on a source of its own from where it is.
+/// @return False when there is no source.
+auto audio_voice_pool::start(voice& v) -> bool
 {
-    hpp::optional<uint32_t> best;
-    audio_voice_rank best_rank;
-    for(uint32_t i = 0; i < uint32_t(voices_.size()); ++i)
+    v.source = create_source();
+    if(!v.source)
     {
-        const auto& v = voices_[i];
-        if(!v.source)
-        {
-            continue;
-        }
-        const audio_voice_rank rank{v.is_looping, v.priority, v.is_one_shot, v.serial};
-        if(!best || is_freed_before(rank, best_rank))
-        {
-            best = i;
-            best_rank = rank;
-        }
+        return false;
     }
-    return best;
+    v.is_waiting = false;
+    // The voice's gain holds its distance already.
+    v.source->set_volume_rolloff(0.0f);
+    apply_to_source(v);
+    const bool is_under_way = v.waiting_at.count() > 0.0;
+    if(is_under_way)
+    {
+        // A sound taken up in its middle would click at its full gain, which it gets at the next update.
+        v.source->set_volume(0.0f);
+    }
+    v.source->bind(*v.clip);
+    if(is_under_way)
+    {
+        v.source->set_playback_position(v.waiting_at);
+    }
+    v.source->play();
+    return true;
 }
 
-auto audio_voice_pool::add_voice(std::unique_ptr<audio::source> source,
-                                 const owned_voice_params& params,
+auto audio_voice_pool::add_voice(const std::shared_ptr<audio_clip>& clip,
+                                 const audio_voice_params& params,
                                  bool is_one_shot) -> uint32_t
 {
     uint32_t index = 0;
@@ -334,67 +474,39 @@ auto audio_voice_pool::add_voice(std::unique_ptr<audio::source> source,
         voices_.emplace_back();
     }
     auto& v = voices_[index];
-    v.source = std::move(source);
-    v.clip.reset();
-    v.clip_uid = {};
-    v.bus = params.bus;
-    v.is_one_shot = is_one_shot;
-    v.is_looping = params.loop;
-    v.priority = params.priority;
-    v.volume = clamp_audio_gain(params.volume);
-    v.fade = {};
+    v.clip = clip;
+    v.params = params;
+    make_usable(v.params, is_one_shot);
     v.serial = next_serial_++;
-    ++live_count_;
-    v.source->set_loop(params.loop);
-    apply_gain(v);
+    v.is_one_shot = is_one_shot;
     return index;
 }
 
 auto audio_voice_pool::play(const std::shared_ptr<audio_clip>& clip,
                             const hpp::uuid& clip_uid,
-                            const one_shot_params& params) -> uint64_t
+                            const audio_voice_params& params) -> uint64_t
 {
     const auto now = std::chrono::steady_clock::now();
     if(!clip || !clip->is_valid() || !is_start_allowed(clip_uid, now))
     {
         return 0;
     }
-    auto source = create_source();
-    if(!source)
-    {
-        return 0;
-    }
-    // A clip at its own limit makes room by stopping its oldest voice, before anything else is freed.
+    // A clip at its own limit makes room by stopping its oldest voice.
     free_clip_overflow(clip_uid);
-    make_room();
-    apply_voice_space(*source, params.spatial, one_shot_rolloff);
-    source->set_distance(audio_default_min_distance, audio_default_max_distance);
-    if(params.spatial)
-    {
-        source->set_position({{params.position.x, params.position.y, params.position.z}});
-    }
-    source->set_pitch(clamp_pitch(params.pitch));
-    const owned_voice_params voice_params{params.volume, params.bus, params.priority, false};
-    const auto index = add_voice(std::move(source), voice_params, true);
-    auto& v = voices_[index];
-    v.clip = clip;
-    v.clip_uid = clip_uid;
+    const auto index = add_voice(clip, params, true);
+    voices_[index].clip_uid = clip_uid;
     mark_started(clip_uid, now);
-    v.source->bind(*clip);
-    v.source->play();
     return make_id(index);
 }
 
-auto audio_voice_pool::acquire(const owned_voice_params& params) -> audio_voice_handle
+auto audio_voice_pool::acquire(const std::shared_ptr<audio_clip>& clip, const audio_voice_params& params)
+    -> audio_voice_handle
 {
-    auto source = create_source();
-    if(!source)
+    if(!clip || !clip->is_valid())
     {
         return {};
     }
-    make_room();
-    const auto index = add_voice(std::move(source), params, false);
-    return audio_voice_handle(self_, make_id(index));
+    return audio_voice_handle(self_, make_id(add_voice(clip, params, false)));
 }
 
 void audio_voice_pool::set_clip_limit(const hpp::uuid& clip_uid, int max_voices, float min_interval)
@@ -409,6 +521,21 @@ void audio_voice_pool::set_clip_limit(const hpp::uuid& clip_uid, int max_voices,
     limit.min_interval = std::chrono::duration<float>(std::max(min_interval, 0.0f));
 }
 
+void audio_voice_pool::set_max_voices(int max_voices)
+{
+    max_voices_ = std::max(max_voices, 1);
+}
+
+auto audio_voice_pool::get_max_voices() const -> int
+{
+    return max_voices_;
+}
+
+void audio_voice_pool::set_listener_position(const math::vec3& position)
+{
+    listener_position_ = position;
+}
+
 void audio_voice_pool::stop(uint64_t id)
 {
     if(find_voice(id))
@@ -417,9 +544,47 @@ void audio_voice_pool::stop(uint64_t id)
     }
 }
 
-auto audio_voice_pool::is_playing(uint64_t id) const -> bool
+void audio_voice_pool::pause(uint64_t id)
+{
+    if(auto v = find_voice(id))
+    {
+        v->is_paused = true;
+        if(v->source)
+        {
+            v->source->pause();
+        }
+    }
+}
+
+void audio_voice_pool::resume(uint64_t id)
+{
+    if(auto v = find_voice(id))
+    {
+        v->is_paused = false;
+        v->is_held = false;
+        // Resuming a source that ended would play it again.
+        if(v->source && v->source->is_paused())
+        {
+            v->source->resume();
+        }
+    }
+}
+
+auto audio_voice_pool::is_alive(uint64_t id) const -> bool
 {
     return find_voice(id) != nullptr;
+}
+
+auto audio_voice_pool::is_playing(uint64_t id) const -> bool
+{
+    const auto v = find_voice(id);
+    return v && !v->is_halted() && (!v->source || v->source->is_playing());
+}
+
+auto audio_voice_pool::is_paused(uint64_t id) const -> bool
+{
+    const auto v = find_voice(id);
+    return v && v->is_halted();
 }
 
 auto audio_voice_pool::get_source(uint64_t id) const -> audio::source*
@@ -428,114 +593,158 @@ auto audio_voice_pool::get_source(uint64_t id) const -> audio::source*
     return v ? v->source.get() : nullptr;
 }
 
+void audio_voice_pool::set_params(uint64_t id, const audio_voice_params& params)
+{
+    if(auto v = find_voice(id))
+    {
+        v->params = params;
+        make_usable(v->params, v->is_one_shot);
+    }
+}
+
+auto audio_voice_pool::get_params(uint64_t id) const -> const audio_voice_params*
+{
+    const auto v = find_voice(id);
+    return v ? &v->params : nullptr;
+}
+
 void audio_voice_pool::set_volume(uint64_t id, float volume)
 {
     if(auto v = find_voice(id))
     {
-        v->volume = clamp_audio_gain(volume);
+        v->params.volume = clamp_audio_gain(volume);
         v->fade.is_active = false;
-        apply_gain(*v);
     }
 }
 
-void audio_voice_pool::set_pitch(uint64_t id, float pitch)
+void audio_voice_pool::set_position(uint64_t id, const math::vec3& position)
 {
     if(auto v = find_voice(id))
     {
-        v->source->set_pitch(clamp_pitch(pitch));
+        v->params.position = position;
     }
 }
 
-void audio_voice_pool::set_distance(uint64_t id, const frange_t& range)
+void audio_voice_pool::set_playback_position(uint64_t id, audio::duration_t position)
 {
     if(auto v = find_voice(id))
     {
-        const auto clamped = clamp_audio_range(range);
-        v->source->set_distance(clamped.min, clamped.max);
+        if(v->source)
+        {
+            v->source->set_playback_position(position);
+            return;
+        }
+        v->waiting_at = std::clamp(position, audio::duration_t{}, get_playback_duration(id));
     }
 }
 
-void audio_voice_pool::set_bus(uint64_t id, audio_bus bus)
+auto audio_voice_pool::get_playback_position(uint64_t id) const -> audio::duration_t
 {
-    if(auto v = find_voice(id))
+    const auto v = find_voice(id);
+    if(!v)
     {
-        v->bus = bus;
-        apply_gain(*v);
+        return {};
     }
+    return v->source ? v->source->get_playback_position() : v->waiting_at;
 }
 
-void audio_voice_pool::set_priority(uint64_t id, int priority)
+auto audio_voice_pool::get_playback_duration(uint64_t id) const -> audio::duration_t
 {
-    if(auto v = find_voice(id))
-    {
-        v->priority = priority;
-    }
-}
-
-void audio_voice_pool::set_loop(uint64_t id, bool loop)
-{
-    if(auto v = find_voice(id))
-    {
-        v->is_looping = loop;
-        v->source->set_loop(loop);
-    }
+    const auto v = find_voice(id);
+    return v ? v->clip->get_info().duration : audio::duration_t{};
 }
 
 void audio_voice_pool::fade_to(uint64_t id, float volume, float seconds, bool stop_at_end)
 {
     if(auto v = find_voice(id))
     {
-        v->fade.start(v->volume, clamp_audio_gain(volume), seconds, stop_at_end);
+        v->fade.start(v->params.volume, clamp_audio_gain(volume), seconds, stop_at_end);
     }
 }
 
-void audio_voice_pool::update(float seconds)
+void audio_voice_pool::update(float fade_seconds, float mixed_seconds)
 {
     for(uint32_t i = 0; i < uint32_t(voices_.size()); ++i)
     {
-        auto& v = voices_[i];
-        if(!v.source)
+        if(voices_[i].is_alive())
         {
-            continue;
-        }
-        v.source->update(audio::duration_t(seconds));
-        if(v.fade.is_active)
-        {
-            v.volume = clamp_audio_gain(v.fade.advance(seconds));
-            apply_gain(v);
-            if(!v.fade.is_active && v.fade.stop_at_end)
-            {
-                release(i);
-                continue;
-            }
-        }
-        if(v.source->is_stopped())
-        {
-            release(i);
+            advance(i, fade_seconds, mixed_seconds);
         }
     }
+    give_sources();
+}
+
+/// Moves one voice on and frees it once it ended.
+void audio_voice_pool::advance(uint32_t index, float fade_seconds, float mixed_seconds)
+{
+    auto& v = voices_[index];
+    if(v.fade.is_active)
+    {
+        v.params.volume = clamp_audio_gain(v.fade.advance(fade_seconds));
+        if(!v.fade.is_active && v.fade.stop_at_end)
+        {
+            release(index);
+            return;
+        }
+    }
+    v.gain = get_gain(v);
+    if(!v.source)
+    {
+        // A new voice starts at this update, where it was set to.
+        if(!advance_waiting(v, v.is_waiting ? mixed_seconds : 0.0f))
+        {
+            release(index);
+        }
+        return;
+    }
+    v.source->update(audio::duration_t(mixed_seconds));
+    if(v.source->is_stopped())
+    {
+        release(index);
+        return;
+    }
+    apply_to_source(v);
+}
+
+/// Moves a voice without a source through its clip as if it were heard.
+/// @return False once it ended.
+auto audio_voice_pool::advance_waiting(voice& v, float seconds) -> bool
+{
+    if(v.is_halted())
+    {
+        return true;
+    }
+    const audio::duration_t duration = v.clip->get_info().duration;
+    v.waiting_at += audio::duration_t(seconds) * v.params.pitch;
+    if(v.waiting_at < duration)
+    {
+        return true;
+    }
+    if(!v.params.loop || duration.count() <= 0.0)
+    {
+        return false;
+    }
+    v.waiting_at = audio::duration_t(std::fmod(v.waiting_at.count(), duration.count()));
+    return true;
 }
 
 void audio_voice_pool::set_bus_gains(const bus_gains& gains)
 {
     gains_ = gains;
-    for(auto& v : voices_)
-    {
-        if(v.source)
-        {
-            apply_gain(v);
-        }
-    }
 }
 
 void audio_voice_pool::pause_all()
 {
     for(auto& v : voices_)
     {
-        if(v.source && v.source->is_playing())
+        if(!v.is_alive() || v.is_paused)
+        {
+            continue;
+        }
+        v.is_held = true;
+        if(v.source)
         {
             v.source->pause();
-            v.is_held = true;
         }
     }
 }
@@ -544,7 +753,7 @@ void audio_voice_pool::resume_all()
 {
     for(auto& v : voices_)
     {
-        if(v.source && v.is_held)
+        if(v.is_held && !v.is_paused && v.source && v.source->is_paused())
         {
             v.source->resume();
         }
@@ -566,7 +775,7 @@ void audio_voice_pool::release_unheard_voices()
     for(uint32_t i = 0; i < uint32_t(voices_.size()); ++i)
     {
         const auto& v = voices_[i];
-        if(v.source && !v.is_looping && v.source->is_playing() && v.source->get_playback_position().count() <= 0)
+        if(v.source && !v.params.loop && v.source->is_playing() && v.source->get_playback_position().count() <= 0)
         {
             release(i);
         }
@@ -575,29 +784,64 @@ void audio_voice_pool::release_unheard_voices()
 
 auto audio_voice_pool::get_live_count() const -> std::size_t
 {
-    return live_count_;
+    return voices_.size() - free_slots_.size();
 }
 
-void audio_voice_pool::apply_gain(voice& v) const
+auto audio_voice_pool::get_heard_count() const -> std::size_t
 {
-    const auto bus = std::min<std::size_t>(std::size_t(v.bus), audio_bus_count - 1);
-    v.source->set_volume(clamp_audio_gain(v.volume * gains_[bus]));
+    return std::size_t(std::count_if(voices_.begin(),
+                                     voices_.end(),
+                                     [](const voice& v)
+                                     {
+                                         return v.source != nullptr;
+                                     }));
+}
+
+auto audio_voice_pool::get_gain(const voice& v) const -> float
+{
+    if(v.params.mute)
+    {
+        return 0.0f;
+    }
+    const auto bus = std::min<std::size_t>(std::size_t(v.params.bus), audio_bus_count - 1);
+    const float mixed = v.params.volume * gains_[bus];
+    // A source places only a clip in mono: one in stereo plays as it is, wherever it stands.
+    const bool is_placed = v.params.spatial && v.clip->get_info().channels == 1;
+    const float heard =
+        is_placed ? v.params.attenuation.get_gain(math::distance(listener_position_, v.params.position)) : 1.0f;
+    return clamp_audio_gain(mixed * heard);
+}
+
+void audio_voice_pool::apply_to_source(voice& v)
+{
+    const auto& params = v.params;
+    // A 2D voice sits on the listener.
+    const math::vec3 position = params.spatial ? params.position : math::vec3{0.0f, 0.0f, 0.0f};
+    v.source->set_volume(v.gain);
+    v.source->set_source_relative(!params.spatial);
+    v.source->set_position({{position.x, position.y, position.z}});
+    v.source->set_loop(params.loop);
+    // Setting the pitch starts a source that reached its end again.
+    if(v.source->get_pitch() != params.pitch)
+    {
+        v.source->set_pitch(params.pitch);
+    }
 }
 
 void audio_voice_pool::release(uint32_t index)
 {
     auto& v = voices_[index];
-    if(!v.source)
+    if(!v.is_alive())
     {
         return;
     }
-    v.source->force_stop();
-    v.source.reset();
-    v.clip.reset();
-    v.fade = {};
-    v.is_held = false;
-    ++v.generation;
-    --live_count_;
+    if(v.source)
+    {
+        v.source->force_stop();
+    }
+    const auto next_generation = v.generation + 1;
+    v = {};
+    v.generation = next_generation;
     free_slots_.push_back(index);
 }
 

@@ -7,9 +7,11 @@
 #include <engine/ecs/ecs.h>
 #include <engine/engine.h>
 #include <engine/profiler/profiler.h>
+#include <engine/settings/settings.h>
 #include <audiopp/logger.h>
 #include <logging/logging.h>
 
+#include <utility>
 
 namespace unravel
 {
@@ -79,7 +81,8 @@ auto audio_system::init(rtti::context& ctx, const cmd_line::parser& parser) -> b
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
 
     auto& ev = ctx.get_cached<events>();
-    ev.on_frame_update.connect(sentinel_, this, &audio_system::on_frame_update);
+    ev.on_frame_update.connect(sentinel_, frame_update_priority::scene_systems, this, &audio_system::on_frame_update);
+    ev.on_frame_update.connect(sentinel_, frame_update_priority::audio, this, &audio_system::on_frame_update_audio);
 
     ev.on_play_begin.connect(sentinel_, 10, this, &audio_system::on_play_begin);
     ev.on_play_end.connect(sentinel_, -10, this, &audio_system::on_play_end);
@@ -170,7 +173,7 @@ void audio_system::refresh_voice_gains()
     voices_.set_bus_gains(gains);
 }
 
-auto audio_system::play_one_shot(const asset_handle<audio_clip>& clip, const one_shot_params& params) -> uint64_t
+auto audio_system::play_one_shot(const asset_handle<audio_clip>& clip, const audio_voice_params& params) -> uint64_t
 {
     auto sound = clip.get();
     if(!sound)
@@ -276,6 +279,7 @@ void audio_system::on_app_enter_foreground(rtti::context& /*ctx*/)
 {
     if(device_)
     {
+        was_device_paused_ = device_->is_paused();
         device_->resume();
     }
 }
@@ -295,7 +299,14 @@ void audio_system::update_fades(rtti::context& ctx, float seconds)
         {
             comp.update_fade(seconds);
         });
-    voices_.update(seconds);
+}
+
+auto audio_system::take_mixed_seconds() -> float
+{
+    const auto now = std::chrono::steady_clock::now();
+    const std::chrono::duration<float> passed = now - std::exchange(last_mix_time_, now);
+    const bool stood_still = std::exchange(was_device_paused_, false) || device_watch_.is_lost();
+    return stood_still ? 0.0f : passed.count();
 }
 
 void audio_system::update_device_connection(float seconds)
@@ -321,32 +332,54 @@ void audio_system::update_device_connection(float seconds)
     }
 }
 
-void audio_system::on_frame_update(rtti::context& ctx, const frame_times& times)
+void audio_system::on_frame_update(rtti::context& ctx, const frame_times& /*times*/)
+{
+    auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
+    registry.view<audio_source_component, active_component>().each(
+        [&](auto e, auto&& comp, auto&& active)
+        {
+            comp.start_autoplay();
+        });
+}
+
+void audio_system::on_frame_update_audio(rtti::context& ctx, const frame_times& times)
 {
     APP_SCOPE_PERF("Audio/System Update");
     update_device_connection(times.real.count());
-    auto& ev = ctx.get_cached<events>();
+    apply_settings(ctx);
+    update_positions(ctx, times);
 
-    auto& ec = ctx.get_cached<ecs>();
-    auto& scn = ec.get_scene();
-    auto& registry = *scn.registry;
+    // Fades keep running while the game is slowed or stopped by Time.timeScale, and hold while
+    // the simulation is paused.
+    const float fade_seconds = times.unscaled.count();
+    update_fades(ctx, fade_seconds);
+    voices_.update(fade_seconds, take_mixed_seconds());
+}
 
-    // update auidio spatial properties from transform
+void audio_system::apply_settings(rtti::context& ctx)
+{
+    if(ctx.has<settings>())
+    {
+        voices_.set_max_voices(ctx.get<settings>().audio.max_voices);
+    }
+}
+
+void audio_system::update_positions(rtti::context& ctx, const frame_times& times)
+{
+    auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
+
     registry.view<transform_component, audio_listener_component, active_component>().each(
         [&](auto e, auto&& transform, auto&& comp, auto&& active)
         {
             comp.update(transform.get_transform_global(), times.scaled);
+            voices_.set_listener_position(transform.get_position_global());
         });
 
     registry.view<transform_component, audio_source_component, active_component>().each(
         [&](auto e, auto&& transform, auto&& comp, auto&& active)
         {
-            comp.update(transform.get_transform_global());
+            comp.set_position(transform.get_position_global());
         });
-
-    // Fades keep running while the game is slowed or stopped by Time.timeScale, and hold while
-    // the simulation is paused.
-    update_fades(ctx, times.unscaled.count());
 }
 
 } // namespace unravel

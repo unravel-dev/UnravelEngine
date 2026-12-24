@@ -1088,6 +1088,26 @@ void test_physics_slow_motion_rule()
           "3 steps of 0.02 s are reported with the frame rate they keep up to");
 }
 
+void test_audio_voices_rule()
+{
+    audit::input in;
+    for(const auto platform : {target_platform::desktop, target_platform::android})
+    {
+        auto profile = make_profile(platform == target_platform::desktop ? "Desktop" : "Android", platform, {});
+        in.profiles.push_back(profile);
+    }
+    const std::string rule = audit::rules::AUDIO_VOICES;
+    check(count_rule(check_with(in, &audit::detail::check_settings), rule) == 0, "the default voice limit suits every platform");
+    for(auto& profile : in.profiles)
+    {
+        profile.resolved.audio.max_voices = 128;
+    }
+    const auto issues = check_with(in, &audit::detail::check_settings);
+    const auto* reported = find_rule_issue(issues, rule);
+    check(count_rule(issues, rule) == 1 && reported->profiles == std::vector<std::string>{"Android"},
+          "128 voices are reported for a phone and not for a desktop");
+}
+
 void test_settings_rules()
 {
     unravel::settings base;
@@ -2808,6 +2828,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_settings_rules());
         RUN_CASE(test_web_phone_settings_rule());
         RUN_CASE(test_physics_slow_motion_rule());
+        RUN_CASE(test_audio_voices_rule());
         RUN_CASE(test_scene_rules());
         RUN_CASE(test_foliage_mesh_rule());
         RUN_CASE(test_foliage_cost_rules());

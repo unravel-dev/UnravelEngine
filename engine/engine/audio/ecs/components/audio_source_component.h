@@ -1,7 +1,7 @@
 #pragma once
 #include <engine/engine_export.h>
 
-#include <audiopp/source.h>
+#include <engine/audio/audio_attenuation.h>
 #include <engine/audio/audio_bus.h>
 #include <engine/audio/audio_clip.h>
 #include <engine/audio/audio_voice_pool.h>
@@ -22,11 +22,18 @@ namespace unravel
 class audio_source_component : public component_crtp<audio_source_component>
 {
 public:
+    audio_source_component();
+
     /**
-     * @brief Starts a pending autoplay and moves the voice to the entity's transform.
-     * @param t The entity's world transform.
+     * @brief Plays a source that is set to autoplay and has not started since it became active.
      */
-    void update(const math::transform& t);
+    void start_autoplay();
+
+    /**
+     * @brief Moves the voice (the audio system calls it with the entity's position).
+     * @param position The world position.
+     */
+    void set_position(const math::vec3& position);
 
     /**
      * @brief Called when audio playback begins.
@@ -68,14 +75,34 @@ public:
     void set_pitch(float pitch);
 
     /**
-     * @brief Sets the volume rolloff factor of the audio source.
+     * @brief Sets how a spatial source gets quieter between the ends of its range.
+     */
+    void set_falloff(audio_falloff falloff);
+
+    /**
+     * @brief Gets how a spatial source gets quieter between the ends of its range.
+     */
+    auto get_falloff() const -> audio_falloff;
+
+    /**
+     * @brief Sets the gain over the range that the custom falloff follows: 0 is the min distance, 1 the max distance.
+     */
+    void set_falloff_curve(const math::gradient<float>& curve);
+
+    /**
+     * @brief Gets the gain over the range that the custom falloff follows.
+     */
+    auto get_falloff_curve() const -> const math::gradient<float>&;
+
+    /**
+     * @brief Sets how strongly the linear and the logarithmic falloff act.
      * @param rolloff The volume rolloff factor. Valid range: [0.0, 10.0].
      */
     void set_volume_rolloff(float rolloff);
 
     /**
-     * @brief Sets the range of the audio source.
-     * @param range The range of the audio source. min should be <= max and both >= 0.0.
+     * @brief Sets the distances a spatial source fades between.
+     * @param range Full volume up to min, the end of the falloff at max. min should be <= max and both >= 0.0.
      */
     void set_range(const frange_t& range);
 
@@ -134,7 +161,9 @@ public:
     auto get_playback_duration() const -> audio::duration_t;
 
     /**
-     * @brief Starts playing the audio source.
+     * @brief Plays the clip from its start, heard from the audio system's next update. At the voice cap it can go
+     * unheard: it plays on and is heard once there is room.
+     * @return False without a playable clip.
      */
     auto play() -> bool;
 
@@ -185,7 +214,7 @@ public:
 
     /**
      * @brief Sets whether the source is spatial (3D world) or relative/2D (UI/music).
-     * @param spatial True for world-space attenuation; false for listener-relative.
+     * @param spatial True for world-space attenuation; false for listener-relative. A clip in stereo plays as it is.
      */
     void set_spatial(bool spatial);
 
@@ -205,17 +234,17 @@ public:
     auto get_bus() const -> audio_bus;
 
     /**
-     * @brief Sets voice-steal priority. Higher values are kept when the voice cap is hit.
+     * @brief Sets the priority at the voice cap: a higher value is heard before a lower one, however loud that is.
      */
     void set_priority(int priority);
 
     /**
-     * @brief Gets voice-steal priority.
+     * @brief Gets the priority at the voice cap.
      */
     auto get_priority() const -> int;
 
     /**
-     * @brief True while the source holds a live voice in the audio system's voice pool.
+     * @brief Whether the voice can be heard: it plays or is paused, and does not wait for a source at the voice cap.
      */
     auto has_source() const -> bool;
 
@@ -231,39 +260,9 @@ public:
      */
     auto get_clip() const -> const asset_handle<audio_clip>&;
 
-    /**
-     * @brief Checks if the audio source has a valid sound bound.
-     * @return True if a valid sound is bound, false otherwise.
-     */
-    auto has_bound_sound() const -> bool;
-
 private:
-    /**
-     * @brief Applies all settings to the audio source.
-     */
-    void apply_all();
-
-    /**
-     * @brief Takes a voice from the audio system's voice pool and applies the settings to it.
-     * @return True if the voice was created successfully, false otherwise.
-     */
-    auto create_source() -> bool;
-
-    /**
-     * @brief The voice's source, or null when the source holds no live voice.
-     */
-    auto get_source() const -> audio::source*;
-
     bool auto_play_ = false;                ///< Indicates if the audio source should autoplay.
-    bool loop_ = false;                     ///< Indicates if the audio source should loop.
-    bool muted_ = false;                    ///< Indicates if the audio source is muted.
-    bool spatial_ = false;                   ///< True = 3D world space; false = listener-relative 2D/UI.
-    audio_bus bus_ = audio_bus::sfx;        ///< Mixer bus for this source.
-    int priority_ = 0;                      ///< Voice steal priority (higher is kept).
-    float volume_ = 1.0f;                   ///< The volume level of the audio source. Range: [0.0, 1.0].
-    float pitch_ = 1.0f;                    ///< The pitch level of the audio source. Range: [0.0, 5.0].
-    float volume_rolloff_ = 1.0f;           ///< The volume rolloff factor of the audio source. Range: [0.0, 10.0].
-    frange_t range_ = {audio_default_min_distance, audio_default_max_distance}; ///< The range of the audio source.
+    audio_voice_params params_{};           ///< How the source plays, and where the entity is.
     audio_voice_handle voice_;              ///< The pooled voice playing the clip; empty while stopped.
     asset_handle<audio_clip> sound_;        ///< The audio clip bound to the audio source.
     volume_fade fade_{};                    ///< Volume ramp started by fade_to.

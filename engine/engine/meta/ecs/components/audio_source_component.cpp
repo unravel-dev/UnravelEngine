@@ -3,6 +3,7 @@
 #include <engine/meta/assets/asset_handle.hpp>
 #include <engine/meta/audio/audio_clip.hpp>
 #include <engine/meta/core/common/basetypes.hpp>
+#include <engine/meta/core/math/vector.hpp>
 
 #include <serialization/associative_archive.h>
 #include <serialization/binary_archive.h>
@@ -34,8 +35,51 @@ REFLECT(audio_bus)
         });
 }
 
+REFLECT(audio_falloff)
+{
+    entt::meta_factory<audio_falloff>{}
+        .type("audio_falloff"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "audio_falloff"},
+            entt::attribute{"pretty_name", "Audio Falloff"},
+        })
+        .data<audio_falloff::linear>("linear"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "linear"},
+            entt::attribute{"pretty_name", "Linear"},
+        })
+        .data<audio_falloff::logarithmic>("logarithmic"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "logarithmic"},
+            entt::attribute{"pretty_name", "Logarithmic"},
+        })
+        .data<audio_falloff::custom>("custom"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "custom"},
+            entt::attribute{"pretty_name", "Custom"},
+        });
+}
+
 REFLECT(audio_source_component)
 {
+    // Inspector visibility: a setting shows only where it applies.
+    const auto when = [](auto test)
+    {
+        return entt::property_predicate<bool>(
+            [test](const entt::meta_any& object)
+            {
+                const auto* source = object.try_cast<audio_source_component>();
+                return source != nullptr && test(*source);
+            });
+    };
+    const auto is_spatial = when([](const audio_source_component& source) { return source.is_spatial(); });
+    const auto has_rolloff =
+        when([](const audio_source_component& source)
+             { return source.is_spatial() && source.get_falloff() != audio_falloff::custom; });
+    const auto has_falloff_curve =
+        when([](const audio_source_component& source)
+             { return source.is_spatial() && source.get_falloff() == audio_falloff::custom; });
+
     entt::meta_factory<audio_source_component>{}
         .type("audio_source_component"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -67,7 +111,9 @@ REFLECT(audio_source_component)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "spatial"},
             entt::attribute{"pretty_name", "Spatial (3D)"},
-            entt::attribute{"tooltip", "When off, audio is listener-relative (2D / UI / music)."},
+            entt::attribute{"tooltip", "On places the sound in the world, and it gets quieter with the distance to "
+                                       "the listener. Off plays it in 2D, as for UI and music. A clip in stereo plays "
+                                       "as it is either way."},
         })
         .data<&audio_source_component::set_bus, &audio_source_component::get_bus>("bus"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -78,7 +124,9 @@ REFLECT(audio_source_component)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "priority"},
             entt::attribute{"pretty_name", "Priority"},
-            entt::attribute{"tooltip", "Higher priority voices are kept when the voice cap is reached."},
+            entt::attribute{"tooltip", "Which sounds are heard when more play than the project's Audio > Max Voices "
+                                       "allows. Higher priorities are kept, then the louder sounds. A source that is "
+                                       "not heard plays on and comes back when there is room."},
         })
         .data<&audio_source_component::set_volume, &audio_source_component::get_volume>("volume"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -95,17 +143,43 @@ REFLECT(audio_source_component)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", audio_max_pitch},
         })
+        .data<&audio_source_component::set_falloff, &audio_source_component::get_falloff>("falloff"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "falloff"},
+            entt::attribute{"pretty_name", "Falloff"},
+            entt::attribute{"predicate", is_spatial},
+            entt::attribute{"tooltip", "How the sound gets quieter between the two ends of Range. Linear loses the "
+                                       "same share with every metre. Logarithmic halves with every doubling of the "
+                                       "distance, as sound does in the open, and fades out before the far end. "
+                                       "Custom follows a curve."},
+        })
+        .data<&audio_source_component::set_falloff_curve, &audio_source_component::get_falloff_curve>("falloff_curve"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "falloff_curve"},
+            entt::attribute{"pretty_name", "Falloff Curve"},
+            entt::attribute{"predicate", has_falloff_curve},
+            entt::attribute{"tooltip", "The volume over Range: the left end is the near distance, the right end the "
+                                       "far one. Its last value holds farther away, so a curve that ends above 0 is "
+                                       "heard everywhere."},
+        })
         .data<&audio_source_component::set_volume_rolloff, &audio_source_component::get_volume_rolloff>("volume_rolloff"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "volume_rolloff"},
             entt::attribute{"pretty_name", "Volume Rolloff"},
+            entt::attribute{"predicate", has_rolloff},
             entt::attribute{"min", 0.0f},
-            entt::attribute{"max", 10.0f},
+            entt::attribute{"max", audio_max_rolloff},
+            entt::attribute{"tooltip", "How strongly the sound gets quieter with the distance. With a Linear falloff, "
+                                       "0 keeps the volume and 1 reaches silence at the far end of Range. A "
+                                       "Logarithmic one always ends in silence there."},
         })
         .data<&audio_source_component::set_range, &audio_source_component::get_range>("range"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "range"},
             entt::attribute{"pretty_name", "Range"},
+            entt::attribute{"predicate", is_spatial},
+            entt::attribute{"tooltip", "The distances to the listener, in metres, that the sound gets quieter "
+                                       "between. It has its full volume up to the first."},
         })
         .data<&audio_source_component::set_clip, &audio_source_component::get_clip>("clip"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -116,7 +190,7 @@ REFLECT(audio_source_component)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "is_playing"},
             entt::attribute{"pretty_name", "Is Playing"},
-            entt::attribute{"tooltip", "Whether the source holds a playing voice (play mode)."},
+            entt::attribute{"tooltip", "Whether the source is playing its clip (play mode)."},
         });
 }
 
@@ -130,6 +204,8 @@ SAVE(audio_source_component)
     try_save(ar, ser20::make_nvp("priority", obj.get_priority()));
     try_save(ar, ser20::make_nvp("volume", obj.get_volume()));
     try_save(ar, ser20::make_nvp("pitch", obj.get_pitch()));
+    try_save(ar, ser20::make_nvp("falloff", obj.get_falloff()));
+    try_save(ar, ser20::make_nvp("falloff_curve", obj.get_falloff_curve()));
     try_save(ar, ser20::make_nvp("volume_rolloff", obj.get_volume_rolloff()));
     try_save(ar, ser20::make_nvp("range", obj.get_range()));
     try_save(ar, ser20::make_nvp("clip", obj.get_clip()));
@@ -185,6 +261,18 @@ LOAD(audio_source_component)
     if(try_load(ar, ser20::make_nvp("pitch", pitch)))
     {
         obj.set_pitch(pitch);
+    }
+
+    audio_falloff falloff{audio_falloff::linear};
+    if(try_load(ar, ser20::make_nvp("falloff", falloff)))
+    {
+        obj.set_falloff(falloff);
+    }
+
+    auto falloff_curve = obj.get_falloff_curve();
+    if(try_load(ar, ser20::make_nvp("falloff_curve", falloff_curve)))
+    {
+        obj.set_falloff_curve(falloff_curve);
     }
 
     float volume_rolloff{1.0f};

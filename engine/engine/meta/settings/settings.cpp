@@ -1350,6 +1350,38 @@ LOAD_INLINE(settings::physics_settings)
     try_load(ar, ser20::make_nvp("max_destructible_pieces", obj.max_destructible_pieces));
 }
 
+REFLECT_INLINE(settings::audio_settings)
+{
+    entt::meta_factory<settings::audio_settings>{}
+        .type("audio_settings"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "audio_settings"},
+            entt::attribute{"pretty_name", "Audio Settings"},
+        })
+        .data<&settings::audio_settings::max_voices>("max_voices"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "max_voices"},
+            entt::attribute{"pretty_name", "Max Voices"},
+            entt::attribute{"min", 1},
+            entt::attribute{"max", 1024},
+            entt::attribute{"tooltip",
+                            "The most sounds heard at once, Audio Sources and one-shots together. Past it, sounds of "
+                            "a higher priority are kept, then the louder ones where the listener is. An Audio Source "
+                            "that lost its place plays on unheard and comes back when there is room. Each sound "
+                            "costs processor time."},
+        });
+}
+
+SAVE_INLINE(settings::audio_settings)
+{
+    try_save(ar, ser20::make_nvp("max_voices", obj.max_voices));
+}
+
+LOAD_INLINE(settings::audio_settings)
+{
+    try_load(ar, ser20::make_nvp("max_voices", obj.max_voices));
+}
+
 REFLECT_INLINE(settings::navigation_settings)
 {
     entt::meta_factory<settings::navigation_settings>{}
@@ -1863,6 +1895,12 @@ REFLECT(settings)
             entt::attribute{"pretty_name", "Physics"},
             entt::attribute{"tooltip", "Physics backend and fixed-step simulation settings."},
         })
+        .data<&settings::audio>("audio"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "audio"},
+            entt::attribute{"pretty_name", "Audio"},
+            entt::attribute{"tooltip", "How many sounds the game plays at once."},
+        })
         .data<&settings::navigation>("navigation"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "navigation"},
@@ -1894,6 +1932,7 @@ SAVE(settings)
     try_save(ar, ser20::make_nvp("layer", obj.layer));
     try_save(ar, ser20::make_nvp("input", obj.input));
     try_save(ar, ser20::make_nvp("physics", obj.physics));
+    try_save(ar, ser20::make_nvp("audio", obj.audio));
     try_save(ar, ser20::make_nvp("navigation", obj.navigation));
     try_save(ar, ser20::make_nvp("resolution", obj.resolution));
     // Only a deploy names a build; the project's own settings carry no build section.
@@ -1920,6 +1959,7 @@ LOAD(settings)
     {
         try_load(ar, ser20::make_nvp("time", obj.physics));
     }
+    try_load(ar, ser20::make_nvp("audio", obj.audio));
     try_load(ar, ser20::make_nvp("navigation", obj.navigation));
     // Prefer "resolution", the property's name; fall back to legacy "resolutions".
     if(!try_load(ar, ser20::make_nvp("resolution", obj.resolution)))

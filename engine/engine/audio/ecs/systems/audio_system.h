@@ -11,6 +11,7 @@
 #include <cmd_line/parser.h>
 #include <context/context.hpp>
 #include <engine/frame_times.h>
+#include <chrono>
 #include <cstddef>
 #include <memory>
 
@@ -24,9 +25,6 @@ namespace unravel
 class audio_system
 {
 public:
-    /// Soft cap on concurrent voices (component sources and one-shots) before voice stealing.
-    static constexpr std::size_t max_concurrent_voices = 64;
-
     /**
      * @brief Registers the command line options the audio system reads.
      */
@@ -85,7 +83,7 @@ public:
      * @brief Plays @p clip once on a pooled voice, without an entity.
      * @return The voice id for the voice calls of get_voices(), or 0 when it did not play.
      */
-    auto play_one_shot(const asset_handle<audio_clip>& clip, const one_shot_params& params) -> uint64_t;
+    auto play_one_shot(const asset_handle<audio_clip>& clip, const audio_voice_params& params) -> uint64_t;
 
     /**
      * @brief Every playing source: one-shots (stop, fade, pitch, per-clip limits) and the voices audio
@@ -94,6 +92,16 @@ public:
     auto get_voices() -> audio_voice_pool&;
 
 private:
+    /**
+     * @brief Takes the voice cap over from the project's settings.
+     */
+    void apply_settings(rtti::context& ctx);
+
+    /**
+     * @brief Moves the listener and the sources to their entities.
+     */
+    void update_positions(rtti::context& ctx, const frame_times& times);
+
     /**
      * @brief Stores a bus gain and re-applies the mixer to every source and voice.
      */
@@ -105,9 +113,16 @@ private:
     void refresh_voice_gains();
 
     /**
-     * @brief Advances bus fades, source fades and one-shot voices by unscaled time.
+     * @brief Advances the fades of the buses and the sources by unscaled time.
      */
     void update_fades(rtti::context& ctx, float seconds);
+
+    /**
+     * @brief How long the device mixed since the last call. It runs on through a long frame, and stands still while it
+     * is lost or the application is in the background. Measured between the calls, not taken from the frame: a sound
+     * starts in the middle of one.
+     */
+    auto take_mixed_seconds() -> float;
 
     /**
      * @brief Reopens the audio device after it went away, retrying until one opens. The sources keep
@@ -117,11 +132,18 @@ private:
     void update_device_connection(float seconds);
 
     /**
-     * @brief Updates the audio system for each frame.
+     * @brief Plays the sources that autoplay, so that scripts find them playing.
+     * @param ctx The context for the update.
+     * @param times The frame's times.
+     */
+    void on_frame_update(rtti::context& ctx, const frame_times& times);
+
+    /**
+     * @brief Applies what the frame played, moved and changed, and decides which sounds are heard.
      * @param ctx The context for the update.
      * @param times The frame's times: listeners follow the scaled time, fades the unscaled one.
      */
-    void on_frame_update(rtti::context& ctx, const frame_times& times);
+    void on_frame_update_audio(rtti::context& ctx, const frame_times& times);
 
     /**
      * @brief Called when playback begins.
@@ -165,8 +187,12 @@ private:
     std::unique_ptr<audio::device> device_;
     /// Whether the device went away, and when to try reopening it.
     audio_device_watch device_watch_;
-    /// After the device: the voices release their sources before the device closes.
-    audio_voice_pool voices_{max_concurrent_voices};
+    /// Whether the device stood still in the background since the last frame.
+    bool was_device_paused_ = false;
+    /// When take_mixed_seconds was last called.
+    std::chrono::steady_clock::time_point last_mix_time_ = std::chrono::steady_clock::now();
+    /// After the device: the voices release their sources before the device closes. The settings give the cap.
+    audio_voice_pool voices_{1};
     float master_volume_ = 1.0f;
     float bus_volumes_[audio_bus_count] = {1.0f, 1.0f, 1.0f};
     volume_fade bus_fades_[audio_bus_count] = {};

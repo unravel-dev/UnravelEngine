@@ -61,7 +61,8 @@ and the C# that drives them. Check exact signatures with scripting-api before wr
 
 ## Sound
 
-- Audio Source component: clip (asset key), auto_play, loop, volume.
+- Audio Source component: clip (asset key), auto_play, loop, volume, and for a
+  sound in the world spatial, range and falloff (components skill).
 - Something must listen: the scene presets put an Audio Listener on the Main
   Camera. A scene built by hand needs one added, or audio is silent.
 

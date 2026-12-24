@@ -10,5 +10,6 @@ SAVE_EXTERN(audio_source_component);
 LOAD_EXTERN(audio_source_component);
 REFLECT_EXTERN(audio_source_component);
 REFLECT_EXTERN(audio_bus);
+REFLECT_EXTERN(audio_falloff);
 
 } // namespace unravel
