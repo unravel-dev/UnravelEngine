@@ -7,6 +7,7 @@
 #include <engine/defaults/defaults.h>
 #include <engine/ecs/prefab.h>
 #include <engine/physics/ragdoll_builder.h>
+#include <engine/physics/shape_fit.h>
 #include <engine/rendering/material_instance.h>
 #include <engine/threading/threader.h>
 #include <logging/logging.h>
@@ -422,6 +423,18 @@ struct editor_actions
      * @return The executed steps, empty when no rebuild was pending.
      */
     static auto rebuild_pending_armatures(rtti::context& ctx) -> std::vector<std::shared_ptr<editing_action_t>>;
+
+    /**
+     * @brief The collider shape that fits the mesh @p entity's Model component draws (make_shape_for_mesh); empty for an
+     *        entity that draws no mesh. Waits for a mesh that still loads.
+     */
+    static auto find_shape_for_model(entt::handle entity) -> hpp::optional<physics_compound_shape>;
+
+    /**
+     * @brief Gives the bodies of @p entities nothing can collide with (find_body_shape_problem) the shape
+     *        that fits their model, as one undo step. On a prefab instance the shapes become an override.
+     */
+    static void fit_physics_shapes_to_models(rtti::context& ctx, const std::vector<entt::handle>& entities);
 
     /**
      * @brief Ragdoll Auto Setup, shared by the Ragdoll inspector and MCP: gives the ragdoll on @p owner the bodies

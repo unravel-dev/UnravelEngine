@@ -27,6 +27,8 @@
 #include <engine/navigation/ecs/components/nav_mesh_volume_component.h>
 #include <engine/navigation/ecs/systems/nav_system.h>
 #include <engine/physics/ecs/components/joint_component.h>
+#include <engine/physics/ecs/components/physics_component.h>
+#include <engine/physics/shape_fit.h>
 #include <engine/rendering/ecs/components/assao_component.h>
 #include <engine/rendering/ecs/components/bloom_component.h>
 #include <engine/rendering/ecs/components/camera_component.h>
@@ -1127,6 +1129,13 @@ void audit_document_scanner::scan_entities(rtti::context& ctx, const audit_docum
     auto& registry = *scratch.registry;
     add_missing(document.key, recorder.get_missing(), collect_entity_paths(registry), out);
     add_entity_problems<joint_component>(registry, document.key, &find_joint_problem, out.joints);
+    add_entity_problems<physics_component>(registry,
+                                           document.key,
+                                           [](physics_component& body)
+                                           {
+                                               return find_body_shape_problem(body.get_owner());
+                                           },
+                                           out.bodies_without_shape);
     add_entity_problems<video_player_component>(registry,
                                                 document.key,
                                                 [](const video_player_component& player)

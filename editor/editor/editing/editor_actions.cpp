@@ -48,6 +48,7 @@
 #include <engine/rendering/material_graph/material_graph_texture_use.h>
 #include <engine/rendering/material_graph/standard_material.h>
 #include <engine/rendering/mesh.h>
+#include <engine/meta/rendering/mesh_shape.hpp>
 #include <engine/rendering/font.h>
 #include <engine/animation/animation.h>
 #include <engine/audio/audio_clip.h>
@@ -2600,6 +2601,53 @@ auto editor_actions::auto_setup_ragdoll(rtti::context& ctx, entt::handle owner, 
     detail::apply_setup(ctx, owner, setup.build);
     setup.is_changed = true;
     return setup;
+}
+
+auto editor_actions::find_shape_for_model(entt::handle entity) -> hpp::optional<physics_compound_shape>
+{
+    const auto* model_comp = entity ? entity.try_get<model_component>() : nullptr;
+    const auto asset = model_comp != nullptr ? model_comp->get_model().get_lod(0) : asset_handle<mesh>{};
+    if(asset.id().empty())
+    {
+        return {};
+    }
+    const auto loaded = asset.get();
+    if(!loaded || asset_handle<mesh>::is_empty(loaded) || !loaded->get_detail_bounds().is_populated())
+    {
+        return {};
+    }
+    // A built-in shape says in its source which generator made it; a model does not.
+    mesh_shape shape;
+    if(asset.extension() == ex::get_mesh_shape_format())
+    {
+        load_from_file(asset_actions::resolve_asset_source_path(asset.id()).string(), shape);
+    }
+    return make_shape_for_mesh(loaded->get_detail_bounds(), shape.kind);
+}
+
+void editor_actions::fit_physics_shapes_to_models(rtti::context& ctx, const std::vector<entt::handle>& entities)
+{
+    const auto type = entt::resolve<physics_component>();
+    auto edits = std::make_shared<composite_action_t>();
+    for(const auto entity : entities)
+    {
+        if(find_body_shape_problem(entity).empty())
+        {
+            continue;
+        }
+        const auto shape = find_shape_for_model(entity);
+        if(!shape)
+        {
+            continue;
+        }
+        auto state_before = prefab_override_context::save_component_state(entity, type);
+        entity.get<physics_component>().set_shapes({*shape});
+        edits->add_sub_action(std::make_shared<entity_component_state_action_t>(entity, type, std::move(state_before)));
+    }
+    if(!edits->sub_actions.empty())
+    {
+        ctx.get_cached<editing_manager>().do_action("Fit Physics Shape To Model", edits);
+    }
 }
 
 auto editor_actions::find_destructible_from_model_problem(rtti::context& ctx, entt::handle owner) -> std::string

@@ -58,6 +58,17 @@ auto make_rules() -> std::vector<rule>
                     "Select the entity and set the joint's bodies as the issue says.",
                     {},
                     false});
+    list.push_back({rules::BODY_WITHOUT_SHAPE,
+                    "Body Has No Shape",
+                    severity::warning,
+                    to_mask(area::correctness),
+                    rule_source::scenes,
+                    "A Physics component without a shape, or with a Mesh shape that names no mesh: nothing collides with "
+                    "it, so what should rest on it falls through.",
+                    "Select the entity and press Fit to Model on its Shapes, or add a shape there. Remove the Physics "
+                    "component when nothing should collide with the entity.",
+                    {},
+                    false});
     list.push_back({rules::VIDEO_SILENT_AUDIO_SOURCE,
                     "Video Player Audio Source Without Sound",
                     severity::warning,

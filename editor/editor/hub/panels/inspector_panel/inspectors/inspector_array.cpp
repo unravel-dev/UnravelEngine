@@ -623,6 +623,7 @@ auto inspect_array(rtti::context& ctx,
         controls.count_tooltip = "Number of elements";
         controls.add_tooltip = "Add an element";
         result |= resize_array(view, size, state, container_widgets::draw_header_controls(controls));
+        current_row_scope::draw_notes_of(var.base().data());
 
         if(open)
         {

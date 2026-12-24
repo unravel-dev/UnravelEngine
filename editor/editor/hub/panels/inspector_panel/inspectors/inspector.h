@@ -307,10 +307,11 @@ struct asset_fit_rule
  * draws the object's properties and keeps it alive while they are drawn: each row then shows its notes, and its asset
  * picker follows its fit rule.
  *
- * The rows that show them are the ones inspect_property draws as one value: an enum, or a type with an inspector of
- * its own (numbers, asset fields, curves). A list, a map, a sub-object and a row a custom drawer takes show none. The
- * rows of a sub-object are the object's rows by their path from it ("settings.volumetric"), whether the sub-object is
- * drawn flattened, under a title or folded: inspect_property draws it from a copy, which no object's notes name.
+ * The rows that show them are the ones inspect_property draws as one value, an enum or a type with an inspector of
+ * its own (numbers, asset fields, curves), and lists, under their header. A map, a sub-object and a row a custom drawer
+ * takes show none. The rows of a sub-object are the object's rows by their path from it ("settings.volumetric"),
+ * whether the sub-object is drawn flattened, under a title or folded: inspect_property draws it from a copy, which no
+ * object's notes name.
  */
 class row_notes
 {
@@ -400,6 +401,9 @@ public:
     static auto get_fit_rule(const void* value) -> const asset_fit_rule*;
     /// Draws the notes of the row being drawn, under its value.
     static void draw_notes();
+    /// Draws them when @p value is the value of the row being drawn: a list draws its own under its header, and a list
+    /// nested in the row's value has none.
+    static void draw_notes_of(const void* value);
 };
 
 /**

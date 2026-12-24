@@ -1,5 +1,6 @@
 #include "inspector_physics_components.h"
 #include "inspectors.h"
+#include "multi_edit.h"
 #include <editor/assets/asset_actions.h>
 #include <editor/editing/editor_actions.h>
 #include <editor/events.h>
@@ -53,6 +54,9 @@ constexpr const char* BULLET_RAGDOLL_HINT = "Bullet, the physics backend this ed
 constexpr const char* BULLET_DESTRUCTIBLE_HINT = "Bullet, the physics backend this editor runs, does not break "
                                                  "destructibles: this object stays whole in play, as one static body. "
                                                  "Box3D breaks them.";
+/// The physics rows the inspector puts notes on, by the names of their properties.
+constexpr const char* PHYSICS_SHAPES_ROW = "shapes";
+constexpr const char* PHYSICS_GRAVITY_ROW = "is_using_gravity";
 /// The destructible rows the inspector puts notes on, by the names of their properties.
 constexpr const char* DESTRUCTIBLE_ASSET_ROW = "asset";
 constexpr const char* DESTRUCTIBLE_ANCHORS_ROW = "anchors";
@@ -282,10 +286,9 @@ struct destructible_status
     std::string scale_problem;
 };
 
-/// Whether the entity of @p data has a Model component that draws a mesh, which Make From Model cuts.
-auto has_drawn_mesh(const destructible_component& data) -> bool
+/// Whether @p owner has a Model component that draws a mesh, which Make From Model cuts and Fit to Model encloses.
+auto has_drawn_mesh(entt::handle owner) -> bool
 {
-    const auto owner = data.get_owner();
     const auto* model_comp = owner ? owner.try_get<model_component>() : nullptr;
     return model_comp != nullptr && !model_comp->get_model().get_lod(0).id().empty();
 }
@@ -401,7 +404,7 @@ void add_destructible_asset_notes(destructible_component& data, const destructib
     {
         notes.add(DESTRUCTIBLE_ASSET_ROW,
                   {true,
-                   has_drawn_mesh(data) ? "Pick a Destructible asset, or press Make From Model to cut the mesh this "
+                   has_drawn_mesh(data.get_owner()) ? "Pick a Destructible asset, or press Make From Model to cut the mesh this "
                                           "entity draws."
                                         : "Pick a Destructible asset, or use Make Destructible on a model in the "
                                           "Content Browser."});
@@ -417,6 +420,37 @@ void add_destructible_asset_notes(destructible_component& data, const destructib
     else if(!status.scale_problem.empty())
     {
         notes.add(DESTRUCTIBLE_ASSET_ROW, {false, status.scale_problem});
+    }
+}
+
+/// The Shapes row says when nothing can collide with the body, and offers the shape of the mesh the entity draws.
+void add_physics_shape_note(rtti::context& ctx, entt::handle owner, row_notes& notes)
+{
+    const auto problem = find_body_shape_problem(owner);
+    if(problem.empty())
+    {
+        return;
+    }
+    row_note note;
+    note.text = std::string(problem);
+    if(has_drawn_mesh(owner))
+    {
+        note.fix_label = "Fit to Model";
+        note.fix_tooltip = "Gives the body the box, sphere, capsule or cylinder that encloses the mesh this entity draws.";
+        note.fix = [&ctx, owner]()
+        {
+            editor_actions::fit_physics_shapes_to_models(ctx, multi_edit::get_targets(owner));
+        };
+    }
+    notes.add(PHYSICS_SHAPES_ROW, std::move(note));
+}
+
+/// The Use Gravity row says that a dynamic body without gravity stays where it is.
+void add_physics_gravity_note(const physics_component& data, row_notes& notes)
+{
+    if(data.get_body_type() == rigidbody_type::dynamic && !data.is_using_gravity())
+    {
+        notes.add(PHYSICS_GRAVITY_ROW, {false, "Without gravity the body stays where it is until something pushes it."});
     }
 }
 
@@ -550,6 +584,21 @@ auto inspector_ragdoll_component::draw_auto_setup(rtti::context& ctx, ragdoll_co
         draw_inspector_hint(auto_setup_report_);
     }
     return result;
+}
+
+auto inspector_physics_component::inspect(rtti::context& ctx,
+                                          entt::meta_any& var,
+                                          const meta_any_proxy& var_proxy,
+                                          const var_info& info,
+                                          const entt::meta_custom& custom) -> inspect_result
+{
+    namespace detail = physics_inspector_detail;
+    auto& data = var.cast<physics_component&>();
+    row_notes notes(var.base().data());
+    detail::add_physics_shape_note(ctx, data.get_owner(), notes);
+    detail::add_physics_gravity_note(data, notes);
+    notes.draw_summary(var.type());
+    return inspect_var_properties(ctx, var, var_proxy, info, custom);
 }
 
 auto inspector_joint_component::inspect(rtti::context& ctx,

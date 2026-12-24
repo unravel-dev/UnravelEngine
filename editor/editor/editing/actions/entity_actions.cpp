@@ -4,6 +4,7 @@
 #include "reflection/reflection.h"
 #include <editor/editing/animation_preview.h>
 #include <editor/editing/editing_manager.h>
+#include <editor/editing/editor_actions.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>
 #include <engine/ecs/components/id_component.h>
 #include <engine/ecs/scene.h>
@@ -11,6 +12,8 @@
 #include <engine/ecs/components/tag_component.h>
 #include <engine/ecs/components/layer_component.h>
 #include <engine/navigation/ecs/components/nav_link_component.h>
+#include <engine/physics/ecs/components/physics_component.h>
+#include <engine/physics/shape_fit.h>
 #include <engine/rendering/ecs/components/line_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/ecs/components/text_component.h>
@@ -30,6 +33,21 @@ namespace unravel
 
 namespace
 {
+/// Adds a component of @p type as a user gets a new one, started from what the entity is: a body has the shape of its
+/// entity's model, unless it needs none of its own (find_body_shape_problem). Undo adds the bare component instead, and loads the state it had.
+auto add_new_component(entt::handle entity, const entt::meta_type& type) -> bool
+{
+    const bool is_added = type.invoke("component_add"_hs, {}, entity).cast<bool>();
+    if(is_added && type == entt::resolve<physics_component>() && !find_body_shape_problem(entity).empty())
+    {
+        if(const auto shape = editor_actions::find_shape_for_model(entity))
+        {
+            entity.get<physics_component>().set_shapes({*shape});
+        }
+    }
+    return is_added;
+}
+
 auto restore_root_from_serialized_subtree(entt::registry& registry, hpp::string_view blob) -> entt::handle
 {
     if(blob.empty())
@@ -557,7 +575,7 @@ void entity_add_component_action_t::do_action()
 {
     if(auto ent = entity.resolve())
     {
-        do_was_successful = component_type.invoke("component_add"_hs, {}, ent).cast<bool>();
+        do_was_successful = add_new_component(ent, component_type);
     }
 }
 
@@ -1413,7 +1431,7 @@ void entity_reset_component_action_t::do_action()
             return;
         }
         component_type.invoke("component_remove"_hs, {}, ent);
-        component_type.invoke("component_add"_hs, {}, ent);
+        add_new_component(ent, component_type);
         prefab_record = prefab_override_context::mark_changed_properties(ent, component_type, state_before);
     }
 }

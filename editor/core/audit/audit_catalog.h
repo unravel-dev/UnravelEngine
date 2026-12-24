@@ -16,6 +16,7 @@ constexpr const char* MISSING_ASSET = "reference.missing_asset";
 constexpr const char* UNREADABLE_DOCUMENT = "document.unreadable";
 constexpr const char* INVALID_CONTROLLER = "animation.controller_invalid";
 constexpr const char* JOINT_PROBLEM = "physics.joint_problem";
+constexpr const char* BODY_WITHOUT_SHAPE = "physics.body_without_shape";
 constexpr const char* FEATURE_OFF = "scene.feature_off";
 constexpr const char* SCENE_COLOR_OFF = "material.scene_color_off";
 constexpr const char* EMITTER_MATERIAL = "particles.material_not_for_particles";

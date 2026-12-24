@@ -1184,6 +1184,7 @@ void check_scenes(rule_context& context)
     check_nav_runtime_geometry(context, scan);
     check_winds(context, scan);
     report_entity_problems(context, rules::JOINT_PROBLEM, scan.joints);
+    report_entity_problems(context, rules::BODY_WITHOUT_SHAPE, scan.bodies_without_shape);
     report_entity_problems(context, rules::VIDEO_SILENT_AUDIO_SOURCE, scan.silent_video_audio);
 check_features(context, scan);
     check_scene_color_reads(context, scan);

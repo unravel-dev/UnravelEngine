@@ -1299,6 +1299,15 @@ void test_scene_rules()
           "the issue names the player's entity and says why, as a sentence");
     in.scan.silent_video_audio.clear();
 
+    in.scan.bodies_without_shape.push_back(
+        {"app:/data/Main.spfb", "uid-crate", "Root/Crate", "The body has no shape, so nothing collides with it"});
+    const auto body_issues = check_with(in, &audit::detail::check_scenes);
+    const auto* bare = find_rule_issue(body_issues, audit::rules::BODY_WITHOUT_SHAPE);
+    require(bare != nullptr, "a body nothing collides with is reported");
+    check(bare->where.detail == "uid-crate" && bare->level == audit::severity::warning && contains(bare->message, "no shape"),
+          "the issue names the body's entity and what it lacks: " + bare->message);
+    in.scan.bodies_without_shape.clear();
+
     in.scan.scene_color_materials = {"app:/data/Main.spfb"};
     in.profiles[1].resolved.graphics.limits.translucent_scene_color = false;
     const auto glass_issues = check_with(in, &audit::detail::check_scenes);

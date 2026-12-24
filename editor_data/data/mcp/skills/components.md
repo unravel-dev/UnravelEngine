@@ -372,8 +372,14 @@ turbulence_strength 0.3, scale growing 1 -> 2.6, gray fading alpha); sparks
 
 - body_type: static (immovable), kinematic (transform driven), dynamic
   (simulated). Dynamic bodies need is_using_gravity true and a mass.
-- A freshly added Physics component has NO shapes, and a body without a shape
-  collides with nothing - things fall straight through it. Always set shapes.
+- Physics added to an entity with a Model starts with a shape that fits it: a
+  sphere, capsule or cylinder for those built-in shapes, the box of the bounds
+  for every other mesh. Read shapes back and set your own where a box is too
+  coarse. On an entity without a Model it starts with NO shapes, and a body
+  without a shape collides with nothing - things fall straight through it.
+  audit_run reports such bodies (rule physics.body_without_shape).
+- A new body is static and has gravity off: set body_type and
+  is_using_gravity for one that falls.
 - shapes is an array: {type:"box",center,extends,rotation} | {type:"sphere",
   center,radius} | {type:"capsule"|"cylinder",center,radius,length,rotation} |
   {type:"mesh",center,mesh_asset,collision_type:"convex"|"concave"} (convex

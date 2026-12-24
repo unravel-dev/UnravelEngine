@@ -4,6 +4,7 @@
 #include <engine/frame_times.h>
 #include <engine/physics/ecs/components/destructible_component.h>
 #include <engine/physics/ecs/components/joint_component.h>
+#include <engine/physics/ecs/components/physics_component.h>
 #include <engine/physics/ecs/components/ragdoll_component.h>
 #include <engine/physics/ragdoll_builder.h>
 
@@ -33,6 +34,19 @@ private:
     std::string auto_setup_report_;
     entt::handle auto_setup_owner_;
     float total_mass_{ragdoll_build_options{}.total_mass};
+};
+
+/**
+ * @brief Physics: reflected properties with notes at their rows: no shape to collide with, with a button that fits one to
+ *        the model, and a dynamic body that nothing pulls down.
+ */
+struct inspector_physics_component : public crtp_meta_type<inspector_physics_component, inspector>
+{
+    auto inspect(rtti::context& ctx,
+                 entt::meta_any& var,
+                 const meta_any_proxy& var_proxy,
+                 const var_info& info,
+                 const entt::meta_custom& custom) -> inspect_result override;
 };
 
 /**
@@ -94,6 +108,7 @@ private:
 };
 
 REFLECT_INSPECTOR_INLINE(inspector_ragdoll_component, ragdoll_component)
+REFLECT_INSPECTOR_INLINE(inspector_physics_component, physics_component)
 REFLECT_INSPECTOR_INLINE(inspector_joint_component, joint_component)
 REFLECT_INSPECTOR_INLINE(inspector_destructible_component, destructible_component)
 

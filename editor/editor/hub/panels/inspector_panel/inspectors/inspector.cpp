@@ -597,6 +597,14 @@ void current_row_scope::draw_notes()
     }
 }
 
+void current_row_scope::draw_notes_of(const void* value)
+{
+    if(find_drawn_row(value) != nullptr)
+    {
+        draw_notes();
+    }
+}
+
 namespace
 {
 void draw_row_notes(const void* object, const std::string& property)

@@ -65,6 +65,11 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   by `script_system` (an `on_*` function and its cached `internal_n2m_*` method) through
   `engine/engine/scripting/ecs/components/script_component.cpp` to the `internal_n2m_*` method in
   `engine_data/data/scripts/scene/components/ScriptComponent.cs`.
+- A Physics component added or reset in the editor starts with the shape of its entity's model (`make_shape_for_mesh` in
+  `engine/engine/physics/shape_fit.h`, called by `add_new_component`, entity_actions.cpp): a sphere, capsule or cylinder for the
+  built-in shapes of that kind, else the box of the bounds. A destructible and a joint's anchor get none. A component made by code or by a script starts without one.
+  `find_body_shape_problem` says why a body collides with nothing; the Inspector's note on Shapes, its Fit to Model
+  button and audit rule `physics.body_without_shape` read it, so a new exception goes there.
 - A body's collision category is its entity's `layer_component` (the default layer without
   one) and its mask the component's collision mask; Box3D needs each side to accept the other.
   Layer constants come from `layer_reserved`, never literal bits.
@@ -131,6 +136,7 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 
 ## Verify
 
+- `unravel-tests --suite "shape fit"` runs the collider fitted to a model.
 - `unravel-tests --suite physics` runs "physics contacts / destroy funnel";
   `--suite box3d` runs "box3d backend smoke" (forces, mass, kinematic, characters,
   interpolation on both backends) and "box3d joints and ragdolls"; `--suite joints` runs the
@@ -150,6 +156,7 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 | Box3D backend | `engine/engine/physics/backend/box3d/box3d_backend.cpp` |
 | Bullet backend, its threads | `engine/engine/physics/backend/bullet/bullet_backend.cpp`, `engine/engine/physics/backend/bullet/bullet_task_scheduler.h` |
 | Components | `engine/engine/physics/ecs/components/` |
+| Shape of a new body, bodies without one | `engine/engine/physics/shape_fit.h` |
 | Shared types, `stepped_motion` | `engine/engine/physics/physics_types.h` |
 | Ragdoll capture and show | `engine/engine/physics/ecs/systems/ragdoll_poses.h` |
 | Destructibles: damage, islands, debris, drawing | `engine/engine/physics/destruction/destruction_system.h` |
