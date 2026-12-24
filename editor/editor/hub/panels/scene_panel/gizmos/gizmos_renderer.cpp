@@ -38,7 +38,7 @@ namespace unravel
 void gizmos_renderer::draw_grid(const camera& cam,
                                 const gfx::frame_buffer::ptr& output,
                                 const gfx::texture::ptr& scene_depth,
-                                const editing_manager::grid& grid)
+                                const view_grid& grid)
 {
     if(!output || !scene_depth)
     {
@@ -89,7 +89,7 @@ void gizmos_renderer::on_frame_render(rtti::context& ctx, scene& scn, entt::hand
     const auto& obuffer = rview.fbo_get("OBUFFER_DEPTH");
     auto size = obuffer->get_size();
 
-    if(em.show_grid)
+    if(em.grid_data.is_shown)
     {
         // The scene's depth at the output's size: DEPTH itself, or its copy when the scene renders at another size.
         draw_grid(camera, rview.fbo_get("OBUFFER"), obuffer->get_texture(1), em.grid_data);

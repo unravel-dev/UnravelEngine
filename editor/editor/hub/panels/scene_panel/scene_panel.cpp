@@ -17,7 +17,9 @@
 #include <editor/editing/thumbnail_manager.h>
 #include <editor/format/format_bytes.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>
+#include <editor/events.h>
 #include <editor/shortcuts.h>
+#include <editor/system/project_manager.h>
 
 
 #include <engine/engine.h>
@@ -1761,10 +1763,15 @@ void scene_panel::init(rtti::context& ctx)
 
     // create center entity
     panel_scene_.create_entity();
+
+    ctx.get_cached<ui_events>().on_close_project.connect(sentinel_, this, &scene_panel::keep_view_setup);
 }
 
 void scene_panel::deinit(rtti::context& ctx)
 {
+    // As the editor closes, the project closes after the panels are gone.
+    keep_view_setup(ctx);
+    sentinel_.reset();
     path_tracer_.reset();
     gizmos_.deinit(ctx);
     ctx.remove<gizmo_registry>();
@@ -1976,9 +1983,44 @@ void scene_panel::on_frame_render(rtti::context& ctx, const frame_times& times)
     end_forced_frame();
 }
 
-void scene_panel::on_project_opened()
+void scene_panel::on_project_opened(rtti::context& ctx)
 {
-    // m_skip_frames_ = 100;
+    const auto& kept = ctx.get_cached<project_manager>().get_project_editor_settings().scene_view;
+    auto& em = ctx.get_cached<editing_manager>();
+    em.apply_view_tools(kept.tools);
+    em.grid_data = kept.grid;
+    gizmo_at_center_ = kept.is_handle_at_center;
+    camera_fly_speed_ = math::clamp(kept.fly_speed, CAMERA_FLY_SPEED_MIN, CAMERA_FLY_SPEED_MAX);
+    stop_camera_motion();
+    reset_camera(ctx);
+    auto camera = get_camera();
+    if(!camera || !kept.camera.is_kept)
+    {
+        return;
+    }
+    camera.get<camera_component>().set_camera(kept.camera.lens);
+    auto& transform = camera.get<transform_component>();
+    transform.set_position_global(kept.camera.position);
+    transform.set_rotation_global(kept.camera.rotation);
+}
+
+void scene_panel::keep_view_setup(rtti::context& ctx)
+{
+    auto& pm = ctx.get_cached<project_manager>();
+    auto camera = get_camera();
+    if(!pm.has_open_project() || !camera)
+    {
+        return;
+    }
+    const auto& transform = camera.get<transform_component>();
+    auto& kept = pm.get_project_editor_settings().scene_view;
+    kept.tools = ctx.get_cached<editing_manager>().get_view_tools();
+    kept.is_handle_at_center = gizmo_at_center_;
+    kept.fly_speed = camera_fly_speed_;
+    kept.camera.is_kept = true;
+    kept.camera.position = transform.get_position_global();
+    kept.camera.rotation = transform.get_rotation_global();
+    kept.camera.lens = camera.get<camera_component>().get_camera();
 }
 
 auto scene_panel::get_window_flags() const -> ImGuiWindowFlags
@@ -2099,7 +2141,7 @@ void scene_panel::draw_view_bar(rtti::context& ctx, editing_manager& em, const I
                                                    toolbar_layout_.is_compact);
         view_render_scale::draw_toolbar_dropdown(ctx, render_scale_, toolbar_layout_.is_compact);
         panel_toolbar::separator();
-        draw_grid_controls(em);
+        draw_grid_controls(ctx, em);
         gizmos_menu::draw_toolbar_controls(ctx, em, gizmos_menu_state_, toolbar_popup_max_height_);
         panel_toolbar::separator();
         visualization_menu::draw_toolbar_dropdown(visualize_passes_, visualization_menu_state_);
@@ -2228,24 +2270,30 @@ void scene_panel::draw_snapping_dropdown(editing_manager& em)
     panel_toolbar::end_dropdown();
 }
 
-void scene_panel::draw_grid_controls(editing_manager& em)
+void scene_panel::draw_grid_controls(rtti::context& ctx, editing_manager& em)
 {
-    if(panel_toolbar::toggle("##grid", ICON_MDI_GRID, em.show_grid, "Show / Hide Grid"))
+    view_grid& grid = em.grid_data;
+    const view_grid grid_before = grid;
+    if(panel_toolbar::toggle("##grid", ICON_MDI_GRID, grid.is_shown, "Show / Hide Grid"))
     {
-        em.show_grid = !em.show_grid;
+        grid.is_shown = !grid.is_shown;
     }
-    if(!panel_toolbar::begin_dropdown("##grid_settings", nullptr, "Grid Settings"))
+    if(panel_toolbar::begin_dropdown("##grid_settings", nullptr, "Grid Settings"))
     {
-        return;
+        ImGui::SeparatorText("Grid");
+        ImGui::PushItemWidth(SCENE_TOOLBAR_POPUP_KNOB_WIDTH);
+        ImGui::LabelText("Plane", "%s", "X Z");
+        ImGui::KnobSliderScalarT("Opacity", &grid.opacity, 0.0f, 1.0f);
+        ImGui::Checkbox("Depth Aware", &grid.depth_aware);
+        ImGui::SetItemTooltipEx("%s", "Grid is depth aware.");
+        ImGui::PopItemWidth();
+        panel_toolbar::end_dropdown();
     }
-    ImGui::SeparatorText("Grid");
-    ImGui::PushItemWidth(SCENE_TOOLBAR_POPUP_KNOB_WIDTH);
-    ImGui::LabelText("Plane", "%s", "X Z");
-    ImGui::KnobSliderScalarT("Opacity", &em.grid_data.opacity, 0.0f, 1.0f);
-    ImGui::Checkbox("Depth Aware", &em.grid_data.depth_aware);
-    ImGui::SetItemTooltipEx("%s", "Grid is depth aware.");
-    ImGui::PopItemWidth();
-    panel_toolbar::end_dropdown();
+    // Only a change made here is the project's, as with the icons and gizmos.
+    auto& saved = ctx.get_cached<project_manager>().get_project_editor_settings().scene_view.grid;
+    carry_change(saved, grid_before, grid, &view_grid::is_shown);
+    carry_change(saved, grid_before, grid, &view_grid::opacity);
+    carry_change(saved, grid_before, grid, &view_grid::depth_aware);
 }
 
 void scene_panel::set_visualization_mode(int mode)

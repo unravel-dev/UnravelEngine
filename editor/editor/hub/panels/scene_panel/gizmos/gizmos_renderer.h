@@ -25,7 +25,7 @@ private:
     void draw_grid(const camera& cam,
                    const gfx::frame_buffer::ptr& output,
                    const gfx::texture::ptr& scene_depth,
-                   const editing_manager::grid& grid);
+                   const view_grid& grid);
     void draw_selection_gizmos(rtti::context& ctx, const camera& camera, gfx::dd_raii& dd, dd_2d_raii& dd_2d);
     void draw_icon_gizmos(rtti::context& ctx, scene& scn, const camera& camera, gfx::dd_raii& dd);
     auto draw_selection_mask_pass(rtti::context& ctx, const camera& camera, const gfx::frame_buffer::ptr& selection_mask) -> bool;

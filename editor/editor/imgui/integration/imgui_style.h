@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hpp/string_view.hpp>
 #include <imgui/imgui.h>
 
 namespace imgui_style
@@ -94,6 +95,13 @@ enum class theme
 /// </summary>
 //-----------------------------------------------------------------------------
 auto get_theme_name(theme value) -> const char*;
+
+//-----------------------------------------------------------------------------
+/// <summary>
+/// The theme with the name get_theme_name() gives it; the default one for any other name.
+/// </summary>
+//-----------------------------------------------------------------------------
+auto find_theme(hpp::string_view name) -> theme;
 
 //-----------------------------------------------------------------------------
 /// <summary>

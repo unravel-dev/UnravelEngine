@@ -1871,7 +1871,7 @@ void register_viewport_tools(mcp_tool_registry& registry)
                      }
                      if(set_grid)
                      {
-                         em.show_grid = grid;
+                         em.grid_data.is_shown = grid;
                      }
                      if(set_selection_outline)
                      {
@@ -1901,7 +1901,7 @@ void register_viewport_tools(mcp_tool_registry& registry)
                          R"("navigation_agent_type":{},"navigation_colors":{}}})",
                          em.show_gizmos,
                          em.show_gizmos && em.billboard_data.is_any_shown(),
-                         em.show_grid,
+                         em.grid_data.is_shown,
                          em.show_gizmos && em.gizmos.show_selection_outline,
                          em.show_gizmos && em.gizmos.show_selection_wireframe,
                          em.show_game_view_gizmos,

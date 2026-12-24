@@ -4,6 +4,7 @@
 #include "integration/imgui_style.h"
 #include "loading_page.h"
 #include <editor/events.h>
+#include <editor/system/project_manager.h>
 #include <engine/profiler/profiler.h>
 
 #include <engine/events.h>
@@ -54,7 +55,8 @@ auto imgui_interface::init_basic(rtti::context& ctx) -> bool
     const auto& main_window = rend.get_main_window();
     imguiCreate(main_window, 14.0f);
 
-    imgui_style::set_theme(imgui_style::theme::unravel_dark);
+    const auto& settings = ctx.get_cached<project_manager>().get_editor_settings();
+    imgui_style::set_theme(imgui_style::find_theme(settings.appearance.theme));
 
     inited_ = true;
     return true;

@@ -261,10 +261,21 @@ REFLECT(editor_settings)
         });
 }
 
+SAVE_INLINE(editor_settings::appearance_settings)
+{
+    try_save(ar, ser20::make_nvp("theme", obj.theme));
+}
+
+LOAD_INLINE(editor_settings::appearance_settings)
+{
+    try_load(ar, ser20::make_nvp("theme", obj.theme));
+}
+
 SAVE(editor_settings)
 {
     try_save(ar, ser20::make_nvp("debugger", obj.debugger));
     try_save(ar, ser20::make_nvp("external_tools", obj.external_tools));
+    try_save(ar, ser20::make_nvp("appearance", obj.appearance));
     try_save(ar, ser20::make_nvp("scripting", obj.scripting));
     try_save(ar, ser20::make_nvp("updates", obj.updates));
     try_save(ar, ser20::make_nvp("projects", obj.projects));
@@ -276,6 +287,7 @@ LOAD(editor_settings)
 {
     try_load(ar, ser20::make_nvp("debugger", obj.debugger));
     try_load(ar, ser20::make_nvp("external_tools", obj.external_tools));
+    try_load(ar, ser20::make_nvp("appearance", obj.appearance));
     try_load(ar, ser20::make_nvp("scripting", obj.scripting));
     try_load(ar, ser20::make_nvp("updates", obj.updates));
     try_load(ar, ser20::make_nvp("projects", obj.projects));

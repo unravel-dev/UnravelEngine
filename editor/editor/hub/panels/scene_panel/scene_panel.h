@@ -114,7 +114,11 @@ public:
     void set_forced_render_size(uint32_t width, uint32_t height);
     auto get_forced_render_size() const -> std::pair<uint32_t, uint32_t>;
 
-    void on_project_opened();
+    /// Shows the scene as the project's user left it: the camera and the tools the project keeps.
+    void on_project_opened(rtti::context& ctx);
+
+    /// Keeps the camera and the tools in the open project's settings, which are saved as it closes.
+    void keep_view_setup(rtti::context& ctx);
 
     // Drag selection methods
     auto is_drag_selection_active() const -> bool { return is_drag_selecting_; }
@@ -147,7 +151,7 @@ private:
     void draw_pivot_mode_toggle();
     void draw_coordinate_system_toggle(editing_manager& em);
     void draw_snapping_dropdown(editing_manager& em);
-    void draw_grid_controls(editing_manager& em);
+    void draw_grid_controls(rtti::context& ctx, editing_manager& em);
     void draw_inverse_kinematics_dropdown(editing_manager& em);
     void draw_camera_dropdown(rtti::context& ctx);
     /// The toolbar's switch between the rendered image and the reference path tracer's.
@@ -211,6 +215,8 @@ private:
     /// True while the orbit drag holds the left button; the pivot stays fixed for the whole drag.
     bool is_orbiting_{};
     math::vec3 camera_orbit_pivot_{0.0f, 0.0f, 0.0f};
+
+    std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
 
     dd_2d_raii dd_2d_{};
     gizmos_renderer gizmos_{};

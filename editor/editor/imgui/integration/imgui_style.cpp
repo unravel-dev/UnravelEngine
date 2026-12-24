@@ -691,6 +691,18 @@ auto get_theme_name(theme value) -> const char*
     return get_theme_desc(value).name;
 }
 
+auto find_theme(hpp::string_view name) -> theme
+{
+    for(int index = 0; index < int(theme::count); ++index)
+    {
+        if(name == get_theme_name(theme(index)))
+        {
+            return theme(index);
+        }
+    }
+    return theme::unravel_dark;
+}
+
 void set_theme(theme value)
 {
     const theme_desc& desc = get_theme_desc(value);

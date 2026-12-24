@@ -6,12 +6,30 @@
 #include <serialization/types/string.hpp>
 #include <serialization/types/vector.hpp>
 #include <engine/meta/assets/asset_handle.hpp>
+#include <engine/meta/core/math/quaternion.hpp>
 #include <engine/meta/core/math/vector.hpp>
+#include <engine/meta/rendering/camera.hpp>
 
 #include <logging/logging.h>
 
+#include <algorithm>
+#include <array>
+#include <utility>
+
 namespace unravel
 {
+
+namespace
+{
+/// The transform tools by the names a project's file gives them.
+constexpr std::array<std::pair<const char*, ImGuizmo::OPERATION>, 5> TRANSFORM_TOOL_NAMES = {{
+    {"translate", ImGuizmo::TRANSLATE},
+    {"rotate", ImGuizmo::ROTATE},
+    {"scale", ImGuizmo::SCALE},
+    {"universal", ImGuizmo::UNIVERSAL},
+    {"bounds", ImGuizmo::BOUNDS},
+}};
+} // namespace
 
 REFLECT_INLINE(project_editor_settings::scene_setup)
 {
@@ -125,6 +143,69 @@ SERIALIZE_INLINE(gizmo_setup)
     try_serialize(ar, ser20::make_nvp("selection", obj.selection));
 }
 
+SERIALIZE_INLINE(view_camera)
+{
+    try_serialize(ar, ser20::make_nvp("is_kept", obj.is_kept));
+    try_serialize(ar, ser20::make_nvp("position", obj.position));
+    try_serialize(ar, ser20::make_nvp("rotation", obj.rotation));
+    try_serialize(ar, ser20::make_nvp("lens", obj.lens));
+}
+
+SERIALIZE_INLINE(snap_steps)
+{
+    try_serialize(ar, ser20::make_nvp("translation", obj.translation_snap));
+    try_serialize(ar, ser20::make_nvp("rotation_degrees", obj.rotation_degree_snap));
+    try_serialize(ar, ser20::make_nvp("scale", obj.scale_snap));
+}
+
+SERIALIZE_INLINE(view_grid)
+{
+    try_serialize(ar, ser20::make_nvp("is_shown", obj.is_shown));
+    try_serialize(ar, ser20::make_nvp("opacity", obj.opacity));
+    try_serialize(ar, ser20::make_nvp("depth_aware", obj.depth_aware));
+}
+
+SAVE_INLINE(view_tools)
+{
+    const auto tool = std::find_if(TRANSFORM_TOOL_NAMES.begin(),
+                                   TRANSFORM_TOOL_NAMES.end(),
+                                   [&](const auto& entry)
+                                   {
+                                       return entry.second == obj.operation;
+                                   });
+    const std::string name = tool != TRANSFORM_TOOL_NAMES.end() ? tool->first : TRANSFORM_TOOL_NAMES.front().first;
+    try_save(ar, ser20::make_nvp("transform_tool", name));
+    const bool is_local = obj.mode == ImGuizmo::LOCAL;
+    try_save(ar, ser20::make_nvp("is_local", is_local));
+    try_save(ar, ser20::make_nvp("snap", obj.snap));
+}
+
+LOAD_INLINE(view_tools)
+{
+    std::string name;
+    try_load(ar, ser20::make_nvp("transform_tool", name));
+    const auto tool = std::find_if(TRANSFORM_TOOL_NAMES.begin(),
+                                   TRANSFORM_TOOL_NAMES.end(),
+                                   [&](const auto& entry)
+                                   {
+                                       return name == entry.first;
+                                   });
+    obj.operation = tool != TRANSFORM_TOOL_NAMES.end() ? tool->second : TRANSFORM_TOOL_NAMES.front().second;
+    bool is_local = true;
+    try_load(ar, ser20::make_nvp("is_local", is_local));
+    obj.mode = is_local ? ImGuizmo::LOCAL : ImGuizmo::WORLD;
+    try_load(ar, ser20::make_nvp("snap", obj.snap));
+}
+
+SERIALIZE_INLINE(scene_view_setup)
+{
+    try_serialize(ar, ser20::make_nvp("camera", obj.camera));
+    try_serialize(ar, ser20::make_nvp("fly_speed", obj.fly_speed));
+    try_serialize(ar, ser20::make_nvp("is_handle_at_center", obj.is_handle_at_center));
+    try_serialize(ar, ser20::make_nvp("tools", obj.tools));
+    try_serialize(ar, ser20::make_nvp("grid", obj.grid));
+}
+
 REFLECT(project_editor_settings)
 {
     entt::meta_factory<project_editor_settings>{}
@@ -146,6 +227,7 @@ SAVE(project_editor_settings)
     try_save(ar, ser20::make_nvp("scene", obj.scene));
     try_save(ar, ser20::make_nvp("profiles", obj.profiles));
     try_save(ar, ser20::make_nvp("gizmos", obj.gizmos));
+    try_save(ar, ser20::make_nvp("scene_view", obj.scene_view));
     try_save(ar, ser20::make_nvp("game_view", obj.game_view));
     try_save(ar, ser20::make_nvp("script_windows", obj.script_windows));
 }
@@ -157,6 +239,7 @@ LOAD(project_editor_settings)
     try_load(ar, ser20::make_nvp("scene", obj.scene));
     try_load(ar, ser20::make_nvp("profiles", obj.profiles));
     try_load(ar, ser20::make_nvp("gizmos", obj.gizmos));
+    try_load(ar, ser20::make_nvp("scene_view", obj.scene_view));
     try_load(ar, ser20::make_nvp("game_view", obj.game_view));
     // A file without the list keeps no windows.
     try_load(ar, ser20::make_nvp("script_windows", obj.script_windows));

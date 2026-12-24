@@ -1,6 +1,7 @@
 #pragma once
 #include "editor_actions.h"
 #include "gizmo_settings.h"
+#include "view_setup.h"
 #include "uuid/uuid.h"
 
 #include <base/basetypes.hpp>
@@ -41,22 +42,6 @@ struct editing_manager
         /// A file or folder for the content browser to show: it opens the folder holding it and
         /// scrolls to it. Cleared once the content browser takes it.
         fs::path focus_path{};
-    };
-
-    struct snap
-    {
-        ///
-        math::vec3 translation_snap = {1.0f, 1.0f, 1.0f};
-        ///
-        float rotation_degree_snap = 15.0f;
-        ///
-        float scale_snap = 0.1f;
-    };
-
-    struct grid
-    {
-        float opacity = 0.75f;
-        bool depth_aware {true};
     };
 
     struct inverse_kinematics
@@ -551,6 +536,19 @@ struct editing_manager
         gizmos = setup.selection;
     }
 
+    /// The tools of the Scene view's toolbar as they are set now.
+    auto get_view_tools() const -> view_tools
+    {
+        return {operation, mode, snap_data};
+    }
+
+    void apply_view_tools(const view_tools& tools)
+    {
+        operation = tools.operation;
+        mode = tools.mode;
+        snap_data = tools.snap;
+    }
+
     void unload_scenes_scripting(const std::vector<scene*>& scenes);
 
     void on_action_executed(std::shared_ptr<editing_action_t> action);
@@ -558,8 +556,6 @@ struct editing_manager
     /// Marks what @p action edited, the scene or the open prefab, as changed: run, undone or redone.
     void mark_changed_by(const editing_action_t& action);
 
-    /// enable editor grid
-    bool show_grid = true;
     /// Every icon and gizmo of the Scene view: the master switch over billboard_data and gizmos. The transform
     /// handles and the grid have controls of their own.
     bool show_gizmos = true;
@@ -580,8 +576,9 @@ struct editing_manager
     focused focused_data;
 
     /// snap data containging various snap options
-    snap snap_data;
-    grid grid_data;
+    snap_steps snap_data;
+    /// The grid of the Scene view.
+    view_grid grid_data;
     billboard_gizmos billboard_data;
     gizmos_data gizmos;
 

@@ -208,6 +208,12 @@ override paths (`unravel-prefabs`).
   `render_panel` opens the window with `get_window_flags()` and calls `draw_ui`;
   `set_visible_force` / `hold_visible_force` keep a hidden view rendering for captures. The
   other windows are plain classes that `panel.cpp` draws, most of them with their view name.
+- What the Scene view was left as (camera, transform tool, snapping: `editing/view_setup.h`) is
+  kept in `project_editor_settings::scene_view`: `scene_panel::keep_view_setup` takes it as the
+  project closes, `on_project_opened` gives it back. The grid, the icons and the gizmos are written
+  there as the user changes them (`carry_change`), so what an MCP tool hides for a capture is not
+  kept. The theme is the user's, not the project's:
+  `editor_settings::appearance`.
 - The Console shows warnings and errors that read the same as one row with a count
   (`console_log_panel`, Group Repeats); the history the MCP log tools read keeps every line.
 - The Console, its copied text and the status bar name where a log was made only when a script made it

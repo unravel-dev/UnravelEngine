@@ -1,6 +1,7 @@
 #pragma once
 
 #include <editor/editing/gizmo_settings.h>
+#include <editor/editing/view_setup.h>
 #include <engine/assets/asset_handle.h>
 #include <engine/ecs/prefab.h>
 
@@ -45,6 +46,9 @@ struct project_editor_settings
     /// The icons and gizmos of the Scene view as the user last set them on its toolbar, given to the editing manager
     /// when the project opens. What a tool changes for a capture never gets here.
     gizmo_setup gizmos;
+    /// The Scene view's camera, tools and grid, given back when the project opens. The camera and the tools are taken
+    /// when it closes, the grid as the user sets it.
+    scene_view_setup scene_view;
     /// The Game view as the user last set it on its toolbar, given to the editing manager when the project opens.
     struct game_view_setup
     {

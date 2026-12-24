@@ -25,6 +25,12 @@ struct editor_settings
         fs::path cloudflared_executable;
     } external_tools;
 
+    struct appearance_settings
+    {
+        /// The theme picked in the Style window, by its name; empty: the default one.
+        std::string theme;
+    } appearance;
+
     struct scripting_settings
     {
         /// Always enabled. Shown in the UI as a readonly checkbox.
