@@ -33,6 +33,14 @@ struct service
     auto load(const std::vector<module_desc>& descs) -> bool;
     auto unload() -> bool;
 
+    /**
+     * @brief Prints the parameters the modules take, in place of running them.
+     *
+     * The modules add their parameters as they are created, so they are created and unloaded, never initialized.
+     * @return False when a module did not load or unload.
+     */
+    auto print_help(const std::vector<module_desc>& descs) -> bool;
+
     auto init() -> bool;
     auto process() -> int;
     auto interrupt() -> bool;
@@ -47,6 +55,9 @@ struct service
     auto get_cmd_line_parser() -> cmd_line::parser&;
 
 private:
+    /// Says on the console what happens to a module, unless the help is all this run prints.
+    void print_module_step(const char* step, const module_desc& desc) const;
+
     rtti::context ctx_;
     cmd_line::parser parser_;
     std::vector<module_data> modules_;
@@ -67,6 +78,12 @@ public:
      */
     service_runner(std::string name, std::vector<std::string> arguments);
 
+    /// Whether the command line asks for the help (-h or --help) in place of a start.
+    auto is_help_requested() -> bool;
+
+    /// Prints the parameters the application takes, without starting it. Returns false when that failed.
+    auto print_help() -> bool;
+
     /// Loads and initializes the application. Returns false when it did not start; nothing is left to stop then.
     auto start() -> bool;
 
@@ -80,6 +97,8 @@ public:
     auto get_service() -> service&;
 
 private:
+    auto get_modules() const -> std::vector<module_desc>;
+
     std::string name_;
     /// Owns the strings argv_ points into, which the running service reads.
     std::vector<std::string> arguments_;

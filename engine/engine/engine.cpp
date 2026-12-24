@@ -335,8 +335,9 @@ auto engine::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     };
     serialization::init(data);
 
-    // In memory until the host names the log's folder (open_log).
-    ctx.add<logging>();
+    // In memory until the host names the log's folder (open_log). A run that asks for the help prints nothing else.
+    const bool has_console = !parser.is_help_requested();
+    ctx.add<logging>(has_console);
     ctx.add<loading_screen>();
 
     // Install engine crash handlers immediately after logging is available.

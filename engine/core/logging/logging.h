@@ -55,7 +55,8 @@ class log_file_sink;
  */
 struct logging
 {
-    logging();
+    /// @param has_console Whether the lines go to the console too; false for a run whose output is not a log.
+    explicit logging(bool has_console = true);
     ~logging();
 
     /**

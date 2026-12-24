@@ -233,6 +233,8 @@ private:
                             const fs::path& cache_dir);
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
 
+    /// Whether init() was reached. An editor that ended before it (the help, an invalid argument) saves no settings.
+    bool is_started_{};
 
     /// Current project name
     std::string project_name_;

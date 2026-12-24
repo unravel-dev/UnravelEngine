@@ -312,8 +312,12 @@ auto tests::create(rtti::context& ctx, cmd_line::parser& parser) -> bool
     {
         return false;
     }
-    // A worker logs beside its suite's output: workers run at once and would share one log otherwise.
-    engine::open_log(worker_suite.empty() ? fs::resolve_protocol("binary:/") : get_suite_folder(worker_suite));
+    // A worker logs beside its suite's output: workers run at once and would share one log otherwise. Printing the
+    // help keeps the log of the last run.
+    if(!parser.is_help_requested())
+    {
+        engine::open_log(worker_suite.empty() ? fs::resolve_protocol("binary:/") : get_suite_folder(worker_suite));
+    }
     // The editor libraries the suites test build and deploy scripts as the editor does, with its libraries known.
     asset_compiler::register_editor_script_libraries();
 

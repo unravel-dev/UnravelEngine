@@ -168,6 +168,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `sample catalog` | `editor/core/sample_catalog/`: samples.json, the shipped copy, cache, schedule, copies of samples and their versions; `--network` adds the live checks |
 | `third party notices` | the notices compiled into the engine (`THIRD_PARTY_NOTICES.txt`) |
 | `engine version` | `engine/core/version/version.h`: parse and compare by commits since the tag |
+| `command line` | `engine/core/cmd_line/parser.h`: `--help` in place of a start, values, invalid and unknown arguments; the same on the runner itself |
 | `boot config peek` | the cold-boot settings read from a project's settings before systems start |
 | `display options` | the player's window mode, size, display, vsync and frame cap |
 | `resolution presets` | the editor views' resolution presets |

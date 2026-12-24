@@ -1,5 +1,7 @@
 #include "parser.h"
 
+#include <algorithm>
+
 namespace cmd_line
 {
 
@@ -14,7 +16,8 @@ parser::cmd_base::cmd_base(const std::string& name,
                            const std::string& description,
                            bool required,
                            bool dominant,
-                           bool is_variadic)
+                           bool is_variadic,
+                           bool is_switch)
     : name(name)
     , command(!name.empty() ? "-" + name : "")
     , alternative(!alternative.empty() ? "--" + alternative : "")
@@ -24,6 +27,7 @@ parser::cmd_base::cmd_base(const std::string& name,
     , arguments({})
     , dominant(dominant)
     , variadic(is_variadic)
+    , is_switch(is_switch)
 
 {
 }
@@ -33,6 +37,11 @@ parser::cmd_base::~cmd_base() = default;
 auto parser::cmd_base::is(const std::string& given) const -> bool
 {
     return given == command || given == alternative;
+}
+
+auto parser::cmd_base::get_title() const -> const std::string&
+{
+    return !alternative.empty() ? alternative : command;
 }
 
 auto parser::parse(const std::vector<std::string>& elements, const int&, int numberBase) -> int
@@ -162,19 +171,19 @@ auto parser::has_help() const -> bool
     return false;
 }
 
+auto parser::is_help_requested() const -> bool
+{
+    return has_help() && std::any_of(arguments_.begin(),
+                                     arguments_.end(),
+                                     [](const std::string& argument)
+                                     {
+                                         return argument == "-h" || argument == "--help";
+                                     });
+}
+
 void parser::enable_help()
 {
-    set_callback("h",
-                 "help",
-                 std::function<bool(callback_args&)>(
-                     [this](callback_args& args)
-                     {
-                         args.output << this->usage();
-
-                         return false;
-                     }),
-                 "",
-                 true);
+    set_optional<bool>("h", "help", false, "Print the available parameters and exit.");
 }
 
 void parser::disable_help()
@@ -199,7 +208,7 @@ void parser::run_and_exit_if_error()
 {
     if(!run())
     {
-        exit(1);
+        exit(is_help_requested() ? 0 : 1);
     }
 }
 
@@ -215,6 +224,12 @@ auto parser::run(std::ostream& output) -> bool
 
 auto parser::run(std::ostream& output, std::ostream& error) -> bool
 {
+    if(is_help_requested())
+    {
+        output << usage();
+        return false;
+    }
+
     if(!arguments_.empty())
     {
         auto current = find_default();
@@ -248,12 +263,16 @@ auto parser::run(std::ostream& output, std::ostream& error) -> bool
                         current = find_default();
                     }
                 }
+                else if(current->is_switch)
+                {
+                    // A switch takes no value, so what follows it is not its argument.
+                    current = find_default();
+                }
             }
             else if(current == nullptr)
             {
-                //error << no_default();
-                //return false;
-                continue;
+                error << howto_unknown(arg);
+                return false;
             }
             else
             {
@@ -275,7 +294,7 @@ auto parser::run(std::ostream& output, std::ostream& error) -> bool
     for(auto& command_pair : commands_)
     {
         auto& command = command_pair.second;
-        if(command->handled && command->dominant && !command->parse(output, error))
+        if(command->handled && command->dominant && !command->parse())
         {
             error << howto_use(command);
             return false;
@@ -297,7 +316,7 @@ auto parser::run(std::ostream& output, std::ostream& error) -> bool
     for(auto& command_pair : commands_)
     {
         auto& command = command_pair.second;
-        if(command->handled && !command->dominant && !command->parse(output, error))
+        if(command->handled && !command->dominant && !command->parse())
         {
             error << howto_use(command);
             return false;
@@ -374,7 +393,7 @@ void parser::print_help(std::stringstream& ss) const
 auto parser::howto_required(const std::unique_ptr<cmd_base>& command) const -> std::string
 {
     std::stringstream ss{};
-    ss << "The parameter " << command->name << " is required.\n";
+    ss << "The parameter " << command->get_title() << " is required.\n";
     ss << command->description << '\n';
     print_help(ss);
     return ss.str();
@@ -383,17 +402,16 @@ auto parser::howto_required(const std::unique_ptr<cmd_base>& command) const -> s
 auto parser::howto_use(const std::unique_ptr<cmd_base>& command) const -> std::string
 {
     std::stringstream ss{};
-    ss << "The parameter " << command->name << " has invalid arguments.\n";
+    ss << "The parameter " << command->get_title() << " has invalid arguments.\n";
     ss << command->description << '\n';
     print_help(ss);
     return ss.str();
 }
 
-auto parser::no_default() const -> std::string
+auto parser::howto_unknown(const std::string& argument) const -> std::string
 {
     std::stringstream ss{};
-    ss << "No default parameter has been specified.\n";
-    ss << "The given argument must be used with a parameter.\n";
+    ss << "The argument \"" << argument << "\" is not a known parameter.\n";
     print_help(ss);
     return ss.str();
 }
@@ -403,7 +421,7 @@ auto parser::find_default() -> parser::cmd_base*
     for(auto& command_pair : commands_)
     {
         auto& command = command_pair.second;
-        if(command->name.empty())
+        if(command->command.empty() && command->alternative.empty())
         {
             return command.get();
         }

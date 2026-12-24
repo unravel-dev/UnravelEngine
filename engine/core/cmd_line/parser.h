@@ -6,6 +6,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace cmd_line
@@ -51,13 +52,6 @@ public:
     unsigned int base;
 };
 
-struct callback_args
-{
-    const std::vector<std::string>& arguments;
-    std::ostream& output;
-    std::ostream& error;
-};
-
 class parser
 {
 private:
@@ -69,7 +63,8 @@ private:
                           const std::string& description,
                           bool required,
                           bool dominant,
-                          bool is_variadic);
+                          bool is_variadic,
+                          bool is_switch);
 
         virtual ~cmd_base();
 
@@ -82,11 +77,16 @@ private:
         std::vector<std::string> arguments;
         bool const dominant;
         bool const variadic;
+        /// Whether the command takes no value: given, it turns its value around.
+        bool const is_switch;
 
         virtual auto print_value() const -> std::string = 0;
-        virtual auto parse(std::ostream& output, std::ostream& error) -> bool = 0;
+        virtual auto parse() -> bool = 0;
 
         auto is(const std::string& given) const -> bool;
+
+        /// The name for messages, as the command line gives it: the long one, else the short one.
+        auto get_title() const -> const std::string&;
     };
 
     template<typename T>
@@ -108,42 +108,6 @@ private:
     };
 
     template<typename T>
-    class cmd_function final : public cmd_base
-    {
-    public:
-        explicit cmd_function(const std::string& name,
-                              const std::string& alternative,
-                              const std::string& description,
-                              bool required,
-                              bool dominant)
-            : cmd_base(name, alternative, description, required, dominant, argument_count_checker<T>::variadic)
-        {
-        }
-
-        auto parse(std::ostream& output, std::ostream& error) -> bool override
-        {
-            try
-            {
-                callback_args args{arguments, output, error};
-                value = callback(args);
-                return true;
-            }
-            catch(...)
-            {
-                return false;
-            }
-        }
-
-        auto print_value() const -> std::string override
-        {
-            return "";
-        }
-
-        std::function<T(callback_args&)> callback;
-        T value;
-    };
-
-    template<typename T>
     class cmd_argument final : public cmd_base
     {
     public:
@@ -152,11 +116,17 @@ private:
                               const std::string& description,
                               bool required,
                               bool dominant)
-            : cmd_base(name, alternative, description, required, dominant, argument_count_checker<T>::variadic)
+            : cmd_base(name,
+                       alternative,
+                       description,
+                       required,
+                       dominant,
+                       argument_count_checker<T>::variadic,
+                       std::is_same<T, bool>::value)
         {
         }
 
-        auto parse(std::ostream& /*output*/, std::ostream& /*error*/) -> bool override
+        auto parse() -> bool override
         {
             try
             {
@@ -276,6 +246,13 @@ public:
 
     auto has_help() const -> bool;
 
+    /**
+     * @brief Whether the command line asks for the help (-h or --help) in place of a start.
+     *
+     * Known as soon as the parser is made, before the application adds its parameters and before run().
+     */
+    auto is_help_requested() const -> bool;
+
     void enable_help();
 
     void disable_help();
@@ -311,24 +288,22 @@ public:
         commands_.emplace_back(detail::get_id<cmd_argument<T>>(), std::move(command));
     }
 
-    template<typename T>
-    void set_callback(const std::string& name,
-                      const std::string& alternative,
-                      std::function<T(callback_args&)> callback,
-                      const std::string& description = "",
-                      bool dominant = false)
-    {
-        auto command = std::make_unique<cmd_function<T>>(name, alternative, description, false, dominant);
-        command->callback = callback;
-        commands_.emplace_back(detail::get_id<cmd_function<T>>(), std::move(command));
-    }
-
+    /// run() for a program that ends when it returns false: with 0 after the help, with 1 after an error.
     void run_and_exit_if_error();
 
     auto run() -> bool;
 
     auto run(std::ostream& output) -> bool;
 
+    /**
+     * @brief Reads the command line into the parameters.
+     *
+     * @param output Receives the help, when the command line asks for it.
+     * @param error Receives what is wrong with the command line.
+     * @return True when the application can start. False when a parameter is missing or has invalid arguments, when an
+     * argument belongs to no parameter, and when the command line asks for the help (is_help_requested()), which
+     * reads no parameter.
+     */
     auto run(std::ostream& output, std::ostream& error) -> bool;
 
     template<typename T>
@@ -392,6 +367,7 @@ public:
 protected:
     auto find(const std::string& name) -> cmd_base*;
 
+    /// The command that takes the arguments no other does (set_default). Null when there is none.
     auto find_default() -> cmd_base*;
 
     void print_help(std::stringstream& ss) const;
@@ -400,7 +376,7 @@ protected:
 
     auto howto_use(const std::unique_ptr<cmd_base>& command) const -> std::string;
 
-    auto no_default() const -> std::string;
+    auto howto_unknown(const std::string& argument) const -> std::string;
 
 private:
     const std::string appname_;

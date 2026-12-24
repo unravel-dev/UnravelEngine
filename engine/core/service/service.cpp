@@ -77,9 +77,17 @@ service::service(int argc, char* argv[]) : parser_(argc, argv)
 {
 }
 
+void service::print_module_step(const char* step, const module_desc& desc) const
+{
+    if(!parser_.is_help_requested())
+    {
+        std::cout << "service::" << step << " module " << desc.lib_name << std::endl;
+    }
+}
+
 auto service::load(const module_desc& desc) -> bool
 {
-    std::cout << "service::" << __func__ << " module " << desc.lib_name << std::endl;
+    print_module_step(__func__, desc);
     module_data module;
     module.desc = desc;
 
@@ -99,7 +107,7 @@ auto service::load(const module_desc& desc) -> bool
 
 auto service::unload(const module_data& module) -> bool
 {
-    std::cout << "service::" << __func__ << " module " << module.desc.lib_name << std::endl;
+    print_module_step(__func__, module.desc);
     
     using namespace entt::literals;
 
@@ -149,6 +157,21 @@ auto service::unload() -> bool
     }
 
     modules_.clear();
+    return batch;
+}
+
+auto service::print_help(const std::vector<module_desc>& descs) -> bool
+{
+    bool batch = true;
+    for(const auto& desc : descs)
+    {
+        batch &= load(desc);
+    }
+
+    const std::string usage = parser_.usage();
+    batch &= unload();
+
+    std::cout << usage << std::flush;
     return batch;
 }
 
@@ -247,11 +270,27 @@ service_runner::service_runner(std::string name, std::vector<std::string> argume
 {
 }
 
+auto service_runner::get_modules() const -> std::vector<module_desc>
+{
+    return std::vector<module_desc>{{name_, name_}};
+}
+
+auto service_runner::is_help_requested() -> bool
+{
+    return cmd_line::parser(static_cast<int>(argv_.size()), argv_.data()).is_help_requested();
+}
+
+auto service_runner::print_help() -> bool
+{
+    service app(static_cast<int>(argv_.size()), argv_.data());
+    return app.print_help(get_modules());
+}
+
 auto service_runner::start() -> bool
 {
     app_ = std::make_unique<service>(static_cast<int>(argv_.size()), argv_.data());
     // load unloads what it loaded when it fails.
-    if(!app_->load(std::vector<module_desc>{{name_, name_}}))
+    if(!app_->load(get_modules()))
     {
         app_.reset();
         return false;
@@ -313,6 +352,10 @@ auto service_main(const char* name, int argc, char* argv[]) -> int
         std::cout << "Restarting: previous process exited, continuing startup" << std::endl;
     }
     service_runner runner(name, unravel::process::build_service_argv(startup));
+    if(runner.is_help_requested())
+    {
+        return runner.print_help() ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     if(!runner.start())
     {
         return -1;

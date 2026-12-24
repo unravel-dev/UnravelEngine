@@ -109,15 +109,16 @@ auto get_mutable_logging_container() -> std::shared_ptr<spdlog::sinks::dist_sink
     return sink;
 }
 
-logging::logging()
+logging::logging(bool has_console)
     : file_(std::make_shared<log_file_sink>())
 {
     spdlog::set_pattern(LOG_PATTERN);
 
     auto logging_container = get_mutable_logging_container();
-    auto console_sink = std::make_shared<spdlog::sinks::platform_sink_mt>();
-
-    logging_container->add_sink(console_sink);
+    if(has_console)
+    {
+        logging_container->add_sink(std::make_shared<spdlog::sinks::platform_sink_mt>());
+    }
     logging_container->add_sink(file_);
     auto logger = std::make_shared<spdlog::logger>(APPLOG, logging_container);
     logger->flush_on(spdlog::level::err);

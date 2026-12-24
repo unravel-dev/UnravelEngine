@@ -1096,6 +1096,7 @@ project_manager::project_manager(rtti::context& ctx, cmd_line::parser& parser)
 auto project_manager::init(rtti::context& ctx, const cmd_line::parser& parser) -> bool
 {
     APPLOG_TRACE("{}::{}", hpp::type_name_str(*this), __func__);
+    is_started_ = true;
 
     std::string project;
     if(parser.try_get("project", project) && !project.empty())
@@ -1121,6 +1122,9 @@ auto project_manager::deinit(rtti::context& ctx) -> bool
 
 project_manager::~project_manager()
 {
-    save_editor_settings();
+    if(is_started_)
+    {
+        save_editor_settings();
+    }
 }
 } // namespace unravel
