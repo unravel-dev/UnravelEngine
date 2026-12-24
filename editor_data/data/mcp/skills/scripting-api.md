@@ -248,6 +248,11 @@ mapping provides `Horizontal`, `Vertical`, `Jump`, `Run`, `Submit`, `Cancel`,
 `Mouse Middle`. Use those names, or add bindings, rather than inventing a name that
 is mapped to nothing - an unmapped action silently reads zero.
 
+Every binding of an action counts: opposing keys held together cancel out, and of
+several gamepad bindings the one pushed furthest decides. A stick or trigger bound to
+an action also answers `Input.IsDown`, `IsPressed` and `IsReleased`, from half of
+its way.
+
 ## Cursor lock for mouse look
 
 `Cursor.lockState = CursorLockMode.Locked` keeps the cursor at the center of the

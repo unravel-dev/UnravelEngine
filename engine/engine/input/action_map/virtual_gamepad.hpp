@@ -22,7 +22,8 @@ namespace input
 class virtual_gamepad : public gamepad
 {
 public:
-    /// Sets an axis from -1 to 1 (clamped). Sticks read negative to the left and up, as a gamepad's.
+    /// Sets an axis from -1 to 1 (clamped). Sticks read negative to the left and up, as a gamepad's. The value reaches
+    /// the game as it is set, without the dead zone of a real stick.
     void set_axis(gamepad_axis axis, float value);
     /// Holds a button down or lets it go.
     void set_button(gamepad_button button, bool is_down);
@@ -32,6 +33,7 @@ public:
     void update();
 
     auto get_axis_value(uint32_t axis) const -> float override;
+    auto get_previous_axis_value(uint32_t axis) const -> float override;
     auto get_button_state(uint32_t button) const -> button_state override;
     auto get_name() const -> const std::string& override;
     auto is_connected() const -> bool override;
@@ -52,6 +54,7 @@ private:
 
     std::array<float, AXIS_COUNT> requested_axes_{};
     std::array<float, AXIS_COUNT> axes_{};
+    std::array<float, AXIS_COUNT> previous_axes_{};
     std::array<button_request, BUTTON_COUNT> requested_buttons_{};
     button_state_map button_state_map_;
 };

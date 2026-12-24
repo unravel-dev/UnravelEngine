@@ -1,59 +1,35 @@
 #pragma once
 
 #include "point.hpp"
+
+#include <algorithm>
 #include <cmath>
-#include <functional>
 
 namespace input
 {
-//  Deadzone filter functions for a single value
-using deadzone_float_filter = std::function<float(const float, const float)>;
+/// How far a stick rests from its center, or is brushed, without meaning anything.
+constexpr float STICK_DEADZONE = 0.15f;
+/// The same for a trigger, which rests more exactly.
+constexpr float TRIGGER_DEADZONE = 0.05f;
 
-//  Deadzone filter functions for two values (XY)
-using deadzone_point_filter = std::function<point(const float, const float, const float)>;
-
-//  ----------------------------------------------------------------------------
-static auto no_deadzone(const float deadzone, const float value) -> float
+/// @p value without the dead zone around 0: 0 inside it, and from its edge on growing from 0 to 1 again, so a slow
+/// movement starts slowly.
+inline auto apply_deadzone(float value, float deadzone) -> float
 {
-    return value;
+    const float distance = std::min(std::abs(value), 1.0f);
+    return distance <= deadzone ? 0.0f : std::copysign((distance - deadzone) / (1.0f - deadzone), value);
 }
 
-//  ----------------------------------------------------------------------------
-static auto basic_deadzone(const float deadzone, const float value) -> float
+/// A stick's position without the round dead zone at its center. The direction stays as it is, which a dead zone per
+/// axis would pull towards the axes, and the position never leaves the unit circle.
+inline auto apply_stick_deadzone(const point& position, float deadzone) -> point
 {
-    if(std::abs(value) >= deadzone)
+    const float distance = std::hypot(position.x, position.y);
+    if(distance <= deadzone)
     {
-        return value;
+        return {};
     }
-
-    return 0.0f;
-}
-
-//  ----------------------------------------------------------------------------
-static auto no_deadzone(const float deadzone, const float x, const float y) -> point
-{
-    return {x, y};
-}
-
-//  ----------------------------------------------------------------------------
-static auto radial_deadzone(const float deadzone, const float x, const float y) -> point
-{
-    //  Calculate vector length
-    const double length = std::sqrt(x * x + y * y);
-
-    //  Normalize if needed
-    if(length > 1.0f)
-    {
-        const float nx = x / length;
-        const float ny = y / length;
-        return radial_deadzone(deadzone, nx, ny);
-    }
-
-    if(length >= deadzone)
-    {
-        return {x, y};
-    }
-
-    return {0.0f, 0.0f};
+    const float scale = apply_deadzone(distance, deadzone) / distance;
+    return {position.x * scale, position.y * scale};
 }
 } // namespace input

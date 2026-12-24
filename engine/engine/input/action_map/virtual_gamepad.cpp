@@ -31,12 +31,14 @@ void virtual_gamepad::release_all()
 {
     requested_axes_ = {};
     axes_ = {};
+    previous_axes_ = {};
     requested_buttons_ = {};
     button_state_map_.clear();
 }
 
 void virtual_gamepad::update()
 {
+    previous_axes_ = axes_;
     axes_ = requested_axes_;
     button_state_map_.update();
     for(size_t index = 0; index < BUTTON_COUNT; ++index)
@@ -63,6 +65,15 @@ auto virtual_gamepad::get_axis_value(uint32_t axis) const -> float
         return 0.0f;
     }
     return axes_[axis];
+}
+
+auto virtual_gamepad::get_previous_axis_value(uint32_t axis) const -> float
+{
+    if(!is_input_allowed() || axis >= AXIS_COUNT)
+    {
+        return 0.0f;
+    }
+    return previous_axes_[axis];
 }
 
 auto virtual_gamepad::get_button_state(uint32_t button) const -> button_state

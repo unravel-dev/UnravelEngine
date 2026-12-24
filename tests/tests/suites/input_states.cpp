@@ -17,19 +17,27 @@
  *   - without a work zone, positions in the window zone (points) are scaled to the window's pixels; with one,
  *     the work zone's reference size applies, as in the editor's Game panel;
  *   - a press anywhere in a window whose pixels outnumber its points counts as inside it;
- *   - a press in another window (an editor panel floating in its own) does not move the pointer.
+ *   - a press in another window (an editor panel floating in its own) does not move the pointer;
+ *   - opposite keys held together cancel, whichever was bound first;
+ *   - a stick or trigger inside its dead zone reads 0, and starts from 0 at the zone's edge.
  */
 
 #include "../tests.h"
 
+#include <engine/input/action_map/action_map.hpp>
 #include <engine/input/action_map/button_state_map.hpp>
+#include <engine/input/action_map/deadzone.hpp>
 #include <engine/input/action_map/impl/os_input_manager.hpp>
 #include <engine/input/action_map/key_state_map.hpp>
 #include <engine/input/action_map/mouse_action_map.hpp>
 #include <engine/input/action_map/mouse_button.hpp>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 using namespace unravel::test;
 
@@ -202,6 +210,144 @@ void test_press_in_another_window_is_not_placed()
     check(after_own.x == 200 && after_own.y == 100, "one in the game's window is placed where it happened");
 }
 
+/// A keyboard that holds the keys it is given.
+class held_keys : public input::keyboard
+{
+public:
+    explicit held_keys(std::vector<input::key_code> keys) : keys_(std::move(keys))
+    {
+    }
+
+    auto get_key_state(input::key_code key) const -> input::key_state override
+    {
+        return is_down(key) ? input::key_state::down : input::key_state::up;
+    }
+    auto is_down(input::key_code key) const -> bool override
+    {
+        return std::any_of(keys_.begin(), keys_.end(), [&](input::key_code held) { return held == key; });
+    }
+    auto is_pressed(input::key_code /*key*/) const -> bool override
+    {
+        return false;
+    }
+    auto is_released(input::key_code /*key*/) const -> bool override
+    {
+        return false;
+    }
+    auto get_name() const -> const std::string& override
+    {
+        static const std::string name = "Held Keys";
+        return name;
+    }
+
+private:
+    std::vector<input::key_code> keys_;
+};
+
+void test_opposite_keys_cancel()
+{
+    using input::key_code;
+    input::action_map map;
+    map.map("Horizontal", key_code::a, -1.0f);
+    map.map("Horizontal", key_code::d, 1.0f);
+    map.map("Horizontal", key_code::left, -1.0f);
+    map.map("Horizontal", key_code::e, {key_code::lshift}, 0.5f);
+
+    check(map.get_analog_value("Horizontal", held_keys({key_code::a})) == -1.0f, "one key gives its value");
+    check(map.get_analog_value("Horizontal", held_keys({key_code::a, key_code::d})) == 0.0f, "opposite keys cancel");
+    check(map.get_analog_value("Horizontal", held_keys({key_code::a, key_code::left})) == -1.0f,
+          "two keys of one direction do not add up");
+    check(map.get_analog_value("Horizontal", held_keys({key_code::e})) == 0.0f, "a key without its modifier gives nothing");
+    check(map.get_analog_value("Horizontal", held_keys({key_code::e, key_code::lshift})) == 0.5f, "and with it its value");
+}
+
+/// A mouse that moved by the amount it is given.
+class moved_mouse : public input::mouse
+{
+public:
+    moved_mouse(float x, float y) : axes_{x, y, 0.0f}
+    {
+    }
+
+    auto get_axis_value(uint32_t axis) const -> float override
+    {
+        return axes_[axis];
+    }
+    auto get_button_state(uint32_t /*button*/) const -> input::button_state override
+    {
+        return input::button_state::up;
+    }
+    auto get_left_button_state() const -> input::button_state override
+    {
+        return input::button_state::up;
+    }
+    auto get_middle_button_state() const -> input::button_state override
+    {
+        return input::button_state::up;
+    }
+    auto get_right_button_state() const -> input::button_state override
+    {
+        return input::button_state::up;
+    }
+    auto get_position() const -> input::coord override
+    {
+        return {};
+    }
+    auto get_scroll() const -> float override
+    {
+        return 0.0f;
+    }
+    auto is_down(uint32_t /*button*/) const -> bool override
+    {
+        return false;
+    }
+    auto is_pressed(uint32_t /*button*/) const -> bool override
+    {
+        return false;
+    }
+    auto is_released(uint32_t /*button*/) const -> bool override
+    {
+        return false;
+    }
+    auto get_name() const -> const std::string& override
+    {
+        static const std::string name = "Moved Mouse";
+        return name;
+    }
+
+private:
+    std::array<float, 3> axes_;
+};
+
+void test_mouse_bindings_join()
+{
+    input::action_map map;
+    map.map("Zoom", input::mouse_axis::x);
+    map.map("Zoom", input::mouse_axis::y);
+
+    check(map.get_analog_value("Zoom", moved_mouse(0.0f, -0.5f)) == -0.5f, "a mouse axis bound second gives its value");
+    check(map.get_analog_value("Zoom", moved_mouse(0.5f, -0.5f)) == 0.0f, "opposite mouse axes cancel");
+    check(map.get_analog_value("Zoom", moved_mouse(0.5f, 0.75f)) == 0.75f, "the stronger of one direction counts");
+}
+
+void test_dead_zones()
+{
+    constexpr float DEADZONE = 0.2f;
+    check(input::apply_deadzone(0.2f, DEADZONE) == 0.0f && input::apply_deadzone(-0.1f, DEADZONE) == 0.0f,
+          "a value inside the dead zone reads 0");
+    check_near(input::apply_deadzone(0.6f, DEADZONE), 0.5f, 0.0001f, "past it the value starts from 0");
+    check_near(input::apply_deadzone(-0.6f, DEADZONE), -0.5f, 0.0001f, "on the negative side too");
+    check(input::apply_deadzone(1.0f, DEADZONE) == 1.0f && input::apply_deadzone(-1.0f, DEADZONE) == -1.0f,
+          "and reaches 1 at the end");
+
+    check(input::apply_stick_deadzone({0.05f, -0.05f}, input::STICK_DEADZONE) == input::point(0.0f, 0.0f),
+          "a stick near its center reads 0");
+    const auto slight = input::apply_stick_deadzone({1.0f, 0.1f}, DEADZONE);
+    check(slight.y > 0.05f, "a stick pushed far keeps the small part of its direction");
+    const auto corner = input::apply_stick_deadzone({1.0f, 1.0f}, DEADZONE);
+    check_near(std::hypot(corner.x, corner.y), 1.0f, 0.0001f, "and its position stays in the unit circle");
+}
+
 void run_input_states_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_held_key());
@@ -211,6 +357,9 @@ void run_input_states_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_press_reads_where_it_happened());
     RUN_CASE(test_press_anywhere_in_a_window_of_more_pixels_than_points());
     RUN_CASE(test_press_in_another_window_is_not_placed());
+    RUN_CASE(test_opposite_keys_cancel());
+    RUN_CASE(test_mouse_bindings_join());
+    RUN_CASE(test_dead_zones());
 }
 
 } // namespace

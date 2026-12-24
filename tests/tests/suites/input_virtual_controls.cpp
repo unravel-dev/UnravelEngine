@@ -200,6 +200,55 @@ void test_the_action_map_reads_the_virtual_gamepad()
     manager.set_virtual_mouse_position({});
 }
 
+void test_every_button_of_an_action_works()
+{
+    input::action_map map;
+    map.map("Jump", input::gamepad_button::south);
+    map.map("Jump", input::gamepad_button::east);
+
+    input::virtual_gamepad pad;
+    pad.set_button(k_east, true);
+    pad.update();
+    check(map.is_pressed("Jump", pad) && map.is_down("Jump", pad), "the second button bound to an action presses it");
+    pad.update();
+    check(!map.is_pressed("Jump", pad) && map.is_down("Jump", pad), "holds it");
+    pad.set_button(k_east, false);
+    pad.update();
+    check(map.is_released("Jump", pad) && !map.is_down("Jump", pad), "and releases it");
+}
+
+void test_an_axis_works_as_a_button()
+{
+    input::action_map map;
+    map.map("Run", input::gamepad_axis::right_trigger, input::axis_range::positive);
+    map.map("Run", input::gamepad_button::south);
+    map.map("Left", input::gamepad_axis::left_x, input::axis_range::negative);
+
+    input::virtual_gamepad pad;
+    pad.set_axis(input::gamepad_axis::right_trigger, 0.3f);
+    pad.update();
+    check(!map.is_down("Run", pad), "a trigger pulled a little is not held");
+    pad.set_axis(input::gamepad_axis::right_trigger, 0.8f);
+    pad.update();
+    check(map.is_pressed("Run", pad) && map.is_down("Run", pad), "pulled past its half it reads pressed");
+    pad.update();
+    check(!map.is_pressed("Run", pad) && map.is_down("Run", pad), "then held");
+    pad.set_axis(input::gamepad_axis::right_trigger, 0.0f);
+    pad.update();
+    check(map.is_released("Run", pad) && !map.is_down("Run", pad), "and released when it is let go");
+    pad.update();
+    check(!map.is_released("Run", pad), "once");
+
+    pad.set_axis(k_left_x, 1.0f);
+    pad.update();
+    check(!map.is_down("Left", pad), "a stick pushed right does not hold an action bound to its left");
+    pad.set_axis(k_left_x, -1.0f);
+    pad.update();
+    check(map.is_pressed("Left", pad), "pushed left it does");
+    pad.release_all();
+    check(!map.is_down("Left", pad) && !map.is_released("Left", pad), "release_all leaves nothing held or let go");
+}
+
 void test_overlapping_zones_take_the_newest_free_one()
 {
     input::pointer_zones zones;
@@ -375,6 +424,8 @@ void run_input_virtual_controls_suite(rtti::context& /*ctx*/)
     RUN_CASE(test_a_press_let_go_within_a_frame_still_reads());
     RUN_CASE(test_release_all_lets_go_at_once());
     RUN_CASE(test_the_action_map_reads_the_virtual_gamepad());
+    RUN_CASE(test_every_button_of_an_action_works());
+    RUN_CASE(test_an_axis_works_as_a_button());
     RUN_CASE(test_overlapping_zones_take_the_newest_free_one());
     RUN_CASE(test_a_zone_takes_a_finger_from_the_game());
     RUN_CASE(test_a_zone_takes_a_left_mouse_press());

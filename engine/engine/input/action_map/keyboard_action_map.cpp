@@ -1,9 +1,23 @@
 #include "keyboard_action_map.hpp"
+#include "opposing_values.hpp"
 
 #include <algorithm>
 
 namespace input
 {
+namespace
+{
+auto are_modifiers_down(const std::vector<key_code>& modifiers, const keyboard& device) -> bool
+{
+    return std::all_of(modifiers.begin(),
+                       modifiers.end(),
+                       [&](key_code modifier)
+                       {
+                           return device.is_down(modifier);
+                       });
+}
+} // namespace
+
 //  ----------------------------------------------------------------------------
 auto keyboard_action_map::get_analog_value(const action_id_t& action, const keyboard& device) const -> float
 {
@@ -14,30 +28,13 @@ auto keyboard_action_map::get_analog_value(const action_id_t& action, const keyb
         return 0.0f;
     }
 
-    const auto& entries = find->second;
-
-    for(const auto& entry : entries)
+    opposing_values values;
+    for(const auto& entry : find->second)
     {
-        if(device.is_down(entry.key))
-        {
-            bool modifiers_down = true;
-            for(auto modifier : entry.modifiers)
-            {
-                if(!device.is_down(modifier))
-                {
-                    modifiers_down = false;
-                    break;
-                }
-            }
-
-            if(modifiers_down)
-            {
-                return entry.analog_value;
-            }
-        }
+        const bool is_held = device.is_down(entry.key) && are_modifiers_down(entry.modifiers, device);
+        values.add(is_held ? entry.analog_value : 0.0f);
     }
-
-    return 0.0f;
+    return values.get();
 }
 
 //  ----------------------------------------------------------------------------
@@ -54,22 +51,9 @@ auto keyboard_action_map::get_digital_value(const action_id_t& action, const key
 
     for(const auto& entry : entries)
     {
-        if(device.is_down(entry.key))
+        if(device.is_down(entry.key) && are_modifiers_down(entry.modifiers, device))
         {
-            bool modifiers_down = true;
-            for(auto modifier : entry.modifiers)
-            {
-                if(!device.is_down(modifier))
-                {
-                    modifiers_down = false;
-                    break;
-                }
-            }
-
-            if(modifiers_down)
-            {
-                return true;
-            }
+            return true;
         }
     }
 
@@ -90,22 +74,9 @@ auto keyboard_action_map::is_pressed(const action_id_t& action, const keyboard& 
 
     for(const auto& entry : entries)
     {
-        if(device.is_pressed(entry.key))
+        if(device.is_pressed(entry.key) && are_modifiers_down(entry.modifiers, device))
         {
-            bool modifiers_down = true;
-            for(auto modifier : entry.modifiers)
-            {
-                if(!device.is_down(modifier))
-                {
-                    modifiers_down = false;
-                    break;
-                }
-            }
-
-            if(modifiers_down)
-            {
-                return true;
-            }
+            return true;
         }
     }
 
@@ -125,22 +96,9 @@ auto keyboard_action_map::is_released(const action_id_t& action, const keyboard&
 
     for(const auto& entry : entries)
     {
-        if(device.is_released(entry.key))
+        if(device.is_released(entry.key) && are_modifiers_down(entry.modifiers, device))
         {
-            bool modifiers_down = true;
-            for(auto modifier : entry.modifiers)
-            {
-                if(!device.is_down(modifier))
-                {
-                    modifiers_down = false;
-                    break;
-                }
-            }
-
-            if(modifiers_down)
-            {
-                return true;
-            }
+            return true;
         }
     }
 
@@ -160,22 +118,9 @@ auto keyboard_action_map::is_down(const action_id_t& action, const keyboard& dev
 
     for(const auto& entry : entries)
     {
-        if(device.is_down(entry.key))
+        if(device.is_down(entry.key) && are_modifiers_down(entry.modifiers, device))
         {
-            bool modifiers_down = true;
-            for(auto modifier : entry.modifiers)
-            {
-                if(!device.is_down(modifier))
-                {
-                    modifiers_down = false;
-                    break;
-                }
-            }
-
-            if(modifiers_down)
-            {
-                return true;
-            }
+            return true;
         }
     }
 

@@ -12,7 +12,9 @@ namespace input
 class os_gamepad : public gamepad
 {
     int index_;
+    /// The axes by number, without their dead zones, in this frame and the one before.
     std::map<unsigned, float> axis_map_;
+    std::map<unsigned, float> previous_axis_map_;
     button_state_map button_state_map_;
     std::string name_;
 
@@ -22,6 +24,7 @@ public:
     os_gamepad(int index);
     ~os_gamepad() override;
     auto get_axis_value(uint32_t axis) const -> float override;
+    auto get_previous_axis_value(uint32_t axis) const -> float override;
     auto get_button_state(uint32_t button) const -> button_state override;
     auto get_name() const -> const std::string& override;
     auto is_connected() const -> bool override;
@@ -32,5 +35,10 @@ public:
     void refresh_device();
     void open_device();
     void close_device();
+
+private:
+    void read_axes();
+    void remove_deadzones();
+    auto read_axis_map(const std::map<unsigned, float>& axes, uint32_t axis) const -> float;
 };
 } // namespace input

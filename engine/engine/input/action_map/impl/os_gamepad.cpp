@@ -1,4 +1,6 @@
 #include "os_gamepad.hpp"
+#include "../deadzone.hpp"
+#include "../gamepad_axis.hpp"
 #include <cmath>
 #include <logging/logging.h>
 
@@ -65,6 +67,7 @@ void os_gamepad::update()
         // Clear states if it’s still not available
         button_state_map_.clear();
         axis_map_.clear();
+        previous_axis_map_.clear();
 
         return;
     }
@@ -86,29 +89,62 @@ void os_gamepad::update()
         button_state_map_.set_state(b, bs);
     }
 
-    uint32_t axis_count = os::gamepad::get_axis_count(device_);
-    for(int a = 0; a < axis_count; ++a)
-    {
-        float normalized = os::gamepad::get_axis_value_normalized(device_, a);
+    previous_axis_map_ = axis_map_;
+    read_axes();
+    remove_deadzones();
+}
 
-        axis_map_[a] = normalized;
+// ----------------------------------------------------------------------------
+void os_gamepad::read_axes()
+{
+    const uint32_t axis_count = os::gamepad::get_axis_count(device_);
+    for(uint32_t axis = 0; axis < axis_count; ++axis)
+    {
+        axis_map_[axis] = os::gamepad::get_axis_value_normalized(device_, axis);
     }
 }
 
 // ----------------------------------------------------------------------------
-auto os_gamepad::get_axis_value(uint32_t axis) const -> float
+void os_gamepad::remove_deadzones()
+{
+    const auto filter_stick = [&](gamepad_axis axis_x, gamepad_axis axis_y)
+    {
+        auto& x = axis_map_[static_cast<unsigned>(axis_x)];
+        auto& y = axis_map_[static_cast<unsigned>(axis_y)];
+        const auto filtered = apply_stick_deadzone({x, y}, STICK_DEADZONE);
+        x = filtered.x;
+        y = filtered.y;
+    };
+    filter_stick(gamepad_axis::left_x, gamepad_axis::left_y);
+    filter_stick(gamepad_axis::right_x, gamepad_axis::right_y);
+    for(const auto trigger : {gamepad_axis::left_trigger, gamepad_axis::right_trigger})
+    {
+        auto& value = axis_map_[static_cast<unsigned>(trigger)];
+        value = apply_deadzone(value, TRIGGER_DEADZONE);
+    }
+}
+
+// ----------------------------------------------------------------------------
+auto os_gamepad::read_axis_map(const std::map<unsigned, float>& axes, uint32_t axis) const -> float
 {
     if(!is_input_allowed())
     {
         return 0.0f;
     }
-    auto it = axis_map_.find(axis);
-    if(it == axis_map_.end())
-    {
-        return 0.0f;
-    }
+    const auto it = axes.find(axis);
+    return it == axes.end() ? 0.0f : it->second;
+}
 
-    return it->second;
+// ----------------------------------------------------------------------------
+auto os_gamepad::get_axis_value(uint32_t axis) const -> float
+{
+    return read_axis_map(axis_map_, axis);
+}
+
+// ----------------------------------------------------------------------------
+auto os_gamepad::get_previous_axis_value(uint32_t axis) const -> float
+{
+    return read_axis_map(previous_axis_map_, axis);
 }
 
 // ----------------------------------------------------------------------------

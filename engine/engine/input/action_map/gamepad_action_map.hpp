@@ -27,8 +27,11 @@ public:
 
     std::map<action_id_t, std::vector<gamepad_entry>> entries_by_action_id_;
 
+    /// The strongest value of the action's bindings; opposite ones cancel.
     auto get_analog_value(const action_id_t& action, const gamepad& device) const -> float;
     auto get_digital_value(const action_id_t& action, const gamepad& device) const -> bool;
+    /// Whether any binding of the action went down this frame, was let go, or is held. An axis (a trigger, or a stick
+    /// in the direction of its range) counts as held from half its way on.
     auto is_pressed(const action_id_t& action, const gamepad& device) const -> bool;
     auto is_released(const action_id_t& action, const gamepad& device) const -> bool;
     auto is_down(const action_id_t& action, const gamepad& device) const -> bool;

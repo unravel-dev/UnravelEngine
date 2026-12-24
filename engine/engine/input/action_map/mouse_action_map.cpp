@@ -1,4 +1,5 @@
 #include "mouse_action_map.hpp"
+#include "opposing_values.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -40,41 +41,19 @@ auto mouse_action_map::get_analog_value(const action_id_t& action, const mouse& 
         return 0.0f;
     }
 
-    const auto& entries = find->second;
-
-    for(const auto& entry : entries)
+    opposing_values values;
+    for(const auto& entry : find->second)
     {
-        switch(entry.type)
+        if(entry.type == input_type::axis)
         {
-            case input_type::axis:
-            {
-                const float value = get_axis_value(device.get_axis_value(entry.value),
-                                                   entry.range);
-
-                if(epsilon_not_equal(value, 0.0f))
-                {
-                    return value;
-                }
-            }
-            break;
-
-            case input_type::button:
-            {
-                if(device.is_down(entry.value))
-                {
-                    return 1.0f;
-                }
-            }
-            break;
-
-            default:
-                break;
+            values.add(get_axis_value(device.get_axis_value(entry.value), entry.range));
         }
-
-
+        else if(entry.type == input_type::button)
+        {
+            values.add(device.is_down(entry.value) ? 1.0f : 0.0f);
+        }
     }
-
-    return 0.0f;
+    return values.get();
 }
 
 //  ----------------------------------------------------------------------------

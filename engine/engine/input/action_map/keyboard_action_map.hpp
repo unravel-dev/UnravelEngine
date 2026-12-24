@@ -25,6 +25,7 @@ public:
 
     std::map<action_id_t, std::vector<key_entry>> entries_by_action_id_;
 
+    /// The strongest value of the action's held keys; opposite ones cancel.
     auto get_analog_value(const action_id_t& action, const keyboard& device) const -> float;
     auto get_digital_value(const action_id_t& action, const keyboard& device) const -> bool;
     auto is_pressed(const action_id_t& action, const keyboard& device) const -> bool;
