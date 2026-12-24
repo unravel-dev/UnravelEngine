@@ -7,7 +7,9 @@
 
 #include <editor/imgui/integration/imgui_context_menu_style.h>
 #include <editor/imgui/integration/imgui_style.h>
+#include <editor/audit/limited_components.h>
 #include <editor/editing/component_clipboard.h>
+#include <editor/editing/offered_components.h>
 #include <editor/editing/script_commands.h>
 #include <editor/editing/actions/composite_action.h>
 #include "multi_edit.h"
@@ -852,10 +854,10 @@ auto build_component_menu(rtti::context& ctx, entt::handle& data, inspect_result
         };
         add_component_menu_entry(root, SCRIPT_COMPONENT_MENU_CATEGORY, std::move(entry));
     }
-    hpp::for_each_tuple_type<all_addable_components>(
+    hpp::for_each_tuple_type<offered_components>(
         [&](auto index)
         {
-            using ctype = std::tuple_element_t<decltype(index)::value, all_addable_components>;
+            using ctype = std::tuple_element_t<decltype(index)::value, offered_components>;
             const auto type = entt::resolve<ctype>();
             component_menu_entry entry;
             entry.name = entt::get_pretty_name(type);
@@ -1420,8 +1422,65 @@ struct component_disable_edge
     std::string message;
 };
 
-/// Every rule that holds on the entity right now, read from the meta of the components it carries.
-auto collect_disable_edges(entt::handle data) -> std::vector<component_disable_edge>
+/// Why a component does not get the feature it asks for, from the settings the editor runs with (a profile's while one
+/// is previewed) or else from the Allowed Features of @p camera, the one it is an effect of (null for none); empty when
+/// both let it work.
+auto get_limit_note(rtti::context& ctx, const camera_component* camera, audit::limited_feature feature) -> std::string
+{
+    if(!audit::is_feature_allowed(ctx.get<settings>().graphics.limits, feature))
+    {
+        const auto effect = audit::get_feature_off_effect(feature, false);
+        const auto& profile = ctx.get_cached<project_manager>().get_preview_profile();
+        return profile.empty() ? fmt::format("This component {}.", effect)
+                               : fmt::format("With the settings of the {} profile, this component {}.", profile, effect);
+    }
+    if(camera != nullptr && camera->get_limits_features() &&
+       !audit::is_feature_allowed(camera->get_feature_limits(), feature))
+    {
+        return fmt::format("This component {}.", audit::get_feature_off_effect(feature, false, "Camera > Allowed Features"));
+    }
+    return {};
+}
+
+/// Why each component of @p data that asks for a rendering feature does not get it: the device does not run it, or the
+/// settings or the camera do not allow it.
+auto collect_feature_off_notes(rtti::context& ctx, entt::handle data) -> component_disable_notes
+{
+    component_disable_notes notes;
+    hpp::for_each_tuple_type<all_inspectable_components>(
+        [&](auto index)
+        {
+            using ctype = std::tuple_element_t<decltype(index)::value, all_inspectable_components>;
+            if(data.all_of<ctype>())
+            {
+                auto note = get_component_device_note(entt::resolve<ctype>());
+                if(!note.empty())
+                {
+                    notes[entt::type_id<ctype>().hash()].push_back(std::move(note));
+                }
+            }
+        });
+    const auto* camera = data.try_get<camera_component>();
+    for_each_limited_component(
+        [&]<typename Component>(const limited_component<Component>& limited)
+        {
+            const auto* component = data.try_get<Component>();
+            if(component != nullptr && limited.asks_for_feature(*component))
+            {
+                auto note = get_limit_note(ctx, limited.is_camera_effect ? camera : nullptr, limited.feature);
+                if(!note.empty())
+                {
+                    notes[entt::type_id<Component>().hash()].push_back(std::move(note));
+                }
+            }
+        });
+    return notes;
+}
+
+/// Every rule that holds on the entity right now, read from the meta of the components it carries. A component that
+/// does not get its feature (@p feature_off_notes) takes nothing over.
+auto collect_disable_edges(entt::handle data, const component_disable_notes& feature_off_notes)
+    -> std::vector<component_disable_edge>
 {
     std::vector<component_disable_edge> edges;
     hpp::for_each_tuple_type<all_inspectable_components>(
@@ -1434,12 +1493,17 @@ auto collect_disable_edges(entt::handle data) -> std::vector<component_disable_e
                 return;
             }
             const auto& rules = get_component_disable_rules(entt::resolve<ctype>());
+            const auto source_type = entt::type_id<ctype>().hash();
+            if(feature_off_notes.count(source_type) != 0)
+            {
+                return;
+            }
             const auto source = entt::forward_as_meta(*component);
             for(const auto& rule : rules)
             {
                 if(is_component_disable_rule_active(rule, source))
                 {
-                    edges.push_back({entt::type_id<ctype>().hash(), rule.disabled_type, rule.message});
+                    edges.push_back({source_type, rule.disabled_type, rule.message});
                 }
             }
         });
@@ -1495,12 +1559,13 @@ private:
 };
 
 /// Reads every component on the entity for the components it takes over from, so the component
-/// drawn first already knows what a component further down the list does to it.
-auto collect_disable_notes(entt::handle data) -> component_disable_notes
+/// drawn first already knows what a component further down the list does to it. A component that
+/// does not get its feature says so first.
+auto collect_disable_notes(rtti::context& ctx, entt::handle data) -> component_disable_notes
 {
-    const auto edges = collect_disable_edges(data);
+    auto notes = collect_feature_off_notes(ctx, data);
+    const auto edges = collect_disable_edges(data, notes);
     component_disable_resolver resolver(edges);
-    component_disable_notes notes;
     for(const auto& edge : edges)
     {
         if(!resolver.is_disabled(edge.source))
@@ -1657,7 +1722,7 @@ auto inspector_entity::inspect(rtti::context& ctx,
             ImGui::PopStyleVar();
         }
 
-        const auto disable_notes = collect_disable_notes(data);
+        const auto disable_notes = collect_disable_notes(ctx, data);
         int shown_components = 0;
         int hidden_components = 0;
 
@@ -1820,12 +1885,6 @@ auto inspector_entity::inspect(rtti::context& ctx,
                 
                 callbacks.icon = get_component_icon<ctype>();
                 callbacks.disable_notes = find_disable_notes(disable_notes, entt::type_id<ctype>().hash());
-                // A rendering feature the device does not run says so on the component that asks for it.
-                const std::string device_note = get_component_device_note(entt::resolve<ctype>());
-                if(!device_note.empty())
-                {
-                    callbacks.disable_notes.push_back(device_note);
-                }
 
                 // The inspector's filter: a component without a match is left out; one whose name matched shows
                 // whole.

@@ -1,4 +1,5 @@
 #include "audit_document_scan.h"
+#include "limited_components.h"
 
 #include <deploy/files.h>
 #include <editor/assets/asset_actions.h>
@@ -29,21 +30,13 @@
 #include <engine/physics/ecs/components/joint_component.h>
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/physics/shape_fit.h>
-#include <engine/rendering/ecs/components/assao_component.h>
-#include <engine/rendering/ecs/components/bloom_component.h>
 #include <engine/rendering/ecs/components/camera_component.h>
-#include <engine/rendering/ecs/components/decal_component.h>
-#include <engine/rendering/ecs/components/fxaa_component.h>
 #include <engine/rendering/ecs/components/gi_component.h>
-#include <engine/rendering/ecs/components/gtao_component.h>
 #include <engine/rendering/ecs/components/line_component.h>
 #include <engine/rendering/ecs/components/model_component.h>
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
-#include <engine/rendering/ecs/components/post_process_material_component.h>
-#include <engine/rendering/ecs/components/ssil_component.h>
 #include <engine/rendering/ecs/components/ssr_component.h>
 #include <engine/rendering/ecs/components/volume_component.h>
-#include <engine/rendering/ecs/components/taa_component.h>
 #include <engine/rendering/ecs/components/trail_component.h>
 #include <engine/rendering/ecs/systems/camera_system.h>
 #include <engine/terrain/ecs/components/terrain_component.h>
@@ -877,63 +870,29 @@ void add_strip_material_problems(entt::registry& registry, const std::string& do
     }
 }
 
-template<typename Component>
-void add_feature_use(entt::registry& registry, const std::string& document, audit::limited_feature feature, audit::document_scan& out)
-{
-    audit::feature_use use;
-    use.document = document;
-    use.feature = feature;
-    use.component = get_pretty_name(entt::resolve<Component>());
-    for(const auto entity : registry.view<Component>())
-    {
-        use.entities.push_back(make_audit_entity_path(entt::handle(registry, entity)));
-    }
-    if(!use.entities.empty())
-    {
-        std::sort(use.entities.begin(), use.entities.end());
-        out.features.push_back(std::move(use));
-    }
-}
-
-/// The emitters whose contacts leave decals, which the Decals limit turns off with the Decal components.
-void add_collision_decal_use(entt::registry& registry, const std::string& document, audit::document_scan& out)
-{
-    audit::feature_use use;
-    use.document = document;
-    use.feature = audit::limited_feature::collision_decals;
-    use.component = get_pretty_name(entt::resolve<particle_emitter_component>());
-    for(const auto entity : registry.view<particle_emitter_component>())
-    {
-        const auto& emitter = registry.get<particle_emitter_component>(entity);
-        // A contact with a scene surface leaves no decal (add_emitter_collisions reports that).
-        const bool has_contacts = emitter.get_collision() != ps_soa::collision_mode::none &&
-                                  emitter.get_collide_with() != ps_soa::collision_source::scene_surfaces;
-        if(has_contacts && emitter.get_collision_decal().enabled)
-        {
-            use.entities.push_back(make_audit_entity_path(entt::handle(registry, entity)));
-        }
-    }
-    if(!use.entities.empty())
-    {
-        std::sort(use.entities.begin(), use.entities.end());
-        out.features.push_back(std::move(use));
-    }
-}
-
+/// The components of the document that ask for a feature a profile can turn off.
 void add_feature_uses(entt::registry& registry, const std::string& document, audit::document_scan& out)
 {
-    using feature = audit::limited_feature;
-    add_feature_use<gi_component>(registry, document, feature::global_illumination, out);
-    add_feature_use<ssr_component>(registry, document, feature::screen_space_reflections, out);
-    add_feature_use<ssil_component>(registry, document, feature::screen_space_indirect_lighting, out);
-    add_feature_use<gtao_component>(registry, document, feature::ambient_occlusion, out);
-    add_feature_use<assao_component>(registry, document, feature::ambient_occlusion, out);
-    add_feature_use<bloom_component>(registry, document, feature::bloom, out);
-    add_feature_use<decal_component>(registry, document, feature::decals, out);
-    add_collision_decal_use(registry, document, out);
-    add_feature_use<post_process_material_component>(registry, document, feature::post_process_materials, out);
-    add_feature_use<taa_component>(registry, document, feature::temporal_anti_aliasing, out);
-    add_feature_use<fxaa_component>(registry, document, feature::fxaa, out);
+    for_each_limited_component(
+        [&]<typename Component>(const limited_component<Component>& limited)
+        {
+            audit::feature_use use;
+            use.document = document;
+            use.feature = limited.feature;
+            use.component = get_pretty_name(entt::resolve<Component>());
+            for(const auto entity : registry.view<Component>())
+            {
+                if(limited.asks_for_feature(registry.get<Component>(entity)))
+                {
+                    use.entities.push_back(make_audit_entity_path(entt::handle(registry, entity)));
+                }
+            }
+            if(!use.entities.empty())
+            {
+                std::sort(use.entities.begin(), use.entities.end());
+                out.features.push_back(std::move(use));
+            }
+        });
 }
 
 void add_audio_sources(entt::registry& registry, const std::string& document, audit::document_scan& out)

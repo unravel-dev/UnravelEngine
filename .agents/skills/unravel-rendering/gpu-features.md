@@ -33,7 +33,8 @@ WebGPU change, and the shader buffers that keep vertex shaders within the weakes
   stage, buffers and samplers included, stays below 8 for a pass that must run at D3D11 feature level 11_0.
 - The editor shows unavailable features under the Allowed Features rows, on components tagged with
   `COMPONENT_RENDER_FEATURE_ATTRIBUTE` and in the profiler's GPU Resources; MCP `editor_get_status` has a
-  `graphics` block.
+  `graphics` block. What the project's or the previewed profile's `feature_limits` turn off shows on the components of
+  `for_each_limited_component` (`editor/editor/audit/limited_components.h`).
 
 ## Testing fallbacks on a desktop
 

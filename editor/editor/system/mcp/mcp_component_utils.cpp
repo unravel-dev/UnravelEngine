@@ -3,6 +3,7 @@
 #include "mcp_meta_properties.h"
 #include "mcp_tools_common.h"
 
+#include <editor/editing/offered_components.h>
 #include <engine/meta/ecs/components/all_components.h>
 
 #include <engine/animation/animation.h>
@@ -827,15 +828,15 @@ auto to_filter_set(const std::vector<std::string>* filter) -> std::unique_ptr<st
 
 /// The addable component named `pretty_name` on `entity`, as a meta_any referring to it (empty
 /// when the entity lacks it). `known` reports whether the name is an addable component at all.
-/// all_addable_components is the list the Add Component menu offers, so the two always agree.
+/// offered_components is the list the Add Component menu offers, so the two always agree.
 auto find_addable_component(entt::handle entity, const std::string& pretty_name, bool& known) -> entt::meta_any
 {
     entt::meta_any found;
     known = false;
-    hpp::for_each_tuple_type<all_addable_components>(
+    hpp::for_each_tuple_type<offered_components>(
         [&](auto index)
         {
-            using ctype = std::tuple_element_t<decltype(index)::value, all_addable_components>;
+            using ctype = std::tuple_element_t<decltype(index)::value, offered_components>;
             if(known || entt::get_pretty_name(entt::resolve<ctype>()) != pretty_name)
             {
                 return;
@@ -855,10 +856,10 @@ auto addable_component_pretty_names() -> const std::vector<std::string>&
     static const auto names = []
     {
         std::vector<std::string> result;
-        hpp::for_each_tuple_type<all_addable_components>(
+        hpp::for_each_tuple_type<offered_components>(
             [&](auto index)
             {
-                using ctype = std::tuple_element_t<decltype(index)::value, all_addable_components>;
+                using ctype = std::tuple_element_t<decltype(index)::value, offered_components>;
                 result.push_back(entt::get_pretty_name(entt::resolve<ctype>()));
             });
         return result;
@@ -869,10 +870,10 @@ auto addable_component_pretty_names() -> const std::vector<std::string>&
 auto addable_component_type(const std::string& pretty_name) -> entt::meta_type
 {
     entt::meta_type found;
-    hpp::for_each_tuple_type<all_addable_components>(
+    hpp::for_each_tuple_type<offered_components>(
         [&](auto index)
         {
-            using ctype = std::tuple_element_t<decltype(index)::value, all_addable_components>;
+            using ctype = std::tuple_element_t<decltype(index)::value, offered_components>;
             auto type = entt::resolve<ctype>();
             if(!found && entt::get_pretty_name(type) == pretty_name)
             {

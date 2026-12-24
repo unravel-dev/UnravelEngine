@@ -17,7 +17,7 @@
 namespace unravel
 {
 
-/// The light whose cascades are drawn: the cascade bar spans its Far Plane, and the first cascade starts at its Near
+/// The light whose cascades are drawn: the cascade bar spans its Shadow Distance, and the first cascade starts at its Near
 /// Plane. Unset while cascades are drawn without their light.
 struct inspected_light_shadow_range
 {
@@ -33,8 +33,8 @@ namespace
 /// The bar's row label and its tooltip.
 constexpr const char* CASCADE_BAR_LABEL = "Cascades";
 constexpr const char* CASCADE_BAR_TOOLTIP =
-    "Where each cascade ends over the Far Plane, in the colors of Show Coverage. Drag a boundary to move a split, or "
-    "the edge of the fade to change the Last Border.";
+    "Where each cascade ends over the Shadow Distance, in the colors of Show Coverage. Drag a boundary to move a split, "
+    "or the edge of the fade to change the Fade Distance.";
 /// The split properties, cascade i ending at the i-th.
 constexpr const char* CASCADE_BAR_SPLITS[shadow::max_cascade_count - 1] = {"split_1", "split_2", "split_3"};
 /// Smallest gap the bar keeps between two boundaries, in metres; values it writes round to this step.
@@ -136,8 +136,8 @@ struct cascade_bar_handle
     float distance{};
     float min_distance{};
     float max_distance{};
-    /// Whether it is the start of the fade, which writes the Last Border as the distance left to the Far Plane. Its
-    /// grip takes the lower half of the bar, so a split it reaches stays in reach above it.
+    /// Whether it is the start of the fade, which writes the Fade Distance as what is left to the Shadow Distance.
+    /// Its grip takes the lower half of the bar, so a split it reaches stays in reach above it.
     bool is_fade{};
     /// The tooltip while it is hovered.
     std::string tooltip;
@@ -172,7 +172,7 @@ auto make_cascade_bar_handles(const std::array<float, shadow::max_cascade_count>
     fade.min_distance = count > 1 ? ends[count - 2] : near_plane;
     fade.max_distance = far_plane;
     fade.is_fade = true;
-    fade.tooltip = fmt::format("Last Border: {:.1f} m. Drag it to change where the last cascade starts to fade out.",
+    fade.tooltip = fmt::format("Fade Distance: {:.1f} m. Drag it to change where the last cascade starts to fade out.",
                                far_plane - fade_distance);
     handles.emplace_back(std::move(fade));
     return handles;
@@ -206,7 +206,7 @@ void draw_cascade_bar_segments(const std::array<float, shadow::max_cascade_count
         const ImU32 color = get_cascade_bar_color(index);
         if(index + 1 == count && fade_distance < far_plane)
         {
-            // The last cascade fades out to unshadowed over the Last Border.
+            // The last cascade fades out to unshadowed over the Fade Distance.
             const float fade_x = std::max(to_x(fade_distance), segment_min.x);
             draw_list->AddRectFilled(segment_min, ImVec2(fade_x, segment_max.y), color);
             draw_list->AddRectFilledMultiColor(ImVec2(fade_x, segment_min.y),
@@ -245,7 +245,7 @@ void draw_cascade_bar_segments(const std::array<float, shadow::max_cascade_count
     draw_list->AddRect(bar_min, bar_max, ImGui::GetColorU32(ImGuiCol_Border));
 }
 
-/// The bar of @p params from 0 to @p range's Far Plane in the current row's value cell. Dragging a boundary writes its
+/// The bar of @p params from 0 to @p range's Shadow Distance in the current row's value cell. Dragging a boundary writes its
 /// property.
 auto draw_cascade_bar(rtti::context& ctx,
                       entt::meta_any& object,
@@ -403,8 +403,14 @@ auto inspector_light_component::inspect(rtti::context& ctx,
 {
     auto& data = var.cast<light_component&>();
     inspect_result result{};
+    row_notes notes(var.base().data());
+    if(data.get_light().type != light_type::directional)
     {
-        // The cascade bar spans this light's Far Plane.
+        notes.add("light.shadow_params.far_plane",
+                  {false, "Only directional lights use it. This light casts shadows over its Range."});
+    }
+    {
+        // The cascade bar spans this light's Shadow Distance.
         const inspected_context_scope<inspected_light_shadow_range> range(
             g_inspected_light_shadow_range,
             {true, data.get_light().shadow_params.near_plane, data.get_light().shadow_params.far_plane});
@@ -416,9 +422,9 @@ auto inspector_light_component::inspect(rtti::context& ctx,
     if(light_val.casts_shadows)
     {
         ImGui::AlignTextToFramePadding();
-        if(ImGui::TreeNode("Maps"))
+        if(ImGui::TreeNode("Shadow Maps"))
         {
-            ImGui::TreePush("Maps");
+            ImGui::TreePush("Shadow Maps");
 
             auto& generator = data.get_shadowmap_generator();
 

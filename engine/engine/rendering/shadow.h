@@ -409,7 +409,7 @@ struct Uniforms
             float m_showSmCoverage;
             float m_shadowMapTexelSize;
             /// Share of the Shadow Distance where a directional light's last cascade starts to fade out
-            /// (get_cascade_fade_start, the light's Last Border).
+            /// (get_cascade_fade_start, the light's Fade Distance).
             float m_cascadeFadeStart;
         };
 
@@ -664,7 +664,7 @@ struct SceneSettings
     float m_coverageSpotL;
     /// View depths where cascades 0, 1 and 2 end (the light's Split 1 to 3).
     float m_splitEnds[3];
-    /// Metres before the Shadow Distance over which the last cascade fades out (Last Border).
+    /// Metres before the Shadow Distance over which the last cascade fades out (Fade Distance).
     float m_lastBorder;
     int m_numSplits;
     bool m_updateLights;

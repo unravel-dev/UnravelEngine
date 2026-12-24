@@ -37,7 +37,7 @@ ENGINE_EXPORT auto get_practical_split_depth(float near_depth,
 
 /**
  * @brief Share of the Shadow Distance @p far_depth where the lighting starts to fade the last cascade out, for a fade
- * over the last @p border metres (Last Border): u_params2.w in fs_pbr_lighting.sh. Below 1, so the fade has a width.
+ * over the last @p border metres (Fade Distance): u_params2.w in fs_pbr_lighting.sh. Below 1, so the fade has a width.
  */
 ENGINE_EXPORT auto get_cascade_fade_start(float far_depth, float border) -> float;
 

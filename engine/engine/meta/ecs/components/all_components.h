@@ -183,7 +183,6 @@ using all_inspectable_components = std::tuple<
     >;
 
 using all_addable_components = std::tuple<
-    test_component,
     model_component,
     animation_component,
     two_bone_ik_component,

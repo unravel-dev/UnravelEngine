@@ -1341,6 +1341,24 @@ void test_scene_rules()
     }
     check(reports_splats, "an emitter whose contacts leave decals is reported where the profile turns decals off");
 
+    using limited = audit::limited_feature;
+    for(const auto item : {limited::global_illumination,
+                           limited::screen_space_reflections,
+                           limited::screen_space_indirect_lighting,
+                           limited::ambient_occlusion,
+                           limited::bloom,
+                           limited::decals,
+                           limited::collision_decals,
+                           limited::post_process_materials,
+                           limited::temporal_anti_aliasing,
+                           limited::fxaa})
+    {
+        check(contains(audit::get_feature_off_effect(item, false), "because Graphics > Allowed Features > ") &&
+                  contains(audit::get_feature_off_effect(item, true, "Camera > Allowed Features"),
+                           "because Camera > Allowed Features > "),
+              "what a feature's components do without it names the limits that turn it off");
+    }
+
     // A terrain hole: only the profile whose physics is Bullet reports it.
     in.scan.terrain_holes.push_back({"app:/data/Main.spfb", "uid-well", "Root/Well", {}});
     in.profiles[0].resolved.physics.backend = unravel::physics_backend_type::box3d;

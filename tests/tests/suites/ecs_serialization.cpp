@@ -2823,7 +2823,9 @@ void test_reflected_rows_are_saved_under_their_names()
     }
     ps_soa::init(16);
     {
-        auto* const components = static_cast<all_addable_components*>(nullptr);
+        using tested_components =
+            decltype(std::tuple_cat(std::declval<std::tuple<test_component>>(), std::declval<all_addable_components>()));
+        auto* const components = static_cast<tested_components*>(nullptr);
         scene scn("scn");
         auto entity = scn.create_entity("rows");
         add_components(entity, components);

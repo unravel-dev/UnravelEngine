@@ -32,13 +32,13 @@ REFLECT(text_component)
         .type("text_style"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "text_style"},
-            entt::attribute{"pretty_name", "TextStyle"},
+            entt::attribute{"pretty_name", "Text Style"},
         })
         .data<&text_style::set_opacity, &text_style::get_opacity>("opacity"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "opacity"},
             entt::attribute{"pretty_name", "Opacity"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"tooltip", "Opacity of the whole text, its outline, shadow and lines included."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
         })
@@ -46,20 +46,20 @@ REFLECT(text_component)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "text_color"},
             entt::attribute{"pretty_name", "Color"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"tooltip", "Color of the letters."},
         })
         .data<&text_style::set_outline_color, &text_style::get_outline_color>("outline_color"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "outline_color"},
             entt::attribute{"pretty_name", "Outline Color"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"tooltip", "Color of the outline around the letters."},
             entt::attribute{"group", "Outline"},
         })
         .data<&text_style::outline_width>("outline_width"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "outline_width"},
             entt::attribute{"pretty_name", "Outline Width"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"tooltip", "Width of the outline in screen pixels. 0 draws none."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"step", 0.01f},
             entt::attribute{"group", "Outline"},
@@ -68,14 +68,14 @@ REFLECT(text_component)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "shadow_color"},
             entt::attribute{"pretty_name", "Shadow Color"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"tooltip", "Color of the shadow behind the letters."},
             entt::attribute{"group", "Shadow"},
         })
         .data<&text_style::shadow_softener>("shadow_softener"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "shadow_softener"},
-            entt::attribute{"pretty_name", "Shadow Softenss"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"pretty_name", "Shadow Softness"},
+            entt::attribute{"tooltip", "How softly the edge of the shadow fades. 1 is as sharp as the letters."},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 10.0f},
             entt::attribute{"group", "Shadow"},
@@ -83,50 +83,50 @@ REFLECT(text_component)
         .data<&text_style::shadow_offsets>("shadow_offsets"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "shadow_offsets"},
-            entt::attribute{"pretty_name", "Shadow Offsets"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"pretty_name", "Shadow Offset"},
+            entt::attribute{"tooltip", "How far the shadow lies from the letters, across and down."},
             entt::attribute{"group", "Shadow"},
         })
         .data<&text_style::set_style_flags, &text_style::get_style_flags>("style_flags"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "style_flags"},
-            entt::attribute{"pretty_name", "Flags"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"pretty_name", "Decorations"},
+            entt::attribute{"tooltip", "The lines and highlights drawn with the letters. Each has a color below."},
             entt::attribute{"group", "Style"},
         })
         .data<&text_style::set_background_color, &text_style::get_background_color>("background_color"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "background_color"},
             entt::attribute{"pretty_name", "Background Color"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"tooltip", "Color of the highlight behind the letters, drawn when Background is on."},
             entt::attribute{"group", "Style"},
         })
         .data<&text_style::set_foreground_color, &text_style::get_foreground_color>("foreground_color"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "foreground_color"},
             entt::attribute{"pretty_name", "Foreground Color"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"tooltip", "Color of the highlight over the letters, drawn when Foreground is on."},
             entt::attribute{"group", "Style"},
         })
         .data<&text_style::set_overline_color, &text_style::get_overline_color>("overline_color"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "overline_color"},
             entt::attribute{"pretty_name", "Overline Color"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"tooltip", "Color of the line above the letters, drawn when Overline is on."},
             entt::attribute{"group", "Style"},
         })
         .data<&text_style::set_underline_color, &text_style::get_underline_color>("underline_color"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "underline_color"},
             entt::attribute{"pretty_name", "Underline Color"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"tooltip", "Color of the line below the letters, drawn when Underline is on."},
             entt::attribute{"group", "Style"},
         })
         .data<&text_style::set_strike_color, &text_style::get_strike_color>("strike_color"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "strike_color"},
             entt::attribute{"pretty_name", "Strike Color"},
-            entt::attribute{"tooltip", "."},
+            entt::attribute{"tooltip", "Color of the line through the letters, drawn when Strike-through is on."},
             entt::attribute{"group", "Style"},
         });
 

@@ -71,40 +71,42 @@ auto audit::get_feature_setting_path(limited_feature feature) -> const char*
     return "graphics/limits";
 }
 
-auto audit::get_feature_off_effect(limited_feature feature, bool is_plural) -> std::string
+auto audit::get_feature_off_effect(limited_feature feature, bool is_plural, const char* limits_name) -> std::string
 {
     // The verb agrees with the count of components the sentence starts with.
     const char* has = is_plural ? "have" : "has";
     switch(feature)
     {
         case limited_feature::global_illumination:
-            return fmt::format("{} no effect, because Graphics > Allowed Features > Global Illumination is off: scenes "
-                               "light with their probes and sky only",
-                               has);
+            return fmt::format("{} no effect, because {} > Global Illumination is off: scenes light with their probes and sky only",
+                               has,
+                               limits_name);
         case limited_feature::screen_space_reflections:
-            return fmt::format("{} no effect, because Graphics > Allowed Features > Screen Space Reflections is off", has);
+            return fmt::format("{} no effect, because {} > Screen Space Reflections is off", has, limits_name);
         case limited_feature::screen_space_indirect_lighting:
-            return fmt::format("{} no effect, because Graphics > Allowed Features > Screen Space Indirect Lighting is off", has);
+            return fmt::format("{} no effect, because {} > Screen Space Indirect Lighting is off", has, limits_name);
         case limited_feature::ambient_occlusion:
-            return fmt::format("{} no effect, because Graphics > Allowed Features > Ambient Occlusion is off", has);
+            return fmt::format("{} no effect, because {} > Ambient Occlusion is off", has, limits_name);
         case limited_feature::bloom:
-            return fmt::format("{} no effect, because Graphics > Allowed Features > Bloom is off", has);
+            return fmt::format("{} no effect, because {} > Bloom is off", has, limits_name);
         case limited_feature::decals:
-            return fmt::format("{} nothing, because Graphics > Allowed Features > Decals is off", is_plural ? "draw" : "draws");
+            return fmt::format("{} nothing, because {} > Decals is off", is_plural ? "draw" : "draws", limits_name);
         case limited_feature::collision_decals:
-            return fmt::format("{} no decals where {} particles land, because Graphics > Allowed Features > Decals is off",
+            return fmt::format("{} no decals where {} particles land, because {} > Decals is off",
                                is_plural ? "leave" : "leaves",
-                               is_plural ? "their" : "its");
+                               is_plural ? "their" : "its",
+                               limits_name);
         case limited_feature::post_process_materials:
-            return fmt::format("{} none of {} materials, because Graphics > Allowed Features > Post Process Materials is off",
+            return fmt::format("{} none of {} materials, because {} > Post Process Materials is off",
                                is_plural ? "run" : "runs",
-                               is_plural ? "their" : "its");
+                               is_plural ? "their" : "its",
+                               limits_name);
         case limited_feature::temporal_anti_aliasing:
-            return fmt::format("{} FXAA or no anti-aliasing instead, because Graphics > Allowed Features > Max "
-                               "Anti-Aliasing is below Temporal",
-                               is_plural ? "get" : "gets");
+            return fmt::format("{} FXAA or no anti-aliasing instead, because {} > Max Anti-Aliasing is below Temporal",
+                               is_plural ? "get" : "gets",
+                               limits_name);
         case limited_feature::fxaa:
-            return fmt::format("{} no effect, because Graphics > Allowed Features > Max Anti-Aliasing is None", has);
+            return fmt::format("{} no effect, because {} > Max Anti-Aliasing is None", has, limits_name);
     }
     return fmt::format("{} no effect", has);
 }

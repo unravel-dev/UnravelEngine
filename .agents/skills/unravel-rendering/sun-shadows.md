@@ -42,7 +42,7 @@ One map per scene, beside the cascades, for the scene's sun in the deferred ligh
   answering cascade holds toward the sun counts (`GetTerrainSunShadowCascadeReach`), past it ground at any distance. A
   change to the cascades' depth range, bias matrix or caster culling changes that reach.
 - In the deferred light the nearer ground blends in across the last cascade, up to the shadow distance
-  (`PBR_TERRAIN_NEAR_GROUND_START`): a receiver must reach the shadow distance shadowed as past it, or the Last Border
+  (`PBR_TERRAIN_NEAR_GROUND_START`): a receiver must reach the shadow distance shadowed as past it, or the Fade Distance
   fade shows as a line that moves with the camera.
 - A probe capture's cascades hold no terrain, so its sun counts the map at any distance.
 - The GI cards' sunlight multiplies in ground past the stretch of the shadow ray that the distance field covers (with

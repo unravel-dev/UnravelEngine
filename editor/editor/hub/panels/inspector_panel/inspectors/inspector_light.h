@@ -16,9 +16,9 @@ struct inspector_light_component : public crtp_meta_type<inspector_light_compone
 REFLECT_INSPECTOR_INLINE(inspector_light_component, light_component)
 
 /**
- * @brief A directional light's cascades: under the section's title, a bar over the light's Far Plane split into its
+ * @brief A directional light's cascades: under the section's title, a bar over the light's Shadow Distance split into its
  * cascades in the colors of the light's coverage view, whose boundaries drag the splits and the start of the last
- * cascade's fade (Last Border), then the rows.
+ * cascade's fade (Fade Distance), then the rows.
  */
 struct inspector_directional_shadowmap_params
     : public crtp_meta_type<inspector_directional_shadowmap_params, inspector>

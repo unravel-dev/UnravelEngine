@@ -87,24 +87,6 @@ REFLECT(light)
                 return data->casts_shadows && data->type == light_type::point;
             });
 
-        auto casts_shadows_and_is_spot_predicate_entt = entt::property_predicate<bool>(
-            [](const entt::meta_any& obj)
-            {
-                auto data = obj.try_cast<light>();
-                if(!data)
-                {
-                    return false;
-                }
-                return data->casts_shadows && data->type == light_type::spot;
-            });
-
-    entt::meta_factory<light::spot_shadowmap_params>{}
-        .type("light::spot_shadowmap_params"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "light::spot_shadowmap_params"},
-            entt::attribute{"pretty_name", "Spot Shadowmap Params"},
-        });
-
     entt::meta_factory<light::spot>{}
         .type("light::spot"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -116,7 +98,7 @@ REFLECT(light)
             entt::attribute{"name", "range"},
             entt::attribute{"pretty_name", "Range"},
             entt::attribute{"min", 0.1f},
-            entt::attribute{"tooltip", "Light's range from its origin."},
+            entt::attribute{"tooltip", "How far the light reaches, in metres."},
         })
         .data<&light::spot::set_inner_angle, &light::spot::get_inner_angle>("inner_angle"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -125,7 +107,7 @@ REFLECT(light)
             entt::attribute{"min", 1.0f},
             entt::attribute{"max", 85.0f},
             entt::attribute{"step", 0.1f},
-            entt::attribute{"tooltip", "Spot light inner cone angle."},
+            entt::attribute{"tooltip", "Full angle, in degrees, of the cone lit at full strength."},
         })
         .data<&light::spot::set_outer_angle, &light::spot::get_outer_angle>("outer_angle"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -134,7 +116,9 @@ REFLECT(light)
             entt::attribute{"min", 1.0f},
             entt::attribute{"max", 90.0f},
             entt::attribute{"step", 0.1f},
-            entt::attribute{"tooltip", "Spot light outer cone angle."},
+            entt::attribute{"tooltip",
+                            "Full angle, in degrees, of the whole cone. The light fades out from the Inner Angle to "
+                            "this one."},
         });
 
     entt::meta_factory<light::point_shadowmap_params>{}
@@ -146,26 +130,32 @@ REFLECT(light)
         .data<&light::point_shadowmap_params::fov_x_adjust>("fov_x_adjust"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "fov_x_adjust"},
-            entt::attribute{"pretty_name", "FovX Adjust"},
+            entt::attribute{"pretty_name", "Face Width"},
             entt::attribute{"min", -20.0f},
             entt::attribute{"max", 20.0f},
             entt::attribute{"step", 0.0001f},
-            entt::attribute{"tooltip", "Shadowmap field of view adjust."},
+            entt::attribute{"tooltip",
+                            "Degrees added to the width of the four faces a point light's shadow map is drawn in. "
+                            "Raise it when a line without shadow shows between two faces."},
         })
         .data<&light::point_shadowmap_params::fov_y_adjust>("fov_y_adjust"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "fov_y_adjust"},
-            entt::attribute{"pretty_name", "FovY Adjust"},
+            entt::attribute{"pretty_name", "Face Height"},
             entt::attribute{"min", -20.0f},
             entt::attribute{"max", 20.0f},
             entt::attribute{"step", 0.0001f},
-            entt::attribute{"tooltip", "Shadowmap field of view adjust."},
+            entt::attribute{"tooltip",
+                            "Degrees added to the height of the four faces a point light's shadow map is drawn in. "
+                            "Raise it when a line without shadow shows between two faces."},
         })
         .data<&light::point_shadowmap_params::stencil_pack>("stencil_pack"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "stencil_pack"},
-            entt::attribute{"pretty_name", "Stencil Pack"},
-            entt::attribute{"tooltip", "Shadowmap stencil packing algorithm."},
+            entt::attribute{"pretty_name", "Tight Packing"},
+            entt::attribute{"tooltip",
+                            "Packs the four faces so that they fill the shadow map, which gives sharper shadows at "
+                            "the same Resolution."},
         });
 
     entt::meta_factory<light::point>{}
@@ -179,7 +169,7 @@ REFLECT(light)
             entt::attribute{"name", "range"},
             entt::attribute{"pretty_name", "Range"},
             entt::attribute{"min", 0.1f},
-            entt::attribute{"tooltip", "Light's range from its origin."},
+            entt::attribute{"tooltip", "How far the light reaches, in metres."},
         });
 
     // Split i shows while there is a cascade after the one it ends.
@@ -244,17 +234,18 @@ REFLECT(light)
         .data<&light::directional_shadowmap_params::last_border>("last_border"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "last_border"},
-            entt::attribute{"pretty_name", "Last Border"},
+            entt::attribute{"pretty_name", "Fade Distance"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"step", 0.1f},
-            entt::attribute{"tooltip",
-                            "Distance in metres before the Far Plane over which the last cascade fades out."},
+            entt::attribute{"tooltip", "Distance in metres before the Shadow Distance over which the last cascade fades out."},
         })
         .data<&light::directional_shadowmap_params::stabilize>("stabilize"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "stabilize"},
             entt::attribute{"pretty_name", "Stabilize"},
-            entt::attribute{"tooltip", "Stabilize the shadowmaps."},
+            entt::attribute{"tooltip",
+                            "Keeps the edges of the shadows still while the camera moves or turns. Off, each "
+                            "cascade fits the view more tightly and its edges shimmer."},
         });
 
     entt::meta_factory<light::directional>{}
@@ -295,7 +286,7 @@ REFLECT(light)
         .data<sm_depth::invz>("invz"_hs)
         .custom<entt::attributes>(entt::attributes{ 
             entt::attribute{"name", "invz"},
-            entt::attribute{"pretty_name", "InvZ"} 
+            entt::attribute{"pretty_name", "Inverse"} 
         })
         .data<sm_depth::linear>("linear"_hs)
         .custom<entt::attributes>(entt::attributes{ 
@@ -317,35 +308,25 @@ REFLECT(light)
         .data<sm_impl::pcf>("pcf"_hs)
         .custom<entt::attributes>(entt::attributes{ 
             entt::attribute{"name", "pcf"},
-            entt::attribute{"pretty_name", "Pcf"} 
+            entt::attribute{"pretty_name", "Soft (PCF)"} 
         })
         .data<sm_impl::pcss>("pcss"_hs)
         .custom<entt::attributes>(entt::attributes{ 
             entt::attribute{"name", "pcss"},
-            entt::attribute{"pretty_name", "Pcss"} 
+            entt::attribute{"pretty_name", "Contact Hardening (PCSS)"} 
         })
         .data<sm_impl::vsm>("vsm"_hs)
         .custom<entt::attributes>(entt::attributes{ 
             entt::attribute{"name", "vsm"},
-            entt::attribute{"pretty_name", "Vsm"} 
+            entt::attribute{"pretty_name", "Variance (VSM)"} 
         })
         .data<sm_impl::esm>("esm"_hs)
         .custom<entt::attributes>(entt::attributes{ 
             entt::attribute{"name", "esm"},
-            entt::attribute{"pretty_name", "Esm"} 
+            entt::attribute{"pretty_name", "Exponential (ESM)"} 
         });
 
     // Predicates for sm_impl types
-    auto sm_impl_hard_predicate_entt = entt::property_predicate<bool>(
-        [](const entt::meta_any& obj)
-        {
-            auto data = obj.try_cast<light::shadowmap_params>();
-            if(!data)
-            {
-                return false;
-            }
-            return data->type == sm_impl::hard;
-        });
     auto sm_impl_pcf_predicate_entt = entt::property_predicate<bool>(
         [](const entt::meta_any& obj)
         {
@@ -387,13 +368,10 @@ REFLECT(light)
             return data->type == sm_impl::esm;
         });
 
-    // Reflection for hard_impl_params
-    entt::meta_factory<light::shadowmap_params::hard_impl_params>{}
-        .type("light::shadowmap_params::hard_impl_params"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "hard_impl_params"},
-            entt::attribute{"pretty_name", "Hard Implementation Params"},
-        });
+    // The two softness values pick one filter together.
+    const char* softness_tooltip = "The larger of Softness X and Softness Y picks the filter: below 0.75 it covers 3 x 3 "
+                                   "texels of the shadow map, below 1.25 5 x 5 and from 1.25 7 x 7. Point lights use a "
+                                   "quarter of that softness.";
 
     // Reflection for pcf_impl_params
     entt::meta_factory<light::shadowmap_params::pcf_impl_params>{}
@@ -405,20 +383,20 @@ REFLECT(light)
         .data<&light::shadowmap_params::pcf_impl_params::x_offset>("x_offset"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "x_offset"},
-            entt::attribute{"pretty_name", "X Offset"},
+            entt::attribute{"pretty_name", "Softness X"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 3.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Softness of PCF shadows. The larger of X Offset and Y Offset picks the filter: below 0.75 it covers 3 x 3 shadow map texels, below 1.25 5 x 5 and from 1.25 7 x 7. Point lights use a quarter of that softness."},
+            entt::attribute{"tooltip", softness_tooltip},
         })
         .data<&light::shadowmap_params::pcf_impl_params::y_offset>("y_offset"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "y_offset"},
-            entt::attribute{"pretty_name", "Y Offset"},
+            entt::attribute{"pretty_name", "Softness Y"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 3.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Softness of PCF shadows. The larger of X Offset and Y Offset picks the filter: below 0.75 it covers 3 x 3 shadow map texels, below 1.25 5 x 5 and from 1.25 7 x 7. Point lights use a quarter of that softness."},
+            entt::attribute{"tooltip", softness_tooltip},
         });
 
     // Reflection for pcss_impl_params
@@ -431,20 +409,24 @@ REFLECT(light)
         .data<&light::shadowmap_params::pcss_impl_params::penumbra_x_offset>("penumbra_x_offset"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "penumbra_x_offset"},
-            entt::attribute{"pretty_name", "Penumbra X Offset"},
+            entt::attribute{"pretty_name", "Penumbra Width"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 10.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Offset along the x-axis for PCSS sampling."},
+            entt::attribute{"tooltip",
+                            "How fast shadows blur across the shadow map with the distance from their caster. 0 "
+                            "keeps them sharp."},
         })
         .data<&light::shadowmap_params::pcss_impl_params::penumbra_y_offset>("penumbra_y_offset"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "penumbra_y_offset"},
-            entt::attribute{"pretty_name", "Penumbra Y Offset"},
+            entt::attribute{"pretty_name", "Penumbra Height"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 10.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Offset along the y-axis for PCSS sampling."},
+            entt::attribute{"tooltip",
+                            "How fast shadows blur along the shadow map with the distance from their caster. 0 "
+                            "keeps them sharp."},
         });
 
     // Reflection for vsm_impl_params
@@ -461,40 +443,44 @@ REFLECT(light)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 0.1f},
             entt::attribute{"step", 0.00001f},
-            entt::attribute{"tooltip", "Minimum variance for VSM filtering."},
+            entt::attribute{"tooltip",
+                            "Smallest depth variance the filter assumes. Raise it against speckles on lit surfaces, "
+                            "lower it when shadows look washed out."},
         })
         .data<&light::shadowmap_params::vsm_impl_params::depth_multiplier>("depth_multiplier"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "depth_multiplier"},
-            entt::attribute{"pretty_name", "Depth Multiplier"},
+            entt::attribute{"pretty_name", "Contrast"},
             entt::attribute{"min", 1.0f},
             entt::attribute{"max", 1000.0f},
             entt::attribute{"step", 1.0f},
-            entt::attribute{"tooltip", "Depth multiplier for VSM."},
+            entt::attribute{"tooltip",
+                            "Scale of the depths the filter compares. Higher values give darker shadows with harder "
+                            "edges."},
         })
         .data<&light::shadowmap_params::vsm_impl_params::do_blur>("do_blur"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "do_blur"},
             entt::attribute{"pretty_name", "Blur Shadow Map"},
-            entt::attribute{"tooltip", "Whether to blur the shadow map."},
+            entt::attribute{"tooltip", "Blurs the shadow map, which softens the edges of the shadows."},
         })
         .data<&light::shadowmap_params::vsm_impl_params::blur_x_offset>("blur_x_offset"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "blur_x_offset"},
-            entt::attribute{"pretty_name", "Blur X Offset"},
+            entt::attribute{"pretty_name", "Blur Width"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 3.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Blur offset along the x-axis."},
+            entt::attribute{"tooltip", "Width of the blur, in texels of the shadow map between two samples."},
         })
         .data<&light::shadowmap_params::vsm_impl_params::blur_y_offset>("blur_y_offset"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "blur_y_offset"},
-            entt::attribute{"pretty_name", "Blur Y Offset"},
+            entt::attribute{"pretty_name", "Blur Height"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 3.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Blur offset along the y-axis."},
+            entt::attribute{"tooltip", "Height of the blur, in texels of the shadow map between two samples."},
         });
 
     // Reflection for esm_impl_params
@@ -507,44 +493,48 @@ REFLECT(light)
         .data<&light::shadowmap_params::esm_impl_params::hardness>("hardness"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "hardness"},
-            entt::attribute{"pretty_name", "ESM Hardness"},
+            entt::attribute{"pretty_name", "Hardness"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "ESM hardness parameter."},
+            entt::attribute{"tooltip",
+                            "Share of the Contrast that is used, from 0 to 1. Low values give softer shadows and "
+                            "let light through thin casters."},
         })
         .data<&light::shadowmap_params::esm_impl_params::depth_multiplier>("depth_multiplier"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "depth_multiplier"},
-            entt::attribute{"pretty_name", "Depth Multiplier"},
+            entt::attribute{"pretty_name", "Contrast"},
             entt::attribute{"min", 1.0f},
             entt::attribute{"max", 15000.0f},
             entt::attribute{"step", 1.0f},
-            entt::attribute{"tooltip", "Depth multiplier for ESM."},
+            entt::attribute{"tooltip",
+                            "How fast light falls off behind a caster. Higher values give darker shadows where they "
+                            "touch their caster."},
         })
         .data<&light::shadowmap_params::esm_impl_params::do_blur>("do_blur"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "do_blur"},
             entt::attribute{"pretty_name", "Blur Shadow Map"},
-            entt::attribute{"tooltip", "Whether to blur the shadow map."},
+            entt::attribute{"tooltip", "Blurs the shadow map, which softens the edges of the shadows."},
         })
         .data<&light::shadowmap_params::esm_impl_params::blur_x_offset>("blur_x_offset"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "blur_x_offset"},
-            entt::attribute{"pretty_name", "Blur X Offset"},
+            entt::attribute{"pretty_name", "Blur Width"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 3.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Blur offset along the x-axis."},
+            entt::attribute{"tooltip", "Width of the blur, in texels of the shadow map between two samples."},
         })
         .data<&light::shadowmap_params::esm_impl_params::blur_y_offset>("blur_y_offset"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "blur_y_offset"},
-            entt::attribute{"pretty_name", "Blur Y Offset"},
+            entt::attribute{"pretty_name", "Blur Height"},
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 3.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Blur offset along the y-axis."},
+            entt::attribute{"tooltip", "Height of the blur, in texels of the shadow map between two samples."},
         });
 
     entt::meta_factory<sm_resolution>{}
@@ -583,20 +573,58 @@ REFLECT(light)
         .data<&light::shadowmap_params::type>("type"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "type"},
-            entt::attribute{"pretty_name", "Type"},
-            entt::attribute{"tooltip", "Shadowmap implementation type."},
+            entt::attribute{"pretty_name", "Filter"},
+            entt::attribute{"tooltip",
+                            "How the edges of the shadows are filtered. Hard is the cheapest. Soft blurs every edge "
+                            "alike. Contact Hardening blurs more the farther the shadow is from its caster. "
+                            "Variance and Exponential blur the shadow map itself and can leak light."},
+        })
+        .data<&light::shadowmap_params::pcf>("pcf"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "pcf"},
+            entt::attribute{"pretty_name", "PCF"},
+            entt::attribute{"flattable", true},
+            entt::attribute{"predicate", sm_impl_pcf_predicate_entt},
+        })
+        .data<&light::shadowmap_params::pcss>("pcss"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "pcss"},
+            entt::attribute{"pretty_name", "PCSS"},
+            entt::attribute{"flattable", true},
+            entt::attribute{"predicate", sm_impl_pcss_predicate_entt},
+        })
+        .data<&light::shadowmap_params::vsm>("vsm"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "vsm"},
+            entt::attribute{"pretty_name", "VSM"},
+            entt::attribute{"flattable", true},
+            entt::attribute{"predicate", sm_impl_vsm_predicate_entt},
+        })
+        .data<&light::shadowmap_params::esm>("esm"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "esm"},
+            entt::attribute{"pretty_name", "ESM"},
+            entt::attribute{"flattable", true},
+            entt::attribute{"predicate", sm_impl_esm_predicate_entt},
         })
         .data<&light::shadowmap_params::depth>("depth"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "depth"},
-            entt::attribute{"pretty_name", "Depth"},
-            entt::attribute{"tooltip", "Shadowmap depth pack algorithm."},
+            entt::attribute{"pretty_name", "Depth Encoding"},
+            entt::attribute{"tooltip",
+                            "How the shadow map stores depth. Inverse is precise near the light, Linear is even "
+                            "over the whole reach."},
+            entt::attribute{"group", "Advanced"},
+            entt::attribute{"group_foldable", true},
+            entt::attribute{"group_collapsed", true},
         })
         .data<&light::shadowmap_params::resolution>("resolution"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "resolution"},
             entt::attribute{"pretty_name", "Resolution"},
-            entt::attribute{"tooltip", "Shadowmap resolution."},
+            entt::attribute{"tooltip",
+                            "Side of the shadow map in texels: 256 for Low, 512 for Medium, 1024 for High and 2048 "
+                            "for Very High. A directional light has one map of that size for each cascade."},
         })
         .data<&light::shadowmap_params::bias>("depth_bias_texels"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -606,7 +634,9 @@ REFLECT(light)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 10.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Constant receiver depth bias, in shadow-map texels."},
+            entt::attribute{"tooltip",
+                            "Moves what is compared toward the light, in texels of the shadow map. Raise it against "
+                            "stripes on lit surfaces, lower it when shadows come away from their casters."},
         })
         .data<&light::shadowmap_params::slope_bias>("slope_bias_texels"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -616,7 +646,9 @@ REFLECT(light)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 10.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Slope-scaled depth bias, in shadow-map texels per unit slope toward the light."},
+            entt::attribute{"tooltip",
+                            "Depth Bias added as a surface turns away from the light, in texels of the shadow map "
+                            "per unit of slope."},
         })
         .data<&light::shadowmap_params::normal_bias>("normal_bias_texels"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -626,7 +658,9 @@ REFLECT(light)
             entt::attribute{"min", 0.0f},
             entt::attribute{"max", 10.0f},
             entt::attribute{"step", 0.01f},
-            entt::attribute{"tooltip", "Receiver offset along the surface normal, in shadow-map texels (zero when facing the light)."},
+            entt::attribute{"tooltip",
+                            "Moves what is compared along the surface normal, in texels of the shadow map. It has "
+                            "no effect on a surface that faces the light."},
         })
         .data<&light::shadowmap_params::near_plane>("near_plane"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -634,56 +668,30 @@ REFLECT(light)
             entt::attribute{"pretty_name", "Near Plane"},
             entt::attribute{"min", 0.01f},
             entt::attribute{"max", 10.0f},
-            entt::attribute{"tooltip", "Shadowmap near plane"},
+            entt::attribute{"tooltip",
+                            "Distance in metres where shadows begin: from the light for a point or spot light, from "
+                            "the camera for a directional light. Casters nearer to a point or spot light cast no "
+                            "shadow."},
+            entt::attribute{"group", "Advanced"},
         })
         .data<&light::shadowmap_params::far_plane>("far_plane"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "far_plane"},
-            entt::attribute{"pretty_name", "Far Plane"},
+            entt::attribute{"pretty_name", "Shadow Distance"},
             entt::attribute{"min", 0.01f},
             entt::attribute{"max", 10000.0f},
-            entt::attribute{"tooltip", "Shadowmap far plane"},
+            entt::attribute{"tooltip",
+                            "Distance from the camera, in metres, up to which a directional light casts shadows. A "
+                            "shorter distance gives sharper shadows. Point and spot lights cast shadows over their "
+                            "Range."},
         })
         .data<&light::shadowmap_params::show_coverage>("show_coverage"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "show_coverage"},
             entt::attribute{"pretty_name", "Show Coverage"},
-            entt::attribute{"tooltip", "Show shadowmap coverage in view."},
-        })
-        .data<&light::shadowmap_params::hard>("hard"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "hard"},
-            entt::attribute{"pretty_name", "Hard"},
-            // entt::attribute{"flattable", true},
-            entt::attribute{"predicate", sm_impl_hard_predicate_entt},
-        })
-        .data<&light::shadowmap_params::pcf>("pcf"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "pcf"},
-            entt::attribute{"pretty_name", "PCF"},
-            // entt::attribute{"flattable", true},
-            entt::attribute{"predicate", sm_impl_pcf_predicate_entt},
-        })
-        .data<&light::shadowmap_params::pcss>("pcss"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "pcss"},
-            entt::attribute{"pretty_name", "PCSS"},
-            // entt::attribute{"flattable", true},
-            entt::attribute{"predicate", sm_impl_pcss_predicate_entt},
-        })
-        .data<&light::shadowmap_params::vsm>("vsm"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "vsm"},
-            entt::attribute{"pretty_name", "VSM"},
-            // entt::attribute{"flattable", true},
-            entt::attribute{"predicate", sm_impl_vsm_predicate_entt},
-        })
-        .data<&light::shadowmap_params::esm>("esm"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "esm"},
-            entt::attribute{"pretty_name", "ESM"},
-            // entt::attribute{"flattable", true},
-            entt::attribute{"predicate", sm_impl_esm_predicate_entt},
+            entt::attribute{"tooltip",
+                            "Tints what the shadow map covers. A directional light's cascades show in green, "
+                            "yellow, blue and red."},
         });
 
 
@@ -841,38 +849,31 @@ REFLECT(light)
         .data<&light::casts_shadows>("casts_shadows"_hs)
         .custom<entt::attributes>(entt::attributes{ 
             entt::attribute{"name", "casts_shadows"},
-            entt::attribute{"pretty_name", "Casts Shadows"} 
+            entt::attribute{"pretty_name", "Casts Shadows"},
+            entt::attribute{"tooltip", "Whether objects block this light."},
         })
         .data<&light::shadow_params>("shadow_params"_hs)
         .custom<entt::attributes>(entt::attributes{ 
             entt::attribute{"name", "shadow_params"},
-            entt::attribute{"pretty_name", "Common Shadow Params"},
-            entt::attribute{"tooltip", "Shadow map parameters."},
-            entt::attribute{"predicate", casts_shadows_predicate_entt}
+            entt::attribute{"pretty_name", "Shadows"},
+            entt::attribute{"predicate", casts_shadows_predicate_entt},
+            entt::attribute{"tooltip", "How the light casts shadows."},
         })
         .data<&light::directional_shadow_params>("directional_shadow_params"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "directional_shadow_params"},
-            entt::attribute{"pretty_name", "Directional Shadow Params"},
-            entt::attribute{"tooltip", "Directional light shadow map parameters."},
-            entt::attribute{"predicate", casts_shadows_and_is_directional_predicate_entt}
-
+            entt::attribute{"pretty_name", "Shadow Cascades"},
+            entt::attribute{"predicate", casts_shadows_and_is_directional_predicate_entt},
+            entt::attribute{"tooltip", "How the shadow maps split the view of a directional light."},
         })
         .data<&light::point_shadow_params>("point_shadow_params"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "point_shadow_params"},
-            entt::attribute{"pretty_name", "Point Shadow Params"},
-            entt::attribute{"tooltip", "Point light shadow map parameters."},
-            entt::attribute{"predicate", casts_shadows_and_is_point_predicate_entt}
-
-        })
-        .data<&light::spot_shadow_params>("spot_shadow_params"_hs)
-        .custom<entt::attributes>(entt::attributes{
-            entt::attribute{"name", "spot_shadow_params"},
-            entt::attribute{"pretty_name", "Spot Shadow Params"},
-            entt::attribute{"tooltip", "Spot light shadow map parameters."},
-            entt::attribute{"predicate", casts_shadows_and_is_spot_predicate_entt}
-
+            entt::attribute{"pretty_name", "Shadow Map Faces"},
+            entt::attribute{"predicate", casts_shadows_and_is_point_predicate_entt},
+            entt::attribute{"tooltip", "How a point light's shadow map covers the directions around it."},
+            entt::attribute{"foldable", true},
+            entt::attribute{"collapsed", true},
         })
         .data<&light::contact_shadow>("contact_shadow"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -977,7 +978,7 @@ SAVE(light::shadowmap_params)
     try_save(ar, ser20::make_nvp("far_plane", obj.far_plane));
     try_save(ar, ser20::make_nvp("show_coverage", obj.show_coverage));
 
-    // The settings of the filter in use, as the group the Inspector shows for it.
+    // The settings of the filter in use, under the name of its member.
     switch(obj.type)
     {
         case sm_impl::hard:

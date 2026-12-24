@@ -64,7 +64,7 @@ REFLECT_INLINE(tonemapping_pass::settings)
         .data<tonemapping_method::unreal3>("unreal3"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "unreal3"},
-            entt::attribute{"pretty_name", "Unreal3"},
+            entt::attribute{"pretty_name", "Filmic Simple"},
         })
         .data<tonemapping_method::lottes>("lottes"_hs)
         .custom<entt::attributes>(entt::attributes{

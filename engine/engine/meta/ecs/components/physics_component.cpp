@@ -28,8 +28,8 @@ REFLECT(physics_box_shape)
         .data<&physics_box_shape::extends>("extends"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "extends"},
-            entt::attribute{"pretty_name", "Extends"},
-            entt::attribute{"tooltip", "The extends of the collider."},
+            entt::attribute{"pretty_name", "Size"},
+            entt::attribute{"tooltip", "Full size of the box, in metres."},
         })
         .data<&physics_box_shape::rotation>("rotation"_hs)
         .custom<entt::attributes>(entt::attributes{

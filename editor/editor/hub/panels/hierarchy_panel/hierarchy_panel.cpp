@@ -565,8 +565,8 @@ void draw_3d_objects_menu(rtti::context& ctx, entt::handle parent_entity)
         {"Sphere", {"Sphere"}},
         {"Plane", {"Plane"}},
         {"Cylinder", {"Cylinder"}},
-        {"Capsule_1m", {"Capsule_1m"}},
-        {"Capsule_2m", {"Capsule_2m"}},
+        {"Capsule", {"Capsule_1m"}},
+        {"Capsule Tall", {"Capsule_2m"}},
         {"Cone", {"Cone"}},
         {"Torus", {"Torus"}},
         {"Teapot", {"Teapot"}},
@@ -594,7 +594,7 @@ void draw_3d_objects_menu(rtti::context& ctx, entt::handle parent_entity)
         {
             if(ImGui::MenuItem(name.c_str()))
             {
-                create_mesh_entity(ctx, parent_entity, name);
+                create_mesh_entity(ctx, parent_entity, objects_name.front());
             }
         }
         else

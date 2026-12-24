@@ -25,7 +25,7 @@
  *   - a camera that moves 2 cm or turns 0.02 degrees moves no crop by more than 25 cm, near the ground, raised over it
  *     or high above it;
  *   - a nearer first split gives the points near a camera close to the ground smaller texels;
- *   - the Last Border's fade start and the practical split a light saved with a split distribution turns into.
+ *   - the Fade Distance's fade start and the practical split a light saved with a split distribution turns into.
  */
 
 #include "../tests.h"

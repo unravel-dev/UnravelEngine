@@ -257,13 +257,13 @@ REFLECT(editor_settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "debugger"},
             entt::attribute{"pretty_name", "Debugger"},
-            entt::attribute{"tooltip", "Missing..."},
+            entt::attribute{"tooltip", "Where the editor waits for a script debugger to connect."},
         })
         .data<&editor_settings::external_tools>("external_tools"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "external_tools"},
             entt::attribute{"pretty_name", "External Tools"},
-            entt::attribute{"tooltip", "Missing..."},
+            entt::attribute{"tooltip", "The programs the editor starts for scripts, uploads and public links."},
         })
         .data<&editor_settings::scripting>("scripting"_hs)
         .custom<entt::attributes>(entt::attributes{

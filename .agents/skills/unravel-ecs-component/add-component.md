@@ -41,7 +41,9 @@ overrides and behaves in play mode. `my_component` (the type), `<name>` (its fil
      structs get their own `REFLECT`, `SAVE` and `LOAD` in the same file.
 4. `engine/engine/meta/ecs/components/all_components.h`: include `<name>.hpp` and add
    the type to `all_serializeable_components`, `all_inspectable_components` and, when users
-   may add it, `all_addable_components`.
+   may add it, `all_addable_components`. A rendering component that a `feature_limits` switch
+   turns off also joins `for_each_limited_component` (`editor/editor/audit/limited_components.h`),
+   from which the project audit and the Inspector say so.
 5. Hooks, when the component reacts to being created or destroyed: static
    `on_create_component(entt::registry&, entt::entity)` / `on_destroy_component` connected in
    `scene::scene` (`engine/engine/ecs/scene.cpp`). An owned component also connects

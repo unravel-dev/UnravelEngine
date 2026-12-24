@@ -11,8 +11,9 @@ order: 30
 X right, Y up, Z forward (left handed). rotation_euler is degrees as
 [pitch_x, yaw_y, roll_z]. The built-in cube is 1x1x1 with its origin at the
 center; non-uniform scale is its size in meters. plane is 10x10 in XZ, sphere is
-1m diameter, cylinder is 2m tall with 0.5m radius, capsule_1m / capsule_2m are
-named by height. assets_list_embedded_primitives lists every built-in shape;
+1m diameter, cylinder is 2m tall with 0.5m radius, capsule_1m is 2m tall and
+capsule_2m 3m, both with 0.5m radius (their names give the straight part between
+the round ends). assets_list_embedded_primitives lists every built-in shape;
 each is the mesh asset engine:/data/meshes/<name>.emesh, whose text holds its
 numbers. Measure the first shape of a kind you place with scene_get_bounds_batch
 before placing many: a wrong size assumption buries or floats everything built

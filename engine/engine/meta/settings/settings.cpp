@@ -49,7 +49,7 @@ REFLECT_INLINE(settings::app_settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "version"},
             entt::attribute{"pretty_name", "Version"},
-            entt::attribute{"tooltip", "Missing..."},
+            entt::attribute{"tooltip", "Version of the game, such as 1.0.0. A deployed game and its saves carry it."},
         });
 }
 
@@ -1485,7 +1485,7 @@ REFLECT_INLINE(settings::layer_settings)
             entt::attribute{"pretty_name", "Layers"},
             entt::attribute{"readonly_count", get_reserved_layers().size()},
             entt::attribute{"element_label", "Layer"},
-            entt::attribute{"tooltip", ""},
+            entt::attribute{"tooltip", "The names of the layers. The first ones belong to the engine and keep their names."},
         });
 }
 
@@ -1829,13 +1829,13 @@ REFLECT(settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "app"},
             entt::attribute{"pretty_name", "Application"},
-            entt::attribute{"tooltip", "Missing..."},
+            entt::attribute{"tooltip", "The company, the name and the version of the game."},
         })
         .data<&settings::graphics>("graphics"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "graphics"},
             entt::attribute{"pretty_name", "Graphics"},
-            entt::attribute{"tooltip", "Missing..."},
+            entt::attribute{"tooltip", "How the game renders: its quality, its budgets and the features it allows."},
         })
         .data<&settings::global_illumination>("global_illumination"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -1853,7 +1853,7 @@ REFLECT(settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "standalone"},
             entt::attribute{"pretty_name", "Standalone"},
-            entt::attribute{"tooltip", "Missing..."},
+            entt::attribute{"tooltip", "How a deployed game starts and runs."},
         })
         .data<&settings::physics>("physics"_hs)
         .custom<entt::attributes>(entt::attributes{

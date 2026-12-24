@@ -26,7 +26,8 @@ belong to `unravel-prefabs`, C# mirrors to `unravel-scripting`, inspectors and u
   `engine/engine/meta/ecs/components/all_components.h`: `all_serializeable_components` (scene
   and prefab save/load, cloning, checkpoints), `all_inspectable_components` (inspector,
   hierarchy search, gizmos, component icons) and `all_addable_components` (the Add Component
-  menu and the MCP component tools). Core components the user cannot add (id, tag, layer,
+  menu and the MCP component tools, which add the Test component in developer builds:
+  `offered_components`). Core components the user cannot add (id, tag, layer,
   transform, prefab links) stay out of the last one.
 - `SAVE` / `LOAD` write every field with `try_save` / `try_load` under the exact name the
   field is reflected with (`entt::attribute{"name", ...}`), at the same nesting (a reflected
