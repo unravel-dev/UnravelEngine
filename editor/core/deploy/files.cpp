@@ -209,7 +209,7 @@ auto is_shipped_compiled_file(const fs::path& file, bool with_debug_symbols) -> 
     {
         return with_debug_symbols;
     }
-    if(asset_compiler::is_path_tracer_file(file))
+    if(asset_compiler::is_editor_only_compiled_file(file))
     {
         return false;
     }

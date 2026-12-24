@@ -815,6 +815,17 @@ auto make_rules() -> std::vector<rule>
                       "Meshes whose morph targets move more vertices than this are reported. At 0 none are.",
                       {0, 0, 15000}}},
                     true});
+    list.push_back({rules::MESH_MISSING_TEXTURE,
+                    "Model With Missing Textures",
+                    severity::warning,
+                    to_mask(area::quality) | to_mask(area::correctness),
+                    rule_source::assets,
+                    "A model whose materials name textures its import did not find, at their paths or by their names in the "
+                    "model's folder and the texture folders above it. The materials draw without them.",
+                    "Put the textures beside the model or in a Textures folder above it and Reimport the model. Ignore the "
+                    "issue when the model's materials were given their textures by hand.",
+                    {},
+                    true});
     list.push_back({rules::DESTRUCTIBLE_MANY_PIECES,
                     "Destructible Cut Into Many Pieces",
                     severity::info,

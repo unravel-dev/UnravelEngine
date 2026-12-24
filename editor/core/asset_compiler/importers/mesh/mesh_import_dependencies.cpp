@@ -2,6 +2,7 @@
 
 #include "../mesh_importer.h"
 
+#include <engine/assets/impl/asset_extensions.h>
 #include <logging/logging.h>
 #include <string_utils/utils.h>
 
@@ -541,11 +542,18 @@ auto wait_for_mesh_source_dependencies(const fs::path& path) -> bool
                          dep.minimum_size,
                          path.generic_string());
         }
-        else
+        else if(!ex::is_image_texture_format(string_utils::to_lower(dep.path.extension().string())))
         {
             APPLOG_WARNING("Mesh Importer: optional dependency {} of {} is missing; importing without it",
                            dep.path.generic_string(),
                            path.generic_string());
+        }
+        else
+        {
+            // The import may still find the texture by its name, and warns about the ones it does not.
+            APPLOG_TRACE("Mesh Importer: optional dependency {} of {} is not at its path.",
+                         dep.path.generic_string(),
+                         path.generic_string());
         }
     }
     return !is_missing_required;

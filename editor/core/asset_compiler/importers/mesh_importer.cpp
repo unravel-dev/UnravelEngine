@@ -106,6 +106,7 @@ void process_imported_scene(asset_manager& am,
                             std::vector<animation_clip>& animations,
                             std::vector<imported_material>& materials,
                             std::vector<imported_texture>& textures,
+                            std::vector<std::string>* missing_textures,
                             const mesh_import::morph_import_options& morph_options)
 {
     APPLOG_TRACE_PERF_NAMED(std::chrono::milliseconds, "Mesh Importer: Parse Imported Data");
@@ -115,7 +116,7 @@ void process_imported_scene(asset_manager& am,
     auto name_to_index_lut = mesh_import::assign_node_indices(scene);
 
     APPLOG_TRACE("Mesh Importer: Processing materials (collect jobs -> run jobs -> bind) ...");
-    mesh_import::process_materials(am, filename, output_dir, scene, materials, textures);
+    mesh_import::process_materials(am, filename, output_dir, scene, materials, textures, missing_textures);
 
     APPLOG_TRACE("Mesh Importer: Processing meshes ...");
     const auto submesh_placements = mesh_import::process_meshes(scene, load_data, morph_options);
@@ -312,7 +313,8 @@ auto load_mesh_data_from_file(asset_manager& am,
                               mesh::load_data& load_data,
                               std::vector<animation_clip>& animations,
                               std::vector<imported_material>& materials,
-                              std::vector<imported_texture>& textures) -> bool
+                              std::vector<imported_texture>& textures,
+                              std::vector<std::string>* missing_textures) -> bool
 {
     if(is_shape_source(path))
     {
@@ -340,7 +342,16 @@ auto load_mesh_data_from_file(asset_manager& am,
         return false;
     }
 
-    process_imported_scene(am, path.stem(), path.parent_path(), scene, load_data, animations, materials, textures, morph_options);
+    process_imported_scene(am,
+                           path.stem(),
+                           path.parent_path(),
+                           scene,
+                           load_data,
+                           animations,
+                           materials,
+                           textures,
+                           missing_textures,
+                           morph_options);
 
     APPLOG_TRACE("Mesh Importer: Done with {}", path.generic_string());
 

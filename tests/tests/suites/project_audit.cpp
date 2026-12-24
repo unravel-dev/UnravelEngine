@@ -950,6 +950,35 @@ void test_audio_and_mesh_rules()
     check(lods->fix == audit::fixes::GENERATE_LODS, "the mesh issue offers Generate LODs");
 }
 
+void test_missing_texture_rule()
+{
+    audit::input in;
+    const auto make_model = [](const char* key, std::vector<std::string> missing)
+    {
+        audit::asset_record model;
+        model.key = key;
+        model.importer = std::make_shared<unravel::mesh_importer_meta>();
+        model.facts.mesh = audit::mesh_facts{};
+        model.facts.mesh->missing_textures = std::move(missing);
+        return model;
+    };
+    in.assets = {make_model("app:/data/whole.fbx", {}),
+                 make_model("app:/data/bare.fbx", {"C:/art/skin.png"}),
+                 make_model("app:/data/house.fbx", {"C:/art/wall.png", "C:/art/roof.png"})};
+    const auto issues = check_with(in, &audit::detail::check_assets);
+    check_eq(count_rule(issues, audit::rules::MESH_MISSING_TEXTURE), 2, "a model whose textures were all found is not reported");
+    for(const auto& item : issues)
+    {
+        if(item.rule != audit::rules::MESH_MISSING_TEXTURE)
+        {
+            continue;
+        }
+        const bool is_house = item.where.key == "app:/data/house.fbx";
+        check(is_house ? contains(item.message, "2 textures") && item.details.size() == 2 : contains(item.message, "C:/art/skin.png"),
+              "the issue names what is missing: " + item.message);
+    }
+}
+
 void test_heavy_morph_rule()
 {
     audit::input in;
@@ -2682,6 +2711,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_normal_map_green_rule());
         RUN_CASE(test_normal_map_green_facts(temp / "green"));
         RUN_CASE(test_audio_and_mesh_rules());
+        RUN_CASE(test_missing_texture_rule());
         RUN_CASE(test_heavy_morph_rule());
         RUN_CASE(test_duplicate_files(temp / "duplicates"));
         RUN_CASE(test_settings_rules());

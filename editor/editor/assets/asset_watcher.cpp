@@ -244,10 +244,12 @@ auto get_graph_material_shader_files(const fs::path& synced_path) -> std::vector
     return files;
 }
 
-/// The file that keeps a mesh as rays meet it beside its compiled file @p synced_path.
-auto get_mesh_tree_files(const fs::path& synced_path) -> std::vector<fs::path>
+/// The files a mesh keeps beside its compiled file @p synced_path: the mesh as rays meet it, and the textures its
+/// compile did not find.
+auto get_mesh_companion_files(const fs::path& synced_path) -> std::vector<fs::path>
 {
-    return {get_traced_mesh_file(remove_meta_tag(synced_path).string())};
+    const auto compiled = remove_meta_tag(synced_path).string();
+    return {get_traced_mesh_file(compiled), asset_compiler::get_missing_textures_file(compiled)};
 }
 
 /// The file a Video Clip's data lies in beside its compiled file @p synced_path.
@@ -265,7 +267,7 @@ auto get_compiled_files_beside() -> files_beside_t
 {
     if constexpr(std::is_same_v<T, mesh>)
     {
-        return get_mesh_tree_files;
+        return get_mesh_companion_files;
     }
     else if constexpr(std::is_same_v<T, material>)
     {

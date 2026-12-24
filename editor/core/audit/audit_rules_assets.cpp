@@ -728,6 +728,28 @@ void check_meshes(rule_context& context)
     }
 }
 
+void check_missing_textures(rule_context& context)
+{
+    for(const auto& asset : context.get_input().assets)
+    {
+        if(as_mesh(asset) == nullptr || !asset.facts.mesh || asset.facts.mesh->missing_textures.empty())
+        {
+            continue;
+        }
+        const auto& missing = asset.facts.mesh->missing_textures;
+        auto item = context.make(rules::MESH_MISSING_TEXTURE,
+                                 make_asset_subject(asset),
+                                 missing.size() == 1
+                                     ? fmt::format("Its materials name the texture {}, which was not found.", missing.front())
+                                     : fmt::format("Its materials name {} textures that were not found.", missing.size()));
+        if(missing.size() > 1)
+        {
+            item.details = missing;
+        }
+        context.add(std::move(item));
+    }
+}
+
 /// Whether two files hold the same bytes.
 auto have_same_bytes(const fs::path& lhs, const fs::path& rhs) -> bool
 {
@@ -870,6 +892,7 @@ void check_assets(rule_context& context)
     check_video(context);
     check_meshes(context);
     check_heavy_morphs(context);
+    check_missing_textures(context);
     check_destructibles(context);
     if(context.is_enabled(rules::DUPLICATE_FILES))
     {

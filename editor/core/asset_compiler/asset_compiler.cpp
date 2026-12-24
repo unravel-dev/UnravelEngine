@@ -221,7 +221,7 @@ auto find_former_texture_outputs(const fs::path& dir,
     }
     for(const auto& texture : textures)
     {
-        if(texture.embedded_index >= 0)
+        if(texture.embedded_index >= 0 || texture.is_found_by_name)
         {
             continue;
         }
@@ -2018,9 +2018,35 @@ auto get_graph_material_path_hit_shader_file(const std::string& compiled_materia
     return get_graph_material_shader_file(compiled_material_path, ".path_hit" + renderer_extension);
 }
 
-auto is_path_tracer_file(const fs::path& file) -> bool
+namespace
 {
-    return file.extension() == traced_mesh_extension || file.stem().extension() == ".path_hit";
+/// Ends the name of the file get_missing_textures_file names.
+constexpr const char* MISSING_TEXTURES_EXTENSION = ".missing_textures";
+} // namespace
+
+auto is_editor_only_compiled_file(const fs::path& file) -> bool
+{
+    return file.extension() == traced_mesh_extension || file.stem().extension() == ".path_hit" ||
+           file.extension() == MISSING_TEXTURES_EXTENSION;
+}
+
+auto get_missing_textures_file(const std::string& compiled_mesh_path) -> std::string
+{
+    return compiled_mesh_path + MISSING_TEXTURES_EXTENSION;
+}
+
+auto read_missing_textures(const std::string& compiled_mesh_path) -> std::vector<std::string>
+{
+    std::ifstream file(get_missing_textures_file(compiled_mesh_path));
+    std::vector<std::string> textures;
+    for(std::string line; std::getline(file, line);)
+    {
+        if(!line.empty())
+        {
+            textures.push_back(std::move(line));
+        }
+    }
+    return textures;
 }
 
 auto compile_graph_material_path_hit_shader(const material_graph& graph,
@@ -2277,9 +2303,10 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
     std::vector<animation_clip> animations;
     std::vector<importer::imported_material> materials;
     std::vector<importer::imported_texture> textures;
+    std::vector<std::string> missing_textures;
     // load_mesh_data_from_file waits for multi-file companions (.gltf/.bin, .obj/.mtl)
     // before Assimp runs, so incomplete copies cannot produce empty mesh buffers.
-    if(!importer::load_mesh_data_from_file(am, absolute_path, *importer, data, animations, materials, textures))
+    if(!importer::load_mesh_data_from_file(am, absolute_path, *importer, data, animations, materials, textures, &missing_textures))
     {
         APPLOG_ERROR("Failed compilation of {0}", str_input);
         return false;
@@ -2949,6 +2976,20 @@ auto compile<mesh>(asset_manager& am, const fs::path& key, const fs::path& outpu
                     str_input,
                     kept_material_names.size(),
                     fmt::join(kept_material_names, ", "));
+    }
+    // Written before the compiled model, whose arrival makes the editor read the list again.
+    const fs::path missing_textures_file = get_missing_textures_file(output.string());
+    if(missing_textures.empty())
+    {
+        fs::error_code remove_err;
+        fs::remove(missing_textures_file, remove_err);
+    }
+    else
+    {
+        write_output(missing_textures_file, [&](const fs::path& temp) -> void
+        {
+            std::ofstream(temp) << fmt::format("{}\n", fmt::join(missing_textures, "\n"));
+        });
     }
     // Hand-set humanoid roles hold for the model and for every clip of the file.
     data.humanoid_overrides = importer->rig.humanoid_overrides;

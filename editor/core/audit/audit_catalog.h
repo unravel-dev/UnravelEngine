@@ -56,6 +56,7 @@ constexpr const char* VIDEO_LARGE_FILE = "video.large_file";
 constexpr const char* VIDEO_SILENT_AUDIO_SOURCE = "video.audio_source_silent";
 constexpr const char* MESH_NO_LODS = "mesh.no_lods";
 constexpr const char* MESH_HEAVY_MORPHS = "mesh.heavy_morphs";
+constexpr const char* MESH_MISSING_TEXTURE = "mesh.missing_texture";
 constexpr const char* MESH_FOLIAGE_AREA = "mesh.foliage_preserve_area";
 constexpr const char* DESTRUCTIBLE_MANY_PIECES = "destructible.many_pieces";
 constexpr const char* DESTRUCTIBLE_OPEN_MESH = "destructible.open_mesh";

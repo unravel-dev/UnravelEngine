@@ -140,7 +140,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `audio clip encoding` | compiled clips keep the source codec; the deploy's asset index filter |
 | `video clip import` | the MP4 / MOV reader on files built in memory, the compiled clip and its data file, a browser build's clip |
 | `video playback` | a video stream's clock and the batches it hands the decoder, why a device cannot play a clip, the Video Player's settings (no decoding here: check pictures in a running editor and a web build) |
-| `mesh import heuristics` | the importer's deductions on synthetic Assimp data |
+| `mesh import heuristics` | the importer's deductions on synthetic Assimp data, the search for a model's textures by file name, the list of those it did not find |
 | `vertex attributes` | the mesh vertex's colour and second UV set: layout, import defaults, the recorded channels, shapes |
 | `normal map green` | a normal map's green direction from its texels, its file name and its model, the Normal Y setting; `UNRAVEL_NORMAL_MAP_CORPUS=<list>` reads a list of maps |
 | `morph targets` | morph target data, the CPU deform against a reference, glTF import, model weights and their prefab merge |

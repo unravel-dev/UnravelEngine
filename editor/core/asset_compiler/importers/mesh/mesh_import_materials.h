@@ -28,13 +28,17 @@ namespace mesh_import
  * needs. A normal map stays on Normal Y Auto, which the texture compile reads from the file. Only where the texels
  * the meshes draw read differently from the whole map does the import write Up or Down
  * (asset_compiler::find_normal_green_to_record).
+ *
+ * A texture missing from its authored path is looked for by name (texture_search). @p missing_textures, when given,
+ * receives the authored paths of those not found either, each once, in the order the materials name them.
  */
 void process_materials(asset_manager& am,
                        const fs::path& filename,
                        const fs::path& output_dir,
                        const aiScene* scene,
                        std::vector<imported_material>& materials,
-                       std::vector<imported_texture>& textures);
+                       std::vector<imported_texture>& textures,
+                       std::vector<std::string>* missing_textures = nullptr);
 
 } // namespace mesh_import
 } // namespace importer

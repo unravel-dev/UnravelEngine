@@ -80,6 +80,8 @@ struct mesh_facts
     /// Whether its compile found the points of its convex hull (mesh::get_hull_points): what a Foliage Type with Convex
     /// collision collides by.
     bool has_hull{};
+    /// The textures its materials name that its compile did not find, as the model names them.
+    std::vector<std::string> missing_textures;
 };
 
 /// A Render Texture's size, as its compiled file describes it.

@@ -28,6 +28,7 @@
 #include <engine/meta/ecs/entity.hpp>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/meta/physics/destructible.hpp>
+#include <asset_compiler/asset_compiler.h>
 #include <engine/assets/impl/asset_reader.h>
 #include <engine/meta/rendering/render_texture.hpp>
 #include <engine/foliage/ecs/systems/foliage_system.h>
@@ -2083,6 +2084,37 @@ auto inspector_material_instance::inspect(rtti::context& ctx,
     return result;
 }
 
+namespace
+{
+/// Above a model's tabs: the textures its materials name that its import did not find, and what to do about it.
+void draw_missing_textures_banner(const asset_handle<mesh>& data, const std::vector<std::string>& missing)
+{
+    constexpr size_t MAX_LISTED = 8;
+    std::string list;
+    for(size_t i = 0; i < math::min(missing.size(), MAX_LISTED); ++i)
+    {
+        list += "\n" + missing[i];
+    }
+    if(missing.size() > MAX_LISTED)
+    {
+        list += fmt::format("\nand {} more", missing.size() - MAX_LISTED);
+    }
+    draw_inspector_banner("##missing_textures_banner",
+                          ICON_MDI_ALERT,
+                          imgui_style::get_warning_color_u32(),
+                          missing.size() == 1 ? std::string("A texture was not found")
+                                              : fmt::format("{} textures were not found", missing.size()),
+                          "Put them beside the model or in a Textures folder above it, then press Reimport." + list,
+                          [&]()
+                          {
+                              if(ImGui::Button(ICON_MDI_REFRESH " Reimport"))
+                              {
+                                  asset_actions::reimport(data);
+                              }
+                          });
+}
+} // namespace
+
 auto inspector_asset_handle_mesh::inspect_as_property(rtti::context& ctx, asset_handle<mesh>& data) -> inspect_result
 {
     auto& am = ctx.get_cached<asset_manager>();
@@ -2113,10 +2145,16 @@ auto inspector_asset_handle_mesh::inspect(rtti::context& ctx,
         inspected_asset_ = data;
         inspected_version_ = data.version();
         importer_ = nullptr;
+        missing_textures_ = asset_compiler::read_missing_textures(asset_reader::resolve_compiled_path<mesh>(data.id()).string());
     }
 
     auto& am = ctx.get_cached<asset_manager>();
     inspect_result result{};
+
+    if(!missing_textures_.empty())
+    {
+        draw_missing_textures_banner(data, missing_textures_);
+    }
 
     if(ImGui::BeginTabBar("asset_handle_mesh",
                           ImGuiTabBarFlags_NoCloseWithMiddleMouseButton | ImGuiTabBarFlags_FittingPolicyScroll))

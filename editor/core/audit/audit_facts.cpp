@@ -1,5 +1,7 @@
 #include "audit_facts.h"
 
+#include <asset_compiler/asset_compiler.h>
+
 #include <audiopp/sound_data.h>
 #include <bimg/bimg.h>
 #include <deploy/keys.h>
@@ -148,6 +150,7 @@ auto read_mesh_facts(const fs::path& file) -> hpp::optional<mesh_facts>
     facts.has_trunk = data.trunk_bbox.is_populated();
     facts.detail_bounds = data.detail_bbox.is_populated() ? data.detail_bbox : data.bbox;
     facts.has_hull = data.hull_points.size() >= 4;
+    facts.missing_textures = asset_compiler::read_missing_textures(file.string());
     return facts;
 }
 

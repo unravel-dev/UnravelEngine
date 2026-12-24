@@ -122,6 +122,8 @@ struct inspector_asset_handle_mesh : public crtp_meta_type<inspector_asset_handl
     asset_handle<mesh> inspected_asset_;
     std::shared_ptr<mesh_importer_meta> importer_;
     uintptr_t inspected_version_{};
+    /// The textures the inspected model's compile did not find (asset_compiler::read_missing_textures).
+    std::vector<std::string> missing_textures_;
 };
 REFLECT_INSPECTOR_INLINE(inspector_asset_handle_mesh, asset_handle<mesh>)
 

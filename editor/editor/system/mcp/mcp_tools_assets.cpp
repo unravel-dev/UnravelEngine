@@ -15,6 +15,7 @@
 #include <editor/system/project_manager.h>
 #include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
+#include <asset_compiler/asset_compiler.h>
 #include <engine/assets/impl/asset_reader.h>
 #include <engine/assets/impl/asset_writer.h>
 #include <engine/defaults/engine_asset_keys.h>
@@ -1205,7 +1206,9 @@ void register_asset_tools(mcp_tool_registry& registry)
              "source file has: vertex_colors (without them every vertex is white) and uv_sets (1 or 2; with 1 the "
              "second set copies the first). morph_targets lists its morph targets (blend shapes): name, default "
              "weight, how many vertices each moves and how far at most; morphed_vertices counts the vertices any "
-             "of them moves.",
+             "of them moves. missing_textures lists the textures its materials name that its import found neither at "
+             "their paths nor by their names: import them into the model's folder or a Textures folder above it, then "
+             "assets_reimport_batch the model.",
          .input_schema_json = R"json({"type":"object","properties":{"key":{"type":"string","description":"Mesh asset key or uid"}},"required":["key"]})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
@@ -1248,7 +1251,7 @@ void register_asset_tools(mcp_tool_registry& registry)
              const auto& trunk = data.get_trunk_bounds();
              return {.text = fmt::format(R"({{"key":{},"uid":{},"bounds":{},"detail_bounds":{},"canopy_bounds":{},"trunk_bounds":{},"hull_points":{},"vertices":{},"triangles":{},"lod_triangles":[{}],)"
                                          R"("material_slots":{},"default_materials":{},"submeshes":{},"skinned_submeshes":{},"bones":{},)"
-                                         R"("vertex_colors":{},"uv_sets":{},"morph_targets":[{}],"morphed_vertices":{}}})",
+                                         R"("vertex_colors":{},"uv_sets":{},"morph_targets":[{}],"morphed_vertices":{},"missing_textures":{}}})",
                                          make_json_string(handle.id()),
                                          make_json_string(hpp::to_string(handle.uid())),
                                          bbox_to_json(data.get_bounds()),
@@ -1267,7 +1270,9 @@ void register_asset_tools(mcp_tool_registry& registry)
                                          info.vertex_colors ? "true" : "false",
                                          info.uv_sets,
                                          fmt::join(morph_targets, ","),
-                                         info.morphed_vertices),
+                                         info.morphed_vertices,
+                                         strings_to_json_array(asset_compiler::read_missing_textures(
+                                             asset_reader::resolve_compiled_path<mesh>(handle.id()).string()))),
                      .is_error = false};
          },
          .mutates_scene = false,

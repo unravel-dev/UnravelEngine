@@ -67,9 +67,17 @@ auto compile_graph_material_shader(const fs::path& key,
 auto get_graph_material_path_hit_shader_file(const std::string& compiled_material_path, const std::string& renderer_extension)
     -> std::string;
 
-/// Whether @p file is one the editor's path tracer keeps beside a compiled asset (get_graph_material_path_hit_shader_file,
-/// get_traced_mesh_file): no game reads them, so a deploy ships none.
-auto is_path_tracer_file(const fs::path& file) -> bool;
+/// Whether @p file is one the editor alone reads beside a compiled asset: what its path tracer keeps
+/// (get_graph_material_path_hit_shader_file, get_traced_mesh_file) and a model's missing textures
+/// (get_missing_textures_file). A deploy ships none of them.
+auto is_editor_only_compiled_file(const fs::path& file) -> bool;
+
+/// The file beside the compiled model at @p compiled_mesh_path that lists the textures its compile did not find.
+auto get_missing_textures_file(const std::string& compiled_mesh_path) -> std::string;
+
+/// The textures the materials of the model compiled to @p compiled_mesh_path name that its compile did not find, as the
+/// model names them. Empty when it found them all.
+auto read_missing_textures(const std::string& compiled_mesh_path) -> std::vector<std::string>;
 
 /**
  * @brief Compiles the shader the editor's path tracer shades a graph material's hits with

@@ -4,6 +4,7 @@
 #include "mesh_import_material_workflow.h"
 #include "mesh_import_paths.h"
 #include "mesh_import_texture_jobs.h"
+#include "mesh_texture_search.h"
 
 #include <asset_compiler/normal_map_green.h>
 
@@ -72,6 +73,10 @@ struct material_import_context
     const fs::path& output_dir;
     const aiScene* scene;
     texture_catalog& catalog;
+    /// Where a texture missing from its authored path is looked for.
+    texture_search& search;
+    /// The authored paths of the textures found nowhere, each once.
+    std::vector<std::string>& missing_textures;
     /// Collect phase only.
     texture_job_store* job_store;
     /// Collect phase only: every normal map a material asks for.
@@ -389,11 +394,11 @@ auto color_map_border_suggests_alpha_cutout(const fs::path& output_dir, const st
 }
 
 /**
- * @brief Path a material references for an authored texture path: the file itself (or the same stem
- * with another extension); failing that, the same name with '.' replaced by '_' in its stem, which is
- * what earlier imports renamed dotted textures to before the asset pipeline handled dotted names.
+ * @brief The file at an authored texture path: the file itself (or the same stem with another extension); failing that,
+ * the same name with '.' replaced by '_' in its stem, which is what earlier imports renamed dotted textures to before
+ * the asset pipeline handled dotted names. nullopt when neither is there.
  */
-auto resolve_referenced_texture(const fs::path& output_dir, const fs::path& assimp_path) -> fs::path
+auto find_texture_at_path(const fs::path& output_dir, const fs::path& assimp_path) -> hpp::optional<fs::path>
 {
     const fs::path resolved = resolve_external_texture_path(output_dir, assimp_path);
     fs::error_code ec;
@@ -403,13 +408,16 @@ auto resolve_referenced_texture(const fs::path& output_dir, const fs::path& assi
     }
     const std::string stem = assimp_path.stem().string();
     const std::string renamed_stem = string_utils::replace(stem, ".", "_");
-    if(renamed_stem == stem)
+    if(renamed_stem != stem)
     {
-        return resolved;
+        const fs::path renamed = resolve_external_texture_path(
+            output_dir, assimp_path.parent_path() / (renamed_stem + assimp_path.extension().string()));
+        if(fs::exists(output_dir / renamed, ec))
+        {
+            return renamed;
+        }
     }
-    const fs::path renamed =
-        resolve_external_texture_path(output_dir, assimp_path.parent_path() / (renamed_stem + assimp_path.extension().string()));
-    return fs::exists(output_dir / renamed, ec) ? renamed : resolved;
+    return hpp::nullopt;
 }
 
 /// Sampler flags of an Assimp wrap mode; the "unset" default for plain wrapping.
@@ -579,8 +587,7 @@ private:
 
     /**
      * @brief Resolve the texture in slot @p type / @p index: an embedded texture or an external file
-     * that exists next to the source (alternate extensions accepted). False when the slot is empty or
-     * the file is missing.
+     * (find_texture_at_path, then texture_search). False when the slot is empty or the file is missing.
      */
     auto resolve_texture(aiTextureType type, unsigned int index, const std::string& semantic, imported_texture& tex)
         -> bool
@@ -608,19 +615,38 @@ private:
         else
         {
             const fs::path assimp_path = normalize_assimp_path(path.C_Str());
-            tex.name = resolve_referenced_texture(ctx_.output_dir, assimp_path).generic_string();
-            if(!texture_file_exists(ctx_.output_dir, tex.name))
+            auto found = find_texture_at_path(ctx_.output_dir, assimp_path);
+            tex.is_found_by_name = !found;
+            if(!found)
             {
-                APPLOG_WARNING("Mesh Importer: External texture '{}' not found on disk - skipping '{}'",
-                               assimp_path.generic_string(),
-                               semantic);
+                found = ctx_.search.find(assimp_path);
+            }
+            if(!found)
+            {
+                note_missing_texture(assimp_path.generic_string(), semantic);
                 return false;
             }
+            tex.name = found->generic_string();
         }
         tex.semantic = semantic;
         tex.inverse = is_inverted;
         tex.flags = get_sampler_flags(map_modes[0], tex.flags);
         return true;
+    }
+
+    /// Keeps, and logs once, that the material's @p semantic slot names a texture found nowhere.
+    void note_missing_texture(const std::string& authored, const std::string& semantic)
+    {
+        auto& missing = ctx_.missing_textures;
+        if(std::find(missing.begin(), missing.end(), authored) != missing.end())
+        {
+            return;
+        }
+        missing.push_back(authored);
+        APPLOG_WARNING("Mesh Importer: The {} texture '{}' was not found at its path or by its name, so its material goes "
+                       "without it.",
+                       semantic,
+                       authored);
     }
 
     /// First candidate that resolves, or nullptr.
@@ -1151,7 +1177,8 @@ void process_materials(asset_manager& am,
                        const fs::path& output_dir,
                        const aiScene* scene,
                        std::vector<imported_material>& materials,
-                       std::vector<imported_texture>& textures)
+                       std::vector<imported_texture>& textures,
+                       std::vector<std::string>* missing_textures)
 {
     if(scene->mNumMaterials == 0)
     {
@@ -1165,6 +1192,8 @@ void process_materials(asset_manager& am,
     std::unordered_set<int> consumed_embedded;
     std::vector<imported_texture> collect_scratch;
     std::vector<normal_map_request> normal_map_requests;
+    texture_search search(output_dir, filename);
+    std::vector<std::string> missing;
 
     const material_import_context collect_ctx{material_import_phase::collect,
                                               am,
@@ -1172,6 +1201,8 @@ void process_materials(asset_manager& am,
                                               output_dir,
                                               scene,
                                               catalog,
+                                              search,
+                                              missing,
                                               &job_store,
                                               &normal_map_requests,
                                               nullptr};
@@ -1198,6 +1229,8 @@ void process_materials(asset_manager& am,
                                            output_dir,
                                            scene,
                                            catalog,
+                                           search,
+                                           missing,
                                            nullptr,
                                            nullptr,
                                            &normal_y_to_record};
@@ -1236,6 +1269,10 @@ void process_materials(asset_manager& am,
     }
 
     sort_imported_textures(textures);
+    if(missing_textures != nullptr)
+    {
+        *missing_textures = std::move(missing);
+    }
 }
 
 } // namespace mesh_import

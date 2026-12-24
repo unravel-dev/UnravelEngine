@@ -16,8 +16,9 @@ order: 50
   matched.
 - assets_get_batch resolves key <-> uid; assets_get_mesh_info returns a mesh's
   local AABB (detail_bounds for its size and placement, bounds for every level
-  culling tests), its vertex channels and its morph targets (name, default weight,
-  vertices moved); assets_list_embedded_primitives lists the built-in meshes, which
+  culling tests), its vertex channels, its morph targets (name, default weight,
+  vertices moved) and missing_textures, the textures its file names that the
+  import did not find; assets_list_embedded_primitives lists the built-in meshes, which
   are the assets engine:/data/meshes/<name>.emesh.
 - assets_create_folder makes folders in the data folder.
 - assets_get_references_batch: what an asset uses and what uses it (scenes,
@@ -47,6 +48,12 @@ UI show the new content from then on. The old file, with its .meta, goes to a
 batch of the project's trash: delete the new one, then assets_restore_deleted
 brings the old one back. Files no asset type imports (a glTF's .bin, a license
 .txt) are copied too and listed with asset:false.
+
+A model whose file names textures at paths that do not exist (the artist's own
+folders) still gets them when files of those names lie in the model's folder or
+in a folder such as Textures beside it or above it. Import the textures first,
+or import them later and call assets_reimport_batch on the model.
+assets_get_mesh_info lists what is still missing.
 
 Never copy files into the project's data directory yourself; stage downloads
 outside the project and import them with the tool (it rejects paths already

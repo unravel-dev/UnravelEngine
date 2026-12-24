@@ -21,19 +21,26 @@
  *     imported, and the Import Meshes setting saved with the import settings;
  *   - the KHR spec-gloss factors the specular workflow keeps;
  *   - embedded texture extraction names, the glossiness conversion, DDS alpha-mode headers and compiled-path to
- *     source-path mapping.
+ *     source-path mapping;
+ *   - a texture missing from its authored path found by its name: the places searched and their order, which of several
+ *     files wins, and what is never searched; the list of the textures found nowhere.
  */
 
 #include "../tests.h"
+#include "normal_map_fixture.h"
 
+#include <asset_compiler/asset_compiler.h>
+#include <engine/assets/asset_manager.h>
 #include <engine/assets/impl/asset_extensions.h>
 #include <engine/meta/assets/asset_importer_meta.hpp>
 #include <asset_compiler/importers/mesh/mesh_import_animation.h>
 #include <asset_compiler/importers/mesh/mesh_import_geometry.h>
 #include <asset_compiler/importers/mesh/mesh_import_image.h>
 #include <asset_compiler/importers/mesh/mesh_import_material_workflow.h>
+#include <asset_compiler/importers/mesh/mesh_import_materials.h>
 #include <asset_compiler/importers/mesh/mesh_import_paths.h>
 #include <asset_compiler/importers/mesh/mesh_import_texture_jobs.h>
+#include <asset_compiler/importers/mesh/mesh_texture_search.h>
 
 #include <graphics/vertex_decl.h>
 #include <serialization/associative_archive.h>
@@ -582,7 +589,152 @@ void test_texture_files()
           "only the trailing compiled suffix is dropped");
 }
 
-void run_mesh_import_heuristics(rtti::context&)
+/// Writes an empty file at each of @p files under @p root.
+void write_files(const fs::path& root, const std::vector<std::string>& files)
+{
+    for(const auto& file : files)
+    {
+        fs::error_code err;
+        fs::create_directories((root / file).parent_path(), err);
+        std::ofstream(root / file) << "image";
+    }
+}
+
+/// What a model in @p model_dir finds for @p authored, relative to @p root; "none" for nothing.
+auto find_from(const fs::path& root, const fs::path& model_dir, const std::string& authored) -> std::string
+{
+    texture_search search(model_dir, "warrior.fbx");
+    const auto found = search.find(normalize_assimp_path(authored));
+    return found ? (model_dir / *found).lexically_normal().lexically_relative(root.lexically_normal()).generic_string() : "none";
+}
+
+void test_texture_search()
+{
+    const fs::path root = fs::resolve_protocol("app:/data");
+    const fs::path project = root / "texture_search";
+    fs::error_code err;
+    fs::remove_all(project, err);
+    const fs::path model_dir = project / "Models" / "Hero";
+    write_files(project,
+                {"Models/Hero/skins/Body_D.PNG",
+                 "Models/Hero/skins/red/cloth.png",
+                 "Models/Hero/skins/blue/cloth.png",
+                 "Models/Hero/deep/er/shared.png",
+                 "Models/Hero/shared.tga",
+                 "Models/Textures/shared.png",
+                 "Models/Textures/metal.png",
+                 "Models/Other/lonely.png",
+                 "Textures/metal.png",
+                 "Textures/walls/brick.dds",
+                 "Models/Hero/notes.txt"});
+    const auto find = [&](const std::string& authored)
+    {
+        return find_from(project, model_dir, authored);
+    };
+    check_eq(find("C:\\Users\\artist\\hero\\body_d.png"), std::string("Models/Hero/skins/Body_D.PNG"),
+             "an artist's own path is found by its name, in any letter case, under the model's folder");
+    check_eq(find("D:/work/blue/cloth.png"), std::string("Models/Hero/skins/blue/cloth.png"),
+             "of two files with the name, the one whose folder the authored path names too wins");
+    check_eq(find("shared.png"), std::string("Models/Hero/deep/er/shared.png"), "the authored extension wins over another");
+    check_eq(find("metal.png"), std::string("Models/Textures/metal.png"), "the nearest texture folder above wins");
+    check_eq(find("brick.png"), std::string("Textures/walls/brick.dds"),
+             "a texture folder is searched with its folders, for other image formats too");
+    check_eq(find("lonely.png"), std::string("none"), "a folder beside the model that holds no textures by name is not searched");
+    check_eq(find("notes.png"), std::string("none"), "a file that is no image is not taken");
+
+    // One search answers for every texture of a model, whichever place holds each.
+    texture_search search(model_dir, "warrior.fbx");
+    const auto brick = search.find("brick.png");
+    const auto metal = search.find("metal.png");
+    check(brick && metal && metal->generic_string() == "../Textures/metal.png",
+          "a texture found far away does not hide a nearer one looked for after it");
+
+    // A name every model has: only the folders tell whose map it is.
+    write_files(project,
+                {"Models/Textures/Orc/diffuse.png",
+                 "Models/Textures/Warrior/base_color.png",
+                 "Models/Textures/normal_0.png",
+                 "Models/Hero/textures/maps/roughness.png",
+                 "Models/Textures/Orc/orc_diffuse.png"});
+    check_eq(find("C:/art/hero/diffuse.png"), std::string("none"), "another model's diffuse map is not taken");
+    check_eq(find("C:/art/orc/diffuse.png"), std::string("Models/Textures/Orc/diffuse.png"),
+             "it is taken when the authored path names its folder");
+    check_eq(find("base_color.png"), std::string("Models/Textures/Warrior/base_color.png"),
+             "or when its folder has the model's name");
+    check_eq(find("normal_0.png"), std::string("Models/Textures/normal_0.png"),
+             "a map right in a texture folder is taken");
+    check_eq(find("roughness.png"), std::string("Models/Hero/textures/maps/roughness.png"),
+             "texture folders may lie in each other");
+    check_eq(find("orc_diffuse.png"), std::string("Models/Textures/Orc/orc_diffuse.png"),
+             "a name that says whose map it is counts anywhere");
+
+    // A model that lies directly in the data folder never searches the whole project.
+    write_files(root, {"Textures/texture_search_floor.png"});
+    check_eq(find_from(root, root, "x/texture_search_floor.png"), std::string("Textures/texture_search_floor.png"),
+             "a model in the data folder looks in the texture folders there");
+    check_eq(find_from(root, root, "lonely.png"), std::string("none"), "and nowhere else in the project");
+    fs::remove(root / "Textures/texture_search_floor.png", err);
+    fs::remove(root / "Textures", err);
+    fs::remove_all(project, err);
+
+    // Outside every protocol only the model's own folder is searched.
+    const fs::path outside = temp_path("unravel_texture_search");
+    write_files(outside, {"model/tex/wood.png", "textures/stone.png"});
+    check_eq(find_from(outside, outside / "model", "wood.jpg"), std::string("model/tex/wood.png"), "a folder outside the project is searched");
+    check_eq(find_from(outside, outside / "model", "stone.png"), std::string("none"), "but none above it");
+    fs::remove_all(outside, err);
+}
+
+void test_missing_textures(rtti::context& ctx)
+{
+    const fs::path folder = fs::resolve_protocol("app:/data/missing_textures");
+    fs::error_code err;
+    fs::remove_all(folder, err);
+    // A real image: the import reads a normal map's texels.
+    constexpr std::uint32_t side = 4;
+    std::vector<std::uint8_t> flat_normals;
+    for(std::uint32_t i = 0; i < side * side; ++i)
+    {
+        flat_normals.insert(flat_normals.end(), {128, 128, 255, 255});
+    }
+    check(write_rgba_png(folder / "textures/found.png", flat_normals, side, side), "the normal map is written");
+
+    aiScene scene;
+    const char* maps[] = {"C:/art/gone.png", "found.png", "C:/art/gone.png", "lost.tga"};
+    scene.mNumMaterials = static_cast<unsigned int>(std::size(maps));
+    scene.mMaterials = new aiMaterial*[scene.mNumMaterials];
+    for(unsigned int i = 0; i < scene.mNumMaterials; ++i)
+    {
+        scene.mMaterials[i] = new aiMaterial();
+        const aiString path(maps[i]);
+        scene.mMaterials[i]->AddProperty(&path, AI_MATKEY_TEXTURE(aiTextureType_NORMALS, 0));
+    }
+    std::vector<unravel::importer::imported_material> materials;
+    std::vector<unravel::importer::imported_texture> textures;
+    std::vector<std::string> missing{"left from another import"};
+    process_materials(ctx.get_cached<asset_manager>(), "model.fbx", folder, &scene, materials, textures, &missing);
+    check(missing == std::vector<std::string>{"C:/art/gone.png", "lost.tga"},
+          "each texture found nowhere is listed once, as the model names it");
+    check(std::any_of(textures.begin(),
+                      textures.end(),
+                      [](const auto& texture)
+                      {
+                          return texture.name == "textures/found.png" && texture.is_found_by_name;
+                      }),
+          "a texture found by its name is among the import's, marked as such");
+    fs::remove_all(folder, err);
+
+    const auto compiled = temp_path("unravel_missing_model.fbx.asset");
+    check(asset_compiler::read_missing_textures(compiled.string()).empty(), "a model without the list found them all");
+    const fs::path list = asset_compiler::get_missing_textures_file(compiled.string());
+    std::ofstream(list) << "C:/art/gone.png\nlost.tga\n";
+    check(asset_compiler::read_missing_textures(compiled.string()) == missing, "the list beside a compiled model reads back");
+    check(asset_compiler::is_editor_only_compiled_file(list) && !asset_compiler::is_editor_only_compiled_file(compiled),
+          "a deploy leaves the list out, not the model");
+    fs::remove(list, err);
+}
+
+void run_mesh_import_heuristics(rtti::context& ctx)
 {
     RUN_CASE(test_material_workflows());
     RUN_CASE(test_glossiness_maps());
@@ -595,6 +747,8 @@ void run_mesh_import_heuristics(rtti::context&)
     RUN_CASE(test_removed_meshes_leave_nodes_empty());
     RUN_CASE(test_import_meshes_setting_is_saved());
     RUN_CASE(test_texture_files());
+    RUN_CASE(test_texture_search());
+    RUN_CASE(test_missing_textures(ctx));
 }
 
 } // namespace
