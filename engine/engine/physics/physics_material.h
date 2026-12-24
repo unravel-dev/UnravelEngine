@@ -69,7 +69,7 @@ struct physics_material
 
     /**
      * @brief Converts normalized stiffness to actual stiffness.
-     * @return The actual stiffness value.
+     * @return The stiffness, in newtons per metre, of a contact for each kilogram of the heavier body.
      */
     auto get_stiffness() const -> float
     {

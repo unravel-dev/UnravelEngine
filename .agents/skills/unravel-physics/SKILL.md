@@ -41,6 +41,9 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   keeps the farthest points, so a detailed mesh's convex shape keeps its size. The refused
   attempts are not logged. Points that enclose no volume (a flat mesh) make no shape on Box3D and
   a warning that says so; Bullet keeps them as a plate of its collision margin.
+- Bullet's contacts are springs: `get_contact_strength` scales the materials' stiffness and damping by the
+  heavier body's mass, except in a character's contacts (its comment says why). Box3D does not read the
+  material's stiffness and damping.
 - Bullet rests convex mesh shapes and destructible pieces on its collision margin, about 4 cm
   higher than Box3D; its primitives and plants keep their size.
 - Box3D moves a kinematic body to its transform by velocity, which it caps per step.
@@ -93,8 +96,6 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   is in the way takes it down to the speed it gives way at (`stop_at_obstacle`), and
   `slow_knockback` wears the rest off. A surface within the slope limit is never in the way, nor
   pushed by the walk.
-- Bullet rests bodies on the material's contact stiffness, a fixed spring: from about 250 kg they
-  sink into the ground.
 - In C#, an interpolated character's `transform.position` trails `CharacterController.position`
   (where the last step left it) by up to one step. Scripts place a character with `Warp`.
 - The cylinder primitive mesh is 2 m tall and 1 m across; a physics cylinder is 1 m long by

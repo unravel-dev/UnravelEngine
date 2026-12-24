@@ -538,6 +538,41 @@ auto add_surface_to_contact(btManifoldPoint& point,
     return true;
 }
 
+/// The mass in kilograms of a body that forces move; 0 for a static or a kinematic one.
+auto get_movable_mass(const btCollisionObject& object) -> btScalar
+{
+    const auto* body = btRigidBody::upcast(&object);
+    return body ? body->getMass() : btScalar(0);
+}
+
+/**
+ * @brief How many times as strong as its materials say a contact is: the mass of its heavier body, at least 1.
+ *
+ * Bullet makes a contact a spring. A material's stiffness and damping are those that hold one kilogram; scaled by the
+ * mass, a heavy body rests as high and settles as fast, where one stiffness for all lets it sink into the ground and
+ * fall through. A body under a kilogram rests well on the materials' own values, so they are never made softer. A
+ * character's contacts are not scaled: the solver takes it for a wall, whose contact would shove a body of any
+ * weight, and a character moves bodies by its push strength.
+ */
+auto get_contact_strength(const btCollisionObject* a, const btCollisionObject* b) -> btScalar
+{
+    if(((a->getCollisionFlags() | b->getCollisionFlags()) & btCollisionObject::CF_CHARACTER_OBJECT) != 0)
+    {
+        return btScalar(1);
+    }
+    return btMax(btScalar(1), btMax(get_movable_mass(*a), get_movable_mass(*b)));
+}
+
+auto combined_contact_stiffness_callback(const btCollisionObject* a, const btCollisionObject* b) -> btScalar
+{
+    return btManifoldResult::calculateCombinedContactStiffness(a, b) * get_contact_strength(a, b);
+}
+
+auto combined_contact_damping_callback(const btCollisionObject* a, const btCollisionObject* b) -> btScalar
+{
+    return btManifoldResult::calculateCombinedContactDamping(a, b) * get_contact_strength(a, b);
+}
+
 void override_combine_callbacks()
 {
     // Restitution:
@@ -547,6 +582,10 @@ void override_combine_callbacks()
     gCalculateCombinedFrictionCallback = combined_friction_callback;
     gCalculateCombinedRollingFrictionCallback = combined_rolling_friction_callback;
     gCalculateCombinedSpinningFrictionCallback = combined_spinning_friction_callback;
+
+    // Stiffness and damping:
+    gCalculateCombinedContactStiffnessCallback = combined_contact_stiffness_callback;
+    gCalculateCombinedContactDampingCallback = combined_contact_damping_callback;
 
     // Rolling resistance and surface velocity, for bodies flagged CF_CUSTOM_MATERIAL_CALLBACK:
     gContactAddedCallback = add_surface_to_contact;

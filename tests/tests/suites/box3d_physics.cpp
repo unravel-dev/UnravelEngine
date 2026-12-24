@@ -98,9 +98,9 @@ struct sim_fixture
         }
     }
 
-    void step(int count = 1)
+    void step(int count = 1, float seconds = step_seconds)
     {
-        const delta_t dt(step_seconds);
+        const delta_t dt(seconds);
         for(int i = 0; i < count; ++i)
         {
             backend->sync_to_physics(ctx, dt);
@@ -2270,6 +2270,87 @@ auto backend_name(physics_backend_type backend) -> std::string
     return backend == physics_backend_type::box3d ? "Box3D" : "Bullet";
 }
 
+/// A contact holds what rests on it, whatever it weighs.
+void test_heavy_bodies_rest_on_the_ground(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_heavy_bodies_rest_on_the_ground\n");
+    const std::string name = backend_name(backend) + ": ";
+    const float masses[] = {0.1f, 1.0f, 20.0f, 100.0f, 300.0f, 1000.0f, 10000.0f};
+    // A longer step gives a contact less time to stop a body, so this runs on the step projects start with.
+    const float fixed_timestep = settings::physics_settings{}.fixed_timestep;
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    std::vector<entt::handle> boxes;
+    std::vector<entt::handle> balls;
+    for(size_t i = 0; i < std::size(masses); ++i)
+    {
+        const float z = float(i) * 3.0f - 9.0f;
+        boxes.push_back(
+            fx.spawn_box("box", {0.0f, 1.5f, z}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, masses[i]));
+        auto ball = fx.spawn("ball", {4.0f, 1.5f, z});
+        physics_sphere_shape sphere;
+        sphere.radius = 0.5f;
+        fx.add_body(ball, rigidbody_type::dynamic, sphere, masses[i]);
+        balls.push_back(ball);
+    }
+    fx.begin();
+    fx.step(settle_steps, fixed_timestep);
+    for(size_t i = 0; i < std::size(masses); ++i)
+    {
+        const std::string what = name + std::to_string(masses[i]) + " kg ";
+        check_near(fx.position_of(boxes[i]).y, 0.5f, settle_tolerance, what + "in a box rests on the ground");
+        check_near(fx.position_of(balls[i]).y, 0.5f, settle_tolerance, what + "in a ball rests on the ground");
+    }
+}
+
+/// A platform lifts what lies on it, whatever it weighs.
+void test_a_platform_lifts_heavy_bodies(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_platform_lifts_heavy_bodies\n");
+    const std::string name = backend_name(backend) + ": ";
+    sim_fixture fx(ctx, backend);
+    auto platform = fx.spawn_box("platform", {0.0f, -0.5f, 0.0f}, {6.0f, 1.0f, 6.0f}, rigidbody_type::kinematic);
+    auto crate = fx.spawn_box("crate", {0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, 1000.0f);
+    fx.begin();
+    fx.step(30);
+    for(int i = 0; i < 120; ++i)
+    {
+        auto& transform = platform.get<transform_component>();
+        transform.set_position_global(transform.get_position_global() + math::vec3{0.0f, step_seconds, 0.0f});
+        fx.step();
+    }
+    check_near(fx.position_of(crate).y - fx.position_of(platform).y, 1.0f, settle_tolerance,
+               name + "a 1000 kg crate rides a platform up");
+}
+
+/// A stack holds up when every box is heavy, and when the heavy one lies on a lighter one.
+void test_heavy_stacks_stand(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_heavy_stacks_stand\n");
+    const std::string name = backend_name(backend) + ": ";
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    constexpr int height = 4;
+    const math::vec3 size{1.0f, 1.0f, 1.0f};
+    std::vector<entt::handle> stack;
+    for(int i = 0; i < height; ++i)
+    {
+        const math::vec3 position{0.0f, 0.5f + float(i), 0.0f};
+        stack.push_back(fx.spawn_box("stacked", position, size, rigidbody_type::dynamic, 500.0f));
+    }
+    auto light = fx.spawn_box("light", {5.0f, 0.5f, 0.0f}, size, rigidbody_type::dynamic, 50.0f);
+    auto heavy = fx.spawn_box("heavy", {5.0f, 1.5f, 0.0f}, size, rigidbody_type::dynamic, 500.0f);
+    fx.begin();
+    fx.step(settle_steps);
+    for(int i = 0; i < height; ++i)
+    {
+        check_near(fx.position_of(stack[size_t(i)]).y, 0.5f + float(i), settle_tolerance * float(i + 1),
+                   name + "box " + std::to_string(i) + " of a heavy stack stays up");
+    }
+    check_near(fx.position_of(light).y, 0.5f, settle_tolerance, name + "a box under a heavier one stays on the ground");
+    check_near(fx.position_of(heavy).y, 1.5f, settle_tolerance * 2.0f, name + "the heavier one stays on it");
+}
+
 void test_damping_is_exponential(rtti::context& ctx, physics_backend_type backend)
 {
     std::printf("test_damping_is_exponential\n");
@@ -2492,6 +2573,9 @@ void test_bullet_world_stats(rtti::context& ctx)
 
 void run_backend_parity_tests(rtti::context& ctx, physics_backend_type backend)
 {
+    test_heavy_bodies_rest_on_the_ground(ctx, backend);
+    test_a_platform_lifts_heavy_bodies(ctx, backend);
+    test_heavy_stacks_stand(ctx, backend);
     test_damping_is_exponential(ctx, backend);
     test_sphere_cast_reports_the_contact(ctx, backend);
     test_scale_stretches_turned_shapes_in_the_body(ctx, backend);
