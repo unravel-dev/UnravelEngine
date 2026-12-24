@@ -290,7 +290,9 @@ auto get_free_copy_path(const fs::path& directory, const std::string& stem, cons
 
 /// Renames a C# script's class along with its file when the class still has the old file name,
 /// matching whole words only so identifiers that merely contain the name stay.
-void sync_script_class_name(const fs::path& script_path, const std::string& old_stem, const std::string& new_stem);
+/// @return Whether the script was rewritten: not when a name is no plain identifier, the script does not use the old one
+/// or the file cannot be written.
+auto sync_script_class_name(const fs::path& script_path, const std::string& old_stem, const std::string& new_stem) -> bool;
 
 /**
  * @brief Renames or moves a file or folder inside a watched data folder, as the Content Browser's
@@ -302,14 +304,25 @@ void sync_script_class_name(const fs::path& script_path, const std::string& old_
  */
 auto rename_entry(const fs::path& from, const fs::path& to, std::string* error = nullptr) -> bool;
 
+/// What duplicate_entry made.
+struct duplicate_result
+{
+    /// The copy; empty when nothing was copied.
+    fs::path copy;
+    /// Why the copy is missing or not whole, as a full sentence. Empty for a whole copy.
+    std::string error;
+    /// The scripts of a duplicated folder, which stay out of its copy: they would define their types a second time.
+    std::vector<fs::path> left_out_scripts;
+};
+
 /**
- * @brief Copies a file or folder next to itself under the first free "name (n)" name, as the
- *        Content Browser's Duplicate does.
+ * @brief Copies a file or folder next to itself, as the Content Browser's Duplicate does.
  *
- * .meta files are not copied: the watcher gives each copy a .meta, and so an id, of its own.
- * @return The copy's path; empty with @p error set when the copy fails.
+ * The copy takes the first free "name (n)" name, and each file in it the import settings of its source under an id of
+ * its own. A C# script takes the first free number after its name instead, and its class is renamed along; one that
+ * declares other types too is refused, because a copy would define them a second time.
  */
-auto duplicate_entry(const fs::path& absolute_path, std::string* error = nullptr) -> fs::path;
+auto duplicate_entry(rtti::context& ctx, const fs::path& absolute_path) -> duplicate_result;
 
 /// The project's trash: <project>/editor/trash, outside the watched data folder.
 auto get_trash_directory() -> fs::path;
@@ -324,6 +337,16 @@ auto get_trash_directory() -> fs::path;
  * @param batch Receives the batch's name, which restore_from_trash takes.
  */
 auto move_to_trash(const std::vector<fs::path>& paths, std::string& batch, std::string* error = nullptr) -> bool;
+
+/**
+ * @brief Keeps copies of files about to be replaced: copies each, with its .meta, into a new batch folder of the trash.
+ *
+ * The files stay where they are. restore_from_trash brings a copy back once the file that replaced it is gone from its
+ * place, so the asset then is what it was, under its id.
+ * @param paths Absolute paths of files inside app:/data. A path outside it copies nothing and fails the call.
+ * @param batch Receives the batch's name, which restore_from_trash takes.
+ */
+auto copy_to_trash(const std::vector<fs::path>& paths, std::string& batch, std::string* error = nullptr) -> bool;
 
 /**
  * @brief Moves a trash batch back into the data folder, each asset with its .meta.

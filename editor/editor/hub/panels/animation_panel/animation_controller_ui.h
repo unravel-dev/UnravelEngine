@@ -48,10 +48,6 @@ auto get_default_state(const animation_layer_def& layer) -> int;
 /// code points that fits.
 auto fit_text(ImFont* font, float size, const std::string& text, float max_width) -> std::string;
 
-/// A text input editing `value` in place, growing it as it is typed, so text of any length is kept
-/// whole. True when the text changed this frame.
-auto input_text_string(const char* label, std::string& value) -> bool;
-
 /// The clip's file name without extension; "None" without a clip.
 auto get_clip_label(const asset_handle<animation_clip>& clip) -> std::string;
 

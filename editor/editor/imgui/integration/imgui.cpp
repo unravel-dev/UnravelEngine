@@ -692,6 +692,43 @@ void imguiEndFrame(bgfx::ViewId id)
 
 namespace ImGui
 {
+namespace input_text_detail
+{
+/// Grows the string ImGui edits in place.
+auto resize_edited_string(ImGuiInputTextCallbackData* data) -> int
+{
+    if(data->EventFlag == ImGuiInputTextFlags_CallbackResize)
+    {
+        auto* value = static_cast<std::string*>(data->UserData);
+        value->resize(size_t(data->BufTextLen));
+        data->Buf = value->data();
+    }
+    return 0;
+}
+} // namespace input_text_detail
+
+auto InputTextString(const char* label, std::string& value, ImGuiInputTextFlags flags, const char* hint) -> bool
+{
+    flags |= ImGuiInputTextFlags_CallbackResize;
+    const auto resize = input_text_detail::resize_edited_string;
+    if(hint != nullptr)
+    {
+        return InputTextWithHint(label, hint, value.data(), value.capacity() + 1, flags, resize, &value);
+    }
+    return InputText(label, value.data(), value.capacity() + 1, flags, resize, &value);
+}
+
+auto InputTextStringMultiline(const char* label, std::string& value, ImVec2 size, ImGuiInputTextFlags flags) -> bool
+{
+    return InputTextMultiline(label,
+                              value.data(),
+                              value.capacity() + 1,
+                              size,
+                              flags | ImGuiInputTextFlags_CallbackResize,
+                              input_text_detail::resize_edited_string,
+                              &value);
+}
+
 void PushFont(Font::Enum _font)
 {
     auto font = GetFont(_font);

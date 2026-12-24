@@ -61,7 +61,9 @@ order: 10
    scene's own file (an error for a scene never saved).
 5. scene_open, scene_new_from_preset, project_open, project_create and
    project_close refuse while there are unsaved edits (scene or prefab mode):
-   save first, or pass force:true to discard them.
+   save first, or pass force:true to discard them. The project tools also
+   refuse while the Material Graph window holds an untitled graph that was
+   never saved.
 
 ## From a scene to a game
 

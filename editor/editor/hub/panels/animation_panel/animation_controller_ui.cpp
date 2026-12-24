@@ -53,31 +53,6 @@ auto get_default_state(const animation_layer_def& layer) -> int
     return find_animation_state(layer, layer.default_state);
 }
 
-namespace
-{
-/// Grows the string ImGui edits in place.
-auto resize_edited_string(ImGuiInputTextCallbackData* data) -> int
-{
-    if(data->EventFlag == ImGuiInputTextFlags_CallbackResize)
-    {
-        auto* value = static_cast<std::string*>(data->UserData);
-        value->resize(size_t(data->BufTextLen));
-        data->Buf = value->data();
-    }
-    return 0;
-}
-} // namespace
-
-auto input_text_string(const char* label, std::string& value) -> bool
-{
-    return ImGui::InputText(label,
-                            value.data(),
-                            value.capacity() + 1,
-                            ImGuiInputTextFlags_CallbackResize,
-                            resize_edited_string,
-                            &value);
-}
-
 auto fit_text(ImFont* font, float size, const std::string& text, float max_width) -> std::string
 {
     const auto get_width = [&](const std::string& candidate)

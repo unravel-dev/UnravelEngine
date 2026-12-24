@@ -425,38 +425,42 @@ auto process_drag_drop_source(entt::handle entity) -> bool
     return false;
 }
 
+/// What a row's menu or drag acts on: the selection when the row is part of it, else the row alone.
+auto get_row_targets(editing_manager& em, entt::handle entity) -> std::vector<entt::handle>
+{
+    if(em.is_selected(entity))
+    {
+        return em.try_get_selections_as_copy<entt::handle>();
+    }
+    return {entity};
+}
+
 void handle_entity_drop(rtti::context& ctx, entt::handle target_entity, entt::handle dropped_entity)
 {
     auto& em = ctx.get_cached<editing_manager>();
-
-    auto do_action = [&](entt::handle dropped)
+    // The whole drop is one undo step, however many entities it moves.
+    auto action = std::make_shared<composite_action_t>();
+    for(const auto& moved : get_row_targets(em, dropped_entity))
     {
-        auto& em = ctx.get_cached<editing_manager>();
-        auto action = std::make_shared<transform_set_parent_action_t>(dropped, dropped.get<transform_component>().get_parent(), target_entity);
-        em.push_undo_stack_enabled(true);
-        em.queue_action("", std::move(action));
-        em.pop_undo_stack_enabled();
-    };
-
-    if(em.is_selected(dropped_entity))
-    {
-        for(auto e : em.try_get_selections_as<entt::handle>())
+        if(moved && moved.all_of<transform_component>())
         {
-            if(e)
-            {
-                do_action(*e);
-            }
+            action->add_sub_action(
+                std::make_shared<transform_set_parent_action_t>(moved,
+                                                                moved.get<transform_component>().get_parent(),
+                                                                target_entity));
         }
     }
-    else
+    if(action->sub_actions.empty())
     {
-        do_action(dropped_entity);
+        return;
     }
+    const editing_manager::undo_scope undo(&em);
+    em.queue_action(target_entity ? "Set Parent" : "Remove Parent", std::move(action));
 }
 
-void handle_mesh_drop(rtti::context& ctx, const std::string& absolute_path)
+void handle_mesh_drop(rtti::context& ctx, entt::handle parent_entity, const std::string& absolute_path)
 {
-    queue_create_with_parent(ctx, entt::handle{}, "Drop Mesh",
+    queue_create_with_parent(ctx, parent_entity, "Drop Mesh",
         [absolute_path](rtti::context& ctx, scene& scn) -> entt::handle
         {
             std::string key = fs::convert_to_protocol(fs::path(absolute_path)).generic_string();
@@ -465,9 +469,9 @@ void handle_mesh_drop(rtti::context& ctx, const std::string& absolute_path)
         false);
 }
 
-void handle_prefab_drop(rtti::context& ctx, const std::string& absolute_path)
+void handle_prefab_drop(rtti::context& ctx, entt::handle parent_entity, const std::string& absolute_path)
 {
-    queue_create_with_parent(ctx, entt::handle{}, "Drop Prefab",
+    queue_create_with_parent(ctx, parent_entity, "Drop Prefab",
         [absolute_path](rtti::context& ctx, scene& scn) -> entt::handle
         {
             std::string key = fs::convert_to_protocol(fs::path(absolute_path)).generic_string();
@@ -476,8 +480,9 @@ void handle_prefab_drop(rtti::context& ctx, const std::string& absolute_path)
         false);
 }
 
-/// Takes what is dropped on the entity, or on the scene itself for a null entity. Call between
-/// a successful BeginDragDropTarget*() and EndDragDropTarget().
+/// Takes what is dropped on the entity, or on the scene itself for a null entity: it becomes the
+/// entity's child, or goes to the top level of the scene. Call between a successful
+/// BeginDragDropTarget*() and EndDragDropTarget().
 void accept_drop_payloads(rtti::context& ctx, entt::handle entity)
 {
     if(ImGui::IsDragDropPayloadBeingAccepted())
@@ -508,7 +513,7 @@ void accept_drop_payloads(rtti::context& ctx, entt::handle entity)
         if(mesh_payload != nullptr)
         {
             std::string absolute_path(reinterpret_cast<const char*>(mesh_payload->Data), std::size_t(mesh_payload->DataSize));
-            handle_mesh_drop(ctx, absolute_path);
+            handle_mesh_drop(ctx, entity, absolute_path);
         }
     }
 
@@ -519,7 +524,7 @@ void accept_drop_payloads(rtti::context& ctx, entt::handle entity)
         if(prefab_payload != nullptr)
         {
             std::string absolute_path(reinterpret_cast<const char*>(prefab_payload->Data), std::size_t(prefab_payload->DataSize));
-            handle_prefab_drop(ctx, absolute_path);
+            handle_prefab_drop(ctx, entity, absolute_path);
         }
     }
 }
@@ -777,16 +782,6 @@ auto is_prefab_instance_root(entt::handle entity) -> bool
     return entity.all_of<prefab_component>() && !is_authoring_root(entity);
 }
 
-/// What a row's menu acts on: the selection when the row is part of it, else the row alone.
-auto get_menu_targets(editing_manager& em, entt::handle entity) -> std::vector<entt::handle>
-{
-    if(em.is_selected(entity))
-    {
-        return em.try_get_selections_as_copy<entt::handle>();
-    }
-    return {entity};
-}
-
 void draw_entity_context_menu(rtti::context& ctx, imgui_panels* panels, entt::handle entity)
 {
     if(ImGui::BeginPopupContextItem("Entity Context Menu"))
@@ -814,7 +809,7 @@ void draw_entity_context_menu(rtti::context& ctx, imgui_panels* panels, entt::ha
             }
 
             auto& em = ctx.get_cached<editing_manager>();
-            const auto targets = get_menu_targets(em, entity);
+            const auto targets = get_row_targets(em, entity);
             entity_panel::draw_clipboard_menu_items(ctx, targets, entity);
 
             if(ImGui::MenuItemIcon(ICON_MDI_DELETE, "Delete", ImGui::GetKeyName(shortcuts::delete_item)))
@@ -856,14 +851,15 @@ void draw_entity_context_menu(rtti::context& ctx, imgui_panels* panels, entt::ha
                     open_prefab_of(ctx, entity);
                 }
 
-                if(ImGui::MenuItemIcon(ICON_MDI_LINK_OFF, "Unlink from Prefab"))
+                const auto unlink_problem = find_unlink_problem(entity);
+                if(ImGui::MenuItemIcon(ICON_MDI_LINK_OFF, "Unlink from Prefab", nullptr, unlink_problem.empty()))
                 {
-                    auto& em = ctx.get_cached<editing_manager>();
-                    em.queue_action("Unlink from Prefab",
-                    [entity]()
-                    {
-                        unlink_from_prefab(entity);
-                    });
+                    const editing_manager::undo_scope undo(&em);
+                    em.queue_action("Unlink from Prefab", make_unlink_action({entity}));
+                }
+                if(!unlink_problem.empty())
+                {
+                    ImGui::SetItemTooltipEx("%s", unlink_problem.c_str());
                 }
             }
         }
@@ -1070,7 +1066,7 @@ void draw_entity_name_editor(rtti::context& ctx, entt::handle entity, const ImVe
 
     auto edit_name = entity_panel::get_entity_name(entity);
     auto old_name = edit_name;
-    ImGui::InputTextWidget("##rename", edit_name, false, ImGuiInputTextFlags_AutoSelectAll);
+    ImGui::InputTextString("##rename", edit_name, ImGuiInputTextFlags_AutoSelectAll);
 
     if(ImGui::IsItemDeactivatedAfterEdit())
     {
@@ -1883,6 +1879,10 @@ auto hierarchy_panel::get_scene_display_name(const editing_manager& em, scene* t
         if (name.empty())
         {
             name = "Prefab";
+        }
+        if(em.has_unsaved_prefab_changes())
+        {
+            name.append("*");
         }
     }
     else

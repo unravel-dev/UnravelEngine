@@ -41,9 +41,11 @@ with a state. Entries in paths may be:
   (a .gltf with its .bin and texture files) so relative references stay
   intact.
 
-A file imported over an existing one replaces it in place: it reports ready
-once the reloaded asset has replaced the old one, so scene and UI show the new
-content from then on. Files no asset type imports (a glTF's .bin, a license
+A file imported over an existing one replaces it in place, under the id it has:
+it reports ready once the reloaded asset has replaced the old one, so scene and
+UI show the new content from then on. The old file, with its .meta, goes to a
+batch of the project's trash: delete the new one, then assets_restore_deleted
+brings the old one back. Files no asset type imports (a glTF's .bin, a license
 .txt) are copied too and listed with asset:false.
 
 Never copy files into the project's data directory yourself; stage downloads
@@ -58,7 +60,10 @@ inside the project).
   from under its own name; a file's to may leave out the extension. A C# script
   whose class has the file's name is renamed along.
 - assets_duplicate_batch copies files or folders next to themselves
-  ("Name (0)"); each copy gets an id of its own.
+  ("Name (0)"); each copy keeps the import settings under an id of its own. A
+  C# script becomes Name1 with its class renamed along, and is refused when the
+  file declares other types too. A folder's scripts stay out of its copy
+  (left_out_scripts).
 - assets_copy_to_project_batch [{asset, to}] copies an asset from any folder
   into the project with its import settings, under an id of its own. Assets the
   engine ships (engine:/...) are shared by every project and replaced by an

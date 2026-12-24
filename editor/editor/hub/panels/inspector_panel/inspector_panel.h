@@ -5,6 +5,8 @@
 #include <reflection/reflection.h>
 #include <editor/hub/panels/entity_panel.h>
 
+#include <memory>
+
 namespace unravel
 {
 struct inspector_context;
@@ -22,6 +24,8 @@ public:
     auto get_window_flags() const -> ImGuiWindowFlags override;
 
 private:
+    /// Lets go of the prefab whose instance was edited last: its scripts belong to the project.
+    void on_close_project(rtti::context& ctx);
     void draw_toolbar(const entt::meta_any& selected, inspector_context& inspector_ctx);
     /// Pins the inspector to the object it shows, or lets it follow the selection again.
     void draw_lock_toggle(const entt::meta_any& selected);
@@ -72,5 +76,6 @@ private:
     bool debug_{};
     ImGuiTextFilter search_;
     bool only_overridden_{};
+    std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
 };
 } // namespace unravel

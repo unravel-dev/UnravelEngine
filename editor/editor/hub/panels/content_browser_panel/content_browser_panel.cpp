@@ -223,9 +223,10 @@ namespace browser_entry
 /// A second press this soon after a double click on the same entry is not a click.
 constexpr float DOUBLE_CLICK_TIMEOUT = 0.5f;
 constexpr float RENAME_FIELD_WIDTH = 150.0f;
-constexpr size_t RENAME_BUFFER_SIZE = 64;
 
-using name_buffer_t = std::array<char, RENAME_BUFFER_SIZE>;
+/// Bytes of a file name's field, the closing zero included: as many as a file system allows in one name.
+constexpr size_t NAME_CAPACITY = 256;
+using name_buffer_t = std::array<char, NAME_CAPACITY>;
 
 /// What the user did to a grid entry this frame.
 enum class entry_action
@@ -428,6 +429,25 @@ void draw_entry_rename_popup(const content_browser_item& item,
     ImGui::EndPopup();
 }
 
+/// Duplicates an entry and says what was not copied. The failure itself is logged where it happens.
+void duplicate_entry(const fs::path& path)
+{
+    constexpr int NOTE_TOAST_MS = 6000;
+    const auto result = asset_actions::duplicate_entry(engine::context(), path);
+    if(!result.error.empty())
+    {
+        ImGui::PushNotification(ImGuiToast(ImGuiToastType_Error, NOTE_TOAST_MS, "%s", result.error.c_str()));
+    }
+    else if(!result.left_out_scripts.empty())
+    {
+        ImGui::PushNotification(ImGuiToast(ImGuiToastType_Info,
+                                           NOTE_TOAST_MS,
+                                           "The scripts of the folder were not copied (%d), because a copy would define "
+                                           "their types a second time.",
+                                           int(result.left_out_scripts.size())));
+    }
+}
+
 /// Runs the entry's action once its card, menu and popups are drawn.
 void apply_entry_action(const content_browser_item& item, entry_action action, const std::string& typed_name)
 {
@@ -460,7 +480,7 @@ void apply_entry_action(const content_browser_item& item, entry_action action, c
             run(item.on_delete);
             break;
         case entry_action::duplicate:
-            asset_actions::duplicate_entry(item.entry.entry.path());
+            duplicate_entry(item.entry.entry.path());
             break;
         case entry_action::canceled:
             run(item.on_cancel);
@@ -491,7 +511,7 @@ auto draw_item(const content_browser_item& item) -> bool
     }
     draw_content_tooltip(item);
     draw_entry_context_menu(absolute_path, item.draw_type_menu_items, interaction);
-    auto name_buffer = ImGui::CreateInputTextBuffer<RENAME_BUFFER_SIZE>(item.entry.stem);
+    auto name_buffer = ImGui::CreateInputTextBuffer<NAME_CAPACITY>(item.entry.stem);
     draw_entry_rename_popup(item, rename_pos, is_editing_label_after_create, name_buffer, interaction);
     if(item.is_loading)
     {
@@ -706,6 +726,54 @@ void draw_trash_menu()
     }
 }
 } // namespace browser_trash
+
+// The question about files an import replaces, in a namespace of its own for the unity build.
+namespace browser_import
+{
+auto make_replace_title(const std::vector<fs::path>& existing) -> std::string
+{
+    return existing.size() == 1 ? fmt::format("Replace {}?", existing.front().filename().string())
+                                : fmt::format("Replace {} files?", existing.size());
+}
+
+auto make_replace_message(const std::vector<fs::path>& existing) -> std::string
+{
+    std::vector<std::string> lines;
+    for(const auto& path : existing)
+    {
+        lines.push_back(fs::convert_to_protocol(path).generic_string());
+    }
+    return browser_trash::make_listing(lines) +
+           fmt::format("\n{} in the project already. Replace keeps the ids, so references stay, and moves the old files "
+                       "to the project's trash. Skip Existing imports only the files that are new.",
+                       existing.size() == 1 ? "This file is" : "These files are");
+}
+
+/// Copies @p files into @p target_path, asking first when files of the project would be replaced.
+void import_files(rtti::context& ctx, const std::vector<std::string>& files, const fs::path& target_path)
+{
+    const auto existing =
+        editor_actions::collect_overwritten_files(editor_actions::resolve_import_items(files, target_path));
+    if(existing.empty())
+    {
+        editor_actions::import_files(ctx, files, target_path);
+        return;
+    }
+    ImBox::ShowReplaceConfirmation(make_replace_title(existing),
+                                   make_replace_message(existing),
+                                   [&ctx, files, target_path](ImBox::ModalResult result)
+                                   {
+                                       if(result == ImBox::ModalResult::Replace)
+                                       {
+                                           editor_actions::import_files(ctx, files, target_path);
+                                       }
+                                       else if(result == ImBox::ModalResult::SkipExisting)
+                                       {
+                                           editor_actions::import_files(ctx, files, target_path, true, import_existing::skip);
+                                       }
+                                   });
+}
+} // namespace browser_import
 
 // Make Destructible of a model's right-click menu, in a namespace of its own for the unity build.
 namespace browser_destructible
@@ -1583,7 +1651,7 @@ void content_browser_panel::on_import(rtti::context& ctx, const std::vector<std:
     parent_->get_packages_panel().open_imports(ctx, package_files);
     if(!files.empty())
     {
-        editor_actions::import_files(ctx, files, target_path, true);
+        browser_import::import_files(ctx, files, target_path);
     }
 }
 

@@ -2,6 +2,8 @@
 
 #include <editor/editing/create_scene_modal.h>
 #include <editor/editing/editing_manager.h>
+#include <editor/hub/hub.h>
+#include <editor/hub/panels/material_graph_panel/material_graph_panel.h>
 #include <editor/system/mcp_manager.h>
 #include <editor/system/project_manager.h>
 #include <engine/defaults/defaults.h>
@@ -57,6 +59,20 @@ auto compat_refusal(const fs::path& project_path, const project_manager::project
                    "downgrade:true.";
     }
     return {};
+}
+
+/// Lets go of the unsaved work the open project ends with: what release_unsaved_work does for the scene and the
+/// prefab, and the untitled graph of the Material Graph window, which only the project's end takes away.
+auto release_project_work(rtti::context& ctx, bool discard, std::string& error) -> bool
+{
+    // Asked first: a refusal changes nothing.
+    if(!discard && ctx.get_cached<hub>().get_panels().get_material_graph_panel().has_unsaved_untitled_graph())
+    {
+        error = "The Material Graph window holds an untitled graph that was never saved: save it there first or pass "
+                "force:true to discard it";
+        return false;
+    }
+    return release_unsaved_work(ctx, discard, error);
 }
 
 /// How long game_data_delete waits for its deletes by default, and at most.
@@ -188,7 +204,7 @@ void register_project_tools(mcp_tool_registry& registry)
              "scenes_not_opened says why the scene the project had open, or its startup scene, was refused (one a "
              "newer engine saved, say); a scene seeded from preset then takes its place.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"path":{"type":"string","description":"Absolute project folder"},"recent":{"type":"boolean","description":"Open the most recent project"},"recent_index":{"type":"integer","minimum":0},"preset":{"type":"string","enum":)json" + strings_to_json_array(get_scene_preset_names()) + R"json(,"description":"Scene seeded when the project has none; default medium"},"upgrade":{"type":"boolean","default":false,"description":"Open a legacy folder without project.cfg (project.cfg and the project folders are written into it), or a project saved by an older engine"},"downgrade":{"type":"boolean","default":false,"description":"Open a project saved by a newer engine"},"force":{"type":"boolean","default":false,"description":"Discard unsaved scene and prefab edits"}}})json",
+             R"json({"type":"object","properties":{"path":{"type":"string","description":"Absolute project folder"},"recent":{"type":"boolean","description":"Open the most recent project"},"recent_index":{"type":"integer","minimum":0},"preset":{"type":"string","enum":)json" + strings_to_json_array(get_scene_preset_names()) + R"json(,"description":"Scene seeded when the project has none; default medium"},"upgrade":{"type":"boolean","default":false,"description":"Open a legacy folder without project.cfg (project.cfg and the project folders are written into it), or a project saved by an older engine"},"downgrade":{"type":"boolean","default":false,"description":"Open a project saved by a newer engine"},"force":{"type":"boolean","default":false,"description":"Discard unsaved scene and prefab edits and an untitled graph of the Material Graph window"}}})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -272,7 +288,7 @@ void register_project_tools(mcp_tool_registry& registry)
                      {
                          return {.text = refusal, .is_error = true};
                      }
-                     if(!release_unsaved_work(ctx, force, error))
+                     if(!release_project_work(ctx, force, error))
                      {
                          return {.text = error, .is_error = true};
                      }
@@ -323,7 +339,7 @@ void register_project_tools(mcp_tool_registry& registry)
              "instructions. version_control git (the default) also writes a .gitignore file; it does "
              "not create a repository. Use project_open for a project that already exists.",
          .input_schema_json =
-             R"json({"type":"object","properties":{"path":{"type":"string","description":"Absolute directory for the new project"},"preset":{"type":"string","enum":)json" + strings_to_json_array(get_scene_preset_names()) + R"json(,"description":"Scene seeded into the new project; default medium"},"version_control":{"type":"string","enum":["none","git"],"description":"Version control the new project is set up for; default git"},"force":{"type":"boolean","default":false,"description":"Discard unsaved scene and prefab edits in the open project"}},"required":["path"]})json",
+             R"json({"type":"object","properties":{"path":{"type":"string","description":"Absolute directory for the new project"},"preset":{"type":"string","enum":)json" + strings_to_json_array(get_scene_preset_names()) + R"json(,"description":"Scene seeded into the new project; default medium"},"version_control":{"type":"string","enum":["none","git"],"description":"Version control the new project is set up for; default git"},"force":{"type":"boolean","default":false,"description":"Discard unsaved scene and prefab edits and an untitled graph of the Material Graph window in the open project"}},"required":["path"]})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -378,7 +394,7 @@ void register_project_tools(mcp_tool_registry& registry)
                          return {.text = create_error + (has_files ? " (project_open opens an existing project)" : ""),
                                  .is_error = true};
                      }
-                     if(!release_unsaved_work(ctx, force, error))
+                     if(!release_project_work(ctx, force, error))
                      {
                          return {.text = error, .is_error = true};
                      }
@@ -410,10 +426,10 @@ void register_project_tools(mcp_tool_registry& registry)
 
     registry.add(
         {.name = "project_close",
-         .description = "Close the current project. Refuses when the scene or prefab has unsaved edits, "
-                        "unless force:true discards them.",
+         .description = "Close the current project. Refuses while the scene or prefab has unsaved edits, or the Material "
+                        "Graph window holds an untitled graph that was never saved, unless force:true discards them.",
          .input_schema_json =
-             R"({"type":"object","properties":{"force":{"type":"boolean","default":false,"description":"Discard unsaved scene and prefab edits"}}})",
+             R"({"type":"object","properties":{"force":{"type":"boolean","default":false,"description":"Discard unsaved scene and prefab edits and an untitled graph of the Material Graph window"}}})",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
          {
@@ -435,7 +451,7 @@ void register_project_tools(mcp_tool_registry& registry)
 
              bool force = false;
              read_bool(args, "force", force);
-             if(!release_unsaved_work(ctx, force, error))
+             if(!release_project_work(ctx, force, error))
              {
                  return {.text = error, .is_error = true};
              }

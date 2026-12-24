@@ -98,6 +98,8 @@ struct transform_set_parent_action_t : crtp_meta_type<transform_set_parent_actio
     entt::uhandle entity{};
     entt::uhandle old_parent{};
     entt::uhandle new_parent{};
+    /// The place among its siblings the entity had before the move.
+    size_t old_sibling_index{};
     /// What the move meant for the prefabs involved, so undo can put it back.
     prefab_reparent_record prefab_record{};
 

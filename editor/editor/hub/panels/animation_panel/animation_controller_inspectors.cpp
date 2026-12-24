@@ -94,7 +94,7 @@ auto draw_name_field(const std::string& current, const std::function<const char*
     // The current name goes in every frame; the field puts the typed text back into the buffer
     // while it is active, and the final text on the frame its edit ends.
     std::string text = current;
-    input_text_string("##name", text);
+    ImGui::InputTextString("##name", text);
     if(ImGui::IsItemActive() || ImGui::IsItemDeactivated())
     {
         name_field.buffer = text;

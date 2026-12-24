@@ -13,7 +13,8 @@
  *     whole name;
  *   - a file whose extension has no mapping gets no callback;
  *   - a dotted directory is handled by the directory mapping;
- *   - a created or modified file's callback names the synced entries changed in the same batch.
+ *   - a created or modified file's callback names the synced entries changed in the same batch;
+ *   - a file moved into a new folder finds the folder of its synced entry made.
  *
  * Environment: UNRAVEL_FS_SYNCER_TEST_DIR overrides the scratch folder.
  */
@@ -25,6 +26,7 @@
 #include <filesystem/watcher.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -230,10 +232,61 @@ void test_same_batch_changes()
     fs::remove_all(root, err);
 }
 
+/// The editor moves the synced entry of a file that moved: the folder it goes to has to be there.
+void test_move_into_new_folder()
+{
+    const fs::path root = get_run_root();
+    const fs::path data = root / "data";
+    const fs::path synced = root / "meta";
+    write_file(data / "moved.png");
+    write_file(synced / "moved.png.meta");
+
+    std::atomic<bool> is_listed{false};
+    std::atomic<bool> is_renamed{false};
+    std::atomic<bool> is_moved{false};
+    const auto on_file =
+        [&](const std::string&, const fs::path&, const std::vector<fs::path>&, bool, const std::vector<fs::path>&)
+    {
+        is_listed = true;
+    };
+    const auto on_renamed = [&](const std::string&, const auto&, const auto& synced_entries)
+    {
+        fs::error_code err;
+        fs::rename(synced_entries.front().first, synced_entries.front().second, err);
+        is_moved = !err;
+        is_renamed = true;
+    };
+    const auto wait_for = [](const std::atomic<bool>& flag)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + EVENT_TIMEOUT;
+        while(!flag && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(POLL_STEP);
+        }
+        return flag.load();
+    };
+
+    fs::syncer syncer;
+    syncer.set_mapping(".png", {".meta"}, on_file, on_file, nullptr, on_renamed);
+    syncer.sync(data, synced);
+    check(wait_for(is_listed), "the file is listed");
+    fs::error_code err;
+    {
+        fs::watcher::scoped_pause pause;
+        fs::create_directories(data / "New", err);
+        fs::rename(data / "moved.png", data / "New" / "moved.png", err);
+    }
+    check(wait_for(is_renamed), "the move is reported as one");
+    syncer.unsync();
+    check(is_moved && fs::exists(synced / "New" / "moved.png.meta", err), "its synced entry moves into the new folder");
+    fs::remove_all(root, err);
+}
+
 void run_fs_syncer_suite(rtti::context& /*ctx*/)
 {
     RUN_CASE(test_dotted_names());
     RUN_CASE(test_same_batch_changes());
+    RUN_CASE(test_move_into_new_folder());
 }
 
 } // namespace

@@ -285,7 +285,7 @@ auto draw_preset_row(resolution& preset, bool is_built_in, bool is_editable, boo
 
     ImGui::TableNextColumn();
     ImGui::SetNextItemWidth(-FLT_MIN);
-    add_edit(result, ImGui::InputTextWidget<128>("##name", preset.name));
+    add_edit(result, ImGui::InputTextString("##name", preset.name));
 
     ImGui::TableNextColumn();
     result |= draw_device_combo(preset);

@@ -5,6 +5,7 @@
 #include <editor/editing/editing_manager.h>
 #include <editor/editing/editor_actions.h>
 #include <editor/events.h>
+#include <editor/imgui/integration/imgui_messagebox.h>
 #include <editor/imgui/integration/imgui_notify.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>
 #include <editor/imgui/integration/fonts/icons/icons_material_design_icons.h>
@@ -160,19 +161,6 @@ auto get_resolved_input_type(const material_graph_compile_result& compiled, size
     return pin.type == material_value_type::dynamic ? material_value_type::float1 : pin.type;
 }
 
-/// A text field editing @p value through a buffer. True when the text changed this frame.
-auto input_text(const char* label, std::string& value, ImGuiInputTextFlags flags = 0, const char* hint = nullptr) -> bool
-{
-    std::array<char, 512> buffer{};
-    value.copy(buffer.data(), buffer.size() - 1);
-    const bool edited = hint ? ImGui::InputTextWithHint(label, hint, buffer.data(), buffer.size(), flags)
-                             : ImGui::InputText(label, buffer.data(), buffer.size(), flags);
-    if(edited)
-    {
-        value = buffer.data();
-    }
-    return edited;
-}
 } // namespace
 
 material_graph_panel::material_graph_panel(imgui_panels* parent) : parent_(parent)
@@ -666,6 +654,34 @@ void material_graph_panel::sync_with_asset()
 auto material_graph_panel::has_unsaved_untitled_graph() const -> bool
 {
     return dirty_ && path_.empty();
+}
+
+void material_graph_panel::prompt_save_untitled(const std::function<void()>& on_continue)
+{
+    if(edit_open_)
+    {
+        apply_edit(true, false);
+    }
+    if(!has_unsaved_untitled_graph())
+    {
+        on_continue();
+        return;
+    }
+    ImBox::ShowSaveConfirmation("Save material graph?",
+                                "The material graph \"" + name_ +
+                                    "\" was never saved. Do you want to save it as an asset of the project?",
+                                [this, on_continue](ImBox::ModalResult result)
+                                {
+                                    if(result == ImBox::ModalResult::Save)
+                                    {
+                                        save();
+                                    }
+                                    const bool is_settled = result == ImBox::ModalResult::DontSave || !has_unsaved_untitled_graph();
+                                    if(result != ImBox::ModalResult::Cancel && is_settled)
+                                    {
+                                        on_continue();
+                                    }
+                                });
 }
 
 auto material_graph_panel::confirm_discard() -> bool
@@ -1782,7 +1798,7 @@ void material_graph_panel::draw_setting(material_graph_node& node, const materia
         }
         case material_setting_kind::text:
         case material_setting_kind::swizzle:
-            if(input_text("##text", value, setting.kind == material_setting_kind::swizzle ? ImGuiInputTextFlags_CharsNoBlank : 0, node.id.c_str()))
+            if(ImGui::InputTextString("##text", value, setting.kind == material_setting_kind::swizzle ? ImGuiInputTextFlags_CharsNoBlank : 0, node.id.c_str()))
             {
                 set_material_graph_setting(node, setting.name, value);
             }
@@ -2282,13 +2298,8 @@ void material_graph_panel::draw_comment_details()
     ImGui::PushFont(ImGui::Font::Bold);
     ImGui::TextUnformatted(ICON_MDI_COMMENT_TEXT_OUTLINE " Comment");
     ImGui::PopFont();
-    std::array<char, 1024> buffer{};
-    comment.text.copy(buffer.data(), buffer.size() - 1);
-    if(ImGui::InputTextMultiline("##comment", buffer.data(), buffer.size(), ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 6.0f)))
-    {
-        comment.text = buffer.data();
-    }
-    if(ImGui::IsItemEdited())
+    const ImVec2 size(-FLT_MIN, ImGui::GetTextLineHeight() * 6.0f);
+    if(ImGui::InputTextStringMultiline("##comment", comment.text, size))
     {
         begin_edit();
         apply_edit(false, false);

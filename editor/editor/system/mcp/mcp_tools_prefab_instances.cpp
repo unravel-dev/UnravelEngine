@@ -616,7 +616,7 @@ void register_prefab_instance_tools(mcp_tool_registry& registry)
          .description =
              "Unlink prefab instances: each stays as plain entities with every value it has now, no longer "
              "following its prefab (the hierarchy's Unlink from Prefab). Instance roots only; an instance "
-             "nested in another is unlinked inside that prefab (prefab_open). One undo step.",
+             "another prefab supplies is unlinked inside that prefab (prefab_open). One undo step.",
          .input_schema_json =
              R"json({"type":"object","properties":{"entity_ids":{"type":"array","minItems":1,"items":{"type":"string"},"description":"Instance roots"}},"required":["entity_ids"]})json",
          .handler =
@@ -631,43 +631,13 @@ void register_prefab_instance_tools(mcp_tool_registry& registry)
              }
              for(auto entity : entities)
              {
-                 const auto id = entity_id_string(entity);
-                 if(!entity.all_of<prefab_component>() || is_authoring_root(entity))
+                 if(const auto problem = find_unlink_problem(entity); !problem.empty())
                  {
-                     return {.text = "Not a prefab instance root: " + id, .is_error = true};
-                 }
-                 if(prefab_override_context::find_prefab_root_entity(parent_of(entity)))
-                 {
-                     return {.text = id + " is nested in another instance; unlink it inside that prefab (prefab_open)",
+                     return {.text = fmt::format("{}: {} Nothing was unlinked.", entity_id_string(entity), problem),
                              .is_error = true};
                  }
              }
-             auto snapshots = std::make_shared<std::vector<entity_subtree_snapshot>>();
-             std::vector<entt::uhandle> targets;
-             for(auto entity : entities)
-             {
-                 snapshots->push_back(entity_subtree_snapshot::capture(entity));
-                 targets.push_back(entt::make_uhandle(entity));
-             }
-             ctx.get_cached<editing_manager>().do_action(
-                 "MCP Unlink Prefab Instances",
-                 [targets]()
-                 {
-                     for(const auto& target : targets)
-                     {
-                         if(auto entity = target.resolve())
-                         {
-                             unlink_from_prefab(entity);
-                         }
-                     }
-                 },
-                 [snapshots]()
-                 {
-                     for(const auto& snapshot : *snapshots)
-                     {
-                         snapshot.restore();
-                     }
-                 });
+             ctx.get_cached<editing_manager>().do_action("MCP Unlink Prefab Instances", make_unlink_action(entities));
              return {.text = fmt::format(R"({{"ok":true,"unlinked":{}}})", entities.size()), .is_error = false};
          },
          .mutates_scene = true});

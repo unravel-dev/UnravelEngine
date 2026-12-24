@@ -11,6 +11,7 @@
 #include <editor/assets/asset_actions.h>
 #include <editor/editing/editing_manager.h>
 #include <editor/editing/editor_actions.h>
+#include <editor/events.h>
 #include <editor/imgui/integration/imgui.h>
 #include <editor/imgui/integration/imgui_style.h>
 #include <engine/ecs/components/prefab_component.h>
@@ -107,6 +108,7 @@ void inspector_panel::init(rtti::context& ctx)
     ctx.add<inspector_context>();
     ctx.add<prefab_override_context>();
     ctx.add<property_override_view>();
+    ctx.get_cached<ui_events>().on_close_project.connect(sentinel_, this, &inspector_panel::on_close_project);
 }
 
 void inspector_panel::deinit(rtti::context& ctx)
@@ -116,6 +118,12 @@ void inspector_panel::deinit(rtti::context& ctx)
     ctx.remove<inspector_context>();
     ctx.remove<prefab_override_context>();
     ctx.remove<property_override_view>();
+}
+
+void inspector_panel::on_close_project(rtti::context& ctx)
+{
+    end_inspection(ctx);
+    ctx.get_cached<prefab_override_context>().prefab_scene.unload();
 }
 
 auto inspector_panel::get_window_flags() const -> ImGuiWindowFlags

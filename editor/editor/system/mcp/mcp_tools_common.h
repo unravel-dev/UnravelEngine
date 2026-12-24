@@ -641,7 +641,7 @@ inline auto active_scene_status_json(rtti::context& ctx) -> std::string
                        make_json_string(scn->tag),
                        make_json_string(source),
                        entity_count,
-                       bool_to_json(em.has_unsaved_changes()),
+                       bool_to_json(em.has_unsaved_work()),
                        make_json_string(phase));
 }
 

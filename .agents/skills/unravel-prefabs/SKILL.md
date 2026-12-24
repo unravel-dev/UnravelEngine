@@ -102,7 +102,7 @@ editor syncs nested instances on every load.
 |-----------|----------|---------------------------|
 | Revert | `revert_local_changes` | Drops the instance's `local`; containing documents' statements and added entities stay |
 | Apply | `apply_instance_to_prefab` | Statements about nested content become the document's; statements about own content become content; the nested root's own placement override stays. The caller syncs (`editing_manager::sync_after_override_change`) |
-| Unlink | `unlink_from_prefab` | Removing the root's `prefab_component` strips prefab ids down its subtree |
+| Unlink | `make_unlink_action`, once `find_unlink_problem` is empty | Removing the root's `prefab_component` strips prefab ids down its subtree; undo rebuilds the subtree from a snapshot. Never for content a container supplies: its next sync adds that again |
 | Reparent inside one instance | `prefab_override_context::mark_entity_reparented` | Parent and placement as overrides on the nearest root's `local` |
 | Reparent out of the supplying instance | same | Removals on each instance that supplied a part; the moved subtree becomes scene content, ids and slots dropped |
 | Reparent into an instance from outside | - | Nothing: it is an addition |

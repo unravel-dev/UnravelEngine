@@ -88,7 +88,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `shadow caching` | what shadow map caching keys on outside the shadow pass |
 | `cascade placement` | where a directional light's cascades sit (`shadow::place_cascades`): steady sizes and grids, full coverage |
 | `pre-exposure` | the view pre-exposure's GPU share and uniform layout |
-| `fog` | height fog document round trip, volume blending, fog pass parameters, froxel grids |
+| `fog` | height fog document round trip, volume blending (effects fading with their volume, turned boxes), fog pass parameters, froxel grids |
 | `decals` | Decal components: lifetime and fades, box, placement on a surface, receivers |
 | `translucency` | which surfaces the translucency pass draws, their order, a model's Sort Priority, its GI points |
 | `reflection probe bakes` | how probe bakes share a frame's faces (`probe_face_budget`) |
@@ -135,7 +135,8 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `generated assets` | files an import writes beside its source (a model's default materials) |
 | `compile gate` | compiles of one compiled file never run together; a request during a compile makes it run again |
 | `compile failures` | the record of failed compiles the Content Browser and the editor's tools read |
-| `compiled documents` | scenes and prefabs compiled to binary documents, once per change |
+| `compiled documents` | scenes and prefabs compiled to binary documents, once per change; UI documents that are empty or cannot be read |
+| `script source types` | `editor/core/asset_compiler/script_source_types.h`: the types a script file declares, renamed for a copy of it |
 | `audio clip encoding` | compiled clips keep the source codec; the deploy's asset index filter |
 | `video clip import` | the MP4 / MOV reader on files built in memory, the compiled clip and its data file, a browser build's clip |
 | `video playback` | a video stream's clock and the batches it hands the decoder, why a device cannot play a clip, the Video Player's settings (no decoding here: check pictures in a running editor and a web build) |
@@ -149,6 +150,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `fs mirror` | `fs::mirror_directory`, `copy_file_if_changed`, shared reads during a replace |
 | `fs syncer` | `fs::syncer` mapping of the meta and compiled trees |
 | `fs watcher` | created / modified / removed / renamed reporting, pause, filters |
+| `system trash` | files and folders moved to the system's trash; the move itself runs on Linux only, into a home of its own |
 | `user protocols` | the `user:` and `cache:` protocols |
 | `saves` | the files a player keeps: preferences, save slots, the atomic writer and its queue |
 
@@ -218,7 +220,7 @@ output of a suite that did not pass, and a table, slowest first, at the end.
 | `input states` | key and button states between frames, positions in scaled windows |
 | `input touch` | touches frame by frame (`Input.GetTouch`) |
 | `input cursor` | the cursor lock and visibility hold |
-| `input virtual controls` | the virtual gamepad and pointer zones |
+| `input virtual controls` | the virtual gamepad and pointer zones, dead zones, opposing keys and bindings read together |
 | `ui document order` | draw and input order of screen-space documents |
 | `ui system lifecycle` | the UI system outside its initialised lifetime |
 

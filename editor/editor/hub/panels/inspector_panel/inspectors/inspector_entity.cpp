@@ -1295,7 +1295,7 @@ auto render_entity_header(rtti::context& ctx, entt::handle data, prefab_override
             ImGui::SetNextItemWidth(-1.0f);
             
             auto old_name = tag_comp->name;
-            if(ImGui::InputTextWidget("##name", tag_comp->name, false))
+            if(ImGui::InputTextString("##name", tag_comp->name))
             {
                 result.changed = true;
                 result.edit_finished = true;

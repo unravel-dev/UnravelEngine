@@ -15,6 +15,8 @@ struct editing_action_t : crtp_meta_type<editing_action_t>
     bool undoable{false};
     std::string name{};
     uint64_t execution_count{0};
+    /// It ran in prefab mode, so it edited the open prefab and not the scene.
+    bool edits_prefab{false};
 
     virtual auto get_name() const -> const std::string& { return name; }
     virtual void do_action() = 0;

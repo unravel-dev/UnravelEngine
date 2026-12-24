@@ -305,42 +305,16 @@ auto list_imported_files(const import_files_result& result) -> std::vector<impor
     return files;
 }
 
-/// The keys of the existing files an import of @p items overwrites: a directory copies its whole
-/// tree onto its destination, so each of its files lands at the same relative path there.
+/// The keys of the existing files an import of @p items replaces.
 auto collect_overwritten_keys(const std::vector<import_files_item>& items) -> std::vector<std::string>
 {
     std::vector<std::string> keys;
-    const auto meta_ext = ex::get_meta_format();
-    auto add_existing = [&](const fs::path& dest)
+    for(const auto& file : editor_actions::collect_overwritten_files(items))
     {
-        // An error code of its own: the directory walk below stops on any error in ec.
-        fs::error_code status_ec;
-        if(dest.extension().generic_string() == meta_ext || !fs::is_regular_file(dest, status_ec))
-        {
-            return;
-        }
-        auto key = fs::convert_to_protocol(dest).generic_string();
+        auto key = fs::convert_to_protocol(file).generic_string();
         if(!key.empty())
         {
             keys.push_back(std::move(key));
-        }
-    };
-    for(const auto& item : items)
-    {
-        if(!item.is_directory)
-        {
-            add_existing(item.dest_path);
-            continue;
-        }
-        const fs::path source_root(item.source_path);
-        const fs::path dest_root(item.dest_path);
-        fs::error_code ec;
-        for(fs::recursive_directory_iterator it(source_root, ec), end; it != end && !ec; it.increment(ec))
-        {
-            if(it->is_regular_file(ec))
-            {
-                add_existing(dest_root / it->path().lexically_relative(source_root));
-            }
         }
     }
     return keys;
@@ -919,8 +893,10 @@ void register_asset_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "assets_duplicate_batch",
          .description =
-             "Copy assets or folders next to themselves under the first free \"name (n)\" name; each copy gets an "
-             "id of its own. assets: keys or paths relative to app:/data. Waits up to wait_ms (default 15000; 0: "
+             "Copy assets or folders next to themselves under the first free \"name (n)\" name; each copy keeps the "
+             "import settings under an id of its own. A C# script becomes name1, name2, ... with its class renamed "
+             "along, and is refused when it declares other types too. A folder's scripts stay out of its copy and "
+             "are listed in left_out_scripts. assets: keys or paths relative to app:/data. Waits up to wait_ms (default 15000; 0: "
              "no wait) for the copies to load.",
          .input_schema_json =
              R"json({"type":"object","properties":{"assets":{"type":"array","items":{"type":"string"},"minItems":1},"wait_ms":{"type":"integer","minimum":0,"maximum":15000}},"required":["assets"]})json",
@@ -940,6 +916,7 @@ void register_asset_tools(mcp_tool_registry& registry)
                  std::string source;
                  std::string copy;
                  std::string error;
+                 std::vector<std::string> left_out_scripts;
              };
              auto outcomes = mcp.invoke_on_main(
                  [&ctx, references]() -> std::vector<outcome_t>
@@ -952,9 +929,15 @@ void register_asset_tools(mcp_tool_registry& registry)
                          {
                              continue;
                          }
-                         const auto copy = asset_actions::duplicate_entry(fs::absolute(fs::resolve_protocol(outcome.source)),
-                                                                          &outcome.error);
-                         outcome.copy = copy.empty() ? std::string{} : fs::convert_to_protocol(copy).generic_string();
+                         const auto result =
+                             asset_actions::duplicate_entry(ctx, fs::absolute(fs::resolve_protocol(outcome.source)));
+                         outcome.error = result.error;
+                         outcome.copy = result.copy.empty() ? std::string{}
+                                                            : fs::convert_to_protocol(result.copy).generic_string();
+                         for(const auto& path : result.left_out_scripts)
+                         {
+                             outcome.left_out_scripts.push_back(fs::convert_to_protocol(path).generic_string());
+                         }
                      }
                      return results;
                  });
@@ -977,12 +960,15 @@ void register_asset_tools(mcp_tool_registry& registry)
              {
                  const auto& outcome = (*outcomes)[i];
                  ok_count += outcome.error.empty() ? 1 : 0;
-                 results += fmt::format(R"({}{{"ok":{},"source":{},"copy":{}{}{}}})",
+                 results += fmt::format(R"({}{{"ok":{},"source":{},"copy":{}{}{}{}}})",
                                         i > 0 ? "," : "",
                                         bool_to_json(outcome.error.empty()),
                                         make_json_string(outcome.source.empty() ? references[i] : outcome.source),
                                         make_json_string(outcome.copy),
                                         report.state_fields[i],
+                                        outcome.left_out_scripts.empty()
+                                            ? ""
+                                            : R"(,"left_out_scripts":)" + strings_to_json_array(outcome.left_out_scripts),
                                         outcome.error.empty() ? "" : R"(,"error":)" + make_json_string(outcome.error));
              }
              results += "]";
@@ -1101,8 +1087,9 @@ void register_asset_tools(mcp_tool_registry& registry)
              "Import absolute paths of files or directories outside the project into folder (an app:/data/... key "
              "or a path relative to app:/data). Directories copy recursively: pass one directory per multi-file "
              "model (.gltf + .bin + textures). Waits up to wait_ms (default 15000; 0: no wait) for the assets to "
-             "load, each with a state (ready, loading, failed with the compile's errors); a file copied over an existing asset is ready "
-             "once its reload has replaced the old one. Files no asset type reads (a .bin, a .txt) are copied and "
+             "load, each with a state (ready, loading, failed with the compile's errors); a file copied over an existing asset keeps "
+             "that asset's id, is ready once its reload has replaced the old one, and the old file goes to the "
+             "project's trash. Files no asset type reads (a .bin, a .txt) are copied and "
              "listed with asset:false.",
          .input_schema_json =
              R"json({"type":"object","properties":{"paths":{"type":"array","minItems":1,"items":{"type":"string"}},"folder":{"type":"string"},"wait_ms":{"type":"integer","minimum":0,"maximum":60000}},"required":["paths","folder"]})json",

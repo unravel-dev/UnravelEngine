@@ -7,6 +7,7 @@
 #include <editor/imgui/integration/imgui_notify.h>
 #include <editor/system/project_manager.h>
 #include <filedialog/filedialog.h>
+#include <filesystem/system_trash.h>
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
 #include <imgui_widgets/tooltips.h>
@@ -93,14 +94,14 @@ void start_page::draw_create_project_view(rtti::context& ctx)
     draw_form_label("Project Name");
     widgets::push_field_style();
     ImGui::SetNextItemWidth(form_width);
-    ImGui::InputTextWidget("##project_name", new_project_name_, false);
+    ImGui::InputTextString("##project_name", new_project_name_);
     widgets::pop_field_style();
     draw_form_gap();
     draw_form_label("Location");
     const float browse_size = widgets::get_button_height();
     widgets::push_field_style();
     ImGui::SetNextItemWidth(form_width - browse_size - spacing);
-    ImGui::InputTextWidget("##project_directory", new_project_directory_, false);
+    ImGui::InputTextString("##project_directory", new_project_directory_);
     widgets::pop_field_style();
     ImGui::SameLine();
     if(widgets::draw_icon_toggle("##pick_directory", ICON_MDI_FOLDER_OPEN_OUTLINE, true, "Browse for a folder..."))
@@ -155,7 +156,7 @@ void start_page::draw_create_project_view(rtti::context& ctx)
 void start_page::draw_remove_project_view(rtti::context& ctx)
 {
     const project_entry* entry = find_project(project_to_remove_);
-    const bool wants_back = draw_sub_page_header("Remove Project", "Take the project off the list, or delete it from the disk as well.");
+    const bool wants_back = draw_sub_page_header("Remove Project", "Take the project off the list, or move its folder to the trash as well.");
     if(wants_back || entry == nullptr)
     {
         show_view(view_state::projects);
@@ -179,15 +180,17 @@ void start_page::draw_remove_project_view(rtti::context& ctx)
     }
     ImGui::SetItemTooltipEx("%s", "Take it off the list. The project folder stays untouched.");
     ImGui::SameLine();
-    if(widgets::draw_button(ICON_MDI_DELETE_OUTLINE "  Delete Folder", widgets::button_kind::danger))
+    if(widgets::draw_button(ICON_MDI_DELETE_OUTLINE "  Move Folder to Trash", widgets::button_kind::danger))
     {
-        // A folder that could not be deleted (a file in use) stays on the list, so it can be found again.
-        fs::error_code error;
-        fs::remove_all(fs::path(path), error);
-        if(error)
+        // A folder that could not be moved (a file in use) stays on the list, so it can be found again.
+        std::string error;
+        if(!fs::move_to_system_trash(fs::path(path), error))
         {
-            APPLOG_ERROR("Could not delete the project folder {}: {}", path, error.message());
-            ImGui::PushNotification(ImGuiToast(ImGuiToastType_Error, FORMS_VIEW_ERROR_TOAST_MILLISECONDS, "Could not delete the project folder."));
+            APPLOG_ERROR("The project folder {} was not moved to the trash. {}", path, error);
+            ImGui::PushNotification(ImGuiToast(ImGuiToastType_Error,
+                                               FORMS_VIEW_ERROR_TOAST_MILLISECONDS,
+                                               "The project folder was not moved to the trash. %s",
+                                               error.c_str()));
         }
         else
         {
@@ -196,7 +199,7 @@ void start_page::draw_remove_project_view(rtti::context& ctx)
         show_view(view_state::projects);
         return;
     }
-    ImGui::SetItemTooltipEx("%s", "DANGER: permanently deletes the project folder and everything in it.");
+    ImGui::SetItemTooltipEx("%s", "Move the project folder, with everything in it, to the trash of your system. It can be restored from there.");
     ImGui::SameLine();
     if(widgets::draw_button("Cancel", widgets::button_kind::secondary))
     {

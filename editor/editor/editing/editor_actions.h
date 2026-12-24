@@ -70,6 +70,15 @@ struct import_files_item
     bool is_directory{false};
 };
 
+/// What an import does with a file that exists at its destination.
+enum class import_existing : uint8_t
+{
+    /// Replaces it under the id it has. The project's trash keeps a copy of the replaced file.
+    replace,
+    /// Leaves it as it is and imports the others.
+    skip,
+};
+
 /**
  * @brief Batch import result: resolved items plus one future for the whole copy job.
  *
@@ -179,7 +188,21 @@ struct editor_actions
         -> bool;
     static auto save_scene(rtti::context& ctx) -> bool;
     static auto save_scene_as(rtti::context& ctx) -> bool;
+    /**
+     * @brief Asks to save the changes of the open scene, and of the prefab open in prefab mode, before something takes
+     * the scene's place, then calls @p on_continue: at once when nothing is unsaved, else once the user saved or chose
+     * not to. It is not called when the user cancels or a save fails, which leaves everything as it is.
+     * @return False in play mode, where @p on_continue runs without a question; the play scene is never saved.
+     */
     static auto prompt_save_scene(rtti::context& ctx, const std::function<void()>& on_continue) -> bool;
+
+    /**
+     * @brief Asks to save everything an end of the project's session would lose, then calls @p on_continue as
+     * prompt_save_scene does: ends play first, so the edited scene is back with its unsaved changes, then asks about
+     * the untitled graph of the Material Graph window and about the scene. For quitting, restarting, and closing or
+     * reloading the project.
+     */
+    static void prompt_save_before_leaving(rtti::context& ctx, const std::function<void()>& on_continue);
 
     /**
      * @brief Non-modal scene load (shared by File menu + MCP). Clears edit state, loads asset,
@@ -209,7 +232,10 @@ struct editor_actions
 
     static auto close_project(rtti::context& ctx) -> bool;
     static auto reload_project(rtti::context& ctx) -> bool;
-    static auto restart_editor(rtti::context& ctx) -> bool;
+    /// Restarts the editor once the unsaved work is dealt with (prompt_save_before_leaving). Not while a deploy runs.
+    static void restart_editor(rtti::context& ctx);
+    /// Quits the editor once the unsaved work is dealt with (prompt_save_before_leaving). Not while a deploy runs.
+    static void quit_editor(rtti::context& ctx);
 
     /**
      * @brief Saves the prefab open in prefab mode and leaves prefab mode, then saves the open scene as save_scene
@@ -491,10 +517,13 @@ struct editor_actions
 
     /**
      * @brief Where import_files copies each of @p paths: target_path / the source's file name,
-     * a directory with its whole tree. Nothing is copied.
+     * a directory with its whole tree. A source that is its own destination is left out. Nothing is copied.
      */
     static auto resolve_import_items(const std::vector<std::string>& paths, const fs::path& target_path)
         -> std::vector<import_files_item>;
+
+    /// The absolute paths of the existing files an import of @p items lands on, .meta files left out.
+    static auto collect_overwritten_files(const std::vector<import_files_item>& items) -> std::vector<fs::path>;
 
     /**
      * @brief Copy external files/folders into target_path (content-browser Import parity).
@@ -505,11 +534,14 @@ struct editor_actions
      * returns immediately - call wait_import_jobs before treating destinations as present.
      * When async is false, copies on the calling thread and returns a ready future.
      * Asset compilation remains asynchronous via the asset watcher after resume.
+     * Files that exist already are treated as @p existing says. Nothing is copied when the files to replace cannot
+     * be kept in the trash (asset_actions::copy_to_trash).
      */
     static auto import_files(rtti::context& ctx,
                              const std::vector<std::string>& paths,
                              const fs::path& target_path,
-                             bool async = true) -> import_files_result;
+                             bool async = true,
+                             import_existing existing = import_existing::replace) -> import_files_result;
 
     /**
      * @brief Block until the batch import copy job completes or timeout elapses.

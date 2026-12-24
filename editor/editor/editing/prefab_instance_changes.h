@@ -1,11 +1,13 @@
 #pragma once
 
+#include <editor/editing/actions/editing_action.h>
 #include <engine/ecs/components/prefab_component.h>
 #include <engine/meta/ecs/entity.hpp>
 
 #include <entt/entity/handle.hpp>
 #include <uuid/uuid.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -89,10 +91,19 @@ auto find_apply_problem(entt::handle root) -> std::string;
 auto apply_instance_to_prefab(entt::handle root, std::string* error = nullptr) -> bool;
 
 /**
- * @brief Unlinks an entity from its prefab: it stays, with every value it has now, as plain
- *        entities. Removing an instance root's prefab_component strips the prefab ids down its
- *        subtree (the component's destroy hook).
+ * @brief Why an entity cannot be unlinked from its prefab, in a full sentence, or empty when it can.
+ *
+ * Only an instance's root unlinks, and only where the instance was placed: content the prefab supplies - an entity
+ * inside, an instance nested in it - would come back beside the unlinked one at the next sync.
  */
-void unlink_from_prefab(entt::handle entity);
+auto find_unlink_problem(entt::handle entity) -> std::string;
+
+/**
+ * @brief Makes the undoable action that unlinks instances from their prefabs: each stays, with every value it has
+ *        now, as plain entities. Undo rebuilds the instances as they were, with what was recorded on them.
+ *
+ * @param roots Instance roots find_unlink_problem has no objection to.
+ */
+auto make_unlink_action(const std::vector<entt::handle>& roots) -> std::shared_ptr<editing_action_t>;
 
 } // namespace unravel

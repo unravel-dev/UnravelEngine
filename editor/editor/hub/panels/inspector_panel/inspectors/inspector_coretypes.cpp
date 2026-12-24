@@ -454,11 +454,11 @@ auto inspector_string::inspect(rtti::context& ctx,
             widget_size.y = get_text_area_height(data, wrap, min_lines, entt::get_attribute_as<int>(custom, "max_lines"));
         }
      
-        result.changed |= ImGui::InputTextWidget<4096*16>("##", data, multiline, flags, widget_size);
+        result.changed |= ImGui::InputTextStringMultiline("##", data, widget_size, flags);
     }
     else
     {
-        result.changed |= ImGui::InputTextWidget<128>("##", data, multiline, flags);
+        result.changed |= ImGui::InputTextString("##", data, flags);
     }
     result.edit_finished |= ImGui::IsItemDeactivatedAfterEdit();
 
@@ -560,12 +560,7 @@ auto inspector_path::inspect(rtti::context& ctx,
     // The buttons share the row, so the field takes the width they leave. "hint" shows in the empty field.
     ImGui::SetNextItemWidth(ImMax(1.0f, ImGui::GetContentRegionAvail().x));
     const auto hint = entt::get_attribute_as<std::string>(custom, "hint");
-    auto buffer = ImGui::CreateInputTextBuffer<256>(picked);
-    if(ImGui::InputTextWithHint("##", hint.c_str(), buffer.data(), buffer.size(), flags))
-    {
-        picked = buffer.data();
-        result.changed = true;
-    }
+    result.changed |= ImGui::InputTextString("##", picked, flags, hint.c_str());
     result.edit_finished |= ImGui::IsItemDeactivatedAfterEdit();
     if(result.edit_finished)
     {

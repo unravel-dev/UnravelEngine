@@ -1490,6 +1490,9 @@ auto compile_document(const fs::path& key, const fs::path& output, const char* k
         return true;
     }
     const auto source = resolve_input_file(key);
+    // A save in a new folder compiles before the watcher has made that folder's compiled one.
+    fs::error_code err;
+    fs::create_directories(output.parent_path(), err);
     if(!write_binary_document_file(source, output))
     {
         APPLOG_ERROR("The compiled {0} {1} could not be written.", kind, output.string());
@@ -3348,6 +3351,33 @@ auto compile<foliage_store>(asset_manager& am, const fs::path& key, const fs::pa
     return compile_foliage_instances(key, output);
 }
 
+namespace
+{
+/// Reads a UI document or a style sheet, which compile to their own text. False, with the reason logged, when the file
+/// cannot be read: the compiled file in place then stays, instead of an empty one taking its place.
+auto read_ui_source(const fs::path& source, std::string& content) -> bool
+{
+    fs::error_code err;
+    const auto size = fs::file_size(source, err);
+    std::ifstream file(source, std::ios::binary);
+    content.assign(err ? 0 : size_t(size), '\0');
+    // By its size: a read that breaks off part way looks like the end of the file otherwise.
+    if(err || !file.is_open() || !file.read(content.data(), std::streamsize(content.size())))
+    {
+        APPLOG_ERROR("The source {0} could not be read.", source.string());
+        return false;
+    }
+    // The compiled file is written as text, which puts the platform's line ends back.
+    content.erase(std::remove(content.begin(), content.end(), '\r'), content.end());
+    // The compiled file is the text itself, and an empty compiled file reads as a failed write.
+    if(content.empty())
+    {
+        content = "\n";
+    }
+    return true;
+}
+} // namespace
+
 template<>
 auto compile<ui_tree>(asset_manager& am, const fs::path& key, const fs::path& output, uint32_t flags) -> bool
 {
@@ -3358,14 +3388,9 @@ auto compile<ui_tree>(asset_manager& am, const fs::path& key, const fs::path& ou
 
     auto tree = std::make_shared<ui_tree>();
     {
-        // For ui_tree, we can load the HTML/RML content directly from file
-        std::ifstream file(absolute_path);
-        if (file.is_open())
+        if(!read_ui_source(absolute_path, tree->content))
         {
-            std::stringstream buffer;
-            buffer << file.rdbuf();
-            tree->content = buffer.str();
-            file.close();
+            return false;
         }
 
         asset_writer::atomic_write_file(output, [&](const fs::path& temp) -> void
@@ -3400,14 +3425,9 @@ auto compile<style_sheet>(asset_manager& am, const fs::path& key, const fs::path
 
     auto sheet = std::make_shared<style_sheet>();
     {
-        // For style_sheet, we can load the CSS/RCSS content directly from file
-        std::ifstream file(absolute_path);
-        if (file.is_open())
+        if(!read_ui_source(absolute_path, sheet->content))
         {
-            std::stringstream buffer;
-            buffer << file.rdbuf();
-            sheet->content = buffer.str();
-            file.close();
+            return false;
         }
 
         asset_writer::atomic_write_file(output, [&](const fs::path& temp) -> void

@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -63,6 +64,10 @@ public:
 
     /// The window holds an untitled graph with changes: opening another asks the user before it discards them.
     auto has_unsaved_untitled_graph() const -> bool;
+
+    /// Asks to save the untitled graph the window holds, then calls @p on_continue: at once without one, else once the
+    /// user saved it or chose not to. It is not called when the user cancels or the graph stays unsaved.
+    void prompt_save_untitled(const std::function<void()>& on_continue);
 
     /// Opens the graph file (.mgraph) or graph material (.mat) at @p absolute_path and shows the window: a graph file of
     /// the project, such as a material function, is edited in place; one outside it opens untitled.

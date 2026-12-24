@@ -641,7 +641,7 @@ auto animation_clip_timeline::draw_selected_event(animation_event& event, float 
         result.changed |= ImGui::IsItemEdited();
         result.edit_finished |= ImGui::IsItemDeactivatedAfterEdit();
     };
-    input_text_string("Name", event.name);
+    ImGui::InputTextString("Name", event.name);
     track();
     ImGui::SetItemTooltipEx("Scripts dispatch on it in OnAnimationEvent.");
     float time = event.position * duration;
@@ -654,7 +654,7 @@ auto animation_clip_timeline::draw_selected_event(animation_event& event, float 
     track();
     ImGui::SetItemTooltipEx("Smallest share of the pose the clip needs for the event to fire: one half makes a "
                             "crossfade report it from one side only.");
-    input_text_string("String", event.string_parameter);
+    ImGui::InputTextString("String", event.string_parameter);
     track();
     ImGui::DragFloat("Float", &event.float_parameter, 0.01f);
     track();
@@ -730,7 +730,7 @@ auto animation_clip_timeline::draw_curves(rtti::context& ctx,
                            ImVec2(ImGui::GetFrameHeight(), ImGui::GetFrameHeight()));
         ImGui::SameLine();
         ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - CURVE_ROW_TRAILER, MIN_CURVE_NAME_WIDTH));
-        if(input_text_string("##name", curve.name))
+        if(ImGui::InputTextString("##name", curve.name))
         {
             result.changed = true;
         }

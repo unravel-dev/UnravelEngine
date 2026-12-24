@@ -160,6 +160,8 @@ auto MsgBox::CalculateButtonLayout() -> void
         {ModalResult::DeletePermanently, "Delete Permanently"},
         {ModalResult::Delete, "Delete"},
         {ModalResult::CancelDelete, "Cancel"},
+        {ModalResult::Replace, "Replace"},
+        {ModalResult::SkipExisting, "Skip Existing"},
         {ModalResult::Yes, "Yes"},
         {ModalResult::YesToAll, "Yes to All"},
         {ModalResult::Ok, "OK"},
@@ -301,7 +303,7 @@ auto MsgBox::DrawButtons() -> void
         
         // Apply button styling based on type
         bool is_primary = (result == ModalResult::Ok || result == ModalResult::Yes || result == ModalResult::Save ||
-                           result == ModalResult::MoveToTrash);
+                           result == ModalResult::MoveToTrash || result == ModalResult::Replace);
         bool is_destructive = (result == ModalResult::No || result == ModalResult::Cancel || result == ModalResult::Delete ||
                              result == ModalResult::Abort || result == ModalResult::Discard ||
                              result == ModalResult::DeletePermanently);
@@ -554,6 +556,16 @@ auto ShowTrashConfirmation(const std::string& title, const std::string& message,
     return MsgBoxManager::GetInstance().ShowMessageBox(title, message,
                                                         ModalResult::MoveToTrash | ModalResult::DeletePermanently |
                                                             ModalResult::CancelDelete,
+                                                        config, callback);
+}
+
+auto ShowReplaceConfirmation(const std::string& title, const std::string& message,
+                             std::function<void(ModalResult)> callback) -> std::shared_ptr<MsgBox>
+{
+    MsgBoxConfig config;
+    config.type = MessageType::Question;
+    return MsgBoxManager::GetInstance().ShowMessageBox(title, message,
+                                                        ModalResult::Replace | ModalResult::SkipExisting | ModalResult::Cancel,
                                                         config, callback);
 }
 

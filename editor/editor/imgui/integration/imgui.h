@@ -44,6 +44,14 @@ namespace ImGui
 #define IMGUI_FLAGS_CUBEMAP     UINT8_C(1 << 3)
 /// Reads of the texture return linear light (is_read_as_light): the draw encodes its texels for display.
 #define IMGUI_FLAGS_LINEAR_LIGHT UINT8_C(1 << 4)
+
+/// A text field that edits @p value in place and grows it as it is typed, so a text of any length is kept whole.
+/// @param hint Shown in the empty field; null for none.
+/// @return True when the text changed this frame.
+auto InputTextString(const char* label, std::string& value, ImGuiInputTextFlags flags = 0, const char* hint = nullptr) -> bool;
+/// InputTextString over several lines.
+auto InputTextStringMultiline(const char* label, std::string& value, ImVec2 size, ImGuiInputTextFlags flags = 0) -> bool;
+
 struct Font
 {
     enum Enum

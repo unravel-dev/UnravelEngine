@@ -242,7 +242,7 @@ auto make_scene_title(rtti::context& ctx) -> std::string
     auto& em = ctx.get_cached<editing_manager>();
     if(em.is_prefab_mode())
     {
-        return em.edited_prefab.name();
+        return em.edited_prefab.name() + (em.has_unsaved_prefab_changes() ? "*" : "");
     }
     std::string name = em.get_active_scene(ctx)->source.name();
     if(name.empty())

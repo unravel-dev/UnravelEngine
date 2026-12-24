@@ -156,6 +156,8 @@ struct inspector_asset_handle_prefab : public crtp_meta_type<inspector_asset_han
 {
     auto inspect_as_property(rtti::context& ctx, asset_handle<prefab>& data) -> inspect_result;
     auto inspect(rtti::context& ctx, entt::meta_any& var, const meta_any_proxy& var_proxy, const var_info& info, const entt::meta_custom& custom) -> inspect_result override;
+    /// Lets go of the instance it shows, whose scripts must not outlive the project.
+    void end_inspection(rtti::context& ctx) override;
 
 private:
     auto get_prefab_entity(rtti::context& ctx, const asset_handle<prefab>& prefab) -> entt::handle;

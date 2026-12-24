@@ -8,6 +8,7 @@
 #include <asset_compiler/asset_manifest.h>
 #include <engine/meta/rendering/render_texture.hpp>
 #include <asset_compiler/generated_asset.h>
+#include <asset_compiler/script_source_types.h>
 #include <engine/meta/assets/asset_database.hpp>
 #include <engine/meta/physics/physics_material.hpp>
 #include <engine/meta/animation/animation_controller.hpp>
@@ -40,6 +41,7 @@
 #include <fstream>
 #include <iomanip>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -795,24 +797,21 @@ auto get_free_copy_path(const fs::path& directory, const std::string& stem, cons
     return directory / (fmt::format("{} ({})", stem, index) + extension);
 }
 
-void sync_script_class_name(const fs::path& script_path, const std::string& old_stem, const std::string& new_stem)
+auto sync_script_class_name(const fs::path& script_path, const std::string& old_stem, const std::string& new_stem) -> bool
 {
     // Only plain identifiers can be class names (and only they are safe in the pattern below).
     if(!is_valid_csharp_identifier(old_stem) || !is_valid_csharp_identifier(new_stem))
     {
-        return;
+        return false;
     }
     std::string content;
     if(!read_text_file(script_path, content))
     {
-        return;
+        return false;
     }
     const std::regex identifier(fmt::format("\\b{}\\b", old_stem));
-    if(!std::regex_search(content, identifier))
-    {
-        return;
-    }
-    write_text_file(script_path, std::regex_replace(content, identifier, new_stem));
+    return std::regex_search(content, identifier) &&
+           write_text_file(script_path, std::regex_replace(content, identifier, new_stem));
 }
 
 auto rename_entry(const fs::path& from, const fs::path& to, std::string* error) -> bool
@@ -835,43 +834,200 @@ auto rename_entry(const fs::path& from, const fs::path& to, std::string* error) 
     return true;
 }
 
-auto duplicate_entry(const fs::path& absolute_path, std::string* error) -> fs::path
+namespace
 {
+/**
+ * @brief Copies one asset file with the import settings it has, under an id of the copy's own.
+ *
+ * The settings go first: the watcher imports the file with the .meta it finds beside it.
+ * @param key The source's key, whose settings the asset database holds.
+ */
+auto copy_file_with_settings(asset_manager& am,
+                             const std::string& key,
+                             const fs::path& source,
+                             const fs::path& target,
+                             std::string* error) -> bool
+{
+    const std::string copy_key = fs::convert_to_protocol(target).generic_string();
+    const fs::path copy_meta = asset_writer::resolve_meta_file_for_key(copy_key);
     fs::error_code ec;
-    const bool is_directory = fs::is_directory(absolute_path, ec);
-    const auto extension = is_directory ? std::string{} : absolute_path.extension().string();
-    const auto copy = get_free_copy_path(absolute_path.parent_path(), absolute_path.stem().string(), extension);
-    if(!is_directory)
+    fs::create_directories(target.parent_path(), ec);
+    asset_meta meta = am.get_metadata_for_key(key).meta;
+    const bool has_settings = !meta.uid.is_nil();
+    if(has_settings)
     {
-        fs::copy_file(absolute_path, copy, ec);
-        if(ec)
+        meta.uid = am.generate_metadata(fs::path(copy_key)).uid;
+        meta.generated = {};
+        if(!asset_writer::atomic_save_to_file(copy_meta.string(), meta))
         {
-            report_error(error, "Could not copy " + absolute_path.generic_string() + ": " + ec.message());
-            return {};
+            return report_error(error, "Could not write the import settings of " + copy_key + ".");
         }
-        return copy;
     }
-    const auto meta_format = ex::get_meta_format();
-    for(fs::recursive_directory_iterator it(absolute_path, ec), end; it != end && !ec; it.increment(ec))
+    fs::copy_file(source, target, ec);
+    if(!ec)
     {
-        const auto target = copy / it->path().lexically_relative(absolute_path);
+        return true;
+    }
+    const std::string reason = ec.message();
+    if(has_settings)
+    {
+        fs::remove(copy_meta, ec);
+    }
+    return report_error(error, "Could not copy " + key + " to " + copy_key + " (" + reason + ").");
+}
+
+auto is_script_file(const fs::path& path) -> bool
+{
+    return path.extension().generic_string() == ex::get_format<script>();
+}
+
+/// Why a script cannot be duplicated by renaming the type named after its file; empty when it can.
+auto find_script_copy_obstacle(const std::string& stem, const std::vector<std::string>& types) -> std::string
+{
+    if(types.empty())
+    {
+        return "It declares no type that a copy could rename.";
+    }
+    std::string others;
+    for(const auto& type : types)
+    {
+        others += type == stem ? std::string{} : (others.empty() ? "" : ", ") + type;
+    }
+    return others.empty() ? std::string{}
+                          : "A copy would define these types a second time: " + others +
+                                ". Only the type named after the file is renamed in a copy.";
+}
+
+/// The types the project's scripts declare, read from their sources.
+auto collect_project_script_types() -> std::set<std::string>
+{
+    std::set<std::string> types;
+    fs::error_code ec;
+    for(fs::recursive_directory_iterator it(fs::resolve_protocol("app:/data"), ec), end; !ec && it != end; it.increment(ec))
+    {
+        std::string text;
+        if(is_script_file(it->path()) && read_text_file(it->path(), text))
+        {
+            const auto declared = asset_compiler::get_declared_script_types(text);
+            types.insert(declared.begin(), declared.end());
+        }
+    }
+    return types;
+}
+
+/// The first "<name><number>" script beside @p source that is no file yet and whose class no script of the project
+/// declares, counting on from the number the name ends in.
+auto get_free_script_path(const fs::path& source) -> fs::path
+{
+    const auto taken_types = collect_project_script_types();
+    // Longer numbers are part of the name, not a count.
+    constexpr size_t MAX_COUNT_DIGITS = 6;
+    const std::string stem = source.stem().string();
+    const size_t name_end = stem.find_last_not_of("0123456789") + 1;
+    const bool ends_in_count = name_end > 0 && name_end < stem.size() && stem.size() - name_end <= MAX_COUNT_DIGITS;
+    const std::string name = ends_in_count ? stem.substr(0, name_end) : stem;
+    int number = ends_in_count ? std::stoi(stem.substr(name_end)) : 0;
+    std::string copy_stem;
+    fs::path path;
+    fs::error_code ec;
+    do
+    {
+        copy_stem = name + std::to_string(++number);
+        path = source.parent_path() / (copy_stem + ex::get_format<script>());
+    } while(fs::exists(path, ec) || taken_types.count(copy_stem) != 0);
+    return path;
+}
+
+auto duplicate_script(asset_manager& am, const fs::path& source) -> duplicate_result
+{
+    duplicate_result result;
+    const std::string key = fs::convert_to_protocol(source).generic_string();
+    const std::string stem = source.stem().string();
+    std::string text;
+    if(!read_text_file(source, text))
+    {
+        report_error(&result.error, key + " could not be read.");
+        return result;
+    }
+    if(const auto obstacle = find_script_copy_obstacle(stem, asset_compiler::get_declared_script_types(text)); !obstacle.empty())
+    {
+        report_error(&result.error, key + " was not duplicated. " + obstacle);
+        return result;
+    }
+    // Paused, so no script build sees the copy before its class has its own name.
+    const auto copy = get_free_script_path(source);
+    fs::watcher::scoped_pause pause;
+    if(!copy_file_with_settings(am, key, source, copy, &result.error))
+    {
+        return result;
+    }
+    if(!sync_script_class_name(copy, stem, copy.stem().string()))
+    {
+        fs::error_code ec;
+        fs::remove(asset_writer::resolve_meta_file_for_key(fs::convert_to_protocol(copy).generic_string()), ec);
+        fs::remove(copy, ec);
+        report_error(&result.error, key + " was not duplicated. The class of the copy could not be renamed.");
+        return result;
+    }
+    result.copy = copy;
+    return result;
+}
+
+auto duplicate_file(asset_manager& am, const fs::path& source) -> duplicate_result
+{
+    duplicate_result result;
+    const auto copy = get_free_copy_path(source.parent_path(), source.stem().string(), source.extension().string());
+    if(copy_file_with_settings(am, fs::convert_to_protocol(source).generic_string(), source, copy, &result.error))
+    {
+        result.copy = copy;
+    }
+    return result;
+}
+
+auto duplicate_folder(asset_manager& am, const fs::path& source) -> duplicate_result
+{
+    duplicate_result result;
+    result.copy = get_free_copy_path(source.parent_path(), source.filename().string(), {});
+    // Paused, so no asset is imported before the files it reads are there too.
+    fs::watcher::scoped_pause pause;
+    fs::error_code ec;
+    fs::create_directories(result.copy, ec);
+    for(fs::recursive_directory_iterator it(source, ec), end; it != end && !ec; it.increment(ec))
+    {
+        const auto& entry = it->path();
+        const auto target = result.copy / entry.lexically_relative(source);
         fs::error_code entry_ec;
         if(it->is_directory(entry_ec))
         {
             fs::create_directories(target, entry_ec);
         }
-        else if(it->path().extension().generic_string() != meta_format)
+        else if(is_script_file(entry))
         {
-            fs::create_directories(target.parent_path(), entry_ec);
-            fs::copy_file(it->path(), target, entry_ec);
+            result.left_out_scripts.push_back(entry);
         }
-        if(entry_ec)
+        else if(entry.extension().generic_string() != ex::get_meta_format() &&
+                !copy_file_with_settings(am, fs::convert_to_protocol(entry).generic_string(), entry, target, &result.error))
         {
-            report_error(error, "Could not copy " + it->path().generic_string() + ": " + entry_ec.message());
-            return {};
+            return result;
         }
     }
-    return copy;
+    if(ec)
+    {
+        report_error(&result.error, "Could not copy all of " + source.generic_string() + " (" + ec.message() + ").");
+    }
+    return result;
+}
+} // namespace
+
+auto duplicate_entry(rtti::context& ctx, const fs::path& absolute_path) -> duplicate_result
+{
+    auto& am = ctx.get_cached<asset_manager>();
+    fs::error_code ec;
+    if(fs::is_directory(absolute_path, ec))
+    {
+        return duplicate_folder(am, absolute_path);
+    }
+    return is_script_file(absolute_path) ? duplicate_script(am, absolute_path) : duplicate_file(am, absolute_path);
 }
 
 auto find_project_copy_obstacle(const std::string& key) -> std::string
@@ -914,32 +1070,8 @@ auto copy_asset_into_project(rtti::context& ctx, const std::string& key, const f
         report_error(error, copy_key + " exists already.");
         return {};
     }
-    fs::create_directories(absolute_path.parent_path(), ec);
-    // The import settings go first, under an id of the copy's own: the watcher imports the file with the .meta it
-    // finds beside it.
-    auto& am = ctx.get_cached<asset_manager>();
-    const fs::path copy_meta = asset_writer::resolve_meta_file_for_key(copy_key);
-    asset_meta meta = am.get_metadata_for_key(key).meta;
-    const bool has_settings = !meta.uid.is_nil();
-    if(has_settings)
+    if(!copy_file_with_settings(ctx.get_cached<asset_manager>(), key, source, absolute_path, error))
     {
-        meta.uid = am.generate_metadata(fs::path(copy_key)).uid;
-        meta.generated = {};
-        if(!asset_writer::atomic_save_to_file(copy_meta.string(), meta))
-        {
-            report_error(error, "Could not write the import settings of " + copy_key + ".");
-            return {};
-        }
-    }
-    fs::copy_file(source, absolute_path, ec);
-    if(ec)
-    {
-        const std::string reason = ec.message();
-        if(has_settings)
-        {
-            fs::remove(copy_meta, ec);
-        }
-        report_error(error, "Could not copy " + key + " to " + copy_key + " (" + reason + ").");
         return {};
     }
     return copy_key;
@@ -1011,6 +1143,36 @@ auto is_inside_data_folder(const fs::path& path, const fs::path& data_root) -> b
     return !relative.empty() && relative != "." && *relative.begin() != "..";
 }
 
+/// Why @p paths cannot go to the trash; empty when they can.
+auto find_trash_problem(const std::vector<fs::path>& paths, const fs::path& data_root) -> std::string
+{
+    for(const auto& path : paths)
+    {
+        if(!is_inside_data_folder(path, data_root))
+        {
+            return "Only entries inside the data folder go to the trash, and " + path.generic_string() +
+                   " is not one of them.";
+        }
+    }
+    return {};
+}
+
+/// Copies an asset with its .meta.
+auto copy_with_meta(const fs::path& from, const fs::path& to, std::string* error) -> bool
+{
+    fs::error_code ec;
+    fs::create_directories(to.parent_path(), ec);
+    fs::copy_file(from, to, ec);
+    const auto meta = meta_path_of(from);
+    fs::error_code exists_ec;
+    if(!ec && fs::exists(meta, exists_ec))
+    {
+        fs::copy_file(meta, meta_path_of(to), ec);
+    }
+    return !ec ||
+           report_error(error, "Could not copy " + from.generic_string() + " to " + to.generic_string() + ": " + ec.message());
+}
+
 /// Whether batch names a folder right inside the trash, as list_trash_batches lists them: a name such as
 /// ".", "a/b" or a drive ("C:") would reach elsewhere.
 auto is_listed_trash_batch(const std::string& batch) -> bool
@@ -1033,14 +1195,9 @@ auto move_to_trash(const std::vector<fs::path>& paths, std::string& batch, std::
     batch = make_trash_batch_name();
     const auto batch_root = get_trash_directory() / batch;
     const auto data_root = get_data_directory();
-    for(const auto& path : paths)
+    if(auto problem = find_trash_problem(paths, data_root); !problem.empty())
     {
-        if(!is_inside_data_folder(path, data_root))
-        {
-            return report_error(error,
-                                "Only entries inside the data folder go to the trash, and " + path.generic_string() +
-                                    " is not one of them.");
-        }
+        return report_error(error, std::move(problem));
     }
     // Paused, the watcher never meets an asset whose .meta has already left.
     fs::watcher::scoped_pause pause;
@@ -1052,6 +1209,23 @@ auto move_to_trash(const std::vector<fs::path>& paths, std::string& batch, std::
         }
     }
     return true;
+}
+
+auto copy_to_trash(const std::vector<fs::path>& paths, std::string& batch, std::string* error) -> bool
+{
+    batch = make_trash_batch_name();
+    const auto batch_root = get_trash_directory() / batch;
+    const auto data_root = get_data_directory();
+    if(auto problem = find_trash_problem(paths, data_root); !problem.empty())
+    {
+        return report_error(error, std::move(problem));
+    }
+    return std::all_of(paths.begin(),
+                       paths.end(),
+                       [&](const fs::path& path)
+                       {
+                           return copy_with_meta(path, batch_root / path.lexically_relative(data_root), error);
+                       });
 }
 
 auto restore_from_trash(const std::string& batch, std::vector<fs::path>& restored, std::string* error) -> bool

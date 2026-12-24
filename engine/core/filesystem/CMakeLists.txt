@@ -24,4 +24,9 @@ target_link_libraries(${target_name} PUBLIC Threads::Threads concurrency)
 
 target_link_libraries(${target_name} PUBLIC hpp base wtr.hdr_watcher logging compression)
 
+if(APPLE)
+    # move_to_system_trash asks NSFileManager through the Objective-C runtime.
+    target_link_libraries(${target_name} PUBLIC "-framework Foundation" objc)
+endif()
+
 target_include_directories(${target_name} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

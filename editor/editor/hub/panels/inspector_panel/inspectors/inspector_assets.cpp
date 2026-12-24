@@ -2470,6 +2470,14 @@ auto inspector_asset_handle_animation::inspect(rtti::context& ctx,
     return result;
 }
 
+void inspector_asset_handle_prefab::end_inspection(rtti::context& ctx)
+{
+    inspected_scene_.unload();
+    inspected_root_ = {};
+    inspected_uid_ = {};
+    inspected_failed_ = false;
+}
+
 auto inspector_asset_handle_prefab::get_prefab_entity(rtti::context& ctx, const asset_handle<prefab>& prefab)
     -> entt::handle
 {

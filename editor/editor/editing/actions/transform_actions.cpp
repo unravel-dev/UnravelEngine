@@ -339,6 +339,7 @@ void transform_set_parent_action_t::do_action()
     }
     const auto from = old_parent.resolve();
     const auto to = new_parent.resolve();
+    old_sibling_index = transform->get_sibling_index();
     // set_parent refuses self, a descendant and a no-op move; only a move that happened is recorded.
     if(!transform->set_parent(to, true))
     {
@@ -360,6 +361,7 @@ void transform_set_parent_action_t::undo_action()
         return;
     }
     transform->set_parent(old_parent.resolve(), true);
+    transform->set_sibling_index(old_sibling_index);
     prefab_override_context::restore_entity_reparent(prefab_record);
     prefab_record = {};
 }

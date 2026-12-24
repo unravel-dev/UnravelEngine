@@ -1262,42 +1262,52 @@ void editing_manager::execute_actions()
 
 auto editing_manager::undo() -> std::shared_ptr<editing_action_t>
 {
-    if (undo_stack.can_undo())
+    if(!undo_stack.can_undo())
     {
-        ++edit_revision_;
-        has_unsaved_changes_ = true;
-        prefab_has_unsaved_changes_ |= is_prefab_mode();
-        return undo_stack.undo();
+        return nullptr;
     }
-    return nullptr;
+    auto action = undo_stack.undo();
+    if(action)
+    {
+        mark_changed_by(*action);
+    }
+    return action;
 }
 
 auto editing_manager::redo() -> std::shared_ptr<editing_action_t>
 {
-    if (undo_stack.can_redo())
+    if(!undo_stack.can_redo())
     {
-        ++edit_revision_;
-        has_unsaved_changes_ = true;
-        prefab_has_unsaved_changes_ |= is_prefab_mode();
-        return undo_stack.redo();
+        return nullptr;
     }
-    return nullptr;
+    auto action = undo_stack.redo();
+    if(action)
+    {
+        mark_changed_by(*action);
+    }
+    return action;
+}
+
+void editing_manager::mark_changed_by(const editing_action_t& action)
+{
+    if(!action.modifies_scene_content())
+    {
+        return;
+    }
+    ++edit_revision_;
+    (action.edits_prefab ? prefab_has_unsaved_changes_ : has_unsaved_changes_) = true;
 }
 
 void editing_manager::on_action_executed(std::shared_ptr<editing_action_t> action)
 {
+    action->edits_prefab = is_prefab_mode();
+    mark_changed_by(*action);
+
     // Auto-rebuild reflection probes on any scene-mutating action while editing, so moving environment
     // geometry refreshes the bakes in the background.
     // We intentionally do nothing in play mode - runtime behavior is governed by probe_update_mode.
     if(action->modifies_scene_content())
     {
-        ++edit_revision_;
-        has_unsaved_changes_ = true;
-        if(is_prefab_mode())
-        {
-            prefab_has_unsaved_changes_ = true;
-        }
-
         if(auto_rebuild_reflection_probes)
         {
             auto& ctx = engine::context();

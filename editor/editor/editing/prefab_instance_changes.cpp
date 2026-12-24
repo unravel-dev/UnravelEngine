@@ -1,8 +1,11 @@
 #include "prefab_instance_changes.h"
 
+#include <editor/editing/actions/entity_actions.h>
+#include <editor/editing/actions/lambda_actions.h>
 #include <editor/editing/animation_preview.h>
 #include <editor/editing/authoring_root.h>
 #include <editor/editing/editor_actions.h>
+#include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>
 
 #include <engine/ecs/components/transform_component.h>
 #include <engine/engine.h>
@@ -258,9 +261,64 @@ auto apply_instance_to_prefab(entt::handle root, std::string* error) -> bool
     return true;
 }
 
-void unlink_from_prefab(entt::handle entity)
+auto find_unlink_problem(entt::handle entity) -> std::string
 {
-    entity.remove<prefab_component, prefab_id_component>();
+    const auto* prefab_comp = entity.try_get<prefab_component>();
+    if(prefab_comp == nullptr || is_authoring_root(entity))
+    {
+        return "Only the root of a prefab instance can be unlinked from its prefab.";
+    }
+    const auto* transform = entity.try_get<transform_component>();
+    const auto parent = transform != nullptr ? transform->get_parent() : entt::handle{};
+    // An instance no document names was added where it stands, so no sync of the container brings it back.
+    const bool is_supplied_by_container = !prefab_comp->instance_id.is_nil();
+    if(is_supplied_by_container && prefab_override_context::find_prefab_root_entity(parent))
+    {
+        return "This instance is part of another prefab. Open that prefab to unlink it there.";
+    }
+    return {};
+}
+
+auto make_unlink_action(const std::vector<entt::handle>& roots) -> std::shared_ptr<editing_action_t>
+{
+    struct unlink_record
+    {
+        std::vector<entt::uhandle> roots;
+        std::vector<entity_subtree_snapshot> instances;
+    };
+    auto record = std::make_shared<unlink_record>();
+    for(const auto& root : roots)
+    {
+        record->roots.push_back(entt::make_uhandle(root));
+    }
+    return std::make_shared<tracked_lambda_action_t>(
+        [record]()
+        {
+            // Every snapshot before the first unlink: one of these instances may hold another, and its snapshot has to
+            // hold that one linked.
+            record->instances.clear();
+            std::vector<entt::handle> linked;
+            for(const auto& root : record->roots)
+            {
+                if(const auto entity = root.resolve())
+                {
+                    record->instances.push_back(entity_subtree_snapshot::capture(entity));
+                    linked.push_back(entity);
+                }
+            }
+            for(auto& entity : linked)
+            {
+                // The component's destroy hook strips the prefab ids down the subtree.
+                entity.remove<prefab_component, prefab_id_component>();
+            }
+        },
+        [record]()
+        {
+            for(const auto& instance : record->instances)
+            {
+                instance.restore();
+            }
+        });
 }
 
 } // namespace unravel

@@ -21,6 +21,7 @@
 #include <editor/hub/panels/content_browser_panel/content_browser_panel.h>
 #include <editor/hub/panels/console_log_panel/console_log_panel.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspectors.h>
+#include <editor/hub/panels/material_graph_panel/material_graph_panel.h>
 #include <editor/imgui/integration/imgui_messagebox.h>
 #include <editor/imgui/integration/imgui_notify.h>
 #include <editor/scripting/editor_script_system.h>
@@ -90,6 +91,7 @@ namespace unravel
 
 namespace
 {
+constexpr int SCENE_SAVE_ERROR_TOAST_MILLISECONDS = 6000;
 
 auto get_vscode_executable() -> fs::path
 {
@@ -918,6 +920,13 @@ auto editor_actions::save_scene_to_path(rtti::context& ctx,
     animation_entity_preview::stop_all();
     if(!asset_writer::atomic_save_to_file(absolute.string(), scene))
     {
+        APPLOG_ERROR("The scene could not be written to {}. Its changes are not saved.", fs::to_utf8_string(absolute));
+        if(show_notification)
+        {
+            ImGui::PushNotification(ImGuiToast(ImGuiToastType_Error,
+                                               SCENE_SAVE_ERROR_TOAST_MILLISECONDS,
+                                               "The scene could not be saved. The log names the file."));
+        }
         return false;
     }
 
@@ -1069,9 +1078,60 @@ auto editor_actions::save_scene_as(rtti::context& ctx) -> bool
     return save_scene_as_impl(ctx, p, scene.source.name());
 }
 
+// Named, not anonymous: the unity build joins sources and their anonymous namespaces.
+namespace unsaved_work_detail
+{
+struct question
+{
+    std::string title;
+    std::string message;
+};
+
+/// The question about the unsaved work the editor holds, naming what it is.
+auto make_question(rtti::context& ctx) -> question
+{
+    auto& em = ctx.get_cached<editing_manager>();
+    const bool is_prefab_unsaved = em.is_prefab_mode() && em.has_unsaved_prefab_changes();
+    const std::string prefab_name = is_prefab_unsaved ? em.edited_prefab.name() : std::string{};
+    if(is_prefab_unsaved && !em.has_unsaved_changes())
+    {
+        return {"Save prefab?", fmt::format("The prefab \"{}\" has unsaved changes. Do you want to save them?", prefab_name)};
+    }
+    std::string scene_name = ctx.get_cached<ecs>().get_scene().source.name();
+    if(scene_name.empty())
+    {
+        scene_name = "Untitled";
+    }
+    if(!is_prefab_unsaved)
+    {
+        return {"Save scene?", fmt::format("The scene \"{}\" has unsaved changes. Do you want to save them?", scene_name)};
+    }
+    return {"Save changes?",
+            fmt::format("The scene \"{}\" and the prefab \"{}\" have unsaved changes. Do you want to save both?",
+                        scene_name,
+                        prefab_name)};
+}
+
+/// Does what the user answered with the unsaved work.
+/// @return Whether what waited for the answer goes on: not when the user cancels, or when something stays unsaved.
+auto apply_answer(rtti::context& ctx, ImBox::ModalResult answer) -> bool
+{
+    switch(answer)
+    {
+        case ImBox::ModalResult::Save:
+            return editor_actions::save_open_work(ctx);
+        case ImBox::ModalResult::DontSave:
+            // Left open, prefab mode would save the edits when the scene goes.
+            ctx.get_cached<editing_manager>().exit_prefab_mode(ctx, editing_manager::save_option::no);
+            return true;
+        default:
+            return false;
+    }
+}
+} // namespace unsaved_work_detail
+
 auto editor_actions::prompt_save_scene(rtti::context& ctx, const std::function<void()>& on_continue) -> bool
 {
-    auto& ev = ctx.get_cached<events>();
     auto& play = ctx.get_cached<play_mode>();
     if(play.is_active())
     {
@@ -1079,23 +1139,18 @@ auto editor_actions::prompt_save_scene(rtti::context& ctx, const std::function<v
         return false;
     }
 
-    auto& em = ctx.get_cached<editing_manager>();
-    if(!em.has_unsaved_changes())
+    if(!ctx.get_cached<editing_manager>().has_unsaved_work())
     {
         on_continue();
         return true;
     }
 
-    ImBox::ShowSaveConfirmation("Save scene?",
-                                "Do you want to save the changes you made?",
+    const auto question = unsaved_work_detail::make_question(ctx);
+    ImBox::ShowSaveConfirmation(question.title,
+                                question.message,
                                 [&ctx, on_continue](ImBox::ModalResult result)
                                 {
-                                    if(result == ImBox::ModalResult::Save)
-                                    {
-                                        save_scene(ctx);
-                                    }
-
-                                    if(result != ImBox::ModalResult::Cancel)
+                                    if(unsaved_work_detail::apply_answer(ctx, result))
                                     {
                                         on_continue();
                                     }
@@ -1104,67 +1159,94 @@ auto editor_actions::prompt_save_scene(rtti::context& ctx, const std::function<v
     return true;
 }
 
+void editor_actions::prompt_save_before_leaving(rtti::context& ctx, const std::function<void()>& on_continue)
+{
+    // Play holds the edited scene aside with its unsaved changes; its end brings both back.
+    ctx.get_cached<play_mode>().set_active(ctx, false);
+    ctx.get_cached<hub>().get_panels().get_material_graph_panel().prompt_save_untitled(
+        [&ctx, on_continue]()
+        {
+            prompt_save_scene(ctx, on_continue);
+        });
+}
+
 namespace
 {
-/// A running deploy reads the project as it runs: it must not close or change under it.
+/// Whether a deploy keeps the project open: it reads the project and writes its build as it runs. The user is told.
 auto is_project_busy_deploying() -> bool
 {
     if(!deployment::is_deploy_running())
     {
         return false;
     }
-    APPLOG_WARNING("A deploy is running; the project stays open until it finishes.");
+    constexpr const char* note =
+        "A deploy is running, so the project stays open. Cancel it in the Deploy window, or try again once it finishes.";
+    constexpr int toast_milliseconds = 5000;
+    ImGui::PushNotification(ImGuiToast(ImGuiToastType_Warning, toast_milliseconds, "%s", note));
+    APPLOG_WARNING("{}", note);
     return true;
 }
 } // namespace
 
 auto editor_actions::close_project(rtti::context& ctx) -> bool
 {
-    auto& ev = ctx.get_cached<events>();
     auto& play = ctx.get_cached<play_mode>();
     if(play.is_active() || is_project_busy_deploying())
     {
         return false;
     }
 
-    prompt_save_scene(ctx, [&ctx]() {
-        auto& pm = ctx.get_cached<project_manager>();
-        pm.close_project(ctx);
-    });
+    prompt_save_before_leaving(ctx,
+                               [&ctx]()
+                               {
+                                   ctx.get_cached<project_manager>().close_project(ctx);
+                               });
 
     return true;
 }
 
 auto editor_actions::reload_project(rtti::context& ctx) -> bool
 {
-    auto& ev = ctx.get_cached<events>();
     auto& play = ctx.get_cached<play_mode>();
     if(play.is_active() || is_project_busy_deploying())
     {
         return false;
     }
-    auto& pm = ctx.get_cached<project_manager>();
-    if(!pm.has_open_project())
+    if(!ctx.get_cached<project_manager>().has_open_project())
     {
         return false;
     }
-    auto project_path = fs::resolve_protocol("app:/");
+    prompt_save_before_leaving(ctx,
+                               [&ctx]()
+                               {
+                                   auto& pm = ctx.get_cached<project_manager>();
+                                   const auto project_path = fs::resolve_protocol("app:/");
+                                   pm.close_project(ctx);
 
-    pm.close_project(ctx);
-
-    auto& em = ctx.get_cached<editing_manager>();
-    em.queue_action<untracked_editor_state_action_t>("Reload Project", [&ctx, &pm, project_path]()
-    {
-        pm.open_project(ctx, project_path);
-    });
+                                   auto& em = ctx.get_cached<editing_manager>();
+                                   em.queue_action<untracked_editor_state_action_t>("Reload Project",
+                                                                                    [&ctx, &pm, project_path]()
+                                                                                    {
+                                                                                        pm.open_project(ctx, project_path);
+                                                                                    });
+                               });
     return true;
 }
 
-auto editor_actions::restart_editor(rtti::context& ctx) -> bool
+void editor_actions::restart_editor(rtti::context& ctx)
 {
-    (void)ctx;
-    APPLOG_INFO("Editor restart requested from menu (reason=user_menu)");
-    return engine::request_restart();
+    if(!is_project_busy_deploying())
+    {
+        prompt_save_before_leaving(ctx, &engine::request_restart);
+    }
+}
+
+void editor_actions::quit_editor(rtti::context& ctx)
+{
+    if(!is_project_busy_deploying())
+    {
+        prompt_save_before_leaving(ctx, &engine::interrupt);
+    }
 }
 
 // Named, not anonymous: the unity build joins sources and their anonymous namespaces.
@@ -1221,13 +1303,15 @@ auto get_question(bool has_unsaved, bool can_restart, bool save_failed) -> std::
 
 /// Asks the user, in a box the system draws, what to do with the unsaved work before the editor restarts or quits.
 /// Closing the box keeps the work.
-auto ask(bool has_unsaved, bool can_restart, bool save_failed) -> choice
+/// @param lost_work What cannot be saved without the editor's windows, as a sentence; empty for nothing.
+auto ask(bool has_unsaved, bool can_restart, bool save_failed, const std::string& lost_work) -> choice
 {
     const auto buttons = get_buttons(has_unsaved, can_restart);
     const int answer = os::message_box::ask(os::message_box::kind::error,
                                             "Graphics Device Lost",
                                             "The graphics device stopped working, so the editor cannot draw anymore. "
                                             "The log names the cause the driver reported.\n\n" +
+                                                (lost_work.empty() ? lost_work : lost_work + "\n\n") +
                                                 get_question(has_unsaved, can_restart, save_failed),
                                             buttons);
     if(answer < 0)
@@ -1258,10 +1342,15 @@ void editor_actions::recover_from_lost_device(rtti::context& ctx)
     using lost_device_detail::choice;
     ctx.get_cached<play_mode>().set_active(ctx, false);
     const bool can_restart = engine::can_restart();
-    auto answer = lost_device_detail::ask(ctx.get_cached<editing_manager>().has_unsaved_work(), can_restart, false);
+    const std::string lost_work =
+        ctx.get_cached<hub>().get_panels().get_material_graph_panel().has_unsaved_untitled_graph()
+            ? "The untitled graph of the Material Graph window was never saved to a file, and it cannot be kept."
+            : "";
+    auto answer =
+        lost_device_detail::ask(ctx.get_cached<editing_manager>().has_unsaved_work(), can_restart, false, lost_work);
     while(answer == choice::save && !save_open_work(ctx))
     {
-        answer = lost_device_detail::ask(true, can_restart, true);
+        answer = lost_device_detail::ask(true, can_restart, true, lost_work);
     }
     if(answer == choice::quit || !can_restart)
     {
@@ -2803,6 +2892,10 @@ auto editor_actions::resolve_import_items(const std::vector<std::string>& paths,
         fs::path source = fs::path(path).make_preferred();
         fs::path filename = source.filename();
         fs::path dest = target_path / filename;
+        if(fs::equivalent(source, dest, ec))
+        {
+            continue;
+        }
         item.source_path = source.generic_string();
         item.dest_path = dest.generic_string();
         item.is_directory = fs::is_directory(source, ec);
@@ -2816,58 +2909,157 @@ auto editor_actions::resolve_import_items(const std::vector<std::string>& paths,
     return items;
 }
 
+auto editor_actions::collect_overwritten_files(const std::vector<import_files_item>& items) -> std::vector<fs::path>
+{
+    std::vector<fs::path> files;
+    const auto meta_ext = ex::get_meta_format();
+    const auto add_existing = [&](const fs::path& dest)
+    {
+        // An error code of its own: the directory walk below stops on any error in ec.
+        fs::error_code status_ec;
+        if(dest.extension().generic_string() != meta_ext && fs::is_regular_file(dest, status_ec))
+        {
+            files.push_back(dest);
+        }
+    };
+    for(const auto& item : items)
+    {
+        if(!item.is_directory)
+        {
+            add_existing(item.dest_path);
+            continue;
+        }
+        const fs::path source_root(item.source_path);
+        const fs::path dest_root(item.dest_path);
+        fs::error_code ec;
+        if(!fs::exists(dest_root, ec))
+        {
+            continue;
+        }
+        for(fs::recursive_directory_iterator it(source_root, ec), end; it != end && !ec; it.increment(ec))
+        {
+            if(it->is_regular_file(ec))
+            {
+                add_existing(dest_root / it->path().lexically_relative(source_root));
+            }
+        }
+    }
+    return files;
+}
+
+// Named, not anonymous: the unity build joins sources and their anonymous namespaces.
+namespace import_files_detail
+{
+/// Whether an import leaves the file at @p dest as it is. An asset that is replaced keeps its .meta: the id in it is
+/// what references name.
+auto keeps_file(const fs::path& dest, import_existing existing) -> bool
+{
+    fs::error_code err;
+    const bool is_replaceable = existing == import_existing::replace && dest.extension().generic_string() != ex::get_meta_format();
+    return !is_replaceable && fs::exists(dest, err);
+}
+
+/// Copies a folder with all it holds over the one at @p dest, or into a new one.
+void copy_folder(const fs::path& source, const fs::path& dest, import_existing existing, fs::error_code& err)
+{
+    fs::create_directories(dest, err);
+    for(fs::recursive_directory_iterator it(source, err), end; !err && it != end; it.increment(err))
+    {
+        const fs::path target = dest / it->path().lexically_relative(source);
+        if(it->is_directory())
+        {
+            fs::create_directories(target, err);
+        }
+        else if(!keeps_file(target, existing))
+        {
+            fs::copy_file(it->path(), target, fs::copy_options::overwrite_existing, err);
+        }
+        if(err)
+        {
+            return;
+        }
+    }
+}
+
+/// Copies one import entry to its place. A failure is logged.
+auto copy_item(const import_files_item& item, import_existing existing) -> bool
+{
+    const fs::path source(item.source_path);
+    const fs::path dest(item.dest_path);
+    fs::error_code err;
+    if(item.is_directory)
+    {
+        copy_folder(source, dest, existing, err);
+    }
+    else if(!keeps_file(dest, existing))
+    {
+        asset_writer::atomic_copy_file(source, dest, err);
+    }
+    if(err)
+    {
+        APPLOG_ERROR("{} was not imported. {}", fs::to_utf8_string(source), make_reason_sentence(err.message()));
+        return false;
+    }
+    return true;
+}
+
+/// Keeps the files an import is about to replace in the project's trash. A failure is logged.
+auto keep_replaced_files(const std::vector<import_files_item>& items) -> bool
+{
+    const auto replaced = editor_actions::collect_overwritten_files(items);
+    if(replaced.empty())
+    {
+        return true;
+    }
+    std::string batch;
+    std::string error;
+    if(!asset_actions::copy_to_trash(replaced, batch, &error))
+    {
+        APPLOG_ERROR("Nothing was imported, because the files it replaces could not be kept in the trash. {}", error);
+        return false;
+    }
+    APPLOG_INFO("Files replaced by the import: {}. The trash batch {} keeps them as they were.", replaced.size(), batch);
+    return true;
+}
+
+/// Copies every entry, with the watcher paused for the whole batch, so a glTF with its .bin and textures is never
+/// seen half copied.
+auto copy_items(const std::vector<import_files_item>& items, import_existing existing) -> bool
+{
+    fs::watcher::scoped_pause pause_guard;
+    if(existing == import_existing::replace && !keep_replaced_files(items))
+    {
+        return false;
+    }
+    bool are_all_copied = true;
+    for(const auto& item : items)
+    {
+        APPLOG_INFO("Importing {0}", fs::to_utf8_string(fs::path(item.source_path).filename()));
+        if(!copy_item(item, existing))
+        {
+            are_all_copied = false;
+            continue;
+        }
+        // Ensure the watcher notices the full import even if OS events were coalesced.
+        fs::watcher::touch(item.dest_path, item.is_directory);
+    }
+    return are_all_copied;
+}
+} // namespace import_files_detail
+
 auto editor_actions::import_files(rtti::context& ctx,
                                   const std::vector<std::string>& paths,
                                   const fs::path& target_path,
-                                  bool async) -> import_files_result
+                                  bool async,
+                                  import_existing existing) -> import_files_result
 {
     import_files_result result;
     fs::error_code ec;
     fs::create_directories(target_path, ec);
     result.items = resolve_import_items(paths, target_path);
-    auto copy_batch = [items = result.items]() -> bool
+    auto copy_batch = [items = result.items, existing]() -> bool
     {
-        auto copy_one = [](const fs::path& source, const fs::path& dest, bool is_directory) -> bool
-        {
-            fs::error_code err;
-            if(is_directory)
-            {
-                fs::copy(source, dest, fs::copy_options::recursive | fs::copy_options::overwrite_existing, err);
-                if(err)
-                {
-                    APPLOG_ERROR("Failed to import directory {}, error: {}", source.string(), err.message());
-                    return false;
-                }
-                return true;
-            }
-            asset_writer::atomic_copy_file(source, dest, err);
-            if(err)
-            {
-                APPLOG_ERROR("Failed to import file {}, error: {}", source.string(), err.message());
-                return false;
-            }
-            return true;
-        };
-        // Pause for the whole batch so glTF/.bin/texture sets are never observed mid-copy.
-        fs::watcher::scoped_pause pause_guard;
-        bool all_ok = true;
-        for(const auto& item : items)
-        {
-            const fs::path source(item.source_path);
-            const fs::path dest(item.dest_path);
-            APPLOG_INFO("Importing {0}", source.filename().string());
-            const bool ok = copy_one(source, dest, item.is_directory);
-            if(ok)
-            {
-                // Ensure the watcher notices the full import even if OS events were coalesced.
-                fs::watcher::touch(dest, item.is_directory);
-            }
-            else
-            {
-                all_ok = false;
-            }
-        }
-        return all_ok;
+        return import_files_detail::copy_items(items, existing);
     };
     if(async)
     {

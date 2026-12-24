@@ -525,6 +525,8 @@ struct editing_manager
     auto has_pending_actions() const -> bool { return !pending_actions.empty(); }
     auto get_pending_actions_count() const -> size_t { return pending_actions.size(); }
     
+    /// Whether the open scene has changes that are not saved. An edit of the prefab open in prefab mode is not one
+    /// (has_unsaved_prefab_changes).
     auto has_unsaved_changes() const -> bool { return has_unsaved_changes_; }
     void clear_unsaved_changes() { has_unsaved_changes_ = false; }
     /// Marks the scene as changed with no undo step: for a value derived from it, such as a navigation bake key.
@@ -574,6 +576,9 @@ struct editing_manager
     void unload_scenes_scripting(const std::vector<scene*>& scenes);
 
     void on_action_executed(std::shared_ptr<editing_action_t> action);
+
+    /// Marks what @p action edited, the scene or the open prefab, as changed: run, undone or redone.
+    void mark_changed_by(const editing_action_t& action);
 
     /// enable editor grid
     bool show_grid = true;

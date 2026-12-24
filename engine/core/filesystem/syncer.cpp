@@ -311,6 +311,7 @@ void syncer::sync(const fs::path& reference_dir, const fs::path& synced_dir, con
                         {
                             const auto& last_synced_entry = last_synced_entries[i];
                             const auto& synced_entry = synced_entries[i];
+                            ensure_directory_exists(synced_entry);
                             rename_pair_t p(last_synced_entry, synced_entry);
                             synced_renamed.emplace_back(std::move(p));
                         }

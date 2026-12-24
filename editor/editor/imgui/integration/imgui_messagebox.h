@@ -32,7 +32,9 @@ enum ModalResult
     DontSave = 1 << 16,
     CancelDelete = 1 << 17,
     MoveToTrash = 1 << 18,
-    DeletePermanently = 1 << 19
+    DeletePermanently = 1 << 19,
+    Replace = 1 << 20,
+    SkipExisting = 1 << 21
 };
 
 inline auto IsConfirmation(ModalResult result) -> bool
@@ -223,6 +225,10 @@ auto ShowDeleteConfirmation(const std::string& title, const std::string& message
 /// @brief Show a delete dialog with Move to Trash (the default, Enter), Delete Permanently and Cancel buttons
 auto ShowTrashConfirmation(const std::string& title, const std::string& message,
                            std::function<void(ModalResult)> callback = nullptr) -> std::shared_ptr<MsgBox>;
+
+/// @brief Show a dialog about files that exist already, with Replace, Skip Existing and Cancel buttons
+auto ShowReplaceConfirmation(const std::string& title, const std::string& message,
+                             std::function<void(ModalResult)> callback = nullptr) -> std::shared_ptr<MsgBox>;
 
 /// @brief Render all message boxes (call this in your main render loop)
 auto RenderMessageBoxes() -> void;

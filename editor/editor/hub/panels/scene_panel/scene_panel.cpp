@@ -8,6 +8,7 @@
 #include "../visualization_menu.h"
 #include "imgui_widgets/utils.h"
 #include <editor/editing/actions/entity_actions.h>
+#include <editor/editing/actions/transform_actions.h>
 #include <editor/navigation/nav_status_chip.h>
 #include <editor/editing/editing_manager.h>
 #include <editor/editing/editor_actions.h>
@@ -2688,7 +2689,8 @@ void scene_panel::handle_viewport_interaction(rtti::context& ctx, const camera& 
 void scene_panel::handle_keyboard_shortcuts(editing_manager& em)
 {
     bool is_delete_pressed = ImGui::IsItemKeyPressed(shortcuts::delete_item);
-    bool is_focus_pressed = ImGui::IsItemKeyPressed(shortcuts::focus_selected);
+    // With Shift the key is Align with View, which reads the view this would move.
+    bool is_focus_pressed = ImGui::IsItemKeyPressed(shortcuts::focus_selected) && !ImGui::GetIO().KeyShift;
 
     auto selections = em.try_get_selections_as_copy<entt::handle>();
 
@@ -3146,6 +3148,32 @@ auto make_camera_preview_name(entt::handle entity) -> std::string
     }
     return tag->name;
 }
+
+/// Whether the user pressed the key of Align with View in the Scene view, rather than typed its letter somewhere.
+auto is_align_with_view_pressed() -> bool
+{
+    return ImGui::IsWindowFocused() && !ImGui::IsAnyItemActive() &&
+           ImGui::IsKeyChordPressed(shortcuts::snap_scene_camera_to_selected_camera);
+}
+
+/// Moves and turns the entity to where the view is, as one undo step. Its scale stays.
+void align_with_view(editing_manager& em, entt::handle entity, const math::transform& view)
+{
+    auto& transform = entity.get<transform_component>();
+    const math::transform before = transform.get_transform_local();
+    transform.set_position_global(view.get_position());
+    transform.set_rotation_global(view.get_rotation());
+    const math::transform after = transform.get_transform_local();
+    auto action = std::make_shared<composite_action_t>();
+    action->add_sub_action(
+        std::make_shared<transform_move_action_t>(entity, before.get_position(), after.get_position()));
+    action->add_sub_action(
+        std::make_shared<transform_rotate_action_t>(entity, before.get_rotation(), after.get_rotation()));
+    // Two aligns in a row are two steps, also with no mouse press between them.
+    em.break_undo_merge();
+    const editing_manager::undo_scope undo(&em);
+    em.do_action("Align with View", action);
+}
 } // namespace
 
 void scene_panel::draw_selected_camera(rtti::context& ctx, entt::handle editor_camera, const ImRect& view_rect)
@@ -3174,10 +3202,9 @@ void scene_panel::draw_selected_camera(rtti::context& ctx, entt::handle editor_c
     desc.resolution = ImVec2(static_cast<float>(viewport_size.width), static_cast<float>(viewport_size.height));
     desc.projection = projection.c_str();
     const auto request = camera_preview_overlay::draw("##camera_preview", desc, view_rect, camera_preview_state_);
-    if(request.is_align_pressed || ImGui::IsKeyChordPressed(shortcuts::snap_scene_camera_to_selected_camera))
+    if(request.is_align_pressed || is_align_with_view_pressed())
     {
-        const auto& view_transform = editor_camera.get<transform_component>();
-        selected.get<transform_component>().set_transform_global(view_transform.get_transform_global());
+        align_with_view(em, selected, editor_camera.get<transform_component>().get_transform_global());
     }
 }
 

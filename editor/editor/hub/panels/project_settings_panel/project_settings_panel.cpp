@@ -2,6 +2,7 @@
 #include "../panel.h"
 #include "../panels_defs.h"
 
+#include <editor/editing/editor_actions.h>
 #include <editor/hub/panels/deploy_panel/deploy_panel_widgets.h>
 #include <editor/hub/panels/inspector_panel/inspectors/inspector_container_widgets.h>
 #include <editor/hub/panels/profile_labels.h>
@@ -472,7 +473,7 @@ auto draw_action_name_field(const std::string& action) -> std::string
     const ImGuiID field_id = ImGui::GetID("##action_name");
     std::string text = g_pending_action_name.field_id == field_id ? g_pending_action_name.text : action;
     ImGui::SetNextItemWidth(-FLT_MIN);
-    if(ImGui::InputTextWidget<128>("##action_name", text))
+    if(ImGui::InputTextString("##action_name", text))
     {
         g_pending_action_name = {field_id, text};
     }
@@ -823,18 +824,18 @@ auto inspect_and_save(rtti::context& ctx, settings_edit_target& target, const ch
     return target.error.empty();
 }
 
-void ask_restart(const char* what_changed)
+void ask_restart(rtti::context& ctx, const char* what_changed)
 {
     ImBox::ShowQuestion("Restart required",
                         fmt::format("The {} was changed.\n\n"
                                     "The editor must restart for the new backend to take effect.\n"
                                     "Restart now?",
                                     what_changed),
-                        [](ImBox::ModalResult result)
+                        [&ctx](ImBox::ModalResult result)
                         {
                             if(result == ImBox::ModalResult::Yes)
                             {
-                                engine::request_restart();
+                                editor_actions::restart_editor(ctx);
                             }
                         });
 }
@@ -897,7 +898,7 @@ void draw_graphics_settings(rtti::context& ctx, settings_edit_target& target)
     if(inspect_and_save(ctx, target, "graphics", [](unravel::settings& s) -> auto& { return s.graphics; }) && target.profile.empty() &&
        settings.graphics.renderer.get_for_current_platform() != renderer_before)
     {
-        ask_restart("renderer backend for this platform");
+        ask_restart(ctx, "renderer backend for this platform");
     }
 }
 
@@ -941,7 +942,7 @@ void draw_physics_settings(rtti::context& ctx, settings_edit_target& target)
     if(inspect_and_save(ctx, target, "physics", [](unravel::settings& s) -> auto& { return s.physics; }) && target.profile.empty() &&
        resolve_physics_backend(settings.physics.backend) != resolve_physics_backend(backend_before))
     {
-        ask_restart("physics backend");
+        ask_restart(ctx, "physics backend");
     }
 }
 

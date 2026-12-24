@@ -6,7 +6,9 @@
  *     files reloads the asset, and re-syncs a prefab's instances, once per change: a save compiles its file at once,
  *     and the watcher's compile of the same change then has nothing to write;
  *   - a changed source, or a changed .meta, writes both again;
- *   - a source that is not a JSON document fails and leaves the compiled file as it was.
+ *   - a source that is not a JSON document fails and leaves the compiled file as it was;
+ *   - a source in a new folder compiles before anything else has made the folder of its compiled file;
+ *   - a UI document or style sheet that cannot be read fails and leaves the compiled file as it was.
  *
  * Every run writes into a fresh folder under app:/compiled_documents and nothing is deleted.
  */
@@ -18,6 +20,8 @@
 #include <engine/assets/asset_manager.h>
 #include <engine/ecs/prefab.h>
 #include <engine/meta/assets/asset_database.hpp>
+#include <engine/ui/style_sheet.h>
+#include <engine/ui/ui_tree.h>
 #include <serialization/document_convert.h>
 #include <uuid/uuid.h>
 
@@ -185,6 +189,40 @@ void test_broken_source_keeps_compiled_file(asset_manager& am, const fs::path& r
     check(read_bytes(output) == get_binary_document(k_tree_document), "and still holds the last source that compiled");
 }
 
+/// A file moved into a new folder is compiled before that folder's compiled one exists.
+template<typename T>
+void test_missing_output_folder_is_made(asset_manager& am, const fs::path& run_root, const char* file_name)
+{
+    const auto source = run_root / "Moved" / file_name;
+    fs::error_code err;
+    fs::create_directories(source.parent_path(), err);
+    write_text(source, k_tree_document);
+    write_new_meta(source);
+    check(compile_source<T>(am, source), "the source compiles into a folder that does not exist yet");
+    check(read_bytes(get_output_path(source)) == get_binary_document(k_tree_document), "and its compiled file is there");
+}
+
+/// A UI document or style sheet that is gone or cannot be read leaves the compiled one as it was.
+template<typename T>
+void test_unreadable_text_keeps_compiled_file(asset_manager& am, const fs::path& run_root, const char* file_name)
+{
+    const auto source = run_root / file_name;
+    write_text(source, "body { }");
+    write_new_meta(source);
+    require(compile_source<T>(am, source), "the source compiles");
+
+    const auto output = get_output_path(source);
+    const auto compiled = read_bytes(output);
+    fs::error_code err;
+    fs::rename(source, fs::path(source.string() + ".gone"), err);
+    std::printf("A compile error about %s is expected next.\n", source.filename().string().c_str());
+    check(!compile_source<T>(am, source), "a source that cannot be read does not compile");
+    check(read_bytes(output) == compiled, "and the compiled file holds the last one that did");
+
+    write_text(source, "");
+    check(compile_source<T>(am, source), "an empty source compiles");
+}
+
 void run_compiled_documents_suite(rtti::context& ctx)
 {
     auto& am = ctx.get_cached<asset_manager>();
@@ -200,6 +238,10 @@ void run_compiled_documents_suite(rtti::context& ctx)
     RUN_CASE(test_changed_meta_rewrites<scene_prefab>(am, run_root, "meta_changed.spfb"));
     RUN_CASE(test_broken_source_keeps_compiled_file<prefab>(am, run_root, "broken.pfb"));
     RUN_CASE(test_broken_source_keeps_compiled_file<scene_prefab>(am, run_root, "broken.spfb"));
+    RUN_CASE(test_missing_output_folder_is_made<prefab>(am, run_root, "moved.pfb"));
+    RUN_CASE(test_missing_output_folder_is_made<scene_prefab>(am, run_root, "moved.spfb"));
+    RUN_CASE(test_unreadable_text_keeps_compiled_file<ui_tree>(am, run_root, "text.rhtml"));
+    RUN_CASE(test_unreadable_text_keeps_compiled_file<style_sheet>(am, run_root, "text.rcss"));
 }
 
 } // namespace
