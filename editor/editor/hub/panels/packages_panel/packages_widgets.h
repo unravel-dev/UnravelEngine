@@ -92,9 +92,6 @@ void draw_muted_wrapped(const char* text);
 /// A list row's background: the stripe, the hover, or the selection with its accent edge.
 void draw_row_background(const ImRect& rect, int row_index, bool is_hovered, bool is_selected);
 
-/// A title and a line under it, centered in what is left of the window, for an empty list.
-void draw_centered_hint(const char* title, const char* detail);
-
 /// A path's folder part, muted, then its file name: the name stands out.
 void draw_path_text(ImDrawList* draw_list, const ImVec2& pos, float max_x, const std::string& path, ImU32 name_color);
 

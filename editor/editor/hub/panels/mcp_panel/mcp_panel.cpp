@@ -2,6 +2,7 @@
 #include "mcp_status.h"
 
 #include "../inspector_panel/inspectors/inspector.h"
+#include "../panel_hint.h"
 #include "../panel_section.h"
 #include "../panel_toolbar.h"
 #include "../panels_defs.h"
@@ -179,16 +180,6 @@ void draw_row_content(const mcp_activity_entry& entry, const ImRect& rect)
     ImGui::PopStyleColor();
 }
 
-void draw_centered_hint(const char* title, const std::string& detail)
-{
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float line_height = ImGui::GetTextLineHeightWithSpacing();
-    const ImVec2 origin = ImGui::GetCursorPos();
-    ImGui::SetCursorPos(ImVec2(origin.x + (avail.x - ImGui::CalcTextSize(title).x) * 0.5f, origin.y + avail.y * 0.5f - line_height));
-    ImGui::TextUnformatted(title);
-    ImGui::SetCursorPosX(origin.x + (avail.x - ImGui::CalcTextSize(detail.c_str()).x) * 0.5f);
-    ImGui::TextDisabled("%s", detail.c_str());
-}
 } // namespace
 } // namespace mcp_window
 
@@ -416,11 +407,11 @@ void mcp_panel::draw_activity_section(mcp_manager& mcp, const std::vector<mcp_ac
         }
         if(activity.empty())
         {
-            mcp_window::draw_centered_hint("No activity yet", "Connect a client to " + mcp.get_endpoint_url());
+            panel_hint::draw_centered("No activity yet", "Connect a client to " + mcp.get_endpoint_url() + " to see its calls here.");
         }
         else if(rows.empty())
         {
-            mcp_window::draw_centered_hint("Nothing to show", "No entry passes the search and the filters");
+            panel_hint::draw_centered("Nothing to show", "No entry passes the search and the filters.");
         }
         else
         {

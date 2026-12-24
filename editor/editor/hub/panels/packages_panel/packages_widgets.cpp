@@ -1,5 +1,6 @@
 #include "packages_widgets.h"
 
+#include "../panel_hint.h"
 #include "../panel_toolbar.h"
 
 #include <editor/assets/asset_icons.h>
@@ -463,18 +464,6 @@ void draw_row_background(const ImRect& rect, int row_index, bool is_hovered, boo
     }
 }
 
-void draw_centered_hint(const char* title, const char* detail)
-{
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float line_height = ImGui::GetTextLineHeightWithSpacing();
-    const ImVec2 origin = ImGui::GetCursorPos();
-    ImGui::SetCursorPos(ImVec2(origin.x + ImMax(0.0f, (avail.x - ImGui::CalcTextSize(title).x) * 0.5f),
-                               origin.y + ImMax(0.0f, avail.y * 0.5f - line_height)));
-    ImGui::TextUnformatted(title);
-    ImGui::SetCursorPosX(origin.x + ImMax(0.0f, (avail.x - ImGui::CalcTextSize(detail).x) * 0.5f));
-    ImGui::TextDisabled("%s", detail);
-}
-
 void draw_path_text(ImDrawList* draw_list, const ImVec2& pos, float max_x, const std::string& path, ImU32 name_color)
 {
     const auto slash = path.find_last_of('/');
@@ -568,7 +557,7 @@ void draw_file_list(const char* id,
     {
         if(lines.empty())
         {
-            draw_centered_hint("Nothing to show", empty_hint);
+            panel_hint::draw_centered("Nothing to show", empty_hint);
         }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
         ImGuiListClipper clipper;

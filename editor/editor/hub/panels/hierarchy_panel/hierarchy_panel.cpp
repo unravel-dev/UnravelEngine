@@ -1600,12 +1600,13 @@ auto draw_scene_row(const hierarchy_draw_context& draw_ctx, const std::string& s
     return is_open;
 }
 
-void draw_no_match_row(const char* search_text)
+/// A muted line in place of the entities, where there are none to show.
+void draw_hierarchy_note_row(const char* note)
 {
     ImGui::TableNextRow(ImGuiTableRowFlags_None, hierarchy_cells::get_row_height());
     ImGui::TableSetColumnIndex(static_cast<int>(hierarchy_column::name));
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("No entity matches \"%s\"", search_text);
+    ImGui::TextDisabled("%s", note);
 }
 
 //-----------------------------------------------------------------------------
@@ -2059,9 +2060,10 @@ void hierarchy_panel::draw_scene_rows(rtti::context& ctx, scene& target_scene)
     {
         draw_entity_rows(draw_ctx, registry, rows_);
 
-        if(search_.is_active && search_.is_empty())
+        if(rows_.empty())
         {
-            draw_no_match_row(filter_.InputBuf);
+            draw_hierarchy_note_row(search_.is_active ? fmt::format("No entity matches \"{}\".", filter_.InputBuf).c_str()
+                                                      : "Press " ICON_MDI_PLUS " to create an entity.");
         }
         ImGui::TreePop();
     }

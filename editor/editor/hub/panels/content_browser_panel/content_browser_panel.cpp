@@ -3,6 +3,7 @@
 #include <editor/events.h>
 #include <editor/system/project_manager.h>
 #include "../panel.h"
+#include "../panel_hint.h"
 #include "../panel_toolbar.h"
 #include "../panels_defs.h"
 #include "filesystem/filesystem.h"
@@ -1251,6 +1252,17 @@ auto content_browser_panel::find_shown_index(const std::vector<size_t>& shown_en
     return found == shown_entries.end() ? -1 : int(std::distance(shown_entries.begin(), found));
 }
 
+void content_browser_panel::draw_empty_folder_hint() const
+{
+    if(filter_.IsActive() && cache_.size() > 0)
+    {
+        panel_hint::draw_centered("No item matches", "Change the search to see the other items of this folder.");
+        return;
+    }
+    panel_hint::draw_centered("This folder is empty",
+                              "Drop files here to import them, or press Add to create an asset or import one.");
+}
+
 auto content_browser_panel::draw_assets(rtti::context& ctx, const ImVec2& size) -> size_t
 {
     size_t shown_count = 0;
@@ -1276,6 +1288,10 @@ auto content_browser_panel::draw_assets(rtti::context& ctx, const ImVec2& size) 
                 is_popup_opened |= draw_cache_entry(ctx, cache_entry, item_size, current_path);
             },
             reveal_index);
+        if(shown_entries_.empty())
+        {
+            draw_empty_folder_hint();
+        }
         handle_shortcuts(ctx);
         if(!is_popup_opened)
         {

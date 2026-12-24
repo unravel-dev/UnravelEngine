@@ -3,6 +3,7 @@
 
 #include "../deploy_panel/deploy_panel_widgets.h"
 #include "../inspector_panel/inspectors/inspector.h"
+#include "../panel_hint.h"
 #include "../panel_section.h"
 #include "../panel_toolbar.h"
 
@@ -191,7 +192,7 @@ void packages_panel::draw_ui(rtti::context& ctx)
 {
     if(!ctx.get_cached<project_manager>().has_open_project())
     {
-        packages_widgets::draw_centered_hint("No project is open", "Open a project to manage its packages.");
+        panel_hint::draw_centered("No project is open", "Open a project to manage its packages.");
         return;
     }
     if(is_refresh_pending_)
@@ -320,8 +321,8 @@ void packages_panel::draw_browse(rtti::context& ctx)
     }
     if(installed_items_.empty() && library_items_.empty())
     {
-        packages_widgets::draw_centered_hint("No packages yet",
-                                             "Export a folder with Export, or drop a .unravelpkg file on the Content Browser.");
+        panel_hint::draw_centered("No packages yet",
+                                  "Export a folder with Export, or drop a .unravelpkg file on the Content Browser.");
         return;
     }
     if(ImGui::BeginChild("##packages_list", ImVec2(list_width, 0.0f), ImGuiChildFlags_None))
@@ -428,7 +429,7 @@ void packages_panel::draw_details(rtti::context& ctx)
     const auto* item = find_item(selected_name_);
     if(item == nullptr)
     {
-        packages_widgets::draw_centered_hint("No package selected", "Pick a package in the list to see what it holds.");
+        panel_hint::draw_centered("No package selected", "Pick a package in the list to see what it holds.");
         return;
     }
     if(item->installed != nullptr)

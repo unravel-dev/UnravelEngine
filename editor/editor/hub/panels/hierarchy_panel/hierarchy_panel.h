@@ -56,11 +56,6 @@ struct hierarchy_search
         const auto it = component_matches.find(entity);
         return it != component_matches.end() ? &it->second : nullptr;
     }
-
-    auto is_empty() const -> bool
-    {
-        return name_matches.empty() && component_matches.empty();
-    }
 };
 
 /// One row of the tree. The rows are drawn flat, only those in view, so each carries its place in

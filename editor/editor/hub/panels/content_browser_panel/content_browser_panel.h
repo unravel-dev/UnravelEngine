@@ -50,6 +50,8 @@ private:
     /// The way from the root to the current folder, every step a button and a drop target.
     void draw_breadcrumb(const fs::path& root_path);
     void draw_search_field();
+    /// Says how the folder gets content, or that the search leaves nothing of it.
+    void draw_empty_folder_hint() const;
     /// Draws the grid and returns how many entries it shows.
     auto draw_assets(rtti::context& ctx, const ImVec2& size) -> size_t;
     /// Draws one entry of the grid; returns true while its context popup is open. A double

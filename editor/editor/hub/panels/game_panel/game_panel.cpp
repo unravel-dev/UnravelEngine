@@ -4,6 +4,7 @@
 #include "../viewport_device_frame.h"
 #include "../viewport_image.h"
 #include "../viewport_resolution.h"
+#include "../panel_hint.h"
 #include "../panel_toolbar.h"
 #include "../visualization_menu.h"
 #include "imgui/imgui.h"
@@ -382,15 +383,8 @@ void game_panel::draw_ui(rtti::context& ctx)
         }
         else
         {
-            static const auto text = "No cameras rendering";
-            ImGui::SetCursorPosY(size.y * 0.5f);
-            ImGui::AlignedItem(0.5f,
-                               size.x,
-                               ImGui::CalcTextSize(text).x,
-                               []()
-                               {
-                                   ImGui::TextUnformatted(text);
-                               });
+            panel_hint::draw_centered("No camera draws to the screen",
+                                      "Create a Camera in the Hierarchy, or turn one on, to see the game here.");
         }
       
                             

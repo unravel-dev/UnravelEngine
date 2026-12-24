@@ -143,6 +143,8 @@ private:
     /// How many entries of each level the buffer holds, whatever the level toggles and the search say;
     /// hidden device system lines are left out.
     level_counts_t level_counts_{};
+    /// Whether there is any log since the last clear, shown or not.
+    bool has_logs_{};
     /// Whether the device system's lines show; off at first, since they are rarely about the game.
     bool shows_device_system_{};
     /// How many device system lines the buffer holds.

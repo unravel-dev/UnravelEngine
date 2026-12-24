@@ -1,5 +1,6 @@
 #include "audit_panel.h"
 #include "../packages_panel/packages_widgets.h"
+#include "../panel_hint.h"
 #include "../panel_toolbar.h"
 #include "audit_panel_widgets.h"
 
@@ -191,7 +192,7 @@ void audit_panel::draw_insights(const audit::report& report)
     using namespace audit_insights_detail;
     if(report.insights.empty())
     {
-        packages_widgets::draw_centered_hint("No insights", "The run stopped before it made its tables. Run the audit again.");
+        panel_hint::draw_centered("No insights", "The run stopped before it made its tables. Run the audit again.");
         return;
     }
     const auto found = std::find_if(report.insights.begin(),
@@ -330,8 +331,8 @@ void audit_panel::draw_insight_table(const audit::insight_table& table)
 
     if(table.rows.empty())
     {
-        packages_widgets::draw_centered_hint("Nothing to list",
-                                             table.empty_text.empty() ? "The table has no rows." : table.empty_text.c_str());
+        panel_hint::draw_centered("Nothing to list",
+                                  table.empty_text.empty() ? "The table has no rows." : table.empty_text.c_str());
         return;
     }
 

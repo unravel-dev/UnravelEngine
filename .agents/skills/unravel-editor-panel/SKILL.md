@@ -241,7 +241,8 @@ override paths (`unravel-prefabs`).
 - `inspector_registry` maps each type registered with `REFLECT_INSPECTOR` /
   `REFLECT_INSPECTOR_INLINE` to its inspector; a type without one is drawn property by property
   (`inspect_var_properties`). Gizmos use the same pattern (`GIZMO_REFLECT`).
-- Shared pieces: `panel_section` (folding section header), `settings_view` (the body of a
+- Shared pieces: `panel_section` (folding section header), `panel_hint` (what a panel or list
+  says while it is empty: a title, and how to fill it), `settings_view` (the body of a
   settings window), `visualization_modes` (the debug views; free of ImGui, because MCP includes
   it). Widget helpers (`ImGui::AlignedItem`, `ImGui::SetItemTooltipEx`, `ItemBrowser`) are in
   `deps/3rdparty/imgui/imgui_widgets/`, under the `deps/` rules.

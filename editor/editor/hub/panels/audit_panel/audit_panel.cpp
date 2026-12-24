@@ -1,6 +1,7 @@
 #include "audit_panel.h"
 #include "../packages_panel/packages_widgets.h"
 #include "../panel.h"
+#include "../panel_hint.h"
 #include "../panel_toolbar.h"
 #include "audit_panel_widgets.h"
 
@@ -267,7 +268,7 @@ void audit_panel::draw_ui(rtti::context& ctx)
 {
     if(!ctx.get_cached<project_manager>().has_open_project())
     {
-        packages_widgets::draw_centered_hint("No project is open", "Open a project to audit it.");
+        panel_hint::draw_centered("No project is open", "Open a project to audit it.");
         return;
     }
     auto& manager = ctx.get_cached<audit_manager>();

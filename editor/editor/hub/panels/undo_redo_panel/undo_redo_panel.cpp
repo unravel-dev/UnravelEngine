@@ -1,5 +1,6 @@
 #include "undo_redo_panel.h"
 #include "../panel.h"
+#include "../panel_hint.h"
 
 #include <editor/editing/editing_manager.h>
 #include <editor/shortcuts.h>
@@ -56,7 +57,7 @@ void undo_redo_panel::on_frame_ui_render(rtti::context& ctx)
 
         if (undo_stack.actions.empty())
         {
-            ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "(No actions in stack)");
+            panel_hint::draw_centered("No edits yet", "Edits show here. Click one to go back to it.");
         }
         else
         {

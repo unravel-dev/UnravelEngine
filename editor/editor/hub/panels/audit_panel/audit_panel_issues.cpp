@@ -1,5 +1,6 @@
 #include "audit_panel.h"
 #include "../packages_panel/packages_widgets.h"
+#include "../panel_hint.h"
 #include "../panel_toolbar.h"
 #include "audit_panel_widgets.h"
 
@@ -440,9 +441,9 @@ void audit_panel::draw_issue_list(const audit::report& report, const std::vector
     using namespace audit_issues_detail;
     if(visible.empty())
     {
-        packages_widgets::draw_centered_hint("No issues to show",
-                                             report.issues.empty() ? "The audit found nothing to report."
-                                                                   : "Change the filters to see the other issues.");
+        panel_hint::draw_centered("No issues to show",
+                                  report.issues.empty() ? "The audit found nothing to report."
+                                                        : "Change the filters to see the other issues.");
         return;
     }
     const auto rows = make_rows(visible, collapsed_rules_);
@@ -549,7 +550,7 @@ void audit_panel::draw_issue_details(rtti::context& ctx, const audit::report& re
     const auto* item = report.find(selected_issue_);
     if(item == nullptr)
     {
-        packages_widgets::draw_centered_hint("No issue selected", "Select an issue to see what it found and what to do about it.");
+        panel_hint::draw_centered("No issue selected", "Select an issue to see what it found and what to do about it.");
         return;
     }
     draw_issue_header(ctx, *item);

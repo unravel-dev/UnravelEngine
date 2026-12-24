@@ -4,6 +4,7 @@
 #include <engine/foliage/foliage_type.h>
 #include <engine/rendering/mesh.h>
 #include <graphics/texture.h>
+#include "../panel_hint.h"
 #include "../panel_toolbar.h"
 #include "../panels_defs.h"
 #include "inspectors/inspectors.h"
@@ -274,7 +275,9 @@ void inspector_panel::draw_inspected_object(rtti::context& ctx, entt::meta_any& 
     if(selected)
     {
         inspect_object(ctx, selected);
+        return;
     }
+    panel_hint::draw_centered("Nothing is selected", "Select an entity or an asset to see and edit its properties here.");
 }
 
 void inspector_panel::inspect_object(rtti::context& ctx, entt::meta_any& object)

@@ -1,4 +1,5 @@
 #include "console_log_panel.h"
+#include "../panel_hint.h"
 #include "../panel_toolbar.h"
 #include "../panels_defs.h"
 
@@ -230,13 +231,14 @@ void draw_log_row_background(const ImRect& rect, int row_index, bool is_selected
     }
 }
 
-void draw_empty_log_list_hint()
+void draw_empty_log_list_hint(bool has_logs)
 {
-    const char* hint = "No logs to show";
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const ImVec2 hint_size = ImGui::CalcTextSize(hint);
-    ImGui::SetCursorPos(ImGui::GetCursorPos() + (avail - hint_size) * 0.5f);
-    ImGui::TextDisabled("%s", hint);
+    if(has_logs)
+    {
+        panel_hint::draw_centered("No log matches", "Change the search or the filters to see the other logs.");
+        return;
+    }
+    panel_hint::draw_centered("No logs yet", "Messages from the scripts and the editor show here.");
 }
 
 /// Opens the script at its line in the workspace; a log no script made has none.
@@ -424,6 +426,7 @@ auto console_log_panel::collect_visible_entries() -> display_entries_t
         }
     };
     std::lock_guard<std::recursive_mutex> lock(entries_mutex_);
+    has_logs_ = !entries_.empty();
     if(groups_repeats_)
     {
         collect(grouped_);
@@ -650,7 +653,7 @@ void console_log_panel::draw_log_list(const display_entries_t& entries)
 {
     if(entries.empty())
     {
-        draw_empty_log_list_hint();
+        draw_empty_log_list_hint(has_logs_);
         set_has_new_entries(false);
         return;
     }

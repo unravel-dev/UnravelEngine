@@ -1,5 +1,6 @@
 #include "audit_panel.h"
 #include "../packages_panel/packages_widgets.h"
+#include "../panel_hint.h"
 #include "../panel_toolbar.h"
 #include "audit_panel_widgets.h"
 
@@ -325,7 +326,7 @@ void audit_panel::draw_rule_list(rtti::context& ctx, const std::map<std::string,
     ImGui::PopStyleVar();
     if(!has_any)
     {
-        packages_widgets::draw_centered_hint("No rule matches", "Change the search to see the other rules.");
+        panel_hint::draw_centered("No rule matches", "Change the search to see the other rules.");
     }
 }
 
