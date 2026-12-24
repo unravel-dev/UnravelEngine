@@ -8,10 +8,19 @@
 #include <engine/physics/ecs/components/physics_component.h>
 #include <engine/physics/physics_types.h>
 
+#include <hpp/optional.hpp>
+
 #include <memory>
 
 namespace unravel
 {
+
+/// The length of a fixed step in seconds, and the most of them one frame runs.
+struct fixed_step_settings
+{
+    float step_seconds{};
+    int max_steps{};
+};
 
 /**
  * @class fixed_step_runner
@@ -118,6 +127,17 @@ public:
     void set_gravity(const math::vec3& gravity);
     auto get_gravity() const -> math::vec3;
 
+    /// The fixed steps in use: the project settings, with what scripts changed for the play session. The step is no
+    /// shorter than settings::physics_settings::min_fixed_timestep, and a frame runs at least one.
+    auto get_fixed_steps() const -> fixed_step_settings;
+
+    /// Changes the fixed step from the next frame until play ends. Outside play, or given a time that is not positive,
+    /// it changes nothing.
+    void set_fixed_timestep(float seconds);
+
+    /// Changes the most fixed steps a frame runs from the next frame until play ends. Outside play it changes nothing.
+    void set_max_fixed_steps(int steps);
+
     /// Pushes dynamic bodies away from a point, by the area each turns to it (Box3D's explosion).
     void explode(const math::vec3& center, float radius, float falloff, float impulse_per_area, int layer_mask);
 
@@ -208,10 +228,15 @@ private:
     void on_play_end(rtti::context& ctx);
     void on_pause(rtti::context& ctx);
     void on_resume(rtti::context& ctx);
+    /// Drops the game time no step has covered and what scripts set, so the project settings apply again.
+    void reset_fixed_steps() noexcept;
 
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
     std::unique_ptr<physics_backend> backend_;
     fixed_step_runner step_runner_;
+    /// What scripts set for the play session, in place of the project settings.
+    hpp::optional<float> script_step_seconds_;
+    hpp::optional<int> script_max_steps_;
 };
 
 } // namespace unravel

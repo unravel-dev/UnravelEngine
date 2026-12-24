@@ -1063,6 +1063,31 @@ void test_web_phone_settings_rule()
     check_eq(reported, 1, "only the web profile that does not lower its settings on phones is reported");
 }
 
+/// The issues of a profile whose physics runs these fixed steps.
+auto check_fixed_steps(float step_seconds, int max_steps) -> std::vector<audit::issue>
+{
+    auto profile = make_profile("Desktop", target_platform::desktop, {});
+    profile.resolved.physics.fixed_timestep = step_seconds;
+    profile.resolved.physics.max_fixed_steps = max_steps;
+    audit::input in;
+    in.profiles.push_back(profile);
+    return check_with(in, &audit::detail::check_settings);
+}
+
+void test_physics_slow_motion_rule()
+{
+    const std::string rule = audit::rules::PHYSICS_SLOW_MOTION;
+    const unravel::settings::physics_settings defaults;
+    check(count_rule(check_fixed_steps(defaults.fixed_timestep, defaults.max_fixed_steps), rule) == 0,
+          "the default fixed steps keep up at the guideline's frame rate");
+    check(count_rule(check_fixed_steps(1.0f / 120.0f, 8), rule) == 0, "steps that keep up down to the guideline are fine");
+    check(count_rule(check_fixed_steps(0.0f, 3), rule) == 0, "a step of no length is left to the settings");
+    const auto few_steps = check_fixed_steps(0.02f, 3);
+    const auto* reported = find_rule_issue(few_steps, rule);
+    check(reported != nullptr && contains(reported->message, "is 3 with steps of 0.02 s: below 17 frames"),
+          "3 steps of 0.02 s are reported with the frame rate they keep up to");
+}
+
 void test_settings_rules()
 {
     unravel::settings base;
@@ -2782,6 +2807,7 @@ void run_project_audit_suite(rtti::context& ctx)
         RUN_CASE(test_duplicate_files(temp / "duplicates"));
         RUN_CASE(test_settings_rules());
         RUN_CASE(test_web_phone_settings_rule());
+        RUN_CASE(test_physics_slow_motion_rule());
         RUN_CASE(test_scene_rules());
         RUN_CASE(test_foliage_mesh_rule());
         RUN_CASE(test_foliage_cost_rules());

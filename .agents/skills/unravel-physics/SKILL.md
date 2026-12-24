@@ -83,6 +83,18 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
 - A character move made outside a fixed update is queued and every step takes its share by
   time (`take_step_move`); a move made inside a fixed update goes straight to the backend.
   Frame-sized moves per step make the steps uneven, which interpolation shows as a wobble.
+- A character pushes a dynamic body only through its backend's `push_dynamic_bodies` (at most
+  `push_strength` newtons), one-sided. The solver treats the character's own object as
+  immovable and shoves a body of any mass out of an overlap with it, so both backends keep the
+  character out of the bodies beside it (`keep_off_dynamic_bodies` on Box3D, `step_out_of_body`
+  on Bullet). A change to the walk is checked with a body too heavy to push.
+- `ApplyImpulse` on a character: the vertical part goes to the backend's own vertical speed, the
+  horizontal part to the component's knockback, which both backends add to each step's walk. What
+  is in the way takes it down to the speed it gives way at (`stop_at_obstacle`), and
+  `slow_knockback` wears the rest off. A surface within the slope limit is never in the way, nor
+  pushed by the walk.
+- Bullet rests bodies on the material's contact stiffness, a fixed spring: from about 250 kg they
+  sink into the ground.
 - In C#, an interpolated character's `transform.position` trails `CharacterController.position`
   (where the last step left it) by up to one step. Scripts place a character with `Warp`.
 - The cylinder primitive mesh is 2 m tall and 1 m across; a physics cylinder is 1 m long by
@@ -103,11 +115,16 @@ wheels and ragdolls in depth: [joints-and-ragdolls.md](joints-and-ragdolls.md). 
   because the animation poses their bones every frame. `on_play_begin` resets the step runner
   and every mover's motion, then calls the backend's own `on_play_begin`.
 - `fixed_step_runner` (`physics_system.h`) runs the steps a frame's game time pays for
-  (`settings.physics.fixed_timestep`, at most `max_fixed_steps`; time beyond is dropped).
+  (`physics_system::get_fixed_steps`: the project's `settings.physics.fixed_timestep` and
+  `max_fixed_steps`, or what scripts set through `Time` for the play session). Time beyond the most
+  steps a frame runs is dropped, so physics and OnFixedUpdate run in slow motion below
+  `1 / (step * max steps)` fps.
   During the steps a mover's transform holds where it really is; afterwards it is placed between
   the last two step poses by `get_step_fraction()`. A changed local pose is a teleport and
   restarts the motion; the same local pose somewhere else was carried by a moving parent. A body
   shows its rotation between steps; a character's rotation is the scripts'.
+- The offset of a Box3D mover plane (`b3PlaneResult`) is how deep the capsule overlaps the surface where it
+  stands, not a place in the world: the separation is its negative.
 - Box3D's character controller is a capsule mover (`b3World_CastMover`,
   `b3World_CollideMover`, `b3SolvePlanes`) with a kinematic proxy body, so sensors and
   dynamic bodies still see it.

@@ -10,6 +10,7 @@
 #include <engine/play_mode.h>
 #include <engine/loading_screen.h>
 #include <engine/meta/ecs/entity.hpp>
+#include <engine/physics/ecs/systems/physics_system.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/ecs/components/particle_emitter_component.h>
 #include <engine/rendering/ecs/systems/particle_system.h>
@@ -335,8 +336,10 @@ auto print_assembly_info(const dotnet::assembly& assembly)
 
 /// The timing values the managed Time class reads for a frame that advances the play clock from
 /// @p elapsed by @p times.
-auto make_frame_update_data(const simulation& sim, delta_t elapsed, const frame_times& times) -> script_system::frame_update_data
+auto make_frame_update_data(rtti::context& ctx, delta_t elapsed, const frame_times& times)
+    -> script_system::frame_update_data
 {
+    const auto& sim = ctx.get_cached<simulation>();
     script_system::frame_update_data data;
     data.time = elapsed.count();
     data.delta_time = times.scaled.count();
@@ -344,6 +347,7 @@ auto make_frame_update_data(const simulation& sim, delta_t elapsed, const frame_
     data.frame_count = sim.get_frame();
     data.unscaled_delta_time = times.unscaled.count();
     data.realtime_since_startup = std::chrono::duration_cast<delta_t>(sim.get_time_since_launch()).count();
+    data.fixed_delta_time = ctx.get_cached<physics_system>().get_fixed_steps().step_seconds;
     return data;
 }
 
@@ -1248,7 +1252,7 @@ void script_system::on_play_begin(rtti::context& ctx)
     {
         try
         {
-            cache_.begin_frame_invoker(make_frame_update_data(ctx.get_cached<simulation>(), elapsed_time_, {}));
+            cache_.begin_frame_invoker(make_frame_update_data(ctx, elapsed_time_, {}));
         }
         catch(const dotnet::exception& e)
         {
@@ -1347,7 +1351,7 @@ void script_system::on_frame_begin(rtti::context& ctx, const frame_times& times)
     try
     {
         cache_.begin_frame_invoker(
-            make_frame_update_data(ctx.get_cached<simulation>(), elapsed_time_, get_script_frame_times(play, times)));
+            make_frame_update_data(ctx, elapsed_time_, get_script_frame_times(play, times)));
     }
     catch(const dotnet::exception& e)
     {
@@ -1379,7 +1383,6 @@ void script_system::on_frame_update(rtti::context& ctx, const frame_times& times
 
         // Time already holds this frame's values (on_frame_begin), for the scripts created or started below.
         const frame_times script_times = get_script_frame_times(play, times);
-        const auto data = make_frame_update_data(ctx.get_cached<simulation>(), elapsed_time_, script_times);
 
         registry.view<script_component>().each(
             [&](auto e, auto&& comp)
@@ -1402,7 +1405,8 @@ void script_system::on_frame_update(rtti::context& ctx, const frame_times& times
         {
             {
                 APP_SCOPE_PERF("Script/System Update Managed");
-                cache_.update_invoker(data);
+                // Read after the starts and event callbacks above, which may set the time scale and the fixed step.
+                cache_.update_invoker(make_frame_update_data(ctx, elapsed_time_, script_times));
             }
 
             elapsed_time_ += script_times.scaled;

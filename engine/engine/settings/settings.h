@@ -362,8 +362,14 @@ struct settings
     {
         /// Cold: physics engine adapter. Applied at process start; changing it requires restart.
         physics_backend_type backend{physics_backend_type::auto_detect};
+
+        /// The shortest fixed step the settings and scripts take.
+        static constexpr float min_fixed_timestep{0.001f};
+        /// Seconds of a fixed step. Scripts change it while playing through Time.fixedDeltaTime.
         float fixed_timestep{0.02f};
-        int max_fixed_steps{3};
+        /// The most fixed steps one frame runs: 8 steps of 0.02 s keep real time down to about 6 frames a second.
+        /// Scripts change it while playing through Time.maxFixedSteps.
+        int max_fixed_steps{8};
 
         /// Constraint solver iterations per step. Bullet's default is 10; a pile of
         /// primitives is usually indistinguishable at 4-6, and solver time scales

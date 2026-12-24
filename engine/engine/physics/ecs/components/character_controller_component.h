@@ -55,11 +55,38 @@ struct character_motion : stepped_motion
 };
 
 /**
+ * @struct character_ground
+ * @brief What a character stands on after its last fixed step. Runtime state, not serialized.
+ */
+struct character_ground
+{
+    /// The entity that owns the surface; empty in the air and for a surface without one.
+    entt::handle entity{};
+    /// The surface's outward normal; straight up in the air.
+    math::vec3 normal{0.0f, 1.0f, 0.0f};
+};
+
+/**
+ * @brief What an obstacle leaves of a level velocity: the part that goes into it is no faster than it gives way.
+ * @param normal The obstacle's outward normal. Its level part counts.
+ * @param obstacle_velocity How the obstacle itself moves, in m/s.
+ * @param blocked_velocity How far the character fell short of the speed it was asked for, in m/s. No more is lost, so
+ *        a stair it stepped up takes nothing.
+ */
+auto stop_at_obstacle(const math::vec3& velocity,
+                      const math::vec3& normal,
+                      const math::vec3& obstacle_velocity,
+                      const math::vec3& blocked_velocity) -> math::vec3;
+
+/**
  * @class character_controller_component
  * @brief Component for character controller physics with sweep-based movement.
  *
  * Uses a capsule shape internally. Movement is performed via move(displacement)
  * rather than forces/impulses. Mutually exclusive with physics_component.
+ *
+ * It shoves dynamic bodies it walks into with at most its push strength. The horizontal part of an impulse is a
+ * knockback: it carries the character along beside its walk, slows down on the ground and ends at what it cannot push.
  *
  * With interpolation on (the default) the entity's transform is placed between the last two fixed steps every frame,
  * so it trails the character's physics position by at most one step and moves evenly at any frame rate. During a
@@ -132,8 +159,20 @@ public:
      */
     void jump(const math::vec3& velocity);
 
+    /**
+     * @brief Changes the character's speed at once, by @p impulse in m/s (a character has no mass). The vertical part
+     *        lifts it, the horizontal part knocks it back. A jump, a warp or set_linear_velocity ends it.
+     */
     void apply_impulse(const math::vec3& impulse);
     void warp(const math::vec3& position);
+
+    /// The most force, in newtons, a walk shoves each dynamic body with. 0 moves none.
+    void set_push_strength(float newtons) noexcept;
+    auto get_push_strength() const noexcept -> float;
+
+    /// How fast a knockback slows down on the ground, in m/s per second. In the air it keeps its speed.
+    void set_knockback_friction(float deceleration) noexcept;
+    auto get_knockback_friction() const noexcept -> float;
 
     void set_terminal_velocity(float speed);
     auto get_terminal_velocity() const noexcept -> float;
@@ -146,6 +185,10 @@ public:
 
     auto can_jump() const noexcept -> bool;
     auto is_grounded() const noexcept -> bool;
+    /// The normal of the ground stood on after the last fixed step; straight up in the air.
+    auto get_ground_normal() const noexcept -> const math::vec3&;
+    /// The entity stood on after the last fixed step; empty in the air and once it is destroyed.
+    auto get_ground_entity() const -> entt::handle;
     auto get_velocity() const noexcept -> const math::vec3&;
 
     auto is_dirty(uint8_t id) const noexcept -> bool;
@@ -155,8 +198,19 @@ public:
     auto are_any_properties_dirty() const noexcept -> bool;
     void set_property_dirty(character_controller_property prop, bool dirty) noexcept;
 
-    void set_grounded(bool grounded) noexcept;
+    /// Takes what a backend's step found under the character; @p ground counts only while it is grounded.
+    void set_ground(bool grounded, const character_ground& ground) noexcept;
     void set_velocity_internal(const math::vec3& vel) noexcept;
+
+    /// The horizontal speed impulses left the character with, which a backend adds to each step's walk.
+    auto get_knockback() const noexcept -> const math::vec3&;
+    void set_knockback(const math::vec3& velocity) noexcept;
+
+    /// The share of a velocity the linear damping leaves after @p seconds.
+    auto get_damping_factor(float seconds) const noexcept -> float;
+
+    /// Slows the knockback for one fixed step, by the damping and, on the ground, the knockback friction.
+    void slow_knockback(bool grounded, float step_seconds) noexcept;
 
     /**
      * @brief Sets whether the transform is placed between fixed steps every frame.
@@ -185,11 +239,15 @@ private:
 
     float terminal_velocity_{55.0f};
     float linear_damping_{0.0f};
+    float push_strength_{500.0f};
+    float knockback_friction_{20.0f};
 
     layer_mask collision_include_mask_{layer_reserved::everything_layer};
     layer_mask collision_exclude_mask_{layer_reserved::nothing_layer};
 
     math::vec3 velocity_{};
+    math::vec3 knockback_{};
+    character_ground ground_{};
     bool grounded_{false};
 
     bool interpolate_{true};

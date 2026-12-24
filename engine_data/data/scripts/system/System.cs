@@ -45,6 +45,8 @@ namespace Unravel.Core
         public float unscaledDeltaTime;
         /// <summary>Real seconds since the application started.</summary>
         public float realtimeSinceStartup;
+        /// <summary>Seconds of a fixed step.</summary>
+        public float fixedDeltaTime;
     }
 
     /// <summary>
@@ -59,7 +61,8 @@ namespace Unravel.Core
 
     /// <summary>
     /// Provides global timing information for gameplay scripts. The engine sets these values before
-    /// scripts run each frame, and scripts read them. <see cref="timeScale"/> is the one a script sets.
+    /// scripts run each frame, and scripts read them. A script sets <see cref="timeScale"/>,
+    /// <see cref="fixedDeltaTime"/> and <see cref="maxFixedSteps"/>.
     /// </summary>
     public static class Time
     {
@@ -85,10 +88,46 @@ namespace Unravel.Core
 
         internal static float _timeScale = 1.0f;
 
+        internal static float _fixedDeltaTime;
+
         /// <summary>
-        /// Seconds for the current fixed update step.
+        /// Seconds of a fixed step: how much game time each OnFixedUpdate and each physics step covers. It starts
+        /// as the project setting. Setting it changes the steps from the next frame until play ends. A shorter
+        /// step follows fast bodies more closely and costs more, since more steps run. The shortest is 0.001. A
+        /// frame still runs at most <see cref="maxFixedSteps"/> of them, so raise that along with a shorter step.
         /// </summary>
-        public static float fixedDeltaTime { get; internal set; }
+        /// <exception cref="ArgumentOutOfRangeException">The value is not a positive time.</exception>
+        public static float fixedDeltaTime
+        {
+            get { return _fixedDeltaTime; }
+            set
+            {
+                if (!(value > 0.0f) || float.IsInfinity(value))
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), value, "A fixed step is a positive time in seconds.");
+                }
+                _fixedDeltaTime = internal_m2n_set_fixed_delta_time(value);
+            }
+        }
+
+        /// <summary>
+        /// The most fixed steps one frame runs, 1 or more. When a frame takes longer than these steps cover,
+        /// physics and OnFixedUpdate run in slow motion. It starts as the project setting. Setting it changes the
+        /// limit from the next frame until play ends.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">The value is below 1.</exception>
+        public static int maxFixedSteps
+        {
+            get { return internal_m2n_get_max_fixed_steps(); }
+            set
+            {
+                if (value < 1)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), value, "A frame runs at least one fixed step.");
+                }
+                internal_m2n_set_max_fixed_steps(value);
+            }
+        }
 
         /// <summary>
         /// Number of update frames since play began.
@@ -112,6 +151,15 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_set_time_scale(float scale);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float internal_m2n_set_fixed_delta_time(float seconds);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern int internal_m2n_get_max_fixed_steps();
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_set_max_fixed_steps(int steps);
     }
 
     /// <summary>
@@ -870,6 +918,7 @@ namespace Unravel.Core
             Time.frameCount = info.frameCount;
             Time.unscaledDeltaTime = info.unscaledDeltaTime;
             Time.realtimeSinceStartup = info.realtimeSinceStartup;
+            Time._fixedDeltaTime = info.fixedDeltaTime;
         }
 
         /// <summary>
@@ -878,7 +927,7 @@ namespace Unravel.Core
         /// <param name="info">Fixed-step timing values from the engine.</param>
         public static void internal_n2m_fixed_update(FixedUpdateInfo info)
         {
-            Time.fixedDeltaTime = info.deltaTime;
+            Time._fixedDeltaTime = info.deltaTime;
 
             ScriptManager.InvokeFixedUpdate();
             AwaitableScheduler.TickFixedUpdate();

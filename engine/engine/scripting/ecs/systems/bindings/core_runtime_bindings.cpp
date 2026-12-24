@@ -5,6 +5,7 @@
 
 #include <engine/events.h>
 #include <engine/permissions/permission_requests.h>
+#include <engine/physics/ecs/systems/physics_system.h>
 #include <engine/play_mode.h>
 #include <engine/profiler/profiler.h>
 #include <engine/rendering/display_manager.h>
@@ -423,6 +424,24 @@ void internal_m2n_set_time_scale(float scale)
     sim.set_time_scale(scale);
 }
 
+/// @return The fixed step in use from the next frame on.
+auto internal_m2n_set_fixed_delta_time(float seconds) -> float
+{
+    auto& physics = engine::context().get_cached<physics_system>();
+    physics.set_fixed_timestep(seconds);
+    return physics.get_fixed_steps().step_seconds;
+}
+
+auto internal_m2n_get_max_fixed_steps() -> int
+{
+    return engine::context().get_cached<physics_system>().get_fixed_steps().max_steps;
+}
+
+void internal_m2n_set_max_fixed_steps(int steps)
+{
+    engine::context().get_cached<physics_system>().set_max_fixed_steps(steps);
+}
+
 void internal_m2n_profiler_add_record(const std::string& name, float time_ms)
 {
     auto profiler = get_app_profiler();
@@ -559,6 +578,9 @@ void register_core_runtime_script_bindings()
     {
         auto reg = dotnet::internal_call_registry("Unravel.Core.Time");
         reg.add_internal_call("internal_m2n_set_time_scale", script_internal_call(internal_m2n_set_time_scale));
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_set_fixed_delta_time);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_get_max_fixed_steps);
+        UNRAVEL_ADD_INTERNAL_CALL(reg, internal_m2n_set_max_fixed_steps);
 
     }
     {

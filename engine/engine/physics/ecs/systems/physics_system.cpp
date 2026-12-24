@@ -463,12 +463,6 @@ auto compute_step_fraction(float elapsed_seconds, float step_seconds) noexcept -
     return step_seconds > 0.0f ? math::clamp(elapsed_seconds / step_seconds, 0.0f, 1.0f) : 1.0f;
 }
 
-struct fixed_step_settings
-{
-    float step_seconds{};
-    int max_steps{};
-};
-
 /// A fixed step that is not a positive time (a hand-edited settings file) would make every shown pose NaN.
 auto is_usable_step(float step_seconds) noexcept -> bool
 {
@@ -488,17 +482,21 @@ void warn_unusable_step_once(float step_seconds, float fallback_seconds)
                    fallback_seconds);
 }
 
-/// The fixed step and the most steps a frame runs, from the project settings, with the default for a step unfit to use.
-auto get_fixed_step_settings(rtti::context& ctx) -> fixed_step_settings
+/// The steps as they run: the default for a step unfit to use, and no less than the shortest step and one step a frame.
+auto make_usable_steps(fixed_step_settings steps) -> fixed_step_settings
 {
-    const settings::physics_settings defaults{};
-    const settings::physics_settings& physics = ctx.has<settings>() ? ctx.get<settings>().physics : defaults;
-    if(is_usable_step(physics.fixed_timestep))
+    if(!is_usable_step(steps.step_seconds))
     {
-        return {physics.fixed_timestep, physics.max_fixed_steps};
+        const settings::physics_settings defaults{};
+        warn_unusable_step_once(steps.step_seconds, defaults.fixed_timestep);
+        steps.step_seconds = defaults.fixed_timestep;
     }
-    warn_unusable_step_once(physics.fixed_timestep, defaults.fixed_timestep);
-    return {defaults.fixed_timestep, physics.max_fixed_steps};
+    return {math::max(steps.step_seconds, settings::physics_settings::min_fixed_timestep), math::max(steps.max_steps, 1)};
+}
+
+auto is_physics_playing(rtti::context& ctx) -> bool
+{
+    return ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_simulation_running();
 }
 
 /// A cast the backends can run: a unit direction and a finite length.
@@ -570,7 +568,7 @@ void fixed_step_runner::advance(rtti::context& ctx,
     // Game time left for later frames is capped at max_steps + 1 steps, a little more than one frame's steps catch up:
     // beyond that a slow frame rate would only fall further behind, so the rest is dropped. Queued character moves
     // span no more than that either.
-    const float max_elapsed = step_seconds * static_cast<float>(max_steps + 1);
+    const float max_elapsed = step_seconds * (static_cast<float>(max_steps) + 1.0f);
     const tracked_movers tracked = begin_frame(registry, backend, frame_seconds, max_elapsed);
     if(is_step_due(elapsed_, step_seconds, max_steps))
     {
@@ -697,11 +695,12 @@ void physics_system::on_play_begin(rtti::context& ctx)
     auto& registry = *scn.registry;
 
     registry.ctx().emplace<physics_system*>(this);
-    step_runner_.reset();
+    reset_fixed_steps();
     registry.view<character_controller_component>().each(
         [](auto /*entity*/, auto& character)
         {
             character.get_motion() = {};
+            character.set_knockback({});
         });
     registry.view<physics_component>().each(
         [](auto /*entity*/, auto& body)
@@ -725,7 +724,7 @@ void physics_system::on_play_end(rtti::context& ctx)
 
     destruction::end_play(ctx, registry);
     backend_->on_play_end(ctx);
-    step_runner_.reset();
+    reset_fixed_steps();
 
     registry.ctx().erase<physics_system*>();
 }
@@ -758,7 +757,7 @@ void physics_system::on_frame_update(rtti::context& ctx, const frame_times& time
         dt = {};
     }
 
-    const fixed_step_settings steps = get_fixed_step_settings(ctx);
+    const fixed_step_settings steps = get_fixed_steps();
     auto& registry = *ctx.get_cached<ecs>().get_scene().registry;
     // The animation has posed the bones for this frame: ragdolls read it before the steps and pose the bones after.
     // A paused or frozen game steps nothing, but the animation still poses the bones every frame, so the ragdolls pose
@@ -925,8 +924,7 @@ void physics_system::set_gravity(const math::vec3& gravity)
 auto physics_system::get_gravity() const -> math::vec3
 {
     auto& ctx = engine::context();
-    const bool is_playing = ctx.has<play_mode>() && ctx.get_cached<play_mode>().is_simulation_running();
-    if(backend_ && is_playing)
+    if(backend_ && is_physics_playing(ctx))
     {
         return backend_->get_gravity();
     }
@@ -935,6 +933,37 @@ auto physics_system::get_gravity() const -> math::vec3
         return ctx.get<settings>().physics.gravity;
     }
     return get_default_gravity();
+}
+
+auto physics_system::get_fixed_steps() const -> fixed_step_settings
+{
+    auto& ctx = engine::context();
+    const auto project = ctx.has<settings>() ? ctx.get<settings>().physics : settings::physics_settings{};
+    return make_usable_steps(
+        {script_step_seconds_.value_or(project.fixed_timestep), script_max_steps_.value_or(project.max_fixed_steps)});
+}
+
+void physics_system::set_fixed_timestep(float seconds)
+{
+    if(is_physics_playing(engine::context()) && is_usable_step(seconds))
+    {
+        script_step_seconds_ = seconds;
+    }
+}
+
+void physics_system::set_max_fixed_steps(int steps)
+{
+    if(is_physics_playing(engine::context()))
+    {
+        script_max_steps_ = steps;
+    }
+}
+
+void physics_system::reset_fixed_steps() noexcept
+{
+    step_runner_.reset();
+    script_step_seconds_.reset();
+    script_max_steps_.reset();
 }
 
 void physics_system::explode(const math::vec3& center, float radius, float falloff, float impulse_per_area, int layer_mask)
@@ -1204,7 +1233,7 @@ auto physics_system::get_backend() const -> const physics_backend*
 
 auto physics_system::find_running_backend(rtti::context& ctx) -> physics_backend*
 {
-    if(!ctx.has<play_mode>() || !ctx.get_cached<play_mode>().is_simulation_running() || !ctx.has<physics_system>())
+    if(!is_physics_playing(ctx) || !ctx.has<physics_system>())
     {
         return nullptr;
     }

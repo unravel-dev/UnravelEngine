@@ -27,6 +27,7 @@
 #include <engine/physics/ecs/systems/physics_system.h>
 #include <engine/physics/physics_types.h>
 #include <engine/rendering/mesh.h>
+#include <engine/settings/settings.h>
 #include <graphics/vertex_decl.h>
 
 #include <base/basetypes.hpp>
@@ -36,6 +37,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -687,6 +689,35 @@ void test_slope_limit(rtti::context& ctx, physics_backend_type backend)
     }
 }
 
+/// A walk into a slope over the limit ends at its foot and stays there: nothing throws the character back.
+void test_a_walk_rests_at_a_steep_slope(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_walk_rests_at_a_steep_slope\n");
+    // Bullet's controller comes down into the slope each step and backs out of the overlap over several passes.
+    const float allowed_sway = backend == physics_backend_type::bullet ? slope_walk_per_step : 0.01f;
+    for(const float slope_degrees : {50.0f, 60.0f, 75.0f, 85.0f, 90.0f})
+    {
+        sim_fixture fx(ctx, backend);
+        fx.spawn_ground();
+        spawn_ramp(fx, slope_degrees);
+        auto hero = fx.spawn_character("hero", {1.0f, 1.2f, 0.0f});
+        fx.begin();
+        fx.step(60);
+        walk_character(fx, hero, {slope_walk_per_step, 0.0f, 0.0f}, 60);
+        float nearest = fx.position_of(hero).x;
+        float farthest = nearest;
+        for(int i = 0; i < 30; ++i)
+        {
+            const float x = walk_character(fx, hero, {slope_walk_per_step, 0.0f, 0.0f}, 1).end.x;
+            nearest = std::min(nearest, x);
+            farthest = std::max(farthest, x);
+        }
+        check(farthest - nearest < allowed_sway,
+              std::to_string(int(slope_degrees)) + " degrees: the character rests at the slope, swaying " +
+                  std::to_string(farthest - nearest));
+    }
+}
+
 /// A character that comes down on a slope over its limit slides to the floor, also while it walks into the slope.
 void test_steep_slopes_let_go(rtti::context& ctx, physics_backend_type backend)
 {
@@ -806,6 +837,7 @@ void test_low_steep_banks(rtti::context& ctx, physics_backend_type backend)
 void run_character_slope_tests(rtti::context& ctx, physics_backend_type backend)
 {
     test_slope_limit(ctx, backend);
+    test_a_walk_rests_at_a_steep_slope(ctx, backend);
     test_steep_slopes_let_go(ctx, backend);
     test_steep_slopes_let_go_of_moves(ctx, backend);
     test_steps_under_the_step_height(ctx, backend);
@@ -1795,6 +1827,347 @@ void test_a_slow_glide_is_even(rtti::context& ctx, physics_backend_type backend)
               std::to_string(result.fastest_turn) + ")");
 }
 
+void test_a_character_reads_its_ground(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_character_reads_its_ground\n");
+    constexpr float slope_degrees = 30.0f;
+    const math::vec3 up{0.0f, 1.0f, 0.0f};
+    sim_fixture fx(ctx, backend);
+    auto floor = fx.spawn_ground();
+    auto ramp = spawn_ramp(fx, slope_degrees);
+    auto hero = fx.spawn_character("hero", {0.0f, 1.2f, 0.0f});
+    auto& cc = hero.get<character_controller_component>();
+    check(!cc.get_ground_entity() && cc.get_ground_normal() == up, "before play a character stands on nothing");
+
+    fx.begin();
+    fx.step(60);
+    check(cc.get_ground_entity() == floor, "on the floor it stands on the floor");
+    check(cc.get_ground_normal().y > 0.99f, "the floor faces up");
+
+    walk_character(fx, hero, {slope_walk_per_step, 0.0f, 0.0f}, 150);
+    fx.step(10);
+    check(cc.get_ground_entity() == ramp, "up the ramp it stands on the ramp");
+    const math::vec3 normal = cc.get_ground_normal();
+    check_near(math::degrees(std::acos(normal.y)), slope_degrees, 3.0f, "the ground normal gives the slope");
+    check(normal.x < -0.4f, "the ground normal leans down the slope");
+
+    fx.backend->jump_character(cc, {0.0f, 6.0f, 0.0f});
+    fx.step(5);
+    check(!cc.is_grounded() && !cc.get_ground_entity() && cc.get_ground_normal() == up, "in the air it stands on nothing");
+    fx.step(settle_steps);
+    check(cc.get_ground_entity() == ramp, "it lands on the ramp again");
+
+    fx.forget(ramp);
+    scene::destroy_entity(ramp);
+    check(!cc.get_ground_entity(), "a destroyed ground is no ground entity");
+}
+
+/// @return How far a character that walks into a crate at 3 m/s for 3 seconds moves it.
+auto measure_push(rtti::context& ctx, physics_backend_type backend, float crate_mass, float strength) -> math::vec3
+{
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    const math::vec3 crate_start{2.0f, 0.5f, 0.0f};
+    auto hero = fx.spawn_character("hero", {0.0f, 1.2f, 0.0f});
+    auto crate = fx.spawn_box("crate", crate_start, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, crate_mass);
+    hero.get<character_controller_component>().set_push_strength(strength);
+    fx.begin();
+    fx.step(60);
+    walk_character(fx, hero, {3.0f * step_seconds, 0.0f, 0.0f}, 180);
+    return fx.position_of(crate) - crate_start;
+}
+
+void test_push_strength(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_push_strength\n");
+    const float strength = character_controller_component{}.get_push_strength();
+    const auto label = [](const char* text, const math::vec3& moved)
+    {
+        return std::string(text) + ", moved " + std::to_string(moved.x) + ", rose " + std::to_string(moved.y);
+    };
+    const math::vec3 light = measure_push(ctx, backend, 10.0f, strength);
+    check(light.x > 5.0f && light.x < 9.0f, label("a light crate goes ahead of the walk", light));
+    const math::vec3 heavy = measure_push(ctx, backend, 200.0f, strength);
+    check(std::abs(heavy.x) < 0.1f, label("a heavy crate stays where it is", heavy));
+    check(std::abs(heavy.y) < 0.1f, label("a heavy crate stays on the floor", heavy));
+    const math::vec3 strong = measure_push(ctx, backend, 200.0f, strength * 100.0f);
+    check(strong.x > 5.0f, label("more strength pushes the heavy crate", strong));
+    const math::vec3 none = measure_push(ctx, backend, 10.0f, 0.0f);
+    check(std::abs(none.x) < 0.1f, label("no strength pushes nothing", none));
+}
+
+/// A crate of several colliders takes the push of one body, and the body behind a wall takes none.
+void test_push_reaches_one_body_once(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_push_reaches_one_body_once\n");
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    const math::vec3 pair_start{2.0f, 0.5f, 0.0f};
+    auto pair = fx.spawn_box("pair", pair_start, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, 150.0f);
+    physics_box_shape half;
+    half.extends = {1.0f, 1.0f, 0.5f};
+    std::vector<physics_compound_shape> halves(2);
+    half.center.z = -0.25f;
+    halves[0].shape = half;
+    half.center.z = 0.25f;
+    halves[1].shape = half;
+    pair.get<physics_component>().set_shapes(halves);
+    auto pusher = fx.spawn_character("pusher", {0.0f, 1.2f, 0.0f});
+
+    fx.spawn_box("wall", {2.0f, 1.0f, 8.0f}, {0.02f, 2.0f, 4.0f}, rigidbody_type::static_body);
+    const math::vec3 hidden_start{2.52f, 0.5f, 8.0f};
+    auto hidden = fx.spawn_box("hidden", hidden_start, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, 5.0f);
+    auto walker = fx.spawn_character("walker", {0.0f, 1.2f, 8.0f});
+    fx.begin();
+    fx.step(60);
+    for(int i = 0; i < 180; ++i)
+    {
+        fx.backend->move_character(walker.get<character_controller_component>(), {3.0f * step_seconds, 0.0f, 0.0f});
+        fx.backend->move_character(pusher.get<character_controller_component>(), {3.0f * step_seconds, 0.0f, 0.0f});
+        fx.step(1);
+    }
+    const float pair_moved = math::length(fx.position_of(pair) - pair_start);
+    check(pair_moved < 0.1f, "two colliders share the push of one body, moved " + std::to_string(pair_moved));
+    const float hidden_moved = math::length(fx.position_of(hidden) - hidden_start);
+    check(hidden_moved < 0.05f, "a wall keeps the push from what is behind it, moved " + std::to_string(hidden_moved));
+}
+
+/// @return How far a loose ramp of 30 degrees, on rails along x, slides while a character walks on it.
+auto measure_ramp_slide(rtti::context& ctx, physics_backend_type backend, float mass, float strength, float walk) -> float
+{
+    sim_fixture fx(ctx, backend);
+    auto ramp = fx.spawn_box("ramp", {0.0f, 0.0f, 0.0f}, {12.0f, 0.5f, 6.0f}, rigidbody_type::dynamic, mass);
+    ramp.get<transform_component>().set_rotation_global(
+        math::angleAxis(math::radians(30.0f), math::vec3{0.0f, 0.0f, 1.0f}));
+    auto& body = ramp.get<physics_component>();
+    body.set_is_using_gravity(false);
+    body.set_freeze_rotation({true, true, true});
+    body.set_freeze_position({false, true, true});
+    auto hero = fx.spawn_character("hero", {0.0f, 1.6f, 0.0f});
+    auto& cc = hero.get<character_controller_component>();
+    cc.set_push_strength(strength);
+    fx.begin();
+    fx.step(60);
+    body.set_velocity({});
+    fx.step(1);
+    const float start = fx.position_of(ramp).x;
+    walk_character(fx, hero, {walk * step_seconds, 0.0f, 0.0f}, 40);
+    check(cc.get_ground_entity() == ramp, "the character stays on the ramp");
+    return fx.position_of(ramp).x - start;
+}
+
+/// Ground that can move is walked on, not walked into.
+void test_a_walk_leaves_a_loose_ramp(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_walk_leaves_a_loose_ramp\n");
+    const float strength = character_controller_component{}.get_push_strength();
+    const float stood_on = measure_ramp_slide(ctx, backend, 200.0f, 0.0f, 0.0f);
+    const float down = measure_ramp_slide(ctx, backend, 200.0f, 0.0f, -3.0f);
+    check_near(down, stood_on, 0.05f, "a walk down a ramp presses on it no more than standing does");
+    const float weak = measure_ramp_slide(ctx, backend, 20.0f, 0.0f, 3.0f);
+    const float strong = measure_ramp_slide(ctx, backend, 20.0f, strength, 3.0f);
+    check_near(strong, weak, 0.05f, "a walk up a ramp does not push it away");
+}
+
+/// A walk of less than the gap to a body still presses on it in every step.
+void test_a_slow_walk_pushes_evenly(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_a_slow_walk_pushes_evenly\n");
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    const math::vec3 start{1.1f, 0.5f, 0.0f};
+    auto crate = fx.spawn_box("crate", start, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, 60.0f);
+    auto hero = fx.spawn_character("hero", {0.0f, 1.2f, 0.0f});
+    auto& cc = hero.get<character_controller_component>();
+    fx.begin();
+    fx.step(60);
+    float farthest = fx.position_of(hero).x;
+    float farthest_back = 0.0f;
+    for(int i = 0; i < 360; ++i)
+    {
+        fx.backend->move_character(cc, {0.25f * step_seconds, 0.0f, 0.0f});
+        fx.step(1);
+        const float now = fx.position_of(hero).x;
+        farthest_back = std::max(farthest_back, farthest - now);
+        farthest = std::max(farthest, now);
+    }
+    const float moved = fx.position_of(crate).x - start.x;
+    check(moved > 0.7f, "a slow walk moves the crate, moved " + std::to_string(moved));
+    check(farthest_back < 0.002f, "the character does not twitch back, by " + std::to_string(farthest_back));
+}
+
+/// A knockback goes on through what gives way and beside the character's own jump.
+void test_knockback_ends_at_what_stops_it(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_knockback_ends_at_what_stops_it\n");
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    fx.spawn_box("carton", {1.1f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, rigidbody_type::dynamic, 0.5f);
+    fx.spawn_box("safe", {0.0f, 1.0f, 8.0f}, {1.0f, 2.0f, 2.0f}, rigidbody_type::dynamic, 200.0f);
+    auto hero = fx.spawn_character("hero", {0.0f, 1.2f, 0.0f});
+    auto& cc = hero.get<character_controller_component>();
+    fx.begin();
+    fx.step(60);
+    fx.backend->apply_impulse_character(cc, {6.0f, 0.0f, 0.0f});
+    fx.step(60);
+    const float slid = fx.position_of(hero).x;
+    check(slid > 0.7f, "an empty carton does not stop a knockback, slid " + std::to_string(slid));
+
+    fx.backend->warp_character(cc, {-1.5f, 1.0f, 8.0f});
+    fx.step(5);
+    fx.backend->apply_impulse_character(cc, {6.0f, 0.0f, 0.0f});
+    fx.step(10);
+    check(std::abs(cc.get_velocity().x) < 0.5f, "a body too heavy to push does");
+
+    fx.backend->warp_character(cc, {0.0f, 1.0f, -8.0f});
+    fx.step(5);
+    fx.backend->jump_character(cc, {5.0f, 5.0f, 0.0f});
+    fx.step(2);
+    fx.backend->apply_impulse_character(cc, {-6.0f, 0.0f, 0.0f});
+    fx.step(10);
+    check_near(cc.get_velocity().x, -1.0f, 0.1f, "a knockback against a jump takes its full speed from it");
+
+    fx.step(settle_steps);
+    fx.backend->jump_character(cc, {4.0f, 5.0f, 0.0f});
+    fx.step(2);
+    const float rise = cc.get_velocity().y;
+    fx.backend->apply_impulse_character(cc, {0.0f, 1.0f, 0.0f});
+    fx.step(1);
+    check_near(cc.get_velocity().y, rise + 1.0f, 0.3f, "a lift in a jump adds to its rise");
+    check_near(cc.get_velocity().x, 4.0f, 0.1f, "and keeps its way");
+
+    fx.step(settle_steps);
+    fx.backend->apply_impulse_character(cc, {6.0f, 0.0f, 0.0f});
+    fx.step(2);
+    fx.backend->warp_character(cc, {0.0f, 1.0f, -8.0f});
+    fx.step(30);
+    check_near(fx.position_of(hero).x, 0.0f, 0.01f, "a warp leaves the knockback behind");
+
+    fx.backend->apply_impulse_character(cc, {6.0f, 0.0f, 0.0f});
+    fx.step(2);
+    const float left_at = fx.position_of(hero).x;
+    hero.remove<active_component>();
+    fx.step(2);
+    hero.emplace<active_component>();
+    fx.step(30);
+    check_near(fx.position_of(hero).x, left_at, 0.01f, "a character turned off comes back at rest");
+}
+
+void test_knockback(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_knockback\n");
+    const math::vec3 push{6.0f, 0.0f, 0.0f};
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    fx.spawn_box("wall", {-6.0f, 2.0f, 0.0f}, {1.0f, 4.0f, 20.0f}, rigidbody_type::static_body);
+    auto hero = fx.spawn_character("hero", {0.0f, 1.2f, 0.0f});
+    auto& cc = hero.get<character_controller_component>();
+    fx.begin();
+    fx.step(60);
+
+    fx.backend->apply_impulse_character(cc, push);
+    fx.step(5);
+    check(cc.is_grounded(), "a sideways push keeps the character on the ground");
+    check(cc.get_velocity().x > 3.0f && cc.get_velocity().x < 5.0f, "the push slows down on the ground");
+    fx.step(60);
+    // v^2 / 2a: 6 m/s against 20 m/s per second.
+    check_near(fx.position_of(hero).x, 0.9f, 0.15f, "a push slides the character and stops");
+    check(cc.get_velocity().x == 0.0f, "nothing of the push is left");
+
+    fx.backend->warp_character(cc, {0.0f, 1.0f, 0.0f});
+    fx.step(5);
+    fx.backend->apply_impulse_character(cc, push);
+    const auto walk = walk_character(fx, hero, {0.0f, 0.0f, 0.02f}, 60);
+    check_near(walk.end.x, 0.9f, 0.15f, "a walk does not stop the push");
+    check_near(walk.end.z, 1.2f, 0.1f, "the push does not stop a walk");
+
+    fx.backend->warp_character(cc, {0.0f, 1.0f, 0.0f});
+    fx.step(5);
+    fx.backend->apply_impulse_character(cc, {4.0f, 5.0f, 0.0f});
+    fx.step(20);
+    check(!cc.is_grounded(), "an upward push lifts the character");
+    check_near(cc.get_velocity().x, 4.0f, 0.1f, "in the air the push keeps its speed");
+    fx.step(settle_steps);
+    check(cc.is_grounded() && fx.position_of(hero).x > 3.0f, "it lands farther along");
+    check(cc.get_velocity().x == 0.0f, "and slides to a stop");
+
+    cc.set_linear_damping(0.5f);
+    fx.backend->apply_impulse_character(cc, {4.0f, 5.0f, 0.0f});
+    fx.step(30);
+    check(!cc.is_grounded(), "the damped push is still in the air");
+    check_near(cc.get_velocity().x, 4.0f * std::pow(0.5f, 30.0f * step_seconds), 0.1f, "damping slows a push once a step");
+    cc.set_linear_damping(0.0f);
+    fx.step(settle_steps);
+
+    fx.backend->warp_character(cc, {-4.0f, 1.0f, 0.0f});
+    cc.set_knockback_friction(0.0f);
+    fx.step(5);
+    fx.backend->apply_impulse_character(cc, {-6.0f, 0.0f, 2.0f});
+    fx.step(60);
+    check_near(fx.position_of(hero).x, -5.0f, 0.1f, "a wall stops the push");
+    check_near(cc.get_velocity().x, 0.0f, 0.05f, "the part into the wall is gone");
+    check_near(cc.get_velocity().z, 2.0f, 0.1f, "the part along the wall goes on");
+    fx.backend->set_character_linear_velocity(cc, {});
+    fx.step(2);
+    check(cc.get_velocity() == math::vec3{0.0f}, "setting the velocity ends the push");
+}
+
+void test_knockback_up_a_slope(rtti::context& ctx, physics_backend_type backend, float step_height)
+{
+    std::printf("test_knockback_up_a_slope, step height %.1f\n", step_height);
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    spawn_ramp(fx, 20.0f);
+    auto hero = fx.spawn_character("hero", {ramp_foot_x + 2.0f, 3.0f, 0.0f});
+    auto& cc = hero.get<character_controller_component>();
+    cc.set_step_height(step_height);
+    fx.begin();
+    fx.step(settle_steps);
+    const math::vec3 start = fx.position_of(hero);
+    fx.backend->apply_impulse_character(cc, {6.0f, 0.0f, 0.0f});
+    fx.step(60);
+    check_near(fx.position_of(hero).x - start.x, 0.9f, 0.25f, "a slope it can walk up does not stop the push");
+    check(fx.position_of(hero).y > start.y + 0.15f, "the push goes up the slope");
+}
+
+/// @return The fixed updates @p seconds of game time get at a frame rate.
+auto count_fixed_updates(sim_fixture& fx, const settings::physics_settings& physics, float frames_per_second, float seconds)
+    -> int
+{
+    int updates = 0;
+    auto sentinel = std::make_shared<int>(0);
+    fx.ctx.get_cached<events>().on_frame_fixed_update.connect(sentinel,
+                                                              [&updates](rtti::context& /*ctx*/, delta_t /*step*/)
+                                                              {
+                                                                  ++updates;
+                                                              });
+    fixed_step_runner runner;
+    const int frames = int(std::lround(frames_per_second * seconds));
+    for(int frame = 0; frame < frames; ++frame)
+    {
+        runner.advance(fx.ctx, *fx.backend, 1.0f / frames_per_second, physics.fixed_timestep, physics.max_fixed_steps);
+    }
+    return updates;
+}
+
+/// A slow frame rate shows fewer pictures of the same motion: the default settings drop no game time at 8 frames a
+/// second, and a longer frame runs no more steps than the limit.
+void test_default_steps_keep_real_time(rtti::context& ctx)
+{
+    std::printf("test_default_steps_keep_real_time\n");
+    const settings::physics_settings physics;
+    const float seconds = 2.0f;
+    const float expected = seconds / physics.fixed_timestep;
+    sim_fixture fx(ctx);
+    fx.begin();
+    check_near(float(count_fixed_updates(fx, physics, 60.0f, seconds)), expected, 1.0f, "60 frames a second keep real time");
+    check_near(float(count_fixed_updates(fx, physics, 8.0f, seconds)), expected, 1.0f, "8 frames a second keep real time");
+    check(count_fixed_updates(fx, physics, 1.0f, seconds) == 2 * physics.max_fixed_steps,
+          "a one second frame runs no more steps than the limit");
+    const settings::physics_settings unlimited{.max_fixed_steps = std::numeric_limits<int>::max()};
+    check_near(float(count_fixed_updates(fx, unlimited, 1.0f, seconds)), expected, 1.0f, "the highest limit drops no time");
+}
+
 void run_body_interpolation_tests(rtti::context& ctx, physics_backend_type backend)
 {
     test_body_motion_is_even(ctx, backend);
@@ -1810,8 +2183,17 @@ void run_body_interpolation_tests(rtti::context& ctx, physics_backend_type backe
     test_a_slow_glide_is_even(ctx, backend);
 }
 
-void run_character_interpolation_tests(rtti::context& ctx, physics_backend_type backend)
+void run_character_step_tests(rtti::context& ctx, physics_backend_type backend)
 {
+    test_a_character_reads_its_ground(ctx, backend);
+    test_push_strength(ctx, backend);
+    test_knockback(ctx, backend);
+    test_knockback_up_a_slope(ctx, backend, 0.3f);
+    test_knockback_up_a_slope(ctx, backend, 0.0f);
+    test_push_reaches_one_body_once(ctx, backend);
+    test_a_walk_leaves_a_loose_ramp(ctx, backend);
+    test_a_slow_walk_pushes_evenly(ctx, backend);
+    test_knockback_ends_at_what_stops_it(ctx, backend);
     test_character_travel_is_even(ctx, backend);
     test_raw_steps_stall(ctx, backend);
     test_turning_does_not_drag_the_body_back(ctx, backend);
@@ -2137,14 +2519,15 @@ void run_box3d_suite(rtti::context& ctx)
     run_character_slope_tests(ctx, physics_backend_type::box3d);
     std::printf("character slopes: Bullet\n");
     run_character_slope_tests(ctx, physics_backend_type::bullet);
-    std::printf("character interpolation: Box3D\n");
-    run_character_interpolation_tests(ctx, physics_backend_type::box3d);
-    std::printf("character interpolation: Bullet\n");
-    run_character_interpolation_tests(ctx, physics_backend_type::bullet);
+    std::printf("character steps: Box3D\n");
+    run_character_step_tests(ctx, physics_backend_type::box3d);
+    std::printf("character steps: Bullet\n");
+    run_character_step_tests(ctx, physics_backend_type::bullet);
     std::printf("body interpolation: Box3D\n");
     run_body_interpolation_tests(ctx, physics_backend_type::box3d);
     std::printf("body interpolation: Bullet\n");
     run_body_interpolation_tests(ctx, physics_backend_type::bullet);
+    test_default_steps_keep_real_time(ctx);
     std::printf("backend parity: Box3D\n");
     run_backend_parity_tests(ctx, physics_backend_type::box3d);
     std::printf("backend parity: Bullet\n");

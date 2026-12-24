@@ -132,7 +132,6 @@ public:
     void apply_impulse_character(character_controller_component& comp, const math::vec3& impulse) override;
     void warp_character(character_controller_component& comp, const math::vec3& position) override;
     void set_character_linear_velocity(character_controller_component& comp, const math::vec3& velocity) override;
-    void sync_character_runtime_state(character_controller_component& comp) override;
 
     void draw_system_gizmos(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd) override;
     void draw_gizmo(rtti::context& ctx, physics_component& comp, const camera& cam, gfx::dd_raii& dd) override;

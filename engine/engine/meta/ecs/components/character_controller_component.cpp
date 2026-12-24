@@ -111,6 +111,22 @@ REFLECT(character_controller_component)
             entt::attribute{"max", 1.0f},
             entt::attribute{"step", 0.05f},
         })
+        .data<&character_controller_component::set_push_strength, &character_controller_component::get_push_strength>("push_strength"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "push_strength"},
+            entt::attribute{"pretty_name", "Push Strength"},
+            entt::attribute{"tooltip", "The most force, in newtons, the character pushes dynamic bodies with when it walks into them. 500 slides a crate of about 80 kg over the floor, and lighter bodies move at walking speed. 0 pushes nothing."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 10.0f},
+        })
+        .data<&character_controller_component::set_knockback_friction, &character_controller_component::get_knockback_friction>("knockback_friction"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "knockback_friction"},
+            entt::attribute{"pretty_name", "Knockback Friction"},
+            entt::attribute{"tooltip", "How fast a sideways push from ApplyImpulse slows down on the ground, in m/s per second. At 20, a push of 6 m/s slides the character about 1 m. In the air the push keeps its speed."},
+            entt::attribute{"min", 0.0f},
+            entt::attribute{"step", 1.0f},
+        })
         .data<&character_controller_component::set_interpolate, &character_controller_component::get_interpolate>("interpolate"_hs)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "interpolate"},
@@ -121,6 +137,18 @@ REFLECT(character_controller_component)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "is_grounded"},
             entt::attribute{"pretty_name", "Is Grounded"},
+        })
+        .data<nullptr, &character_controller_component::get_ground_entity>("ground_entity"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "ground_entity"},
+            entt::attribute{"pretty_name", "Ground Entity"},
+            entt::attribute{"tooltip", "The entity the character stands on while the game plays."},
+        })
+        .data<nullptr, &character_controller_component::get_ground_normal>("ground_normal"_hs)
+        .custom<entt::attributes>(entt::attributes{
+            entt::attribute{"name", "ground_normal"},
+            entt::attribute{"pretty_name", "Ground Normal"},
+            entt::attribute{"tooltip", "The direction the ground under the character faces. It is straight up in the air."},
         })
         .data<nullptr, &character_controller_component::can_jump>("can_jump"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -147,6 +175,8 @@ SAVE(character_controller_component)
     try_save(ar, ser20::make_nvp("exclude_layers", obj.get_collision_exclude_mask()));
     try_save(ar, ser20::make_nvp("terminal_velocity", obj.get_terminal_velocity()));
     try_save(ar, ser20::make_nvp("linear_damping", obj.get_linear_damping()));
+    try_save(ar, ser20::make_nvp("push_strength", obj.get_push_strength()));
+    try_save(ar, ser20::make_nvp("knockback_friction", obj.get_knockback_friction()));
     try_save(ar, ser20::make_nvp("interpolate", obj.get_interpolate()));
 }
 SAVE_INSTANTIATE(character_controller_component, ser20::oarchive_associative_t);
@@ -210,6 +240,16 @@ LOAD(character_controller_component)
     if(try_load(ar, ser20::make_nvp("linear_damping", linear_damping)))
     {
         obj.set_linear_damping(linear_damping);
+    }
+    float push_strength{};
+    if(try_load(ar, ser20::make_nvp("push_strength", push_strength)))
+    {
+        obj.set_push_strength(push_strength);
+    }
+    float knockback_friction{};
+    if(try_load(ar, ser20::make_nvp("knockback_friction", knockback_friction)))
+    {
+        obj.set_knockback_friction(knockback_friction);
     }
     bool interpolate{true};
     if(try_load(ar, ser20::make_nvp("interpolate", interpolate)))

@@ -5,8 +5,12 @@
 #include <editor/imgui/integration/imgui_style.h>
 #include <audit/audit_settings_table.h>
 #include <editor/imgui/screen_art.h>
+#include <editor/system/mcp/mcp_meta_properties.h>
+#include <engine/settings/settings.h>
 #include <hpp/string_view.hpp>
 #include <logging/logging.h>
+#include <reflection/reflection.h>
+#include <string_utils/utils.h>
 
 #include <imgui/imgui_internal.h>
 
@@ -233,19 +237,20 @@ auto get_setting_label(const std::string& path) -> std::string
     {
         return setting->label;
     }
-    if(path == "assets/texture/default_compression")
+    // The names the settings window shows on the way to the setting ("Physics > Max Fixed Steps").
+    std::string label;
+    entt::meta_type type = entt::resolve<settings>();
+    for(const auto& name : string_utils::tokenize(path, "/"))
     {
-        return "Assets > Textures > Default Compression";
+        const entt::meta_data property = mcp::find_meta_property(type, name);
+        if(!property)
+        {
+            return path;
+        }
+        label += (label.empty() ? "" : " > ") + entt::get_pretty_name(property);
+        type = property.type();
     }
-    if(path == "assets/audio/default_compression")
-    {
-        return "Assets > Audio > Default Compression";
-    }
-    if(path == "physics/fixed_timestep")
-    {
-        return "Physics > Fixed Timestep";
-    }
-    return path;
+    return label;
 }
 
 auto get_settings_category(const std::string& path) -> std::string

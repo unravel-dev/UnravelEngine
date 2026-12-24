@@ -1005,6 +1005,11 @@ struct character_controller
     int collision_filter_mask{};
     // Accumulated Move() displacement; flushed once per simulate then cleared.
     math::vec3 pending_displacement{};
+    /// The sideways part of the last jump, in m/s, which carries the character until it lands.
+    math::vec3 jump_drift{};
+    /// What the running step was asked to move the character by, and where it started.
+    math::vec3 step_move{};
+    math::vec3 step_start{};
     unravel::contact_links links{};
 };
 
@@ -2947,9 +2952,299 @@ void sync_character_controller_body(bullet::world& world,
     comp.set_dirty(system_id, false);
 }
 
+/// Keeps the nearest surface under a character that the slope limit lets it stand on.
+struct ground_sweep_callback : bullet::sphere_all_convex_result_callback
+{
+    ground_sweep_callback(const bullet::character_controller& cc, float slope_cosine)
+        : sphere_all_convex_result_callback(cc.collision_filter_mask, false)
+        , ghost(cc.ghost.get())
+        , slope_cosine(slope_cosine)
+    {
+    }
+
+    auto needsCollision(btBroadphaseProxy* proxy) const -> bool override
+    {
+        return proxy->m_clientObject != ghost && sphere_all_convex_result_callback::needsCollision(proxy);
+    }
+
+    auto addSingleResult(btCollisionWorld::LocalConvexResult& result, bool is_normal_in_world) -> btScalar override
+    {
+        const auto& basis = result.m_hitCollisionObject->getWorldTransform().getBasis();
+        const btVector3 hit_normal = is_normal_in_world ? result.m_hitNormalLocal : basis * result.m_hitNormalLocal;
+        // The sweep goes on behind a surface over the slope limit: it holds nothing.
+        if(hit_normal.y() >= slope_cosine)
+        {
+            m_closestHitFraction = result.m_hitFraction;
+            object = result.m_hitCollisionObject;
+            normal = hit_normal;
+        }
+        return m_closestHitFraction;
+    }
+
+    const btCollisionObject* ghost{};
+    btScalar slope_cosine{};
+    const btCollisionObject* object{};
+    btVector3 normal{0.0, 1.0, 0.0};
+};
+
+/// Collects what stands in the way of a character's walk, each object once, where the walk meets it first. Surfaces the
+/// slope limit lets it walk on are not in its way.
+struct obstacle_sweep_callback : bullet::sphere_all_convex_result_callback
+{
+    obstacle_sweep_callback(const bullet::character_controller& cc, const btVector3& walk_direction, float slope_cosine)
+        : sphere_all_convex_result_callback(cc.collision_filter_mask, false)
+        , ghost(cc.ghost.get())
+        , walk_direction(walk_direction)
+        , slope_cosine(slope_cosine)
+    {
+    }
+
+    auto needsCollision(btBroadphaseProxy* proxy) const -> bool override
+    {
+        return proxy->m_clientObject != ghost && sphere_all_convex_result_callback::needsCollision(proxy);
+    }
+
+    auto addSingleResult(btCollisionWorld::LocalConvexResult& result, bool is_normal_in_world) -> btScalar override
+    {
+        sphere_all_convex_result_callback::addSingleResult(result, is_normal_in_world);
+        const auto hit = hits.back();
+        hits.pop_back();
+        // A wall it walks along faces across the walk, not against it.
+        constexpr btScalar smallest_against_walk{0.01};
+        if(hit.normal.y() >= slope_cosine || hit.normal.dot(walk_direction) > -smallest_against_walk)
+        {
+            return m_closestHitFraction;
+        }
+        const auto is_same = [&](const hit_info& other)
+        {
+            return other.object == hit.object;
+        };
+        const auto known = std::find_if(hits.begin(), hits.end(), is_same);
+        if(known == hits.end())
+        {
+            hits.push_back(hit);
+        }
+        else if(hit.fraction < known->fraction)
+        {
+            *known = hit;
+        }
+        return m_closestHitFraction;
+    }
+
+    const btCollisionObject* ghost{};
+    btVector3 walk_direction{};
+    btScalar slope_cosine{};
+};
+
+/// Meets only what the simulation does not move, the character itself left out.
+struct fixed_ray_callback : btCollisionWorld::ClosestRayResultCallback
+{
+    fixed_ray_callback(const bullet::character_controller& cc, const btVector3& from, const btVector3& to)
+        : ClosestRayResultCallback(from, to)
+        , ghost(cc.ghost.get())
+    {
+        m_collisionFilterGroup = cc.collision_filter_group;
+        m_collisionFilterMask = cc.collision_filter_mask;
+    }
+
+    auto needsCollision(btBroadphaseProxy* proxy) const -> bool override
+    {
+        const auto* object = static_cast<const btCollisionObject*>(proxy->m_clientObject);
+        return object != ghost && object->isStaticOrKinematicObject() && object->hasContactResponse() &&
+               ClosestRayResultCallback::needsCollision(proxy);
+    }
+
+    const btCollisionObject* ghost{};
+};
+
+/// Whether nothing fixed stands between a character and a point beside it.
+auto can_reach(bullet::world& world, const bullet::character_controller& cc, const btVector3& point) -> bool
+{
+    btVector3 from = cc.ghost->getWorldTransform().getOrigin();
+    const btScalar half_segment = cc.shape->getHalfHeight();
+    from.setY(std::clamp(point.y(), from.y() - half_segment, from.y() + half_segment));
+    fixed_ray_callback ray(cc, from, point);
+    world.dynamics_world->rayTest(from, point, ray);
+    return !ray.hasHit();
+}
+
+/// Sweeps a character's capsule from its place plus @p from to its place plus @p to.
+void sweep_character(bullet::world& world,
+                     const bullet::character_controller& cc,
+                     const math::vec3& from,
+                     const math::vec3& to,
+                     btCollisionWorld::ConvexResultCallback& callback)
+{
+    btTransform start = cc.ghost->getWorldTransform();
+    btTransform end = start;
+    start.setOrigin(start.getOrigin() + bullet::to_bullet(from));
+    end.setOrigin(end.getOrigin() + bullet::to_bullet(to));
+    callback.m_collisionFilterGroup = cc.collision_filter_group;
+    callback.m_collisionFilterMask = cc.collision_filter_mask;
+    world.dynamics_world->convexSweepTest(cc.shape.get(), start, end, callback);
+}
+
+/// What a grounded character stands on: the first surface under it the slope limit lets it stand on.
+auto find_character_ground(bullet::world& world,
+                           character_controller_component& comp,
+                           const bullet::character_controller& cc) -> character_ground
+{
+    constexpr float reach = 0.1f;
+    ground_sweep_callback callback(cc, std::cos(math::radians(comp.get_slope_limit())));
+    sweep_character(world, cc, {0.0f, reach, 0.0f}, {0.0f, -reach, 0.0f}, callback);
+    if(callback.object == nullptr)
+    {
+        return {};
+    }
+    auto& registry = *comp.get_owner().registry();
+    return {entt::handle{registry, bullet::resolve_entity_from_collision_object(callback.object)},
+            bullet::from_bullet(callback.normal)};
+}
+
+/// Brings a body the character walks into up to its walk, with at most @p max_impulse.
+void push_body(btRigidBody& body,
+               const bullet::sphere_all_convex_result_callback::hit_info& hit,
+               const btVector3& walk_velocity,
+               btScalar max_impulse)
+{
+    const btVector3 push_direction = -hit.normal;
+    const btVector3 arm = hit.point - body.getCenterOfMassPosition();
+    const btVector3 body_velocity = bullet::get_point_velocity(body, hit.point);
+    const btScalar speed_to_gain = (walk_velocity - body_velocity).dot(push_direction);
+    const btScalar mass = btScalar(1.0) / body.computeImpulseDenominator(hit.point, hit.normal);
+    const btScalar impulse = std::min(mass * speed_to_gain, max_impulse);
+    if(impulse > btScalar(0.0))
+    {
+        body.activate();
+        body.applyImpulse(push_direction * impulse, arm);
+    }
+}
+
+/// The deepest overlap of two objects, as the way out for the first one.
+struct overlap_callback : btCollisionWorld::ContactResultCallback
+{
+    auto addSingleResult(btManifoldPoint& point,
+                         const btCollisionObjectWrapper* /*object0*/,
+                         int /*part0*/,
+                         int /*index0*/,
+                         const btCollisionObjectWrapper* /*object1*/,
+                         int /*part1*/,
+                         int /*index1*/) -> btScalar override
+    {
+        if(point.getDistance() < -depth)
+        {
+            depth = -point.getDistance();
+            normal = point.m_normalWorldOnB;
+        }
+        return btScalar(0.0);
+    }
+
+    btScalar depth{0.0};
+    btVector3 normal{0.0, 0.0, 0.0};
+};
+
+/// Moves a character sideways out of a body its walk took it into: the solver would shove the body out of the
+/// overlap, whatever its mass.
+void step_out_of_body(bullet::world& world,
+                      bullet::character_controller& cc,
+                      btRigidBody& body,
+                      const btVector3& walk_velocity)
+{
+    overlap_callback overlap;
+    world.dynamics_world->contactPairTest(cc.ghost.get(), &body, overlap);
+    // The pair may be tested in either order, but the way out always leads against the walk.
+    btVector3 way_out = overlap.normal * (overlap.normal.dot(walk_velocity) > btScalar(0.0) ? -overlap.depth : overlap.depth);
+    way_out.setY(btScalar(0.0));
+    btTransform placed = cc.ghost->getWorldTransform();
+    placed.setOrigin(placed.getOrigin() + way_out);
+    cc.ghost->setWorldTransform(placed);
+}
+
+/// Lets the character shove the dynamic bodies its walk presses against, one-sided: nothing pushes it back. Ends the
+/// part of its knockback and of its jump that what is in the way stopped.
+void press_against_obstacles(bullet::world& world,
+                             character_controller_component& comp,
+                             bullet::character_controller& cc,
+                             const math::vec3& blocked_velocity,
+                             float dt)
+{
+    // How far ahead something still counts as walked into: the controller stops short of what it meets.
+    constexpr float reach = 0.05f;
+    const math::vec3 walk{cc.step_move.x, 0.0f, cc.step_move.z};
+    const float walked = math::length(walk);
+    if(walked <= 0.0f)
+    {
+        return;
+    }
+    const math::vec3 direction = walk / walked;
+    const btVector3 walk_velocity = bullet::to_bullet(walk / dt);
+    const btScalar max_impulse = comp.get_push_strength() * dt;
+    obstacle_sweep_callback callback(cc, bullet::to_bullet(direction), std::cos(math::radians(comp.get_slope_limit())));
+    sweep_character(world, cc, math::vec3{0.0f}, direction * reach, callback);
+    for(const auto& hit : callback.hits)
+    {
+        auto* body = const_cast<btRigidBody*>(btRigidBody::upcast(hit.object));
+        const bool is_dynamic = body != nullptr && !body->isStaticOrKinematicObject();
+        if(is_dynamic && !can_reach(world, cc, hit.point))
+        {
+            continue;
+        }
+        if(is_dynamic)
+        {
+            push_body(*body, hit, walk_velocity, max_impulse);
+        }
+        const math::vec3 normal = bullet::from_bullet(hit.normal);
+        const math::vec3 velocity = bullet::from_bullet(bullet::get_point_velocity(*hit.object, hit.point));
+        comp.set_knockback(stop_at_obstacle(comp.get_knockback(), normal, velocity, blocked_velocity));
+        cc.jump_drift = stop_at_obstacle(cc.jump_drift, normal, velocity, blocked_velocity);
+        // A sweep that got anywhere started clear of the body.
+        if(is_dynamic && hit.fraction <= btScalar(0.0))
+        {
+            step_out_of_body(world, cc, *body, walk_velocity);
+        }
+    }
+}
+
+/// What a fixed step leaves to do for a character once the world has moved it.
+void finish_character_step(bullet::world& world,
+                           character_controller_component& comp,
+                           bullet::character_controller& cc,
+                           float dt)
+{
+    const math::vec3 moved = bullet::from_bullet(cc.ghost->getWorldTransform().getOrigin()) - cc.step_start;
+    const bool grounded = cc.controller->onGround();
+    // The controller damps the walk before it moves: what it did not even try was not stopped by anything.
+    const float damping_factor = comp.get_damping_factor(dt);
+    press_against_obstacles(world, comp, cc, (cc.step_move * damping_factor - moved) / dt, dt);
+    comp.slow_knockback(grounded, dt);
+    cc.jump_drift = grounded ? math::vec3{0.0f} : cc.jump_drift * damping_factor;
+    comp.set_ground(grounded, grounded ? find_character_ground(world, comp, cc) : character_ground{});
+}
+
+/// Gives the controller a speed up or down. Its own setter keeps the axis of the last jump for a rise.
+void set_vertical_velocity(btKinematicCharacterController& controller, float speed)
+{
+    const btVector3 velocity(0.0f, speed, 0.0f);
+    if(speed > 0.0f)
+    {
+        controller.jump(velocity);
+        return;
+    }
+    controller.setLinearVelocity(velocity);
+}
+
+/// Gives a character a speed of its own. The controller takes only the vertical part: it would stop a sideways one at
+/// the top of a jump.
+void launch_character(bullet::character_controller& cc, const math::vec3& velocity)
+{
+    set_vertical_velocity(*cc.controller, velocity.y);
+    cc.jump_drift = {velocity.x, 0.0f, velocity.z};
+}
+
 auto to_physics_cc(bullet::world& world,
                    transform_component& transform,
-                   character_controller_component& comp) -> bool
+                   character_controller_component& comp,
+                   float dt) -> bool
 {
     bool transform_dirty = transform.is_dirty(system_id);
     bool cc_dirty = comp.is_dirty(system_id);
@@ -2961,21 +3256,19 @@ auto to_physics_cc(bullet::world& world,
         return false;
     }
     // Flush pending Move() once for this fixed step (before simulate).
-    cc->controller->setWalkDirection(bullet::to_bullet(cc->pending_displacement));
+    cc->step_move = cc->pending_displacement + (cc->jump_drift + comp.get_knockback()) * dt;
+    cc->controller->setWalkDirection(bullet::to_bullet(cc->step_move));
     cc->pending_displacement = math::vec3{0.0f};
-    if(transform_dirty || cc_dirty)
+    const bool is_placed = transform_dirty || cc_dirty;
+    if(is_placed)
     {
-        if(!cc->ghost)
-        {
-            return false;
-        }
         const auto& p = transform.get_position_global();
         const auto& q = transform.get_rotation_global();
         btTransform bt_trans(bullet::to_bullet(q), bullet::to_bullet(p + comp.get_center()));
         cc->ghost->setWorldTransform(bt_trans);
-        return true;
     }
-    return false;
+    cc->step_start = bullet::from_bullet(cc->ghost->getWorldTransform().getOrigin());
+    return is_placed;
 }
 
 auto from_physics_cc(bullet::world& world,
@@ -2995,9 +3288,8 @@ auto from_physics_cc(bullet::world& world,
     auto q = bullet::from_bullet(bt_trans.getRotation());
     bool changed = transform.set_position_and_rotation_global(p, q, bullet::pose_write_epsilon);
 
-    comp.set_grounded(cc->controller->onGround());
-    auto bt_vel = cc->controller->getLinearVelocity();
-    comp.set_velocity_internal(bullet::from_bullet(bt_vel));
+    comp.set_velocity_internal(bullet::from_bullet(cc->controller->getLinearVelocity()) + cc->jump_drift +
+                               comp.get_knockback());
 
     clear_physics_bit(transform);
     comp.set_dirty(system_id, false);
@@ -3534,7 +3826,8 @@ void bullet_backend::jump_character(character_controller_component& comp, const 
     {
         return;
     }
-    cc->controller->jump(bullet::to_bullet(direction));
+    bullet::launch_character(*cc, direction);
+    comp.set_knockback({});
 }
 
 void bullet_backend::apply_impulse_character(character_controller_component& comp, const math::vec3& impulse)
@@ -3545,7 +3838,12 @@ void bullet_backend::apply_impulse_character(character_controller_component& com
     {
         return;
     }
-    cc->controller->applyImpulse(bullet::to_bullet(impulse));
+    // The controller has no mass; an impulse is a velocity change.
+    comp.set_knockback(comp.get_knockback() + impulse);
+    if(impulse.y != 0.0f)
+    {
+        bullet::set_vertical_velocity(*cc->controller, cc->controller->getLinearVelocity().y() + impulse.y);
+    }
 }
 
 void bullet_backend::warp_character(character_controller_component& comp, const math::vec3& position)
@@ -3563,6 +3861,7 @@ void bullet_backend::warp_character(character_controller_component& comp, const 
         transform->set_position_global(position);
     }
     cc->controller->warp(bullet::to_bullet(position + comp.get_center()));
+    comp.set_knockback({});
 }
 
 void bullet_backend::set_character_linear_velocity(character_controller_component& comp, const math::vec3& velocity)
@@ -3573,19 +3872,8 @@ void bullet_backend::set_character_linear_velocity(character_controller_componen
     {
         return;
     }
-    cc->controller->setLinearVelocity(bullet::to_bullet(velocity));
-}
-
-void bullet_backend::sync_character_runtime_state(character_controller_component& comp)
-{
-    auto owner = comp.get_owner();
-    auto* cc = owner.try_get<bullet::character_controller>();
-    if(!cc || !cc->controller)
-    {
-        return;
-    }
-    comp.set_grounded(cc->controller->onGround());
-    comp.set_velocity_internal(bullet::from_bullet(cc->controller->getLinearVelocity()));
+    bullet::launch_character(*cc, velocity);
+    comp.set_knockback({});
 }
 
 void bullet_backend::on_pre_destroy_entity(entt::registry& r, entt::entity e)
@@ -3656,6 +3944,10 @@ void bullet_backend::on_destroy_active_component(entt::registry& r, entt::entity
         if(body)
         {
             bullet::set_rigidbody_active(*world, *body, false);
+        }
+        if(auto* comp = entity.try_get<character_controller_component>())
+        {
+            comp->set_knockback({});
         }
         auto cc = entity.try_get<bullet::character_controller>();
         if(cc)
@@ -4381,7 +4673,7 @@ void bullet_backend::sync_to_physics(rtti::context& ctx, delta_t step_dt)
     registry.view<transform_component, character_controller_component, active_component>().each(
         [&](auto e, auto&& transform, auto&& cc_comp, auto&& active_comp)
         {
-            bullet::to_physics_cc(world, transform, cc_comp);
+            bullet::to_physics_cc(world, transform, cc_comp, dt);
         });
     registry.view<ragdoll_component>().each(
         [&](auto e, auto&& ragdoll)
@@ -4419,6 +4711,11 @@ void bullet_backend::simulate(delta_t step_dt)
 
     const float dt = step_dt.count();
     world.simulate(dt, dt, 1);
+    registry.view<character_controller_component, bullet::character_controller, active_component>().each(
+        [&](auto /*e*/, auto& comp, auto& cc, auto& /*active*/)
+        {
+            bullet::finish_character_step(world, comp, cc, dt);
+        });
 }
 
 void bullet_backend::sync_from_physics(rtti::context& ctx)

@@ -1258,11 +1258,11 @@ REFLECT_INLINE(settings::physics_settings)
         .custom<entt::attributes>(entt::attributes{
             entt::attribute{"name", "fixed_timestep"},
             entt::attribute{"pretty_name", "Fixed Timestep"},
-            entt::attribute{"min", 0.001f},
+            entt::attribute{"min", settings::physics_settings::min_fixed_timestep},
             entt::attribute{"step", 0.001f},
             entt::attribute{"tooltip",
-                            "A framerate-independent interval which dictates when physics calculations and "
-                            "FixedUpdate events are performed."},
+                            "The length of a physics step in seconds. Physics and OnFixedUpdate run once for each "
+                            "step of game time, not once a frame. Scripts can change it while playing."},
         })
         .data<&settings::physics_settings::max_fixed_steps>("max_fixed_steps"_hs)
         .custom<entt::attributes>(entt::attributes{
@@ -1270,8 +1270,10 @@ REFLECT_INLINE(settings::physics_settings)
             entt::attribute{"pretty_name", "Max Fixed Steps"},
             entt::attribute{"min", 1},
             entt::attribute{"tooltip",
-                            "A cap for framerate-independent worst case scenario. No more than this many fixed "
-                            "updates per frame."},
+                            "The most physics steps one frame runs. When a frame takes longer than these steps "
+                            "cover, physics and OnFixedUpdate run in slow motion: 8 steps of 0.02 seconds keep up "
+                            "down to about 6 frames a second. More steps also make a slow frame cost more. Scripts "
+                            "can change it while playing."},
         })
         .data<&settings::physics_settings::solver_iterations>("solver_iterations"_hs)
         .custom<entt::attributes>(entt::attributes{

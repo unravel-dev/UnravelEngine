@@ -76,6 +76,13 @@ when the component is disabled or destroyed; `StopCoroutine` / `StopAllCoroutine
 end them earlier. `Time.unscaledDeltaTime` and `Time.realtimeSinceStartup` ignore the
 time scale.
 
+`OnFixedUpdate` and physics run in fixed steps of `Time.fixedDeltaTime` seconds, at most
+`Time.maxFixedSteps` a frame. Both start as the project settings (Physics > Fixed Timestep
+and Max Fixed Steps). Scripts can set both while playing, and the values last until play
+ends. Use a shorter step for fast bodies, or to keep motion smooth at a low
+`Time.timeScale`, and raise `Time.maxFixedSteps` with it: when a frame takes longer than its
+steps cover, physics and `OnFixedUpdate` run in slow motion.
+
 ```csharp
 IEnumerator Spin()
 {

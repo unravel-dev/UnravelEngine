@@ -245,7 +245,6 @@ public:
     virtual void apply_impulse_character(character_controller_component& comp, const math::vec3& impulse) = 0;
     virtual void warp_character(character_controller_component& comp, const math::vec3& position) = 0;
     virtual void set_character_linear_velocity(character_controller_component& comp, const math::vec3& velocity) = 0;
-    virtual void sync_character_runtime_state(character_controller_component& comp) = 0;
 
     virtual void draw_system_gizmos(rtti::context& ctx, const camera& cam, gfx::dd_raii& dd) = 0;
     virtual void draw_gizmo(rtti::context& ctx, physics_component& comp, const camera& cam, gfx::dd_raii& dd) = 0;

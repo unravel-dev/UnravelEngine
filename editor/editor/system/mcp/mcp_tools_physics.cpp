@@ -583,7 +583,7 @@ auto handle_world(rtti::context& ctx, const simdjson::dom::object& args) -> tool
     const auto stats = physics.get_world_stats();
     // The same test get_gravity makes: the world runs from the end of the splash screen to play stop, paused or not.
     const bool is_running = ctx.get_cached<play_mode>().is_simulation_running();
-    const auto physics_settings = ctx.has<settings>() ? ctx.get<settings>().physics : settings::physics_settings{};
+    const int sub_steps = (ctx.has<settings>() ? ctx.get<settings>().physics : settings::physics_settings{}).sub_steps;
     bool with_bodies = false;
     read_bool(args, "ragdoll_bodies", with_bodies);
     std::string ragdolls = "[";
@@ -608,16 +608,18 @@ auto handle_world(rtti::context& ctx, const simdjson::dom::object& args) -> tool
             }
         });
     const auto destructibles = mcp_destruction_detail::count_scene_destructibles(*scn->registry);
-    return {.text = fmt::format(R"({{"playing":{},"gravity":{},"fixed_timestep":{:.4f},"sub_steps":{},)"
-                                R"("step_fraction":{:.3f},)"
+    const fixed_step_settings fixed_steps = physics.get_fixed_steps();
+    return {.text = fmt::format(R"({{"playing":{},"gravity":{},"fixed_timestep":{:.4f},"max_fixed_steps":{},)"
+                                R"("sub_steps":{},"step_fraction":{:.3f},)"
                                 R"("bodies":{},"awake_bodies":{},"shapes":{},"contacts":{},"constraints":{},)"
                                 R"("islands":{},"step_ms":{:.3f},"joint_components":{},"active_joints":{},)"
                                 R"("broken_joints":{},"destructibles":{},"broken_destructibles":{},)"
                                 R"("destructible_islands":{},"debris_bodies":{},"ragdolls":{}}})",
                                 bool_to_json(is_running),
                                 vec3_to_json(physics.get_gravity()),
-                                physics_settings.fixed_timestep,
-                                physics_settings.sub_steps,
+                                fixed_steps.step_seconds,
+                                fixed_steps.max_steps,
+                                sub_steps,
                                 physics.get_step_fraction(),
                                 stats.body_count,
                                 stats.awake_body_count,
@@ -663,7 +665,8 @@ void register_physics_tools(mcp_tool_registry& registry)
         {.name = "physics_world",
          .description =
              "The physics world of the main scene, also while a prefab is open: whether it runs (play mode after the "
-             "splash screen, paused or not), gravity, fixed step, solver sub-steps, step_fraction (how far between "
+             "splash screen, paused or not), gravity, the fixed step and the most of them a frame runs (the values "
+             "in use, which scripts may have set), solver sub-steps, step_fraction (how far between "
              "the last two fixed steps the frame is drawn: interpolated bodies, characters and ragdolls show there), "
              "and the running world's bodies, awake bodies, shapes, contacts, constraints, islands and last step "
              "time; then every joint component (how many are active, which broke), the destructibles (how many, how "

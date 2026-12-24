@@ -243,6 +243,58 @@ void internal_m2n_cc_set_linear_damping(entt::entity id, float damping)
     }
 }
 
+auto internal_m2n_cc_get_push_strength(entt::entity id) -> float
+{
+    if(auto comp = safe_get_component<character_controller_component>(id))
+    {
+        return comp->get_push_strength();
+    }
+    return 0.0f;
+}
+
+void internal_m2n_cc_set_push_strength(entt::entity id, float newtons)
+{
+    if(auto comp = safe_get_component<character_controller_component>(id))
+    {
+        comp->set_push_strength(newtons);
+    }
+}
+
+auto internal_m2n_cc_get_knockback_friction(entt::entity id) -> float
+{
+    if(auto comp = safe_get_component<character_controller_component>(id))
+    {
+        return comp->get_knockback_friction();
+    }
+    return 0.0f;
+}
+
+void internal_m2n_cc_set_knockback_friction(entt::entity id, float deceleration)
+{
+    if(auto comp = safe_get_component<character_controller_component>(id))
+    {
+        comp->set_knockback_friction(deceleration);
+    }
+}
+
+auto internal_m2n_cc_get_ground_normal(entt::entity id) -> math::vec3
+{
+    if(auto comp = safe_get_component<character_controller_component>(id))
+    {
+        return comp->get_ground_normal();
+    }
+    return character_ground{}.normal;
+}
+
+auto internal_m2n_cc_get_ground_entity(entt::entity id) -> entt::entity
+{
+    if(auto comp = safe_get_component<character_controller_component>(id))
+    {
+        return to_script_entity(comp->get_ground_entity());
+    }
+    return entt::entity(0);
+}
+
 auto internal_m2n_cc_get_interpolate(entt::entity id) -> bool
 {
     if(auto comp = safe_get_component<character_controller_component>(id))
@@ -349,6 +401,12 @@ void register_character_controller_component_script_bindings()
     reg.add_internal_call("internal_m2n_cc_set_terminal_velocity", script_internal_call(internal_m2n_cc_set_terminal_velocity));
     reg.add_internal_call("internal_m2n_cc_get_linear_damping", script_internal_call(internal_m2n_cc_get_linear_damping));
     reg.add_internal_call("internal_m2n_cc_set_linear_damping", script_internal_call(internal_m2n_cc_set_linear_damping));
+    reg.add_internal_call("internal_m2n_cc_get_push_strength", script_internal_call(internal_m2n_cc_get_push_strength));
+    reg.add_internal_call("internal_m2n_cc_set_push_strength", script_internal_call(internal_m2n_cc_set_push_strength));
+    reg.add_internal_call("internal_m2n_cc_get_knockback_friction", script_internal_call(internal_m2n_cc_get_knockback_friction));
+    reg.add_internal_call("internal_m2n_cc_set_knockback_friction", script_internal_call(internal_m2n_cc_set_knockback_friction));
+    reg.add_internal_call("internal_m2n_cc_get_ground_normal", script_internal_call(internal_m2n_cc_get_ground_normal));
+    reg.add_internal_call("internal_m2n_cc_get_ground_entity", script_internal_call(internal_m2n_cc_get_ground_entity));
     reg.add_internal_call("internal_m2n_cc_get_interpolate", script_internal_call(internal_m2n_cc_get_interpolate));
     reg.add_internal_call("internal_m2n_cc_set_interpolate", script_internal_call(internal_m2n_cc_set_interpolate));
     reg.add_internal_call("internal_m2n_cc_get_position", script_internal_call(internal_m2n_cc_get_position));

@@ -63,6 +63,8 @@ constexpr float fallback_unit_inertia = 0.1f;
 constexpr int mover_plane_capacity = 16;
 constexpr int mover_max_iterations = 4;
 constexpr float mover_tolerance = 1e-3f;
+/// How far below a character the ground that stopped it may lie: a cast stops a contact slop short of a surface.
+constexpr float mover_ground_reach = 0.02f;
 /// Ragdoll limbs grip like skin and cloth, and roll to a stop instead of spinning on.
 constexpr float ragdoll_friction = 0.7f;
 constexpr float ragdoll_rolling_resistance = 0.05f;
@@ -2675,14 +2677,6 @@ auto make_mover_capsule(const box3d::character_controller& cc) -> b3Capsule
     return capsule;
 }
 
-/// Signed distance between a plane (relative to the mover origin) and the capsule.
-auto plane_capsule_separation(const b3Plane& plane, const b3Capsule& capsule) -> float
-{
-    const float d1 = b3Dot(plane.normal, capsule.center1) - plane.offset;
-    const float d2 = b3Dot(plane.normal, capsule.center2) - plane.offset;
-    return std::min(d1, d2) - capsule.radius;
-}
-
 struct mover_query
 {
     box3d::world* world{};
@@ -2742,7 +2736,8 @@ auto mover_plane_fcn(b3ShapeId shape, const b3PlaneResult* results, int count, v
         contact.shape = shape;
         contact.point = query.origin + box3d::from_b3(result.point);
         contact.normal = box3d::from_b3(result.plane.normal);
-        contact.separation = plane_capsule_separation(result.plane, query.capsule);
+        // A mover plane's offset is how deep the capsule overlaps the surface.
+        contact.separation = -result.plane.offset;
         ++query.plane_count;
     }
     return true;
@@ -2796,17 +2791,40 @@ auto is_walkable(const math::vec3& normal, float slope_cosine) -> bool
     return normal.y >= slope_cosine;
 }
 
-/// Whether the mover rests on a plane the slope limit lets it stand on, by the planes last collected.
-auto touches_walkable_plane(const mover_query& query, float slope_cosine) -> bool
+/// The flattest surface the slope limit lets the mover stand on, among those last collected; null without one.
+auto find_walkable_contact(const mover_query& query, float slope_cosine) -> const box3d::mover_contact*
 {
+    const box3d::mover_contact* flattest = nullptr;
     for(int i = 0; i < query.plane_count; ++i)
     {
-        if(is_walkable(box3d::from_b3(query.planes[i].plane.normal), slope_cosine))
+        const auto& contact = query.contacts[i];
+        if(is_walkable(contact.normal, slope_cosine) && (flattest == nullptr || contact.normal.y > flattest->normal.y))
         {
-            return true;
+            flattest = &contact;
         }
     }
-    return false;
+    return flattest;
+}
+
+/// Whether the mover rests on a surface the slope limit lets it stand on, by the planes last collected.
+auto touches_walkable_plane(const mover_query& query, float slope_cosine) -> bool
+{
+    return find_walkable_contact(query, slope_cosine) != nullptr;
+}
+
+/// What a grounded mover stands on: a surface it touches, or the one just below that stopped its way down, which it
+/// takes @p query down to.
+auto find_ground(entt::registry& registry, mover_query& query, float slope_cosine) -> character_ground
+{
+    const auto* contact = find_walkable_contact(query, slope_cosine);
+    if(contact == nullptr)
+    {
+        query.origin.y -= box3d::mover_ground_reach;
+        collect_mover_planes(query);
+        contact = find_walkable_contact(query, slope_cosine);
+    }
+    return contact != nullptr ? character_ground{entt::handle{registry, contact->entity}, contact->normal}
+                              : character_ground{};
 }
 
 /// Turns every collected plane that faces up but is over the slope limit into the wall the mover meets when it goes
@@ -2824,10 +2842,8 @@ void stand_steep_planes_upright(mover_query& query, float slope_cosine)
             continue;
         }
         query.planes_origin.reset();
-        const float distance = plane_capsule_separation(plane, query.capsule) / run;
         plane.normal = {normal.x / run, 0.0f, normal.z / run};
-        plane.offset = 0.0f;
-        plane.offset = plane_capsule_separation(plane, query.capsule) - distance;
+        plane.offset /= run;
     }
 }
 
@@ -2878,28 +2894,81 @@ void slide_down_steep_ground(mover_query& query, float remaining_fall, float slo
     }
 }
 
-/**
- * @brief Lets the character shove dynamic bodies it is pressing against.
- *
- * The character has infinite mass, so this is the one-sided impulse from the Box3D
- * mover sample.
- */
-void push_dynamic_bodies(mover_query& query, const math::vec3& character_velocity)
+/// Whether a contact is on a body the simulation moves.
+auto is_dynamic_contact(const box3d::mover_contact& contact) -> bool
 {
+    return b3Shape_IsValid(contact.shape) && b3Body_GetType(b3Shape_GetBody(contact.shape)) == b3_dynamicBody;
+}
+
+/**
+ * @brief Has the plane solver leave a gap to the dynamic bodies beside the mover.
+ *
+ * A walk ends a contact slop inside what stops it. The kinematic proxy there would shove a body of any mass out of
+ * that overlap every step; with the gap, bodies move by push_dynamic_bodies alone. The gap is narrow, so a slow walk
+ * touches the body again in the next step.
+ */
+void keep_off_dynamic_bodies(mover_query& query, float slope_cosine)
+{
+    constexpr float gap = 1e-3f;
     for(int i = 0; i < query.plane_count; ++i)
     {
-        const b3ShapeId shape = query.contacts[i].shape;
-        if(!b3Shape_IsValid(shape))
+        const auto& contact = query.contacts[i];
+        if(!is_walkable(contact.normal, slope_cosine) && is_dynamic_contact(contact))
         {
-            continue;
+            query.planes_origin.reset();
+            // The solver lets a slop of overlap stay: that slop reaches the surface, the rest is the gap.
+            query.planes[i].plane.offset += B3_LINEAR_SLOP + gap;
         }
-        const b3BodyId body = b3Shape_GetBody(shape);
-        if(b3Body_GetType(body) != b3_dynamicBody)
-        {
-            continue;
-        }
+    }
+}
 
-        const b3Vec3 point = box3d::to_b3(query.contacts[i].point);
+/// The impulse a walk has given a body in the running step.
+struct walk_push
+{
+    b3BodyId body{};
+    float impulse{0.0f};
+};
+
+using walk_pushes = physics_vector<walk_push, box3d::mover_plane_capacity>;
+
+/// A body may touch the character with several shapes: they share what the walk may give it.
+auto find_or_add_push(walk_pushes& pushes, b3BodyId body) -> walk_push&
+{
+    const auto is_same = [&](const walk_push& push)
+    {
+        return B3_ID_EQUALS(push.body, body);
+    };
+    const auto found = std::find_if(pushes.begin(), pushes.end(), is_same);
+    if(found != pushes.end())
+    {
+        return *found;
+    }
+    pushes.push_back({body, 0.0f});
+    return pushes.back();
+}
+
+/**
+ * @brief Lets the character shove the dynamic bodies it touches in a step, one-sided: nothing pushes it back.
+ * @param walk_velocity The walk it wants, in m/s: bodies in its way are brought up to it, not the ground it walks on.
+ * @param max_walk_impulse The most impulse the walk gives each body.
+ * @param vertical_speed The rise or fall it met them with, in m/s, which nothing it lands on holds back.
+ */
+void push_dynamic_bodies(const mover_query& query,
+                         const math::vec3& walk_velocity,
+                         float max_walk_impulse,
+                         float vertical_speed,
+                         float slope_cosine)
+{
+    walk_pushes pushes;
+    for(int i = 0; i < query.plane_count; ++i)
+    {
+        const auto& contact = query.contacts[i];
+        if(!is_dynamic_contact(contact))
+        {
+            continue;
+        }
+        const b3BodyId body = b3Shape_GetBody(contact.shape);
+        const b3Vec3 point = box3d::to_b3(contact.point);
         const b3Vec3 normal = b3Neg(query.planes[i].plane.normal);
 
         const float inv_mass = b3Body_GetInverseMass(body);
@@ -2910,16 +2979,44 @@ void push_dynamic_bodies(mover_query& query, const math::vec3& character_velocit
         const float k = inv_mass + b3Dot(rn, b3MulMV(inv_inertia, rn));
         const float normal_mass = k > 0.0f ? 1.0f / k : 0.0f;
 
-        const b3Vec3 v = b3Body_GetLinearVelocity(body);
-        const b3Vec3 omega = b3Body_GetAngularVelocity(body);
-        const b3Vec3 vr = b3Add(v, b3Cross(omega, r));
-        const float vn = b3Dot(b3Sub(vr, box3d::to_b3(character_velocity)), normal);
-        const float impulse = std::max(-normal_mass * vn, 0.0f);
+        const float body_speed = b3Dot(b3Body_GetWorldPointVelocity(body, b3ToPos(point)), normal);
+        auto& push = find_or_add_push(pushes, body);
+        float walk_impulse = 0.0f;
+        if(!is_walkable(contact.normal, slope_cosine))
+        {
+            const float walk_speed = b3Dot(box3d::to_b3(walk_velocity), normal);
+            walk_impulse = std::clamp(normal_mass * (walk_speed - body_speed), 0.0f, max_walk_impulse - push.impulse);
+            push.impulse += walk_impulse;
+        }
+        // Only a rise or fall into the body counts: beside it, the walk alone pushes.
+        const float met_speed = vertical_speed * normal.y;
+        const float met_impulse = met_speed > 0.0f ? normal_mass * (met_speed - body_speed) : 0.0f;
+        const float impulse = std::max(walk_impulse, met_impulse);
         if(impulse <= 0.0f)
         {
             continue;
         }
         b3Body_ApplyLinearImpulse(body, b3MulSV(impulse, normal), b3ToPos(point), true);
+    }
+}
+
+/// Ends the part of a character's knockback that what it touches, and cannot stand on, stopped in this step.
+void stop_knockback(const mover_query& query,
+                    character_controller_component& comp,
+                    const math::vec3& blocked_velocity,
+                    float slope_cosine)
+{
+    for(int i = 0; i < query.plane_count; ++i)
+    {
+        const auto& contact = query.contacts[i];
+        if(is_walkable(contact.normal, slope_cosine) || !b3Shape_IsValid(contact.shape))
+        {
+            continue;
+        }
+        const b3BodyId body = b3Shape_GetBody(contact.shape);
+        const b3Vec3 velocity = b3Body_GetWorldPointVelocity(body, box3d::to_b3_pos(contact.point));
+        comp.set_knockback(
+            stop_at_obstacle(comp.get_knockback(), contact.normal, box3d::from_b3(velocity), blocked_velocity));
     }
 }
 
@@ -3066,11 +3163,7 @@ void integrate_free_velocity(const box3d::world& world,
     {
         cc.velocity.y = -terminal;
     }
-    const float damping = std::clamp(comp.get_linear_damping(), 0.0f, 1.0f);
-    if(damping > 0.0f)
-    {
-        cc.velocity *= std::pow(1.0f - damping, dt);
-    }
+    cc.velocity *= comp.get_damping_factor(dt);
 }
 
 /**
@@ -3101,9 +3194,9 @@ void step_character(box3d::world& world,
 
     // A move down is a fall: it slides down ground over the slope limit, which stops a walk.
     const math::vec3 moved_by = cc.pending_displacement;
+    const math::vec3 drift = math::vec3{cc.velocity.x, 0.0f, cc.velocity.z} + comp.get_knockback();
     mover_request request;
-    request.walk = math::vec3{moved_by.x, std::max(0.0f, moved_by.y), moved_by.z} +
-                   math::vec3{cc.velocity.x, 0.0f, cc.velocity.z} * dt;
+    request.walk = math::vec3{moved_by.x, std::max(0.0f, moved_by.y), moved_by.z} + drift * dt;
     request.rise = std::max(0.0f, cc.velocity.y * dt);
     request.fall = std::max(0.0f, -cc.velocity.y * dt) + std::max(0.0f, -moved_by.y);
     request.step_height = std::max(comp.get_step_height(), 0.0f);
@@ -3131,6 +3224,7 @@ void step_character(box3d::world& world,
 
     // Resolve residual overlap and read the supporting planes.
     collect_mover_planes(query);
+    keep_off_dynamic_bodies(query, request.slope_cosine);
     const b3PlaneSolverResult resolve = b3SolvePlanes(b3Vec3_zero, query.planes, query.plane_count);
     query.origin += box3d::from_b3(resolve.delta);
 
@@ -3148,8 +3242,12 @@ void step_character(box3d::world& world,
 
     cc.velocity = box3d::from_b3(b3ClipVector(box3d::to_b3(cc.velocity), query.planes, query.plane_count));
 
-    const math::vec3 effective_velocity = (query.origin - start) / dt;
-    push_dynamic_bodies(query, effective_velocity);
+    const math::vec3 walk_velocity = math::vec3{request.walk.x, 0.0f, request.walk.z} / dt;
+    // Ground that carries the character already holds its fall.
+    const float vertical_speed = was_grounded ? 0.0f : (request.rise - request.fall) / dt;
+    push_dynamic_bodies(query, walk_velocity, comp.get_push_strength() * dt, vertical_speed, request.slope_cosine);
+    stop_knockback(query, comp, (request.walk - (query.origin - start)) / dt, request.slope_cosine);
+    comp.slow_knockback(cc.grounded, dt);
 
     cc.touching.clear();
     for(int i = 0; i < query.plane_count; ++i)
@@ -3159,10 +3257,12 @@ void step_character(box3d::world& world,
 
     cc.position = query.origin;
 
+    comp.set_ground(cc.grounded,
+                    cc.grounded ? find_ground(*comp.get_owner().registry(), query, request.slope_cosine)
+                                : character_ground{});
     if(cc.grounded)
     {
-        // Ground friction: horizontal impulses last one step, like the previous backend,
-        // and move() is the only sustained horizontal input.
+        // On the ground only move() and a knockback carry the character along.
         cc.velocity.x = 0.0f;
         cc.velocity.z = 0.0f;
     }
@@ -3362,8 +3462,7 @@ auto from_physics_cc(box3d::world& /*world*/, transform_component& transform, ch
     const bool changed =
         transform.set_position_and_rotation_global(p, transform.get_rotation_global(), box3d::transform_sync_epsilon);
 
-    comp.set_grounded(cc->grounded);
-    comp.set_velocity_internal(cc->velocity);
+    comp.set_velocity_internal(cc->velocity + comp.get_knockback());
     // Resolved before the bit is cleared, as for bodies: a later local-space write must still raise it.
     transform.resolve_transform_global();
     transform.set_dirty(system_id, false);
@@ -6400,6 +6499,7 @@ void box3d_backend::jump_character(character_controller_component& comp, const m
         return;
     }
     cc->velocity = direction;
+    comp.set_knockback({});
     cc->grounded = false;
     cc->jumping = true;
 }
@@ -6413,7 +6513,8 @@ void box3d_backend::apply_impulse_character(character_controller_component& comp
         return;
     }
     // The controller has no mass; an impulse is a velocity change.
-    cc->velocity += impulse;
+    cc->velocity.y += impulse.y;
+    comp.set_knockback(comp.get_knockback() + impulse);
 }
 
 void box3d_backend::warp_character(character_controller_component& comp, const math::vec3& position)
@@ -6431,6 +6532,7 @@ void box3d_backend::warp_character(character_controller_component& comp, const m
         transform->set_position_global(position);
     }
     box3d::set_character_pose(*cc, position + comp.get_center(), cc->rotation);
+    comp.set_knockback({});
 }
 
 void box3d_backend::set_character_linear_velocity(character_controller_component& comp, const math::vec3& velocity)
@@ -6442,18 +6544,7 @@ void box3d_backend::set_character_linear_velocity(character_controller_component
         return;
     }
     cc->velocity = velocity;
-}
-
-void box3d_backend::sync_character_runtime_state(character_controller_component& comp)
-{
-    auto owner = comp.get_owner();
-    auto* cc = owner.try_get<box3d::character_controller>();
-    if(!cc)
-    {
-        return;
-    }
-    comp.set_grounded(cc->grounded);
-    comp.set_velocity_internal(cc->velocity);
+    comp.set_knockback({});
 }
 
 void box3d_backend::on_pre_destroy_entity(entt::registry& r, entt::entity e)
@@ -6513,6 +6604,10 @@ void box3d_backend::on_destroy_active_component(entt::registry& r, entt::entity 
         if(auto* body = entity.try_get<box3d::rigidbody>())
         {
             box3d::set_rigidbody_active(*body, false);
+        }
+        if(auto* comp = entity.try_get<character_controller_component>())
+        {
+            comp->set_knockback({});
         }
         if(auto* cc = entity.try_get<box3d::character_controller>())
         {

@@ -1131,9 +1131,17 @@ void test_value_loads_keep_the_members_they_leave_out()
           "physics frozen axes: the listed axis is the document's, the others stay");
     check_near(body.get_surface_velocity(), {7.0f, 8.0f, 3.0f}, "physics surface velocity: the same");
 
-    source.emplace<character_controller_component>().set_center({1.0f, 2.0f, 3.0f});
-    target.emplace<character_controller_component>().set_center({7.0f, 8.0f, 9.0f});
-    load_component_paths<character_controller_component>(source, target, {"center/y"});
+    auto& source_character = source.emplace<character_controller_component>();
+    source_character.set_center({1.0f, 2.0f, 3.0f});
+    source_character.set_push_strength(120.0f);
+    source_character.set_knockback_friction(4.0f);
+    auto& target_character = target.emplace<character_controller_component>();
+    target_character.set_center({7.0f, 8.0f, 9.0f});
+    target_character.set_push_strength(900.0f);
+    target_character.set_knockback_friction(30.0f);
+    load_component_paths<character_controller_component>(source, target, {"center/y", "push_strength"});
+    test::check_near(target_character.get_push_strength(), 120.0f, tolerance, "character push strength: the document's");
+    test::check_near(target_character.get_knockback_friction(), 30.0f, tolerance, "character knockback friction: stays");
     check_near(target.get<character_controller_component>().get_center(),
                {7.0f, 2.0f, 9.0f},
                "character controller center: the listed axis is the document's, the others stay");

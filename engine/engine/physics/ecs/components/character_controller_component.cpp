@@ -28,6 +28,24 @@ void character_controller_component::set_radius(float radius)
     on_change_shape();
 }
 
+auto stop_at_obstacle(const math::vec3& velocity,
+                      const math::vec3& normal,
+                      const math::vec3& obstacle_velocity,
+                      const math::vec3& blocked_velocity) -> math::vec3
+{
+    constexpr float smallest_level_part = 1e-3f;
+    const math::vec3 level{-normal.x, 0.0f, -normal.z};
+    const float level_part = math::length(level);
+    if(level_part < smallest_level_part)
+    {
+        return velocity;
+    }
+    const math::vec3 into_obstacle = level / level_part;
+    const float gives_way = math::max(math::dot(obstacle_velocity, into_obstacle), 0.0f);
+    const float blocked = math::max(math::dot(blocked_velocity, into_obstacle), 0.0f);
+    return velocity - into_obstacle * math::clamp(math::dot(velocity, into_obstacle) - gives_way, 0.0f, blocked);
+}
+
 auto character_controller_component::get_radius() const noexcept -> float
 {
     return radius_;
@@ -176,6 +194,26 @@ void character_controller_component::apply_impulse(const math::vec3& impulse)
     physics_system::apply_impulse_character(*this, impulse);
 }
 
+void character_controller_component::set_push_strength(float newtons) noexcept
+{
+    push_strength_ = math::max(newtons, 0.0f);
+}
+
+auto character_controller_component::get_push_strength() const noexcept -> float
+{
+    return push_strength_;
+}
+
+void character_controller_component::set_knockback_friction(float deceleration) noexcept
+{
+    knockback_friction_ = math::max(deceleration, 0.0f);
+}
+
+auto character_controller_component::get_knockback_friction() const noexcept -> float
+{
+    return knockback_friction_;
+}
+
 void character_controller_component::warp(const math::vec3& position)
 {
     physics_system::warp_character(*this, position);
@@ -233,14 +271,50 @@ auto character_controller_component::is_grounded() const noexcept -> bool
     return grounded_;
 }
 
+auto character_controller_component::get_ground_normal() const noexcept -> const math::vec3&
+{
+    return ground_.normal;
+}
+
+auto character_controller_component::get_ground_entity() const -> entt::handle
+{
+    return ground_.entity.valid() ? ground_.entity : entt::handle{};
+}
+
 auto character_controller_component::get_velocity() const noexcept -> const math::vec3&
 {
     return velocity_;
 }
 
-void character_controller_component::set_grounded(bool grounded) noexcept
+void character_controller_component::set_ground(bool grounded, const character_ground& ground) noexcept
 {
     grounded_ = grounded;
+    ground_ = grounded ? ground : character_ground{};
+}
+
+auto character_controller_component::get_knockback() const noexcept -> const math::vec3&
+{
+    return knockback_;
+}
+
+void character_controller_component::set_knockback(const math::vec3& velocity) noexcept
+{
+    knockback_ = {velocity.x, 0.0f, velocity.z};
+}
+
+auto character_controller_component::get_damping_factor(float seconds) const noexcept -> float
+{
+    const float damping = math::clamp(linear_damping_, 0.0f, 1.0f);
+    return damping > 0.0f ? math::pow(1.0f - damping, seconds) : 1.0f;
+}
+
+void character_controller_component::slow_knockback(bool grounded, float step_seconds) noexcept
+{
+    knockback_ *= get_damping_factor(step_seconds);
+
+    const float speed = math::length(knockback_);
+    const float slowed_by = grounded ? knockback_friction_ * step_seconds : 0.0f;
+    knockback_ = speed > slowed_by ? knockback_ * ((speed - slowed_by) / speed) : math::vec3{0.0f};
 }
 
 void character_controller_component::set_velocity_internal(const math::vec3& vel) noexcept

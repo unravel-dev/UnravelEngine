@@ -606,8 +606,12 @@ Physics - an entity has one or the other.
 - It does not move by itself and forces do not push it: a script drives it with
   CharacterControllerComponent.move / jump every frame. Start from
   engine:/data/scripts/samples/SampleCharacterController.cs (scripting-api).
-- is_grounded and velocity are read-only and only meaningful in play mode -
-  read them to check a jump or a fall.
+- It pushes the dynamic bodies it walks into with at most push_strength newtons
+  (500 by default, a crate of about 80 kg; 0 pushes nothing).
+- ApplyImpulse in a script knocks it back: the sideways part slides it along and
+  slows down on the ground by knockback_friction m/s per second.
+- is_grounded, ground_entity, ground_normal and velocity are read-only and only
+  meaningful in play mode - read them to check a jump, a fall or what it stands on.
 - interpolate (on by default) places the entity between its last two physics
   steps every frame, so it moves evenly at any frame rate: its transform trails
   the controller's own position (script property) by at most one step. Writing

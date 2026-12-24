@@ -165,6 +165,7 @@ struct script_system
         uint64_t frame_count{};
         float unscaled_delta_time{};
         float realtime_since_startup{};
+        float fixed_delta_time{};
     };
 
     struct fixed_update_data

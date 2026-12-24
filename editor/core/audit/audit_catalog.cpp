@@ -943,6 +943,20 @@ auto make_rules() -> std::vector<rule>
                       "Fixed timesteps that step more often than this are reported.",
                       {120, 120, 120}}},
                     true});
+    list.push_back({rules::PHYSICS_SLOW_MOTION,
+                    "Physics Slows Down With the Frame Rate",
+                    severity::info,
+                    to_mask(area::correctness),
+                    rule_source::settings,
+                    "One frame runs at most Physics > Max Fixed Steps physics steps. A frame longer than they cover drops "
+                    "the rest of its time, so physics and OnFixedUpdate run in slow motion while the frame rate is low.",
+                    "Raise Physics > Max Fixed Steps. 8 steps of 0.02 s keep up down to about 6 frames a second.",
+                    {{thresholds::FRAME_RATE,
+                      "Frame rate",
+                      "FPS",
+                      "Profiles whose physics already slows down above this frame rate are reported.",
+                      {15, 15, 15}}},
+                    true});
     list.push_back({rules::WEB_PHONES_RUN_PROFILE,
                     "Phones Run a Web Profile's Own Settings",
                     severity::info,

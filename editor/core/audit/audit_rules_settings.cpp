@@ -70,6 +70,12 @@ void check_default_compression(rule_context& context, const profile_record& prof
     }
 }
 
+/// Whether a rate is over a guideline, where 0 is no guideline. A rate a rounding error above it (1 / 0.008333) is not.
+auto is_over_guideline(double rate, std::int64_t guideline) -> bool
+{
+    return guideline > 0 && std::lround(rate) > guideline;
+}
+
 void check_physics_rate(rule_context& context, const profile_record& profile)
 {
     const float step = profile.resolved.physics.fixed_timestep;
@@ -79,8 +85,7 @@ void check_physics_rate(rule_context& context, const profile_record& profile)
     }
     const double rate = 1.0 / double(step);
     const auto limit = context.get_threshold(rules::PHYSICS_RATE, thresholds::MAX_RATE, profile.platform);
-    // A rate a rounding error above the limit (1 / 0.008333) is the limit.
-    if(limit <= 0 || std::lround(rate) <= limit)
+    if(!is_over_guideline(rate, limit))
     {
         return;
     }
@@ -91,6 +96,31 @@ void check_physics_rate(rule_context& context, const profile_record& profile)
                                          step,
                                          rate,
                                          limit));
+    item.profiles.push_back(profile.name);
+    context.add(std::move(item));
+}
+
+/// Physics that already falls behind at a frame rate a slow device plays at.
+void check_physics_slow_motion(rule_context& context, const profile_record& profile)
+{
+    const auto& physics = profile.resolved.physics;
+    if(physics.fixed_timestep <= 0.0f || physics.max_fixed_steps <= 0)
+    {
+        return;
+    }
+    const double slowest_kept_rate = 1.0 / (double(physics.fixed_timestep) * physics.max_fixed_steps);
+    const auto limit = context.get_threshold(rules::PHYSICS_SLOW_MOTION, thresholds::FRAME_RATE, profile.platform);
+    if(!is_over_guideline(slowest_kept_rate, limit))
+    {
+        return;
+    }
+    auto item = context.make(rules::PHYSICS_SLOW_MOTION,
+                             make_setting_subject("physics/max_fixed_steps"),
+                             fmt::format("Physics > Max Fixed Steps is {} with steps of {:g} s: below {:.0f} frames a second "
+                                         "physics and OnFixedUpdate run in slow motion.",
+                                         physics.max_fixed_steps,
+                                         physics.fixed_timestep,
+                                         slowest_kept_rate));
     item.profiles.push_back(profile.name);
     context.add(std::move(item));
 }
@@ -117,6 +147,7 @@ void check_settings(rule_context& context)
         check_costlier_than_start(context, profile);
         check_default_compression(context, profile);
         check_physics_rate(context, profile);
+        check_physics_slow_motion(context, profile);
         check_web_phone_settings(context, profile);
     }
 }

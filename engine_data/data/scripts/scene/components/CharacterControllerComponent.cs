@@ -26,6 +26,24 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// The outward normal of the ground the character stood on after its last physics step. Its angle to
+        /// <see cref="Vector3.up"/> is the slope. In the air it is <see cref="Vector3.up"/>.
+        /// </summary>
+        public Vector3 groundNormal
+        {
+            get { return internal_m2n_cc_get_ground_normal(owner); }
+        }
+
+        /// <summary>
+        /// The entity the character stood on after its last physics step, such as a moving platform or a terrain.
+        /// It is <see cref="Entity.Invalid"/> in the air, and once that entity is destroyed.
+        /// </summary>
+        public Entity groundEntity
+        {
+            get { return internal_m2n_cc_get_ground_entity(owner); }
+        }
+
+        /// <summary>
         /// Whether the character can currently jump (equivalent to isGrounded).
         /// </summary>
         public bool canJump
@@ -133,6 +151,26 @@ namespace Unravel.Core
         }
 
         /// <summary>
+        /// The most force, in newtons, the character pushes each dynamic body with when it walks into it. Bodies
+        /// light enough for it move at walking speed, heavier ones slower or not at all. 0 pushes nothing.
+        /// </summary>
+        public float pushStrength
+        {
+            get { return internal_m2n_cc_get_push_strength(owner); }
+            set { internal_m2n_cc_set_push_strength(owner, value); }
+        }
+
+        /// <summary>
+        /// How fast the sideways push of <see cref="ApplyImpulse"/> slows down on the ground, in m/s per second. In
+        /// the air the push keeps its speed.
+        /// </summary>
+        public float knockbackFriction
+        {
+            get { return internal_m2n_cc_get_knockback_friction(owner); }
+            set { internal_m2n_cc_set_knockback_friction(owner, value); }
+        }
+
+        /// <summary>
         /// Whether the entity's transform is placed between the last two physics steps every frame, so the character
         /// moves evenly at any frame rate. On by default. Off, the transform stays at the last step's position and
         /// each move is handed whole to the next step.
@@ -212,16 +250,20 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Applies an impulse to the character controller.
+        /// Knocks the character: changes its speed at once by <paramref name="impulse"/> in m/s. The upward part
+        /// lifts it like a jump. The sideways part carries it along beside <see cref="Move"/>, slows down on the
+        /// ground by <see cref="knockbackFriction"/> and ends at what the character cannot push away.
+        /// <see cref="Jump(float)"/>, <see cref="Warp"/> and setting <see cref="linearVelocity"/> end it.
         /// </summary>
-        /// <param name="impulse">The impulse vector to apply.</param>
+        /// <param name="impulse">The change of speed in m/s, in world space. A character has no mass.</param>
         public void ApplyImpulse(Vector3 impulse)
         {
             internal_m2n_cc_apply_impulse(owner, impulse);
         }
 
         /// <summary>
-        /// Teleports the character to a new position instantly, bypassing collision detection.
+        /// Teleports the character to a new position instantly, bypassing collision detection. Queued moves and a
+        /// knockback stay behind.
         /// </summary>
         /// <param name="position">The target world position.</param>
         public void Warp(Vector3 position)
@@ -241,6 +283,24 @@ namespace Unravel.Core
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void internal_m2n_cc_warp(Entity eid, Vector3 position);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Vector3 internal_m2n_cc_get_ground_normal(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Entity internal_m2n_cc_get_ground_entity(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float internal_m2n_cc_get_push_strength(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_cc_set_push_strength(Entity eid, float newtons);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern float internal_m2n_cc_get_knockback_friction(Entity eid);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern void internal_m2n_cc_set_knockback_friction(Entity eid, float deceleration);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern bool internal_m2n_cc_get_interpolate(Entity eid);
