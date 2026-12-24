@@ -647,7 +647,7 @@ auto step_history(editing_manager& em, bool backward, int64_t count) -> tool_res
     }
     if(done.empty() && skipped.empty())
     {
-        return {.text = backward ? R"json({"ok":false,"reason":"nothing to undo (the history is cleared when scripts recompile, a scene loads or play ends)"})json"
+        return {.text = backward ? R"json({"ok":false,"reason":"nothing to undo (the history is cleared when scripts recompile, a scene loads, or play starts or ends)"})json"
                                  : R"({"ok":false,"reason":"nothing to redo"})",
                 .is_error = false};
     }
@@ -1270,17 +1270,13 @@ void register_editor_tools(mcp_tool_registry& registry)
     registry.add(
         {.name = "edit_undo",
          .description = "Undo editor actions (Ctrl+Z), count steps (default 1). Every MCP call that "
-                        "changes the scene is one step. Returns the names undone.",
+                        "changes the scene is one step. While playing, it takes back the edits made since play "
+                        "started. Returns the names undone.",
          .input_schema_json =
              R"json({"type":"object","properties":{"count":{"type":"integer","minimum":1,"maximum":100,"default":1}}})json",
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
              {
-                 std::string error;
-                 if(!require_not_play_mode(ctx, error))
-                 {
-                     return {.text = error, .is_error = true};
-                 }
                  const auto count = std::clamp<int64_t>(read_int64_or(args, "count", 1), 1, k_max_history_steps);
                  return step_history(ctx.get_cached<editing_manager>(), true, count);
              },
@@ -1295,11 +1291,6 @@ void register_editor_tools(mcp_tool_registry& registry)
          .handler =
              [](rtti::context& ctx, const simdjson::dom::object& args) -> tool_result
              {
-                 std::string error;
-                 if(!require_not_play_mode(ctx, error))
-                 {
-                     return {.text = error, .is_error = true};
-                 }
                  const auto count = std::clamp<int64_t>(read_int64_or(args, "count", 1), 1, k_max_history_steps);
                  return step_history(ctx.get_cached<editing_manager>(), false, count);
              },

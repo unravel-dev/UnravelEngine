@@ -176,10 +176,7 @@ void editing_manager::on_play_before_begin(rtti::context& ctx)
         caches_.clear();
         for(auto scn : scenes)
         {
-            auto& cache = caches_[scn->tag];
-            cache.scn = scn;
-            save_checkpoint(ctx, cache);
-            cache.scn = nullptr;
+            save_checkpoint(ctx, *scn);
         }
     }
 
@@ -206,10 +203,7 @@ void editing_manager::on_play_before_begin(rtti::context& ctx)
             {
                 continue;
             }
-            auto& cache = caches_[scn->tag];
-            cache.scn = scn;
-            load_checkpoint(ctx, cache, true);
-            cache.scn = nullptr;
+            load_checkpoint(ctx, *scn, true);
         }
     }
 
@@ -228,23 +222,13 @@ void editing_manager::on_play_begin(rtti::context& ctx)
         return;
     }
 
-    auto cache_it = caches_.find("game");
-    if(cache_it == caches_.end())
-    {
-        return;
-    }
-
     for(auto scn : scene::get_all_scenes())
     {
-        if(scn->tag != "game")
+        if(scn->tag == "game" && caches_.contains(scn))
         {
-            continue;
+            load_checkpoint(ctx, *scn, true);
+            break;
         }
-        auto& cache = cache_it->second;
-        cache.scn = scn;
-        load_checkpoint(ctx, cache, true);
-        cache.scn = nullptr;
-        break;
     }
 }
 
@@ -282,10 +266,7 @@ void editing_manager::on_play_after_end(rtti::context& ctx)
             continue;
         }
 
-        auto& cache = caches_[scn->tag];
-        cache.scn = scn;
-        save_checkpoint(ctx, cache);
-        cache.scn = nullptr;
+        save_checkpoint(ctx, *scn);
     }
 
     // Unload scenes BEFORE unloading domains to prevent script_component destructors
@@ -301,10 +282,7 @@ void editing_manager::on_play_after_end(rtti::context& ctx)
 
     for(auto scn : scenes)
     {
-        auto& cache = caches_[scn->tag];
-        cache.scn = scn;
-        load_checkpoint(ctx, cache, true);
-        cache.scn = nullptr;
+        load_checkpoint(ctx, *scn, true);
 
         sync_prefab_instances(ctx, scn);
 
@@ -346,10 +324,7 @@ void editing_manager::on_script_recompile(rtti::context& ctx, const std::string&
         caches_.clear();
         for(auto scn : scenes)
         {
-            auto& cache = caches_[scn->tag];
-            cache.scn = scn;
-            save_checkpoint(ctx, cache);
-            cache.scn = nullptr;
+            save_checkpoint(ctx, *scn);
         }
 
         // Unload scenes BEFORE unloading domains to prevent script_component destructors
@@ -361,10 +336,7 @@ void editing_manager::on_script_recompile(rtti::context& ctx, const std::string&
 
         for(auto scn : scenes)
         {
-            auto& cache = caches_[scn->tag];
-            cache.scn = scn;
-            load_checkpoint(ctx, cache, true);
-            cache.scn = nullptr;
+            load_checkpoint(ctx, *scn, true);
         }
 
         caches_.clear();
@@ -390,60 +362,53 @@ void editing_manager::save_selection(rtti::context& ctx)
     }
 }
 
-void editing_manager::save_checkpoint(rtti::context& ctx, scene_cache& cache)
+void editing_manager::save_checkpoint(rtti::context& ctx, scene& scn)
 {
-    if(!cache.scn)
-    {
-        return;
-    }
-    // APPLOG_TRACE("save_checkpoint {}", cache.scn->tag);
 
+    auto& cache = caches_[&scn];
     // The checkpoint is what the scene reloads from, so a previewed pose in it would stay for good.
     animation_entity_preview::stop_all();
     cache.cache = {};
-    cache.cache_source = cache.scn->source;
+    cache.cache_source = scn.source;
     // first save scene
     // APPLOG_TRACE_PERF_NAMED(std::chrono::milliseconds, "save_to_stream");
 
     // An in-memory snapshot that load_checkpoint reads back and then drops. Nobody sees
     // it, and it is written on play start, play stop and every script recompile: a binary document.
     serialization::scoped_output_format binary(serialization::output_format::binary);
-    save_to_stream(cache.cache, *cache.scn);
+    save_to_stream(cache.cache, scn);
 }
 
-void editing_manager::load_checkpoint(rtti::context& ctx, scene_cache& cache, bool recover_selection)
+void editing_manager::load_checkpoint(rtti::context& ctx, scene& scn, bool recover_selection)
 {
-    if(!cache.scn)
-    {
-        return;
-    }
+    auto& cache = caches_[&scn];
 
-    // APPLOG_TRACE("load_checkpoint {}", cache.scn->tag);
+    // APPLOG_TRACE("load_checkpoint {}", scn.tag);
     // clear scene
-    cache.scn->unload();
+    scn.unload();
 
     {
         // APPLOG_TRACE_PERF_NAMED(std::chrono::milliseconds, "load_from_stream");
-        if(!load_from_stream(cache.cache, *cache.scn))
+        if(!load_from_stream(cache.cache, scn))
         {
             APPLOG_ERROR("The scene saved before play could not be read back, so the scene is left empty.");
         }
     }
 
-    cache.scn->source = cache.cache_source;
+    scn.source = cache.cache_source;
 
     std::vector<entt::handle> entities;
 
     {
         // APPLOG_TRACE_PERF_NAMED(std::chrono::milliseconds, "load_checkpoint_selection");
 
-        cache.scn->registry->view<id_component>().each(
+        scn.registry->view<id_component>().each(
             [&](auto e, auto&& comp)
             {
                 auto uid = comp.id;
                 if(std::find(selection_cache_.uids.begin(), selection_cache_.uids.end(), uid) != selection_cache_.uids.end())
                 {
-                    entities.emplace_back(cache.scn->create_handle(e));
+                    entities.emplace_back(scn.create_handle(e));
                 }
             });
     
@@ -460,12 +425,9 @@ void editing_manager::load_checkpoint(rtti::context& ctx, scene_cache& cache, bo
     {
         // APPLOG_TRACE_PERF_NAMED(std::chrono::milliseconds, "load_checkpoint_update");
         auto& rpath = ctx.get_cached<rendering_system>();
-        rpath.on_frame_update(*cache.scn, FORCED_UPDATE_TIMES);
-        rpath.on_frame_before_render(*cache.scn, FORCED_UPDATE_TIMES);
+        rpath.on_frame_update(scn, FORCED_UPDATE_TIMES);
+        rpath.on_frame_before_render(scn, FORCED_UPDATE_TIMES);
     }
-
-
-    cache.scn = nullptr;
 }
 
 void editing_manager::on_prefab_updated(const asset_handle<prefab>& pfb)

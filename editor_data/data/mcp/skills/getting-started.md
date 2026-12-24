@@ -21,9 +21,9 @@ order: 10
    scene_set_component_properties_batch, scene_set_transforms_batch and
    scene_set_active_batch. Their result says temporary: true, edit_undo takes
    such a change back until play stops, and stopping play drops it. Reads,
-   captures, waits, play controls, input and UI tools, scripts_invoke,
-   animation_set_parameters, asset imports and the deploy tools work while
-   playing; input_send_mouse, input_send_touch, input_send_gamepad,
+   captures, waits, play controls, edit_undo and edit_redo, input and UI
+   tools, scripts_invoke, animation_set_parameters, asset imports and the
+   deploy tools work while playing; input_send_mouse, input_send_touch, input_send_gamepad,
    ui_click_element and scripts_invoke need it.
 4. Components must exist before their properties are set: add them with
    scene_add_components_batch (a C# script is component "Script" with its

@@ -766,9 +766,9 @@ struct editing_manager
         sanity_check_selection_data();
     }
 
+    /// What a scene held when play started or ended or the scripts were rebuilt.
     struct scene_cache
     {
-        scene* scn = nullptr;
         std::stringstream cache;
         asset_handle<scene_prefab> cache_source;
     };
@@ -778,11 +778,12 @@ struct editing_manager
         std::vector<hpp::uuid> uids;
     };
 
-    std::map<std::string, scene_cache> caches_;
+    /// By the scene itself, not its tag, which several scenes may share.
+    std::map<const scene*, scene_cache> caches_;
     selection_cache selection_cache_;
     void save_selection(rtti::context& ctx);
-    void save_checkpoint(rtti::context& ctx, scene_cache& cache);
-    void load_checkpoint(rtti::context& ctx, scene_cache& cache, bool recover_selection = false);
+    void save_checkpoint(rtti::context& ctx, scene& scn);
+    void load_checkpoint(rtti::context& ctx, scene& scn, bool recover_selection = false);
 
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);
 
