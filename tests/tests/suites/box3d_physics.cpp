@@ -603,6 +603,215 @@ void test_character_controller(rtti::context& ctx)
     check(cc.is_grounded(), "the character lands after the impulse");
 }
 
+// --- characters against slopes and steps --------------------------------------------------
+
+/// Where the ramps of these tests leave the floor.
+constexpr float ramp_foot_x = 3.0f;
+constexpr float slope_walk_per_step = 0.05f;
+
+/// A long ramp that rises towards +x from the floor at ramp_foot_x.
+auto spawn_ramp(sim_fixture& fx, float slope_degrees) -> entt::handle
+{
+    constexpr float length = 24.0f;
+    constexpr float buried = 2.0f;
+    const math::quat turn = math::angleAxis(math::radians(slope_degrees), math::vec3{0.0f, 0.0f, 1.0f});
+    const math::vec3 along = turn * math::vec3{1.0f, 0.0f, 0.0f};
+    const math::vec3 out = turn * math::vec3{0.0f, 1.0f, 0.0f};
+    const math::vec3 foot{ramp_foot_x, 0.0f, 0.0f};
+    auto ramp = fx.spawn_box("ramp",
+                             foot + along * (length * 0.5f - buried) - out * 0.5f,
+                             {length, 1.0f, 12.0f},
+                             rigidbody_type::static_body);
+    ramp.get<transform_component>().set_rotation_global(turn);
+    return ramp;
+}
+
+struct slope_walk
+{
+    float highest{-1000.0f};
+    float grounded_share{};
+    math::vec3 end{};
+};
+
+auto walk_character(sim_fixture& fx, entt::handle hero, const math::vec3& per_step, int steps) -> slope_walk
+{
+    auto& cc = hero.get<character_controller_component>();
+    slope_walk walk;
+    int grounded_steps = 0;
+    for(int i = 0; i < steps; ++i)
+    {
+        fx.backend->move_character(cc, per_step);
+        fx.step(1);
+        walk.highest = std::max(walk.highest, fx.position_of(hero).y);
+        grounded_steps += cc.is_grounded() ? 1 : 0;
+    }
+    walk.grounded_share = float(grounded_steps) / float(steps);
+    walk.end = fx.position_of(hero);
+    return walk;
+}
+
+void test_slope_limit(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_slope_limit\n");
+    const auto walk_into_ramp = [&](float slope_degrees, const math::vec3& per_step)
+    {
+        sim_fixture fx(ctx, backend);
+        fx.spawn_ground();
+        spawn_ramp(fx, slope_degrees);
+        auto hero = fx.spawn_character("hero", {0.0f, 1.2f, 0.0f});
+        fx.begin();
+        fx.step(60);
+        return walk_character(fx, hero, per_step, 240);
+    };
+    const auto label = [](float slope_degrees, const char* text, const slope_walk& walk)
+    {
+        return std::to_string(int(slope_degrees)) + " degrees: " + text + ", highest " + std::to_string(walk.highest) +
+               ", grounded " + std::to_string(walk.grounded_share);
+    };
+
+    for(const float slope_degrees : {15.0f, 30.0f, 40.0f})
+    {
+        const auto walk = walk_into_ramp(slope_degrees, {slope_walk_per_step, 0.0f, 0.0f});
+        check(walk.highest > 2.5f, label(slope_degrees, "a slope under the limit is walked up", walk));
+        check(walk.grounded_share > 0.95f, label(slope_degrees, "walking up keeps the character grounded", walk));
+    }
+    for(const float slope_degrees : {50.0f, 60.0f, 75.0f, 85.0f, 90.0f})
+    {
+        const auto walk = walk_into_ramp(slope_degrees, {slope_walk_per_step, 0.0f, 0.0f});
+        check(walk.highest < 1.1f, label(slope_degrees, "a slope over the limit is not climbed", walk));
+        check(walk.grounded_share > 0.95f, label(slope_degrees, "the character stays on the floor", walk));
+
+        const auto along = walk_into_ramp(slope_degrees, {slope_walk_per_step, 0.0f, 0.01f});
+        check(along.highest < 1.1f, label(slope_degrees, "walking across it does not climb it either", along));
+        check(along.end.z > 1.5f, label(slope_degrees, "the character slides along its foot", along));
+    }
+}
+
+/// A character that comes down on a slope over its limit slides to the floor, also while it walks into the slope.
+void test_steep_slopes_let_go(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_steep_slopes_let_go\n");
+    for(const float slope_degrees : {55.0f, 70.0f, 85.0f})
+    {
+        for(const float walk_per_step : {0.0f, slope_walk_per_step})
+        {
+            sim_fixture fx(ctx, backend);
+            fx.spawn_ground();
+            spawn_ramp(fx, slope_degrees);
+            const float height = 4.0f;
+            const float ramp_x = ramp_foot_x + height / std::tan(math::radians(slope_degrees));
+            auto hero = fx.spawn_character("hero", {ramp_x - 1.0f, height + 1.0f, 0.0f});
+            fx.begin();
+            const auto walk = walk_character(fx, hero, {walk_per_step, 0.0f, 0.0f}, 180);
+            const std::string label = std::to_string(int(slope_degrees)) + " degrees, walking " +
+                                      std::to_string(walk_per_step) + ": ";
+            check_near(walk.end.y, 1.0f, 0.1f, label + "the character is back on the floor");
+        }
+    }
+}
+
+/// A script that moves its character down by itself, without the controller's gravity, slides down such a slope too.
+void test_steep_slopes_let_go_of_moves(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_steep_slopes_let_go_of_moves\n");
+    for(const float step_height : {0.0f, 0.3f})
+    {
+        constexpr float slope_degrees = 60.0f;
+        constexpr float height = 4.0f;
+        sim_fixture fx(ctx, backend);
+        fx.spawn_ground();
+        spawn_ramp(fx, slope_degrees);
+        const float ramp_x = ramp_foot_x + height / std::tan(math::radians(slope_degrees));
+        auto hero = fx.spawn_character("hero", {ramp_x - 1.0f, height + 1.0f, 0.0f});
+        auto& cc = hero.get<character_controller_component>();
+        cc.set_gravity_scale(0.0f);
+        cc.set_step_height(step_height);
+        fx.begin();
+        const auto walk = walk_character(fx, hero, {0.0f, -0.05f, 0.0f}, 240);
+        check_near(walk.end.y, 1.0f, 0.1f, "step height " + std::to_string(step_height) + ": moved down, it reaches the floor");
+    }
+}
+
+/// What the step height allows stays allowed: stairs, a curb with a bevel steeper than the slope limit.
+void test_steps_under_the_step_height(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_steps_under_the_step_height\n");
+    for(const float radius : {0.3f, 0.5f})
+    {
+        sim_fixture fx(ctx, backend);
+        fx.spawn_ground();
+        constexpr int stair_count = 8;
+        constexpr float riser = 0.25f;
+        constexpr float tread = 0.3f;
+        for(int i = 0; i < stair_count; ++i)
+        {
+            const float top = riser * float(i + 1);
+            fx.spawn_box("stair",
+                         {ramp_foot_x + tread * float(i) + 5.0f, top * 0.5f, 0.0f},
+                         {10.0f, top, 4.0f},
+                         rigidbody_type::static_body);
+        }
+        auto hero = fx.spawn_character("hero", {0.0f, 1.2f, 0.0f});
+        hero.get<character_controller_component>().set_radius(radius);
+        fx.begin();
+        fx.step(60);
+        const auto walk = walk_character(fx, hero, {slope_walk_per_step, 0.0f, 0.0f}, 240);
+        check_near(walk.end.y,
+                   1.0f + riser * float(stair_count),
+                   settle_tolerance,
+                   "radius " + std::to_string(radius) + ": stairs under the step height are climbed");
+    }
+    {
+        sim_fixture fx(ctx, backend);
+        fx.spawn_ground();
+        constexpr float curb = 0.15f;
+        fx.spawn_box("curb", {ramp_foot_x + 5.0f, curb * 0.5f, 0.0f}, {10.0f, curb, 8.0f}, rigidbody_type::static_body);
+        // The bevel in front of the curb: 60 degrees, as high as the curb.
+        const math::quat turn = math::angleAxis(math::radians(60.0f), math::vec3{0.0f, 0.0f, 1.0f});
+        auto bevel = fx.spawn_box("bevel",
+                                  math::vec3{ramp_foot_x, curb, 0.0f} + turn * math::vec3{-0.5f, -0.5f, 0.0f},
+                                  {1.0f, 1.0f, 8.0f},
+                                  rigidbody_type::static_body);
+        bevel.get<transform_component>().set_rotation_global(turn);
+        auto hero = fx.spawn_character("hero", {0.0f, 1.2f, 0.0f});
+        fx.begin();
+        fx.step(60);
+        const auto walk = walk_character(fx, hero, {slope_walk_per_step, 0.0f, 0.0f}, 180);
+        check_near(walk.end.y, 1.0f + curb, settle_tolerance, "a low curb with a steep bevel is stepped onto");
+        check(walk.end.x > ramp_foot_x + 2.0f, "and walked over");
+    }
+}
+
+/// A wall higher than the step height with a face that leans away stays a wall.
+void test_low_steep_banks(rtti::context& ctx, physics_backend_type backend)
+{
+    std::printf("test_low_steep_banks\n");
+    sim_fixture fx(ctx, backend);
+    fx.spawn_ground();
+    constexpr float bank = 0.8f;
+    fx.spawn_box("bank", {ramp_foot_x + 5.0f, bank * 0.5f, 0.0f}, {10.0f, bank, 8.0f}, rigidbody_type::static_body);
+    const math::quat turn = math::angleAxis(math::radians(70.0f), math::vec3{0.0f, 0.0f, 1.0f});
+    auto face = fx.spawn_box("face",
+                             math::vec3{ramp_foot_x, bank, 0.0f} + turn * math::vec3{-1.0f, -0.5f, 0.0f},
+                             {2.0f, 1.0f, 8.0f},
+                             rigidbody_type::static_body);
+    face.get<transform_component>().set_rotation_global(turn);
+    auto hero = fx.spawn_character("hero", {0.0f, 1.2f, 0.0f});
+    fx.begin();
+    fx.step(60);
+    const auto walk = walk_character(fx, hero, {slope_walk_per_step, 0.0f, 0.0f}, 240);
+    check(walk.highest < 1.1f, "a steep bank over the step height is not climbed, highest " + std::to_string(walk.highest));
+}
+
+void run_character_slope_tests(rtti::context& ctx, physics_backend_type backend)
+{
+    test_slope_limit(ctx, backend);
+    test_steep_slopes_let_go(ctx, backend);
+    test_steep_slopes_let_go_of_moves(ctx, backend);
+    test_steps_under_the_step_height(ctx, backend);
+    test_low_steep_banks(ctx, backend);
+}
+
 // --- characters shown between fixed steps -------------------------------------------------
 
 constexpr float walk_speed = 3.6f;
@@ -1924,6 +2133,10 @@ void run_box3d_suite(rtti::context& ctx)
     RUN_CASE(test_bodies_come_and_go_during_play(ctx));
     RUN_CASE(test_character_controller(ctx));
     RUN_CASE(test_moves_are_shared_by_time());
+    std::printf("character slopes: Box3D\n");
+    run_character_slope_tests(ctx, physics_backend_type::box3d);
+    std::printf("character slopes: Bullet\n");
+    run_character_slope_tests(ctx, physics_backend_type::bullet);
     std::printf("character interpolation: Box3D\n");
     run_character_interpolation_tests(ctx, physics_backend_type::box3d);
     std::printf("character interpolation: Bullet\n");

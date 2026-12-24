@@ -2695,6 +2695,8 @@ struct mover_query
     b3CollisionPlane planes[box3d::mover_plane_capacity]{};
     box3d::mover_contact contacts[box3d::mover_plane_capacity]{};
     int plane_count{0};
+    /// Where the planes were collected; empty while they are not the surfaces as they are.
+    hpp::optional<math::vec3> planes_origin{};
 };
 
 /// The mover ignores its own proxy body and sensors; sensors are observed through the
@@ -2746,8 +2748,14 @@ auto mover_plane_fcn(b3ShapeId shape, const b3PlaneResult* results, int count, v
     return true;
 }
 
+/// Gathers the surfaces the mover touches where it is, unless it holds them already.
 void collect_mover_planes(mover_query& query)
 {
+    if(query.planes_origin && *query.planes_origin == query.origin)
+    {
+        return;
+    }
+    query.planes_origin = query.origin;
     query.plane_count = 0;
     b3World_CollideMover(query.world->id,
                          box3d::to_b3_pos(query.origin),
@@ -2773,6 +2781,56 @@ auto cast_mover(mover_query& query, const math::vec3& translation) -> float
                              &query);
 }
 
+/// What the mover does with a surface over the slope limit while it slides.
+enum class steep_planes
+{
+    /// It stands upright: a walk stops at it or goes along its foot, and never up it.
+    are_walls,
+    /// It keeps its slope: a fall slides down it.
+    keep_their_slope,
+};
+
+/// Whether a surface of this normal carries a character, given the cosine of the slope limit.
+auto is_walkable(const math::vec3& normal, float slope_cosine) -> bool
+{
+    return normal.y >= slope_cosine;
+}
+
+/// Whether the mover rests on a plane the slope limit lets it stand on, by the planes last collected.
+auto touches_walkable_plane(const mover_query& query, float slope_cosine) -> bool
+{
+    for(int i = 0; i < query.plane_count; ++i)
+    {
+        if(is_walkable(box3d::from_b3(query.planes[i].plane.normal), slope_cosine))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Turns every collected plane that faces up but is over the slope limit into the wall the mover meets when it goes
+/// straight towards it, as far away as the slope is.
+void stand_steep_planes_upright(mover_query& query, float slope_cosine)
+{
+    constexpr float smallest_run = 1e-3f;
+    for(int i = 0; i < query.plane_count; ++i)
+    {
+        b3Plane& plane = query.planes[i].plane;
+        const math::vec3 normal = box3d::from_b3(plane.normal);
+        const float run = std::sqrt(normal.x * normal.x + normal.z * normal.z);
+        if(normal.y <= 0.0f || is_walkable(normal, slope_cosine) || run < smallest_run)
+        {
+            continue;
+        }
+        query.planes_origin.reset();
+        const float distance = plane_capsule_separation(plane, query.capsule) / run;
+        plane.normal = {normal.x / run, 0.0f, normal.z / run};
+        plane.offset = 0.0f;
+        plane.offset = plane_capsule_separation(plane, query.capsule) - distance;
+    }
+}
+
 /**
  * @brief Moves the mover towards origin + translation, sliding along whatever it hits.
  *
@@ -2780,12 +2838,16 @@ auto cast_mover(mover_query& query, const math::vec3& translation) -> float
  * current position, ask the plane solver for the closest admissible delta, then sweep
  * that delta so nothing is tunnelled.
  */
-void solve_mover_translation(mover_query& query, const math::vec3& translation)
+void solve_mover_translation(mover_query& query, const math::vec3& translation, float slope_cosine, steep_planes steep)
 {
     const math::vec3 target = query.origin + translation;
     for(int iteration = 0; iteration < box3d::mover_max_iterations; ++iteration)
     {
         collect_mover_planes(query);
+        if(steep == steep_planes::are_walls)
+        {
+            stand_steep_planes_upright(query, slope_cosine);
+        }
         const math::vec3 target_delta = target - query.origin;
         const b3PlaneSolverResult result = b3SolvePlanes(box3d::to_b3(target_delta), query.planes, query.plane_count);
         math::vec3 delta = box3d::from_b3(result.delta);
@@ -2796,6 +2858,23 @@ void solve_mover_translation(mover_query& query, const math::vec3& translation)
         {
             break;
         }
+    }
+}
+
+/// Spends what is left of a fall along the ground over the slope limit that stopped it.
+void slide_down_steep_ground(mover_query& query, float remaining_fall, float slope_cosine)
+{
+    if(remaining_fall <= 0.0f)
+    {
+        return;
+    }
+    collect_mover_planes(query);
+    if(query.plane_count > 0 && !touches_walkable_plane(query, slope_cosine))
+    {
+        solve_mover_translation(query,
+                                math::vec3{0.0f, -remaining_fall, 0.0f},
+                                slope_cosine,
+                                steep_planes::keep_their_slope);
     }
 }
 
@@ -2844,15 +2923,164 @@ void push_dynamic_bodies(mover_query& query, const math::vec3& character_velocit
     }
 }
 
+/// What one step asks of the mover: the walk, the rise and the fall its velocity gives, and the limits it moves under.
+struct mover_request
+{
+    math::vec3 walk{};
+    float rise{0.0f};
+    float fall{0.0f};
+    float step_height{0.0f};
+    float slope_cosine{0.0f};
+};
+
+struct mover_result
+{
+    /// The way down ended on something.
+    bool landed{false};
+    bool hit_ceiling{false};
+    /// How far the mover ended above where its rise alone takes it.
+    float stepped_up{0.0f};
+};
+
+/**
+ * @brief Moves the mover up, along and down, by the rise, the walk and the fall of @p request.
+ * @param step_allowance A lift for the walk alone, given back on the way down as far as the ground lets it.
+ */
+auto move_up_along_down(mover_query& query, const mover_request& request, float step_allowance) -> mover_result
+{
+    const math::vec3 up{0.0f, 1.0f, 0.0f};
+    const float start_height = query.origin.y;
+    mover_result result;
+
+    float climbed = 0.0f;
+    if(const float lift = step_allowance + request.rise; lift > 0.0f)
+    {
+        const float fraction = cast_mover(query, up * lift);
+        climbed = lift * fraction;
+        query.origin += up * climbed;
+        result.hit_ceiling = fraction < 1.0f && request.rise > 0.0f;
+    }
+
+    solve_mover_translation(query, request.walk, request.slope_cosine, steep_planes::are_walls);
+
+    const float way_down = std::max(0.0f, climbed - request.rise) + request.fall;
+    if(way_down > 0.0f)
+    {
+        const float fraction = cast_mover(query, -up * way_down);
+        query.origin -= up * (way_down * fraction);
+        result.landed = fraction < 1.0f;
+        slide_down_steep_ground(query, std::min(request.fall, way_down * (1.0f - fraction)), request.slope_cosine);
+    }
+    result.stepped_up = query.origin.y - (start_height + std::min(climbed, request.rise));
+    return result;
+}
+
+/**
+ * @brief Whether a step up leads onto ground the slope limit lets the character stand on.
+ *
+ * The capsule meets the edge of a stair with its round end, so the contact says nothing about the stair: the mover
+ * tries places farther along the walk, up to a radius away, from the height the step may reach. A slope over the
+ * limit is as steep at every one of them.
+ * @param start Where the mover stood before the step.
+ */
+auto step_leads_to_walkable_ground(const mover_query& stepped, const math::vec3& start, const mover_request& request)
+    -> bool
+{
+    constexpr int places = 4;
+    const math::vec3 up{0.0f, 1.0f, 0.0f};
+    const math::vec3 along{request.walk.x, 0.0f, request.walk.z};
+    const float walked = math::length(along);
+    if(walked <= 0.0f)
+    {
+        return false;
+    }
+
+    mover_query ahead = stepped;
+    collect_mover_planes(ahead);
+    if(touches_walkable_plane(ahead, request.slope_cosine))
+    {
+        return true;
+    }
+
+    const float lift = std::max(0.0f, start.y + request.rise + request.step_height - ahead.origin.y);
+    ahead.origin += up * (lift * cast_mover(ahead, up * lift));
+    const float lifted_height = ahead.origin.y;
+    const math::vec3 stride = along * (ahead.cc->radius / (walked * float(places)));
+    for(int place = 0; place < places; ++place)
+    {
+        ahead.origin.y = lifted_height;
+        const float fraction = cast_mover(ahead, stride);
+        ahead.origin += stride * fraction;
+        const float way_down = lifted_height - start.y;
+        ahead.origin -= up * (way_down * cast_mover(ahead, -up * way_down));
+        collect_mover_planes(ahead);
+        if(touches_walkable_plane(ahead, request.slope_cosine))
+        {
+            return true;
+        }
+        if(fraction < 1.0f)
+        {
+            return false;
+        }
+    }
+    return false;
+}
+
+/// Moves the mover for one step, up steps no higher than the step height and never up ground over the slope limit.
+auto walk_mover(mover_query& query, const mover_request& request) -> mover_result
+{
+    const math::vec3 start = query.origin;
+    const mover_result stepped = move_up_along_down(query, request, request.step_height);
+    if(stepped.stepped_up <= box3d::mover_tolerance || step_leads_to_walkable_ground(query, start, request))
+    {
+        return stepped;
+    }
+    query.origin = start;
+    return move_up_along_down(query, request, 0.0f);
+}
+
+/// Pulls a character that walks down stairs or a slope onto the ground within one step below it.
+/// @return Whether there was ground.
+auto snap_to_ground_below(mover_query& query, float step_height) -> bool
+{
+    const math::vec3 down{0.0f, -step_height, 0.0f};
+    const float fraction = cast_mover(query, down);
+    if(fraction >= 1.0f)
+    {
+        return false;
+    }
+    query.origin += down * fraction;
+    return true;
+}
+
+/// Adds the step's gravity to the free velocity, under the terminal speed and the damping of the character.
+void integrate_free_velocity(const box3d::world& world,
+                             const character_controller_component& comp,
+                             box3d::character_controller& cc,
+                             float dt)
+{
+    const math::vec3 gravity = box3d::from_b3(b3World_GetGravity(world.id)) * comp.get_gravity_scale();
+    cc.velocity += gravity * dt;
+    const float terminal = std::abs(comp.get_terminal_velocity());
+    if(cc.velocity.y < -terminal)
+    {
+        cc.velocity.y = -terminal;
+    }
+    const float damping = std::clamp(comp.get_linear_damping(), 0.0f, 1.0f);
+    if(damping > 0.0f)
+    {
+        cc.velocity *= std::pow(1.0f - damping, dt);
+    }
+}
+
 /**
  * @brief One fixed step of the geometric character mover.
  *
- * A step-up / slide / step-down mover built on Box3D's mover queries:
- *   1. free velocity integration (gravity, terminal speed, damping)
- *   2. sweep up by the step allowance plus any upward motion
- *   3. slide the horizontal move along the collected planes
- *   4. sweep back down, snapping onto stairs and slopes when previously grounded
- *   5. resolve residual overlap, decide grounded from supporting planes, clip velocity
+ * A step-up / slide / step-down mover built on Box3D's mover queries: the free velocity takes
+ * gravity, the mover goes up by the step height, along and back down (walk_mover), stays on
+ * stairs and slopes it walks down, and what it then touches decides whether it stands on the
+ * ground and clips its velocity. Ground over the slope limit holds nothing: it is a wall to
+ * the walk, no step leads up it, and a fall slides down it.
  * Runs before the world step; the kinematic proxy is then driven to the new pose so it
  * pushes dynamic bodies and is seen by sensors at the end of the step.
  */
@@ -2868,25 +3096,18 @@ void step_character(box3d::world& world,
         return;
     }
 
-    const math::vec3 up{0.0f, 1.0f, 0.0f};
     const bool was_grounded = cc.grounded;
+    integrate_free_velocity(world, comp, cc, dt);
 
-    // 1) integrate the free velocity
-    const math::vec3 gravity = box3d::from_b3(b3World_GetGravity(world.id)) * comp.get_gravity_scale();
-    cc.velocity += gravity * dt;
-    const float terminal = std::abs(comp.get_terminal_velocity());
-    if(cc.velocity.y < -terminal)
-    {
-        cc.velocity.y = -terminal;
-    }
-    const float damping = std::clamp(comp.get_linear_damping(), 0.0f, 1.0f);
-    if(damping > 0.0f)
-    {
-        cc.velocity *= std::pow(1.0f - damping, dt);
-    }
-
-    const float vertical_offset = cc.velocity.y * dt;
-    const math::vec3 walk = cc.pending_displacement + math::vec3{cc.velocity.x, 0.0f, cc.velocity.z} * dt;
+    // A move down is a fall: it slides down ground over the slope limit, which stops a walk.
+    const math::vec3 moved_by = cc.pending_displacement;
+    mover_request request;
+    request.walk = math::vec3{moved_by.x, std::max(0.0f, moved_by.y), moved_by.z} +
+                   math::vec3{cc.velocity.x, 0.0f, cc.velocity.z} * dt;
+    request.rise = std::max(0.0f, cc.velocity.y * dt);
+    request.fall = std::max(0.0f, -cc.velocity.y * dt) + std::max(0.0f, -moved_by.y);
+    request.step_height = std::max(comp.get_step_height(), 0.0f);
+    request.slope_cosine = std::cos(math::radians(comp.get_slope_limit()));
     cc.pending_displacement = math::vec3{0.0f};
 
     mover_query query;
@@ -2895,70 +3116,27 @@ void step_character(box3d::world& world,
     query.origin = cc.position;
     query.capsule = make_mover_capsule(cc);
     query.filter = box3d::make_query_filter(cc.category_bits, cc.mask_bits);
-
     const math::vec3 start = cc.position;
-    const float step_height = std::max(comp.get_step_height(), 0.0f);
 
-    // 2) up: the step allowance is a temporary lift that is always undone below, on
-    //    top of whatever upward motion the velocity asks for.
-    const float requested_up = std::max(0.0f, vertical_offset);
-    const float lift = step_height + requested_up;
-    float climbed = 0.0f;
-    if(lift > 0.0f)
+    const mover_result moved = walk_mover(query, request);
+    if(moved.hit_ceiling)
     {
-        const float fraction = cast_mover(query, up * lift);
-        climbed = lift * fraction;
-        query.origin += up * climbed;
-        if(fraction < 1.0f && vertical_offset > 0.0f)
-        {
-            // Hit a ceiling while moving up.
-            cc.velocity.y = 0.0f;
-        }
+        cc.velocity.y = 0.0f;
+    }
+    bool landed = moved.landed;
+    if(!landed && cc.velocity.y <= 0.0f && was_grounded && !cc.jumping && request.step_height > 0.0f)
+    {
+        landed = snap_to_ground_below(query, request.step_height);
     }
 
-    // 3) slide
-    solve_mover_translation(query, walk);
-
-    // 4) down: give back the allowance that was actually climbed, plus the fall.
-    const float allowance_climbed = std::max(0.0f, climbed - requested_up);
-    const float down_distance = allowance_climbed + std::max(0.0f, -vertical_offset);
-    bool landed = false;
-    if(down_distance > 0.0f)
-    {
-        const float fraction = cast_mover(query, -up * down_distance);
-        query.origin -= up * (down_distance * fraction);
-        landed = fraction < 1.0f;
-    }
-    if(!landed && cc.velocity.y <= 0.0f && was_grounded && !cc.jumping && step_height > 0.0f)
-    {
-        // Walking down stairs or a slope: stay attached if the ground is within one
-        // step below.
-        const float fraction = cast_mover(query, -up * step_height);
-        if(fraction < 1.0f)
-        {
-            query.origin -= up * (step_height * fraction);
-            landed = true;
-        }
-    }
-
-    // 5) resolve residual overlap and read the supporting planes
+    // Resolve residual overlap and read the supporting planes.
     collect_mover_planes(query);
     const b3PlaneSolverResult resolve = b3SolvePlanes(b3Vec3_zero, query.planes, query.plane_count);
     query.origin += box3d::from_b3(resolve.delta);
 
-    const float slope_cosine = std::cos(math::radians(comp.get_slope_limit()));
-    bool supported = false;
-    for(int i = 0; i < query.plane_count; ++i)
-    {
-        if(box3d::from_b3(query.planes[i].plane.normal).y >= slope_cosine)
-        {
-            supported = true;
-            break;
-        }
-    }
     // A landing that registered no planes stopped within the contact slop; treat it as
     // ground. A landing on nothing but steep planes is a slide, not ground.
-    cc.grounded = supported || (landed && query.plane_count == 0);
+    cc.grounded = touches_walkable_plane(query, request.slope_cosine) || (landed && query.plane_count == 0);
     if(cc.grounded)
     {
         cc.jumping = false;
