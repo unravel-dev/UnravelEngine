@@ -152,8 +152,8 @@ void main()
 						SdfHeader header = SdfLoadHeader(inst.header_index);
 						vec3 local_position =
 						    SdfTransformPoint(inst.world_to_local_rows, world_position);
-						// Two-sided fields compose as zero-thickness sheets (see SdfSheetDistance); a
-						// non-uniformly scaled placement is bounded per axis (SdfInstanceWorldDistance). A GI
+						// Two-sided fields compose as zero-thickness sheets, and a non-uniformly scaled
+						// placement is bounded per axis (SdfInstanceWorldDistance). A GI
 						// cascade reads beyond the traced level's band from the chain's coarsest level
 						// (SdfInstanceStandaloneDistance); y = the answering level's exact reach.
 						vec2 distance_and_reach = vec2(0.0, 0.0);

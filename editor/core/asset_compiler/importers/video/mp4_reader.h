@@ -18,7 +18,8 @@ namespace importer
  * Takes H.264, H.265, AV1 and VP9 tracks, in sample tables or in movie fragments. H.264 and H.265 pictures become
  * Annex B byte streams; the parameter sets come from the track's configuration, or from its first picture when the
  * track carries them in band. The bit depth, chroma, coded size and references come from the stream's own headers
- * (read_video_stream_format), not from the container. Times are moved so the first picture shows at 0.
+ * (read_video_stream_format), not from the container. Of a track its edit list trims, the clip takes the part shown.
+ * Times are moved so the first picture shows at 0.
  *
  * @param data The whole file.
  * @param size Its size in bytes.
@@ -27,8 +28,8 @@ namespace importer
  *        clip's data file.
  * @param error Receives why the file was refused, as a lowercase clause ("the file holds no video track").
  * @return False when the file is not an ISO base media file or holds no video track of those codecs, when the track
- *         keeps its pictures in another file or is trimmed by an edit list, or when its headers are damaged or describe
- *         pictures no GPU video decoder takes.
+ *         keeps its pictures in another file or its edit list repeats, retimes or hides all of them, or when its headers
+ *         are damaged or describe pictures a Video Clip cannot hold (read_video_stream_format).
  */
 auto read_mp4_video(const std::uint8_t* data,
                     std::size_t size,

@@ -259,7 +259,7 @@ auto sample_mesh_sdf(const mesh_sdf& sdf, const math::vec3& local_position) -> f
  * @brief Samples a baked field with a two-sided field read as its zero-thickness sheet.
  *
  * The bake stores two-sided fields as |distance| - @ref mesh_sdf::two_sided_thickness; this adds the
- * half-thickness back. The global clipmap composes this distance (mirrors SdfSheetDistance).
+ * half-thickness back. The global clipmap composes this distance (SdfInstanceWorldDistance with its sheet argument).
  */
 auto sample_mesh_sdf_sheet(const mesh_sdf& sdf, const math::vec3& local_position) -> float;
 

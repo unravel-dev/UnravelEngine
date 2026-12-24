@@ -23,9 +23,9 @@ uniform vec4 u_skin_rows;
 /// function, so the G-buffer and the velocity pass compute the same position bit for bit (the velocity pass draws
 /// with an EQUAL depth test against the G-buffer depth).
 ///
-/// The bottom row is the blend of the bones' (0, 0, 0, 1) rows, (0, 0, 0, sum of weights), exactly what blending
-/// whole matrices gives: the importer keeps the first four influences without renormalizing them, and the projective
-/// divide then renormalizes the position.
+/// The bottom row is the blend of the bones' (0, 0, 0, 1) rows, (0, 0, 0, sum of weights). The shaders take the matrix
+/// as affine and never divide by w, so the weights have to sum to one: the mesh import keeps each vertex's four
+/// strongest influences and scales their weights to that.
 mat4 skin_palette_matrix(float _first_row, vec4 _indices, vec4 _weights)
 {
 	uint base = uint(_first_row);

@@ -253,8 +253,8 @@ auto filter_toggle(const char* id,
 //-----------------------------------------------------------------------------
 /// <summary>
 /// Button that opens a popup under the bar. A null text draws the caret alone, attached to the
-/// item before it - the settings half of a split button. While one dropdown is open, hovering
-/// another one switches to it, like a menu bar. Returns true while the popup is open: submit
+/// item before it - the settings half of a split button. It opens on a press alone: while one
+/// dropdown is open, a press on another one switches to it. Returns true while the popup is open: submit
 /// its content, then call end_dropdown(). A SetNextWindowSize / SetNextWindowSizeConstraints
 /// right before the call applies to the popup.
 /// </summary>

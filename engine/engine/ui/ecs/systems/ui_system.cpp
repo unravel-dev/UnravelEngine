@@ -772,56 +772,6 @@ void ui_system::set_debugger_enabled(bool enabled)
     Rml::Debugger::SetVisible(enabled);
 }
 
-void ui_system::update_ui_documents(rtti::context& ctx, scene& scn)
-{
-    APP_SCOPE_PERF("UI/Update UI Documents");
-
-    scn.registry->view<ui_document_component>().each(
-        [&](entt::entity entity, ui_document_component& ui_comp)
-        {
-            auto handle = scn.create_handle(entity);
-            bool active = handle.all_of<active_component>();
-            auto& play = ctx.get_cached<play_mode>();
-            if(!play.is_simulation_running() && ui_comp.version != ui_comp.asset.version())
-            {
-                if(ui_comp.document)
-                {
-                    ui_comp.document->Close();
-                    ui_comp.document = nullptr;
-                }
-                if(ui_comp.context)
-                {
-                    remove_context(ui_comp.context, debug_target_context_);
-                    ui_comp.context = nullptr;
-                }
-            }
-            if(!ui_comp.is_loaded() && !ui_comp.closed)
-            {
-                load_ui_document(handle, ui_comp, false);
-            }
-            if(!ui_comp.document || !ui_comp.context)
-            {
-                return;
-            }
-
-            bool active_and_enabled = active && ui_comp.is_enabled();
-            if(active_and_enabled)
-            {
-                if(!ui_comp.document->IsVisible())
-                {
-                    ui_comp.document->Show();
-                }
-            }
-            else
-            {
-                if(ui_comp.document->IsVisible())
-                {
-                    ui_comp.document->Hide();
-                }
-            }
-        });
-}
-
 auto ui_system::load_ui_document(entt::handle handle, ui_document_component& component, bool log_error) -> bool
 {
     APP_SCOPE_PERF("UI/Load UI Document");

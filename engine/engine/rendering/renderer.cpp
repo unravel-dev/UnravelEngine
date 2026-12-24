@@ -259,7 +259,8 @@ renderer::renderer(rtti::context& ctx, cmd_line::parser& parser)
                                      "Render as a device without the named graphics features would, as a "
                                      "comma-separated list (compute, draw_indirect, dispatch_indirect, image_rw, "
                                      "blend_independent, typed_image_loads, extended_storage_formats, "
-                                     "vertex_storage_buffers, depth_blit, bindings<count> such as bindings8, "
+                                     "vertex_storage_buffers, depth_blit, video_decode, bindings<count> such as "
+                                     "bindings8, "
                                      "format:<name>:<write|read|render|msaa|mips|all> such as format:rg11b10f:write, "
                                      "feature:<key> such as feature:foliage_occlusion for one rendering feature).");
     parser.set_optional<std::string>("W",

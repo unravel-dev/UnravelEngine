@@ -5,8 +5,8 @@
 # uploads UnravelEngine-1.2.1-153-<platform>.zip to release v1.2.1, the nearest tag before that commit,
 # replacing the older build of each platform there.
 #
-# Each platform has a checkbox, all but Ubuntu 22.04 ticked by default. Only the ticked platforms build,
-# and the release gets their packages only when every one of them builds.
+# Each platform has a checkbox, all ticked by default. Only the ticked platforms build, and the release
+# gets their packages only when every one of them builds.
 #
 # To release a new version, push its tag (`git tag v1.3.0`, `git push origin v1.3.0`) and run the
 # workflow on that tag: a tag without a release gets one, as a draft to review and publish.
@@ -15,10 +15,10 @@
 # an Ubuntu container, so the binaries need no newer glibc than that release has: the 20.04 package runs
 # on 20.04 and later.
 #
-# Every package carries the Android and browser player templates, which are the same on every platform. Each
-# platform builds its own by default. A share checkbox builds that player once, on Windows, and every package
-# takes that copy instead, which saves the other builds of it. Ubuntu 20.04's Python is older than the browser
-# player's Emscripten needs, so its job builds that player with a prebuilt standalone Python.
+# Every package carries the Android and browser player templates, which are the same on every platform. By
+# default each player is built once, on Windows, and every package takes that copy. With its share checkbox
+# unticked, each platform builds its own. Ubuntu 20.04's Python is older than the browser player's Emscripten
+# needs, so its job then builds that player with a prebuilt standalone Python.
 name: release
 
 on:

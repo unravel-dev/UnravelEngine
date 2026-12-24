@@ -147,13 +147,6 @@ struct ui_system
     void set_debugger_enabled(bool enabled);
 
     /**
-     * @brief Update UI documents (load, reload, visibility). No camera dependency.
-     * @param ctx Engine context
-     * @param scn Scene containing UI documents
-     */
-    void update_ui_documents(rtti::context& ctx, scene& scn);
-
-    /**
      * @brief The screen-space ratio of the 'dp' unit to the 'px' unit, what the web calls the device pixel ratio.
      *
      * It is the scale the system asks content to be shown at: the window's display scale, or the scale
