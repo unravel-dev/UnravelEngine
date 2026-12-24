@@ -291,7 +291,7 @@ namespace Unravel.Core
                             }
                             catch (Exception ex)
                             {
-                                Log.Error($"{comp.GetType().FullName}: {ex}");
+                                Log.Exception(ex, comp.GetType().FullName);
                             }
                         }
                     }
@@ -786,12 +786,19 @@ namespace Unravel.Core
 
         private static void LogUnhandledException(object sender, UnhandledExceptionEventArgs e)
         {
-            Log.Error($"Unhandled exception on a script thread: {e.ExceptionObject}");
+            if (e.ExceptionObject is Exception exception)
+            {
+                Log.Exception(exception, "Unhandled exception on a script thread");
+            }
+            else
+            {
+                Log.Error($"Unhandled exception on a script thread: {e.ExceptionObject}");
+            }
         }
 
         private static void LogUnobservedTaskException(object sender, System.Threading.Tasks.UnobservedTaskExceptionEventArgs e)
         {
-            Log.Error($"A script task failed and nothing awaited it: {e.Exception}");
+            Log.Exception(e.Exception, "A script task failed and nothing awaited it");
             e.SetObserved();
         }
         /// <summary>

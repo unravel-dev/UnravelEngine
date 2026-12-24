@@ -237,7 +237,7 @@ public static class Gizmos
 
     private static Entity OwnerOf(ScriptComponent script)
     {
-        return script != null ? script.owner : default;
+        return script is not null ? script.owner : default;
     }
 
     /// <summary>The native ids of the script types that draw, so a shape names its script without a string.</summary>
@@ -253,7 +253,7 @@ public static class Gizmos
 
         internal static uint TypeOf(ScriptComponent script)
         {
-            if (script == null)
+            if (script is null)
             {
                 return 0;
             }

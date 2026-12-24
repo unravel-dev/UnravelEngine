@@ -17,6 +17,9 @@ namespace Unravel.Core
         private bool cacheDirty = true;
         private TransformComponent cachedTransform = null;
 
+        /// <summary>The number the engine knows this component's type by; 0 until <see cref="IsValid"/> asks.</summary>
+        private ulong nativeType = 0;
+
         /// <summary>
         /// Gets the <see cref="TransformComponent"/> associated with this component's owner.
         /// </summary>
@@ -47,11 +50,11 @@ namespace Unravel.Core
         /// </returns>
         public override bool IsValid()
         {
-            if (!owner.IsValid())
+            if (nativeType == 0)
             {
-                return false;
+                nativeType = internal_m2n_get_native_component_type(GetType());
             }
-            return owner.HasComponent(GetType());
+            return internal_m2n_has_native_component(owner, nativeType);
         }
 
         /// <summary>
@@ -67,5 +70,11 @@ namespace Unravel.Core
             owner = new Entity(id);
             cacheDirty = true;
         }
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern ulong internal_m2n_get_native_component_type(Type type);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern bool internal_m2n_has_native_component(Entity id, ulong nativeType);
     }
 }

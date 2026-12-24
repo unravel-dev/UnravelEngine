@@ -48,6 +48,16 @@ namespace Unravel.Core
 
         private bool m_started = false;
 
+        /// <summary>
+        /// Determines whether this script is on a living entity.
+        /// </summary>
+        /// <returns><c>true</c> until the script is removed from its entity or the entity is destroyed.</returns>
+        public override bool IsValid()
+        {
+            // A script that is removed loses its owner.
+            return owner.IsValid();
+        }
+
         [ThreadStatic]
         private static ScriptComponent t_running;
 

@@ -106,7 +106,7 @@ namespace Unravel.Core
                 }
                 catch (Exception ex)
                 {
-                    Log.Error($"UI animation of '{property}' completed handler: {ex}");
+                    Log.Exception(ex, $"UI animation of '{property}' completed handler");
                 }
             }
         }

@@ -1196,18 +1196,15 @@ void place_break_effect(entt::registry& registry, const pending_breaks& breaks, 
     {
         return;
     }
-    entt::handle instance;
-    if(!scene::instantiate_out(registry, effect, instance) || !instance)
+    const auto place = [&](entt::handle root)
     {
-        return;
-    }
-    if(auto* transform = instance.try_get<transform_component>())
-    {
-        transform->set_position_global(record.position);
+        auto& transform = root.get<transform_component>();
+        transform.set_position_global(record.position);
         const float size = std::clamp(std::cbrt(std::max(record.volume, 0.0f)), 0.05f, 20.0f);
-        transform->set_scale_global(math::vec3(size));
-    }
-    if(breaks.effect_lifetime > 0.0f)
+        transform.set_scale_global(math::vec3(size));
+    };
+    const auto instance = scene::instantiate_placed(registry, effect, place);
+    if(instance && breaks.effect_lifetime > 0.0f)
     {
         get_scene_state(registry).effects.push_back({instance, breaks.effect_lifetime});
     }

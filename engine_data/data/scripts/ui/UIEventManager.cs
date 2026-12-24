@@ -368,7 +368,8 @@ namespace Unravel.Core
         /// <returns>True if any subscriptions were removed.</returns>
         public static bool UnsubscribeAll(UIElement elementWrapper)
         {
-            if (elementWrapper == null || !entries.TryGetValue(elementWrapper.GetHandle(), out ElementEntry entry))
+            // The reference alone, here and below: subscriptions are removed from an element that is gone too.
+            if (elementWrapper is null || !entries.TryGetValue(elementWrapper.GetHandle(), out ElementEntry entry))
             {
                 return false;
             }
@@ -398,7 +399,7 @@ namespace Unravel.Core
             List<long> owned = null;
             foreach (KeyValuePair<long, ElementEntry> kvp in entries)
             {
-                if (kvp.Value.wrapper != null && kvp.Value.wrapper.Owner == owner)
+                if (kvp.Value.wrapper is not null && kvp.Value.wrapper.Owner == owner)
                 {
                     if (owned == null)
                     {
@@ -470,7 +471,7 @@ namespace Unravel.Core
                 {
                     continue;
                 }
-                string elementId = entry.wrapper != null && entry.wrapper.IsValid() ? entry.wrapper.ElementId : "[INVALID]";
+                string elementId = entry.wrapper is not null && entry.wrapper.IsValid() ? entry.wrapper.ElementId : "[INVALID]";
                 info += $"  Element '{elementId}': {byEvent.Count} event types\n";
                 foreach (KeyValuePair<string, int> eventKvp in byEvent)
                 {
@@ -579,7 +580,7 @@ namespace Unravel.Core
         /// </summary>
         internal static void RemoveClicked(UIElement elementWrapper, Action action)
         {
-            if (elementWrapper == null || action == null ||
+            if (elementWrapper is null || action == null ||
                 !entries.TryGetValue(elementWrapper.GetHandle(), out ElementEntry entry))
             {
                 return;
@@ -755,7 +756,7 @@ namespace Unravel.Core
         /// </summary>
         internal static void AddDocumentWatcher(UIDocumentComponent component, Action<UIDocument> handler)
         {
-            if (component == null || handler == null)
+            if (component is null || handler == null)
             {
                 return;
             }
@@ -795,7 +796,7 @@ namespace Unravel.Core
 
         private static UISubscription AddSubscription(UIElement elementWrapper, string eventType, Subscription subscription)
         {
-            if (elementWrapper == null || string.IsNullOrEmpty(eventType))
+            if (elementWrapper is null || string.IsNullOrEmpty(eventType))
             {
                 return UISubscription.Inactive;
             }
@@ -821,7 +822,7 @@ namespace Unravel.Core
 
         private static bool RemoveSubscription(UIElement elementWrapper, string eventType, Delegate callback, Type eventClass)
         {
-            if (elementWrapper == null || callback == null ||
+            if (elementWrapper is null || callback == null ||
                 !entries.TryGetValue(elementWrapper.GetHandle(), out ElementEntry entry))
             {
                 return false;
@@ -887,7 +888,7 @@ namespace Unravel.Core
                 }
                 catch (Exception ex)
                 {
-                    Log.Error($"UI '{ev.eventType}' callback on '{ev.currentElementId}': {ex}");
+                    Log.Exception(ex, $"UI '{ev.eventType}' callback on '{ev.currentElementId}'");
                 }
             }
         }
@@ -1069,7 +1070,7 @@ namespace Unravel.Core
                 return;
             }
             watcher.documentHandle = handle;
-            if (document == null)
+            if (document is null)
             {
                 return;
             }
@@ -1081,7 +1082,7 @@ namespace Unravel.Core
                 }
                 catch (Exception ex)
                 {
-                    Log.Error($"UI documentLoaded handler on {owner}: {ex}");
+                    Log.Exception(ex, $"UI documentLoaded handler on {owner}");
                 }
             }
         }

@@ -704,6 +704,74 @@ void test_clone_object_strips_prefab_ids()
     }
 }
 
+void test_instantiate_places_the_loaded_instance_once()
+{
+    begin_test("an instance is placed once, with everything it holds loaded");
+
+    scene authoring("authoring");
+    auto source = build_sample_tree(authoring);
+    auto pfb = make_prefab_from(source, "test:/tree.pfb");
+
+    scene scn("scn");
+    auto parent = scn.create_entity("parent");
+    parent.get<transform_component>().set_position_global({10.0f, 0.0f, 0.0f});
+
+    size_t placements = 0;
+    bool is_subtree_loaded = false;
+    entt::handle placed;
+    const auto place = [&](entt::handle root)
+    {
+        ++placements;
+        placed = root;
+        const auto child = find_child_by_name(root, "child_a");
+        is_subtree_loaded = child && find_child_by_name(child, "grandchild");
+        root.get<transform_component>().set_parent(parent, false);
+        root.get<transform_component>().set_position_global({1.0f, 2.0f, 3.0f});
+    };
+    const auto instance = scene::instantiate_placed(*scn.registry, pfb, place, false);
+
+    check(static_cast<bool>(instance), "the instance exists");
+    check_eq(placements, 1, "it is placed once");
+    check(placed == instance, "the root is what is placed");
+    check(is_subtree_loaded, "its children are loaded by then");
+    if(instance)
+    {
+        const auto& transform = instance.get<transform_component>();
+        check(transform.get_parent() == parent, "it stays under the parent it was given");
+        check_near(transform.get_position_global(), {1.0f, 2.0f, 3.0f}, "it stays where it was put");
+    }
+}
+
+/// The prefabs nested in an instance load through the same callbacks as the instance itself.
+void test_instantiate_places_the_outer_instance_alone()
+{
+    begin_test("placing an instance leaves the prefabs nested in it where they are");
+
+    scene inner_authoring("inner_authoring");
+    auto inner_pfb = make_prefab_from(build_sample_tree(inner_authoring), "test:/placed_inner.pfb");
+    scene outer_authoring("outer_authoring");
+    auto outer_root = outer_authoring.create_entity("outer_root");
+    outer_authoring.instantiate(inner_pfb, outer_root, false);
+    auto outer_pfb = make_prefab_from(outer_root, "test:/placed_outer.pfb");
+
+    scene scn("scn");
+    size_t placements = 0;
+    const auto place = [&](entt::handle root)
+    {
+        ++placements;
+        root.get<transform_component>().set_scale_global({3.0f, 3.0f, 3.0f});
+    };
+    const auto instance = scene::instantiate_placed(*scn.registry, outer_pfb, place, false);
+    check_eq(placements, 1, "one instance is placed");
+    const auto nested = instance ? find_child_by_name(instance, "root") : entt::handle{};
+    check(static_cast<bool>(nested), "the nested instance is there");
+    if(nested)
+    {
+        // The scale build_sample_tree gives its root.
+        check_near(nested.get<transform_component>().get_scale_local(), {2.0f, 2.0f, 2.0f}, "and keeps its own scale");
+    }
+}
+
 void test_clone_prefab_instance_keeps_prefab_ids()
 {
     begin_test("cloning a prefab instance keeps prefab ids");
@@ -9288,6 +9356,8 @@ void run_ecs_serialization_cases()
 
         RUN_CASE(test_clone_entity_regenerates_uids());
         RUN_CASE(test_clone_object_strips_prefab_ids());
+        RUN_CASE(test_instantiate_places_the_loaded_instance_once());
+        RUN_CASE(test_instantiate_places_the_outer_instance_alone());
         RUN_CASE(test_clone_prefab_instance_keeps_prefab_ids());
         RUN_CASE(test_clone_entity_leaves_no_orphans());
         RUN_CASE(test_clone_links_to_entities_further_down_point_at_the_copy());

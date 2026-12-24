@@ -743,22 +743,36 @@ auto scene::instantiate(const asset_handle<prefab>& pfb, bool call_callbacks) ->
 
 auto scene::instantiate(const asset_handle<prefab>& pfb, entt::handle parent, bool call_callbacks) -> entt::handle
 {
+    const auto set_parent = [&](entt::handle root)
+    {
+        if(parent)
+        {
+            root.get<transform_component>().set_parent(parent, false);
+        }
+    };
+    return instantiate_placed(*registry, pfb, set_parent, call_callbacks);
+}
+
+auto scene::instantiate_placed(entt::registry& reg,
+                               const asset_handle<prefab>& pfb,
+                               const std::function<void(entt::handle root)>& place,
+                               bool call_callbacks) -> entt::handle
+{
     APP_SCOPE_PERF_OWNED(fmt::format("Instantiate Prefab {}", pfb.id()));
+    // The instance loads first; the prefabs nested in it load after, from their own files, and keep their places.
+    bool is_instance_loaded = false;
     auto load_callback_override = [&](hpp::span<const entt::handle> entities) -> void
     {
-        if(parent && !entities.empty())
+        if(!entities.empty() && !std::exchange(is_instance_loaded, true))
         {
-            auto e = entities[0];
-            if(e)
+            if(entities[0])
             {
-                auto& trans_comp = e.get<transform_component>();
-                trans_comp.set_parent(parent, false);
+                place(entities[0]);
             }
             else
             {
                 APPLOG_ERROR("Entity not found in instantiate callback");
             }
-            
         }
 
         if(call_callbacks)
@@ -767,7 +781,7 @@ auto scene::instantiate(const asset_handle<prefab>& pfb, entt::handle parent, bo
         }
     };
     push_on_load_callbacks({load_callback_override});
-    auto e = load_from_prefab(pfb, *registry);
+    auto e = load_from_prefab(pfb, reg);
     pop_on_load_callbacks();
 
     return e;

@@ -944,11 +944,11 @@ namespace Unravel.Core
                 }
                 catch (TargetInvocationException ex)
                 {
-                    Log.Error($"UI event handler {binding.method?.Name}: {ex.InnerException ?? ex}");
+                    Log.Exception(ex.InnerException ?? ex, $"UI event handler {binding.method?.Name}");
                 }
                 catch (Exception ex)
                 {
-                    Log.Error($"UI event handler {binding.method?.Name}: {ex}");
+                    Log.Exception(ex, $"UI event handler {binding.method?.Name}");
                 }
             }
         }

@@ -522,7 +522,7 @@ namespace Unravel.EditorTools
             }
             catch (Exception e)
             {
-                Log.Error($"{slot.editor.GetType().FullName}.OnDisable threw {e}");
+                Log.Exception(e, $"{slot.editor.GetType().FullName}.OnDisable");
             }
         }
     }

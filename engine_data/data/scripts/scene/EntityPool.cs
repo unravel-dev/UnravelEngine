@@ -265,7 +265,7 @@ namespace Unravel.Core
                 catch (Exception ex)
                 {
                     string call = acquired ? "OnAcquire" : "OnRelease";
-                    Log.Error($"{call} of {script.GetType().FullName}: {ex}");
+                    Log.Exception(ex, $"{call} of {script.GetType().FullName}");
                 }
             }
         }

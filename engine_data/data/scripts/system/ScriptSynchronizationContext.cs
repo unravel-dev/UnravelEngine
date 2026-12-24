@@ -53,7 +53,9 @@ namespace Unravel.Core
         {
             this.owner = owner;
             this.session = session;
-            ownState = owner != null && session == null ? State.Closed : State.Open;
+            // The reference alone, here and below: a script being destroyed still has its context, and a worker thread
+            // cannot ask the engine whether the script is valid.
+            ownState = owner is not null && session == null ? State.Closed : State.Open;
             // Blocking waits on the script thread come to Wait, which reports one that cannot end.
             SetWaitNotificationRequired();
         }
@@ -225,8 +227,8 @@ namespace Unravel.Core
             }
             catch (Exception ex)
             {
-                string token = owner != null ? $"the destroy token of {owner.GetType().FullName}" : "Application.exitCancellationToken";
-                Log.Error($"A callback registered on {token} failed: {ex}");
+                string token = owner is not null ? $"the destroy token of {owner.GetType().FullName}" : "Application.exitCancellationToken";
+                Log.Exception(ex, $"A callback registered on {token} failed");
             }
         }
 
@@ -441,7 +443,7 @@ namespace Unravel.Core
         /// <summary>The context code of @p script awaits on: its own, or the session's for no script.</summary>
         internal static ScriptSynchronizationContext ContextFor(ScriptComponent script)
         {
-            return script != null ? script.synchronizationContext : session;
+            return script is not null ? script.synchronizationContext : session;
         }
 
         internal static void BeginPlay()
@@ -590,8 +592,8 @@ namespace Unravel.Core
                 // Cancelled on purpose: by a token, the script's destruction or the end of play.
                 return;
             }
-            string name = owner != null ? owner.GetType().FullName : "a script";
-            Log.Error($"Async code of {name}: {exception}");
+            string name = owner is not null ? owner.GetType().FullName : "a script";
+            Log.Exception(exception, $"Async code of {name}");
         }
 
         // Only what was queued before the pump started: a continuation that posts again runs next frame.

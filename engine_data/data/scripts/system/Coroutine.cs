@@ -364,7 +364,7 @@ namespace Unravel.Core
 
         private static void Report(Coroutine coroutine, Exception ex)
         {
-            Log.Error($"Coroutine of {coroutine.owner.GetType().FullName}: {ex}");
+            Log.Exception(ex, $"Coroutine of {coroutine.owner.GetType().FullName}");
         }
     }
 }

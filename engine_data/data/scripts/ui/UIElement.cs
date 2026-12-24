@@ -381,7 +381,7 @@ namespace Unravel.Core
         /// <returns>The child, or null when it cannot move here (a document, this element or one of its ancestors).</returns>
         public UIElement AppendChild(UIElement child)
         {
-            return child != null && internal_m2n_ui_element_wrapper_append_child(handle, child.handle) ? child : null;
+            return child is not null && internal_m2n_ui_element_wrapper_append_child(handle, child.handle) ? child : null;
         }
 
         /// <summary>
@@ -392,7 +392,7 @@ namespace Unravel.Core
         public UIElement InsertBefore(UIElement child, UIElement before)
         {
             long beforeHandle = before?.handle ?? 0;
-            return child != null && internal_m2n_ui_element_wrapper_insert_before(handle, child.handle, beforeHandle) ? child : null;
+            return child is not null && internal_m2n_ui_element_wrapper_insert_before(handle, child.handle, beforeHandle) ? child : null;
         }
 
         /// <summary>

@@ -327,7 +327,7 @@ namespace Unravel.Core
                     }
                     catch (Exception ex)
                     {
-                        Log.Error($"Screen.resized handler: {ex}");
+                        Log.Exception(ex, "Screen.resized handler");
                     }
                 }
             }

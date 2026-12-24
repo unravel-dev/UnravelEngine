@@ -5,8 +5,13 @@ namespace Unravel.Core
 {
     /// <summary>
     /// Base class for managed wrappers around native engine objects.
-    /// Equality accounts for validity; invalid instances are never equal.
+    /// An object whose native instance is gone (a destroyed component, the element of a closed document) compares
+    /// equal to null and is false as a condition, although the C# reference still points at the wrapper.
     /// </summary>
+    /// <remarks>
+    /// The operators <c>?.</c> and <c>??</c> and the pattern <c>is null</c> look at the C# reference alone: they do not
+    /// tell a destroyed object from a live one.
+    /// </remarks>
     public abstract class NativeObject : IEquatable<NativeObject>
     {
         /// <summary>
@@ -19,24 +24,8 @@ namespace Unravel.Core
         /// </summary>
         public bool Equals(NativeObject other)
         {
-            // Check for null and compare run-time types.
-            if (ReferenceEquals(other, null))
-                return false;
-
-            if (ReferenceEquals(this, other))
-                return true;
-
-            // If either object is not alive, they are not equal.
-            if (!IsValid() || !other.IsValid())
-                return false;
-
-            // Add additional field comparisons here if needed.
-            // For example, if you have an 'id' field:
-            // return this.id == other.id;
-
-            // If there's no additional state to compare, and 'IsValid()' is true, 
-            // you might consider them equal only if they are the same instance.
-            return false;
+            // Each native instance has one wrapper.
+            return ReferenceEquals(this, other);
         }
 
         /// <summary>
@@ -48,48 +37,36 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Returns a hash code for this instance.
+        /// Returns a hash code for this instance. It stays the same when the native instance goes, so a destroyed object
+        /// can still be found in, and removed from, a set or a dictionary.
         /// </summary>
         public override int GetHashCode()
         {
-            if (!IsValid())
-                return 0; // Or some constant to represent 'not alive' state.
-
-            // Include 'IsValid()' in the hash code if it's part of equality.
-            // If you have other fields, include them in the hash code.
-            // For example:
-            // int hash = 17;
-            // hash = hash * 23 + IsValid().GetHashCode();
-            // hash = hash * 23 + id.GetHashCode();
-            // return hash;
-
-            // If no fields to include, you can use base.GetHashCode() or RuntimeHelpers.
-            return base.GetHashCode();
+            return RuntimeHelpers.GetHashCode(this);
         }
 
         /// <summary>
-        /// Compares two <see cref="NativeObject"/> instances for equality.
+        /// Compares two <see cref="NativeObject"/> instances for equality. An object whose native instance is gone
+        /// equals null.
         /// </summary>
         /// <remarks>
-        /// Expensive: calls <see cref="IsValid"/>, which may involve native calls.
-        /// For performance-critical null checks, prefer <see cref="object.ReferenceEquals"/>.
+        /// Calls <see cref="IsValid"/>, which asks the engine: only on the script thread, and not free in a tight loop.
+        /// Where only the C# reference matters, use <c>is null</c>.
         /// </remarks>
         public static bool operator ==(NativeObject left, NativeObject right)
-        {        // // Fast path: if either is actually null (reference), treat as null
-            if (!ReferenceEquals(left, null))
-                return left.Equals(right);
+        {
+            if (left is null)
+                return right is null || !right.IsValid();
 
+            if (right is null)
+                return !left.IsValid();
 
-            if (!ReferenceEquals(right, null))
-                return right.Equals(left);
-
-
-            return true;
+            return left.Equals(right);
         }
 
-
         /// <summary>
-        /// Compares two <see cref="NativeObject"/> instances for inequality.
+        /// Compares two <see cref="NativeObject"/> instances for inequality. An object whose native instance is gone
+        /// equals null.
         /// </summary>
         public static bool operator !=(NativeObject left, NativeObject right)
         {
@@ -97,13 +74,14 @@ namespace Unravel.Core
         }
 
         /// <summary>
-        /// Implicit conversion to bool for null checking. Returns true if the object is valid.
+        /// Whether the object is there to use: <c>if (component)</c> is false for null and for an object whose native
+        /// instance is gone.
         /// </summary>
-        /// <param name="object">The object to check.</param>
-        /// <returns><c>true</c> if the entity is valid; otherwise, <c>false</c>.</returns>
+        /// <param name="obj">The object to check, which may be null.</param>
+        /// <returns><c>true</c> if the object is not null and valid; otherwise, <c>false</c>.</returns>
         public static implicit operator bool(NativeObject obj)
         {
-            return obj.IsValid();
+            return obj is not null && obj.IsValid();
         }
     }
 }

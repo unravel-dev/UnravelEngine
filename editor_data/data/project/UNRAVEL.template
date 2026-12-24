@@ -57,6 +57,9 @@ each time it opens the project, so this project's own rules belong in `AGENTS.md
 
 - `Entity` is a **struct** and cannot be compared to `null`.
 - Use `entity.IsValid()`, or the bool conversion: `if (entity)` / `if (!entity)`.
+- A component whose entity was destroyed equals `null` and is false: `if (component)` or
+  `component == null`. `?.`, `??` and `is null` do not see that it is gone.
+- Log a caught exception with `Log.Exception(exception)`: the console then opens the line that failed.
 
 ## Assets
 

@@ -255,162 +255,102 @@ auto internal_m2n_create_entity(const std::string& tag) -> entt::entity
     return e.entity();
 }
 
+/// Where a script puts a prefab's instance. What is not given stays the prefab's own.
+struct prefab_placement
+{
+    entt::handle parent;
+    const math::vec3* position{};
+    const math::quat* rotation{};
+};
+
+/// Instantiates the prefab of a uid or key at @p placement. Its scripts are created with it already there.
+template<typename Id>
+auto instantiate_prefab(const Id& id, const prefab_placement& placement) -> entt::entity
+{
+    auto& am = engine::context().get_cached<asset_manager>();
+    const auto place = [&](entt::handle root)
+    {
+        auto* transform = root.try_get<transform_component>();
+        if(transform == nullptr)
+        {
+            return;
+        }
+        if(placement.parent)
+        {
+            transform->set_parent(placement.parent, false);
+        }
+        if(placement.position != nullptr)
+        {
+            transform->set_position_global(*placement.position);
+        }
+        if(placement.rotation != nullptr)
+        {
+            transform->set_rotation_global(*placement.rotation);
+        }
+    };
+    return scene::instantiate_placed(*get_script_scene().registry, am.get_asset<prefab>(id), place).entity();
+}
+
 auto internal_m2n_create_entity_from_prefab_uid(const hpp::uuid& uid) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& am = ctx.get_cached<asset_manager>();
-
-    auto pfb = am.get_asset<prefab>(uid);
-    auto e = get_script_scene().instantiate(pfb);
-
-    return e.entity();
+    return instantiate_prefab(uid, {});
 }
 
 auto internal_m2n_create_entity_from_prefab_key(const std::string& key) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& am = ctx.get_cached<asset_manager>();
-
-    auto pfb = am.get_asset<prefab>(key);
-    auto e = get_script_scene().instantiate(pfb);
-
-    return e.entity();
+    return instantiate_prefab(key, {});
 }
 
 auto internal_m2n_create_entity_from_prefab_uid_with_parent(const hpp::uuid& uid, entt::entity parent) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& am = ctx.get_cached<asset_manager>();
-
-    auto pfb = am.get_asset<prefab>(uid);
-    auto parent_handle = get_entity_from_id(parent);
-    auto e = get_script_scene().instantiate(pfb, parent_handle);
-
-    return e.entity();
+    return instantiate_prefab(uid, {.parent = get_entity_from_id(parent)});
 }
 
 auto internal_m2n_create_entity_from_prefab_key_with_parent(const std::string& key, entt::entity parent) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& am = ctx.get_cached<asset_manager>();
-
-    auto pfb = am.get_asset<prefab>(key);
-    auto parent_handle = get_entity_from_id(parent);
-    auto e = get_script_scene().instantiate(pfb, parent_handle);
-
-    return e.entity();
+    return instantiate_prefab(key, {.parent = get_entity_from_id(parent)});
 }
 
-auto internal_m2n_create_entity_from_prefab_uid_with_position(const hpp::uuid& uid, const math::vec3& position) -> entt::entity
+auto internal_m2n_create_entity_from_prefab_uid_with_position(const hpp::uuid& uid,
+                                                              const math::vec3& position) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& am = ctx.get_cached<asset_manager>();
-
-    auto pfb = am.get_asset<prefab>(uid);
-    auto e = get_script_scene().instantiate(pfb);
-
-    if(auto comp = e.try_get<transform_component>())
-    {
-        comp->set_position_global(position);
-    }
-
-    return e.entity();
+    return instantiate_prefab(uid, {.position = &position});
 }
 
-auto internal_m2n_create_entity_from_prefab_key_with_position(const std::string& key, const math::vec3& position) -> entt::entity
+auto internal_m2n_create_entity_from_prefab_key_with_position(const std::string& key,
+                                                              const math::vec3& position) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& am = ctx.get_cached<asset_manager>();
-
-    auto pfb = am.get_asset<prefab>(key);
-    auto e = get_script_scene().instantiate(pfb);
-
-    if(auto comp = e.try_get<transform_component>())
-    {
-        comp->set_position_global(position);
-    }
-
-    return e.entity();
+    return instantiate_prefab(key, {.position = &position});
 }
 
 auto internal_m2n_create_entity_from_prefab_uid_with_position_parent(const hpp::uuid& uid,
-                                                                      const math::vec3& position,
-                                                                      entt::entity parent) -> entt::entity
+                                                                     const math::vec3& position,
+                                                                     entt::entity parent) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& am = ctx.get_cached<asset_manager>();
-
-    auto pfb = am.get_asset<prefab>(uid);
-    auto parent_handle = get_entity_from_id(parent);
-    auto e = get_script_scene().instantiate(pfb, parent_handle);
-
-    if(auto comp = e.try_get<transform_component>())
-    {
-        comp->set_position_global(position);
-    }
-
-    return e.entity();
+    return instantiate_prefab(uid, {.parent = get_entity_from_id(parent), .position = &position});
 }
 
 auto internal_m2n_create_entity_from_prefab_key_with_position_parent(const std::string& key,
-                                                                       const math::vec3& position,
-                                                                       entt::entity parent) -> entt::entity
+                                                                     const math::vec3& position,
+                                                                     entt::entity parent) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& am = ctx.get_cached<asset_manager>();
-
-    auto pfb = am.get_asset<prefab>(key);
-    auto parent_handle = get_entity_from_id(parent);
-    auto e = get_script_scene().instantiate(pfb, parent_handle);
-
-    if(auto comp = e.try_get<transform_component>())
-    {
-        comp->set_position_global(position);
-    }
-
-    return e.entity();
+    return instantiate_prefab(key, {.parent = get_entity_from_id(parent), .position = &position});
 }
 
 auto internal_m2n_create_entity_from_prefab_uid_with_position_rotation_parent(const hpp::uuid& uid,
-                                                                               const math::vec3& position,
-                                                                               const math::quat& rotation,
-                                                                               entt::entity parent) -> entt::entity
+                                                                              const math::vec3& position,
+                                                                              const math::quat& rotation,
+                                                                              entt::entity parent) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& am = ctx.get_cached<asset_manager>();
-
-    auto pfb = am.get_asset<prefab>(uid);
-    auto parent_handle = get_entity_from_id(parent);
-    auto e = get_script_scene().instantiate(pfb, parent_handle);
-
-    if(auto comp = e.try_get<transform_component>())
-    {
-        comp->set_position_global(position);
-        comp->set_rotation_global(rotation);
-    }
-
-    return e.entity();
+    return instantiate_prefab(uid, {.parent = get_entity_from_id(parent), .position = &position, .rotation = &rotation});
 }
 
 auto internal_m2n_create_entity_from_prefab_key_with_position_rotation_parent(const std::string& key,
-                                                                                const math::vec3& position,
-                                                                                const math::quat& rotation,
-                                                                                entt::entity parent) -> entt::entity
+                                                                              const math::vec3& position,
+                                                                              const math::quat& rotation,
+                                                                              entt::entity parent) -> entt::entity
 {
-    auto& ctx = engine::context();
-    auto& am = ctx.get_cached<asset_manager>();
-
-    auto pfb = am.get_asset<prefab>(key);
-    auto parent_handle = get_entity_from_id(parent);
-    auto e = get_script_scene().instantiate(pfb, parent_handle);
-
-    if(auto comp = e.try_get<transform_component>())
-    {
-        comp->set_position_global(position);
-        comp->set_rotation_global(rotation);
-    }
-
-    return e.entity();
+    return instantiate_prefab(key, {.parent = get_entity_from_id(parent), .position = &position, .rotation = &rotation});
 }
 
 auto internal_m2n_clone_entity(entt::entity id) -> entt::entity
@@ -1012,6 +952,20 @@ auto internal_m2n_has_component(entt::entity id, const dotnet::type& type) -> bo
     return comp.valid();
 }
 
+auto internal_m2n_get_native_component_type(const dotnet::type& type) -> uint64_t
+{
+    return type.get_hash();
+}
+
+/// Whether the entity has the engine component of this type (internal_m2n_get_native_component_type). It makes no
+/// wrapper, so a script's null check changes nothing.
+auto internal_m2n_has_native_component(entt::entity id, uint64_t native_type) -> bool
+{
+    const auto entity = get_entity_from_id(id);
+    const auto& table = native_comp_lut::get_action_table(size_t(native_type));
+    return entity.valid() && table.is_valid() && table.has_native(size_t(native_type), entity);
+}
+
 auto internal_m2n_find_entities_with_component(const dotnet::type& component_type) -> hpp::small_vector<entt::entity>
 {
     auto& scn = get_script_scene();
@@ -1221,6 +1175,12 @@ void register_scene_script_bindings()
 void register_entity_script_bindings()
 {
     APPLOG_TRACE("{}", __func__);
+
+    auto component_reg = dotnet::internal_call_registry("Unravel.Core.Component");
+    component_reg.add_internal_call("internal_m2n_get_native_component_type",
+                                    script_internal_call(internal_m2n_get_native_component_type));
+    component_reg.add_internal_call("internal_m2n_has_native_component",
+                                    script_internal_call(internal_m2n_has_native_component));
 
     auto reg = dotnet::internal_call_registry("Unravel.Core.Entity");
     reg.add_internal_call("internal_m2n_add_component", script_internal_call(internal_m2n_add_component));

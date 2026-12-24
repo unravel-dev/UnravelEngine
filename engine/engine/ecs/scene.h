@@ -227,6 +227,17 @@ struct scene
     auto instantiate(const asset_handle<prefab>& pfb, bool call_callbacks = true) -> entt::handle;
     auto instantiate(const asset_handle<prefab>& pfb, entt::handle parent, bool call_callbacks = true) -> entt::handle;
 
+    /**
+     * @brief Instantiates a prefab and places it before anything learns of it.
+     * @param place Called with the root once the prefab is loaded and before the load callbacks run, so the instance's
+     *              scripts are created with it already in its place.
+     * @return The instance's root; invalid when the prefab did not load.
+     */
+    static auto instantiate_placed(entt::registry& reg,
+                                   const asset_handle<prefab>& pfb,
+                                   const std::function<void(entt::handle root)>& place,
+                                   bool call_callbacks = true) -> entt::handle;
+
     void clear_entity(entt::handle& handle);
 
     /**

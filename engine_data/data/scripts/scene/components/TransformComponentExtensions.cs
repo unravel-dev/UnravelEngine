@@ -27,7 +27,7 @@ public static class TransformComponentExtensions
             var bone   = entity.GetComponent<BoneComponent>();
             
             // if this entity has a Bone, check its distance
-            if (bone != null)
+            if (bone is not null)
             {
                 Vector3 worldPos = tc.position;  
                 float   d2       = (worldPos - point).sqrMagnitude;
