@@ -99,8 +99,9 @@ private:
         std::shared_ptr<const terrain_data> data;
         /// The prepared request it was made from.
         std::shared_ptr<const terrain_bake_request> request;
-        /// Whether the bake was made now rather than found.
-        bool is_new = false;
+        /// Whether the bake lies in its file. One found in memory may not: the terrain that was to write it can go
+        /// first, as every entity does when its scene reloads.
+        bool has_file = false;
     };
 
     std::shared_ptr<int> sentinel_ = std::make_shared<int>(0);

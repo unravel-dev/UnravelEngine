@@ -46,6 +46,13 @@ auto bake_changes(const terrain_bake_input& input,
     return rebake_terrain(input, previous_data, *changed);
 }
 
+/// Whether the compiled cache holds the file of the bake @p key.
+auto has_bake_file(uint64_t key) -> bool
+{
+    fs::error_code ec;
+    return fs::exists(fs::resolve_protocol(terrain_system::get_bake_path(key)), ec);
+}
+
 /// Whether @p scn is still one of the scenes.
 auto is_live_scene(const scene* scn) -> bool
 {
@@ -148,8 +155,8 @@ void terrain_bake_service::take_finished(rtti::context& ctx)
         state.last_request = bake.request;
         state.last_data = bake.data;
         terrains.publish(bake.data);
-        APPLOG_TRACE("Terrain: bake {:016x} {}.", bake.data->key, bake.is_new ? "made" : "found");
-        if(bake.is_new)
+        APPLOG_TRACE("Terrain: bake {:016x} {}.", bake.data->key, bake.has_file ? "found" : "to be written");
+        if(!bake.has_file)
         {
             state.unwritten = bake.data;
             state.made = std::chrono::steady_clock::now();
@@ -205,10 +212,13 @@ auto terrain_bake_service::request_bakes(rtti::context& ctx, scene& scn) -> bool
                                        result.generation = generation;
                                        result.request = request;
                                        result.data = engine::context().get_cached<terrain_system>().find(key);
-                                       if(!result.data)
+                                       if(result.data)
+                                       {
+                                           result.has_file = has_bake_file(key);
+                                       }
+                                       else
                                        {
                                            result.data = bake_changes(request->input, previous_request, previous_data);
-                                           result.is_new = result.data != nullptr;
                                        }
                                        finished->enqueue(std::move(result));
                                    });
